@@ -315,6 +315,50 @@ describe("doctorCommand", () => {
     expectUnused(mocks.withDoctorSqliteMaintenanceLock, mocks.runDoctorSessionSqlite);
   });
 
+  it("rejects an explicitly empty or unrepresentable session sqlite agent before taking maintenance ownership", async () => {
+    const stateDir = path.resolve(process.env.OPENCLAW_STATE_DIR ?? ".openclaw");
+    const mainStorePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
+
+    for (const emptyAgent of ["", "   "] as const) {
+      await expect(
+        doctorCommand(undefined, {
+          sessionSqlite: "restore",
+          sessionSqliteAgent: emptyAgent,
+        }),
+      ).rejects.toThrow(
+        "--session-sqlite-agent must not be empty. Supply an agent ID or omit --session-sqlite-agent.",
+      );
+
+      await expect(
+        doctorCommand(undefined, {
+          sessionSqlite: "import",
+          sessionSqliteAgent: emptyAgent,
+          sessionSqliteStore: mainStorePath,
+        }),
+      ).rejects.toThrow(
+        "--session-sqlite-agent must not be empty. Supply an agent ID or omit --session-sqlite-agent.",
+      );
+    }
+
+    await expect(
+      doctorCommand(undefined, {
+        sessionSqlite: "import",
+        sessionSqliteAgent: "客服",
+        sessionSqliteStore: mainStorePath,
+      }),
+    ).rejects.toThrow('Unknown agent id "客服"');
+
+    await expect(
+      doctorCommand(undefined, {
+        sessionSqlite: "import",
+        sessionSqliteAgent: "other",
+        sessionSqliteStore: mainStorePath,
+      }),
+    ).rejects.toThrow('Session store belongs to agent "main", not requested agent "other".');
+
+    expectUnused(mocks.withDoctorSqliteMaintenanceLock, mocks.runDoctorSessionSqlite);
+  });
+
   it("writes shared-state sqlite compaction JSON through the runtime", async () => {
     const report = {
       mode: "compact",

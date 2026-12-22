@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, test, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+  user,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { typeCheckSources } from "../../test/helpers/typescript.js";
@@ -118,6 +123,33 @@ test("chat can interrupt a process poll but not a process mutation", () => {
   }
   expect(interruptible({ action: "poll" })).toBe(true);
   expect(interruptible({ action: "kill" })).toBe(false);
+});
+
+test("lets a chat correction end a process poll without losing later output", async () => {
+  const session = createSession();
+  const tool = createProcessTool();
+  const call = {
+    ...makeCall(tool.name),
+    arguments: { action: "poll", sessionId: session.id, timeout: 3000 },
+  };
+  const polling = vi.spyOn(await import("./bash-process-registry.js"), "waitForSessionPoll");
+  const { agent, requests } = captureAgent([tool], {}, [[call], [{ type: "text", text: "done" }]]);
+  const run = agent.prompt("Check the process");
+  await vi.waitFor(() => expect(polling).toHaveBeenCalledOnce());
+  const correction = user("Stop waiting");
+  agent.admitSteeringMessage(correction, "after-tool")();
+  await run;
+  expect(requests[1]?.slice(-2)).toMatchObject([
+    { role: "toolResult", details: { reason: "user_steer", partialResult: { status: "running" } } },
+    correction,
+  ]);
+  expect(session.exited).toBe(false);
+  appendOutput(session, "stdout", "later output");
+  markExited(session, 0, null, "completed");
+  expect((await tool.execute("collect", call.arguments)).details).toMatchObject({
+    status: "completed",
+    aggregated: "later output",
+  });
 });
 
 test("retains a waiting poll completion through failed persistence and acknowledges late receipts", async () => {
@@ -400,7 +432,6 @@ test("composes lazy process actions through generated declarations and JavaScrip
 });
 
 test("keeps a poll wait live when the wall clock steps forward", async () => {
-  // The wait budget measures elapsed time; a wall-clock step is not elapsed work.
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });

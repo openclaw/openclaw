@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { withPendingGoalIntent, type SessionTurnGoalIntent } from "./goals-operation-policy.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
@@ -15,6 +14,7 @@ import { SqliteTranscriptMutationConflictError } from "./session-mutation-confli
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import {
   parseSessionPendingInputMessage,
+  projectSessionPendingInputCustody,
   pendingInputWithStoredProjection,
   resolvePendingInputRelocation,
   withPendingInputContextExclusion,
@@ -32,7 +32,6 @@ import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 type MessageInput = TranscriptMessageAppendOptions<unknown> & {
   messageJson?: string;
   appendMode?: "side";
-  /** Entry id this branch-rewrite copy replaces; absent on ordinary appends. */
   supersedesEntryId?: string;
   custody?: { facts: SessionPendingInputWorkerFacts; relocation?: string };
   preparedMessage?: SessionTurnPlan["options"]["messages"][number]["preparedMessage"];
@@ -77,7 +76,6 @@ export function createSessionActorMemoryMessages(
   };
   const appendMessage = (
     input: MessageInput,
-    pendingGoal?: SessionTurnGoalIntent,
   ): {
     result: TranscriptMessageAppendResult<unknown> | undefined;
     receipt?: SessionPendingInputWorkerReceipt;
@@ -177,7 +175,7 @@ export function createSessionActorMemoryMessages(
           }
         }
         state.hot.pendingInputs = [...state.pendingInputs.values()].map(
-          ({ message_json: _message, ...value }) => value,
+          projectSessionPendingInputCustody,
         );
       }
       return { transcriptInputId: relocatedId ?? facts.transcriptInputId, consumedInputIds: ids };
@@ -240,10 +238,6 @@ export function createSessionActorMemoryMessages(
         input.message,
       );
     }
-    const promotingGoal = !promoted ? pendingGoal : undefined;
-    if (acceptedForContext && promotingGoal) {
-      approvedMessage = withPendingGoalIntent(acceptedForContext, promotingGoal);
-    }
     if (approvedMessage === undefined) {
       return { result: undefined };
     }
@@ -260,7 +254,7 @@ export function createSessionActorMemoryMessages(
     }
     const messageJson =
       usesCustody && facts
-        ? relocating || promotingGoal || acceptedForContext !== acceptedMessage
+        ? relocating || acceptedForContext !== acceptedMessage
           ? JSON.stringify(approvedMessage)
           : facts.messageJson
         : (input.messageJson ?? JSON.stringify(approvedMessage));

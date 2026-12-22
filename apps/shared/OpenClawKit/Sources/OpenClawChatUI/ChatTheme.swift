@@ -58,13 +58,18 @@ public enum OpenClawChatTheme {
     /// The user bubble: a muted accent tint over the canvas, like the web `--chat-participant-surface`
     /// (ui/src/lib/chat/participant-colors.ts:97-100). Bound the accent contribution so even its
     /// lightest/darkest extremes retain reading contrast for label-coloured text.
-    static func userBubbleSurface(in colorScheme: ColorScheme, accent: Color?) -> Color {
+    static func userBubbleSurface(in colorScheme: ColorScheme, accent: Color?, author: ChatPeerAuthor? = nil) -> Color {
+        switch author {
+        case let .person(_, hue): return OpenClawChatParticipantColors.bubble(hue: hue, scheme: colorScheme)
+        case .awaitingViewer, .unattributed: return self.assistantBubble
+        case nil: break
+        }
         #if os(iOS)
         let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
         return Color(uiColor: OpenClawIOSBrand.canvas.resolvedColor(with: traits))
             .mix(with: accent ?? Color(uiColor: OpenClawIOSBrand.accent), by: 0.15, in: .device)
         #else
-        self.desktopCanvas(in: colorScheme)
+        return self.desktopCanvas(in: colorScheme)
             .mix(with: accent ?? self.desktopAccent(in: colorScheme), by: 0.15, in: .device)
         #endif
     }
@@ -73,6 +78,7 @@ public enum OpenClawChatTheme {
     private enum IOSPalette {
         #if os(iOS)
         static let lightMutedSurface = UIColor(red: 239 / 255.0, green: 238 / 255.0, blue: 237 / 255.0, alpha: 1)
+        static let darkMutedSurface = UIColor(red: 35 / 255.0, green: 35 / 255.0, blue: 34 / 255.0, alpha: 1)
         /// Assistant cards share the app's dark raised tone, but have a different light surface.
         static let darkRaisedSurface = OpenClawIOSBrand.raisedSurface.resolvedColor(
             with: UITraitCollection(userInterfaceStyle: .dark))
@@ -154,6 +160,12 @@ public enum OpenClawChatTheme {
         #endif
     }
 
+    #if os(iOS)
+    static var contentBlock: Color {
+        self.adaptiveColor(light: IOSPalette.lightMutedSurface, dark: IOSPalette.darkMutedSurface)
+    }
+    #endif
+
     static var userBubble: Color {
         #if os(macOS)
         // Follow the user's system accent; hosts can still override per-view
@@ -215,6 +227,10 @@ public enum OpenClawChatTheme {
         self.adaptiveColor(
             light: UIColor(red: 131 / 255.0, green: 72 / 255.0, blue: 68 / 255.0, alpha: 1),
             dark: UIColor(red: 215 / 255.0, green: 160 / 255.0, blue: 156 / 255.0, alpha: 1))
+    }
+
+    static var resourceAccentSurface: Color {
+        self.adaptiveColor(light: .white, dark: IOSPalette.darkRaisedSurface)
     }
 
     static var placeholder: Color {

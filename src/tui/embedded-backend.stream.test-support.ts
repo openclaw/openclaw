@@ -10,6 +10,12 @@ import {
   registerAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import type { EmbeddedTuiBackend } from "./embedded-backend.js";
+import {
+  agentEvent,
+  sendMainChat,
+  startBackend,
+  type EmbeddedAgentResult,
+} from "./embedded-backend.test-helpers.js";
 
 export function captureBackendEvents(backend: EmbeddedTuiBackend) {
   const events: Array<{ event: string; payload: unknown }> = [];
@@ -19,10 +25,11 @@ export function captureBackendEvents(backend: EmbeddedTuiBackend) {
   return events;
 }
 
-type EmbeddedAgentResult = {
-  payloads: Array<{ text: string }>;
-  meta: Record<string, unknown>;
-};
+export function startRecordingBackend(backend: EmbeddedTuiBackend) {
+  const events = captureBackendEvents(backend);
+  startBackend(backend);
+  return { backend, events };
+}
 
 type StreamTestContext = {
   createBackend: () => EmbeddedTuiBackend;
@@ -71,9 +78,7 @@ export function registerEmbeddedBackendStreamTests({
         signal.addEventListener("abort", () => delete context.localModelWait, { once: true });
         started.resolve(signal);
       });
-      const backend = createBackend();
-      const events = captureBackendEvents(backend);
-      backend.start();
+      const { backend, events } = startRecordingBackend(createBackend());
       await backend.sendChat({ sessionKey, message: "long task", runId });
       const signal = await started.promise;
       if (wait !== "absent") {
@@ -175,14 +180,8 @@ export function registerEmbeddedBackendStreamTests({
     const pending = createPendingReply();
     prepareReply(pending.promise);
 
-    const backend = createBackend();
-    const events = captureBackendEvents(backend);
-    backend.start();
-    await backend.sendChat({
-      sessionKey: "agent:main:main",
-      message: "split internal context",
-      runId: "run-local-split-context",
-    });
+    const { backend, events } = startRecordingBackend(createBackend());
+    await sendMainChat(backend, "split internal context", "run-local-split-context");
 
     const deltas = [
       `Visible\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n`,
@@ -190,17 +189,11 @@ export function registerEmbeddedBackendStreamTests({
       `${INTERNAL_RUNTIME_CONTEXT_END}\nAfter`,
     ];
     deltas.forEach((delta) => {
-      emitAgentEvent({
-        runId: "run-local-split-context",
-        stream: "assistant",
-        data: { delta },
-      });
+      emitAgentEvent(agentEvent("run-local-split-context", "assistant", { delta }));
     });
-    emitAgentEvent({
-      runId: "run-local-split-context",
-      stream: "lifecycle",
-      data: { phase: "end", stopReason: "stop" },
-    });
+    emitAgentEvent(
+      agentEvent("run-local-split-context", "lifecycle", { phase: "end", stopReason: "stop" }),
+    );
     pending.resolve({ payloads: [{ text: "Visible\n\nAfter" }], meta: {} });
     await flushMicrotasks();
 
@@ -309,15 +302,8 @@ export function registerEmbeddedBackendStreamTests({
       const pending = createPendingReply();
       prepareReply(pending.promise);
 
-      const backend = createBackend();
-      const events = captureBackendEvents(backend);
-
-      backend.start();
-      await backend.sendChat({
-        sessionKey: "agent:main:main",
-        message: "replace",
-        runId: "run-local-replace",
-      });
+      const { backend, events } = startRecordingBackend(createBackend());
+      await sendMainChat(backend, "replace", "run-local-replace");
 
       for (const data of updates) {
         emitAgentEvent({ runId: "run-local-replace", stream: "assistant", data });
@@ -361,17 +347,15 @@ export function registerEmbeddedBackendStreamTests({
       const events = captureBackendEvents(backend);
       const runId = `run-local-clear-${state}`;
       backend.start();
-      await backend.sendChat({
-        sessionKey: "agent:main:main",
-        message: "clear the failed draft",
-        runId,
-      });
+      await sendMainChat(backend, "clear the failed draft", runId);
 
-      emitAgentEvent({
-        runId,
-        stream: "assistant",
-        data: { itemId: "failed", text: "Failed draft", delta: "Failed draft" },
-      });
+      emitAgentEvent(
+        agentEvent(runId, "assistant", {
+          itemId: "failed",
+          text: "Failed draft",
+          delta: "Failed draft",
+        }),
+      );
       for (const data of [
         {
           itemId: "failed",
@@ -383,11 +367,9 @@ export function registerEmbeddedBackendStreamTests({
       }
       expect(events.filter((entry) => entry.event === "chat")).toHaveLength(1);
 
-      emitAgentEvent({
-        runId,
-        stream: "assistant",
-        data: { itemId: "failed", text: "", delta: "", replace: true },
-      });
+      emitAgentEvent(
+        agentEvent(runId, "assistant", { itemId: "failed", text: "", delta: "", replace: true }),
+      );
       expect(
         events.filter((entry) => entry.event === "chat").map((entry) => entry.payload),
       ).toEqual([

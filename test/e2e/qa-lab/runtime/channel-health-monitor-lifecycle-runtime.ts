@@ -250,8 +250,6 @@ export async function runChannelHealthMonitorLifecycleProof(): Promise<MonitorPr
       for (let check = 0; check < 9; check += 1) {
         await clock.advanceBy(checkIntervalMs);
       }
-      // These exact virtual wakes yield four restarts; ordinary timer jitter
-      // can allow the next retry just after the ten-minute cooldown.
       const exactCadenceThrottled =
         operations.filter((entry) => entry.startsWith("start:")).length === 4;
 

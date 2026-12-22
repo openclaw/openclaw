@@ -8,6 +8,10 @@ import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecy
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import { logVerbose } from "../../globals.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import {
+  setExecRequestOwnersUnansweredUserReply,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import {
@@ -28,10 +32,12 @@ import { observeAgentRunStart } from "../agent-run-start.js";
 import {
   isNativeCommandTurn,
   isExplicitFollowupCommandTurn,
-  resolveCommandTurnContext,
   resolveCommandTurnTargetSessionKey,
 } from "../command-turn-context.js";
-import { isExplicitCommandTurnContext } from "../command-turn-detection.js";
+import {
+  isExplicitCommandTurnContext,
+  resolveDetectedCommandTurnContext,
+} from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
 import {
@@ -94,8 +100,6 @@ export function createDispatchReplyOperationCoordinator(
       trackSessionControllerSourceWork(
         input,
         work.catch((error: unknown) => {
-          // Cancellation and bounded binding refresh retain raw work without
-          // recording their expected control flow as failed source cleanup.
           if (
             !(error instanceof DispatchSessionRefreshRequiredError) &&
             (!input.abortSignal.aborted || error !== input.abortSignal.reason)
@@ -105,7 +109,6 @@ export function createDispatchReplyOperationCoordinator(
         }),
       );
     }
-    // A native command can acquire its operation after resolver work starts.
     const pending = dispatchLifecycleWork[phase];
     const settled = work.then(
       () => {},
@@ -188,14 +191,11 @@ export function createDispatchReplyOperationCoordinator(
       return await runWithReplyOperationLifecycleAdmission(dispatchReplyOperation, run);
     }
     const input = readReplySourceInput(params.replyOptions);
-    // Without an operation or claim, only the source identifies this turn's own
-    // input; otherwise a /new rollover inside it cancels the input it runs on.
     const runAsSource = input ? () => withSessionControllerSource(input, run) : run;
     const work = preDispatchLifecycleAdmission
       ? preDispatchLifecycleAdmission.run(runAsSource)
       : Promise.resolve().then(runAsSource);
     if (input) {
-      // The abort race is cancellation; raw resolver failures have their own receipt.
       trackSessionControllerSourceWork(
         input,
         work.catch((error: unknown) => {
@@ -217,15 +217,12 @@ export function createDispatchReplyOperationCoordinator(
       input?.sourceAdapter?.authority?.assertCurrent?.();
       params.replyOptions?.internalEventExecution?.assertCurrent?.();
     };
-    const commandTurn = resolveCommandTurnContext(params.ctx);
+    const commandTurn = resolveDetectedCommandTurnContext(params.ctx, params.cfg);
     const activeRunSafe = isActiveRunSafeCommandTurn({
       commandTurn,
       cfg: params.cfg,
       provider: params.ctx.Provider ?? params.ctx.Surface,
     });
-    // Safe controls must never acquire a target turn or wait for its capacity.
-    // A command which continues into model execution retargets its unclaimed
-    // input there and uses the ordinary mailbox selector.
     if (
       isNativeCommandTurn(commandTurn) ||
       activeRunSafe ||
@@ -233,8 +230,6 @@ export function createDispatchReplyOperationCoordinator(
         resolveCommandTurnTargetSessionKey(params.ctx) !== params.dispatchOperationSessionKey)
     ) {
       assertRequestCurrent();
-      // A resolved command may consume its input before delivering its refusal.
-      // Retirement bars new work; cancellation still bars final delivery.
       if (
         getPreDispatchAbortSignal()?.aborted ||
         (phase !== "dispatch" && input?.retirementRequested)
@@ -243,7 +238,6 @@ export function createDispatchReplyOperationCoordinator(
       }
       return { status: "ready" };
     }
-    // Archive restoration belongs to pre-dispatch ownership resolution. Later calls only upgrade admission.
     if (phase === "pre_dispatch") {
       params.operationSessionStoreEntry.entry = await restoreArchivedDispatchSession({
         assertCurrent: () => getPreDispatchAbortSignal()?.throwIfAborted(),
@@ -276,8 +270,6 @@ export function createDispatchReplyOperationCoordinator(
       phase !== "pre_dispatch" &&
       preDispatchAbortOperation?.result &&
       preDispatchAbortOperation.result.kind !== "completed" &&
-      // Low-level queue resolution can abort the old owner before final delivery acquires its
-      // successor operation. The old result belongs to that owner, not to this inbound turn.
       params.allowActiveQueueResolution !== true
     ) {
       dispatchAbortOperation = preDispatchAbortOperation;
@@ -305,8 +297,6 @@ export function createDispatchReplyOperationCoordinator(
               })
             : undefined,
         );
-    // Queue commands must reach admission while the incumbent is active so their
-    // steering or followup outcome can be reported before that turn ends.
     const explicitQueueCommandTurn =
       isExplicitSteerCommandTurn(params.ctx) || isExplicitFollowupCommandTurn(params.ctx);
     const commandRequiresTurn =
@@ -327,8 +317,6 @@ export function createDispatchReplyOperationCoordinator(
     const allowGatewayQueueResolution =
       phase !== "pre_dispatch" && allowQueuePreparation && activeReplyOperation !== undefined;
     if (allowGatewayQueueResolution) {
-      // Gateway and low-level plugin turns must reach getReplyFromConfig while the owner is active;
-      // that layer applies the session's steer/followup/collect/drop policy without concurrent runs.
       return { status: "ready" };
     }
     if (phase !== "pre_dispatch") {
@@ -352,13 +340,9 @@ export function createDispatchReplyOperationCoordinator(
       preDispatchLifecycleInterrupted = true;
       lifecycleOnlyAbortController?.abort();
     };
-    // Queue/steer/question completion may already have handed this exact input
-    // off without a dispatch operation. Final delivery must not reacquire it.
     if (input && (input.custody.enqueued || input.phase === "consumed" || input.injection)) {
       return { status: "ready" };
     }
-    // Fast control events run before this gate. Ordinary pre-dispatch preparation
-    // may proceed while occupied, but only the canonical selector grants a turn.
     let mailboxClaim = input ? tryClaimSessionControllerTask(input, replyTurnKind) : undefined;
     if (input && phase === "dispatch" && allowQueuePreparation) {
       while (!mailboxClaim) {
@@ -372,14 +356,13 @@ export function createDispatchReplyOperationCoordinator(
         const predecessors = input.mailbox.entries.filter(
           (entry) =>
             entry.sequence < input.sequence &&
+            entry.phase !== "replying" &&
             entry.phase !== "consumed" &&
             !entry.retirementRequested,
         );
         if (!predecessors.length) {
           break;
         }
-        // Keep FIFO until the earlier source publishes its operation; queue preparation
-        // may then join that operation without waiting for its backend or completion.
         const resumed = await createReplyTurnAdmissionWaiter(input.mailbox.owner, {
           sessionKey: dispatchOperationSessionKey,
           runId: params.replyOptions?.runId,
@@ -400,8 +383,6 @@ export function createDispatchReplyOperationCoordinator(
         predecessor &&
         isRecoverableTerminalSessionStatus(params.operationSessionStoreEntry.entry?.status)
       ) {
-        // Persisted terminal state is not proof that raw producer work settled.
-        // Recovery acts only on this captured owner, never a by-ID successor.
         await predecessor.watchdog.tick();
         mailboxClaim = tryClaimSessionControllerTask(input, replyTurnKind);
       }
@@ -409,7 +390,6 @@ export function createDispatchReplyOperationCoordinator(
         return { status: "ready" };
       }
       if (!mailboxClaim) {
-        // Commands skip ingress staging; a blocked turn still needs visible input custody.
         await params.replyOptions?.userTurnTranscriptRecorder?.stageApproved?.({
           runId: params.replyOptions?.runId ?? input.instance.id,
           assertCurrent: assertRequestCurrent,
@@ -462,7 +442,6 @@ export function createDispatchReplyOperationCoordinator(
       if (mailboxClaim) {
         const claim = mailboxClaim;
         if (admission.status === "owned") {
-          // Keep adoption open through execution; delivery remains with the operation.
           const releaseClaim = () => releaseSessionControllerClaim(claim);
           void waitForReplyOperationSourceRelease(admission.operation).then(releaseClaim);
         } else {
@@ -490,15 +469,11 @@ export function createDispatchReplyOperationCoordinator(
       }
       throw error;
     }
-    // Admission has verified the predecessor's lineage in this physical store.
-    // Carry that identity through initialization even when the active run still owns the slot.
     admittedExpectedSessionId =
       admission.status === "owned"
         ? admission.operation.sessionId
         : admission.sessionEntry?.sessionId;
     const runState = resolveReplyOperationRunState(params.replyOptions);
-    // A turn already accepted into the queue or active run keeps that custody when
-    // dispatch later finds the session idle; the queued turn owns its answer.
     if (runState && runState.admission?.status !== "accepted") {
       runState.admission =
         admission.status === "owned"
@@ -511,8 +486,6 @@ export function createDispatchReplyOperationCoordinator(
       }
       if (
         admission.reason === "active-run" &&
-        // Releasing a refused claim retires its source. Its producer must retry
-        // admission instead of resolving queue policy on that consumed input.
         !mailboxClaim &&
         (allowActiveResolution ||
           shouldLetSlackRoutedThreadBypassBusyReplyOperation({
@@ -521,7 +494,6 @@ export function createDispatchReplyOperationCoordinator(
             routeThreadId: params.routeThreadId,
           }))
       ) {
-        // Gateway and low-level successors retain their own cancellation while awaiting queue admission.
         if (allowActiveResolution && !allowGatewayQueueResolution) {
           preDispatchAbortOperation = admission.activeOperation;
         }
@@ -541,8 +513,6 @@ export function createDispatchReplyOperationCoordinator(
       );
       return { status: "busy" };
     }
-    // Mark both initial and replacement admissions before a sibling can mistake
-    // this recovery for the terminal predecessor it observed.
     if (
       replyTurnKind === "visible" &&
       isRecoverableTerminalSessionStatus(params.operationSessionStoreEntry.entry?.status) &&
@@ -583,7 +553,6 @@ export function createDispatchReplyOperationCoordinator(
   };
 
   const getDispatchAbortSignal = () => {
-    // The full operation owns upstream cancellation and terminal delivery settlement.
     if (dispatchReplyOperation) {
       return dispatchReplyOperation.abortSignal;
     }
@@ -600,6 +569,22 @@ export function createDispatchReplyOperationCoordinator(
     dispatchReplyOperation?.abortSignal ??
     params.replyOptions?.abortSignal;
   let observedReplyDelivery = false;
+  let terminalReplyDelivered = false;
+  const turnExecRequestOwners = new Set<ExecRequestOwner>();
+  const markTerminalReplyDelivered = () => {
+    terminalReplyDelivered = true;
+    setExecRequestOwnersUnansweredUserReply([...turnExecRequestOwners], false);
+  };
+  const noteExecRequestOwners = (owners: readonly ExecRequestOwner[]) => {
+    for (const owner of owners) {
+      if (terminalReplyDelivered) {
+        owner.unansweredUserReply = false;
+      } else {
+        turnExecRequestOwners.add(owner);
+      }
+    }
+    params.replyOptions?.onExecRequestOwnersCaptured?.(owners);
+  };
   let agentRunTerminalOutcome: AgentRunTerminalOutcome | undefined;
   const observeDeliveryProgress = (
     deliveryOutcome: Promise<ReplyDispatchDeliveryOutcome> | undefined,
@@ -617,6 +602,7 @@ export function createDispatchReplyOperationCoordinator(
   };
 
   const markObservedReplyDelivery = async () => {
+    markTerminalReplyDelivered();
     if (observedReplyDelivery) {
       return;
     }
@@ -650,8 +636,6 @@ export function createDispatchReplyOperationCoordinator(
         params.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
       },
       ...(dispatchReplyOperation ? { replyOperation: dispatchReplyOperation } : {}),
-      // Native command continuations acquire their operation in the runner. Its
-      // completion belongs to dispatch so the final answer retains delivery authority.
       onReplyOperationOwned: (operation: ReplyOperation) => {
         if (dispatchReplyOperation && dispatchReplyOperation !== operation) {
           throw new Error("Reply dispatch already owns another operation");
@@ -677,7 +661,6 @@ export function createDispatchReplyOperationCoordinator(
     const timeoutPolicy = params.dispatcher.resolveFollowupAdmissionBarrierTimeoutPolicy?.();
     const complete = () => {
       if (params.replyOptions?.internalEventExecution) {
-        // Source-owned effects retain the admitted operation until delivery settles.
         const settle = () =>
           operation.completeWithAfterClearBarrier(
             waitForReplyDispatcherSettlement(params.dispatcher),
@@ -688,8 +671,6 @@ export function createDispatchReplyOperationCoordinator(
         operation.completeWithAfterClearBarrier(waitForDispatchSettlement(), timeoutPolicy);
       }
     };
-    // Abort races the resolver, not its bookkeeping. Retain this exact owner
-    // until that work exits; delivery must remain after-clear to avoid queue cycles.
     if (dispatchLifecycleWork.owner.size > 0) {
       void Promise.allSettled(Array.from(dispatchLifecycleWork.owner)).then(complete);
     } else {
@@ -716,11 +697,12 @@ export function createDispatchReplyOperationCoordinator(
     }
   };
 
-  const turnLedger = createReplyTurnLedger(params.dispatcher);
+  const turnLedger = createReplyTurnLedger(params.dispatcher, {
+    onTerminalDelivered: markTerminalReplyDelivered,
+  });
   return {
     completeDispatchReplyOperation,
-    // Hook-queued payloads must settle through the turn ledger too, or a
-    // hook-delivered visible reply could trigger the no-visible-reply fallback.
+    noteExecRequestOwners,
     dispatchHookDispatcher: createAbortAwareDispatcher({
       dispatcher: {
         ...params.dispatcher,

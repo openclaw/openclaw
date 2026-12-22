@@ -6,11 +6,6 @@ type PermitWaiter = {
   settle: (release: PermitRelease | null) => void;
 };
 
-/**
- * FIFO admission with caller-owned lifetime. Cancellation/deadlines only stop
- * waiting: an acquired permit stays held until its idempotent release is called.
- * acquire returns null on cancellation/expiry; tryAcquire returns null when busy.
- */
 export function createPermitPool(limit: number) {
   let active = 0;
   const waiters: PermitWaiter[] = [];

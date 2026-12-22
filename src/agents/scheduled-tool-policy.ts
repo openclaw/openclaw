@@ -5,20 +5,17 @@ import {
   type CronScheduledToolCallerOrigin,
   type CronScheduledToolPolicy,
 } from "../cron/scheduled-tool-policy.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 
-/** Trusted runtime context for a scheduled run with a server-stamped tool cap. */
 export type ScheduledToolPolicyContext = (
   | Extract<CronScheduledToolPolicy, { mode: "trusted" }>
   | (Extract<CronScheduledToolPolicy, { mode: "account" }> & {
-      /** Missing legacy runtime contexts are treated as unknown and fail closed. */
       ownerOrigin?: CronScheduledToolCallerOrigin;
     })
 ) & {
-  /** Restrict-only policy for the rebuilt exec tool; absence keeps baseline exec. */
   execTarget?: { host: "gateway"; ask?: "always" };
 };
 
-/** Separates a scheduled creator's authorization identity from its delivery route. */
 export function resolveScheduledToolCallerContext(params: {
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   accountId?: string;
@@ -41,9 +38,8 @@ export function resolveScheduledToolCallerContext(params: {
   };
 }
 
-/** Builds scheduled policy context only when both the cap and trusted owner exist. */
 export function resolveScheduledToolPolicyContext(params: {
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   scheduledToolPolicy?: unknown;
   callerOrigin?: unknown;
   execTarget?: unknown;
@@ -53,9 +49,6 @@ export function resolveScheduledToolPolicyContext(params: {
   }
   const rawPolicy = params.scheduledToolPolicy;
   const policyRecord = isRecord(rawPolicy) ? rawPolicy : undefined;
-  // Already-resolved contexts carry context-only fields (ownerOrigin,
-  // execTarget) that the strict persisted-policy normalizer rejects; rebuild
-  // the closed policy shape for both modes before normalizing.
   const policy = normalizeCronScheduledToolPolicy(
     policyRecord?.mode === "account"
       ? {
@@ -71,8 +64,6 @@ export function resolveScheduledToolPolicyContext(params: {
   if (!policy) {
     return undefined;
   }
-  // Accept the persisted `{version: 1, host}` shape and an already-resolved
-  // context's bare `{host}` shape; anything else keeps the baseline (no pin).
   const rawExecTarget = params.execTarget ?? policyRecord?.execTarget;
   const pinned =
     isRecord(rawExecTarget) &&

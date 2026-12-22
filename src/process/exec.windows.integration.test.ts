@@ -22,7 +22,6 @@ import { killProcessTree } from "./kill-tree.js";
 const windows = process.platform === "win32";
 const cliProofEnabled = windows || process.env.OPENCLAW_CLAUDE_CLI_SPAWN_PROOF === "1";
 
-// libuv owns the Job, but no retained handle exposes this foreign descendant's exit.
 async function expectDescendantExit(identity: ProcessIdentity, signal: AbortSignal): Promise<void> {
   while (inspectIdentity(identity) !== "dead") {
     await waitForProcessTick(50, undefined, { signal });
@@ -45,7 +44,6 @@ it.runIf(windows)(
       `const child = spawn(process.execPath, ["-e", ${JSON.stringify(descendantSource)}], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true });`,
       'child.once("message", () => process.stdout.write(String(child.pid) + "\\n"));',
     ].join("\n");
-    // Match the finalization fence; libuv Jobs own only these non-detached Node children.
     const outerSource = [
       'const { spawnSync } = require("node:child_process");',
       `const result = spawnSync(process.execPath, ["-"], { input: ${JSON.stringify(innerSource)}, stdio: ["pipe", "inherit", "pipe"], timeout: 60_000, killSignal: "SIGKILL", encoding: "utf8", windowsHide: true });`,
@@ -81,7 +79,6 @@ it.runIf(windows)(
     } finally {
       controller.abort();
       await pending.catch(() => undefined);
-      // Failed assertions still clean only the exact observed fixture process.
       if (child && inspectIdentity(child) === "live") {
         process.kill(child.pid, "SIGKILL");
         await expectDescendantExit(child, signal);
@@ -126,14 +123,12 @@ it.runIf(windows)(
       expect(inspectIdentity(descendant)).toBe("live");
       expect(() => process.kill(parentPid, 0)).not.toThrow();
 
-      // Unforced taskkill refuses Node; do not depend on its unref'd grace timer.
       killProcessTree(parentPid, { graceMs: 30_000 });
 
       await withinTest(parentClosed, signal);
       await expectDescendantExit(descendant, signal);
       expect(() => process.kill(parentPid, 0)).toThrow();
     } finally {
-      // Use the retained handle, not a reusable PID; libuv owns this Node child.
       parent.kill("SIGKILL");
       parentStdout.destroy();
       await parentClosed;
@@ -155,7 +150,6 @@ describe.runIf(cliProofEnabled)("ordinary Claude CLI executable launch", () => {
   }, 150_000);
   beforeAll(async () => {
     const instance = await createOpenClawTestInstance({ name: "claude-cli-spawn-prepare" });
-    // Reuse CI's built runtime; launcher cases do not own artifact publication.
     try {
       await instance.entrypoint();
     } finally {

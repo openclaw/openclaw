@@ -191,7 +191,6 @@ it("joins notice cleanup and upstream deletion after close prelude", async ({ si
     .spyOn(await import("./server-update-sentinel.js"), "prepareLatestUpdateRestartSentinel")
     .mockResolvedValue(null);
   context.startupModuleRestorers.push(() => sentinel.mockRestore());
-  // Startup tracks the original promise without lending its connection scope to storage.
   const operation = Promise.resolve().then(() =>
     runGatewayStartupObservers({
       registry: createEmptyPluginRegistry(),

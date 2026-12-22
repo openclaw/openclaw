@@ -1,13 +1,40 @@
 import type { CronStoredJob } from "../cron/types.js";
 
-// The declaration (not the job name or prompt) identifies existing built-in conversation Scribes.
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
-export function isKnowledgeScribeScope(value: unknown): value is "conversations" | "memory" {
-  return value === "conversations" || value === "memory";
+export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes";
+export type MemoryScribeSelection = { kind: "memory"; sources: MemoryScribeSource[] };
+
+export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSelection {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("kind" in value) ||
+    value.kind !== "memory" ||
+    !("sources" in value)
+  ) {
+    return false;
+  }
+  const sources = value.sources;
+  return (
+    Object.keys(value).length === 2 &&
+    Array.isArray(sources) &&
+    sources.length > 0 &&
+    sources.length <= 3 &&
+    (!sources.includes("lancedb") || sources.includes("memory-md")) &&
+    sources.every(
+      (source) => source === "memory-md" || source === "lancedb" || source === "daily-notes",
+    ) &&
+    new Set(sources).size === sources.length
+  );
 }
 
-/** Both detached and in-session scheduled runs carry this binding, without altering their cap. */
+export function isKnowledgeScribeScope(
+  value: unknown,
+): value is "conversations" | "memory" | MemoryScribeSelection {
+  return value === "conversations" || value === "memory" || isMemoryScribeSelection(value);
+}
+
 export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload">,
 ) {

@@ -9,7 +9,6 @@ import { hasChannelMessageSender } from "../message/adapter.js";
 import type { AnyChannelPlugin } from "./types.plugin.js";
 import type { ChannelMessageActionAdapter } from "./types.public.js";
 
-/** Configuration-only send fallback; channel-owned action discovery stays authoritative. */
 export function createConfiguredMessageToolDiscoveryAdapter(
   plugin: AnyChannelPlugin,
 ): ChannelMessageActionAdapter | undefined {
@@ -27,8 +26,6 @@ export function createConfiguredMessageToolDiscoveryAdapter(
         return snapshot.configured;
       }
     }
-    // Discovery consumes synchronous config facts, never operational preparation,
-    // credential refresh, account probes, or transport health.
     const account = plugin.config.resolveAccount(cfg, accountId);
     if (!resolveChannelAccountEnabled({ plugin, account, cfg })) {
       return false;
@@ -46,8 +43,6 @@ export function createConfiguredMessageToolDiscoveryAdapter(
         if (typeof result === "boolean") {
           available ||= result;
         } else {
-          // Pending configuration is not route absence in the released sync factory.
-          // Runtime construction awaits its definitive result below.
           available = true;
           void result.catch((error: unknown) =>
             defaultRuntime.error(

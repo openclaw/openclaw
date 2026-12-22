@@ -11,28 +11,25 @@ title: "Network exposure"
 
 ### Bind, port, firewall
 
-The Gateway multiplexes WebSocket + HTTP on one port (default `18789`; config/flags/env: `gateway.port`, `--port`, `OPENCLAW_GATEWAY_PORT`). That HTTP surface includes the Control UI (SPA assets, default base path `/`), and hosted widget documents (`/__openclaw__/canvas`). Widget documents contain agent-authored HTML/JS; treat them as untrusted content when loaded in a normal browser, do not expose them to untrusted networks or users, and do not share their origin with privileged web surfaces.
+The Gateway serves WebSocket and HTTP on one port, `18789` by default. Change it with `gateway.port`, `--port`, or `OPENCLAW_GATEWAY_PORT`. The port also serves the Control UI and agent-written widgets under `/__openclaw__/canvas`. Treat widgets as untrusted content.
 
-`gateway.bind` controls where the Gateway listens:
+`gateway.bind` sets who can connect:
 
-- `"loopback"` (default on regular hosts): only local clients can connect.
-- `"auto"` (default when the setting is omitted in a detected container):
-  resolves to `0.0.0.0` so port forwarding and container-network ingress work.
-  Tailscale Serve/Funnel instead forces loopback.
-- `"lan"`, `"tailnet"`, `"custom"`: make the Gateway reachable by more clients. Only use with gateway auth (shared token/password, or a correctly configured trusted proxy) and a real firewall.
+| Value                                   | Listens on                                                                                                      |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `"loopback"` (default on regular hosts) | This machine only.                                                                                              |
+| `"auto"` (default in containers)        | All interfaces (`0.0.0.0`) in a container, so port forwarding works. Tailscale Serve and Funnel force loopback. |
+| `"lan"`, `"tailnet"`, `"custom"`        | A wider network.                                                                                                |
 
-Non-loopback startup requires configured auth and fails closed without it. The
-standalone image defines no host port publication; actual reachability depends
-on the runtime and network topology. Peers on the same container network and
-hosts with a route to the container address can reach a wildcard listener. Set
-`gateway.bind: "loopback"` explicitly for a loopback-only listener; host
-networking changes what that interface represents.
+Any value other than loopback needs Gateway auth, and the Gateway refuses to start without it. In a container, other containers and hosts that can route to it can connect even if you publish no port. Set `gateway.bind: "loopback"` to prevent that.
 
-Rules of thumb: prefer Tailscale Serve over LAN binds (Serve keeps the Gateway on loopback and Tailscale handles access); if you must bind to LAN, firewall the port to a tight source-IP allowlist rather than port-forwarding broadly; never expose the Gateway unauthenticated on `0.0.0.0`.
+- Prefer Tailscale Serve to a LAN bind.
+- If you must bind to a LAN, limit the port to known source IPs with a firewall. Do not forward it broadly.
+- Never expose an unauthenticated Gateway on `0.0.0.0`.
 
 ### Docker port publishing with UFW
 
-Published container ports (`-p HOST:CONTAINER` or Compose `ports:`) route through Docker's forwarding chains, not only host `INPUT` rules. Enforce rules in `DOCKER-USER` (evaluated before Docker's own accept rules); most modern distros use the `iptables-nft` frontend, which still applies these rules to the nftables backend.
+Published container ports bypass normal UFW rules. Put your rules in the `DOCKER-USER` chain instead:
 
 ```bash
 # /etc/ufw/after.rules (append as its own *filter section)
@@ -51,7 +48,9 @@ Published container ports (`-p HOST:CONTAINER` or Compose `ports:`) route throug
 COMMIT
 ```
 
-IPv6 has separate tables - add a matching policy in `/etc/ufw/after6.rules` if Docker IPv6 is enabled. Avoid hardcoding interface names (`eth0`) since they vary across VPS images (`ens3`, `enp*`, etc.) and a mismatch can silently skip your deny rule.
+If Docker uses IPv6, add matching rules in `/etc/ufw/after6.rules`. Do not name an interface such as `eth0`: if the name is wrong, the deny rule is skipped silently.
+
+Reload and check:
 
 ```bash
 ufw reload
@@ -60,94 +59,74 @@ ip6tables -S DOCKER-USER
 nmap -sT -p 1-65535 <public-ip> --open
 ```
 
-Expected external ports should be only what you intentionally expose (for most setups: SSH + reverse proxy ports).
+Only the ports you meant to expose should be open, usually SSH and your reverse proxy.
 
 ### mDNS/Bonjour discovery
 
-When the bundled `bonjour` plugin is enabled, the Gateway broadcasts presence via mDNS (`_openclaw-gw._tcp`, port 5353) for local device discovery. Full mode includes TXT records that expose operational details: `cliPath` (filesystem path revealing username and install location), `sshPort` (advertises SSH availability), `displayName`/`lanHost` (hostname info). Broadcasting infrastructure details makes LAN reconnaissance easier.
+The `bonjour` plugin announces the Gateway on your local network (`_openclaw-gw._tcp`, port 5353). It starts automatically on macOS and is opt-in elsewhere. Keep it off unless you need LAN discovery.
 
-- Keep Bonjour disabled unless LAN discovery is needed - it auto-starts on macOS hosts and is opt-in elsewhere; direct Gateway URLs, Tailnet, SSH, or wide-area DNS-SD avoid local multicast.
-- **Minimal mode** (default when Bonjour is enabled, recommended for exposed gateways) omits sensitive fields:
+`discovery.mdns.mode` sets what it announces:
 
-  ```json5
-  { discovery: { mdns: { mode: "minimal" } } }
-  ```
+| Value                 | Announces                                                            |
+| --------------------- | -------------------------------------------------------------------- |
+| `"minimal"` (default) | Role, port, and transport. Use this on exposed Gateways.             |
+| `"full"`              | Also the CLI path, which can reveal your username, and the SSH port. |
+| `"off"`               | Nothing.                                                             |
 
-- **Off** suppresses local discovery while keeping the plugin enabled:
-
-  ```json5
-  { discovery: { mdns: { mode: "off" } } }
-  ```
-
-- **Full mode** (opt-in) includes `cliPath` + `sshPort`:
-
-  ```json5
-  { discovery: { mdns: { mode: "full" } } }
-  ```
-
-- Or set `OPENCLAW_DISABLE_BONJOUR=1` to disable mDNS without config changes.
-
-In minimal mode the Gateway broadcasts `role`, `gatewayPort`, `transport` but omits `cliPath`/`sshPort`; apps that need the CLI path can fetch it over the authenticated WebSocket connection instead.
+`OPENCLAW_DISABLE_BONJOUR=1` also turns it off.
 
 ### Gateway WebSocket auth
 
-Gateway auth is required by default - with no valid auth path configured, the Gateway refuses WebSocket connections. Onboarding generates a token by default (even for loopback) so local clients must authenticate.
+Gateway auth is required by default, even on loopback. Onboarding generates a token for you, or run `openclaw doctor --generate-gateway-token`.
 
 ```json5
 { gateway: { auth: { mode: "token", token: "your-token" } } }
 ```
 
-`openclaw doctor --generate-gateway-token` can generate one for you.
+| `gateway.auth.mode` | Use                                                                                            |
+| ------------------- | ---------------------------------------------------------------------------------------------- |
+| `"token"`           | Shared token. Best for most setups.                                                            |
+| `"password"`        | Shared password. Prefer `OPENCLAW_GATEWAY_PASSWORD` to config.                                 |
+| `"trusted-proxy"`   | An identity-aware proxy signs users in. See [Trusted Proxy Auth](/gateway/trusted-proxy-auth). |
+
+Use a strong secret, for example from `openssl rand -hex 32`. Startup rejects blank values, `undefined`, `null`, and published example values. The audit warns below 24 characters.
 
 <Note>
-`gateway.remote.token` and `gateway.remote.password` are client credential sources - they do not protect local WS access by themselves. Local call paths use `gateway.remote.*` only as fallback when `gateway.auth.*` is unset. If `gateway.auth.token` or `gateway.auth.password` is explicitly configured via SecretRef and unresolved, resolution stops with an error instead of falling back to remote credentials.
+`gateway.remote.token` and `gateway.remote.password` are what a client sends. They do not protect this Gateway. Local commands use them only when `gateway.auth.*` is unset. If a SecretRef in `gateway.auth.*` cannot resolve, the command fails instead of using them.
 </Note>
 
-Pin remote TLS with `gateway.remote.tlsFingerprint` when using `wss://`. Plaintext `ws://` is accepted for loopback, private IP literals, `.local`, and Tailnet `*.ts.net` gateway URLs; for other trusted private-DNS names, set `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1` on the client process as break-glass (process environment only, not an `openclaw.json` key). Mobile pairing and Android manual/scanned gateway routes are stricter: cleartext only for loopback, while private-LAN, link-local, `.local`, and dotless hostnames must use TLS unless you explicitly opt into the trusted private-network cleartext path.
+**Remote TLS.** Pin the certificate of a `wss://` Gateway with `gateway.remote.tlsFingerprint`. Plain `ws://` works for loopback, private IP addresses, `.local`, and `*.ts.net`. For another trusted private name, set `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1` on the client process. Mobile apps need TLS for everything except loopback, unless you opt in to unencrypted private networks.
 
-Device pairing is auto-approved for eligible local connections after Gateway authentication and device-identity checks. Besides direct loopback and narrow shared-secret backend helper flows, a Control UI browser in WebChat mode can qualify through a private or loopback TCP peer (including CGNAT) when both `Host` and `Origin` name loopback hosts, no forwarded/proxy headers are present, and shared token/password authentication succeeds. This includes Docker-published ports reached through `localhost`; a private peer address alone does not qualify. Eligible local scope upgrades also require local-grade authentication (`none`, the shared token, or the shared password), rather than a stored device token. Set `gateway.nodes.pairing.autoApproveLocal: false` to require explicit local pairing and access-upgrade approval. See [Control UI pairing](/web/control-ui/connect-and-pair#device-pairing-first-connection).
+**Device pairing.** New devices need approval. A browser or app on the Gateway host is approved automatically after it authenticates, including through a Docker port on `localhost`. LAN and tailnet connections, and connections through a proxy, are not. To require approval for local devices too, set `gateway.nodes.pairing.autoApproveLocal: false`. See [Control UI pairing](/web/control-ui/connect-and-pair#device-pairing-first-connection) and [Gateway pairing](/gateway/pairing).
 
-Other Tailnet and LAN connects, including same-host connections to a tailnet address, are treated as remote and still need approval. A resolved `tailnet` address or `custom` address other than `127.0.0.1` or `0.0.0.0` adds a separate `127.0.0.1` listener; connections to that local listener receive loopback semantics. Forwarded-header evidence on a loopback request disqualifies loopback locality; metadata-upgrade auto-approval is scoped narrowly. See [Gateway pairing](/gateway/pairing).
+#### Rotate the token or password
 
-Auth modes:
-
-- `"token"`: shared bearer token (recommended for most setups).
-- `"password"`: prefer setting via `OPENCLAW_GATEWAY_PASSWORD`.
-- `"trusted-proxy"`: trust an identity-aware reverse proxy to authenticate users and pass identity via headers. See [Trusted Proxy Auth](/gateway/trusted-proxy-auth).
-
-Gateway startup rejects blank tokens and passwords, the literal strings `undefined` and `null`, and published example placeholders. Generate a real secret (for example, `openssl rand -hex 32`) and update the selected credential or its external source. `openclaw security audit` flags blank/nullish values as critical and warns when the selected token or password has fewer than 24 characters.
-
-Rotation checklist (token/password): generate/set a new secret (`gateway.auth.token` or `gateway.auth.password`); update remote clients (`gateway.remote.token`/`.password`); verify the old credentials no longer work. Configured token/password rotation hot-applies only when the effective auth mode stays the same; set `gateway.auth.mode` explicitly for SecretRef credentials. Auth-mode changes require a Gateway restart. Changes to process environment credentials such as `OPENCLAW_GATEWAY_PASSWORD` also require restarting the Gateway (or its supervising macOS app) with the updated environment. See [Config hot reload](/gateway/configuration#config-hot-reload).
+1. Set a new `gateway.auth.token` or `gateway.auth.password`. It applies without a restart if the auth mode stays the same. For a SecretRef, set `gateway.auth.mode` explicitly.
+2. Restart the Gateway if you changed the auth mode or an environment variable such as `OPENCLAW_GATEWAY_PASSWORD`.
+3. Update `gateway.remote.token` or `gateway.remote.password` on remote clients.
+4. Check that the old secret no longer works.
+5. Review [`openclaw devices list`](/cli/devices) and [`openclaw nodes list`](/cli/nodes#status). Paired CLI and node tokens keep working after a rotation. Browser tokens created with the old secret are revoked.
+6. Remove unknown devices with `openclaw devices remove <deviceId>`, or only a node role with `openclaw nodes remove --node <id>`. `openclaw devices clear --yes` removes all pairings, including trusted ones.
 
 ### Tailscale Serve identity headers
 
-When `gateway.auth.allowTailscale` is `true` (default for Serve), OpenClaw accepts the Tailscale Serve identity header `tailscale-user-login` for Control UI/WebSocket authentication. It verifies identity by resolving the `x-forwarded-for` address through the local Tailscale daemon (`tailscale whois`) and matching it to the header. This only triggers on OpenClaw's dedicated managed-Tailscale listener and requires `x-forwarded-for`, `x-forwarded-proto`, and `x-forwarded-host`; headers on the ordinary Gateway listener do not establish Serve provenance or tokenless auth. For this async check, failed attempts for the same `{scope, ip}` are serialized before the limiter records the failure, so concurrent bad retries from one Serve client can lock out the second attempt immediately.
+With Tailscale Serve and `gateway.auth.allowTailscale: true` (the default with token auth), people on your tailnet can open the Control UI without a token. OpenClaw checks their identity with Tailscale. HTTP API endpoints such as `/v1/*`, `/tools/invoke`, and `/api/channels/*` still need Gateway auth.
 
-HTTP API endpoints (`/v1/*`, `/tools/invoke`, `/api/channels/*`) do not use Tailscale identity-header auth - they follow the gateway's configured HTTP auth mode.
+This trusts every process on the Gateway host. If untrusted code may run there, set `allowTailscale: false`.
 
-Gateway HTTP bearer auth is effectively all-or-nothing operator access. Credentials that can call `/v1/chat/completions`, `/v1/responses`, plugin routes such as `/api/v1/admin/rpc`, or `/api/channels/*` are full-access operator secrets for that gateway: shared-secret bearer auth restores the full default operator scopes (`operator.admin`, `operator.approvals`, `operator.pairing`, `operator.read`, `operator.talk.secrets`, `operator.write`) and owner semantics for agent turns, and narrower `x-openclaw-scopes` values do not reduce that shared-secret path. Per-request scope semantics only apply when the request comes from an identity-bearing mode (trusted proxy auth) or an explicitly no-auth private ingress; in those modes, omitting `x-openclaw-scopes` falls back to the normal operator default scope set, and owner-level headers like `x-openclaw-model` require `operator.admin` when scopes are narrowed. `/tools/invoke` and HTTP session history endpoints follow the same shared-secret rule. Do not share these credentials with untrusted callers; prefer separate gateways per trust boundary.
+See [Tailscale](/gateway/tailscale#tailscale-identity-headers-serve-only) for the full rules, including [Serve or Funnel routes you manage yourself](/gateway/tailscale#externally-managed-serve-and-funnel).
 
-Tokenless Serve auth assumes the gateway host itself is trusted - it is not protection against hostile same-host processes. If untrusted local code may run on the gateway host, disable `allowTailscale` and require explicit shared-secret auth (`token` or `password`).
+### HTTP API credentials
 
-An externally managed Tailscale Serve or Funnel route may forward these headers to the ordinary listener only through an explicitly configured `gateway.trustedProxies` source with a valid non-loopback forwarded client address. OpenClaw treats that request as generic proxy ingress: the configured gateway auth applies, `allowTailscale` grants nothing, and no WhoIs lookup runs. Gateway-protected routes reject external Funnel ingress when auth mode is `none`; aggregate health, readiness, and startup checks keep their bounded unauthenticated responses. See [Tailscale](/gateway/tailscale#externally-managed-serve-and-funnel), [Health and readiness](/gateway/health), and [Trusted Proxy Auth](/gateway/trusted-proxy-auth).
+<Warning>
+A Gateway token or password gives full operator access. It works on `/v1/chat/completions`, `/v1/responses`, `/tools/invoke`, session history, and plugin routes, and `x-openclaw-scopes` does not narrow it. Never give it to an untrusted caller.
+</Warning>
 
-See [Tailscale](/gateway/tailscale) and [Web overview](/web).
+`x-openclaw-scopes` applies only with trusted-proxy auth, or with `mode: "none"` on a private network. See [Operator scopes](/gateway/operator-scopes).
 
 ### Reverse proxy configuration
 
-Set `gateway.trustedProxies` for proper forwarded-client IP handling behind nginx/Caddy/Traefik/etc. When the Gateway detects proxy headers from an address **not** in `trustedProxies`, it will not treat the connection as local; if gateway auth is disabled, that connection is rejected. This prevents proxied connections from appearing to come from localhost and receiving automatic trust.
-
-With token or password auth, an unconfigured same-host loopback proxy is
-rejected on Gateway-authenticated routes because OpenClaw cannot attribute its
-forwarded client headers. HTTP requests receive `403` with
-`proxy_attribution_required`; WebSocket auth fails with guidance to configure
-`gateway.trustedProxies`. Plugin-authenticated webhook routes retain their own
-signature or credential checks and ignore untrusted forwarded claims.
-Configure `trustedProxies` narrowly and make the proxy overwrite or safely
-rebuild forwarded headers; see [Rate
-limiting](/gateway/security/rate-limiting#unconfigured-same-host-reverse-proxies).
-
-`trustedProxies` also feeds `gateway.auth.mode: "trusted-proxy"`, which is stricter: it rejects loopback-source proxies by default. Same-host loopback reverse proxies can use `trustedProxies` for local-client detection and forwarded-IP handling, but can only satisfy `trusted-proxy` auth mode when `gateway.auth.trustedProxy.allowLoopback = true`; otherwise use token/password auth.
+Set `gateway.trustedProxies` when the Gateway is behind nginx, Caddy, Traefik, or another proxy. Without it, a proxy on the same host fails: HTTP returns `403` with `proxy_attribution_required`, and WebSocket auth fails with the same advice. Webhooks that use their own signature still work.
 
 ```yaml
 gateway:
@@ -159,7 +138,7 @@ gateway:
     password: ${OPENCLAW_GATEWAY_PASSWORD}
 ```
 
-When `trustedProxies` is set, the Gateway uses `X-Forwarded-For` to determine client IP; `X-Real-IP` is ignored unless `gateway.allowRealIpFallback: true` is explicitly set. Check that your proxy **overwrites** `X-Forwarded-For`/`X-Real-IP` rather than appending to them:
+The Gateway then reads the client IP from `X-Forwarded-For`. It uses `X-Real-IP` only when `gateway.allowRealIpFallback: true`. Your proxy must **overwrite** these headers, not append to them:
 
 ```nginx
 # good
@@ -170,56 +149,38 @@ proxy_set_header X-Real-IP $remote_addr;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
 
-Trusted proxy headers do not make node device pairing automatically trusted - `gateway.nodes.pairing.autoApproveCidrs` is a separate, disabled-by-default operator policy, and loopback-source trusted-proxy header paths stay excluded from node auto-approval even when loopback trusted-proxy auth is enabled (because local callers can forge those headers).
+List only your proxy's address. Trusting a proxy does not approve node devices; `gateway.nodes.pairing.autoApproveCidrs` controls that and is off by default.
+
+To let the proxy sign users in, use [Trusted Proxy Auth](/gateway/trusted-proxy-auth). A proxy on the same host then also needs `gateway.auth.trustedProxy.allowLoopback = true`.
 
 ### Plugin remote Control UI ingress
 
-A trusted plugin such as [MCP Relay](/plugins/mcp-relay) can expose the
-[remote Control UI ingress](/plugins/sdk-gateway-ingress). Each grant is bound to
-the shared owner on a token or password Gateway without `gateway.roles`, or to a
-verified person on a Cloudflare Access trusted-proxy Gateway with roles. The
-plugin must authenticate the browser as its locally approved grant holder before
-forwarding any request or socket. Core treats the live handle like a trusted
-proxy: a browser with a signed device identity connects as an operator, with
-scopes limited to the grant's ceiling intersected with the principal's current
-authority. No reusable device token is issued. Shared Gateway secrets, bootstrap
-credentials, device-less connections, non-operator roles, and scopes above the
-ceiling are refused.
+A trusted plugin such as [MCP Relay](/plugins/mcp-relay) can give one person remote access to the Control UI. Access is limited to the scopes in the grant and to what that person may already do. It works on a token or password Gateway without `gateway.roles`, or on a Cloudflare Access Gateway with roles.
 
-The browser appears in **Devices** and `openclaw devices list` as a paired-device
-row kept for visibility and key checks. It holds no bearer credential that works
-on the Gateway's direct listener; every reconnect is admitted by the live grant.
-Revoke the plugin grant to end delegated access. Revocation closes the ingress
-path and its retained work without deleting the paired-device row.
+The browser appears in **Devices** and `openclaw devices list`, but it cannot connect to the Gateway directly. To end access, revoke the plugin's grant. The device entry stays in the list. Plugin authors: see [Remote Control UI ingress](/plugins/sdk-gateway-ingress).
 
 ### HSTS and origin notes
 
-- OpenClaw's gateway is local/loopback first. If you terminate TLS at a reverse proxy, set HSTS there.
-- If the gateway itself terminates HTTPS, `gateway.http.securityHeaders.strictTransportSecurity` emits the HSTS header from OpenClaw responses.
-- Non-loopback Control UI deployments need configured browser origins: omit `gateway.controlUi.allowedOrigins` to use `gateway.publicOrigin`, or set an explicit list. An explicit list replaces the default; `allowedOrigins: ["*"]` allows every browser origin and should be avoided outside tightly controlled local testing.
-- With the loopback exemption enabled, a local CLI using bearer credentials can authenticate without an IP lockout. Wrong bearer credentials incur a bounded progressive delay with one timer per key. Successful authentication resets the matching credential-class history. This raises the cost of repeated guessing from one loopback source; it is not a defense against an attacker who can already open many parallel loopback connections, because credentials are compared before the failure response is delayed. Loopback reachability is a trust boundary in its own right - see [Node pairing](/gateway/pairing#silent-local-pairing).
-- Assistant media URL credentials enforce a lockout on loopback. See [Authentication attempts](/gateway/security/rate-limiting#authentication-attempts-pre-auth).
-- Browser-origin WebSocket auth failures on loopback are still rate-limited even with the general loopback exemption enabled, but the lockout key is scoped per normalized `Origin` value instead of one shared localhost bucket.
-- `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true` enables Host-header origin fallback mode; treat it as a dangerous operator-selected policy.
-- Treat DNS rebinding and proxy-host header behavior as deployment hardening concerns; keep `trustedProxies` tight and avoid exposing the gateway directly to the public internet.
-- Detailed deployment guidance: [Trusted Proxy Auth](/gateway/trusted-proxy-auth#tls-termination-and-hsts).
+- If a reverse proxy handles TLS, set HSTS there. If the Gateway serves HTTPS itself, set `gateway.http.securityHeaders.strictTransportSecurity`. See [TLS and HSTS](/gateway/trusted-proxy-auth#tls-termination-and-hsts).
+- A Control UI outside loopback needs an allowed browser origin. Set `gateway.publicOrigin`, or list origins in `gateway.controlUi.allowedOrigins`, which replaces the default. Avoid `["*"]`.
+- `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true` trusts the `Host` header instead. This weakens protection against DNS rebinding.
+- Assistant media does not accept credentials in the URL. Use a bearer header or a media ticket. See [Assistant media route auth](/web/control-ui/security-model#assistant-media-route-auth).
+- Loopback clients are not locked out after failed logins, but browser pages are. See [Rate limiting](/gateway/security/rate-limiting).
 
 ### Control UI over HTTP
 
-The Control UI generates device identity with pure-JS Ed25519, so pairing works on any origin, including plain HTTP.
+The Control UI can pair over plain HTTP, but HTTP exposes the page and your shared secret to anyone on the network path. Use HTTPS, for example with Tailscale Serve.
 
-- Token/password auth does not replace browser device identity: HTTP browsers still pair with a signed device key, which never crosses the wire. Prefer HTTPS (for example, Tailscale Serve) — plaintext transport still exposes the page and the shared secret to on-path attackers.
-- `gateway.controlUi.dangerouslyDisableDeviceAuth`: retired break-glass input, now fully inert. Control UI browsers pair through the normal device flow; `openclaw doctor --fix` removes the legacy key.
-- Separately, successful `gateway.auth.mode: "trusted-proxy"` authentication can admit **operator** Control UI sessions without device identity when the browser cannot supply one. Browsers that can mint an identity (any origin, including plain HTTP) follow the normal pairing flow instead — automatic with `deviceAutoApprove`, otherwise a one-time approval. This does not extend to node-role Control UI sessions.
+- A token or password does not replace pairing. Each browser still pairs once.
+- With trusted-proxy auth, a browser that cannot create a device identity can still connect as an operator. See [Control UI pairing behavior](/gateway/trusted-proxy-auth#control-ui-pairing-behavior).
 
 ### Insecure/dangerous flags
 
-`openclaw security audit` raises `config.insecure_or_dangerous_flags` for each enabled known insecure/dangerous debug switch (one finding per flag). Keep these unset in production. If audit suppressions are configured, `security.audit.suppressions.active` stays in the active output even when matching findings move to `suppressedFindings`.
+Keep these flags unset in production. `openclaw security audit` reports each one that is on as `config.insecure_or_dangerous_flags`.
 
 <AccordionGroup>
   <Accordion title="Flags tracked by the audit today">
     - `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true`
-    - `security.audit.suppressions configured (<count>)`
     - `hooks.gmail.allowUnsafeExternalContent=true`
     - `hooks.mappings[<index>].allowUnsafeExternalContent=true`
     - `tools.exec.applyPatch.workspaceOnly=false`

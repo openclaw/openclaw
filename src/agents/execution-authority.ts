@@ -4,7 +4,6 @@ import { getTrustedToolPolicyMatcherScope } from "../plugins/trusted-tool-policy
 import type { ResolvedExecDefaults } from "./exec-defaults.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
-/** Only the surviving core executor can establish the Gateway-owned execution path. */
 export function resolveGatewayExecAuthority(
   options: { unverifiedExecutionPolicy?: true } | undefined,
   coreTools: readonly AnyAgentTool[],
@@ -16,7 +15,6 @@ export function resolveGatewayExecAuthority(
     : undefined;
 }
 
-/** Settings and catalogs cannot certify an executor controlled by another policy engine. */
 export function hasUnrestrictedGatewayExecution(params: {
   execAuthority: "gateway-host" | undefined;
   execPolicy: Pick<ResolvedExecDefaults, "effectiveHost" | "security" | "ask">;
@@ -34,15 +32,17 @@ export function hasUnrestrictedGatewayExecution(params: {
   );
 }
 
-function hasGatewayExecPolicyGate(): boolean {
+export function hasGatewayExecPolicyGate(): boolean {
+  return hasGatewayToolPolicyGate("exec");
+}
+
+export function hasGatewayToolPolicyGate(toolName: string): boolean {
   const registry = getGlobalHookRunnerRegistry();
   if (!registry) {
     return false;
   }
-  // Use the execution owners' matcher semantics. An applicable callback may deny,
-  // constrain, or require approval even when exec's own policy is full/off.
   return [
     getToolHookMatcherScope(registry, "before_tool_call"),
     getTrustedToolPolicyMatcherScope(registry),
-  ].some((scope) => scope?.matchAll || scope?.toolNames.includes("exec"));
+  ].some((scope) => scope?.matchAll || scope?.toolNames.includes(toolName));
 }

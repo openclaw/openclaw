@@ -64,20 +64,15 @@ export function startChannelHealthMonitor(params: {
           continue;
         }
         for (const accountId of Object.keys(accounts)) {
-          // A replacement monitor owns future accounts. The retired monitor may
-          // only finish the restart it had already begun.
           if (stopped) {
             return;
           }
-          // Earlier account teardown can yield long enough for a later account
-          // to recover. The first snapshot enumerates only; admission uses live facts.
           const current = channelManager.getRuntimeSnapshot({ channelId });
           const status = current.channelAccounts[channelId]?.[accountId];
           const now = scheduler.now();
           if (!status || current.reloadingChannels?.has(channelId)) {
             continue;
           }
-          // Status also exposes unlisted lifetimes; automatic recovery keeps its configured scope.
           if (!channelManager.isAccountListed(channelId, accountId)) {
             continue;
           }
@@ -116,10 +111,6 @@ export function startChannelHealthMonitor(params: {
             );
             continue;
           }
-          // The channel supervisor owns the account while its own backoff restart
-          // is in flight. Restarting here cannot start anything (the supervisor
-          // still holds the account task) and only resets the attempt ladder, so
-          // a crash-looping channel would never reach its give-up terminal state.
           if (channelManager.isAutoRestartScheduled(channelId, accountId)) {
             continue;
           }
@@ -145,8 +136,6 @@ export function startChannelHealthMonitor(params: {
               await restart?.(() => !abandonInFlightRestart);
               continue;
             }
-            // Shutdown owns channel teardown, so a stop that completes after the
-            // shutdown handoff must not resurrect the channel.
             if (abandonInFlightRestart) {
               return;
             }
@@ -188,8 +177,6 @@ export function startChannelHealthMonitor(params: {
       return;
     }
     if (!(await settlesWithin(check, CHANNEL_HEALTH_MONITOR_HANDOFF_TIMEOUT_MS))) {
-      // A late provider stop must not block lifecycle ownership or restart after
-      // the replacement/shutdown handoff has already continued.
       shutdown();
       log.warn(
         `health-monitor handoff exceeded ${CHANNEL_HEALTH_MONITOR_HANDOFF_TIMEOUT_MS}ms; abandoning delayed restart`,

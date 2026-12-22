@@ -72,7 +72,6 @@ function installStreamingReplyProbe() {
       return Reflect.apply(target, receiver, args);
     },
   });
-  // Observe existing owners from their registration, without a production probe seam.
   const OriginalWeakMap = window.WeakMap;
   type PaneState = Pick<ToolStreamHost, "chatReasoning" | "toolStreamById">;
   const paneOwners = new OriginalWeakMap<HTMLElement, object>();
@@ -205,14 +204,11 @@ function installStreamingReplyProbe() {
           const source: string = payload.message.content[0].text;
           const boundary = source.lastIndexOf("\n\n");
           const tail = source.slice(boundary < 0 ? 0 : boundary + 2);
-          // Plain paragraphs have no hidden destinations or formatting delimiters.
           if (/^[A-Za-z][A-Za-z\d .,;:'!-]{8,}$/u.test(tail)) {
             const expected = tail.trimEnd();
             const sample = current;
             queueMicrotask(() =>
               requestAnimationFrame(() => {
-                // rAF precedes ResizeObserver-driven follow. Sample after layout,
-                // at this frame's pre-paint boundary rather than before its scroll writes.
                 const painted = new OriginalResizeObserver(() => {
                   painted.disconnect();
                   const bubble = paneFor(payload.sessionKey)?.querySelector(

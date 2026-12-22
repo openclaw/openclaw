@@ -110,7 +110,6 @@ function webLoginHandler<
     const invalidRequest = (message: string) =>
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
     try {
-      // Only a refusal before channel or credential work begins can be retried automatically.
       if (gatewayMethod === "loginWithQrStart" && !context.isConfigReloadSettled()) {
         respondSetupAdmissionBusy(respond);
         return;
@@ -142,7 +141,6 @@ function webLoginHandler<
         );
         return;
       }
-      // Preserve single-account providers' omitted-ID credential profile selection.
       const lifecycleAccountId =
         requestedAccountId ?? resolveChannelDefaultAccountId({ plugin: provider, cfg, accountIds });
       const assertCredentialPersistenceCurrent = () => {
@@ -211,7 +209,6 @@ export const webHandlers: GatewayRequestHandlers = {
         await context.stopChannel(provider.id, lifecycleAccountId);
       }
       const stoppedForLogin = stoppedBeforeLogin || stoppedAfterQrTakeover;
-      // A failed start without a QR code must also restore the running account.
       if (stoppedForLogin && (result.connected || (wasRunning && !result.qrDataUrl))) {
         assertCredentialPersistenceCurrent();
         await context.startChannel(provider.id, lifecycleAccountId);

@@ -394,7 +394,6 @@ it("reloads named query grants without promoting repository-only or malformed ma
   expect(widgets.find((widget) => widget.name === "legacy")?.declared).toEqual({
     tools: ["github.actions.runs:owner/repo"],
   });
-  // Persisted unknown selectors must lose the whole grant instead of being dropped.
   openOpenClawAgentDatabase(board.options)
     .db.prepare(
       "UPDATE board_widgets SET manifest = json_set(manifest, '$.queries[0].params.page', 2) WHERE name = ? AND session_key = ?",

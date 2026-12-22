@@ -6,8 +6,6 @@ vi.mock("./host.js", () => {
   throw new Error("Transcript normalization must not load the transport host");
 });
 
-// The host installs this transform as its default. Calling back into the host
-// through media inspection creates a cycle and couples their compiler inputs.
 describe("host-independent transcript normalization", () => {
   it("omits only images with inline bytes for a text-only model", () => {
     const model: Model<"openai-completions"> = {

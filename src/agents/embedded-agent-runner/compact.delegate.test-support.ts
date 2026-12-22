@@ -53,7 +53,6 @@ export async function createDelegateCompactionFixture(
   };
   const configuredStore = join(workspaceDir, "configured", "openclaw-agent.sqlite");
   accessor.replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
-  // The same physical id in another store must not redirect partial-target resolution.
   const decoy = { ...target, storePath: configuredStore };
   accessor.replaceSessionEntrySync(decoy, { sessionId: target.sessionId, updatedAt: 1 });
   const decoyManager = sessions.SessionManager.open(decoy, workspaceDir);
@@ -62,8 +61,6 @@ export async function createDelegateCompactionFixture(
   const sessionManager = sessions.SessionManager.open(target, workspaceDir);
   await sessionManager.appendModelChange(model.provider, model.id);
   await sessionManager.appendThinkingLevelChange("off");
-  // A long-lived session keeps its id across resets, so the archive behind the
-  // latest reset stays in the same transcript and must not be hydrated to compact.
   for (let index = 0; index < (options.archivedTurns ?? 0); index += 1) {
     await sessionManager.appendMessageAsync({
       role: "user",

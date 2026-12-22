@@ -19,6 +19,7 @@ import {
   loadReplyMediaPathsRuntime,
   loadRouteReplyRuntime,
 } from "./dispatch-from-config.runtime-loaders.js";
+import { resolveRoutedReplyDeliveryOutcome } from "./reply-dispatch-outcome.js";
 import type { ReplyDispatchKind, ReplyDispatchOperation } from "./reply-dispatcher.types.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
 import {
@@ -26,6 +27,7 @@ import {
   resolveReplyDeliveryAccountId,
   resolveReplyToMode,
 } from "./reply-threading.js";
+import { captureInboundRequesterOrigin } from "./reply-tool-authority-inbound.js";
 import type { ResponsePrefixContext } from "./response-prefix-template.js";
 import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
@@ -50,8 +52,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     turnLedger,
   } = state;
   const assertPreparationCurrent = () => state.getPreDispatchAbortSignal()?.throwIfAborted();
-  // Delivery uses the current parent fields after gather's runtime preparation.
-  // A session without a parent cannot need the ACP child-delivery restriction.
   const suppressAcpChildUserDelivery = sessionStoreEntry.sessionKey
     ? await withAcpSessionEntryRead(
         {
@@ -116,8 +116,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     shouldSuppressTyping,
   } = resolveRouting(routeReplyRuntime?.isRoutableChannel ?? (() => false));
   const routeReplyTo = replyRoute.to;
-  // Durable intent identifies an outbound write; it never authorizes a new
-  // destination or bypasses private-webchat and parent-owned-session fences.
   const canRouteDurableBlockReply = Boolean(
     !suppressAcpChildUserDelivery &&
     !isInternalWebchatTurn &&
@@ -141,8 +139,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       accountId: replyRoute.accountId,
     };
     const replyOperation = getDispatchReplyOperation();
-    // Provider fallbacks can outlive the default lease, but remain bounded by
-    // the same hard no-progress ceiling used for stale run takeover.
     const finishFinalizationWork = replyOperation
       ? beginReplyOperationFinalizationWork(replyOperation, RUN_STALE_TAKEOVER_MS)
       : undefined;
@@ -186,13 +182,7 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
         workspaceDir: state.workspaceDir,
         messageProvider: deliveryChannel,
         accountId: replyContextAccountId,
-        groupId,
-        groupChannel: ctx.GroupChannel,
-        groupSpace: ctx.GroupSpace,
-        requesterSenderId: ctx.SenderId,
-        requesterSenderName: ctx.SenderName,
-        requesterSenderUsername: ctx.SenderUsername,
-        requesterSenderE164: ctx.SenderE164,
+        requesterOrigin: captureInboundRequesterOrigin(ctx),
       });
     }
     return await normalizeReplyMediaPaths(payload);
@@ -226,9 +216,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       return null;
     }
     markInboundDedupeReplayUnsafe();
-    // Outbound session.key must match the session key used by the agent
-    // runtime that produced this payload, so agent_end and message delivery
-    // hooks expose the same canonical key for native command redirects.
     const agentRuntimeSessionKey =
       options?.sessionKey ??
       (ctx.CommandSource === "native"
@@ -266,8 +253,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       operation.kind === "prepared"
         ? await runtime.routePreparedReply({ ...routeParams, plan: operation.plan })
         : await runtime.routeReply({ ...routeParams, payload });
-    // Routed sends settle here: the transport result is the settlement. This is
-    // the single routed choke point, so every routed lane feeds the turn ledger.
     turnLedger.recordRoutedDelivery(options?.kind ?? "final", payload, result);
     if (result.delivered && !result.ambiguous) {
       state.getDispatchReplyOperation()?.watchdog.progress("finalization", "reply:routed_delivery");
@@ -280,8 +265,9 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     options?: Parameters<typeof routeReplyOperationToOriginating>[1],
   ) => routeReplyOperationToOriginating({ kind: "raw", payload }, options);
 
-  const isRoutedReplyDelivered = (result: { delivered: boolean; ambiguous?: boolean }) =>
-    result.delivered && result.ambiguous !== true;
+  const isRoutedReplyDelivered = (
+    result: Parameters<typeof resolveRoutedReplyDeliveryOutcome>[0],
+  ) => resolveRoutedReplyDeliveryOutcome(result) === "delivered";
 
   const sendReplyOperationAsync = async (
     operation: ReplyDispatchOperation,
@@ -325,8 +311,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     mode: "additive" | "terminal",
     transcriptOwner?: PluginBindingTranscriptOwner,
   ): Promise<boolean> => {
-    // Metadata is delivery-specific. Keep it off the plugin-owned payload so a
-    // reused reply object cannot carry a stale transcript owner into a later turn.
     const bindingPayload = setReplyPayloadMetadata(
       copyReplyPayloadMetadata(payload, { ...payload }),
       {

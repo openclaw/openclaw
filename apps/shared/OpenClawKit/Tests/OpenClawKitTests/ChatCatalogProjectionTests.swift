@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import OpenClawChatUI
 
-private struct CatalogProjectionTransport: OpenClawChatTransport {
+private struct CatalogProjectionTransport: ChatTransportStub {
     var catalog = OpenClawChatModelCatalogSnapshot(choices: [], availabilityIsSessionScoped: false)
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
@@ -14,14 +14,6 @@ private struct CatalogProjectionTransport: OpenClawChatTransport {
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         .init(runId: idempotencyKey, status: "started")
-    }
-
-    func requestHealth(timeoutMs: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 
     func loadModelCatalog(sessionKey _: String, agentID _: String?) async throws -> OpenClawChatModelCatalogSnapshot {

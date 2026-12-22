@@ -144,7 +144,7 @@ describe("outbound policy helpers", () => {
     ).not.toThrow();
   });
 
-  it.each(["edit", "thread-create"] as const)(
+  it.each(["edit", "thread-create", "sticker"] as const)(
     "does not reinterpret an ignored threadId for %s",
     (action) => {
       expectCrossContextPolicyResult("allow", {

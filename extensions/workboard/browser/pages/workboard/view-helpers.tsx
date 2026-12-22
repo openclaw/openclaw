@@ -40,7 +40,7 @@ export type WorkboardProps = {
   heading?: JSX.Element;
   scopeControl?: () => JSX.Element;
   revision?: number;
-  pageError?: string | null;
+  initialError?: string;
   overlayOpen?: boolean;
   presented?: boolean;
   detailBoardAutomation?: BoardAutomationState;
@@ -53,6 +53,9 @@ export type WorkboardProps = {
   agentsList: WorkboardAgentsList | null;
   defaultAgentId?: string | null;
   sessions: ReadonlyMap<string, GatewaySessionRow>;
+  draftSessions?: readonly GatewaySessionRow[];
+  directoryError?: string | null;
+  onRetryDirectory?: () => void;
   sessionResolution?: WorkboardSessionResolution;
   scopeAgentId?: string | null;
   onClearAgentScope?: () => void;
@@ -200,13 +203,6 @@ export function refreshStatusLabel(state: WorkboardUiState) {
   return state.lastRefreshError ? t("workboard.refreshError") : "";
 }
 
-export function workboardErrorMessage(
-  state: Pick<WorkboardUiState, "error" | "lastRefreshError">,
-  pageError?: string | null,
-) {
-  return state.error ?? pageError ?? state.lastRefreshError;
-}
-
 export function canMutate(workboard: WorkboardProps): boolean {
   return workboard.canWrite !== false && workboardMutationsReady(getWorkboardState(workboard.host));
 }
@@ -226,8 +222,6 @@ export function formatEventLabel(event: WorkboardEvent): string {
 }
 
 export function matchesCardQuery(card: WorkboardCard, search: string): boolean {
-  // Normalize comparison text only; card labels/notes/diagnostics are user/agent-writable
-  // and may be NFD (e.g. from mobile IME), which would fail to match NFC storage text.
   const query = search.trim().toLowerCase().normalize("NFC");
   if (!query) {
     return true;
@@ -330,21 +324,26 @@ export function isWorkboardSessionChoice(
   return !/(^|:)heartbeat(:|$)/.test(raw);
 }
 
-// The roster names sessions the operator can see; the open board names sessions it already shows.
 export function workboardScopeSessionChoices(
   boardSessions: Readonly<WorkboardSessionsBoardRead["sessions"]> | undefined,
-  roster: readonly GatewaySessionRow[],
+  ...rosters: (readonly GatewaySessionRow[])[]
 ) {
   const choices = new Map<string, string>();
   for (const session of boardSessions ?? []) {
     choices.set(session.key, session.label || session.derivedTitle || session.key);
   }
-  for (const session of roster) {
-    if (isWorkboardSessionChoice(session, false)) {
-      choices.set(
-        session.key,
-        session.displayName || session.label || choices.get(session.key) || session.key,
-      );
+  for (const roster of rosters) {
+    for (const session of roster) {
+      if (isWorkboardSessionChoice(session, false)) {
+        choices.set(
+          session.key,
+          session.displayName ||
+            session.label ||
+            session.derivedTitle ||
+            choices.get(session.key) ||
+            session.key,
+        );
+      }
     }
   }
   return [...choices].map(([key, label]) => ({ key, label }));

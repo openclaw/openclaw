@@ -44,7 +44,7 @@ Options:
   -Help                   Show this help
 
 Support: https://community.openclaw.ai/
-FAQ: https://docs.openclaw.ai/start/faq
+FAQ: https://docs.openclaw.ai/help/faq
 "@ | Write-Output
     return
 }
@@ -445,11 +445,19 @@ process.stdout.write(JSON.stringify(result));
             ) {
                 Write-Host "[OK] Node.js $nodeVersion found" -ForegroundColor Green
                 $release = [version]([regex]::Match($nodeVersion, '\d+\.\d+\.\d+').Value)
-                if (-not $script:NodeSecurityWarningPrinted -and (
-                    ($release.Major -eq 24 -and $release -lt [version]'24.22.1') -or
-                    ($release.Major -eq 26 -and $release -lt [version]'26.12.1')
-                )) {
-                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion may trust TLS certificates signed with keys compromised in the October 2026 eMudhra incident. Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+. Continuing with this compatible runtime.")
+                $affectedAlpha = $nodeVersion -cmatch '^v?27\.0\.0-alpha\.0\.[0-3]\.\d+(\+|$)'
+                $risk = ""
+                $upgrade = "Node 24.24.0+ on the 24.x line or Node 26.15.1+"
+                if ($release.Major -eq 24 -and $release -lt [version]'24.24.0') {
+                    $risk = "misses the December 9, 2026 Node.js security fixes"
+                } elseif ($affectedAlpha -or ($release.Major -eq 26 -and $release -lt [version]'26.15.1')) {
+                    $risk = "is affected by critical JSON.parse memory corruption (CVE-2026-143945)"
+                    if ($affectedAlpha) {
+                        $upgrade = "Node 27.0.0-alpha.0.4.0+ or Node 26.15.1+"
+                    }
+                }
+                if ($risk -and -not $script:NodeSecurityWarningPrinted) {
+                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion is below the recommended security patch level and $risk. Upgrade to $upgrade. Restart all affected Node.js processes after upgrading. Continuing with this compatible runtime.")
                     $script:NodeSecurityWarningPrinted = $true
                 }
                 return $true
@@ -1981,14 +1989,36 @@ function Assert-GitCheckoutHasCommit {
 }
 
 function Resolve-PhysicalDirectoryPath {
-    param([string]$Path)
+    param(
+        [string]$Path,
+        [System.Collections.Generic.HashSet[string]]$ResolvingLinks
+    )
 
-    # Legacy PowerShell/.cmd argument passing strips embedded quotes; keep code on stdin.
-    $resolved = 'process.stdout.write(require("node:fs").realpathSync(process.argv[2]))' | & node - $Path
-    if ($LASTEXITCODE -ne 0 -or -not $resolved) {
+    if ($null -eq $ResolvingLinks) {
+        $ResolvingLinks = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    }
+    $directory = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (-not $directory.PSIsContainer) {
         throw "Could not resolve directory path: $Path"
     }
-    return [string]$resolved
+    # A linked ancestor also needs resolving before Node is available.
+    if ($directory.Parent) {
+        $parent = Resolve-PhysicalDirectoryPath -Path $directory.Parent.FullName -ResolvingLinks $ResolvingLinks
+        $directory = Get-Item -LiteralPath (Join-Path $parent $directory.Name) -Force -ErrorAction Stop
+    }
+    if ($directory.LinkType -eq 'Junction' -or $directory.LinkType -eq 'SymbolicLink') {
+        if (-not $ResolvingLinks.Add($directory.FullName)) {
+            throw "Could not resolve directory path: $Path"
+        }
+        Push-Location -LiteralPath $directory.Parent.FullName
+        try {
+            return (Resolve-PhysicalDirectoryPath -Path @($directory.Target)[0] -ResolvingLinks $ResolvingLinks)
+        } finally {
+            Pop-Location
+            $null = $ResolvingLinks.Remove($directory.FullName)
+        }
+    }
+    return $directory.FullName
 }
 
 function Resolve-GitCheckoutPath {
@@ -2269,7 +2299,7 @@ function Install-OpenClawFromGit {
     if (-not (Test-Path $binDir)) {
         New-Item -ItemType Directory -Force -Path $binDir | Out-Null
     }
-    node $entryPath --version 2>$null | Out-Null
+    node $entryPath --version | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] Git replacement failed CLI verification" -ForegroundColor Red
         return $false
@@ -2313,6 +2343,31 @@ function Refresh-GatewayServiceIfLoaded {
         return
     }
 
+    if (-not $status.service.command.startupEntryPaths) {
+        $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
+        if (-not $taskName) {
+            $taskName = "OpenClaw Gateway"
+            $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
+            if ($profile -and $profile -ine "default") {
+                $taskName += " ($profile)"
+            }
+        }
+        try {
+            $scheduler = New-Object -ComObject 'Schedule.Service'
+            $scheduler.Connect()
+            $taskEnabled = $scheduler.GetFolder('\').GetTask($taskName).Enabled
+            if ($taskEnabled -isnot [bool]) {
+                throw "Scheduled Task enabled policy is unavailable."
+            }
+            if (-not $taskEnabled) {
+                return
+            }
+        } catch {
+            Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
+            return
+        }
+    }
+
     Write-Host "[*] Refreshing loaded gateway service..." -ForegroundColor Yellow
     try {
         $installArgs = @("gateway", "install", "--force")
@@ -2326,11 +2381,11 @@ function Refresh-GatewayServiceIfLoaded {
     }
 
     try {
-        Invoke-OpenClawCommand gateway restart | Out-Null
+        Invoke-OpenClawCommand gateway start | Out-Null
         Invoke-OpenClawCommand gateway status --json | Out-Null
         Write-Host "[OK] Gateway service refreshed" -ForegroundColor Green
     } catch {
-        Write-Host "[!] Gateway service restart failed; continuing. Run: openclaw gateway restart" -ForegroundColor Yellow
+        Write-Host "[!] Gateway service start failed; continuing. Run: openclaw gateway start" -ForegroundColor Yellow
     }
 }
 
@@ -2542,7 +2597,7 @@ function Main {
                     Fail-Install
                     return
                 }
-                & $npmCandidate --version 2>$null | Out-Null
+                & $npmCandidate --version | Out-Null
                 if ($LASTEXITCODE -ne 0) {
                     Fail-Install
                     return

@@ -29,6 +29,31 @@ describe("realtime Talk conversation", () => {
       isStreaming: false,
     });
   });
+  it("replaces keyed rolling snapshots and keeps keyed deltas additive", () => {
+    const snapshot = { itemId: "answer", order: 1, textMode: "snapshot" as const };
+    update("assistant", "The", false, snapshot);
+    update("assistant", "The car", false, snapshot);
+    update("assistant", "The card says Mango", false, snapshot);
+    update("user", "Read ", false, { itemId: "question", order: 2, textMode: "verbatim" });
+    update("user", "it", false, { itemId: "question", order: 2, textMode: "verbatim" });
+    expect(state.entries.map(({ text }) => text)).toEqual(["The card says Mango", "Read it"]);
+    update("assistant", "The card says Mango sixty-four.", true, snapshot);
+    expect(state.entries[0]).toMatchObject({
+      text: "The card says Mango sixty-four.",
+      isStreaming: false,
+    });
+  });
+
+  it("removes a withdrawn keyed interim while keeping finalized speech", () => {
+    const snapshot = { itemId: "u", textMode: "snapshot" as const };
+    update("user", "first guess", false, snapshot);
+    update("user", "", true, snapshot);
+    expect(state.entries).toEqual([]);
+    update("user", "committed", true, snapshot);
+    update("user", "", true, snapshot);
+    expect(state.entries).toMatchObject([{ text: "committed", isStreaming: false }]);
+  });
+
   it("keeps each caption at the history position where it started", () => {
     update("user", "Hello", false, { afterMessageId: "m-1" });
     update("assistant", "Hi", false, { itemId: "a", afterMessageId: "m-1" });
@@ -87,7 +112,6 @@ describe("realtime Talk conversation", () => {
       let end = 2;
       update("user", tokens.slice(0, end).join(""), false);
       while (end < tokens.length) {
-        // Resend one or more complete words, sometimes with different casing.
         const start = end - 1 - next(Math.min(3, end - 1));
         const overlap = tokens.slice(start, end).join("").trimStart();
         const nextEnd = Math.min(tokens.length, end + 1 + next(3));
@@ -104,12 +128,7 @@ describe("realtime Talk conversation", () => {
 
   it("keeps per-character assistant deltas verbatim across punctuation boundaries", () => {
     for (const [index, char] of "Version 1.2 is on docs.openclaw.ai today.".split("").entries()) {
-      state = updateRealtimeTalkConversation(state, {
-        role: "assistant",
-        text: char,
-        final: false,
-        nowMs: index + 1,
-      });
+      update("assistant", char, false, { nowMs: index + 1 });
     }
 
     expect(state.entries).toMatchObject([
@@ -158,12 +177,7 @@ describe("realtime Talk conversation", () => {
   it("does not expose dangling surrogates at a bounded transcript edge", () => {
     const transcript = `${"a".repeat(8_000)}🚀${"b".repeat(7_740)}`;
 
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: transcript,
-      final: true,
-      nowMs: 1,
-    });
+    update("assistant", transcript, true, { nowMs: 1 });
 
     const text = state.entries[0]?.text ?? "";
     expect(text.length).toBeLessThanOrEqual(8_000);
@@ -173,12 +187,8 @@ describe("realtime Talk conversation", () => {
   });
 
   it("does not trust a natural truncation marker outside the bounded prefix", () => {
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: `${"a".repeat(7_998)}\n…\n${"b".repeat(500)}NEWEST`,
-      final: true,
-      nowMs: 1,
-    });
+    const transcript = `${"a".repeat(7_998)}\n…\n${"b".repeat(500)}NEWEST`;
+    update("assistant", transcript, true, { nowMs: 1 });
 
     expect(state.entries[0]?.text.length).toBeLessThanOrEqual(8_000);
     expect(state.entries[0]?.text.startsWith("a".repeat(256))).toBe(true);
@@ -190,12 +200,8 @@ describe("realtime Talk conversation", () => {
     (markerOffset) => {
       const retainedText = "a".repeat(markerOffset - 1);
 
-      state = updateRealtimeTalkConversation(state, {
-        role: "assistant",
-        text: `${retainedText}\uD800\n…\n${"b".repeat(8_000)}NEWEST`,
-        final: true,
-        nowMs: 1,
-      });
+      const transcript = `${retainedText}\uD800\n…\n${"b".repeat(8_000)}NEWEST`;
+      update("assistant", transcript, true, { nowMs: 1 });
 
       const text = state.entries[0]?.text ?? "";
       expect(text.length).toBeLessThanOrEqual(8_000);
@@ -210,12 +216,7 @@ describe("realtime Talk conversation", () => {
   it.each(["user", "assistant"] as const)(
     "bounds oversized final %s entries while retaining the newest text",
     (role) => {
-      state = updateRealtimeTalkConversation(state, {
-        role,
-        text: `Useful opening. ${"x".repeat(9_000)}NEWEST`,
-        final: true,
-        nowMs: 1,
-      });
+      update(role, `Useful opening. ${"x".repeat(9_000)}NEWEST`, true, { nowMs: 1 });
 
       expect(state.entries[0]?.text.length).toBeLessThanOrEqual(8_000);
       expect(state.entries[0]?.text.startsWith("Useful opening. ")).toBe(true);
@@ -225,26 +226,7 @@ describe("realtime Talk conversation", () => {
   );
 
   it("keeps alternating realtime turns as separate bubbles", () => {
-    for (const turn of [
-      { role: "user" as const, text: "Hey, what time is it?", final: true },
-      {
-        role: "assistant" as const,
-        text: "Let me look into that for you. It's currently 7:55 PM UTC.",
-        final: true,
-      },
-      { role: "user" as const, text: "How's it going?", final: true },
-      {
-        role: "assistant" as const,
-        text: "Great! Ready for the next task. What can I do for you?",
-        final: true,
-      },
-      { role: "user" as const, text: "Turn on the basement lights", final: true },
-      { role: "assistant" as const, text: "Got it, let me check on that.", final: true },
-    ]) {
-      state = updateRealtimeTalkConversation(state, turn);
-    }
-
-    expect(state.entries).toMatchObject([
+    const turns = [
       { role: "user", text: "Hey, what time is it?", isStreaming: false },
       {
         role: "assistant",
@@ -259,6 +241,11 @@ describe("realtime Talk conversation", () => {
       },
       { role: "user", text: "Turn on the basement lights", isStreaming: false },
       { role: "assistant", text: "Got it, let me check on that.", isStreaming: false },
-    ]);
+    ] as const;
+    for (const { role, text } of turns) {
+      update(role, text, true);
+    }
+
+    expect(state.entries).toMatchObject(turns);
   });
 });

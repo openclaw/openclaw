@@ -1,4 +1,3 @@
-// Scope selection for CLI Gateway calls whose scopes were derived from the method.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readPairingConnectErrorDetails } from "../../packages/gateway-protocol/src/connect-error-details.js";
@@ -12,10 +11,16 @@ import {
   type OperatorScope,
 } from "./operator-scopes.js";
 
+function isOwnerCronCliMethod(method: string): boolean {
+  return method === "cron.run" || method === "cron.update" || method === "cron.remove";
+}
+
 export async function resolveDefaultCliScopes(
   opts: CallGatewayBaseOptions,
 ): Promise<OperatorScope[]> {
-  // Unlike sessions.create cwd containment, this CLI-only requirement is known before connect.
+  if (isOwnerCronCliMethod(opts.method)) {
+    return [WRITE_SCOPE];
+  }
   if (opts.method === "agent" && isRecord(opts.params) && opts.params.inputProvenance != null) {
     return [ADMIN_SCOPE];
   }
@@ -29,15 +34,16 @@ export async function resolveDefaultCliScopes(
     : CLI_DEFAULT_OPERATOR_SCOPES;
 }
 
-function shouldEscalateSessionCreateCwdScope(params: {
+function shouldRetryWithAdminScope(params: {
   opts: CallGatewayBaseOptions;
   scopes: readonly OperatorScope[];
   error: unknown;
 }): boolean {
+  const { method, params: request } = params.opts;
+  const createsWithCwd =
+    method === "sessions.create" && isRecord(request) && normalizeOptionalString(request.cwd);
   if (
-    params.opts.method !== "sessions.create" ||
-    !isRecord(params.opts.params) ||
-    !normalizeOptionalString(params.opts.params.cwd) ||
+    (!isOwnerCronCliMethod(method) && !createsWithCwd) ||
     params.scopes.length !== 1 ||
     params.scopes[0] !== WRITE_SCOPE
   ) {
@@ -64,44 +70,36 @@ async function fitScopesToGrant(
   });
 }
 
-/**
- * A device paired with only session scopes (a team guest) is served session
- * methods through their session-scoped alternative. Requesting the general
- * scope instead would make the Gateway file a scope-upgrade request.
- */
 export async function fitScopesToStoredDeviceGrant(params: {
   opts: CallGatewayBaseOptions;
   scopes: OperatorScope[] | undefined;
-  /** Explicit scopes, stored-auth calls and shared secrets keep their request. */
   keepRequest: boolean;
+  sharedAuth: boolean;
   loadGrant: () => Promise<DeviceAuthEntry | null>;
 }): Promise<OperatorScope[] | undefined> {
   const { opts, scopes } = params;
   if (!scopes || params.keepRequest) {
     return scopes;
   }
+  if (params.sharedAuth) {
+    return isOwnerCronCliMethod(opts.method) ? [ADMIN_SCOPE] : scopes;
+  }
   const grantedScopes = (await params.loadGrant())?.scopes;
+  if (isOwnerCronCliMethod(opts.method) && grantedScopes?.includes(ADMIN_SCOPE)) {
+    return [ADMIN_SCOPE];
+  }
   return grantedScopes?.length ? await fitScopesToGrant(opts, scopes, grantedScopes) : scopes;
 }
 
-/** One retry after a structured, pre-mutation scope refusal. */
 export async function resolveCliScopeRetry(params: {
   opts: CallGatewayBaseOptions;
   scopes: OperatorScope[];
   error: unknown;
 }): Promise<{ opts: CallGatewayBaseOptions; scopes: OperatorScope[] } | undefined> {
   const { opts } = params;
-  // sessions.create checks filesystem-backed cwd containment before mutation.
-  // Retry only that structured escalation on an admin connection.
-  if (shouldEscalateSessionCreateCwdScope(params)) {
+  if (shouldRetryWithAdminScope(params)) {
     return { opts, scopes: [ADMIN_SCOPE] };
   }
-  // A device approved before it ever connected has no stored grant, so its
-  // first request can exceed it. The scope-upgrade refusal reports the approved
-  // scopes; when they serve this method through its session scope, retry with
-  // that grant. The retry keeps the caller's storage mode: a read-only call
-  // stores no device token, so it is refused again until a writable client
-  // stores the grant.
   const pairing = readPairingConnectErrorDetails(
     isRecord(params.error) ? params.error.details : undefined,
   );

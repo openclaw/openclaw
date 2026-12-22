@@ -6,8 +6,6 @@ import { z } from "zod";
 import { createControlUiE2eArtifactDir } from "../../ui/src/test-helpers/control-ui-e2e-artifacts.ts";
 import { KNOWN_NONDETERMINISTIC_SHOTS } from "./config.ts";
 
-// Repeated pinned Chromium captures can round antialiased shadows by one level.
-// Larger differences remain failures; accepted noise is always counted separately.
 export const MAX_RASTER_NOISE_CHANNEL_DELTA = 1;
 
 export type Shot = {

@@ -1,9 +1,9 @@
 import { expect, it } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { prepareSessionEntryReplacementDatabase } from "../config/sessions/session-accessor.sqlite-replacement-worker.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { captureOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
@@ -60,16 +60,12 @@ it.for(["revoked caller", "metadata", "database"] as const)(
       const { database, read } = await prepareTarget(env);
       const execution = captureOpenClawAgentDatabaseExecution(database);
       const prepare = () => prepareSessionEntryReplacementDatabase(database, () => {}, execution);
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const gate = createEnteredGate();
       let writer: Promise<void> | undefined;
       try {
         await prepare();
-        writer = runOpenClawAgentWriteAdmission(database, async () => {
-          entered.resolve();
-          await release.promise;
-        });
-        await withinTest(entered.promise, signal);
+        writer = runOpenClawAgentWriteAdmission(database, gate.wait);
+        await withinTest(gate.entered, signal);
         if (preparation === "revoked caller") {
           let current = true;
           const revoked = new Error("creation caller revoked");
@@ -80,7 +76,7 @@ it.for(["revoked caller", "metadata", "database"] as const)(
           });
           current = false;
           const refused = expect(pending).rejects.toBe(revoked);
-          release.resolve();
+          gate.release();
           await Promise.all([writer, refused]);
         } else if (preparation === "database") {
           await withinTest(prepare(), signal);
@@ -91,7 +87,7 @@ it.for(["revoked caller", "metadata", "database"] as const)(
           });
         }
       } finally {
-        release.resolve();
+        gate.release();
         await writer;
         await execution.release();
       }

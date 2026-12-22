@@ -21,7 +21,6 @@ type CronLoadWriter = {
   committed(): void;
 };
 
-/** The weekly Workshop curator and its older `skillCollectionReview` payload are retired. */
 function isRetiredCollectionReview(row: CronJobReadRow): boolean {
   const job = safeParseJsonRecord(row.job_json);
   const declarationKey = row.declaration_key ?? job?.declarationKey;
@@ -41,11 +40,8 @@ export function loadCronStoreFromDatabase(
   let rows = loadCronRows(database, storeKey);
   const retiredIds = new Set(rows.filter(isRetiredCollectionReview).map((row) => row.job_id));
   if (!writer) {
-    // Hide retired jobs before validation; the next mutable load owns durable deletion.
     rows = rows.filter((row) => !retiredIds.has(row.job_id));
   } else if (retiredIds.size > 0) {
-    // Retire generated jobs before runtime validation, including databases already
-    // on the current schema version. No replacement job is created.
     const removed = writer.write((db) => {
       const current = loadCronRows(db, storeKey, retiredIds).filter(isRetiredCollectionReview);
       for (const row of current) {

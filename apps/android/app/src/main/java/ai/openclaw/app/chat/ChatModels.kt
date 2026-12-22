@@ -175,6 +175,7 @@ data class SessionForkResult(
 data class SessionEditorAttachment(
   val mimeType: String,
   val data: String,
+  val fileName: String? = null,
 )
 
 data class ChatTranscriptAnchorState(
@@ -305,7 +306,6 @@ internal data class ChatProgressCardGetResult(
 /** Parses a complete gateway plan snapshot, including legacy string-only steps. */
 internal fun parseChatPlanSteps(element: JsonElement?): List<ChatPlanStep> {
   val entries = element as? JsonArray ?: return emptyList()
-  var hasInProgressStep = false
   return entries.mapNotNull { entry ->
     val step =
       (if (entry is JsonObject) entry["step"] else entry)
@@ -324,10 +324,6 @@ internal fun parseChatPlanSteps(element: JsonElement?): List<ChatPlanStep> {
       } else {
         ChatPlanStepStatus.Pending
       }
-    if (status == ChatPlanStepStatus.InProgress) {
-      if (hasInProgressStep) return@mapNotNull null
-      hasInProgressStep = true
-    }
     ChatPlanStep(step = step, status = status)
   }
 }
@@ -656,6 +652,8 @@ data class ChatHistory(
   val olderComplete: Boolean = false,
   // Local paging evidence belongs to the accepted rows, not to the session ID.
   internal val loadedOlder: Boolean = false,
+  internal val pendingInputIds: Set<String> = emptySet(),
+  internal val consumedInputIds: Set<String> = emptySet(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {
     val first = messages.firstOrNull() ?: return null

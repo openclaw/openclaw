@@ -14,7 +14,6 @@ export type DoctorDatabaseLegacyInspection = {
   pending: string[];
 };
 
-/** Inspect the same retained SQLite imports that gate database port, on either engine. */
 export async function inspectDoctorDatabaseLegacyMigrations(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -53,7 +52,6 @@ export async function inspectDoctorDatabaseLegacyMigrations(params: {
           onInspectedPlugin: (id) => inspected.add(id),
           onInspectedStatelessPlugin: (id) => inspected.add(id),
         });
-        // A missing contract cannot establish which family its imports would target.
         if (
           records.some((record) => {
             const declaration = record.doctorContract?.stateMigrations;

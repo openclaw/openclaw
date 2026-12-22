@@ -87,8 +87,6 @@ export async function completeTerminalEffects(
     }
     return true;
   };
-  // Cleanup also rejects newer session generations, but host custody is checked
-  // at each resource dispatch rather than shared with terminal-signal admission.
   const refreshCleanupSuppression = async () => {
     if (
       suppressSessionEffects ||
@@ -102,7 +100,6 @@ export async function completeTerminalEffects(
     suppressSessionEffects = true;
     return true;
   };
-  // Continuing must stay synchronous until dispatch: a yield could transfer session ownership.
   const stopTerminalEffects = (): Promise<void> | undefined => {
     if (!isCurrentTerminalCallback()) {
       return Promise.resolve();
@@ -122,8 +119,6 @@ export async function completeTerminalEffects(
   });
   let terminalStop: Promise<void> | undefined;
 
-  // One ordered effect path. Every asynchronous stage refreshes the same owner
-  // before the next dispatch; only session-scoped stages stop for suppression.
   for (const [phase, prepare, sessionScoped] of [
     ["release", undefined, false],
     ["timing", refreshSessionEffectsSuppression, true],
@@ -151,7 +146,6 @@ export async function completeTerminalEffects(
         }
         break;
       case "timing": {
-        // Duplicate receipts drain cleanup without replaying best-effort timing writes.
         if (effects.persistTiming) {
           try {
             const assertSessionEffectsOwnerCurrent = () => {
@@ -160,8 +154,6 @@ export async function completeTerminalEffects(
               }
             };
             await persistSubagentSessionTiming(entry, {
-              // Recheck at replacement admission so an old completion cannot commit
-              // after session ownership transfers.
               isCurrentGeneration: isCurrentSessionEffectsOwner,
               assertCommitAllowed: assertSessionEffectsOwnerCurrent,
               assertCurrentEntry: context.getSessionEffects(entry)?.assertCurrentEntry,
@@ -188,7 +180,6 @@ export async function completeTerminalEffects(
             parentSessionKey: entry.requesterSessionKey,
             label: entry.label,
           });
-          // The enclosing steer/session-effects guard admits only the real terminal generation.
           if (
             effects.publishProgress &&
             !context.progressEndedEntries.has(getSubagentRunRuntimeKey(entry))
@@ -223,12 +214,6 @@ export async function completeTerminalEffects(
         }
         break;
       case "browser": {
-        // registerSubagentRun fires both an in-process listener and a gateway
-        // waitForSubagentCompletion RPC; both can reach this point for the same
-        // runId in embedded mode. Dedupe only the browser driver tab-close IPC
-        // with an admitted claim. The retire + announce tail below must still
-        // run for every caller, so a slow or held first browser cleanup cannot
-        // strand a duplicate caller's completion behind it.
         if (entry.browserCleanupDispatchedAt === undefined) {
           let dispatchedBrowserCleanup = false;
           let cleanupBrowserSessions: typeof cleanupBrowserSessionsForLifecycleEnd | undefined =
@@ -243,8 +228,6 @@ export async function completeTerminalEffects(
               await terminalStop;
               return;
             }
-            // Claim only when this caller is about to dispatch. A concurrent caller
-            // may have claimed while the lazy browser module was loading.
             if (
               !(await refreshCleanupSuppression()) &&
               isSessionEffectsOwnerCurrent() &&
@@ -272,9 +255,6 @@ export async function completeTerminalEffects(
                   },
                 });
               } catch (error) {
-                // A newer terminal publication can retire this callback while its
-                // cleanup claim waits for persistence. Only that pre-commit refusal
-                // is harmless; persistence and unknown-outcome failures must propagate.
                 const rejection =
                   error instanceof SubagentRegistryWriteError && error.outcome === "not-committed"
                     ? error.cause
@@ -346,7 +326,6 @@ export async function completeTerminalEffects(
         break;
       }
       case "announce":
-        // Resource cleanup can finish before the controller confirms a provisional kill.
         if (effects.cleanupTail === "confirm-kill") {
           params.confirmProvisionalKill(entry);
         } else {

@@ -25,7 +25,6 @@ function timestamp(value: unknown, fallback: number): number {
   return typeof time === "number" && Number.isFinite(time) ? time : fallback;
 }
 
-/** One session at a time; only call identity and dispatch id survive the current payload. */
 export function createToolUsageTranscriptAccumulator(input: {
   catalog: readonly ToolUsageCatalogEntry[];
   since: number;
@@ -173,8 +172,6 @@ export function createToolUsageTranscriptAccumulator(input: {
           excluded.wrappers++;
         } else {
           const parent = parentToolCallId ? calls.get(parentToolCallId) : undefined;
-          // A dispatch counts only the target it named, resolved with the result's owner
-          // evidence; never a same-named other owner.
           const dispatched =
             parent?.name === "dispatch_action" && parent.dispatchId
               ? resolve(parent.dispatchId, result)
@@ -243,7 +240,6 @@ export function createToolUsageTranscriptAccumulator(input: {
         excluded.wrappers++;
         return;
       }
-      // Without the declaration, exec could be either the shell tool or a Code Mode control.
       if (!call && name === "exec") {
         excluded.unknownTools++;
         return;
@@ -259,11 +255,9 @@ export function createToolUsageTranscriptAccumulator(input: {
             navigation: eventNavigation,
           });
         } else if (!nestedParents.has(message.toolCallId)) {
-          // A nested target activity already accounts for this dispatch.
           excluded.unknownTools++;
         }
       } else if (!isToolUsageWrapper(name)) {
-        // The result's owner evidence decides; a pre-result name binding cannot bypass it.
         count(message.toolCallId, resolve(name, message), at, eventNavigation);
       } else {
         excluded.wrappers++;

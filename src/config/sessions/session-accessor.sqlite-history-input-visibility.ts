@@ -27,8 +27,6 @@ import {
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 
-// These derived facts omit transcript bodies and remain inside the admitted snapshot.
-// Rows native fields cannot decode return the original entry for readInputMessage.
 const inputMessageJson = (database: EngineConnection) => {
   const navigation = transcriptEventNavigationSql(database, "event");
   const facts = jsonSetPath(
@@ -66,7 +64,6 @@ type RunInputVisibility =
       firstVisibleMessageSeq?: number;
     };
 
-/** Resolve a run's hidden input and the first visible steer on its active transcript branch. */
 export function readSessionTranscriptRunInputVisibilityFromProjection(
   projection: CurrentTranscriptProjection,
   params: {
@@ -77,7 +74,6 @@ export function readSessionTranscriptRunInputVisibilityFromProjection(
     isHiddenInput: (message: unknown) => boolean;
   },
 ): RunInputVisibility {
-  // Validate custody without applying execution-only bounds to requested display history.
   resolveSqliteSessionTranscriptReadFence({
     database: projection.database,
     ...projection.resolved,
@@ -128,7 +124,6 @@ export function readSessionTranscriptRunInputVisibilityFromProjection(
     for (const row of iterateSqliteQuerySync(
       db,
       userInputs
-        // The unique input key must bound payload access before visibility is decoded.
         .where("active.event_seq", "=", (eb) =>
           eb
             .selectFrom("transcript_event_identities")
@@ -165,8 +160,6 @@ export function readSessionTranscriptRunInputVisibilityFromProjection(
     scannedThroughMessageSeq: params.messageSeq,
     scannedThroughMessagePosition,
   };
-  // A reply's visibility cannot depend on later transcript entries. Resume only
-  // beyond already inspected inputs when another output from this run is read.
   const laterInputs = userInputs
     .where("active.message_position", ">", readAfter)
     .where("active.message_position", "<=", scannedThroughMessagePosition)

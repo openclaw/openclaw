@@ -8,7 +8,12 @@ import {
   persistDeviceBootstrapTokenRecords,
   persistDevicePairingStoreState,
 } from "./device-pairing-store.js";
-import { rejectDevicePairing, requestDevicePairing } from "./device-pairing.js";
+import {
+  rejectDevicePairing,
+  removePairedDevice,
+  removePairedDeviceRole,
+  requestDevicePairing,
+} from "./device-pairing.js";
 import type { PairedDevice } from "./device-pairing.types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -100,10 +105,17 @@ it.each(["replaced identity", "retired authority", "expired credential"] as cons
   },
 );
 
-it("rejecting a pending request revokes only bootstrap tokens bound to its exact identity", async () => {
+it.each([
+  "rejecting a pending request",
+  "removing a paired device",
+  "removing the final role",
+] as const)("%s revokes only bootstrap tokens bound to its exact identity", async (mutation) => {
   const baseDir = tempDirs.make("openclaw-device-bootstrap-reject-");
   const issued = await bootstrap.issueDeviceBootstrapToken({ baseDir });
-  const device = { deviceId: "bootstrap-reject-device", publicKey: "bootstrap-reject-public-key" };
+  const device = {
+    deviceId: "bootstrap-reject-device",
+    publicKey: "bootstrap-reject-public-key",
+  };
 
   await expect(verify(baseDir, issued.token, device)).resolves.toEqual({ ok: true });
 
@@ -123,12 +135,46 @@ it("rejecting a pending request revokes only bootstrap tokens bound to its exact
     baseDir,
   );
 
-  const pending = await requestDevicePairing({ ...device, ...node, roles: ["node"] }, baseDir);
-
-  await expect(rejectDevicePairing(pending.request.requestId, baseDir)).resolves.toEqual({
-    requestId: pending.request.requestId,
-    deviceId: device.deviceId,
-  });
+  if (mutation === "rejecting a pending request") {
+    const pending = await requestDevicePairing({ ...device, ...node, roles: ["node"] }, baseDir);
+    await expect(rejectDevicePairing(pending.request.requestId, baseDir)).resolves.toEqual({
+      requestId: pending.request.requestId,
+      deviceId: device.deviceId,
+    });
+  } else {
+    persistDevicePairingStoreState(
+      {
+        pendingById: {},
+        pairedByDeviceId: {
+          [device.deviceId]: {
+            ...device,
+            ...node,
+            roles: ["node"],
+            createdAtMs: 1,
+            approvedAtMs: 1,
+          },
+        },
+      },
+      baseDir,
+      "paired",
+    );
+    if (mutation === "removing the final role") {
+      vi.stubEnv("OPENCLAW_STATE_DIR", baseDir);
+      try {
+        await expect(removePairedDeviceRole({ deviceId: device.deviceId })).resolves.toEqual({
+          deviceId: device.deviceId,
+          role: "node",
+          removedDevice: true,
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    } else {
+      await expect(removePairedDevice(device.deviceId, baseDir)).resolves.toEqual({
+        deviceId: device.deviceId,
+      });
+    }
+  }
   await expect(verify(baseDir, issued.token, device)).resolves.toEqual({
     ok: false,
     reason: "bootstrap_token_invalid",
