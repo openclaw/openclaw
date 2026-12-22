@@ -46,6 +46,7 @@ import {
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+import { readChatHistoryCursor } from "./session-message-cache.ts";
 
 export async function sendQueuedChatMessage(
   host: ChatHost,
@@ -138,6 +139,7 @@ export async function sendQueuedChatMessage(
     const requests = chatHistoryRequests(host);
     while (requests.subscriptionReady && onRetryRoute()) {
       const subscription = requests.subscriptionReady;
+      const opening = getChatHistoryLoadState(host);
       const signal = requests.subscriptionRetry?.signal;
       const ready = await racePromiseWithAbortSignal(subscription, signal).catch(
         (error: unknown) => {
@@ -147,6 +149,15 @@ export async function sendQueuedChatMessage(
           throw error;
         },
       );
+      if (
+        ready &&
+        opening.phase === "in-flight" &&
+        opening.startup &&
+        onRetryRoute() &&
+        readChatHistoryCursor(host)
+      ) {
+        await opening.promise;
+      }
       if (!connectionIsCurrent()) {
         return "pending";
       }

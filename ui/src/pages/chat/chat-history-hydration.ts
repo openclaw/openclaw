@@ -70,6 +70,12 @@ const rejectedCursors = new WeakMap<
   }
 >();
 
+function loadHistoryRecovery(withEvents = false) {
+  return withEvents
+    ? import("./chat-history-progress.ts")
+    : import("./chat-history-live-stream.ts");
+}
+
 export async function hydrateChatHistory(
   state: ChatHistoryHost,
   client: NonNullable<ChatState["client"]>,
@@ -271,11 +277,7 @@ export async function hydrateChatHistory(
     ) {
       delete requests.sendTarget;
     }
-    const recovery =
-      run &&
-      (run.events?.length !== 0
-        ? await import("./chat-history-progress.ts")
-        : await import("./chat-history-live-stream.ts"));
+    const recovery = run && (await loadHistoryRecovery(run.events?.length !== 0));
     const applyStream =
       run && recovery ? await recovery.prepareHistoryStream(run, runResponse.messages) : undefined;
     const {
@@ -318,7 +320,7 @@ export async function hydrateChatHistory(
       state.chatStreamSegments?.length ||
       state.toolStreamOrder?.length ||
       isHistoryCursor(response)
-        ? await import("./chat-history-live-stream.ts")
+        ? await loadHistoryRecovery()
         : null);
     if (!isCurrent()) {
       return undefined;

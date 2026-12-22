@@ -8,6 +8,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { chatHistoryRequests, resetChatHistoryProjection } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { admitHostQueueItems } from "./chat-outbox-recovery.test-support.ts";
@@ -25,6 +26,7 @@ useChatSendBrowserFixture();
 it.each([
   "ack-first",
   "subscription-first",
+  "superseded-opening",
   "restored-during-admission",
   "missing-input-coverage",
   "partial",
@@ -76,6 +78,7 @@ it.each([
   const opening = structuredClone(delta);
   const hasSavedAnswer = [
     "subscription-first",
+    "superseded-opening",
     "restored-during-admission",
     "missing-input-coverage",
   ].includes(mode);
@@ -101,7 +104,7 @@ it.each([
   const request = makeRequestMock({
     "sessions.messages.subscribe": () => subscription.promise,
     "chat.send": () => ack.promise,
-    "chat.startup": delta,
+    "chat.startup": mode === "superseded-opening" ? () => validation.promise : delta,
     "chat.history": () => validation.promise,
     "agents.list": makeBootRoster(),
     "sessions.subscribe": { subscribed: true },
@@ -186,8 +189,18 @@ it.each([
     throw new Error("Missing opening read");
   }
   expect(requestCalls(request, "chat.send")).toHaveLength(0);
+  const replacement =
+    mode === "superseded-opening"
+      ? loadChatHistory(state, { supersedeInFlight: true, startup: true, deferBranches: true })
+      : undefined;
   admit();
   await load.request;
+  if (replacement) {
+    await vi.dynamicImportSettled();
+    expect(requestCalls(request, "chat.send")).toHaveLength(0);
+    validation.resolve(delta);
+    await replacement;
+  }
   if (hasSavedAnswer) {
     await waitForSolid(() =>
       expect(state.chatMessages.map(extractText)).toEqual([
@@ -198,7 +211,7 @@ it.each([
     );
     expect(requestCalls(request, "chat.send")).toHaveLength(0);
     expect(requestCalls(request, "chat.history")).toHaveLength(0);
-    expect(requestCalls(request, "chat.startup")).toHaveLength(covers ? 0 : 1);
+    expect(requestCalls(request, "chat.startup")).toHaveLength(replacement || !covers ? 1 : 0);
     await drain;
     return;
   }
