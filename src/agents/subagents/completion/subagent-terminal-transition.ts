@@ -15,7 +15,8 @@ import type { SubagentKillSession } from "../registry/subagent-control-session.j
 import {
   clearDeliveryState,
   ensureCompletionState,
-  markRequesterSettleWakePending,
+  disarmDiscardedRun,
+  isTerminalDiscardedSubagentRun,
   recordRequesterHandoff,
 } from "../registry/subagent-delivery-state.js";
 import {
@@ -56,7 +57,6 @@ function resolveTerminalRequest(
   entry: SubagentRunRecord,
   completeParams: SubagentCompletionRequest,
   now: number,
-  liveStructuredOutput: SubagentRunRecord["structuredOutput"],
 ) {
   let completionReason = completeParams.reason;
   let requestedEndedAt = completeParams.endedAt ?? now;
@@ -80,14 +80,6 @@ function resolveTerminalRequest(
     shouldDrainExistingTerminal && entry.execution.outcome
       ? entry.execution.outcome
       : completeParams.outcome;
-  if (
-    liveStructuredOutput?.structured !== undefined &&
-    completionOutcome.status === "error" &&
-    completionOutcome.error === "completed"
-  ) {
-    completionOutcome = { status: "ok" };
-    completionReason = SUBAGENT_ENDED_REASON_COMPLETE;
-  }
   const observedStartedAt =
     !shouldDrainExistingTerminal &&
     typeof completeParams.startedAt === "number" &&
@@ -124,9 +116,8 @@ function prepareTerminalCompletion(
   entry: SubagentRunRecord,
   request: SubagentCompletionRequest,
   now: number,
-  structuredOutput: SubagentRunRecord["structuredOutput"],
 ) {
-  const terminal = resolveTerminalRequest(entry, request, now, structuredOutput);
+  const terminal = resolveTerminalRequest(entry, request, now);
   return {
     captureOutcome: withSubagentOutcomeTiming(terminal.completionOutcome, {
       startedAt: terminal.observedStartedAt ?? entry.execution.startedAt,
@@ -237,7 +228,7 @@ function planTerminalCompletion(
     terminalReply,
     missingRequiredReply,
     ...terminal
-  } = resolveTerminalRequest(entry, completeParams, prepared.now, liveStructuredOutput);
+  } = resolveTerminalRequest(entry, completeParams, prepared.now);
   let { completionOutcome, completionReason } = terminal;
   const killIntent = entry.killIntent;
   if (killIntent) {
@@ -587,21 +578,22 @@ function planCleanupBookkeeping(
   params: CleanupBookkeepingParams,
   suppressSessionEffects: boolean,
 ) {
+  const discarded = isTerminalDiscardedSubagentRun(entry);
+  const skipWake = params.skipRequesterSettleWake || discarded;
   const isDeleteCleanup = !params.provisionalKill && params.cleanup === "delete";
+  const completed = !params.provisionalKill && !entry.collect;
   const retireAfterSettle =
-    !params.provisionalKill &&
-    !entry.collect &&
+    completed &&
     ((isDeleteCleanup &&
       (!isCronRunSessionKey(entry.requesterSessionKey) ||
-        (entry.delivery?.status === "discarded" && entry.delivery.discardReason === "expired"))) ||
+        (discarded && entry.delivery?.discardReason === "expired"))) ||
       (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
         entry.suppressAnnounceReason !== "killed"));
-  const retireImmediately =
-    retireAfterSettle &&
-    params.skipRequesterSettleWake === true &&
-    params.retainForCleanup !== true;
-  const wakeRequester =
-    !params.provisionalKill && !entry.collect && !params.skipRequesterSettleWake;
+  const retireImmediately = retireAfterSettle && skipWake && !params.retainForCleanup;
+  const wakeRequester = completed && !skipWake;
+  if (discarded && !params.provisionalKill) {
+    disarmDiscardedRun(entry);
+  }
   if (!params.provisionalKill && !retireImmediately) {
     entry.cleanupCompletedAt = params.completedAt;
     if (suppressSessionEffects) {
@@ -613,24 +605,21 @@ function planCleanupBookkeeping(
       if (retireAfterSettle) {
         entry.retireAfterSettle = true;
       }
-      markRequesterSettleWakePending(entry);
+      entry.requesterSettleWake ??= { status: "pending", attemptCount: 0 };
     }
   }
   return {
     retireImmediately,
     retireAfterSettle,
     wakeRequester,
-    retireBinding:
-      !params.provisionalKill &&
-      (retireImmediately || Boolean(entry.collect) || Boolean(params.skipRequesterSettleWake)),
+    retireBinding: !params.provisionalKill && !wakeRequester,
     clearPendingError: isDeleteCleanup || retireAfterSettle,
     removeTranscript: !params.preserveTranscript && !entry.completion?.preserveTranscript,
     retireMcp: entry.spawnMode !== "session",
-    contextEndedReason:
-      !params.provisionalKill && (isDeleteCleanup || !entry.collect)
-        ? isDeleteCleanup
-          ? ("deleted" as const)
-          : ("completed" as const)
+    contextEndedReason: isDeleteCleanup
+      ? ("deleted" as const)
+      : completed
+        ? ("completed" as const)
         : undefined,
   };
 }

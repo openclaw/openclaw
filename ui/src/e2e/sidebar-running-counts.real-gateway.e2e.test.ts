@@ -49,7 +49,10 @@ suite.define(() => {
     });
     let gateway: GatewayServer | undefined;
     let proxy: ViteDevServer | undefined;
-    const keys = Array.from({ length: 12 }, (_, i) => "agent:work:count-proof-" + i);
+    const keys = Array.from(
+      { length: 12 },
+      (_, i) => "agent:work:" + (i < 10 ? "" : "subagent:") + "count-proof-" + i,
+    );
     const runIds = keys.map((_, i) => "count-proof-run-" + i);
     const claims = new Map<string, string | undefined>();
     try {
@@ -133,7 +136,7 @@ suite.define(() => {
           const person = page.locator('[data-online-user-id="' + profile.id + '"]');
           await expect
             .poll(() => person.getAttribute("aria-description"))
-            .toContain("13 open sessions, 0 running");
+            .toContain("11 open sessions, 0 running");
           await page.exposeFunction(
             "recordSidebarRunEvent",
             (sessionKey: string, active: boolean) => {
@@ -186,8 +189,9 @@ suite.define(() => {
               await page.clock.runFor(20);
               return person.getAttribute("aria-description");
             })
-            .toContain("13 open sessions, 12 running");
+            .toContain("11 open sessions, 12 running");
           expect(await person.locator('[data-session-count="running"]').textContent()).toBe("12");
+          expect(await person.locator('[data-session-count="open"]').textContent()).toBe("11");
           stoppedEvents.clear();
           for (const [index, runId] of runIds.entries()) {
             emitAgentEvent({
@@ -205,7 +209,7 @@ suite.define(() => {
               await page.clock.runFor(20);
               return person.getAttribute("aria-description");
             })
-            .toContain("13 open sessions, 0 running");
+            .toContain("11 open sessions, 0 running");
           expect((await page.evaluate(() => Date.now())) - clockStartedAt).toBeLessThan(60_000);
           await page.clock.resume();
         },

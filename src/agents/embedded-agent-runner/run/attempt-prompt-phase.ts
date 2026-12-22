@@ -1,5 +1,6 @@
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
+import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -16,6 +17,7 @@ import type { CompactionRequestBudget } from "../../sessions/compaction/preparat
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { buildAssistantMessage } from "../../stream-message-shared.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import {
@@ -278,6 +280,46 @@ export async function runEmbeddedAttemptPromptPhase(
       }
     }
 
+    const memory = attempt.completionCheck?.memoryScribe;
+    if (
+      !skipPromptSubmission &&
+      memory?.sources &&
+      attempt.operation !== "settled-tool-finalization"
+    ) {
+      await attempt.userTurnTranscriptRecorder?.persistApproved({ cwd: effectiveWorkspace });
+      const { text, transcriptUsage } = await memory.runSelected({
+        tools: promptToolPolicy.current.effectiveTools,
+        instructions: attempt.userTurnTranscriptRecorder?.message?.content,
+        config: attempt.config,
+        agentId: sessionAgentId,
+        provider: attempt.provider,
+        model: attempt.modelId,
+        agentHarnessRuntimeOverride: attempt.agentHarnessRuntimeOverride,
+        authProfileId: attempt.authProfileId,
+        operatorAuthority: readRunOperatorAuthority(attempt),
+        abortSignal: runAbortController.signal,
+        assertCurrent: promptAssembly.assertHostActive,
+        timeoutMs: attempt.timeoutMs,
+      });
+      const assistant = buildAssistantMessage({
+        model: attempt.model,
+        content: [{ type: "text", text }],
+        stopReason: "stop",
+        usage: transcriptUsage,
+      });
+      await withTranscriptWrite(async () => {
+        runAbortController.signal.throwIfAborted();
+        promptAssembly.assertHostActive?.();
+        await sessionManager.appendMessageAsync(assistant);
+        sessionManager.flushPendingPersistence();
+      });
+      sessionRuntimeState.prePromptMessageCount = activeSession.messages.length;
+      activeSession.agent.state.messages.push(assistant);
+      preparedStreamRuntime.stream.subscription.assistantTexts.push(text);
+      promptState.finalPromptText = promptContext.promptForSession;
+      return { promptStartedAt, transcriptLeafId };
+    }
+
     if (!skipPromptSubmission) {
       const { resolvedApiKey } = attempt;
       const googlePromptCacheStreamFn = await prepareGooglePromptCacheStreamFn({
@@ -404,7 +446,10 @@ export async function runEmbeddedAttemptPromptPhase(
             )
           : undefined,
       );
-      if (preparedStreamRuntime.history.explicitChatFork) {
+      if (
+        preparedStreamRuntime.history.explicitChatFork ||
+        attempt.sessionForkRequest?.recentHistory
+      ) {
         const history = boundForkWorkingContext(
           activeSession.messages,
           compactionRequestBudget,
@@ -558,6 +603,7 @@ export async function runEmbeddedAttemptPromptPhase(
           return pressure;
         },
         onModelRequest: preparedStreamRuntime.cache.onModelRequest,
+        measureRequestBoundaryCompaction: preparedStreamRuntime.measureRequestBoundaryCompaction,
         recordPrepWait: input.setup.recordPrepWait,
         startProviderRequestPreparation: preparedStreamRuntime.startProviderRequestPreparation,
         normalizeToolCallIds: preparedStreamRuntime.normalizeToolCallIds,

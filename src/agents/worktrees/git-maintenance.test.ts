@@ -13,6 +13,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as containerEnvironment from "../../infra/container-environment.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { cleanScratch, closeScratchCleanupCursor } from "../../infra/scratch-cleanup.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import * as projectCheckout from "../../projects/project-checkout.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -135,6 +137,45 @@ it("keeps a directory blocking the commit-graph lock visible as a failure", asyn
   await createWorktreeGitMaintenance(env)({ progress });
   expect(progress.result).toMatchObject({ failedCount: 1, deferredCount: 0 });
   expect((await fs.stat(lock)).isDirectory()).toBe(true);
+});
+
+it.each([
+  { failure: "busy", deferred: true },
+  { failure: "ambiguous", deferred: false },
+  { failure: "combined", deferred: false },
+  { failure: "untyped", deferred: false },
+])("handles $failure storage failure during pack preparation", async ({ failure, deferred }) => {
+  const repo = await initRepo(tempDirs.make("worktree-pack-busy-"));
+  await insertRegistryWorktree(env, makeWorktreeRecord(repo, "pack-busy"));
+  await requireGit(repo, ["pack-objects", "--revs", path.join(repo, ".git/objects/pack/pack")], {
+    input: "HEAD\n",
+  });
+  const error =
+    failure === "ambiguous"
+      ? new SqliteWorkerError("database is locked", "outcome-unknown")
+      : failure === "combined"
+        ? new AggregateError([new Error("cleanup failed")], "database is locked")
+        : new Error("database is locked");
+  if (failure !== "untyped") {
+    Object.assign(error, { errcode: 5 });
+  }
+  const maintain = createWorktreeGitMaintenance(env);
+  const first = new WorktreeGcProgress();
+  using lifecycle = vi
+    .spyOn(projectCheckout, "withProjectCheckoutLifecycle")
+    .mockRejectedValueOnce(error);
+  await maintain({ automatic: true, progress: first });
+  expect(lifecycle).toHaveBeenCalledTimes(1);
+  expect(lifecycle.mock.calls[0]?.[1].operation).toBe("worktree.maintenance.index");
+  expect(first.result).toMatchObject(
+    deferred
+      ? { failedCount: 0, deferredCount: 1, gitMaintenance: { stage: "throttled" } }
+      : { failedCount: 1, deferredCount: 0, gitMaintenance: { stage: "suspended" } },
+  );
+  const next = new WorktreeGcProgress();
+  await maintain({ automatic: true, progress: next });
+  expect(lifecycle).toHaveBeenCalledTimes(deferred ? 2 : 1);
+  expect(next.result.gitMaintenance?.stage).toBe(deferred ? "completed" : "suspended");
 });
 
 it("folds the small promisor tail before large history packs", async () => {
@@ -435,6 +476,8 @@ it("keeps packs intact until a source is eligible for maintenance", async () => 
   expect(() => resolveSandboxConfigForAgent(config, "remote")).toThrow(
     "Sandbox SSH workspaceRoot must be an absolute POSIX path",
   );
+  using clock = vi.spyOn(performance, "now");
+  clock.mockReturnValue(0);
   const automatic = new WorktreeGcProgress();
   let current: OpenClawConfig = config;
   const maintain = createWorktreeGitMaintenance(env, () => current);

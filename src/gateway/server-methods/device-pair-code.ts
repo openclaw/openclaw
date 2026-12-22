@@ -35,9 +35,9 @@ function formatReducedRefusal(deviceId: string): string {
 
 function formatProxyBoundRefusal(deviceId: string): string {
   return (
-    "This browser's token is bound to the identity the trusted proxy verified, and a code cannot carry that identity. " +
-    "Open the Control UI through the trusted proxy again, " +
-    `or run \`openclaw devices remove ${deviceId}\` and pair again.`
+    "Couldn't pair this browser. Its saved sign-in requires your proxy. " +
+    "If you know the proxy address, try opening OpenClaw there. " +
+    `To give this browser administrator access instead, run \`openclaw devices remove ${deviceId}\`, then pair again.`
   );
 }
 

@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { MessageInjectionClosedError } from "../../../auto-reply/reply/message-injection-authority.js";
+import {
+  MessageInjectionClosedError,
+  MessageInjectionPolicyMismatchError,
+} from "../../../auto-reply/reply/message-injection-authority.js";
 import { captureAgentRunLifecycleGeneration } from "../../../infra/agent-events.js";
 import {
   getAgentRunContext,
@@ -15,6 +18,7 @@ import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool
 import { markReplyOperationUserReplyAccepted } from "../../../sessions/reply-operation-accepted-reply.js";
 import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-controller.contracts.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
+import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
@@ -24,6 +28,7 @@ import { cancelPendingAgentQuestionForSession } from "../../harness/gateway-ques
 import type { QuestionInputAuthority as InputAuthority } from "../../harness/host-private-capabilities.js";
 import { runAgentHarnessBeforeAgentFinalizeHook } from "../../harness/lifecycle-hook-helpers.js";
 import { bindAgentHarnessHookMessages } from "../../harness/lifecycle-hook-messages.js";
+import { recordingMatchesAttempt } from "../../model-input.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
@@ -554,6 +559,10 @@ function prepareStream(
     prepareCurrent?: () => Promise<void>,
     toolAuthorityPreparation?: ReplyToolAuthorityPreparation,
   ) => {
+    const recording = readUnsentRecording(options?.userTurnTranscriptRecorder);
+    if (recording && !(await recordingMatchesAttempt(recording, attempt, input.hookAgentId))) {
+      throw new MessageInjectionPolicyMismatchError("execution-settings-changed");
+    }
     const canInjectMessage = composeInjectionGuard(assertCurrent);
     if (!canInjectMessage()) {
       throw new MessageInjectionClosedError();
@@ -672,6 +681,7 @@ function prepareStream(
     isCompacting: () => subscription.isCompacting(),
     supportsTranscriptCommitWait: true,
     supportsQueueMessageImages: true,
+    supportsQueueMessageAudio: input.supportsNativeAudio,
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     get terminalReplyExpectation() {
       return resolveReplyExpectation(attempt);

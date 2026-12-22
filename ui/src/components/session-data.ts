@@ -144,11 +144,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     ).then(
       ({ rosterActivityStore }) => {
         if (this.loadingRoster !== loading) {
-          return undefined;
+          return;
         }
         this.readRoster = rosterActivityStore;
         this.synchronize();
-        return this.roster?.refresh();
       },
       () => {
         if (this.loadingRoster === loading) {
@@ -456,10 +455,15 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   }
 
   private synchronizeOwnerSessionCounts(): void {
-    const hasProfiles =
+    const visible =
       this.inputs.navigationVisible &&
       !this.inputs.navigationCollapsed &&
-      this.inputs.navigationView === "online" &&
+      this.inputs.navigationView === "online";
+    if (visible) {
+      this.context.gateway.requestPresence?.();
+    }
+    const hasProfiles =
+      visible &&
       projectPresencePayload(this.presencePayload).users.some(
         (user) => user.identity?.type === "profile",
       );
@@ -736,7 +740,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       if (!this.active || !this.sessionLineageVisible) {
         return;
       }
-      return this.loadRoster();
+      return this.loadRoster().then(() => this.roster?.refresh());
     }
     if (affectedAgentId !== undefined && normalizeAgentId(affectedAgentId) !== query.agentId) {
       return;

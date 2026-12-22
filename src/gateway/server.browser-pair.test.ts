@@ -437,8 +437,10 @@ describe("browser device-code pairing", () => {
     const { requestId, code } = await start(browser);
     const refused = await decide(code, requestId);
     expect(refused.ok).toBe(false);
-    expect(refused.error?.message).toContain("a code cannot carry that identity");
-    expect(refused.error?.message).toContain(`openclaw devices remove ${deviceId}`);
+    expect(refused.error?.message).toContain("If you know the proxy address");
+    expect(refused.error?.message).toContain(
+      `administrator access instead, run \`openclaw devices remove ${deviceId}\`, then pair again.`,
+    );
     expect(await getPairedDevice(deviceId)).toEqual(bound);
     expect(readFinalEffect(requestId).request).toEqual({ status: "pending" });
 

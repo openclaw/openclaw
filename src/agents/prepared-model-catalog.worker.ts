@@ -68,6 +68,7 @@ import { replaceRuntimeAuthProfileStoreSnapshotsAsync } from "./auth-profiles/ru
 import { loadAuthProfileStoreForCatalogAsync } from "./auth-profiles/store-runtime.js";
 import { preserveResolvedSecretBackedCredentials } from "./auth-profiles/store.js";
 import { prepareModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
+import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import { parseModelCatalogJson } from "./model-catalog-json.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog-context.js";
@@ -246,6 +247,7 @@ async function runCatalogRequest(
     const selectedIds = new Set(request.providerIds ?? discoveryIds);
     const exactAgentFacts = {
       ...value.catalogFacts,
+      authStore,
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
@@ -312,7 +314,7 @@ async function runCatalogRequest(
           authStore,
           resolveProviderAuth: createProviderAuthResolver(
             env,
-            authStore,
+            scopeModelCatalogAuth({ config, store: authStore, agentDir, env }),
             config,
             value.sourceConfigForSecrets,
             value.input.workspaceDir,

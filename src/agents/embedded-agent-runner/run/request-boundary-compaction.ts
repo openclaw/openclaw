@@ -54,6 +54,7 @@ import {
   estimateToolSchemaTokenPressure,
   resolveProjectedRequestPressure,
   shouldPreemptivelyCompactBeforePrompt,
+  type LlmBoundaryTokenPressure,
 } from "./preemptive-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
@@ -73,6 +74,7 @@ export function createEngineRequestedCompactionBoundary(params: {
     _options?: unknown,
     requestAnchor?: MeasuredRequestContext,
     fixedTokenPressure?: FixedRequestTokenPressure,
+    projectedPressure?: LlmBoundaryTokenPressure,
   ): Promise<void> => {
     if (
       params.compactionRequested() &&
@@ -85,12 +87,14 @@ export function createEngineRequestedCompactionBoundary(params: {
       params.onRequested();
       throw new RequestBoundaryCompactedSignal();
     }
-    const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
-      context,
-      model,
-      previousRequest: requestAnchor,
-      fixedTokenPressure,
-    });
+    const { estimatedPromptTokens } =
+      projectedPressure ??
+      estimateProjectedRequestTokenPressure({
+        context,
+        model,
+        previousRequest: requestAnchor,
+        fixedTokenPressure,
+      });
     const window = model.contextWindow ?? params.contextTokenBudget;
     if (estimatedPromptTokens > window) {
       throw new Error(
@@ -145,6 +149,7 @@ export function createRequestBoundaryCompaction(params: {
   options: Parameters<StreamFn>[2],
   requestAnchor?: MeasuredRequestContext,
   fixedTokenPressure?: FixedRequestTokenPressure,
+  projectedPressure?: LlmBoundaryTokenPressure,
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
 ) => Promise<void> {
   let failed = false;
@@ -158,10 +163,19 @@ export function createRequestBoundaryCompaction(params: {
     options,
     requestAnchor,
     fixedTokenPressure,
+    projectedPressure,
     assembledView,
   ) => {
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
-      return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
+      return engineBoundary(
+        streamFn,
+        model,
+        context,
+        options,
+        requestAnchor,
+        fixedTokenPressure,
+        projectedPressure,
+      );
     }
     if (params.session.isCompacting) {
       return undefined;
@@ -185,6 +199,7 @@ export function createRequestBoundaryCompaction(params: {
       ...budget,
       context,
       previousRequest: requestAnchor,
+      projectedPressure,
     });
     const priceTextReplay =
       !requestAnchor &&

@@ -26,6 +26,14 @@ export function updateRunLastActivity(record: UpdateRunRecord): number {
   );
 }
 
+function matchesUpdateRunId(record: UpdateRunRecord, runId: unknown): boolean {
+  return record.runId === runId;
+}
+
+function hasRecordedUpdateRunDriver({ origin }: UpdateRunRecord): boolean {
+  return Boolean(origin.driver || origin.previousDrivers?.length);
+}
+
 function hasUnrecordedUpdateRunDriver(record: UpdateRunRecord): boolean {
   return record.steps.some((step) => step.step === "driver:identity-unavailable");
 }
@@ -34,14 +42,15 @@ export function isUpdateRunContinuationCandidate(
   record: UpdateRunRecord,
   inheritedRunId: string | undefined,
 ): boolean {
-  return record.runId === inheritedRunId?.trim() && !hasUnrecordedUpdateRunDriver(record);
+  return (
+    matchesUpdateRunId(record, inheritedRunId?.trim()) && !hasUnrecordedUpdateRunDriver(record)
+  );
 }
 
 export function isStaleIdentitylessUpdateRun(record: UpdateRunRecord): boolean {
   return (
     record.status === "running" &&
-    !record.origin.driver &&
-    !record.origin.previousDrivers?.length &&
+    !hasRecordedUpdateRunDriver(record) &&
     Date.now() - updateRunLastActivity(record) > ABANDONED_UPDATE_RUN_MS
   );
 }
@@ -53,13 +62,17 @@ export function recordedUpdateRunDrivers(record: UpdateRunRecord): UpdateRunDriv
   ].map(toUpdateRunDriver);
 }
 
-function pendingActivationGuidance(record: UpdateRunRecord): string | undefined {
+export function isPendingUpdateRunActivation(record: UpdateRunRecord): boolean {
+  if (record.phase !== "activating" || hasRecordedUpdateRunDriver(record)) {
+    return false;
+  }
   const trial = tryReadJsonObjectSync(path.join(resolveGitReleasePrefix(), "releases", ".trial"));
+  return trial?.phase === "pending" && matchesUpdateRunId(record, trial.runId);
+}
+
+function pendingActivationGuidance(record: UpdateRunRecord): string | undefined {
   const run = (command: string) => `\`${formatCliCommand(`openclaw ${command}`)}\``;
-  return record.phase === "activating" &&
-    !recordedUpdateRunDrivers(record).length &&
-    trial?.phase === "pending" &&
-    trial.runId === record.runId
+  return isPendingUpdateRunActivation(record)
     ? `prepared and waiting for the next Gateway start; activate it with ${run("gateway start")} (${run("gateway restart")} if the Gateway is running, ${run("gateway run")} without a Gateway service); if the new version cannot start, the previous version is restored. A node-only host never starts it; run ${run("update")} there instead`
     : undefined;
 }

@@ -15,9 +15,9 @@ openclaw pair ABCD-EFGH
 openclaw pair work:ABCD-EFGH
 ```
 
-A Gateway running under a named profile shows its code with that profile in front, such as `work:ABCD-EFGH`. The command then uses the `work` profile, as if you had run `openclaw --profile work pair ABCD-EFGH`, and prints the profile it reached before asking. The prefix only chooses where the command connects; the eight characters after it are the code. A code naming a different profile than `--profile` is refused. With `--container`, the code goes unchanged to the CLI inside the container, which selects the profile there.
+A code from a Gateway with a named profile starts with that profile, such as `work:`. The command then connects to that profile. If you also pass `--profile`, it must match.
 
-The command prints what the Gateway knows about the requesting browser, then asks before approving:
+The command shows the browser and asks before it approves:
 
 ```text
 A browser is asking to pair with administrator access to this Gateway.
@@ -31,30 +31,34 @@ A browser is asking to pair with administrator access to this Gateway.
   Requested           just now
 ```
 
-**Address** is the peer the Gateway saw. Rows marked `(reported)` come from the requester, so treat them as hints. Compare **Code** with the command on the page in front of you.
+Compare **Code** with the page in front of you. Rows marked `(reported)` come from the browser and can be false.
 
-Approve only a code you requested yourself. Anyone can display a code, and approving one someone sent you gives their browser administrator control of your Gateway. Answering no tells the browser it was declined.
+<Warning>
+Approve only a code you requested yourself. Approving a code that someone sent you gives their browser administrator control of your Gateway.
+</Warning>
 
-Approving pairs the browser the same way `openclaw devices approve` would: it becomes an operator device with the Control UI's administrator scopes, and your own connection must hold those scopes. It appears in `openclaw devices list` and the Devices page. To end its access, run `openclaw devices remove <deviceId>`.
+Codes expire after ten minutes and work once. They are not case-sensitive, and the hyphen is optional.
 
-If that browser is already paired and its operator token was revoked or rotated to fewer scopes, the command refuses instead of restoring it. To restore administrator access, run [`openclaw dashboard`](/cli/dashboard) on the Gateway host and open its link in that browser. Alternatively, remove the device with `openclaw devices remove <deviceId>` and run the same command again while the code is still valid.
-
-The command also refuses when that browser's operator token is bound to an identity verified by a [trusted proxy](/gateway/trusted-proxy-auth), because pairing codes do not establish proxy identity. Open the Control UI through the trusted proxy again, or remove the device with `openclaw devices remove <deviceId>` and approve the code again while it is still valid.
-
-Codes are not case-sensitive and the hyphen is optional. They expire after ten minutes and work once.
+An approved browser appears in `openclaw devices list` and on the Devices page. To end its access, run `openclaw devices remove <deviceId>`.
 
 ## Options
 
-- `--yes`: approve without asking. The details are still printed.
-- `--json`: print the result as JSON. Requires `--yes`.
-- `--url <url>`, `--port <port>`, `--token <token>`, `--password <password>`, `--timeout <ms>`: choose the Gateway connection.
+| Flag                                                                                         | Effect                                               |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `--yes`                                                                                      | Approve without asking. The details are still shown. |
+| `--json`                                                                                     | Print the result as JSON. Requires `--yes`.          |
+| `--url <url>`, `--port <port>`, `--token <token>`, `--password <password>`, `--timeout <ms>` | Choose the Gateway connection.                       |
 
 ## Running it over SSH
 
-A plain `ssh host openclaw pair ABCD-EFGH` has no terminal to answer the question, so nothing is approved. Use `ssh -t host openclaw pair ABCD-EFGH`.
+Use `ssh -t host openclaw pair ABCD-EFGH`. Without `-t` there is no terminal for the question, so nothing is approved.
 
 ## Requirements
 
-The Gateway must be running, and the CLI connection needs `operator.admin`. Code pairing does not establish a signed-in user identity, so Gateways with `gateway.roles` configured refuse it; use the Gateway's identity-aware sign-in method instead.
+The Gateway must be running, and your connection needs `operator.admin`. A Gateway with `gateway.roles` configured refuses pairing codes. Use its sign-in method instead.
 
-If the command says no browser is waiting, check that it reaches the same Gateway the browser opened: copy the code with its profile prefix, and run it with the same `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH` if that Gateway uses its own. A browser that confirmed **Cancel** has withdrawn its request, so its old code can no longer be approved. Cancellation does not revoke a device whose approval already completed; use Devices or `openclaw devices remove` for that.
+## Troubleshooting
+
+- **No browser is waiting:** check that you reach the Gateway the browser opened. Include the profile prefix, and set the same `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH` if that Gateway uses its own. A code also stops working when the browser cancels.
+- **The browser is already paired but its access was revoked or reduced:** run [`openclaw dashboard`](/cli/dashboard) on the Gateway host and open its link in that browser. Or run `openclaw devices remove <deviceId>` and pair again.
+- **The browser's saved sign-in requires a [trusted proxy](/gateway/trusted-proxy-auth).** If you know the proxy address, try opening OpenClaw there. To give this browser administrator access as the owner instead, run the `openclaw devices remove <deviceId>` command shown, then approve the same code before it expires. The browser can keep administrator access when you return through the proxy.

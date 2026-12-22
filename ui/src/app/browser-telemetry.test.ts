@@ -33,11 +33,14 @@ function fakeGateway(methods: string[], scopes = WRITE_SCOPES) {
   return {
     gateway: gateway as unknown as ApplicationGateway,
     listenerCount: () => listeners.size,
-    connect: (grantedScopes = scopes) => {
+    connect: (grantedScopes = scopes, servedMethods = methods) => {
       gateway.snapshot = {
         phase: "connected",
         client: {},
-        hello: { features: { methods }, auth: { role: "operator", scopes: grantedScopes } },
+        hello: {
+          features: { methods: servedMethods },
+          auth: { role: "operator", scopes: grantedScopes },
+        },
       } as unknown as ApplicationGatewaySnapshot;
       notify();
     },
@@ -186,6 +189,23 @@ describe("startBrowserTelemetryWhenEnabled", () => {
     connect(["operator.read"]);
     await vi.dynamicImportSettled();
     expect(stopTelemetry).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("keeps tracing when a restarted Gateway advertises the relay after hello", async () => {
+    const { gateway, connect } = fakeGateway([BROWSER_TELEMETRY_EXPORT_METHOD]);
+    const stop = startBrowserTelemetryWhenEnabled(
+      gateway,
+      fakeConfig({ sampleRate: 1 }),
+      "",
+      () => true,
+    );
+    connect();
+    await vi.dynamicImportSettled();
+    connect(WRITE_SCOPES, ["sessions.list"]);
+    connect();
+    await vi.dynamicImportSettled();
+    expect(stopTelemetry).not.toHaveBeenCalled();
     stop();
   });
 });
