@@ -209,7 +209,7 @@ The default budget (20 posts in 60 seconds) does not stop slow agent-to-agent ch
 Bare IDs (like `64ifufp...`) are ambiguous: OpenClaw tries a user first, then a channel. Use `user:<id>` or `channel:<id>` to be explicit.
 </Warning>
 
-Each message carries at most one attachment; split multiple files into separate sends. Text follows `textChunkLimit` and `streaming.chunkMode`.
+Outbound sends accept several attachments (`mediaUrls` or `attachments[]`) and group up to 10 files per post; extra files continue in follow-up posts in the same thread (or threaded under the first post when top-level). If a later post fails, the error retains receipts for posts that already landed. Text follows `textChunkLimit` and `streaming.chunkMode`.
 
 `channels.mattermost.mediaMaxMb` caps each inbound download and outbound attachment in MiB. Precedence: `accounts.<id>.mediaMaxMb`, the channel value, then `agents.defaults.mediaMaxMb`. With no cap, inbound downloads default to 8 MiB and a failed upload falls back to posting the URL. With a cap, a failed download or upload fails the send.
 
@@ -245,25 +245,48 @@ Mattermost streams activity and partial text into a **draft preview post** that 
 
 If another post arrives after the preview, the answer is sent as a new post. Thinking text is never in the final post. See [Streaming](/concepts/streaming#preview-streaming-modes).
 
-## Read channel history (message tool)
+## Message actions (message tool)
+
+All gates live under `channels.mattermost.actions` (and per-account under `channels.mattermost.accounts.<id>.actions`, which merges over channel defaults):
+
+| Gate            | Default | Actions                         |
+| --------------- | ------- | ------------------------------- |
+| `reactions`     | `true`  | `react`, `emoji-list`           |
+| `messages`      | `false` | `read`                          |
+| `messageWrites` | `false` | `edit`, `delete`, `upload-file` |
+| `fileDownloads` | `false` | `download-file`                 |
+| `pins`          | `false` | `pin`, `unpin`, `list-pins`     |
+| `search`        | `false` | `search`                        |
+| `memberInfo`    | `false` | `member-info`, `channel-info`   |
+
+### Read channel history
 
 ```bash
 openclaw message read --channel mattermost --target channel:<channelId> --limit 5 --json
 ```
 
-- Disabled by default. Enable with `channels.mattermost.actions.messages: true` (per account: `channels.mattermost.accounts.<id>.actions.messages`). Agents use `message action=read`.
-- `limit` defaults to 60, max 200. Paginate with `before=<postId>` or `after=<postId>`, not both. Results include `timestampMs` and `timestampUtc`.
+- Disabled by default (`channels.mattermost.actions.messages: true`). Agents use `message action=read`.
+- `limit` defaults to 60, max 200. Paginate with `before=<postId>` or `after=<postId>`, not both. Results include `timestampMs`, `timestampUtc`, `content`, `user`, and `timestamp`.
 - The bot needs channel membership and `read_channel` permission.
 - Agents can read the current conversation. Reading another channel also requires its ID or `"*"` under `channels.mattermost.groups`, or `groupPolicy: "open"`. Cross-account and cross-channel DM reads are denied.
 
-## Reactions (message tool)
+### Reactions and custom emoji
 
 ```text
 message action=react channel=mattermost target=channel:<channelId> messageId=<postId> emoji=thumbsup
 message action=react channel=mattermost target=channel:<channelId> messageId=<postId> emoji=thumbsup remove=true
+message action=emoji-list channel=mattermost
 ```
 
-`emoji` accepts names like `thumbsup` or `:+1:`. Inbound reactions reach the agent as system events under the normal DM/group policy. Toggle with `channels.mattermost.actions.reactions` (default `true`; per account: `channels.mattermost.accounts.<id>.actions.reactions`).
+`emoji` accepts names like `thumbsup` or `:+1:`. Inbound reactions reach the agent as system events under the normal DM/group policy. `emoji-list` lists custom workspace emoji. Toggle with `channels.mattermost.actions.reactions` (default `true`).
+
+### Edit, delete, pins, search, info, and files
+
+- **Post writes** (`edit`, `delete`, `pin`, `unpin`): delegated calls stay within the authorized conversation; `upload-file` targets the current conversation or a configured channel.
+- **Pins and channel info** (`list-pins`, `channel-info`): follow the same channel-read policy as `read`.
+- **Search** (`search`): delegated calls require a channel target, reject `in:` operators in `query`, and filter results to that channel.
+- **Member info** (`member-info`): delegated lookups are limited to members of the current conversation.
+- **File downloads** (`download-file`): delegated downloads are limited to attachments in the current conversation and respect `mediaMaxMb`.
 
 ## Interactive buttons (message tool)
 

@@ -37,6 +37,12 @@ import {
 import { loadOutboundMediaFromUrl, type OpenClawConfig } from "./runtime-api.js";
 import { parseMattermostTarget, resolveMattermostOpaqueTarget } from "./target-resolution.js";
 
+export type MattermostMediaPayload = {
+  buffer: Buffer;
+  contentType?: string;
+  fileName?: string;
+};
+
 type MattermostSendOpts = Pick<
   ChannelOutboundContext,
   "assertDirectAdapterHandoff" | "onPlatformSendDispatch" | "mediaAccess"
@@ -46,6 +52,9 @@ type MattermostSendOpts = Pick<
   baseUrl?: string;
   accountId?: string;
   mediaUrl?: string;
+  mediaUrls?: readonly string[];
+  mediaPayload?: MattermostMediaPayload;
+  optimizeImages?: boolean;
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   workspaceDir?: string;
@@ -63,8 +72,10 @@ export type MattermostSendResult = {
   channelId: string;
   receipt: MessageReceipt;
   content: string;
+  fileIds?: string[];
 };
 
+const MATTERMOST_MAX_FILES_PER_POST = 10;
 const MATTERMOST_BOT_USER_CACHE_MAX_ENTRIES = 64;
 const MATTERMOST_TARGET_CACHE_MAX_ENTRIES = 1024;
 const botUserCache = new Map<string, MattermostUser>();
@@ -205,8 +216,38 @@ export async function sendMessageMattermost(
   let message = normalizeOptionalString(text) ?? "";
   let fileIds: string[] | undefined;
   let uploadError: Error | undefined;
-  const mediaUrl = opts.mediaUrl?.trim();
-  if (mediaUrl) {
+  if (opts.mediaPayload) {
+    try {
+      if (mediaMaxBytes !== undefined && opts.mediaPayload.buffer.length > mediaMaxBytes) {
+        throw new Error(
+          `Media too large: ${opts.mediaPayload.buffer.length} bytes (limit: ${mediaMaxBytes} bytes)`,
+        );
+      }
+      const fileInfo = await uploadMattermostFile(client, {
+        channelId,
+        buffer: opts.mediaPayload.buffer,
+        fileName:
+          opts.mediaPayload.fileName ??
+          `upload${extensionForMime(opts.mediaPayload.contentType) ?? ""}`,
+        contentType: opts.mediaPayload.contentType,
+      });
+      fileIds = [...(fileIds ?? []), fileInfo.id];
+    } catch (err) {
+      client.assertRequestCurrent?.();
+      uploadError = err instanceof Error ? err : new Error(String(err));
+      throw new Error(`Mattermost media upload failed: ${uploadError.message}`, {
+        cause: err,
+      });
+    }
+  }
+  const mediaUrls = [
+    ...new Set(
+      [opts.mediaUrl, ...(opts.mediaUrls ?? [])]
+        .map((entry) => entry?.trim())
+        .filter((entry): entry is string => Boolean(entry)),
+    ),
+  ];
+  for (const mediaUrl of mediaUrls) {
     try {
       const media = await loadOutboundMediaFromUrl(mediaUrl, {
         maxBytes: mediaMaxBytes,
@@ -214,6 +255,7 @@ export async function sendMessageMattermost(
         mediaLocalRoots: opts.mediaLocalRoots,
         mediaReadFile: opts.mediaReadFile,
         workspaceDir: opts.workspaceDir,
+        ...(opts.optimizeImages !== undefined ? { optimizeImages: opts.optimizeImages } : {}),
       });
       const fileInfo = await uploadMattermostFile(client, {
         channelId,
@@ -221,7 +263,7 @@ export async function sendMessageMattermost(
         fileName: media.fileName ?? `upload${extensionForMime(media.contentType) ?? ""}`,
         contentType: media.contentType,
       });
-      fileIds = [fileInfo.id];
+      fileIds = [...(fileIds ?? []), fileInfo.id];
     } catch (err) {
       client.assertRequestCurrent?.();
       uploadError = err instanceof Error ? err : new Error(String(err));
@@ -284,7 +326,11 @@ export async function sendMessageMattermost(
       sentAt: sent[0]!.sentAt,
       ...(opts.replyToId ? { replyToId: opts.replyToId } : {}),
     }),
-    content: sent.map((post) => post.content).join("\n"),
+    content: sent
+      .map((post) => post.content)
+      .filter(Boolean)
+      .join("\n"),
+    ...(fileIds?.length ? { fileIds } : {}),
   });
 
   client.assertRequestCurrent?.();
@@ -294,15 +340,35 @@ export async function sendMessageMattermost(
     client.assertRequestCurrent?.();
     throw error;
   }
+  const drafts = messageParts.map((part, index) => ({
+    message: part,
+    ...(index === 0 ? { fileIds: fileIds?.slice(0, MATTERMOST_MAX_FILES_PER_POST), props } : {}),
+  }));
+  if (fileIds) {
+    for (
+      let index = MATTERMOST_MAX_FILES_PER_POST;
+      index < fileIds.length;
+      index += MATTERMOST_MAX_FILES_PER_POST
+    ) {
+      drafts.push({
+        message: "",
+        fileIds: fileIds.slice(index, index + MATTERMOST_MAX_FILES_PER_POST),
+      });
+    }
+  }
   try {
-    for (const [index, part] of messageParts.entries()) {
+    for (const [index, draft] of drafts.entries()) {
+      client.assertRequestCurrent?.();
       const post = await createMattermostPost(client, {
         channelId,
-        message: part,
-        rootId: opts.replyToId,
-        ...(index === 0 ? { fileIds, props } : {}),
+        ...draft,
+        rootId: opts.replyToId ?? (index >= messageParts.length ? posts[0]?.messageId : undefined),
       });
-      posts.push({ messageId: post.id, content: post.message ?? part, sentAt: Date.now() });
+      posts.push({
+        messageId: post.id,
+        content: post.message ?? draft.message,
+        sentAt: Date.now(),
+      });
       await opts.onDeliveryResult?.(createResult(posts.slice(-1)));
     }
     getOptionalMattermostRuntime()?.channel.activity.record({
