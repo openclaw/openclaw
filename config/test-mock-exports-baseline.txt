@@ -2310,7 +2310,6 @@
 ["src/cli/daemon-cli/install.definition-repair.test.ts","../../../packages/terminal-core/src/note.js","53ee4373fb64f51e2ce86e24fd7ee573ee568a4cebce20099bd7a8860cd1d1ce",1]
 ["src/cli/daemon-cli/install.definition-repair.test.ts","../../daemon/systemd-system.js","35afba2f664e5b9a75ebe49e81aa6d42e26dd6fbf8a35657b691d355765c4414",1]
 ["src/cli/daemon-cli/install.definition-repair.test.ts","../../runtime.js","7a63cc2155b7858b00e04322fede540f9e23c2cf39b58c24307aae3ae677435a",1]
-["src/cli/daemon-cli/install.integration.test.ts","../../daemon/service.js","87c45a2c6e50867db1e864cd3f6c04fb5da351bd1a660a52633a2f44aa47200a",1]
 ["src/cli/daemon-cli/install.test-support.ts","../../bootstrap/node-startup-env.js","79f0fc212573eb69ceb0b6cc138e55c3548928992fadc1ff8f95a8a366acbce5",1]
 ["src/cli/daemon-cli/install.test-support.ts","../../commands/daemon-install-helpers.js","7eaf40e6ca88d4c475d7af7a7a3e60a96b67689e100efa946b1c22c7d1c1fb61",1]
 ["src/cli/daemon-cli/install.test-support.ts","../../commands/random-token.js","269ddbdf20ff35327750f87895b41bc05d0d6991ca3855541b64584690925249",1]
