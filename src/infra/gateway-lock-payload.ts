@@ -200,13 +200,13 @@ export function classifyGatewayOwnerProcessNamespace(
       }
     }
   }
-  // macOS hostnames can change within one boot; the kernel UUID still binds
-  // PID inspection to that same kernel. Legacy records with a different host and boot stay unknown.
-  const sameDarwinBoot =
-    owner.platform === "darwin" &&
-    current.platform === "darwin" &&
-    owner.identity === current.identity;
-  if (owner.host !== current.host && !sameDarwinBoot) {
+  const sameKernelBoot =
+    owner.identity === current.identity &&
+    ((owner.platform === "darwin" && current.platform === "darwin") ||
+      (owner.platform === "linux" &&
+        current.platform === "linux" &&
+        owner.pidNsInode === current.pidNsInode));
+  if (owner.host !== current.host && !sameKernelBoot) {
     return "unknown";
   }
   // Windows boot observations can disagree within one boot. Local Windows owners
