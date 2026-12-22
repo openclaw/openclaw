@@ -113,6 +113,7 @@ export type AgentEvent = {
 };
 
 type ResponseUsageMode = "on" | "off" | "tokens" | "full";
+
 export type TuiBusyEnterMode = "auto" | "steer" | "queue";
 
 export type SessionInfo = {
@@ -122,7 +123,6 @@ export type SessionInfo = {
   verboseLevel?: string;
   traceLevel?: string;
   reasoningLevel?: string;
-  queueMode?: QueueMode;
   effectiveQueueMode?: QueueMode;
   model?: string;
   modelProvider?: string;
@@ -229,6 +229,7 @@ export type TuiStateAccess = {
   autoMessageSent: boolean;
   toolsExpanded: boolean;
   showThinking: boolean;
+  emojiShortcodesEnabled?: boolean;
   busyEnterMode?: TuiBusyEnterMode;
   connectionStatus: string;
   activityStatus: string;

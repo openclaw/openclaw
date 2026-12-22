@@ -50,9 +50,10 @@ export function createEditorSubmitHandler(params: {
   sendMessage: (value: string) => Promise<void> | void;
   handleBangLine: (value: string) => Promise<void> | void;
   onSubmitError: (action: TuiSubmitAction, error: unknown) => void;
+  hasPendingAttachments?: () => boolean;
+  onBusyQueueSubmit?: (params: { action: TuiSubmitAction; value: string; raw: string }) => boolean;
   admitMessage?: (value: string, snapshot?: TuiChatSubmitSnapshot) => TuiChatSubmitAdmission;
   onBlockedMessageSubmit?: (admission: TuiChatSubmitBlock) => void;
-  onBusyQueueSubmit?: (params: { action: TuiSubmitAction; value: string; raw: string }) => boolean;
   onStartupQueueSubmit?: (
     value: string,
     admission: TuiChatSubmitBlock,
@@ -72,35 +73,37 @@ export function createEditorSubmitHandler(params: {
   return (text: string, snapshot?: TuiChatSubmitSnapshot) => {
     const raw = text;
     const value = raw.trim();
+    const hasAttachments = params.hasPendingAttachments?.() === true;
     const action = resolveEditorSubmitAction(raw);
     const trimChangesAction = resolveEditorSubmitAction(value) !== action;
 
-    if (!value) {
+    if (!value && !hasAttachments) {
       clearEditorIfEmpty();
       return;
     }
 
-    if (params.onBusyQueueSubmit?.({ action, value, raw })) {
-      clearEditorIfEmpty();
-      if (action === "message") {
-        if (!trimChangesAction) {
-          params.editor.addToHistory(value);
-        }
-      } else {
-        const command = action === "local shell" ? raw : value;
-        if (!isBrowserSetupInput(command)) {
-          params.editor.addToHistory(command);
-        }
+    const command = action === "local shell" ? raw : value;
+    const remember = () => {
+      if (action === "message" ? value && !trimChangesAction : !isBrowserSetupInput(command)) {
+        params.editor.addToHistory(command);
       }
+    };
+
+    const admission: TuiChatSubmitAdmission = (snapshot
+      ? params.admitMessage?.(value, snapshot)
+      : params.admitMessage?.(value)) ?? { status: "allowed" };
+    if (
+      (admission.status === "allowed" || admission.reason === "pending") &&
+      params.onBusyQueueSubmit?.({ action, value, raw })
+    ) {
+      clearEditorIfEmpty();
+      remember();
       return;
     }
 
     if (action !== "message") {
       clearEditorIfEmpty();
-      const command = action === "local shell" ? raw : value;
-      if (!isBrowserSetupInput(command)) {
-        params.editor.addToHistory(command);
-      }
+      remember();
       runSubmitAction(
         action,
         () =>
@@ -115,17 +118,12 @@ export function createEditorSubmitHandler(params: {
       return;
     }
 
-    const admission: TuiChatSubmitAdmission = (snapshot
-      ? params.admitMessage?.(value, snapshot)
-      : params.admitMessage?.(value)) ?? { status: "allowed" };
     if (admission.status === "blocked") {
       if (admission.reason === "disconnected" || admission.reason === "session-loading") {
         const queued = params.onStartupQueueSubmit?.(value, admission) ?? "decline";
         if (queued === "queued" || queued === "handled") {
           clearEditorIfEmpty();
-          if (!trimChangesAction) {
-            params.editor.addToHistory(value);
-          }
+          remember();
           return;
         }
         if (queued === "already-queued") {
@@ -139,9 +137,7 @@ export function createEditorSubmitHandler(params: {
     }
 
     clearEditorIfEmpty();
-    if (!trimChangesAction) {
-      params.editor.addToHistory(value);
-    }
+    remember();
     runSubmitAction("message", () => params.sendMessage(value), params.onSubmitError);
   };
 }

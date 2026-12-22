@@ -1223,4 +1223,104 @@ describe("tui command handlers", () => {
     expect(harness.addSystem).toHaveBeenCalledWith("usage cost failed: session costs unavailable");
     expect(harness.sendChat).not.toHaveBeenCalled();
   });
+
+  it("does not consume editor pending attachments for automatic sends or slash commands", async () => {
+    const pendingImage = {
+      id: "img-1",
+      type: "image" as const,
+      mimeType: "image/png" as const,
+      fileName: "capture.png",
+      content: "aW1hZ2U=",
+      origin: "file" as const,
+      sizeBytes: 5,
+      width: 1,
+      height: 1,
+    };
+    const takePendingAttachments = vi.fn(() => [pendingImage]);
+    const harness = createHarness({
+      opts: { message: "delayed startup prompt" },
+      takePendingAttachments,
+    });
+
+    await harness.sendInitialMessage();
+    expect(takePendingAttachments).not.toHaveBeenCalled();
+    expect(harness.sendChat).toHaveBeenCalledTimes(1);
+    expect(harness.sendChat).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "delayed startup prompt" }),
+    );
+    expect(harness.sendChat.mock.calls[0]?.[0]?.attachments).toBeUndefined();
+
+    harness.state.pendingSubmit = null;
+    await harness.handleCommand("/queue interrupt");
+    expect(takePendingAttachments).not.toHaveBeenCalled();
+    expect(harness.sendChat).toHaveBeenCalledTimes(2);
+    expect(harness.sendChat.mock.calls[1]?.[0]?.message).toBe("/queue interrupt");
+    expect(harness.sendChat.mock.calls[1]?.[0]?.attachments).toBeUndefined();
+
+    harness.state.pendingSubmit = null;
+    await harness.sendMessage("explicit empty snapshot", undefined, undefined, []);
+    expect(takePendingAttachments).not.toHaveBeenCalled();
+    expect(harness.sendChat).toHaveBeenCalledTimes(3);
+    expect(harness.sendChat.mock.calls[2]?.[0]?.message).toBe("explicit empty snapshot");
+    expect(harness.sendChat.mock.calls[2]?.[0]?.attachments).toBeUndefined();
+
+    harness.state.pendingSubmit = null;
+    await harness.sendMessage("user draft with image");
+    expect(takePendingAttachments).toHaveBeenCalledTimes(1);
+    expect(harness.sendChat).toHaveBeenCalledTimes(4);
+    expect(harness.sendChat.mock.calls[3]?.[0]?.message).toBe("user draft with image");
+    expect(harness.sendChat.mock.calls[3]?.[0]?.attachments).toHaveLength(1);
+  });
+
+  it.each(["rejected", "terminal failure"])(
+    "returns a queued message to its paused queue after a %s send",
+    async (failure) => {
+      const pauseMessageQueue = vi.fn();
+      const restorePendingAttachments = vi.fn();
+      const restoreFailedSend = vi.fn();
+      const h = createHarness({
+        pauseMessageQueue,
+        restorePendingAttachments,
+        sendChat: vi.fn(async ({ runId }: { runId: string }) => {
+          if (failure === "rejected") {
+            throw new Error("gateway down");
+          }
+          return { runId, status: "timeout" };
+        }),
+      });
+      await h.sendMessage("queued", undefined, {
+        queueMode: "followup",
+        attachments: [{ fileName: "shot.png", mimeType: "image/png", content: "AA==" } as never],
+        restoreFailedSend,
+      });
+
+      expect(h.sendChat).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: "queued", queueMode: "followup" }),
+      );
+      expect(restoreFailedSend).toHaveBeenCalledOnce();
+      expect(pauseMessageQueue).toHaveBeenCalledOnce();
+      expect(restorePendingAttachments).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not return an accepted message to the queue when a later history load fails", async () => {
+    const restoreFailedSend = vi.fn();
+    const h = createHarness({
+      sendChat: vi.fn(async ({ runId }: { runId: string }) => ({ runId, status: "ok" })),
+      loadHistory: vi.fn().mockRejectedValue(new Error("history down")) as LoadHistoryMock,
+    });
+    await h.sendMessage("queued", undefined, { restoreFailedSend });
+    expect(restoreFailedSend).not.toHaveBeenCalled();
+  });
+
+  it("clears the queue on /stop and pauses it on /reset", async () => {
+    const clearMessageQueue = vi.fn();
+    const pauseMessageQueue = vi.fn();
+    const h = createHarness({ clearMessageQueue, pauseMessageQueue });
+    await h.handleCommand("/reset");
+    expect(clearMessageQueue).not.toHaveBeenCalled();
+    expect(pauseMessageQueue).toHaveBeenCalledOnce();
+    await h.handleCommand("/stop");
+    expect(clearMessageQueue).toHaveBeenCalledOnce();
+  });
 });

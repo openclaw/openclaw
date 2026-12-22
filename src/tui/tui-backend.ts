@@ -26,11 +26,23 @@ export type TuiHistoryRequest = Pick<
   "sessionKey" | "agentId" | "limit" | "inputRunIds"
 >;
 
+export type TuiChatAttachment = {
+  type: "image";
+  mimeType: string;
+  fileName: string;
+  content: string;
+  origin: "paste" | "file";
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+};
+
 export type ChatSendOptions = {
   sessionKey: string;
   agentId?: string;
   sessionId?: string | null;
   message: string;
+  attachments?: readonly TuiChatAttachment[];
   thinking?: string;
   deliver?: boolean;
   queueMode?: QueueMode;

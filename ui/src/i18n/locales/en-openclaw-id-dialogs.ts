@@ -52,7 +52,7 @@ const enOpenClawIdDialogs = {
     remoteCancelRefused:
       "Setup couldn’t be canceled. Cancel setup in the original tab, or close that tab and sign in here with the owner account.",
     remoteCancelSignIn: "Sign in to cancel",
-    remoteCancelled: "Setup canceled. The kit you saved never became active.",
+    remoteCancelled: "Setup canceled. The new kit never became active.",
     remoteClearTitle: "Dismiss the reconnect list?",
     remoteClearBody:
       "Some devices, members, nodes or automations still need attention. You won’t be able to reopen this list.",
@@ -116,6 +116,8 @@ const enOpenClawIdDialogs = {
     enrollmentConfirm: "Both devices show the same code.",
     enrollmentApprove: "Approve device",
     enrollmentDeny: "Deny device",
+    enrollmentWaitingForDevice:
+      "Approved here. Waiting for the new device to confirm the same code…",
     enrollmentDenied: "Device request denied.",
     enrollmentApproved: "Device approved. Continue on the new device.",
     enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",

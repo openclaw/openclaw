@@ -1,149 +1,170 @@
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
+import { isTuiCommandImmediateWhileBusy } from "./commands.js";
 import { QueuedMessages } from "./components/queued-messages.js";
+import type { TuiPendingImageAttachment } from "./tui-image-attachments.js";
 import {
   createTuiMessageQueue,
-  resolveTuiEffectiveQueueMode,
-  shouldQueueTuiSlashCommand,
+  resolveTuiBusyEnterPolicy,
+  type TuiQueuedEntry,
 } from "./tui-message-queue.js";
+import { resolveEditorSubmitAction } from "./tui-submit.js";
+
+const main = { agentId: "main", sessionKey: "main" };
+const work = { agentId: "main", sessionKey: "work" };
+
+function image(fileName: string): TuiPendingImageAttachment {
+  return {
+    fileName,
+    mimeType: "image/png",
+    content: "",
+    sizeBytes: 1,
+    width: 1,
+    height: 1,
+  } as TuiPendingImageAttachment;
+}
+
+function entry(raw: string, overrides: Partial<TuiQueuedEntry> = {}): TuiQueuedEntry {
+  return {
+    action: resolveEditorSubmitAction(raw),
+    raw,
+    text: raw.trim(),
+    attachments: [],
+    ...main,
+    ...overrides,
+  };
+}
 
 describe("createTuiMessageQueue", () => {
-  const main = { agentId: "main", sessionKey: "main" };
-  const other = { agentId: "main", sessionKey: "work" };
-
-  it("queues and drains FIFO per normalized session scope", () => {
+  it("keeps FIFO order per session across key aliases", () => {
     const queue = createTuiMessageQueue();
-    queue.enqueue({ kind: "message", text: "first", ...main });
-    queue.enqueue({
-      kind: "command",
-      text: "/compact",
-      agentId: "MAIN",
-      sessionKey: "agent:main:main",
-    });
-    queue.enqueue({ kind: "message", text: "other session", ...other });
+    queue.enqueue(entry("first"));
+    queue.enqueue(entry("/compact", { agentId: "MAIN", sessionKey: "agent:main:main" }));
+    queue.enqueue(entry("elsewhere", work));
 
-    expect(queue.count(main)).toBe(2);
-    expect(queue.count(other)).toBe(1);
     expect(queue.shift(main)?.text).toBe("first");
     expect(queue.shift(main)?.text).toBe("/compact");
     expect(queue.shift(main)).toBeUndefined();
-    expect(queue.peek(other)?.text).toBe("other session");
+    expect(queue.takeAll().map(({ text }) => text)).toEqual(["elsewhere"]);
   });
 
-  it("migrates queued entries when a session alias resolves", () => {
+  it("puts an unsent entry back at the front and pauses only its session", () => {
     const queue = createTuiMessageQueue();
-    queue.enqueue({ kind: "message", text: "carry over", agentId: "main", sessionKey: "alias" });
-    queue.migrateSession(
-      { agentId: "main", sessionKey: "alias" },
-      { agentId: "main", sessionKey: "resolved" },
-    );
+    queue.enqueue(entry("first"));
+    queue.enqueue(entry("second"));
+    queue.enqueue(entry("elsewhere", work));
+    const first = queue.shift(main);
+    queue.restoreUnsent(first ?? entry("missing"));
 
-    expect(queue.hasQueued({ agentId: "main", sessionKey: "alias" })).toBe(false);
-    expect(queue.list({ agentId: "main", sessionKey: "resolved" }).map((e) => e.text)).toEqual([
-      "carry over",
-    ]);
+    expect(queue.list(main).map(({ text }) => text)).toEqual(["first", "second"]);
+    expect(queue.isPaused(main)).toBe(true);
+    expect(queue.isPaused(work)).toBe(false);
   });
 
-  it("recalls messages ahead of an existing draft while preserving shell commands unless empty", () => {
+  it("moves entries when a session alias resolves", () => {
     const queue = createTuiMessageQueue();
-    queue.enqueue({ kind: "message", text: "one", ...main });
-    queue.enqueue({ kind: "local-shell", text: "!git status", ...main });
-    queue.enqueue({ kind: "command", text: "/compact", ...main });
+    queue.enqueue(entry("carry over", { sessionKey: "alias" }));
+    queue.migrateSession({ ...main, sessionKey: "alias" }, work);
 
-    const firstRecall = queue.recallForEditor(main, "draft");
-    expect(firstRecall?.recalledText).toBe("one\n/compact\ndraft");
-    expect(queue.list(main).map((entry) => entry.text)).toEqual(["!git status"]);
-
-    expect(queue.recallForEditor(main, "nonempty")).toBeNull();
-    expect(queue.list(main).map((entry) => entry.text)).toEqual(["!git status"]);
-
-    const shellRecall = queue.recallForEditor(main, "");
-    expect(shellRecall?.recalledText).toBe("!git status");
-    expect(queue.hasQueued(main)).toBe(false);
+    expect(queue.list({ ...main, sessionKey: "alias" })).toEqual([]);
+    expect(queue.list(work)).toMatchObject([{ text: "carry over", ...work }]);
   });
 
-  it("classifies immediate TUI commands vs queued forwarded slash commands", () => {
-    for (const immediate of [
-      "/stop",
-      "/abort",
-      "/btw quick check",
-      "/followup later",
-      "/queue steer",
-      "/help",
-      "/model openai/gpt-5",
-      "/think high",
-      "/fast on",
-      "/settings",
-      "/session work",
-      "/new",
-      "/reset",
-      "/exit",
-      "/gateway-status",
-    ]) {
-      expect(shouldQueueTuiSlashCommand(immediate), immediate).toBe(false);
+  it.each([" !printf recall-proof", "/exit\n", "!printf pasted\n"])(
+    "recalls %j as the same chat text it was queued as",
+    (raw) => {
+      const queue = createTuiMessageQueue();
+      queue.enqueue(entry(raw));
+      const recalled = queue.recallForEditor(main, "", 10)?.raw;
+
+      expect(recalled).toBe(raw);
+      expect(resolveEditorSubmitAction(recalled ?? "")).toBe("message");
+    },
+  );
+
+  it("recalls trailing messages together but commands and shell lines one at a time", () => {
+    const queue = createTuiMessageQueue();
+    for (const raw of ["one", "/compact", "!git status", "!git diff", "two", "three"]) {
+      queue.enqueue(entry(raw));
     }
-    for (const queued of ["/compact", "/status", "/commands", "/review pr-1"]) {
-      expect(shouldQueueTuiSlashCommand(queued), queued).toBe(true);
-    }
+
+    expect(queue.recallForEditor(main, "!draft", 10)).toBeUndefined();
+    expect(queue.recallForEditor(main, "draft", 10)?.raw).toBe("two\nthree\ndraft");
+    expect(queue.recallForEditor(main, "draft", 10)).toBeUndefined();
+    expect(queue.recallForEditor(main, "", 10)?.raw).toBe("!git diff");
+    expect(queue.recallForEditor(main, "", 10)?.raw).toBe("!git status");
+    expect(queue.recallForEditor(main, "", 10)?.raw).toBe("/compact");
+    expect(queue.recallForEditor(main, "", 10)?.raw).toBe("one");
   });
 
-  it("resolves effective queue mode from TUI override, session, server effective mode, and config", () => {
-    expect(resolveTuiEffectiveQueueMode({})).toBe("steer");
-    expect(
-      resolveTuiEffectiveQueueMode({
-        config: { messages: { queue: { mode: "followup" } } },
-      }),
-    ).toBe("followup");
-    expect(
-      resolveTuiEffectiveQueueMode({
-        config: { messages: { queue: { mode: "followup", byChannel: { webchat: "collect" } } } },
-      }),
-    ).toBe("collect");
-    expect(
-      resolveTuiEffectiveQueueMode({
-        effectiveMode: "followup",
-        config: { messages: { queue: { mode: "steer" } } },
-      }),
-    ).toBe("followup");
-    expect(
-      resolveTuiEffectiveQueueMode({
-        sessionMode: "steer",
-        effectiveMode: "followup",
-      }),
-    ).toBe("steer");
-    expect(
-      resolveTuiEffectiveQueueMode({
-        override: "queue",
-        sessionMode: "steer",
-      }),
-    ).toBe("followup");
-    expect(
-      resolveTuiEffectiveQueueMode({
-        override: "steer",
-        sessionMode: "followup",
-      }),
-    ).toBe("steer");
+  it("recalls only messages whose images fit in the editor", () => {
+    const queue = createTuiMessageQueue();
+    queue.enqueue(entry("older", { attachments: [image("a.png"), image("b.png")] }));
+    queue.enqueue(entry("newer", { attachments: [image("c.png")] }));
+
+    expect(queue.recallForEditor(main, "", 0)).toBeUndefined();
+    expect(queue.recallForEditor(main, "", 2)).toMatchObject({
+      raw: "newer",
+      attachments: [{ fileName: "c.png" }],
+    });
+    expect(queue.list(main)).toHaveLength(1);
   });
 });
 
-describe("QueuedMessages", () => {
-  it("renders empty when no entries exist and shows up to three sanitized previews with overflow", () => {
-    const view = new QueuedMessages();
-    expect(view.render(80)).toEqual([]);
+it.each([
+  ["auto", undefined, { holdLocally: false }],
+  ["auto", "steer", { holdLocally: false }],
+  ["auto", "collect", { holdLocally: false }],
+  ["auto", "interrupt", { holdLocally: false }],
+  ["auto", "followup", { holdLocally: true }],
+  ["steer", undefined, { holdLocally: false }],
+  ["steer", "steer", { holdLocally: false }],
+  ["steer", "collect", { holdLocally: false, queueMode: "steer" }],
+  ["queue", undefined, { holdLocally: true }],
+  ["queue", "followup", { holdLocally: true }],
+  ["queue", "steer", { holdLocally: true, queueMode: "followup" }],
+] as const)("resolves Busy Enter %s with effective mode %s", (preference, effective, expected) => {
+  expect(resolveTuiBusyEnterPolicy(preference, effective)).toEqual(expected);
+});
 
-    view.setEntries([
-      { id: 1, kind: "message", text: "first\u001b[31m item", agentId: "main", sessionKey: "main" },
-      { id: 2, kind: "message", text: "second\nline", agentId: "main", sessionKey: "main" },
-      { id: 3, kind: "local-shell", text: "!git status", agentId: "main", sessionKey: "main" },
-      { id: 4, kind: "command", text: "/compact", agentId: "main", sessionKey: "main" },
-    ]);
+it("runs approvals, steering, and status during a turn but queues turn-starting commands", () => {
+  for (const command of [
+    "/approve 123 allow-once",
+    "/steer use the other file",
+    "/status",
+    "/stop",
+    "/btw quick check",
+    "/queue steer",
+    "/model openai/gpt-5",
+    "/exit",
+  ]) {
+    expect(isTuiCommandImmediateWhileBusy(command, false), command).toBe(true);
+  }
+  for (const command of ["/compact", "/review pr-1", "/skill review"]) {
+    expect(isTuiCommandImmediateWhileBusy(command, false), command).toBe(false);
+  }
+  expect(isTuiCommandImmediateWhileBusy("/compact", true)).toBe(true);
+});
 
-    const lines = view.render(100).map((line) => stripVTControlCharacters(line));
-    expect(lines).toHaveLength(5);
-    expect(lines[0]).toContain("Queued (4)");
-    expect(lines[1]).toContain("› first item");
-    expect(lines[2]).toContain("› second line");
-    expect(lines[3]).toContain("› !git status");
-    expect(lines[4]).toContain("… +1 more");
-  });
+it("renders no rows when empty and at most three sanitized previews", () => {
+  const view = new QueuedMessages();
+  expect(view.render(80)).toEqual([]);
+
+  view.setEntries([
+    entry("first\u001b[31m item"),
+    entry("second\nline", { attachments: [image("shot.png")] }),
+    entry("!git status"),
+    entry("/compact"),
+  ]);
+  const rows = () => view.render(100).map((row) => stripVTControlCharacters(row).trim());
+  expect(rows()).toEqual([
+    "Queued (4) · Up to edit · Ctrl+Enter or Ctrl+X Ctrl+S to send now",
+    "› first item",
+    "› second line [shot.png]",
+    "› !git status",
+    "… +1 more",
+  ]);
+
+  view.setEntries([entry("held")], true);
+  expect(rows()[0]).toContain("Queued (1) · Paused");
 });

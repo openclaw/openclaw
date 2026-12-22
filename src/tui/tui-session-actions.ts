@@ -263,7 +263,6 @@ export function createSessionActions(context: SessionActionContext) {
       "verboseLevel",
       "traceLevel",
       "reasoningLevel",
-      "queueMode",
       "effectiveQueueMode",
       "responseUsage",
       "effectiveResponseUsage",

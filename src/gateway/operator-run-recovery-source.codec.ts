@@ -178,11 +178,12 @@ function withoutRequesterBound(snapshot: unknown): unknown {
   if (
     !snapshot ||
     typeof snapshot !== "object" ||
-    (snapshot as { requesterBound?: unknown }).requesterBound !== true
+    !("requesterBound" in snapshot) ||
+    snapshot.requesterBound !== true
   ) {
     return snapshot;
   }
-  const { requesterBound: _, ...rest } = snapshot as Record<string, unknown>;
+  const { requesterBound: _, ...rest } = snapshot;
   return rest;
 }
 

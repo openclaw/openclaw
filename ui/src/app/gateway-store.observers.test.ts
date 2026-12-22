@@ -165,7 +165,10 @@ describe("createApplicationGateway connection ownership", () => {
       vi.useFakeTimers();
       const gatewayUrl = "ws://127.0.0.1:18789";
       const route = (pathname: string) =>
-        resolveBootstrapModelCatalogTarget({ pathname, search: "", hash: "" }, "", gatewayUrl);
+        resolveBootstrapModelCatalogTarget({ pathname, search: "", hash: "" }, "", gatewayUrl, {
+          visible: true,
+          mainKey: "main",
+        });
       const scope = route(
         short
           ? "/chat/main/~key/dashboard/12345678-1234-4123-8123-123456789abc"

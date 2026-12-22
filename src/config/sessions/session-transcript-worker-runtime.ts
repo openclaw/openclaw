@@ -509,6 +509,7 @@ export async function runProcessHeldHistoryTask(
           return { kind: "cli-process-history", request };
         },
         {
+          diagnosticOperation: "cli-process-history",
           timeoutMs: 60_000,
           onRequest,
           signal,

@@ -46,6 +46,7 @@ import {
 } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { getOpenClawStateWorkerOwner } from "../../../state/openclaw-state-worker-owner.js";
+import { expectLiveObjects } from "../../../test-utils/retention.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import {
   createCronCreatorAuthorityCapability,
@@ -486,6 +487,28 @@ describe("subagent registry lifecycle hardening", () => {
     bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockResolvedValue(true);
     internalSessionEffectsMocks.removeInternalSessionEffectsSession.mockClear();
   });
+
+  it.each(["in place", "by replacement"])(
+    "retires a collector only through its current alias after a refresh %s",
+    (refresh) => {
+      const entry = createRunEntry({ collect: true, swarmRunId: "previous" });
+      const controller = createLifecycleController({ entry });
+      onTestFinished(() => controller.clearRuntimeState());
+      const identity = getSubagentRunRuntimeKey(entry);
+      controller.options.resumedRuns.add(identity);
+      controller.bumpCleanupGeneration(entry);
+      const current =
+        refresh === "in place" ? entry : copySubagentRunRuntimeOwner(entry, { ...entry });
+      current.swarmRunId = "current";
+      controller.bumpCleanupGeneration(current);
+      controller.options.runs.delete(current.runId);
+
+      controller.pruneRetiredRuns(["previous"]);
+      expect(controller.options.resumedRuns.has(identity)).toBe(true);
+      controller.pruneRetiredRuns(["current"]);
+      expect(controller.options.resumedRuns.has(identity)).toBe(false);
+    },
+  );
 
   it("prunes published retirements in tracking order without visiting unrelated runs", async () => {
     const first = createRunEntry({ runId: "retire-first", collect: true, swarmRunId: "collector" });
@@ -1183,6 +1206,48 @@ describe("subagent registry lifecycle hardening", () => {
       controller.clearRuntimeState();
       settle.mockReset().mockImplementation(settleNormally);
       vi.useRealTimers();
+    }
+  });
+
+  it("releases earlier attempts' async scopes while history retries wait for the requester", async () => {
+    // Fake timers drop the async context a real timer inherits, so shorten the real retry delay instead.
+    const setTimer = globalThis.setTimeout;
+    vi.stubGlobal("setTimeout", (run: () => void, delayMs?: number) =>
+      setTimer(run, delayMs === 1_000 ? 0 : delayMs),
+    );
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+    });
+    const controller = createLifecycleController({ entry });
+    const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+    const settleNormally = settle.getMockImplementation()!;
+    const lastAttempt = createEnteredGate();
+    const scopes: WeakRef<AbortSignal>[] = [];
+    settle.mockImplementation(async () => {
+      const signal = getAsyncWorkSignal();
+      if (signal) {
+        scopes.push(new WeakRef(signal));
+      }
+      if (scopes.length === 8) {
+        await lastAttempt.wait();
+        throw new Error("retry stopped by the test");
+      }
+      return "requesterBusy";
+    });
+    try {
+      await controller.finalizeResumedAnnounceGiveUp({ entry });
+      await lastAttempt.entered;
+      await expectLiveObjects(scopes, 1);
+    } finally {
+      vi.unstubAllGlobals();
+      // A cleared controller does not arm another retry when this attempt fails.
+      controller.clearRuntimeState();
+      lastAttempt.release();
+      settle.mockReset().mockImplementation(settleNormally);
     }
   });
 
@@ -4057,6 +4122,55 @@ describe("requester settle wake trigger", () => {
       expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
       expect(notifyContextEngineSubagentEnded).not.toHaveBeenCalled();
       expect(successor.execution).toEqual({ status: "running", startedAt: 6_000 });
+    },
+  );
+
+  it("does not pause a terminal discard again", () => {
+    const entry = createRunEntry({ endedAt: 4_000, delivery: { status: "discarded" } });
+    expect(markSubagentRunPausedAfterYield({ entry })).toBe(false);
+    expect(entry.delivery?.status).toBe("discarded");
+  });
+
+  it.each(["keep", "delete"] as const)(
+    "disarms a discarded wait before %s cleanup",
+    async (cleanup) => {
+      const entry = createRunEntry({
+        cleanup,
+        endedAt: 4_000,
+        pauseReason: "sessions_yield",
+        waitForMessage: true,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      const sibling = createRunEntry({
+        runId: "sibling",
+        childSessionKey: "agent:main:subagent:sibling",
+        endedAt: 3_000,
+        cleanupCompletedAt: 3_500,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      const runs = new Map([entry, sibling].map((run) => [run.runId, run]));
+      const woken: string[] = [];
+      const settleWake = async (params: RequesterSettleWakeParams) => {
+        woken.push(params.settledEntry.runId);
+        await completeSettledEntry(params);
+        return true;
+      };
+      let settled = entry;
+      await finishCleanup(createSettleWakeController(entry, settleWake, runs), entry, {
+        cleanup,
+        finalizeDelivery(draft) {
+          draft.delivery = { status: "discarded", discardReason: "expired" };
+          settled = draft;
+        },
+      });
+      expect(runs.has(entry.runId)).toBe(cleanup === "keep");
+      expect(settled.pauseReason).toBeUndefined();
+      expect(settled.waitForMessage).toBeUndefined();
+      expect(settled.requesterSettleWake).toBeUndefined();
+      await waitForLifecycleState(() =>
+        expect(runs.get(sibling.runId)?.requesterSettleWake).toBeUndefined(),
+      );
+      expect(woken).toEqual([sibling.runId]);
     },
   );
 

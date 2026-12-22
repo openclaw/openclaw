@@ -178,6 +178,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.nativeDraftCleanup?.();
     this.nativeDraftCleanup = null;
     if (!this.state || !this.active || !this.presented) {
+      if (this.state) {
+        this.state.autoRetryRunId = undefined;
+      }
       this.announceCommandPaletteTarget(null);
       return;
     }
