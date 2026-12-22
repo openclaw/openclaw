@@ -38,6 +38,38 @@ describe("Claude CLI assistant snapshots", () => {
     expect(parser.getOutput()?.errorText).toBe(diagnostic);
   });
 
+  it("does not mirror a Claude API error notice as a native reply", () => {
+    const streamed: string[] = [];
+    const mirrored: string[] = [];
+    const parser = createClaudeParser({
+      onAssistantDelta: ({ text }) => streamed.push(text),
+      onNativeReply: ({ text }) => mirrored.push(text),
+    });
+    const notice = "You've hit your weekly limit · resets 3pm (Asia/Jerusalem)";
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native" },
+        {
+          type: "assistant",
+          message: {
+            id: "synthetic-limit",
+            model: "<synthetic>",
+            role: "assistant",
+            content: [{ type: "text", text: notice }],
+          },
+          session_id: "native",
+          uuid: "limit",
+          error: "rate_limit",
+        },
+        { type: "result", subtype: "success", is_error: true, result: notice },
+      ),
+    );
+    parser.finish();
+    expect(mirrored).toEqual([]);
+    expect(streamed).toEqual([]);
+    expect(parser.getOutput()?.errorText).toBe(notice);
+  });
+
   it("leaves only streamed text after the last native record as an interrupted tail", () => {
     const replies: unknown[] = [];
     const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
