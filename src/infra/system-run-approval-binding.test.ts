@@ -322,6 +322,11 @@ describe("mutable file operand binding", () => {
           cwd,
         });
         expect(result.ok).toBe(false);
+        const local = await prepareSystemRunMutableFileBinding({
+          command: { kind: "shell", text: "bash -c 'x=local; sh \"task.sh \"'" },
+          cwd,
+        });
+        expect(local.ok).toBe(false);
         const control = await bind(
           { kind: "shell", text: "bash -c 'RANDOM=2; /bin/sh \"task.sh\"'" },
           cwd,
@@ -330,6 +335,31 @@ describe("mutable file operand binding", () => {
         await expectRevalidation(control, cwd);
         await fsp.writeFile(decoy, "false\n");
         await expectRevalidation(control, cwd, false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "checks startup and expansion inputs before binding an assignment wrapper",
+    async () => {
+      await withTempDir("approval-startup-", async (cwd) => {
+        await fsp.writeFile(path.join(cwd, "=task"), "true\n");
+        await fsp.writeFile(path.join(cwd, "task.sh"), "true\n");
+        for (const text of [
+          "bash -ac 'HOME=profile; /bin/bash --login task.sh'",
+          "zsh -f -o EQUALS -c 'PATH=bin; /bin/sh =task'",
+        ]) {
+          const result = await prepareSystemRunMutableFileBinding({
+            command: { kind: "shell", text },
+            cwd,
+          });
+          expect(result.ok, text).toBe(false);
+        }
+        const quoted = await bind(
+          { kind: "shell", text: "zsh -f -o EQUALS -c 'PATH=bin; /bin/sh \"=task\"'" },
+          cwd,
+        );
+        expect(scriptPaths(quoted)).toEqual([path.join(cwd, "=task")]);
       });
     },
   );

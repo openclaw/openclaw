@@ -393,19 +393,23 @@ export function hasPosixInteractiveStartupBeforeInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,
 ): boolean {
-  return hasPosixStartupModeBeforeInlineCommand(argv, flags, "--interactive", "i");
+  return hasPosixStartupMode(argv, flags, "--interactive", "i");
 }
 
 export function hasPosixLoginStartupBeforeInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,
 ): boolean {
-  return hasPosixStartupModeBeforeInlineCommand(argv, flags, "--login", "l");
+  return hasPosixStartupMode(argv, flags, "--login", "l");
 }
 
-function hasPosixStartupModeBeforeInlineCommand(
+export function hasPosixLoginStartupBeforeScript(argv: readonly string[]): boolean {
+  return hasPosixStartupMode(argv, null, "--login", "l");
+}
+
+function hasPosixStartupMode(
   argv: readonly string[],
-  flags: ReadonlySet<string>,
+  flags: ReadonlySet<string> | null,
   longOption: string,
   shortOption: string,
 ): boolean {
@@ -418,17 +422,17 @@ function hasPosixStartupModeBeforeInlineCommand(
       i += 1;
       continue;
     }
-    if (token === "--") {
+    if (token === "--" || !/^[+-]/u.test(token)) {
+      return flags === null && sawStartupMode;
+    }
+    if (flags === null && token === "--noprofile" && shell === "bash") {
       return false;
     }
     if (token === longOption || isPosixShortOption(token, shortOption)) {
       sawStartupMode = true;
     }
-    if (flags.has(token) || parseCombinedCommandFlag(token, shell) !== null) {
+    if (flags?.has(token) || parseCombinedCommandFlag(token, shell) !== null) {
       return sawStartupMode;
-    }
-    if (!token.startsWith("-") && !token.startsWith("+")) {
-      return false;
     }
     i += advancePosixInlineOptionScan(token, shell);
   }

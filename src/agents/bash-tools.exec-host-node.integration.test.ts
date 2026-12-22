@@ -874,6 +874,14 @@ it.each([
   },
 );
 
+it("keeps lookup changes inside the substitution while requiring approval", async () => {
+  resolveDecision({ decision: "deny" });
+  const command = "value=$(PATH=bin)\nsh task.sh";
+  await expect(executeWithApproval({ command })).rejects.toThrow("user-denied");
+  expect(calledRpc("exec.approval.request")).toBe(true);
+  expect(invokeCount).toBe(0);
+});
+
 it("denies caller allowlist/off misses before dispatch to a permissive node", async () => {
   await expect(execute({ security: "allowlist" })).rejects.toThrow("allowlist");
   expect(invokeCount).toBe(0);

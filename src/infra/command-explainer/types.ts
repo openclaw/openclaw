@@ -39,7 +39,7 @@ export type CommandStep = {
   executableSpan: SourceSpan;
   argvSpans?: SourceSpan[];
   assignment?: AssignmentKind;
-  afterAssignment?: { kind: AssignmentKind; path: boolean; home: boolean };
+  afterAssignment?: { kind: AssignmentKind; path?: boolean; home?: boolean; zshEquals: boolean };
 };
 
 export type CommandOperatorKind =

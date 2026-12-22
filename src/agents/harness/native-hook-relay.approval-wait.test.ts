@@ -215,6 +215,8 @@ describe("native hook relay approval wait handling", () => {
           "sh script.sh",
           "bash -c 'RANDOM=2\nsh script.sh'",
           "bash -c 'RANDOM=2; sh script.sh'",
+          "bash -c 'RANDOM=2; sh script.sh; true'",
+          "bash -c 'x=${missing:-ok}\nsh script.sh'",
           "bash -c 'RANDOM=2+1\nsh script.sh'",
           "bash -c 'RANDOM=2+1; sh script.sh'",
           "PATH=bin\n/bin/sh script.sh",

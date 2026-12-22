@@ -357,6 +357,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "HOME=${missing:-$(node -e 0)}; true",
     "x=${missing:-$(node -e 0)}; true",
     "x=${missing:-ok}; node -e 0",
+    'x=local; sh -c "node -e 0"',
   ])(
     "requires strict inline approval inside a wrapper with an assignment (%s)",
     async (payload) => {

@@ -109,6 +109,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["bash -ac 'GIT_CONFIG_VALUE_0=fixture; true'", {}],
     ["GIT_SSH_COMMAND=fixture; true", { GIT_SSH_COMMAND: "" }],
     ["bash -ac 'PHPRC=fixture; true'", {}],
+    ["bash -ac 'PYTHONUSERBASE=profile; true'", {}],
+    ["bash -c 'XDG_CONFIG_HOME=profile; true'", { XDG_CONFIG_HOME: "" }],
     ["PATH=bin\n/bin/sh task.sh", {}],
   ] as const)("requires independent approval for %s", async (command, env) => {
     const result = await evaluate(command, {
@@ -139,6 +141,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "bash -c 'RANDOM=2; true; true'",
     "dash -xc 'PS4=label; true; true'",
     "bash -ac 'HISTFILE=local; true'",
+    "bash -c 'PYTHONUSERBASE=local; true'",
+    "bash -o allexport +a -c 'XDG_CONFIG_HOME=local; true'",
     "dash -xc 'PS4=label; true'",
     "bash -o allexport +oo errexit allexport -c 'BASH_ENV=local; true'",
     "bash -ac 'fruit=apple; true'",

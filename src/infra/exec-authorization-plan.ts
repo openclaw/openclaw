@@ -31,6 +31,7 @@ import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
+  hasPosixLoginStartupBeforeScript,
   isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
@@ -127,16 +128,19 @@ export async function commandSegmentFromStep(
   }
   if (step.afterAssignment) {
     const { argv, dispatchChain: chain } = resolveExecWrapperTrustPlan(step.argv);
+    const shell = normalizeExecutableToken(argv[0] ?? "");
     if (step.afterAssignment.path && !chain?.every(([executable]) => executable?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (
       step.afterAssignment.kind === "opaque" ||
       (step.afterAssignment.home &&
-        normalizeExecutableToken(argv[0] ?? "") === "zsh" &&
-        !(argv[1] === "-f" && argv[2] && !/^[+-]/u.test(argv[2]))) ||
+        POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) &&
+        (shell === "zsh"
+          ? !(argv[1] === "-f" && argv[2] && !/^[+-]/u.test(argv[2]))
+          : hasPosixLoginStartupBeforeScript(argv))) ||
       step.argv.some((arg) => arg !== arg.trim()) ||
       !chain ||
-      hasUnquotedShellExpansionSource(step.text)
+      hasUnquotedShellExpansionSource(step.text, step.afterAssignment.zshEquals)
     ) {
       segment.shellBinding = "unverified";
     }
@@ -456,13 +460,13 @@ async function wrapperPayloadPlan(params: {
     ) {
       return null;
     }
-    const shellBinding =
-      nestedStepsForWrapper.length === 1 && child.step.afterAssignment ? "parsed" : "unverified";
     if (!reusable || wrapper.step.assignment !== "inert") {
-      wrapper.segment.shellBinding = shellBinding;
+      wrapper.segment.shellBinding = "parsed";
       return null;
     }
-    child.segment.inspection = [{ ...wrapper.segment, inspection: undefined, shellBinding }];
+    child.segment.inspection = [
+      { ...wrapper.segment, inspection: undefined, shellBinding: "parsed" },
+    ];
   } else if (!reusable) {
     return null;
   }
@@ -516,12 +520,12 @@ async function planFromExplanation(params: {
   context: PlanningContext;
 }): Promise<ExecAuthorizationPlan> {
   const topLevelSteps: CommandStepWithSegment[] = [];
-  const wrappers = new Map<string, ExecCommandSegment>();
+  const wrappers = new Map<string, { root: ExecCommandSegment; parent: ExecCommandSegment }>();
   for (const step of params.explanation.topLevelCommands) {
     const segment = await commandSegmentFromStep(step, params.context);
     topLevelSteps.push({ step, segment });
     if (step.id) {
-      wrappers.set(step.id, segment);
+      wrappers.set(step.id, { root: segment, parent: segment });
     }
   }
   const nestedSteps: CommandStepWithSegment[] = [];
@@ -538,13 +542,18 @@ async function planFromExplanation(params: {
       nestedSteps.push({ step, segment });
     }
     if (wrapper) {
-      if (wrapper.shellBinding || step.context !== "wrapper-payload") {
-        (wrapper.inspection ??= []).push(segment);
-      } else {
-        wrapper.nestedInlineEval ??= detectInlineEvalInSegments([segment]) ?? undefined;
+      const { root, parent } = wrapper;
+      const inspectSegment =
+        root.shellBinding || step.afterAssignment || step.context !== "wrapper-payload";
+      if (inspectSegment) {
+        (root.inspection ??= []).push(segment);
+      }
+      if (parent !== root || !inspectSegment) {
+        parent.nestedInlineEval ??= detectInlineEvalInSegments([segment]) ?? undefined;
+        root.nestedInlineEval ??= parent.nestedInlineEval;
       }
       if (step.id) {
-        wrappers.set(step.id, wrapper);
+        wrappers.set(step.id, { root, parent: segment });
       }
     }
   }

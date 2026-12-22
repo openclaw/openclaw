@@ -158,6 +158,28 @@ export function isDangerousHostEnvOverrideVarName(rawKey: string): boolean {
   );
 }
 
+const EXECUTION_OVERRIDES = new Set([
+  "GIT_SSH",
+  "GIT_SSH_COMMAND",
+  "GIT_PROXY_COMMAND",
+  "GIT_ASKPASS",
+  "SSH_ASKPASS",
+  "PHPRC",
+  "PHP_INI_SCAN_DIR",
+  "PYTHONSTARTUP",
+  "PYTHONUSERBASE",
+  "XDG_CONFIG_HOME",
+  "ZDOTDIR",
+]);
+
+export function isHostExecutionEnvVarName(name: string): boolean {
+  return (
+    isDangerousHostEnvVarName(name) ||
+    ((EXECUTION_OVERRIDES.has(name) || name.startsWith("GIT_CONFIG_")) &&
+      isDangerousHostEnvOverrideVarName(name))
+  );
+}
+
 function listNormalizedEnvEntries(
   source: Record<string, string | undefined>,
   options?: { portable?: boolean },

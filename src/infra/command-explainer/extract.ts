@@ -9,9 +9,8 @@ import {
 import { SOURCE_EXECUTABLES } from "../command-carriers.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
-  isDangerousHostEnvVarName,
-  isDangerousHostEnvOverrideVarName,
   isDangerousHostInheritedEnvVarName,
+  isHostExecutionEnvVarName,
 } from "../host-env-security.js";
 import { hasPosixAutoExportBeforeInlineCommand } from "../shell-inline-command.js";
 import {
@@ -309,20 +308,15 @@ const ZSH_SPECIAL_TARGETS = new Set([
   "UID",
 ]);
 
-const EXECUTION_OVERRIDES = new Set([
-  "GIT_SSH",
-  "GIT_SSH_COMMAND",
-  "GIT_PROXY_COMMAND",
-  "GIT_ASKPASS",
-  "SSH_ASKPASS",
-  "PHPRC",
-  "PHP_INI_SCAN_DIR",
-  "PYTHONSTARTUP",
-  "ZDOTDIR",
-]);
+function assignmentIsExported(name: string, state: WalkState) {
+  return (
+    state.env?.[name] !== undefined ||
+    (state.unknownInheritedEnv && !isDangerousHostInheritedEnvVarName(name)) ||
+    hasPosixAutoExportBeforeInlineCommand(state.shellArgv)
+  );
+}
 
-function assignmentEffect(name: string, state: WalkState) {
-  const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
+function assignmentEffect(name: string, state: WalkState, shell: string) {
   if (name === "PATH" || (name === "path" && shell !== "bash" && shell !== "dash")) {
     return "path";
   }
@@ -339,14 +333,7 @@ function assignmentEffect(name: string, state: WalkState) {
   ) {
     return "integer";
   }
-  if (
-    (isDangerousHostEnvVarName(name) ||
-      ((EXECUTION_OVERRIDES.has(name) || name.startsWith("GIT_CONFIG_")) &&
-        isDangerousHostEnvOverrideVarName(name))) &&
-    (state.env?.[name] !== undefined ||
-      (state.unknownInheritedEnv && !isDangerousHostInheritedEnvVarName(name)) ||
-      hasPosixAutoExportBeforeInlineCommand(state.shellArgv))
-  ) {
+  if (isHostExecutionEnvVarName(name) && assignmentIsExported(name, state)) {
     return "external";
   }
   return undefined;
@@ -373,14 +360,16 @@ function recordStandaloneAssignment(
   if (dynamic) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
-  const effect = target && assignmentEffect(target, state);
+  const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
+  const effect = target && assignmentEffect(target, state, shell);
+  const zshEquals = shell === "zsh" || !shell;
   if (!target || !effect) {
+    state.afterAssignment ??= { kind: "inert", zshEquals };
     return;
   }
   if (!state.outerWrapper) {
     output.shapes.add("top-level-special-assignment");
   }
-  const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
   const word = value && shellWordValue(value);
   const literal =
     !dynamic &&
@@ -406,7 +395,8 @@ function recordStandaloneAssignment(
   state.afterAssignment = {
     kind,
     path: effect === "path" || Boolean(prior?.path),
-    home: effect === "home" || Boolean(prior?.home),
+    home: prior?.home || (effect === "home" && (!state.env || assignmentIsExported(target, state))),
+    zshEquals,
   };
   if (state.outerWrapper) {
     state.outerWrapper.assignment = kind;
@@ -799,7 +789,14 @@ function walk(
   const initialRiskCount = output.risks.length;
   const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
-    const { node, context, state } = frame;
+    const { node, context } = frame;
+    const state =
+      node.type === "command_substitution" ||
+      node.type === "process_substitution" ||
+      node.type === "subshell" ||
+      node.type === "function_definition"
+        ? { ...frame.state }
+        : frame.state;
     const childContext = visitNode(source, node, output, context, state);
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
