@@ -43,14 +43,8 @@ export function systemName(row: SystemsInventoryRow): string {
     return t("systems.host");
   }
   const worker = row.environment.worker;
-  if (worker) {
-    const placed = row.sessions.find((relation) => relation.kind === "placement")?.session;
-    if (placed) {
-      return placed.displayName ?? placed.label ?? placed.key;
-    }
-    if (worker.profileId) {
-      return `${worker.providerId} · ${worker.profileId}`;
-    }
+  if (worker?.profileId) {
+    return `${worker.providerId} · ${worker.profileId}`;
   }
   return row.environment.id;
 }

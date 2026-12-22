@@ -304,6 +304,8 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     },
   );
 
+  const checkInTimeline = () => !props.full && now().kind === "status" && canUpdate();
+
   const baseStatus = createMemo(() => {
     getLocale();
     const host = hostInstall();
@@ -718,6 +720,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   <Show when={canUpdate()}>
                     <div class="updates-actions">
                       <UpdateButton label={t("updates.history.now.updateAnyway")} />
+                      <CheckButton label={t("updates.page.checkForUpdates")} />
                     </div>
                   </Show>
                 </>
@@ -761,6 +764,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           : t("updates.history.now.updateAnyway")
                       }
                     />
+                  </Show>
+                  <Show when={checkInTimeline()}>
+                    <CheckButton label={t("updates.page.checkForUpdates")} />
                   </Show>
                   <Show when={holdVisible()}>
                     <button
@@ -1037,7 +1043,12 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             </Errored>
           </div>
           <div class="updates-facts__links">
-            <Show when={props.update.updateStatusCheckBanner || now().kind === "status"}>
+            <Show
+              when={
+                !checkInTimeline() &&
+                (props.update.updateStatusCheckBanner || now().kind === "status")
+              }
+            >
               <CheckButton label={t("updates.page.checkForUpdates")} />
             </Show>
             <a href={EARLIER_VERSION_DOCS} target="_blank" rel="noreferrer">

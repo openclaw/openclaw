@@ -173,6 +173,25 @@ try {
   assert.equal(second.entry.read(), "after", "old disposal must preserve the replacement");
   assert.deepEqual(await second.instance.dispose(), { errors: [] });
 
+  const sharedUrlRoot = fixture("shared-file-url", {
+    "shared/value.ts": "export const value = 'before';",
+  });
+  const sharedValue = path.join(sharedUrlRoot, "shared/value.ts");
+  const sharedUrlPlugin = path.join(sharedUrlRoot, "plugin");
+  fs.mkdirSync(sharedUrlPlugin);
+  fs.writeFileSync(
+    path.join(sharedUrlPlugin, "index.ts"),
+    `export { value } from ${JSON.stringify(pathToFileURL(sharedValue).href)};
+     export const load = (specifier: string) => import(specifier);`,
+  );
+  for (const value of ["before", "after"]) {
+    fs.writeFileSync(sharedValue, `export const value = ${JSON.stringify(value)};`);
+    const instance = createInstance(sharedUrlPlugin, true);
+    const entry = instance.loadModule(path.join(sharedUrlPlugin, "index.ts")) as { value: string };
+    assert.equal(entry.value, value, "reload must evaluate a shared module imported by file URL");
+    assert.deepEqual(await instance.dispose(), { errors: [] });
+  }
+
   const modes = ["async", "sync", "native"] as const;
   for (const firstMode of modes) {
     const directory = fixture(`maps-${firstMode}`, {

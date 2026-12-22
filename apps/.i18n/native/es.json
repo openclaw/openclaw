@@ -1598,6 +1598,7 @@
     "native.android.c8ca81a0679305e2": "No se pudo actualizar el nivel de razonamiento.",
     "native.android.c8ce41ec6f4c1521": "Solo chat. Este modelo no puede usar herramientas.",
     "native.android.c8e0cc413546fde9": "Conecta el Gateway para consultar el historial de ejecuciones de automatizaciones.",
+    "native.android.c901715df2373ee2": "Subagente · $shortId",
     "native.android.c9229e26ace7ca9f native.apple.86e14f1e6467b478": "Nombre del grupo",
     "native.android.c928a3add8860be2 native.apple.12167481812fdb9f": "Plataforma",
     "native.android.c934c5d436a8e269": "Inicia un chat y tus conversaciones activas de OpenClaw aparecerán aquí.",
