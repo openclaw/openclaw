@@ -12,6 +12,7 @@ import { bindPluginInlineViewInvocation } from "./inline-view.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
 import { markPluginToolRefusedBeforeEntry } from "./plugin-instance-error.js";
+import { getPluginInstance } from "./plugin-instance-scope.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
@@ -54,11 +55,14 @@ export function bindPluginToolCallbacks(
   readActions?: readonly string[],
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
+  const instance = record && getPluginInstance(record);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
+  const retainedAuthority =
+    instance && capturePluginLifecycleAuthority(registry, record, { admittedRuntime: true });
   // Read while the plugin is admitted; a refused instance cannot serve a getter-backed name.
   const toolName = tool.name;
-  const invoke = <T>(run: () => T): T => {
-    if (!authority?.()) {
+  const invokeChecked = <T>(run: () => T, retained: boolean): T => {
+    if (!authority?.() && !(retained && retainedAuthority?.())) {
       // The lifecycle check covers a replaced, quiesced or retired instance before any tool code runs.
       throw markPluginToolRefusedBeforeEntry(
         new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`),
@@ -76,6 +80,10 @@ export function bindPluginToolCallbacks(
     assertInvocationCurrent?.();
     return result;
   };
+  const invoke = <T>(run: () => T): T =>
+    instance
+      ? instance.runToolCallback(registry, (retained) => invokeChecked(run, retained))
+      : invokeChecked(run, false);
   const verifyRead = readActions?.length ? entry.verifyRead : undefined;
   const executor = verifyRead ? tool.execute : undefined;
   const prepare = tool.prepareArguments;
