@@ -446,7 +446,7 @@ For GitHub sessions, **Details → Pull requests** lists PRs for the session's w
 
 **Subagents** lists child sessions, including swarm workers. Selecting one opens its view-only transcript with **Stop**.
 
-**Processes** shows background commands, status, elapsed time, and exit codes. Select a command for recent output or **Stop**. **Details → Processes** previews running commands.
+**Processes** lists the conversation's background exec commands with status, elapsed time, and exit codes. Select one to read its output tail; **Stop** terminates that process. **Details → Processes** previews running commands.
 
 ## Hosted embeds
 
@@ -494,26 +494,26 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ## Stop and abort
 
-- **Stop** and `/stop` stop the current turn and its subagents, keeping your draft and accepted follow-ups. Older Gateways may clear the queue. Plain `stop` sends a message.
-- You can stop your work from any device while you control the chat. Owning or joining it doesn't grant control over others' work.
+- **Stop** and `/stop` stop the current reply and its subagents, keeping your draft and accepted follow-ups. Older Gateways may clear the queue. Plain `stop` sends a message.
+- You can stop your work from any device while you control the chat. You can't stop someone else's work.
 - **Stop** pauses queued messages. Choose **Resume** or **Clear paused**. Failed messages keep **Retry** and **Discard**. New messages send normally or show **Queued** alongside **Paused** messages.
 - If [subagents](/tools/subagents#stopping) fail to stop, check `/subagents list` and ask the agent to retry.
 
 ### Run in background
 
-Choose **Run in background** above the composer to keep chatting. The answer returns here for follow-up questions.
+Choose **Run in background** above the composer to keep chatting. The answer returns to this chat.
 
-**Stop** beside a request cancels only that request, even after reload. With no foreground reply, `/stop` can stop all your requests in this chat. Use **Processes** for independent commands.
+**Stop** beside a request cancels only that request, even after reload. If only background requests remain, `/stop` cancels all of yours.
 
 ### Follow-ups while the agent is working
 
-**Queue** sends messages in order after the reply. **Steer** sends a correction after the current step. If it needs a separate turn, it goes first after the reply.
+Ordinary sends keep their order. **Queue** waits until the reply ends. **Steer** sends your correction after the current step. If it needs a separate turn, it goes first when the reply ends.
 
-Set the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**. If **Enter** sends, **Cmd/Ctrl+Enter** switches actions once.
+Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**. With **Enter** set to send, **Cmd/Ctrl+Enter** does the opposite for one message.
 
-With a **Can send** invitation, you can queue messages but can't steer.
+With a **Can send** invitation, messages wait their turn. You can’t steer the running reply.
 
-Above the composer, choose **Steer** on a queued message. Edit with the pencil or double-click. Reorder with the handle or arrow keys.
+Above the composer, choose **Steer** on a queued message, the pencil to edit, or the handle to reorder. You can also double-click to edit or use the arrow keys to reorder.
 
 <a id="send-and-history-semantics" />
 
