@@ -5,12 +5,13 @@ import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.type
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
-import { diffGatewayReloadPaths } from "./config-diff.js";
+import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
   buildGatewayReloadPlan,
   isNoopGatewayReloadPlan,
   listConfigReloadRefinementPrefixes,
   resolveConfigReloadMetadata,
+  resolvePluginInstallReloadMetadata,
 } from "./config-reload-plan.js";
 
 describe("Gateway core reload policy", () => {
@@ -299,4 +300,75 @@ describe("Gateway core reload policy", () => {
       reloadPlugins: false,
     });
   });
+});
+
+describe("installed plugin selector restamps", () => {
+  const planInstallChange = (next: Record<string, unknown>, previous: Record<string, unknown>) => {
+    const prevConfig = { plugins: { installs: previous } };
+    const nextConfig = { plugins: { installs: next } };
+    return buildGatewayReloadPlan(
+      diffConfigPaths(prevConfig, nextConfig),
+      resolvePluginInstallReloadMetadata(prevConfig, nextConfig),
+    );
+  };
+
+  it.each([
+    { source: "npm", field: "resolvedSpec", value: "telemetry@1.0.0" },
+    { source: "clawhub", field: "clawhubPackage", value: "telemetry" },
+  ])(
+    "keeps an unchanged resolved $source package when its selector changes",
+    ({ source, field, value }) => {
+      const prefix = source === "clawhub" ? "clawhub:" : "";
+      const previous: Record<string, unknown> = {
+        source,
+        spec: `${prefix}telemetry@1.0.0`,
+        [field]: value,
+        installPath: "/plugins/telemetry",
+        version: "1.0.0",
+        integrity: "original-integrity",
+      };
+      const current = { ...previous, spec: `${prefix}telemetry` };
+      const plan = planInstallChange({ telemetry: current }, { telemetry: previous });
+      expect(isNoopGatewayReloadPlan(plan)).toBe(true);
+      if (source === "clawhub") {
+        expect(
+          planInstallChange(
+            { telemetry: { ...current, spec: "telemetry" } },
+            { telemetry: previous },
+          ).reloadPlugins,
+        ).toBe(true);
+        const unresolvedPackage = {
+          ...previous,
+          spec: undefined,
+          clawhubPackage: "telemetry@1.0.0",
+        };
+        expect(
+          planInstallChange(
+            { telemetry: { ...unresolvedPackage, spec: previous.spec } },
+            { telemetry: unresolvedPackage },
+          ).reloadPlugins,
+        ).toBe(true);
+      }
+      expect(
+        planInstallChange(
+          { telemetry: { ...current, spec: `${prefix}other-telemetry@1.0.0` } },
+          { telemetry: previous },
+        ).reloadPlugins,
+      ).toBe(true);
+      expect(
+        planInstallChange(
+          { telemetry: { ...current, integrity: "replacement-integrity" } },
+          { telemetry: previous },
+        ).reloadPlugins,
+      ).toBe(true);
+      const unresolved = { ...previous };
+      delete unresolved[field];
+      expect(
+        planInstallChange(
+          { telemetry: { ...unresolved, spec: current.spec } },
+          { telemetry: unresolved },
+        ).reloadPlugins,
+      ).toBe(true);
+    },
+  );
 });

@@ -9,6 +9,7 @@ import type { PluginCapabilityCatalogHostContext } from "./capability-catalog-co
 import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
+import { pluginRuntimeIdentity } from "./install-artifact-key.js";
 import { isCachedPluginRegistryLoad } from "./loader-cache.js";
 import {
   resolvePluginLoadCacheContext,
@@ -438,16 +439,10 @@ export function* loadOpenClawPluginsSteps(
       const { config: pluginConfig, ...entryPolicy } = context.normalized.entries[policyId] ?? {};
       const preparedConfig: PreparedPluginConfig = { input: JSON.stringify(pluginConfig) };
       const degradedPlugin = findActiveDegradedPlugin(manifest.id);
-      // Control UI builds apply through the UI-only plugins.controlUi.reload owner. An in-place
-      // `openclaw plugins build` rewrites controlUi paths and the byte-derived schemaCacheKey, which
-      // must not force an unrelated backend replacement. Declaration presence still decides
-      // whether the browser catalog serves this record, and configSchema is compared by value.
-      const { controlUi, schemaCacheKey: _schemaCacheKey, ...runtimeManifest } = manifest;
       const identityInputs = [
         candidate.source,
         candidate.origin,
-        [installOwner, installOwner ? context.installRecords[installOwner] : undefined],
-        { ...runtimeManifest, controlUi: controlUi !== undefined },
+        pluginRuntimeIdentity(manifest, installOwner, context.installRecords),
         activation,
         // Undeclared plugins can register engines too; selection changes invalidate all closures.
         selectedContextEngine,

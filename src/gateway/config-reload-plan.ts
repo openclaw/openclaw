@@ -1,6 +1,7 @@
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { artifactKey, PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/install-artifact-key.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
@@ -86,7 +87,6 @@ type GatewayReloadPlanOptions = {
   candidateCompareConfig?: OpenClawConfig;
 };
 
-const PLUGIN_INSTALL_TIMESTAMP_KEYS = ["installedAt", "resolvedAt"] as const;
 const AUTH_CREDENTIAL_PATHS = ["gateway.auth.token", "gateway.auth.password"];
 const SHARED_CHANNEL_PREFIXES = [
   "agents.defaults.mediaMaxMb",
@@ -450,6 +450,11 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
       forceChangedPaths.push(`plugins.installs.${id}`);
       continue;
     }
+    if (prevRecord.spec !== nextRecord.spec) {
+      const paths =
+        artifactKey(prevRecord) === artifactKey(nextRecord) ? noopPaths : forceChangedPaths;
+      paths.push(`plugins.installs.${id}.spec`);
+    }
     for (const key of PLUGIN_INSTALL_TIMESTAMP_KEYS) {
       if (prevRecord[key] !== nextRecord[key]) {
         noopPaths.push(`plugins.installs.${id}.${key}`);
@@ -532,10 +537,10 @@ export function buildGatewayReloadPlan(
       plan.noopPaths.push(path);
       continue;
     }
-    const isTimestampNoop =
+    const isInstallMetadataNoop =
       !forceChangedPaths.has(path) &&
       (noopPaths.size > 0 ? noopPaths.has(path) : isPluginInstallTimestampPath(path));
-    if (isTimestampNoop) {
+    if (isInstallMetadataNoop) {
       plan.noopPaths.push(path);
       continue;
     }

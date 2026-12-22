@@ -12,8 +12,6 @@ import { validateConfigObjectWithPlugins } from "../config/validation.js";
 import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { formatBundledPluginDevReloadWarning } from "../plugins/bundled-plugin-dev-reload.js";
-import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
-import { loadInstalledPluginIndex } from "../plugins/installed-plugin-index.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { activatePluginRegistry } from "../plugins/loader-shared.js";
 import { refreshManagedPlugins } from "../plugins/management-mutations.js";
@@ -43,6 +41,7 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import { createInstallWriter } from "./server-plugin-reload.installed-package.test-support.js";
 import { reloadGatewayPlugins } from "./server-plugin-reload.js";
 import { createGatewayPluginRuntimeGeneration } from "./server-plugin-runtime-generation.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
@@ -82,9 +81,10 @@ async function verifyInstalledPackageRetention(
     | "recovery-disposal"
     | "mixed-recovery"
     | "active-call"
+    | "selector"
     | "worker-exit",
 ) {
-  const cleanupRetry = scenario === "worker-exit" ? undefined : scenario;
+  const cleanupRetry = scenario === "worker-exit" || scenario === "selector" ? undefined : scenario;
   const bootstrap = await import("./server-plugin-bootstrap.js");
   const root = makeTrackedTempDir("openclaw-gateway-plugin-ledger-reload", tempDirs);
   const stateDir = path.join(root, "state");
@@ -368,26 +368,12 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         entries: { ...initialConfig.plugins?.entries, "installed-probe": { enabled: true } },
       },
     };
-    // Managed npm roots live outside discovery directories and are owned by the persisted ledger.
-    const writeInstall = (installedAt?: string, version = "1.0.0") =>
-      writePersistedInstalledPluginIndex(
-        loadInstalledPluginIndex({
-          config,
-          env,
-          workspaceDir,
-          installRecords: {
-            "installed-probe": {
-              source: "npm",
-              spec: `installed-probe@${version}`,
-              version,
-              installPath: packageDir,
-              ...(installedAt ? { installedAt } : {}),
-            },
-          },
-        }),
-        { env },
-      );
-    await writeInstall();
+    const writeInstall = createInstallWriter(config, env, workspaceDir, packageDir);
+    await writeInstall(
+      undefined,
+      "1.0.0",
+      scenario === "selector" ? "installed-probe@1.0.0" : undefined,
+    );
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(config));
     const reload = async (
       nextConfig = config,
@@ -517,6 +503,17 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     }
     const first = await probe("installed-probe");
     expect(first.helper).toBe("A");
+    if (scenario === "selector") {
+      await writeInstall("2026-09-06T00:00:00.000Z", "1.0.0", "installed-probe");
+      const retained = await reload(validated.config, [], "metadata");
+      expect(retained.runtime.pluginIds).toEqual([]);
+      expect(await probe("installed-probe")).toEqual(first);
+      await writeInstall(undefined, "1.1.0", "installed-probe");
+      const replaced = await reload(validated.config, [], "metadata");
+      expect(replaced.runtime.pluginIds).toEqual(["installed-probe"]);
+      expect((await probe("installed-probe")).instance).not.toBe(first.instance);
+      return;
+    }
     if (cleanupRetry === "mixed-recovery") {
       assert.ok(healthyDir);
       const healthy = await probe("healthy");
@@ -1055,3 +1052,6 @@ it("retries after an admitted call outlasts the replacement deadline without res
 
 it("reloads an installed plugin after its preparation worker exits", () =>
   verifyInstalledPackageRetention("defaulted", "worker-exit"));
+
+it("retains the resolved package through selector maintenance but replaces changed versions", () =>
+  verifyInstalledPackageRetention("defaulted", "selector"));
