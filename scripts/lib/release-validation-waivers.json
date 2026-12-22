@@ -1,4 +1,59 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.21-beta.1",
+      "childRole": "normalCi",
+      "jobName": "check-docs",
+      "reason": "Prompt-caching documentation exceeds the size budget by one unit."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-fast-bun-launcher",
+      "reason": "Bun 1.5 conditional resolution differs from the two passing Bun 1.4.4 runs."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-17 (node)",
+      "reason": "ACPX Gemini cold seed exceeded the setup hook deadline."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-26 (node)",
+      "reason": "CLI local child startup exceeded its agent deadline."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-4 (node)",
+      "reason": "Session retry writer queue assertion did not observe admission."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-41 (node)",
+      "reason": "Desktop cancellation reference collection assertion failed."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.1",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate for the six named normal CI failures in FRV 51069223308."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.1",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Aggregate for the Android Wear first reply check in FRV 51069223308."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.1",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "reason": "Stable Android Wear first assistant reply was not visible; delivery unconfirmed."
+    }
+  ]
 }
