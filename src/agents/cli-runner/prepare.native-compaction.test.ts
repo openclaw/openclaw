@@ -39,11 +39,13 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
 const nativeSessionId = "8f0e7a52-5b8e-4f4e-9d47-3c1f0b9a2d61";
+const onExecute = vi.fn<() => Promise<void>>();
 const sent: CliBackendExecuteContext[] = [];
 const grantContexts: McpLoopbackRequestContext[] = [];
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 
 beforeEach(() => {
+  onExecute.mockReset();
   sent.length = 0;
   grantContexts.length = 0;
   const backend = buildAnthropicCliBackend();
@@ -60,6 +62,7 @@ beforeEach(() => {
           ...(await backend.prepareExecution?.(context)),
           async *execute(input: CliBackendExecuteContext) {
             sent.push(input);
+            await onExecute();
             yield { type: "result", subtype: "success", result: "ok", session_id: nativeSessionId };
           },
         }),
@@ -240,4 +243,59 @@ it("compacts on a paired node through stdin without replaying a local prefix", a
   } finally {
     await context.preparedBackend.cleanup?.();
   }
+});
+
+it("compacts with the last accepted prefix after a failed profile change", async () => {
+  const { dir, sessionTarget } = fixture.session;
+  vi.stubEnv("HOME", dir);
+  const config: OpenClawConfig = {
+    agents: { defaults: { workspace: dir } },
+    session: { store: sessionTarget.storePath },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(config);
+  const run = async (overrides: Parameters<typeof fixture.prepare>[0]) => {
+    const context = await fixture.prepare({
+      config,
+      sessionKey: sessionTarget.sessionKey,
+      provider: "claude-cli",
+      model: "opus",
+      cliSessionId: nativeSessionId,
+      cliSessionBinding: { sessionId: nativeSessionId },
+      ...overrides,
+    });
+    try {
+      await executePreparedCliRun(context, nativeSessionId);
+    } finally {
+      await context.preparedBackend.cleanup?.();
+    }
+  };
+  await run({ prompt: "first", extraSystemPrompt: "ACCEPTED-GUIDANCE" });
+  onExecute.mockRejectedValueOnce(new Error("Test launch failed"));
+  await expect(run({ prompt: "second", extraSystemPrompt: "REJECTED-GUIDANCE" })).rejects.toThrow(
+    "Test launch failed",
+  );
+  // Compaction runs as its own resumed process; read what that process receives.
+  let compaction: { argv: string[]; systemPrompt: string } | undefined;
+  supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
+    if (spawn.mode !== "child") {
+      throw new Error("compaction must run as a child process");
+    }
+    const { argv } = spawn;
+    const file = argv.indexOf("--system-prompt-file") + 1;
+    compaction = { argv, systemPrompt: file ? fs.readFileSync(argv[file] ?? "", "utf8") : "" };
+    const stdout = [
+      { type: "system", subtype: "compact_boundary", session_id: nativeSessionId },
+      { type: "result", result: "", session_id: nativeSessionId },
+    ];
+    return createManagedRun({
+      ...createSuccessfulProcessExit(),
+      stdout: stdout.map((record) => JSON.stringify(record)).join("\n"),
+    });
+  });
+  await run({ prompt: "/compact", controlOperation: "compact" });
+
+  expect(sent[0]?.systemPrompt).toContain("ACCEPTED-GUIDANCE");
+  expect(sent[1]?.systemPrompt).toContain("REJECTED-GUIDANCE");
+  expect(compaction?.systemPrompt).toBe(sent[0]?.systemPrompt);
 });
