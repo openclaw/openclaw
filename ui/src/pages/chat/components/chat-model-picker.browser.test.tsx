@@ -1129,3 +1129,16 @@ it("keeps Vibe visible when the API provider is added without credentials", asyn
   expect(picker.querySelector("[data-chat-model-auth-state]")).toBeNull();
   expect(option(vibe.value)).toBeVisible();
 });
+
+it.each([true, false])(
+  "shows audio input only for available compatible choices (disabled: %s)",
+  async (disabled) => {
+    const { modelOptions, open } = mountPicker();
+    Object.assign(modelOptions[1]!, { supportsAudio: true, disabled });
+    await open();
+    const beta = option("example/beta");
+    expect(beta.textContent?.includes("Audio input")).toBe(!disabled);
+    expect(beta.getAttribute("aria-label")?.includes("Audio input")).toBe(!disabled);
+    expect(option("example/alpha").textContent).not.toContain("Audio input");
+  },
+);
