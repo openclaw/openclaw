@@ -96,7 +96,18 @@ export async function prepareColdArchiveInProcess(
       stop();
     } else if (brokerChild) {
       brokerChild.once("spawn", () => {
-        brokerChild.stderr?.pipe(process.stderr, { end: false });
+        const source = brokerChild.stderr;
+        if (source) {
+          const destination = process.stderr;
+          const limit = destination.getMaxListeners();
+          try {
+            destination.setMaxListeners(0);
+            source.pipe(destination, { end: false });
+          } finally {
+            destination.setMaxListeners(limit);
+          }
+          source.once("close", () => source.unpipe(destination));
+        }
         if (!brokerChild.killed) {
           send();
         }
