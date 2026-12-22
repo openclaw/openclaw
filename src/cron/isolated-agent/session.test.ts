@@ -169,6 +169,7 @@ it.each([true, false])("resets routing and runtime handles (forced=$0)", (forceN
     color: "purple",
     boardFace: "dashboard" as const,
     boardPresentation: "expanded" as const,
+    communication: { send: "never", receive: "ask" } as const,
     modelOverride: "claude-sonnet-4-6",
     providerOverride: "anthropic",
     modelOverrideSource: "user" as const,
