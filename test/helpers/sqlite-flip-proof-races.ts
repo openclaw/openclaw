@@ -15,7 +15,6 @@ export function acceptSupersededHistoryRead(error: unknown): void {
   throw error;
 }
 
-/** Retry only an authoritative pre-delete conflict, after the owned run settles. */
 export async function deleteAfterLifecycleRace(params: {
   key: string;
   remove: () => Promise<{ ok?: boolean; deleted?: boolean }>;

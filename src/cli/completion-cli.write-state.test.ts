@@ -6,6 +6,7 @@ import { Command, Option } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createInvalidConfigError } from "../config/io.invalid-config.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { expectInstalledCompletionProfile } from "./completion-profile.test-support.js";
 import {
   COMPLETION_SHELLS,
@@ -156,10 +157,7 @@ describe("completion-cli write-state", () => {
     }) as typeof process.stderr.write);
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each([
     ["bash", false],
@@ -341,7 +339,6 @@ describe("completion-cli write-state", () => {
       await runCompletion(["--shell", "powershell", "--write-state"]);
       const cachePath = resolveCompletionCachePath("powershell", "openclaw");
       const script = (await fs.readFile(cachePath, "utf8")).replace(/^\uFEFF/u, "");
-      // Stable releases cached UTF-8 without a BOM; reinstall must repair those exact bytes.
       await fs.writeFile(cachePath, script, "utf8");
       await runCompletion(["--shell", "powershell", "--install", "--yes"]);
       expect(await fs.readFile(cachePath, "utf8")).toBe(`\uFEFF${script}`);

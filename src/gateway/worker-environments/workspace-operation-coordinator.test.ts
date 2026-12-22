@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
 describe("worker workspace operation coordinator", () => {
@@ -26,13 +27,9 @@ describe("worker workspace operation coordinator", () => {
   });
   it("cancels a queued operation without overtaking the preceding writer", async () => {
     const coordinator = createWorkerWorkspaceOperationCoordinator();
-    const entered = createDeferred();
-    const release = createDeferred();
-    const first = coordinator.run("worker", async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const gate = createEnteredGate();
+    const first = coordinator.run("worker", gate.wait);
+    await gate.entered;
     const controller = new AbortController();
     const cancelledTask = vi.fn(async () => {});
     const cancelled = coordinator.run("worker", cancelledTask, controller.signal);
@@ -43,7 +40,7 @@ describe("worker workspace operation coordinator", () => {
     const following = coordinator.run("worker", followingTask);
     await Promise.resolve();
     expect(followingTask).not.toHaveBeenCalled();
-    release.resolve();
+    gate.release();
     await Promise.all([first, following]);
     expect(cancelledTask).not.toHaveBeenCalled();
     expect(followingTask).toHaveBeenCalledOnce();
@@ -51,30 +48,20 @@ describe("worker workspace operation coordinator", () => {
 
   it("joins an entered mutation after cancellation before admitting another writer", async () => {
     const coordinator = createWorkerWorkspaceOperationCoordinator();
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     let settled = false;
-    const first = coordinator
-      .run(
-        "worker",
-        async () => {
-          entered.resolve();
-          await release.promise;
-        },
-        controller.signal,
-      )
-      .finally(() => {
-        settled = true;
-      });
-    await entered.promise;
+    const first = coordinator.run("worker", gate.wait, controller.signal).finally(() => {
+      settled = true;
+    });
+    await gate.entered;
     controller.abort();
     const nextTask = vi.fn(async () => {});
     const next = coordinator.run("worker", nextTask);
     await Promise.resolve();
     expect(settled).toBe(false);
     expect(nextTask).not.toHaveBeenCalled();
-    release.resolve();
+    gate.release();
     await Promise.all([first, next]);
     expect(nextTask).toHaveBeenCalledOnce();
   });

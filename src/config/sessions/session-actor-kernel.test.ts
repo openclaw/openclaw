@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
@@ -12,6 +13,7 @@ import { readSessionTranscriptBoundedActiveContextCore } from "./session-accesso
 import { readSessionEntryCache } from "./session-accessor.sqlite-entry-cache.js";
 import {
   deleteSessionEntryRows,
+  readSessionEntryRow,
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-store.js";
 import { clearHistoryNavigation } from "./session-accessor.sqlite-history.test-support.js";
@@ -77,7 +79,6 @@ function kernelFixture() {
   });
   return {
     ...f,
-    options,
     target,
     write,
     writeContext,
@@ -108,6 +109,43 @@ function kernelFixture() {
 
 const withKernel = (run: (fixture: ReturnType<typeof kernelFixture>) => void | Promise<void>) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => await run(kernelFixture()));
+
+it("leaves unrequested actor snapshots unread and returns detached projected entries", () =>
+  withKernel((f) => {
+    const { database, scope } = f;
+    const skillsSnapshot = { prompt: "saved instructions", skills: [{ name: "saved" }] };
+    const pluginExtensions = { synthetic: { value: "saved" } };
+    f.write(() =>
+      writeSessionEntry(database, scope.sessionKey, {
+        sessionId: scope.sessionId,
+        updatedAt: 2,
+        skillsSnapshot,
+        pluginExtensions,
+      }),
+    );
+    const state = f.hydrate();
+    const skills = state.entryRows.get(scope.sessionKey)?.entry.skillsSnapshot;
+    assert(skills);
+    const prompt = skills.prompt;
+    const readPrompt = vi.fn(() => prompt);
+    Object.defineProperty(skills, "prompt", { enumerable: true, get: readPrompt });
+    f.inState(state, () => {
+      const listed = readSessionEntryRow(database, scope.sessionKey, "list")?.entry;
+      assert(listed?.pluginExtensions?.synthetic);
+      expect(listed.skillsSnapshot).toBeUndefined();
+      listed.pluginExtensions.synthetic.value = "mutated by reader";
+      expect(readPrompt).not.toHaveBeenCalled();
+
+      const selected = readSessionEntryRow(database, scope.sessionKey, ["skillsSnapshot"])?.entry;
+      assert(selected?.skillsSnapshot);
+      expect(selected.skillsSnapshot.prompt).toBe(skillsSnapshot.prompt);
+      expect(readPrompt).toHaveBeenCalled();
+      selected.skillsSnapshot.skills.push({ name: "mutated by reader" });
+      expect(selected.pluginExtensions).toEqual(pluginExtensions);
+      expect(skills.skills).toEqual(skillsSnapshot.skills);
+    });
+    expect(f.read()).toMatchObject({ skillsSnapshot, pluginExtensions });
+  }));
 
 it("rejects a discarded actor thenable, rolls back, and releases the actor scope", () =>
   withKernel((f) => {
@@ -267,7 +305,6 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
           readSessionPendingInputByKey(database, scope, pending.idempotencyKey)?.message_json,
         ).toBe(pending.messageJson);
       });
-      // Stage and exact-key body reads still check durable state; hydration no longer selects payloads.
       expect(counter.counts.reads, reads.join("\n")).toBe(3);
       expect(reads[0]).toContain('from "session_pending_inputs"');
       counter.counts.reads = 0;
@@ -323,7 +360,6 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
     const retained = structuredClone(state);
     const detached = projectSessionActorHotState(state);
     const original = structuredClone(detached);
-    // Internal projections retain replace-only metadata; publication owns detachment.
     expect(detached.target).toBe(state.hot.target);
     expect(detached.version).toBe(state.hot.version);
     expect(detached.participants).toBe(state.hot.participants);
@@ -415,12 +451,13 @@ it("initializes over a retained transcript and preserves prepared snapshots, rel
     let freshChecks = 0;
     const context = f.context((_stage, facts) => {
       if (
-        facts &&
-        typeof facts === "object" &&
-        "kind" in facts &&
+        isRecord(facts) &&
         facts.kind === "session-message" &&
-        "check" in facts &&
-        facts.check === "fresh"
+        (facts.check === "fresh" ||
+          (Array.isArray(facts.deferredChecks) &&
+            facts.deferredChecks.some(
+              (deferred) => isRecord(deferred) && deferred.check === "fresh",
+            )))
       ) {
         freshChecks += 1;
         if (rejectFresh) {
@@ -719,6 +756,33 @@ it("preserves historical replay and branch ancestry outside the actor's retained
     expect(events.at(-1)).toMatchObject({ id: "next", parentId: "answer" });
   }));
 
+it("validates prepared assistants from the retained window without rescanning newer messages", () =>
+  withKernel((f) => {
+    const { transcriptScope: scope } = f;
+    f.seedWindow([
+      { type: "session", id: scope.sessionId, version: 3, cwd: "/synthetic" },
+      messageEvent("first", null, user("first")),
+      ...sideEvents("first"),
+      messageEvent("tail-user", "side-519", user("tail")),
+    ]);
+    const state = f.hydrate();
+    expect(state.transcript.complete).toBe(false);
+    expect(state.transcript.identities.has("tail-user")).toBe(true);
+    const newer = trackSqliteStatementExecutions(f.database.db, ["newer"], (query) =>
+      query.includes('"serialized_bytes"') && query.includes('"identity"."seq" >') ? "newer" : null,
+    );
+    try {
+      f.inState(state, () => {
+        expect(f.canRebase("tail-user")).toBe(true);
+        expect(newer.counts.newer).toBe(0);
+        expect(f.canRebase("side-500")).toBe(false);
+        expect(newer.counts.newer).toBe(1);
+      });
+    } finally {
+      newer.restore();
+    }
+  }));
+
 it("keeps partial actor appends after a reset when a leaf targets older history", () =>
   withKernel((f) => {
     f.seedWindow([
@@ -790,7 +854,6 @@ it("bounds committed actor growth across the window limit without retaining roll
     write(() => append(committed));
     const { navigation, identities, active } = committed.transcript;
     residency.remember(committed);
-    // Appending already detached these collections from the rollback preimage.
     expect(committed.transcript.navigation).toBe(navigation);
     expect(committed.transcript.identities).toBe(identities);
     expect(committed.transcript.active).toBe(active);

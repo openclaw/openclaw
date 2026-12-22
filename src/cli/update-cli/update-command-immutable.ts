@@ -85,7 +85,6 @@ export async function refuseImmutableUpdateActivation(
   }
 }
 
-/** Dispatch before the mutable updater admits state, retains runtime, or inspects services. */
 export async function tryRunImmutableUpdateCommand(opts: UpdateCommandOptions): Promise<boolean> {
   const root = opts.sourceUpdate?.root ?? (await resolveUpdateRoot());
   const installation = await inspectImmutableInstall(root).catch((error: unknown) =>

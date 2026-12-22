@@ -12,7 +12,6 @@ import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store
 import type { CronCallerScope } from "./cron-caller-scope.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Retains creator-session facts and their live checks across the durable write. */
 export async function prepareCronCreatorSession(
   params: Pick<
     GatewayRequestHandlerOptions,
@@ -68,8 +67,6 @@ export async function prepareCronCreatorSession(
       )
     : undefined;
   const creatorSession = creator?.entry;
-  // Agent-tool clients own one exact signed session. Read that session's creator instead of
-  // reclassifying spawn context as the automation creator; params never carry this provenance.
   const actor = operatorActor ?? creatorSession?.createdActor;
   const actorId = normalizeOptionalString(actor?.id);
   const createdActor = actor ? { ...actor, ...(actorId ? { id: actorId } : {}) } : undefined;

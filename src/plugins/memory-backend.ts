@@ -9,10 +9,6 @@ type MemoryBackendManifest = {
   memoryBackends?: boolean;
 };
 
-/**
- * Whether the selected slot owner's manifest asks for every enabled memory plugin as a
- * passive backend (`memoryBackends: true`). Installing such an owner is the opt-in.
- */
 export function slotOwnerRequestsMemoryBackends(
   manifests: readonly MemoryBackendManifest[],
   memorySlot: string | null | undefined,
@@ -25,10 +21,6 @@ export function slotOwnerRequestsMemoryBackends(
   );
 }
 
-/**
- * Per-plugin backend choice: an explicit `memoryBackend` entry setting wins; otherwise the
- * plugin joins only when the slot owner requested backends.
- */
 function wantsBackend(entry: MemoryBackendEntry, ownerRequestsBackends: boolean): boolean {
   if (entry?.enabled === false || entry?.memoryBackend === false) {
     return false;
@@ -36,11 +28,6 @@ function wantsBackend(entry: MemoryBackendEntry, ownerRequestsBackends: boolean)
   return entry?.memoryBackend === true || ownerRequestsBackends;
 }
 
-/**
- * Whether a memory plugin that does not own the slot loads as a passive backend instead of
- * being disabled. Slot "none" has no owner to serve, and only loads that register memory
- * capabilities for the owner qualify.
- */
 export function isMemoryBackendRequested(
   entry: MemoryBackendEntry,
   memorySlot: string | null | undefined,
@@ -56,11 +43,6 @@ export function isMemoryBackendRequested(
   );
 }
 
-/**
- * Policy ids of plugins that should load as backends beside `ownerId`: explicit
- * `memoryBackend: true` entries, plus every installed memory-kind plugin when the owner's
- * manifest requests backends. Denied, disabled, and not-allowlisted plugins never qualify.
- */
 export function resolveMemoryBackendPolicyIds(params: {
   ownerId: string;
   entries: Readonly<Record<string, MemoryBackendEntry>>;

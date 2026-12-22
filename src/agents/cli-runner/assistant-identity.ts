@@ -1,21 +1,20 @@
 import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
 
-/** Recovery attempts and the final correction share the run's cumulative transcript row. */
 export function cliAssistantItemId(runId: string): string {
   return `cli-assistant:${runId}`;
 }
 
-/** Runner and command fallback share the same accounting row on replay. */
 export function cliUsageItemId(runId: string): string {
   return `cli-usage:${runId}`;
 }
 
-function cliNativeReplyKey(reply: Pick<CliNativeReply, "cliSessionId" | "externalId">): string {
+export function cliNativeReplyKey(
+  reply: Pick<CliNativeReply, "cliSessionId" | "externalId">,
+): string {
   return `${reply.cliSessionId}:${reply.externalId}`;
 }
 
-/** Completed native answers retain the same key for deduplication and transcript retries. */
 export function cliInterimAssistantItemId(
   runId: string,
   nativeIdentity: { cliSessionId: string; externalId: string },
@@ -66,11 +65,6 @@ function includeStreamedNarration(
     : replies;
 }
 
-/**
- * Claude saves each completed text record as its own native row. Each keeps a canonical row
- * by that identity, so history retains it after the native session rotates. The run row holds
- * the final message, or only text an interruption cut off before any native record held it.
- */
 export function resolveCliAssistantRows(params: {
   output: CliOutput;
   finalMessageText?: string;
@@ -85,7 +79,6 @@ export function resolveCliAssistantRows(params: {
   sourceReplyCheckpointKey?: string;
 } {
   const { output } = params;
-  // A paused turn keeps its progress row. Dispatch owns source-reply mirrors.
   let replies = output.yielded ? [] : [...params.nativeReplies];
   if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
     const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
@@ -108,7 +101,6 @@ export function resolveCliAssistantRows(params: {
         ? replies.at(-1)
         : undefined;
   return {
-    // Dispatch owns source-reply transcript mirrors and their idempotency keys.
     text: params.sourceReplyWasDelivered
       ? ""
       : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),

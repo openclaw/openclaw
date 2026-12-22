@@ -92,8 +92,8 @@ function fakePty(pid = 4321) {
   };
 }
 
-async function spawnFakePty(pid = 4321) {
-  const pty = fakePty(pid);
+async function spawnFakePty() {
+  const pty = fakePty();
   mocks.spawn.mockReturnValueOnce(pty);
   const handle = await spawnDirectTerminalPty({
     file: "/bin/sh",
@@ -137,7 +137,6 @@ describe("terminal PTY spawn diagnostics", () => {
       value: backend === "node-pty" ? undefined : "synthetic-bun",
     });
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    // Synthetic Linux backends must not discover executables on the actual host.
     vi.spyOn(systemBin, "resolveSystemBin").mockReturnValue("/synthetic/prlimit");
     const isolation =
       backend === "cgroup-helper" ||
@@ -154,7 +153,6 @@ describe("terminal PTY spawn diagnostics", () => {
     mocks.spawn.mockReturnValueOnce(pty);
     mocks.spawnBunTerminalPty.mockReturnValueOnce(pty);
     mocks.spawnNodeTerminalPty.mockResolvedValueOnce(pty);
-    // The real Bun global is immutable; its Terminal capability is writable.
     Object.defineProperty(bunRuntime, "Terminal", {
       ...(terminalDescriptor ?? { configurable: true, writable: true }),
       value: backend === "bun-native" || isolation ? { prototype: { pause() {} } } : undefined,
@@ -600,15 +598,12 @@ describe.runIf(process.platform !== "win32")("terminal PTY process-session teard
       handle.kill();
       await withinTest(exited.promise, signal);
       expect(isPidAlive(shellPid)).toBe(false);
-      // The PTY exit callback owns the shell, but kill() only signals foreign session members.
       await waitForDead(childPid, signal);
       expect(isPidAlive(childPid)).toBe(false);
     } finally {
       try {
         handle.kill();
-      } catch {
-        // Already gone.
-      }
+      } catch {}
       killPidIfAlive(childPid);
       killPidIfAlive(shellPid);
     }

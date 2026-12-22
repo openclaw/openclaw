@@ -3,8 +3,8 @@
 The desktop app is a Tauri v2 shell for Linux and Windows, supporting local and remote OpenClaw Gateways. It discovers nearby Gateways over Bonjour, installs the CLI when local setup needs it, delegates local Gateway service management to `openclaw gateway`, opens the selected Gateway's Control UI, and stays available in the system tray.
 
 On Windows, the native [Windows Hub](https://docs.openclaw.ai/platforms/windows#recommended-windows-hub)
-is the recommended desktop app. This cross-platform Tauri app is the backup,
-with a local Windows Gateway through bundled Bun or a remote Gateway connection.
+is the recommended desktop app. Stable Windows downloads for this cross-platform
+Tauri app are paused; see [Windows](#windows) for source-build requirements.
 
 On macOS, the Tauri build is named **OpenClaw-Tauri** so it can be installed alongside the native **OpenClaw** app. It retains its separate bundle identity when updated and requires macOS 26.2 or later.
 
@@ -155,9 +155,11 @@ for installation, app handoff, shortcuts, and troubleshooting.
 ## Windows
 
 For the recommended native app, use [Windows Hub](https://docs.openclaw.ai/platforms/windows#recommended-windows-hub).
-The Tauri backup's Windows x64 NSIS installers ship beside Linux bundles in regular OpenClaw
-releases. The Windows updater uses the `windows-stable` channel and verifies
-Tauri updater signatures. Installer Authenticode signing is opt-in through the
+Windows Tauri publication is paused in `.github/workflows/linux-app-release.yml`: regular
+releases do not currently ship the Windows x64 NSIS installer or publish the
+`windows-stable` channel. Opt-in desktop-test bundles can still include a Windows
+test installer. The setup notes below describe Windows builds, not an available
+stable download. Installer Authenticode signing is opt-in through the
 release workflow's Foundation Azure signing job; no credentials are needed for
 non-publishing builds.
 
@@ -561,7 +563,7 @@ CLI launchers without a managed marker for the rollback selection.
 
 ## Updates
 
-The companion checks the latest GitHub release shortly after launch and from **Check for Updates** in the tray menu. AppImage installs download and verify the signed update in place, then wait for **Restart to update**. Package-managed installs such as `.deb` stay owned by the system package manager and link to the release download page instead of replacing installed files. Windows uses the regular `windows-stable` channel, downloads the update first, and runs its installer only after **Restart to update**. The macOS test build uses the separate opt-in desktop-test channel and self-updates like the AppImage build.
+The companion checks the latest GitHub release shortly after launch and from **Check for Updates** in the tray menu. AppImage installs download and verify the signed update in place, then wait for **Restart to update**. Package-managed installs such as `.deb` stay owned by the system package manager and link to the release download page instead of replacing installed files. The Windows updater is configured for `windows-stable`, but publication to that channel is paused. When a Windows update is available, it verifies the Tauri signature, downloads the update first, and runs its installer only after **Restart to update**. The macOS test build uses the separate opt-in desktop-test channel and self-updates like the AppImage build.
 
 All desktop platforms offer numbered correction releases such as `2026.9.3-1`
 as updates to `2026.9.3`.

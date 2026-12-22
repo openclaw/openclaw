@@ -1,7 +1,6 @@
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import type { ProcessExecutionIntent } from "./linux-exec-cgroup.js";
 
-/** prlimit execs in place, so command descendants inherit the limit without changing the host. */
 export function prepareAgentCoreDumpLimit(
   command: string,
   args: string[],

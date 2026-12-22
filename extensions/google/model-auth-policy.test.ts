@@ -9,6 +9,7 @@ describe("Google model authentication policy", () => {
     "embedding",
     "audio",
     "video",
+    "decision",
   ])("rejects the Google AI Ultra plan sign-in for %s", (capability) => {
     expect(resolveModelAuthPolicy({ provider: "google", mode: "oauth", capability })).toEqual({
       authRequirement: "api-key",
@@ -27,9 +28,9 @@ describe("Google model authentication policy", () => {
     ).toBeUndefined();
   });
 
-  it("keeps decision inference on the plan sign-in", () => {
+  it.each(["web-search"])("keeps %s on the plan sign-in", (capability) => {
     expect(
-      resolveModelAuthPolicy({ provider: "google", mode: "oauth", capability: "decision" }),
+      resolveModelAuthPolicy({ provider: "google", mode: "oauth", capability }),
     ).toBeUndefined();
   });
 

@@ -236,8 +236,6 @@ describe("retained RFB connection", () => {
     const callbacks: Array<Error | null> = [];
     stream.write(first, (error) => callbacks.push(error ?? null));
     stream.write(last, (error) => callbacks.push(error ?? null));
-    // Keep the first native write pending and the second queued in the wrapper
-    // when FIN arrives. The same owner must drain both before ending TCP writes.
     expect(stream.writableLength).toBe(first.length + last.length);
     if (ending === "owner-abort") {
       const cause = new Error("desktop owner stopped");
@@ -250,7 +248,6 @@ describe("retained RFB connection", () => {
     peer.end(response);
     await vi.waitFor(() => expect(stream.writableEnded).toBe(true));
     peer.resume();
-    // Even after the peer closes, its terminal response survives until the paused reader drains.
     await peerClosed.promise;
     expect(stream).toMatchObject({ destroyed: false, writableEnded: true });
     const output: Buffer[] = [];

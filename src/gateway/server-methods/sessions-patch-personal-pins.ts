@@ -40,12 +40,12 @@ const pinFields = new Set([
   ...SESSION_PATCH_ADDRESS_KEYS,
   "pinned",
   "expectedSidebarRoot",
+  "expectedSidebarParentKey",
   "expectedCategory",
   "expectedArchived",
 ]);
 const reject = (message: string) => errorShape(ErrorCodes.INVALID_REQUEST, message);
 
-/** Profile preferences and session metadata have different transaction owners. Never half-apply a mixed patch. */
 export async function patchPersonalSessionPins(
   options: GatewayRequestHandlerOptions,
   targets: readonly SessionPatchTargetIdentity[],
@@ -90,8 +90,6 @@ export async function patchPersonalSessionPins(
         continue;
       }
       const readTarget = options.sessionMutationAuthorization?.readTargetSharing;
-      // The router already holds the exact physical store, including custom/aliased stores.
-      // Direct handler callers without that witness must prepare their own equivalent read.
       const access = readTarget
         ? undefined
         : await prepareSessionSharingAccess(
@@ -148,8 +146,6 @@ export async function patchPersonalSessionPins(
         }
         initial = target;
         if (facts) {
-          // readTargetSharing reauthorizes fresh input. Retain its selected physical row,
-          // not a new membership decision, across the profile preference transaction.
           if (!target.readSource) {
             errors.set(index, sessionChangedError(sessionKey));
             continue;
@@ -170,7 +166,6 @@ export async function patchPersonalSessionPins(
           current = () => access!.readCurrent().target;
         }
       } catch (error) {
-        // A stale target must not prevent another target in the batch from succeeding.
         if (!many || !(error instanceof SessionMutationAuthorizationChangedError)) {
           throw error;
         }
@@ -231,15 +226,12 @@ export async function patchPersonalSessionPins(
         target: initial,
         assertCurrent: () => {
           if (check(current())) {
-            // The requester may no longer see the row. Do not disclose its new state.
             throw new SessionMutationAuthorizationChangedError(sessionChangedError(sessionKey));
           }
         },
       });
     }
     if (accepted.size) {
-      // Admission fixes the requester. Later checks keep Stop/lifetime, target and CAS
-      // preconditions, not the connection's current profile selection.
       profiles.admit();
       const recheck = () => {
         owner.assertCurrent();
@@ -299,8 +291,6 @@ export async function patchPersonalSessionPins(
             },
           );
         } catch (error) {
-          // Only our own pre-write refusal permits a smaller batch with the original CAS.
-          // Never replay an uncertain write, preference conflict, or requester-wide refusal.
           if (!refused || error !== refused) {
             throw error;
           }

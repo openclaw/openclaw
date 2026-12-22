@@ -3,6 +3,7 @@ import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
   readProviderJsonResponse,
   resolveProviderRequestHeaders,
@@ -18,6 +19,7 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_DEFAULT_MODELS,
+  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_DEFAULT_BASE_URL,
   OLLAMA_DEFAULT_CONTEXT_WINDOW,
   OLLAMA_DEFAULT_COST,
@@ -108,7 +110,6 @@ export type OllamaModelShowInfo = {
   capabilities?: string[];
   thinkingLevelMap?: ModelDefinitionConfig["thinkingLevelMap"];
   parameterCount?: number;
-  /** Distinguishes a failed request from a successful response that omitted capabilities. */
   showInspectionFailed?: boolean;
 };
 
@@ -120,7 +121,7 @@ export const mergeOllamaModelShowInfo = (
     info.capabilities === undefined &&
     model.capabilities !== undefined &&
     isOllamaRemoteModel(model) &&
-    !isOllamaEmbeddingOnlyModel(model);
+    !isOllamaNonChatModel(model);
   const parameterCount =
     info.parameterCount ??
     model.parameterCount ??
@@ -135,7 +136,6 @@ export const mergeOllamaModelShowInfo = (
           ...new Set([
             ...(model.capabilities ?? []),
             ...(info.showInspectionFailed ? [] : ["tools"]),
-            ...(isReasoningModelHeuristic(model.name) ? ["thinking"] : []),
           ]),
         ]
       : (info.capabilities ?? model.capabilities),
@@ -184,6 +184,12 @@ function buildOllamaModelRequestHeaders(
   );
 }
 
+export function ollamaRequestScope(apiBase: string, opts?: OllamaModelRequestOptions) {
+  return createHash("sha256")
+    .update(JSON.stringify([...new Headers(buildOllamaModelRequestHeaders(apiBase, opts))]))
+    .digest("hex");
+}
+
 function buildOllamaModelShowCacheKey(
   apiBase: string,
   model: Pick<OllamaTagModel, "name" | "digest" | "modified_at">,
@@ -193,19 +199,32 @@ function buildOllamaModelShowCacheKey(
   if (!version) {
     return undefined;
   }
-  const authScope = createHash("sha256")
-    .update(JSON.stringify([...new Headers(buildOllamaModelRequestHeaders(apiBase, opts))]))
-    .digest("hex");
+  const authScope = ollamaRequestScope(apiBase, opts);
   return `${resolveOllamaApiBase(apiBase)}|${model.name}|${version}|${authScope}`;
 }
 
-export function hasOllamaModelShowInfo(info: OllamaModelShowInfo): boolean {
+function hasOllamaModelShowInfo(info: OllamaModelShowInfo): boolean {
   return (
     info.parameterCount !== undefined ||
     info.contextWindow !== undefined ||
     (info.capabilities?.length ?? 0) > 0 ||
     info.thinkingLevelMap !== undefined
   );
+}
+
+function supportsOllamaCompletion(
+  model: OllamaModelShowInfo | OllamaModelWithContext,
+  requireCompletion = false,
+): boolean {
+  // Remote lists can omit completion. An explicit show response is authoritative.
+  if (!requireCompletion && "capabilitiesFromList" in model && model.capabilitiesFromList) {
+    return !isOllamaNonChatModel(model);
+  }
+  return model.capabilities?.includes("completion") ?? !requireCompletion;
+}
+
+export function hasOllamaChatModelShowInfo(info: OllamaModelShowInfo): boolean {
+  return hasOllamaModelShowInfo(info) && supportsOllamaCompletion(info);
 }
 
 function parseOllamaParameterSize(value: unknown): number | undefined {
@@ -259,7 +278,6 @@ export async function readOllamaModelShowInfo(
       headers,
       body: JSON.stringify({ model: modelName }),
     },
-    // Guard-owned timeoutMs also bounds DNS/proxy preflight; init.signal does not.
     timeoutMs: Math.min(opts?.timeoutMs ?? OLLAMA_SHOW_TIMEOUT_MS, OLLAMA_SHOW_TIMEOUT_MS),
     ...(opts?.signal ? { signal: opts.signal } : {}),
     policy: buildOllamaBaseUrlSsrFPolicy(normalizedApiBase),
@@ -267,8 +285,6 @@ export async function readOllamaModelShowInfo(
   });
   try {
     if (!response.ok) {
-      // Capture can retain a cloned tee branch, so cancellation must not delay
-      // the guard's bounded dispatcher release.
       void response.body?.cancel().catch(() => undefined);
       throw new Error(`Ollama model inspection failed with HTTP ${response.status}`);
     }
@@ -347,7 +363,6 @@ export async function queryOllamaModelShowInfoCached(
 ): Promise<OllamaModelShowInfo> {
   const normalizedApiBase = resolveOllamaApiBase(apiBase);
   const cacheKey = buildOllamaModelShowCacheKey(normalizedApiBase, model, opts);
-  // Caller-owned deadlines and cancellation must not affect a shared catalog probe.
   if (!cacheKey || opts?.timeoutMs !== undefined || opts?.signal) {
     return await queryOllamaModelShowInfo(normalizedApiBase, model.name, opts);
   }
@@ -384,7 +399,6 @@ export async function enrichOllamaModelsWithContext(
     try {
       enriched.push(...(await Promise.all(probes)));
     } catch (error) {
-      // A canceled probe must join sibling HTTP cleanup before the node becomes idle.
       await Promise.allSettled(probes);
       throw error;
     }
@@ -395,7 +409,10 @@ export async function enrichOllamaModelsWithContext(
 export async function enrichOllamaCompletionModels(
   apiBase: string,
   models: OllamaTagModel[],
-  opts?: OllamaModelRequestOptions & { requireCompletionCapability?: boolean },
+  opts?: OllamaModelRequestOptions & {
+    requireCompletionCapability?: boolean;
+    onChatEligibility?: (name: string, eligible: boolean) => void;
+  },
 ): Promise<OllamaModelWithContext[]> {
   const completionModels: OllamaModelWithContext[] = [];
   const probeLimit = Math.min(models.length, MAX_OLLAMA_DISCOVERY_PROBES);
@@ -411,13 +428,9 @@ export async function enrichOllamaCompletionModels(
       opts,
     );
     for (const model of batch) {
-      const canComplete = model.capabilities?.includes("completion");
-      if (
-        isOllamaEmbeddingOnlyModel(model) ||
-        (!canComplete &&
-          (opts?.requireCompletionCapability ||
-            (model.capabilities && !model.capabilitiesFromList)))
-      ) {
+      const eligible = supportsOllamaCompletion(model, opts?.requireCompletionCapability);
+      opts?.onChatEligibility?.(model.name, eligible);
+      if (!eligible) {
         continue;
       }
       completionModels.push(model);
@@ -433,23 +446,21 @@ export function isOllamaCloudModel(modelName: string | undefined): boolean {
   return isCloudModelRef(modelName);
 }
 
-export function isOllamaEmbeddingOnlyModel(model: OllamaTagModel): boolean {
-  // Advertised tools do not turn an embedding-only row into a chat model.
-  return (
-    model.capabilities?.includes("embedding") === true && !model.capabilities.includes("completion")
+// Remote tags can advertise only tools or vision. Reject a known non-chat
+// task without treating those partial lists as a denial of completion.
+const NON_CHAT_TASKS = new Set(["embedding", "decision", "image", "speech", "reranking"]);
+
+export function isOllamaNonChatModel({ capabilities }: OllamaTagModel): boolean {
+  return Boolean(
+    capabilities?.some((task) => NON_CHAT_TASKS.has(task)) && !capabilities.includes("completion"),
   );
 }
 
 export function isOllamaRemoteModel(model: OllamaTagModel): boolean {
-  // Remote stubs can identify only the upstream model, without a host or cloud suffix.
   return (
     Boolean(model.remote_host?.trim() || model.remote_model?.trim()) ||
     isOllamaCloudModel(model.name)
   );
-}
-
-export function isReasoningModelHeuristic(modelId: string): boolean {
-  return /r1|reasoning|think|reason/i.test(modelId);
 }
 
 export function buildOllamaModelDefinition(
@@ -472,9 +483,8 @@ export function buildOllamaModelDefinition(
           Boolean(readOllamaThinkingMapValue(value)),
         )
       : supportsOllamaCloudFullThinkingEffort(modelId) ||
-        (capabilities === undefined
-          ? isReasoningModelHeuristic(modelId)
-          : capabilities.includes("thinking")),
+        (capabilities ?? (remote ? cloudModel?.capabilities : undefined))?.includes("thinking") ===
+          true,
     input: inputCapabilities?.includes("vision") ? ["text", "image"] : ["text"],
     cost: OLLAMA_DEFAULT_COST,
     contextWindow: resolvedContext,
@@ -494,7 +504,9 @@ export function buildOllamaModelDefinition(
 }
 
 export function buildDefaultOllamaCloudModelDefinition(
-  model: (typeof OLLAMA_CLOUD_DEFAULT_MODELS)[number],
+  model:
+    | (typeof OLLAMA_CLOUD_DEFAULT_MODELS)[number]
+    | (typeof OLLAMA_CLOUD_RETIRED_MODELS)[number],
 ): ModelDefinitionConfig {
   return {
     ...buildOllamaModelDefinition(model.id, model.contextWindow, [...model.capabilities], {
@@ -547,7 +559,6 @@ export function capLocalOllamaModelContext(
   model: ModelDefinitionConfig,
   baseUrl: string,
 ): ModelDefinitionConfig {
-  // Direct hosted routes use bare model IDs; their context is not a local KV allocation.
   if (
     isHostedOllamaCloud(baseUrl) ||
     isOllamaCloudModel(model.id) ||
@@ -557,8 +568,6 @@ export function capLocalOllamaModelContext(
   }
   return {
     ...model,
-    // Local Ollama allocates KV cache from num_ctx. Keep native metadata, but cap
-    // setup-assistant and typical agent turns at 32k; config overlays remain authoritative.
     contextTokens: Math.min(OLLAMA_LOCAL_CONTEXT_TOKENS, model.contextWindow),
   };
 }
@@ -583,7 +592,6 @@ async function fetchOllamaModelRows(params: {
       init: {
         headers: buildOllamaModelRequestHeaders(apiBase, params.opts),
       },
-      // Guard-owned timeoutMs also bounds DNS/proxy preflight; init.signal does not.
       timeoutMs: Math.min(params.opts?.timeoutMs ?? OLLAMA_TAGS_TIMEOUT_MS, OLLAMA_TAGS_TIMEOUT_MS),
       ...(params.opts?.signal ? { signal: params.opts.signal } : {}),
       policy: buildOllamaBaseUrlSsrFPolicy(apiBase),
@@ -591,8 +599,6 @@ async function fetchOllamaModelRows(params: {
     });
     try {
       if (!response.ok) {
-        // Capture can retain a cloned tee branch, so cancellation must not delay
-        // the guard's bounded dispatcher release.
         void response.body?.cancel().catch(() => undefined);
         if (params.opts?.discoveryMode === "strict") {
           throw new LiveModelCatalogHttpError("ollama", response.status);
@@ -652,6 +658,10 @@ export async function fetchLoadedOllamaModelNames(
   };
 }
 
+export type OllamaListingObserver = (
+  listing: NonNullable<ProviderCatalogOutcome["modelIdCatalog"]>,
+) => void;
+
 export async function buildOllamaProvider(
   configuredBaseUrl?: string,
   opts?: {
@@ -659,7 +669,8 @@ export async function buildOllamaProvider(
     headers?: Record<string, string>;
     quiet?: boolean;
     discoveryMode?: "strict";
-    onListedModels?: (names: string[]) => void;
+    onListedModels?: OllamaListingObserver;
+    selectModel?: (models: readonly OllamaTagModel[]) => OllamaTagModel | undefined;
   },
 ): Promise<ModelProviderConfig> {
   const apiBase = resolveOllamaApiBase(configuredBaseUrl);
@@ -668,10 +679,37 @@ export async function buildOllamaProvider(
   if (!reachable && !opts?.quiet) {
     console.warn(`Ollama could not be reached at ${apiBase}.`);
   }
-  if (reachable) {
-    opts?.onListedModels?.(models.map((model) => model.name));
+  // The probe cap can leave tags unseen. Keep explicit non-chat tags beyond
+  // that cap, and let a model's own /show response supersede its tag.
+  const excluded = opts?.onListedModels
+    ? new Set(models.filter(isOllamaNonChatModel).map((model) => model.name))
+    : undefined;
+  const match = opts?.selectModel?.(models);
+  const candidates = opts?.selectModel ? (match ? [match] : []) : models;
+  const discovered = await enrichOllamaCompletionModels(apiBase, candidates, {
+    ...auth,
+    onChatEligibility(name, eligible) {
+      if (eligible) {
+        excluded?.delete(name);
+      } else {
+        excluded?.add(name);
+      }
+    },
+  });
+  if (reachable && opts?.onListedModels) {
+    opts.onListedModels({
+      baseUrl: apiBase,
+      modelIds: models.map((model) => model.name),
+      ...(excluded?.size
+        ? {
+            chatExclusions: {
+              requestScope: ollamaRequestScope(apiBase, auth),
+              modelIds: [...excluded],
+            },
+          }
+        : {}),
+    });
   }
-  const discovered = await enrichOllamaCompletionModels(apiBase, models, auth);
   return {
     baseUrl: apiBase,
     api: "ollama",

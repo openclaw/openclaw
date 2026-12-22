@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -43,7 +42,6 @@ it("retains replacement transcript cleanup through restart and releases it after
     .mockImplementationOnce(() => cleanup.promise);
   try {
     await runWithGatewayIndependentRootWorkAdmission(async () => {
-      // Replacement is already admitted when the restart fence closes.
       markGatewayRestartDraining();
       expect(
         await replaceSubagentRunAfterSteerCore({

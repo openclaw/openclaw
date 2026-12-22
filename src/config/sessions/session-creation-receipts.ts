@@ -18,7 +18,6 @@ import type { InternalSessionEntry } from "./types.js";
 
 type Database = Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">;
 
-/** The existing history worker reads receipts; absence never creates a database or table. */
 export function readSessionCreationReceipt(
   database: Database,
   digest: string,
@@ -55,7 +54,6 @@ export function readSessionCreationReceipt(
   return { receipt, entry: readExactSessionEntryRow(database, row.session_key)?.entry };
 }
 
-/** Called only inside the transaction writing this exact session incarnation. Never grants authority. */
 export function commitSessionCreationReceipt(
   database: Database,
   operation: SessionCreationOperation,
@@ -68,8 +66,6 @@ export function commitSessionCreationReceipt(
     database.db,
     query.deleteFrom(SESSION_CREATION_OPERATIONS_TABLE).where("expires_at", "<=", now),
   );
-  // A collision rolls back the competing row as well. The request owner reconciles its receipt;
-  // it must never overwrite the original binding or replay resource preparation in this writer.
   executeSqliteQuerySync(
     database.db,
     query.insertInto(SESSION_CREATION_OPERATIONS_TABLE).values({

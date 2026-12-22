@@ -13,6 +13,7 @@ import {
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import { VLLM_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 
 const LABEL = "vLLM-Omni duplex";
 const PCM_RATE = REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ.sampleRateHz;
@@ -54,7 +55,6 @@ function readWireConfig(config: RealtimeVoiceBridgeCreateRequest["providerConfig
   if (!["ws:", "wss:"].includes(url.protocol) || url.username || url.password || url.hash) {
     return invalid("baseUrl", "a ws:// or wss:// URL without credentials or a fragment");
   }
-  // The first client session.update carries model and initial-only options.
   url.searchParams.set("duplex", "1");
   url.searchParams.set("autostart", "0");
   const apiKey = normalizeResolvedSecretInputString({
@@ -68,25 +68,28 @@ function readWireConfig(config: RealtimeVoiceBridgeCreateRequest["providerConfig
   const audio = readObject(config.audio, "audio");
   const input = readObject(audio.input, "audio.input");
   const output = readObject(audio.output, "audio.output");
-  const inputEncoding = input.encoding ?? "pcm16";
+  const inputEncoding = input.encoding ?? VLLM_REALTIME_CONVERSATION_DEFAULTS.inputAudio.encoding;
   if (inputEncoding !== "pcm16" && inputEncoding !== "pcm_f32le") {
     return invalid("audio.input.encoding", '"pcm16" or "pcm_f32le"');
   }
-  const outputEncoding = output.encoding ?? "pcm16";
+  const outputEncoding =
+    output.encoding ?? VLLM_REALTIME_CONVERSATION_DEFAULTS.outputAudio.encoding;
   if (outputEncoding !== "pcm16" && outputEncoding !== "g711_ulaw") {
     return invalid("audio.output.encoding", '"pcm16" or "g711_ulaw"');
   }
   const inputRate = readInteger(
     input.sampleRateHz,
     "audio.input.sampleRateHz",
-    PCM_RATE,
+    VLLM_REALTIME_CONVERSATION_DEFAULTS.inputAudio.sampleRateHz,
     8000,
     48000,
   );
   const outputRate = readInteger(
     output.sampleRateHz,
     "audio.output.sampleRateHz",
-    outputEncoding === "g711_ulaw" ? 8000 : PCM_RATE,
+    outputEncoding === "g711_ulaw"
+      ? 8000
+      : VLLM_REALTIME_CONVERSATION_DEFAULTS.outputAudio.sampleRateHz,
     8000,
     48000,
   );

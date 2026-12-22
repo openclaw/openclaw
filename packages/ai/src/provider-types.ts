@@ -8,14 +8,37 @@ export type * from "./types.js";
 
 export const PROVIDER_CONTEXT_HANDOFF: unique symbol = Symbol("providerContextHandoff");
 export const PROVIDER_MODEL_INPUT: unique symbol = Symbol("providerModelInput");
-/** Callable tools deliberately left out of the request's tool list (Tool Search directory). */
 export const PROVIDER_DEFERRED_TOOL_NAMES: unique symbol = Symbol("providerDeferredToolNames");
 export { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE };
-/** A completed host interaction whose call belongs only to the provider's history. */
 export const NATIVE_HISTORICAL_TOOL_CALL: unique symbol = Symbol("nativeHistoricalToolCall");
 
+export function isMediaUserMessage(message: {
+  role: string;
+  runtimeContextCarrier?: unknown;
+  runtimeContext?: unknown;
+  operatorMessage?: unknown;
+}): boolean {
+  return (
+    message.role === "user" &&
+    !message.runtimeContextCarrier &&
+    !message.runtimeContext &&
+    !message.operatorMessage
+  );
+}
+
+export function acceptsAudioBlocks(api: string | undefined): boolean {
+  return (
+    api === "openai-responses" ||
+    api === "openclaw-openai-responses-transport" ||
+    api === "openai-completions" ||
+    api === "google-generative-ai" ||
+    api === "google-interactions"
+  );
+}
+
+export type AudioContent = Omit<Llm.ImageContent, "type"> & { type: "audio" };
 export type VideoContent = Omit<Llm.ImageContent, "type"> & { type: "video" };
-export type MediaContent = Llm.ImageContent | VideoContent;
+export type MediaContent = Llm.ImageContent | AudioContent | VideoContent;
 export type ModelInputContent = Llm.TextContent | MediaContent;
 export type ProviderUserMessage = Omit<Llm.UserMessage, "content"> & {
   content: string | ModelInputContent[];
@@ -45,7 +68,6 @@ export type ProviderStreamFunction<
   options?: TOptions,
 ) => Llm.AssistantMessageEventStreamContract;
 
-/** Resolves provider-only context without widening the canonical call contract. */
 export async function resolveProviderContext(
   context: Llm.Context | ProviderContext,
   options?: ProviderStreamOptions,

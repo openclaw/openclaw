@@ -1,6 +1,7 @@
 import { createMemo, createSignal, lazy, Loading, Show } from "solid-js";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
+import { ComposerLibrarySession } from "../composer-library-session.ts";
 import { ChatComposerPlusMenuBody } from "./chat-composer-plus-menu-body.tsx";
 import type {
   ChatComposerPlusMenuBodyProps,
@@ -16,7 +17,6 @@ export function ChatComposerPlusMenuContent(props: ChatComposerPlusMenuBodyProps
   const [capabilityRevision, refreshCapability] = createSignal(0);
   const resolved = createMemo<ChatComposerPlusMenuContentProps | undefined>((previous) => {
     const current = props.menu;
-    // Keep the native menu's retained rows dormant while it is closed.
     if (!current.open && (previous || !props.readMenu().overlay.open)) {
       return previous;
     }
@@ -77,8 +77,8 @@ export function ChatComposerPlusMenuContent(props: ChatComposerPlusMenuBodyProps
         {(initialize) => (
           <Loading>
             <ChatComposerCapabilityInitializer
-              initialize={(create) => {
-                initialize()(create);
+              initialize={(Host) => {
+                initialize()(() => new Host(ComposerLibrarySession));
                 refreshCapability((revision) => revision + 1);
                 if (props.readMenu().overlay.open) {
                   props.menu.capabilityMenu?.read()?.onLoadSkills();

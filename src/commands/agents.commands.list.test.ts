@@ -277,7 +277,7 @@ async function listProviders(cfg: OpenClawConfig = {}, bindings: AgentRouteBindi
 
 const plugin = (
   id: string,
-  config: Partial<Plugin["config"]> = {},
+  config: Partial<Plugin["config"]>,
   accounts: ChannelAccountSnapshot[] = [{ accountId: "default" }],
   label = id,
 ): Plugin => ({

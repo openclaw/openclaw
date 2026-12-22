@@ -59,7 +59,6 @@ function resolveEnvSecretRefValue(params: {
   provider: string;
   id: string;
 }): string | undefined {
-  // Share admission with inspection while retaining strict diagnostics below.
   if (canResolveEnvSecretRefInReadOnlyPath(params)) {
     return normalizeSecretInputString(process.env[params.id]);
   }
@@ -83,6 +82,7 @@ function resolveRuntimeTokenValue(params: {
   cfg?: Pick<OpenClawConfig, "secrets">;
   value: unknown;
   path: string;
+  inactiveSurface?: boolean;
 }): RuntimeTokenValueResolution {
   const resolved = resolveSecretInputString({
     value: params.value,
@@ -92,6 +92,20 @@ function resolveRuntimeTokenValue(params: {
   });
   if (resolved.status === "available" || resolved.status === "missing") {
     return resolved;
+  }
+  // Inactive refs stay unresolved in the snapshot. Preserve admitted env
+  // lookup for shared-token retention; blocked refs must not abort sibling
+  // cleanup or fall through to another credential.
+  if (
+    params.inactiveSurface &&
+    (resolved.ref.source !== "env" ||
+      !canResolveEnvSecretRefInReadOnlyPath({
+        cfg: params.cfg,
+        provider: resolved.ref.provider,
+        id: resolved.ref.id,
+      }))
+  ) {
+    return { status: "configured_unavailable" };
   }
   if (resolved.ref.source === "env") {
     const envValue = resolveEnvSecretRefValue({
@@ -103,7 +117,6 @@ function resolveRuntimeTokenValue(params: {
       ? { status: "available", value: envValue }
       : { status: "configured_unavailable" };
   }
-  // Runtime resolution stays strict for non-env SecretRefs.
   resolveSecretInputString({
     value: params.value,
     path: params.path,
@@ -116,6 +129,8 @@ function resolveRuntimeTokenValue(params: {
 type ResolveTelegramTokenOpts = {
   envToken?: string | null;
   accountId?: string | null;
+  /** Set for disabled accounts: unresolved SecretRefs report as unavailable instead of throwing. */
+  inactiveSurface?: boolean;
   logMissingFile?: (message: string) => void;
 };
 
@@ -128,14 +143,10 @@ export function resolveTelegramToken(
     requestedAccountId ?? (cfg ? resolveDefaultTelegramAccountId(cfg) : DEFAULT_ACCOUNT_ID);
   const telegramCfg = cfg?.channels?.telegram;
 
-  // Account IDs are normalized for routing (e.g. lowercased). Config keys may not
-  // be normalized, so resolve per-account config by matching normalized IDs.
   const accountCfg = Array.isArray(telegramCfg?.accounts)
     ? undefined
     : resolveNormalizedAccountEntry(telegramCfg?.accounts, accountId, normalizeAccountId);
 
-  // Unknown accounts may inherit the single-bot token, but must not select
-  // another bot's credentials in a multi-bot setup.
   if (
     accountId !== DEFAULT_ACCOUNT_ID &&
     !accountCfg &&
@@ -158,6 +169,7 @@ export function resolveTelegramToken(
     const token = resolveRuntimeTokenValue({
       cfg,
       value: config?.botToken,
+      inactiveSurface: opts.inactiveSurface,
       path: `${path}.botToken`,
     });
     if (token.status === "available") {

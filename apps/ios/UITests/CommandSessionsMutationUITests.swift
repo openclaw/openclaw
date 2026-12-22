@@ -12,7 +12,7 @@ final class CommandSessionsMutationUITests: XCTestCase {
         let fixture = try XCTUnwrap(environment["OPENCLAW_IOS_SESSION_MUTATION_FIXTURE_URL"]
             .flatMap(URL.init(string:)))
         let setupCode = try XCTUnwrap(environment["OPENCLAW_IOS_LIVE_SETUP_CODE"])
-        try await self.setListRejected(true, fixture: fixture)
+        try await self.setListRejected(true, reset: true, fixture: fixture)
         let app = XCUIApplication()
         defer { app.terminate() }
         app.launchArguments = [
@@ -21,21 +21,12 @@ final class CommandSessionsMutationUITests: XCTestCase {
             "--openclaw-appearance", "light", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setup = app.textFields["Enter setup code"]
-        XCTAssertTrue(setup.waitForExistence(timeout: 5))
-        setup.tap()
-        setup.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
+        XCTAssertTrue(app.staticTexts["Opened agent:main:main"].waitForExistence(timeout: 60))
         self.openSessions(in: app)
 
         XCTAssertTrue(app.staticTexts["Couldn’t load sessions"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Check your connection and try again."].exists)
+        XCTAssertTrue(app.buttons["Sessions.LoadFailure.Retry"].isHittable)
         self.capture("initial-roster-unavailable", app: app)
         try await self.setListRejected(false, fixture: fixture)
         app.buttons["Sessions.LoadFailure.Retry"].tap()
@@ -66,15 +57,19 @@ final class CommandSessionsMutationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Opened agent:main:navigation-2"].waitForExistence(timeout: 10))
         self.openSessions(in: app)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(rejection.waitForNonExistence(timeout: 10))
 
-        // A rejected action must still offer Pin, not an optimistic Unpin.
+        try await self.setListRejected(false, rejectNextPin: true, fixture: fixture)
         self.pin(first, in: app)
+        XCTAssertTrue(rejection.waitForExistence(timeout: 10))
+        app.buttons["Toast.Action"].tap()
         XCTAssertTrue(app.buttons["Sessions.Group.pinned"].waitForExistence(timeout: 10))
         XCTAssertEqual(first.value as? String, "Pinned")
         XCTAssertTrue(rejection.waitForNonExistence(timeout: 10))
         XCTAssertTrue(first.exists)
         XCTAssertTrue(second.exists)
         self.capture("successful-pin", app: app)
+
         first.press(forDuration: 1)
         XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.1)).tap()
@@ -82,6 +77,20 @@ final class CommandSessionsMutationUITests: XCTestCase {
 
         first.tap()
         XCTAssertTrue(app.staticTexts["Opened agent:main:navigation-1"].waitForExistence(timeout: 10))
+
+        app.buttons["RootTabs.Sidebar.Show"].tap()
+        let sidebarRow = app.buttons.matching(NSPredicate(format: "label == %@", "Synthetic session 1")).firstMatch
+        XCTAssertTrue(sidebarRow.waitForExistence(timeout: 10))
+        XCTAssertTrue((sidebarRow.value as? String)?.contains("Pinned") == true)
+        sidebarRow.press(forDuration: 1)
+        let unpin = app.buttons["Unpin"]
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
+        unpin.tap()
+        let refreshed = app.buttons.matching(NSPredicate(format: "label == %@", "Synthetic refreshed session"))
+            .firstMatch
+        XCTAssertTrue(refreshed.waitForExistence(timeout: 10))
+        XCTAssertFalse((refreshed.value as? String)?.contains("Pinned") == true)
+        self.capture("sidebar-unpinned", app: app)
     }
 
     private func pin(_ row: XCUIElement, in app: XCUIApplication) {
@@ -107,9 +116,14 @@ final class CommandSessionsMutationUITests: XCTestCase {
         self.waitForExpectations(timeout: 10)
     }
 
-    private func setListRejected(_ rejected: Bool, fixture: URL) async throws {
+    private func setListRejected(
+        _ rejected: Bool, rejectNextPin: Bool = false, reset: Bool = false, fixture: URL) async throws
+    {
+        var query = [URLQueryItem(name: "rejectList", value: rejected ? "1" : "0")]
+        if rejectNextPin { query.append(URLQueryItem(name: "rejectPin", value: "1")) }
+        if reset { query.append(URLQueryItem(name: "reset", value: "1")) }
         var request = URLRequest(url: fixture.appendingPathComponent("session-mutations")
-            .appending(queryItems: [URLQueryItem(name: "rejectList", value: rejected ? "1" : "0")]))
+            .appending(queryItems: query))
         request.httpMethod = "POST"
         let (_, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)

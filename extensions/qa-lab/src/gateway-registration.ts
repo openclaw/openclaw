@@ -27,8 +27,6 @@ export const qaLabGatewayDefinition = {
     const sessionObserverUrl =
       api.config.models?.providers?.["mock-openai"]?.request?.headers?.[QA_SESSION_OBSERVER_HEADER];
     if (typeof sessionObserverUrl === "string") {
-      // This awaited QA gate observes full identities, including hidden/raw runs,
-      // before a provider can truncate them for cache affinity.
       api.on("before_agent_run", async (_event, context) => {
         if (!context.sessionId) {
           return;

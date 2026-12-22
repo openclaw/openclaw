@@ -1,6 +1,3 @@
-/**
- * Builds GitHub Copilot provider compatibility headers from message content.
- */
 import { projectCopilotRequestFacts } from "@openclaw/ai/internal/shared";
 import type { Context } from "../llm/types.js";
 
@@ -30,12 +27,10 @@ export function buildCopilotIdeHeaders(
   };
 }
 
-/** Return true when Copilot should receive its vision request header. */
 export function hasCopilotVisionInput(messages: Context["messages"]): boolean {
   return projectCopilotRequestFacts(messages, "nested").hasImages;
 }
 
-/** Build per-request Copilot headers, including initiator and vision flags. */
 export function buildCopilotDynamicHeaders(params: {
   messages: Context["messages"];
   hasImages: boolean;

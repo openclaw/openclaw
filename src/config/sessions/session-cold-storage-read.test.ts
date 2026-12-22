@@ -21,7 +21,10 @@ describe("readRestoredSessionTranscript", () => {
     if (cold) {
       read.mockRejectedValueOnce(new SessionTranscriptColdError(scope.sessionId));
     }
-    await expect(readRestoredSessionTranscript(scope, read, { coldRead })).resolves.toBe(text);
+    const signal = new AbortController().signal;
+    await expect(readRestoredSessionTranscript(scope, read, { coldRead }, signal)).resolves.toBe(
+      text,
+    );
     expect(read).toHaveBeenCalledTimes(cold ? 2 : 1);
     expect(coldRead.readMetadata).not.toHaveBeenCalled();
     if (cold) {
@@ -29,31 +32,41 @@ describe("readRestoredSessionTranscript", () => {
         scope,
         undefined,
         coldRead,
+        undefined,
+        signal,
       );
     } else {
       expect(restoreSessionColdTranscript).not.toHaveBeenCalled();
     }
   });
 
-  it("rechecks authority after restoration before reading again", async () => {
-    const revoked = new Error("reader revoked");
-    let current = true;
-    const assertCurrent = () => {
-      if (!current) {
-        throw revoked;
-      }
-    };
-    vi.mocked(restoreSessionColdTranscript).mockImplementationOnce(async () => {
-      current = false;
-    });
-    const read = vi.fn(() => {
-      throw new SessionTranscriptColdError(scope.sessionId);
-    });
-    await expect(readRestoredSessionTranscript(scope, read, { assertCurrent })).rejects.toBe(
-      revoked,
-    );
-    expect(read).toHaveBeenCalledOnce();
-  });
+  it.each(["access loss", "cancellation"] as const)(
+    "stops after restoration on %s",
+    async (change) => {
+      const revoked = new Error(change);
+      const controller = new AbortController();
+      let current = true;
+      const assertCurrent = () => {
+        if (!current) {
+          throw revoked;
+        }
+      };
+      vi.mocked(restoreSessionColdTranscript).mockImplementationOnce(async () => {
+        if (change === "cancellation") {
+          controller.abort(revoked);
+        } else {
+          current = false;
+        }
+      });
+      const read = vi.fn(() => {
+        throw new SessionTranscriptColdError(scope.sessionId);
+      });
+      await expect(
+        readRestoredSessionTranscript(scope, read, { assertCurrent }, controller.signal),
+      ).rejects.toBe(revoked);
+      expect(read).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     [new Error("read unavailable"), false, 1, 0],

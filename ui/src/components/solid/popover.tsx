@@ -16,14 +16,11 @@ export interface PopoverHandle {
 }
 
 export function Popover(props: {
-  /** Preserve drafts by default; transient bodies are released after the exit. */
   lazy?: boolean | "while-open";
-  /** The caller keeps anchor and surface in one DOM root for this mount. */
   sameRoot?: boolean;
   id: string;
   label: string;
   anchor?: HTMLElement;
-  /** Geometry only; the trigger retains activation, dismissal, and focus ownership. */
   positionAnchor?: HTMLElement;
   trigger?: JSX.Element;
   triggerId?: string;
@@ -44,7 +41,6 @@ export function Popover(props: {
 }): JSX.Element {
   let trigger!: HTMLButtonElement;
   let surface!: HTMLDivElement;
-  // Identity, lazy mounting, and root placement are fixed for this native overlay lifetime.
   const initialIdentity = untrack(() => ({
     id: props.id,
     lazy: props.lazy,

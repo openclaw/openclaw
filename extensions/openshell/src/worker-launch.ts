@@ -36,7 +36,6 @@ export function createOpenShellWorkerNodeConfig(
   };
 }
 
-// Run on the node before enrollment or binding; never seed or replace remote documents.
 export const OPEN_SHELL_AGENT_WORKSPACE_CHECK = String.raw`(root, stateDir) => {
   const fs = require("node:fs");
   const path = require("node:path");
@@ -54,8 +53,6 @@ export const OPEN_SHELL_AGENT_WORKSPACE_CHECK = String.raw`(root, stateDir) => {
   fs.accessSync(root, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
 }`;
 
-// Executed by the image's Node inside OpenShell, not by the Gateway. The only
-// secret input is a one-shot pairing handoff on stdin; it never enters argv.
 export const OPEN_SHELL_WORKER_BOOTSTRAP = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");

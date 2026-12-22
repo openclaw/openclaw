@@ -4,7 +4,6 @@ export const TALK_SETTINGS = defineSettingsPage({
   path: "/settings/talk",
   title: "Talk",
   settings: {
-    // Voice controls of the native app, one row per switch it reports.
     "device.voice.*": { label: "Voice setting" },
     "device.voice.microphone": { label: "Microphone" },
     "device.voice.locale.primary": { label: "Primary language" },

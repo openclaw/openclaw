@@ -31,7 +31,6 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const sessionKey = `agent:main:dashboard:reply-reveal-${sourceId}`;
       const settledRunId = "museum-inventory-run";
-      // Keep enough work to exercise scrolling after the group expands.
       const earlierWork = deepWork
         ? Array.from({ length: 64 }, (_, index) => ({
             role: index % 2 === 0 ? "assistant" : "toolResult",
@@ -98,7 +97,6 @@ suite.define(() => {
       const source = pane.locator(`.chat-bubble[data-entry-id="${sourceId}"]`);
       const earlierMessage = pane.locator('.chat-bubble[data-entry-id="inventory-earlier"]');
       const workToggle = pane.locator(".chat-work-group button");
-      // Check the destination rather than a frame during smooth scrolling.
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await polledAttribute(workToggle, "aria-expanded").toBe("false");

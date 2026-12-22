@@ -10,6 +10,7 @@ import {
 } from "../../agents/auth-profiles.js";
 import { createAuthProfileStoreFixture } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import * as authProfileSnapshots from "../../agents/auth-profiles/runtime-snapshots.js";
+import * as profileReads from "../../agents/auth-profiles/sqlite-read.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   resetConfigRuntimeState,
@@ -21,6 +22,8 @@ import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metada
 import { NON_ENV_SECRETREF_MARKER } from "../../secrets/provider-credential-values.js";
 import { resolveProviderAuthLookupMaps } from "../../secrets/provider-env-vars.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import * as profileAuthority from "../../state/user-channel-identity-operations.js";
+import * as userModelAccounts from "../../state/user-model-accounts.js";
 import { createChatRunState } from "../server-chat-state.js";
 import {
   createOpenAiCodexOauthHealthSummary,
@@ -432,6 +435,71 @@ describe("models.authStatus", () => {
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledOnce();
   });
 
+  function personalOptions(scopes: string[], providers: { id: string; label: string }[] = []) {
+    const opts = createOptions({ agentId: "main" }, scopes);
+    const client = opts.client!;
+    client.connect.role = "operator";
+    Object.assign(client, { connId: "actor", authenticatedUserProfile: { profileId: "alice" } });
+    Object.assign(opts.context, {
+      getClientConnIds: () => new Set(["actor"]),
+      modelAccountConnectService: { catalog: () => ({ providers }) },
+    });
+    return opts;
+  }
+
+  it("keeps prepared provider status when personal defaults are unreadable", async () => {
+    mockHealthProvider(createStaticApiKeyProvider("openai"));
+    const opts = personalOptions(["operator.read", "operator.write"]);
+    const links = vi
+      .spyOn(userModelAccounts, "listUserProfileAuthLinksAsync")
+      .mockRejectedValueOnce(new Error("Unreadable personal defaults"));
+    await handler(opts);
+    expect(links).toHaveBeenCalledWith("alice");
+    expectSuccess(
+      opts,
+      expect.objectContaining({
+        providers: [expect.objectContaining({ provider: "openai" })],
+      }),
+    );
+    const result = firstRespondCall(opts)?.[1];
+    expect(result).not.toHaveProperty("personalAccounts");
+    expect(result).not.toHaveProperty("personalExpiryAt");
+  });
+
+  it.each([true, false])(
+    "keeps the selected personal account when reconnect is available: %s",
+    async (available) => {
+      const opts = available
+        ? personalOptions(
+            ["operator.read", "operator.sessions.write"],
+            [{ id: "openai", label: "OpenAI" }],
+          )
+        : personalOptions(["operator.read", "operator.write"]);
+      const links = [{ provider: "openai", authProfileId: "selected", updatedAt: 1 }];
+      vi.spyOn(userModelAccounts, "listUserProfileAuthLinksAsync").mockResolvedValue(links);
+      vi.spyOn(profileAuthority, "prepareUserProfileRolePolicyAuthority").mockResolvedValue({
+        profileId: "alice",
+        role: null,
+        githubLogin: null,
+        isCurrent: () => true,
+        readSource: () => ({ path: "/tmp/unused", env: { OPENCLAW_STATE_DIR: "/tmp" } }),
+      });
+      vi.spyOn(profileReads, "readPersonalCatalogProfiles").mockResolvedValue({
+        links,
+        profiles: {
+          selected: { credential: oauthCredential("openai"), usageStats: { signInRejected: true } },
+        },
+      });
+      await handler(opts);
+      const account = { profileId: "selected" };
+      expect(firstRespondCall(opts)?.[1]?.personalAccounts).toEqual([
+        available
+          ? { ...account, reconnect: { provider: "openai", displayName: "OpenAI", type: "oauth" } }
+          : { ...account, reconnectUnavailable: true },
+      ]);
+    },
+  );
+
   it("keeps shared auth facts private across concurrent client scopes", async () => {
     setPreparedAuthStore({
       version: 1,
@@ -442,7 +510,14 @@ describe("models.authStatus", () => {
           refreshExpiresAt: 1_800_000_000_000,
         }),
       },
-      usageStats: { "openai:default": { lastUsed: 42 } },
+      usageStats: {
+        "openai:default": {
+          lastUsed: 41,
+          lastInheritedUse: 42,
+          disabledUntil: 43,
+          disabledReason: "auth_permanent",
+        },
+      },
     });
     mocks.buildAuthHealthSummary.mockReturnValue(createOpenAiCodexOauthHealthSummary());
 
@@ -454,11 +529,18 @@ describe("models.authStatus", () => {
       email: "owner@example.com",
       displayName: "Work account",
       lastUsedAt: 42,
+      reconnectRequired: true,
       refreshExpiresAt: 1_800_000_000_000,
       source: "saved",
     });
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
-    for (const field of ["email", "displayName", "lastUsedAt", "refreshExpiresAt"]) {
+    for (const field of [
+      "email",
+      "displayName",
+      "lastUsedAt",
+      "refreshExpiresAt",
+      "reconnectRequired",
+    ]) {
       expect(result.providers[0]?.profiles[0]).not.toHaveProperty(field);
     }
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
@@ -482,6 +564,30 @@ describe("models.authStatus", () => {
     expect(provider?.profileOrderLocked).toBe("auth-config");
     expect(provider?.profiles[0]?.source).toBe("external");
     expect(provider?.profiles[0]?.logoutSupported).toBeUndefined();
+  });
+
+  it("distinguishes key bindings for providers sharing an endpoint", async () => {
+    const baseUrl = "https://example.com/v1";
+    mocks.getRuntimeConfig.mockReturnValue({
+      models: {
+        providers: {
+          alpha: { baseUrl, apiKey: "alpha:primary", models: [] },
+          beta: { baseUrl, apiKey: "alpha:studio", models: [] },
+        },
+      },
+    });
+    setPreparedProfiles({
+      "alpha:primary": { type: "api_key", provider: "alpha", key: "primary" },
+      "alpha:studio": { type: "api_key", provider: "alpha", key: "studio" },
+    });
+    await useRealHealth();
+
+    const alpha = (await readAuthStatus()).providers.find((entry) => entry.provider === "alpha");
+    const primary = alpha?.profiles.find((profile) => profile.profileId === "alpha:primary");
+    const studio = alpha?.profiles.find((profile) => profile.profileId === "alpha:studio");
+    expect(primary).toMatchObject({ source: "config", configuredForProvider: true });
+    expect(studio?.source).toBe("config");
+    expect(studio?.configuredForProvider).toBeUndefined();
   });
 
   it("locks alias priority to the configured credential", async () => {
@@ -635,8 +741,13 @@ describe("models.authStatus", () => {
     const cli = await import("../../agents/cli-credentials.js");
     const readExternal = vi.spyOn(cli, "readMiniMaxCliCredentialsCached").mockReturnValue(null);
     setPreparedProfiles({
-      "minimax-portal:minimax-cli": oauthCredential("minimax-portal", { expires: 1 }),
+      "minimax-portal:minimax-cli": oauthCredential("minimax-portal", { expires: 1, refresh: "" }),
     });
+    let oauthRefreshConfigured = new Map([["minimax-portal:minimax-cli", false]]);
+    mocks.readPreparedCatalog.mockImplementation(async (_context, agentId: string) => ({
+      ...createPreparedOwnerSnapshot(agentId),
+      oauthRefreshConfigured,
+    }));
     try {
       expect((await firstAuthStatusProvider())?.status).toBe("expired");
       readExternal.mockReturnValue({
@@ -644,8 +755,9 @@ describe("models.authStatus", () => {
         provider: "minimax-portal",
         access: "fixture-new-access",
         refresh: "fixture-new-refresh",
-        expires: Date.now() + 2 * 24 * 60 * 60_000,
+        expires: Date.now() + 60 * 60_000,
       });
+      oauthRefreshConfigured = new Map([["minimax-portal:minimax-cli", true]]);
       expect((await firstAuthStatusProvider())?.status).toBe("ok");
     } finally {
       readExternal.mockRestore();
@@ -775,40 +887,48 @@ describe("models.authStatus", () => {
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(2);
   });
 
-  it("updates expiry labels on cache hits and health at warning and expiry boundaries", async () => {
-    await useRealHealth();
-    mocks.getRuntimeConfig.mockReturnValue({
-      auth: { profiles: { "anthropic:default": { provider: "anthropic", mode: "oauth" } } },
-    });
-    const now = 1_000_000;
-    const day = 24 * 60 * 60_000;
-    const expires = now + 2 * day;
-    setPreparedProfiles({
-      "anthropic:default": {
-        type: "token",
-        provider: "anthropic",
-        token: "fixture-token",
-        expires,
-      },
-    });
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      vi.setSystemTime(now);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("ok");
-      vi.setSystemTime(now + 60_000);
-      expect((await readAuthStatus()).providers[0]?.profiles[0]?.expiry?.remainingMs).toBe(
-        2 * day - 60_000,
-      );
-      expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
-      vi.setSystemTime(expires - day);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("expiring");
-      vi.setSystemTime(expires);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("expired");
-      expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(3);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each(["token", "oauth"] as const)(
+    "updates %s health at its warning and expiry boundaries",
+    async (type) => {
+      await useRealHealth();
+      mocks.getRuntimeConfig.mockReturnValue({
+        auth: { profiles: { "anthropic:default": { provider: "anthropic", mode: "oauth" } } },
+      });
+      const now = 1_000_000;
+      const day = 24 * 60 * 60_000;
+      const expires = now + 2 * day;
+      setPreparedProfiles({
+        "anthropic:default":
+          type === "token"
+            ? { type, provider: "anthropic", token: "fixture-token", expires }
+            : {
+                type,
+                provider: "anthropic",
+                access: "fixture-access",
+                refresh: "fixture-refresh",
+                expires: now + 3_600_000,
+                refreshExpiresAt: expires,
+              },
+      });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(now);
+        expect((await readAuthStatus()).providers[0]?.status).toBe("ok");
+        vi.setSystemTime(now + 60_000);
+        expect((await readAuthStatus()).providers[0]?.profiles[0]?.expiry?.remainingMs).toBe(
+          2 * day - 60_000,
+        );
+        expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
+        vi.setSystemTime(expires - day);
+        expect((await readAuthStatus()).providers[0]?.status).toBe("expiring");
+        vi.setSystemTime(expires);
+        expect((await readAuthStatus()).providers[0]?.status).toBe("expired");
+        expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([false, true])(
     "does not publish usage captured before a concurrent logout (refreshUsage=%s)",
@@ -951,7 +1071,6 @@ describe("models.authStatus", () => {
       if (change === "directory") {
         mocks.resolveAgentDir.mockReturnValue("/tmp/rebound-agent");
       } else {
-        // The prepared owner can advance before the ambient snapshot revision.
         preparedAuthStore = createAuthProfileStoreFixture({
           "openai:default": oauthCredential("openai", {
             access: "second-access",
@@ -1061,9 +1180,7 @@ registerModelAuthLogoutTests({
   readAuthStatus,
   useRealHealth,
   setPreparedProfiles,
-  setPreparedAuthStore,
   createLogoutOptions,
-  expectSuccess,
   expectInvalid,
   expectUnknownAgentId,
   oauthCredential,

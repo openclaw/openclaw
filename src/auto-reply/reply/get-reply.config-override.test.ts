@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -11,7 +12,11 @@ import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycl
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { registerPluginCommandInRegistry } from "../../plugins/command-registration.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { hasExecutableCommand } from "../command-detection.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
   buildGetReplyCtx as buildCtx,
@@ -82,10 +87,7 @@ beforeEach(() => {
     defaultModel.mockImplementation(defaultImplementation);
   }
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function seedSession(
   entry: InternalSessionEntry,
@@ -263,6 +265,56 @@ describe("getReplyFromConfig configOverride", () => {
         preparedModelCatalog: preparedRuntime.modelCatalog,
       }),
     );
+  });
+  it("recognizes normalized commands from the published workspace and registry without freezing paths", async () => {
+    const root = tempDirs.make("published-workspace-command-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const workspaceDir = path.join(root, "workspace");
+    const skillDir = path.join(workspaceDir, "skills", "launchskill");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: launchskill\ndescription: Published workspace skill.\nuser-invocable: true\n---\nRead the request.\n",
+    );
+    const session = await seedSession({ sessionId: "published-workspace", updatedAt: Date.now() });
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, other: {} },
+      },
+      commands: { native: false, text: true },
+      session: { store: session.storePath },
+      skills: { allowBundled: [] },
+    };
+    const runtime = await import("../../agents/prepared-model-runtime.js");
+    const inboundPluginRegistry = createEmptyPluginRegistry();
+    const handler = vi.fn(async () => ({ text: "not executed" }));
+    expect(
+      registerPluginCommandInRegistry(inboundPluginRegistry, "published-command", {
+        name: "launchplugin",
+        description: "Published workspace command",
+        handler,
+      }),
+    ).toEqual({ ok: true });
+    vi.spyOn(runtime, "loadPublishedGatewayReplyDispatchRuntime").mockResolvedValue(
+      createPreparedDispatchRuntime({ config: cfg, workspaceDir, inboundPluginRegistry }),
+    );
+    const options = {
+      channel: "telegram",
+      agentId: "main",
+      skillContext: { sessionKey: session.sessionKey, storePath: session.storePath },
+    };
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+      await expect(hasExecutableCommand("/help\\n", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchplugin\\n", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchskill", cfg, options)).resolves.toBe(true);
+      await expect(
+        hasExecutableCommand("/tmp\\nis the working directory", cfg, options),
+      ).resolves.toBe(false);
+      await expect(hasExecutableCommand("/tmp/cache\\n/status", cfg, options)).resolves.toBe(false);
+    });
+    expect(handler).not.toHaveBeenCalled();
   });
   it("rejects a prepared dispatch runtime that crosses the admitted session agent", async () => {
     const preparedRuntime = createPreparedDispatchRuntime({

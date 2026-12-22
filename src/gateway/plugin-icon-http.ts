@@ -1,4 +1,3 @@
-// Authenticated same-origin proxy for Gateway-owned Control UI icons.
 import { closeSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
@@ -171,8 +170,6 @@ async function loadPackageIcon(params: {
     return null;
   }
   try {
-    // The root-scoped open pins the validated descriptor and uses nonblocking
-    // flags, so post-discovery path swaps cannot escape or stall this read.
     const body = await readFileDescriptorBounded(opened.fd, maxBytes);
     if (body.byteLength < 1) {
       return null;
@@ -209,8 +206,6 @@ async function loadCatalogIcon(params: {
   }
 
   try {
-    // readRemoteMediaBuffer uses fetchWithSsrFGuard; every redirect is
-    // re-resolved and revalidated before its response body is accepted.
     const loaded = await readRemoteMediaBuffer({
       url: parsed.href,
       maxBytes: params.maxBytes ?? PLUGIN_ICON_MAX_BYTES,
@@ -254,7 +249,6 @@ async function loadLinkFavicon(hostname: string): Promise<HttpImageRepresentatio
   if (conventional) {
     return conventional;
   }
-  // Reuse the preview metadata reader, not the full image/preview pipeline.
   const page = await loadControlUiLinkMetadata(
     origin,
     () => {
@@ -295,7 +289,6 @@ async function loadPluginIcon(
       }
     } else {
       try {
-        // Branding needs one package read, not versions, README or security enrichment.
         const value = await fetchClawHubJson<unknown>({
           ...source,
           skipAuth: true,
@@ -324,9 +317,7 @@ async function loadPluginIcon(
             return icon;
           }
         }
-      } catch {
-        // Optional remote branding must not prevent the caller's initials fallback.
-      }
+      } catch {}
     }
   }
   return null;
@@ -412,8 +403,7 @@ export async function handlePluginIconHttpRequest(
         iconUrl: catalogIconUrl,
       }) ?? resolveClawHubCatalogIconUrl(catalogIconUrl))
     : faviconHostname
-      ? // Keep one cache identity for both conventional and page-declared icons.
-        `https://${faviconHostname}/favicon.ico`
+      ? `https://${faviconHostname}/favicon.ico`
       : undefined;
   if (!pluginIcon && !remoteIconUrl) {
     sendNotFound(res);
@@ -424,7 +414,6 @@ export async function handlePluginIconHttpRequest(
     : faviconHostname
       ? "favicon"
       : "catalog";
-  // Cache the selected representation, not each source attempted during fallback.
   const cacheKey = `${cacheScope}\0${
     Array.isArray(pluginIcon)
       ? `sources:${JSON.stringify(pluginIcon)}`

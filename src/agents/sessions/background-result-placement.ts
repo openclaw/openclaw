@@ -15,7 +15,6 @@ import { sessionManagerReadTranscriptEntry } from "./session-manager-view-types.
 import { runSessionManagerWrite } from "./session-manager-write-admission.js";
 import type { SessionManager } from "./session-manager.js";
 
-// Separate closure scope: a missed disposal must never retain the manager or its history.
 function subscribeAcceptedResults(
   target: InternalSessionTranscriptUpdate["target"],
   accepted: Set<string>,
@@ -36,7 +35,6 @@ function subscribeAcceptedResults(
   });
 }
 
-/** The request boundary consumes only recorded result placements, never a reloaded user turn. */
 export function createBackgroundResultPlacement(manager: SessionManager) {
   let inspectedId: string | null = null;
   const pending = new Map<string, AgentMessage>();
@@ -46,7 +44,6 @@ export function createBackgroundResultPlacement(manager: SessionManager) {
     signal?.throwIfAborted();
     return runSessionManagerWrite(manager, async () => {
       if ([...accepted].some((id) => !manager[sessionManagerReadTranscriptEntry](id))) {
-        // Ordinary message appends usually adopted these already. Idle continuation has no append.
         await manager.reloadPersistedTranscriptAsync(signal);
       }
       accepted.clear();
@@ -61,7 +58,6 @@ export function createBackgroundResultPlacement(manager: SessionManager) {
         id = entry.parentId;
       }
       if (id !== inspectedId) {
-        // Navigation or compaction changed the branch; only its retained pending entries apply.
         pending.clear();
       }
       inspectedId = manager.getLeafId();
@@ -71,7 +67,6 @@ export function createBackgroundResultPlacement(manager: SessionManager) {
           pending.clear();
         }
         if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
-          // Replay shares the message's nested content with the agent's writable context.
           const writable = manager.getEntry(entry.id);
           if (writable?.type === "message") {
             pending.set(entry.id, writable.message);
@@ -97,7 +92,6 @@ export function createBackgroundResultPlacement(manager: SessionManager) {
       if (!placement) {
         throw new Error("Committed background result placement is unavailable");
       }
-      // Keep the old cursor: the append can also adopt newer, still-unplaced results.
       return placement.resultEntryIds.map((resultId) => {
         const message = pending.get(resultId);
         if (!message) {

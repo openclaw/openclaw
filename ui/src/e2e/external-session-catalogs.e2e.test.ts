@@ -91,6 +91,21 @@ suite.define(() => {
       const fullId = "a".repeat(32);
       const handoffReason =
         "This Beam is a read-only snapshot. Its authenticated original publisher must run beam handoff before you can continue here.";
+      const snapshotPage = {
+        previewImage: {
+          name: "diagram.png",
+          mimeType: "image/png",
+          digest: "sha256:" + "0".repeat(64),
+          data: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGNQCGiAIwZkDgBemgeBLDSLhAAAAABJRU5ErkJggg==",
+        },
+        hostId: "gateway",
+        label: "Owned synthetic Beam",
+        threadId: fullId,
+        items: [
+          { type: "userMessage", text: "My synthetic published question." },
+          { type: "agentMessage", text: "My owned Beam is readable without operator.read." },
+        ],
+      };
       const gateway = await installMockGateway(page, {
         operatorScopes: ["operator.sessions.write"],
         featureMethods: [
@@ -135,21 +150,7 @@ suite.define(() => {
             entry: { sharingRole: "owner" },
           },
           "beam.owned.resolve": { sessionKey: "agent:main:publisher-continuation" },
-          "beam.owned.read": {
-            previewImage: {
-              name: "diagram.png",
-              mimeType: "image/png",
-              digest: "sha256:" + "0".repeat(64),
-              data: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGNQCGiAIwZkDgBemgeBLDSLhAAAAABJRU5ErkJggg==",
-            },
-            hostId: "gateway",
-            label: "Owned synthetic Beam",
-            threadId: fullId,
-            items: [
-              { type: "userMessage", text: "My synthetic published question." },
-              { type: "agentMessage", text: "My owned Beam is readable without operator.read." },
-            ],
-          },
+          "beam.owned.read": snapshotPage,
         },
       });
       await page.goto(new URL("beam/owned-synthetic-beam-aaaaaaaaaaaa", suite.server.baseUrl).href);
@@ -193,6 +194,33 @@ suite.define(() => {
       await exactText(page, handoffReason).waitFor();
       expect(await page.locator(`${visiblePane} textarea`).isDisabled()).toBe(true);
       await page.screenshot({ path: ".openclaw/tmp/beam-talk-proof/before.png" });
+      const file = {
+        name: "brief.pdf",
+        sizeBytes: 8,
+        mimeType: "application/pdf",
+        digest: "sha256:" + "f".repeat(64),
+      };
+      await gateway.setMethodResponse("beam.owned.read", { ...snapshotPage, attachments: [file] });
+      await gateway.emitGatewayEvent("sessions.catalog.routes.changed", { generation: 1 });
+      const downloadPdf = thread.getByRole("button", { name: "Download brief.pdf" });
+      await downloadPdf.waitFor();
+      await page.screenshot({ path: ".openclaw/tmp/beam-talk-proof/with-pdf.png" });
+      expect(
+        (await gateway.getRequests("beam.owned.read")).map((request) => request.params),
+      ).not.toContainEqual(
+        expect.objectContaining({ downloadAttachmentDigest: expect.any(String) }),
+      );
+      await gateway.setMethodResponse("beam.owned.read", {
+        ...snapshotPage,
+        downloadedAttachment: { digest: file.digest, data: "JVBERi0xLjA=" },
+      });
+      const [pdfDownload] = await Promise.all([page.waitForEvent("download"), downloadPdf.click()]);
+      expect(pdfDownload.suggestedFilename()).toBe(file.name);
+      expect((await gateway.getRequests("beam.owned.read")).at(-1)?.params).toMatchObject({
+        threadId: fullId,
+        downloadAttachmentDigest: file.digest,
+      });
+      await gateway.setMethodResponse("beam.owned.read", snapshotPage);
       await gateway.setMethodResponse("beam.owned.list", {
         catalogs: [
           makeCatalog(
@@ -211,6 +239,7 @@ suite.define(() => {
       await viewer.waitFor({ state: "hidden" });
       await exactText(page, "My owned Beam is readable without operator.read.").waitFor();
       expect(await attachment.count()).toBe(0);
+      expect(await downloadPdf.count()).toBe(0);
       expect(await page.locator(`${visiblePane} textarea`).isDisabled()).toBe(false);
       expect((await gateway.getRequests("beam.owned.list")).length).toBeGreaterThan(0);
       expect((await gateway.getRequests("beam.owned.read")).at(-1)?.params).toMatchObject({
@@ -275,8 +304,6 @@ suite.define(() => {
           },
         ],
       });
-      // The request audit belongs to each document; canonical rows survive reload.
-      // Retain the first send before navigation so both sends remain accounted for.
       const firstSends = await gateway.getRequests("chat.send");
       expect(firstSends).toHaveLength(1);
       expect(await gateway.getRequests("beam.owned.continue")).toHaveLength(1);
@@ -356,7 +383,6 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}chat`);
         for (const catalogId of catalogIds) {
           await exactText(page, `${catalogId} shared transcript`).click();
-          // Every catalog has the same transcript; wait for the clicked pane before reading it.
           const pane = page.locator(visiblePane);
           const sessionKey = `agent:main:catalog:${catalogId}:gateway:shared`;
           await expect
@@ -512,7 +538,6 @@ suite.define(() => {
           .toContain("other native thread");
         await composer().fill("other retained draft");
 
-        // Same source, different route owner: no intervening ordinary session may hide a key collision.
         await navigate("main");
         await exactText(activePane, "main native transcript").waitFor();
         await assertOwner("main");
@@ -547,7 +572,6 @@ suite.define(() => {
         await waitForChat(page, "main", search);
         await assertOwner("main");
 
-        // Ordinary Gateway publication and transport reconnect must retain each pane's owner.
         const instanceId = await evaluateControlUiContext(
           page,
           (context) => context.gateway.snapshot.client?.instanceId,
@@ -613,7 +637,6 @@ suite.define(() => {
         defaultAgentId: "research",
         featureMethods,
         methodResponses: {
-          // Beam rows live in the plugin catalog, not the native session store.
           "sessions.describe": { session: null },
           "agents.list": {
             agents: [
@@ -690,7 +713,6 @@ suite.define(() => {
       await transcript.waitFor();
       await assertCatalogOwner();
       expect(new URL(page.url())).toMatchObject({ pathname: prettyPath, search: "" });
-      // Both previously shared IDs and stale names retain their transcript after a rename.
       for (const reference of ["0123456789ab", "old-title-0123456789ab"]) {
         await page.goto(new URL(`/openclaw/beam/${reference}`, suite.server.baseUrl).href);
         await transcript.waitFor();
