@@ -397,10 +397,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     transparent var(--rail-header-height)
   );
 
-  .content--plugin-embed .plugin-tab-embed {
-    margin-top: var(--rail-header-height);
-  }
-
   .content:not(.content--chat, .content--custodian, .content--workboard, .content--plugin-embed) {
     margin-top: var(--rail-header-height);
     padding-top: max(
@@ -412,6 +408,8 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     );
   }
 
+  .content.content--custodian,
+  .content.content--plugin-embed,
   .content.content--systems {
     padding-top: var(--rail-header-height);
   }
