@@ -62,7 +62,6 @@ import type {
   SessionEntry,
   SessionMessageEntry,
 } from "./session-manager-types.js";
-import { runSessionManagerWrite } from "./session-manager-write-admission.js";
 
 export class SessionManagerAppend extends SessionManagerSuffixPersistence {
   #lastMessageAppend:
@@ -97,207 +96,210 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     viewWasSuperseded?: true;
   }> {
     const canonical = canonicalizeSessionEntry(entry);
-    return runSessionManagerWrite(this, async () => {
-      const outcome = await withSessionManagerAppend(
-        this,
-        async (admission) => {
-          this.assertTranscriptWriteActive();
-          if (canonical.type === "label" && !this.byId.has(canonical.targetId)) {
-            throw new Error(`Entry ${canonical.targetId} not found`);
+    return withSessionManagerAppend(
+      this,
+      async (admission) => {
+        this.assertTranscriptWriteActive();
+        if (canonical.type === "label" && !this.byId.has(canonical.targetId)) {
+          throw new Error(`Entry ${canonical.targetId} not found`);
+        }
+        if (!preserveParent) {
+          canonical.parentId = this.appendParentId;
+        }
+        const persistCompaction = getSessionCompactionPersistenceAsync(this);
+        if (!admission && persistCompaction) {
+          throw new Error("Compaction boundary validation failed");
+        }
+        if (!admission) {
+          if (canonical.type === "message") {
+            const result = this.appendMessageWithTranscriptAnchorSync(canonical.message, options);
+            canonical.id = result.entryId;
+            canonical.message = result.message;
+            canonical.parentId = this.byId.get(result.entryId)?.parentId ?? canonical.parentId;
+            return { kind: "done" as const, result: { ...result, entry: canonical } };
           }
-          if (!preserveParent) {
-            canonical.parentId = this.appendParentId;
-          }
-          const persistCompaction = getSessionCompactionPersistenceAsync(this);
-          if (!admission && persistCompaction) {
-            throw new Error("Compaction boundary validation failed");
-          }
-          if (!admission) {
-            if (canonical.type === "message") {
-              const result = this.appendMessageWithTranscriptAnchorSync(canonical.message, options);
-              canonical.id = result.entryId;
-              canonical.message = result.message;
-              canonical.parentId = this.byId.get(result.entryId)?.parentId ?? canonical.parentId;
-              return { kind: "done" as const, result: { ...result, entry: canonical } };
-            }
-            return {
-              kind: "done" as const,
-              result: this.appendEntry(canonical, options, preserveParent),
-            };
-          }
-          const activeBranchAppend =
-            !preserveParent &&
-            !this.pendingDeliberateAppend &&
-            this.appendMode !== "side" &&
-            !isSessionTranscriptSideAppendEntry(canonical);
-          const admittedUserId = this.persistenceTarget
-            ? resolveSessionTranscriptReadFence(this.persistenceTarget)?.entryId
+          return {
+            kind: "done" as const,
+            result: this.appendEntry(canonical, options, preserveParent),
+          };
+        }
+        const activeBranchAppend =
+          !preserveParent &&
+          !this.pendingDeliberateAppend &&
+          this.appendMode !== "side" &&
+          !isSessionTranscriptSideAppendEntry(canonical);
+        const admittedUserId = this.persistenceTarget
+          ? resolveSessionTranscriptReadFence(this.persistenceTarget)?.entryId
+          : undefined;
+        const target = this.getSessionTarget();
+        if (!target) {
+          throw new Error("Session writer worker requires a persistent session");
+        }
+        const sessionId = this.getSessionId();
+        const assertNavigation = this.captureTranscriptNavigationAssertion();
+        const message =
+          canonical.type === "message"
+            ? {
+                prepared: prepareTranscriptMessageAppendForWorker({
+                  message: canonical.message,
+                  config: options?.config,
+                }),
+                cwd: this.cwd,
+                validateTurn:
+                  activeBranchAppend &&
+                  (canonical.message.role === "assistant" ||
+                    canonical.message.role === "toolResult" ||
+                    readOwnNestedToolActivity(canonical.message) !== undefined),
+                idempotencyLookup: options?.idempotencyLookup,
+                mentionInvitation: readUserTurnMentionInvitation(options?.beforeFreshMessageCommit),
+              }
             : undefined;
-          const target = this.getSessionTarget();
-          if (!target) {
-            throw new Error("Session writer worker requires a persistent session");
+        if (canonical.type === "message" && message) {
+          canonical.message = message.prepared.persistedMessage;
+        }
+        const committed = await this.persistWorkerRecord(
+          canonical,
+          activeBranchAppend ? "active-branch" : undefined,
+          admission,
+          "reload",
+          message,
+          options?.beforeFreshMessageCommit,
+          undefined,
+          !activeBranchAppend ||
+            canonical.type !== "message" ||
+            canonical.message.role === "user" ||
+            message?.validateTurn === true,
+          assertNavigation,
+          undefined,
+          modelPromptProjection?.intent,
+        );
+        const assertCurrent = () => {
+          this.assertTranscriptWriteActive();
+          if (
+            this.getSessionId() !== sessionId ||
+            !sameSessionTranscriptTargetBinding(target, this.getSessionTarget())
+          ) {
+            throw new SessionTranscriptWriterClaimReboundError();
           }
-          const sessionId = this.getSessionId();
-          const assertNavigation = this.captureTranscriptNavigationAssertion();
-          const message =
+          if (!this.hasNewerPublishedTranscriptView(committed.committedVersion)) {
+            assertNavigation();
+          }
+        };
+        const failCommitted = (cause: unknown): never => {
+          if (committed.result?.appended === false) {
+            throw cause;
+          }
+          const error =
             canonical.type === "message"
-              ? {
-                  prepared: prepareTranscriptMessageAppendForWorker({
-                    message: canonical.message,
-                    config: options?.config,
-                  }),
-                  cwd: this.cwd,
-                  validateTurn:
-                    activeBranchAppend &&
-                    (canonical.message.role === "assistant" ||
-                      canonical.message.role === "toolResult" ||
-                      readOwnNestedToolActivity(canonical.message) !== undefined),
-                  idempotencyLookup: options?.idempotencyLookup,
-                  mentionInvitation: readUserTurnMentionInvitation(
-                    options?.beforeFreshMessageCommit,
+              ? Object.assign(
+                  new Error(
+                    "Session entry committed, but its view could not be adopted; do not replay the append",
+                    { cause },
                   ),
-                }
-              : undefined;
-          if (canonical.type === "message" && message) {
-            canonical.message = message.prepared.persistedMessage;
-          }
-          const committed = await this.persistWorkerRecord(
-            canonical,
-            activeBranchAppend ? "active-branch" : undefined,
-            admission,
-            "reload",
-            message,
-            options?.beforeFreshMessageCommit,
-            undefined,
-            !activeBranchAppend ||
-              canonical.type !== "message" ||
-              canonical.message.role === "user" ||
-              message?.validateTurn === true,
-            assertNavigation,
-            undefined,
-            modelPromptProjection?.intent,
-          );
-          const assertCurrent = () => {
-            this.assertTranscriptWriteActive();
-            if (
-              this.getSessionId() !== sessionId ||
-              !sameSessionTranscriptTargetBinding(target, this.getSessionTarget())
-            ) {
-              throw new SessionTranscriptWriterClaimReboundError();
-            }
-            if (!this.hasNewerPublishedTranscriptView(committed.committedVersion)) {
-              assertNavigation();
-            }
-          };
-          const failCommitted = (cause: unknown): never => {
-            if (committed.result?.appended === false) {
-              throw cause;
-            }
-            const error =
-              canonical.type === "message"
-                ? Object.assign(
-                    new Error(
-                      "Session entry committed, but its view could not be adopted; do not replay the append",
-                      { cause },
-                    ),
-                    { name: "SessionMessageCommittedError" },
-                  )
-                : new SessionEntryCommittedError(
-                    canonical.id,
-                    target,
-                    committed.committedVersion,
-                    cause,
-                  );
-            recordModelFallbackStop(error);
-            this.invalidateTranscriptView(error);
-            throw error;
-          };
-          try {
-            assertCurrent();
-            const failure = committed.viewFailure;
-            if (
-              canonical.type === "message" &&
-              committed.result?.appended &&
-              this.boundedContextLimits &&
-              isRebuildingSessionTranscript(failure, target) &&
-              !this.hasNewerPublishedTranscriptView(committed.committedVersion)
-            ) {
-              return {
-                kind: "recover" as const,
-                target,
-                committed,
-                admittedUserId,
-                assertCurrent,
-                assertAdmission: admission.assertCurrent,
-                failCommitted,
-                failure,
-                fence: getEffectiveSessionTranscriptWriterValidation(target),
-              };
-            }
-            const adopted = await this.adoptWorkerCommittedEntry(
-              canonical,
+                  { name: "SessionMessageCommittedError" },
+                )
+              : new SessionEntryCommittedError(
+                  canonical.id,
+                  target,
+                  committed.committedVersion,
+                  cause,
+                );
+          recordModelFallbackStop(error);
+          this.invalidateTranscriptView(error);
+          throw error;
+        };
+        try {
+          assertCurrent();
+          const failure = committed.viewFailure;
+          if (
+            canonical.type === "message" &&
+            committed.result?.appended &&
+            this.boundedContextLimits &&
+            isRebuildingSessionTranscript(failure, target) &&
+            !this.hasNewerPublishedTranscriptView(committed.committedVersion)
+          ) {
+            return {
+              kind: "recover" as const,
+              target,
               committed,
               admittedUserId,
-            );
-            if (committed.modelPromptProjection) {
-              await modelPromptProjection?.onCommitted(committed.modelPromptProjection);
+              assertCurrent,
+              assertAdmission: admission.assertCurrent,
+              failCommitted,
+              failure,
+              fence: getEffectiveSessionTranscriptWriterValidation(target),
+            };
+          }
+          const adopted = await this.adoptWorkerCommittedEntry(
+            canonical,
+            committed,
+            admittedUserId,
+          );
+          if (committed.modelPromptProjection) {
+            await modelPromptProjection?.onCommitted(committed.modelPromptProjection);
+          }
+          return { kind: "done" as const, result: adopted };
+        } catch (cause) {
+          return failCommitted(cause);
+        }
+      },
+      canonical.type === "compaction" && Boolean(getSessionCompactionPersistenceAsync(this)),
+      async (outcome) => {
+        if (outcome.kind === "done") {
+          return outcome;
+        }
+        try {
+          const signal = AbortSignal.timeout(3_000);
+          const assertRecovery = () => {
+            signal.throwIfAborted();
+            outcome.assertAdmission();
+            outcome.assertCurrent();
+          };
+          assertRecovery();
+          await recoverSessionTranscriptProjection(outcome.target, signal, assertRecovery);
+          assertRecovery();
+          const reload = await readCommittedSessionManagerReload(
+            outcome.target,
+            this.boundedContextLimits,
+            { signal, fence: outcome.fence },
+          );
+          assertRecovery();
+          if (!this.hasNewerPublishedTranscriptView(outcome.committed.committedVersion)) {
+            if (
+              !sameSessionTranscriptContextVersion(
+                reload.snapshot.version,
+                outcome.committed.committedVersion,
+              ) ||
+              !reload.snapshot.events.some(
+                (event) =>
+                  isIndexedSessionEntry(event) &&
+                  event.type === "message" &&
+                  event.id === canonical.id,
+              )
+            ) {
+              throw outcome.failure;
             }
-            return { kind: "done" as const, result: adopted };
-          } catch (cause) {
-            return failCommitted(cause);
+            outcome.committed.reload = reload;
+            outcome.committed.viewFailure = undefined;
           }
-        },
-        canonical.type === "compaction" && Boolean(getSessionCompactionPersistenceAsync(this)),
-      );
-      if (outcome.kind === "done") {
-        return outcome.result;
-      }
-      try {
-        const signal = AbortSignal.timeout(3_000);
-        const assertRecovery = () => {
-          signal.throwIfAborted();
-          outcome.assertAdmission();
-          outcome.assertCurrent();
-        };
-        assertRecovery();
-        await recoverSessionTranscriptProjection(outcome.target, signal, assertRecovery);
-        assertRecovery();
-        const reload = await readCommittedSessionManagerReload(
-          outcome.target,
-          this.boundedContextLimits,
-          { signal, fence: outcome.fence },
-        );
-        assertRecovery();
-        if (!this.hasNewerPublishedTranscriptView(outcome.committed.committedVersion)) {
-          if (
-            !sameSessionTranscriptContextVersion(
-              reload.snapshot.version,
-              outcome.committed.committedVersion,
-            ) ||
-            !reload.snapshot.events.some(
-              (event) =>
-                isIndexedSessionEntry(event) &&
-                event.type === "message" &&
-                event.id === canonical.id,
-            )
-          ) {
-            throw outcome.failure;
+          const adopted = await this.adoptWorkerCommittedEntry(
+            canonical,
+            outcome.committed,
+            outcome.admittedUserId,
+          );
+          if (outcome.committed.modelPromptProjection) {
+            await modelPromptProjection?.onCommitted(outcome.committed.modelPromptProjection);
           }
-          outcome.committed.reload = reload;
-          outcome.committed.viewFailure = undefined;
+          return { kind: "done" as const, result: adopted };
+        } catch (cause) {
+          return outcome.failCommitted(cause);
         }
-        const adopted = await this.adoptWorkerCommittedEntry(
-          canonical,
-          outcome.committed,
-          outcome.admittedUserId,
-        );
-        if (outcome.committed.modelPromptProjection) {
-          await modelPromptProjection?.onCommitted(outcome.committed.modelPromptProjection);
-        }
-        return adopted;
-      } catch (cause) {
-        return outcome.failCommitted(cause);
+      },
+    ).then((outcome) => {
+      if (outcome.kind !== "done") {
+        throw new Error("Committed session append recovery did not settle");
       }
+      return outcome.result;
     });
   }
   protected appendEntry<T extends SessionEntry>(

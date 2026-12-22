@@ -20,10 +20,7 @@ import {
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
-import {
-  transcriptWriteScopeIsCurrent,
-  type ResolvedTranscriptScope,
-} from "./session-accessor.sqlite-scope.js";
+import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import {
   isOnActivePathInProjection,
   readActiveTranscriptEntryAnchorFromProjection,
@@ -50,6 +47,7 @@ import {
   resolveSqliteSessionTranscriptReadFence,
   runWithSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readInheritedTranscriptEntrySource } from "./transcript-header.js";

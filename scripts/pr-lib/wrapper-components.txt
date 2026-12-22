@@ -880,6 +880,7 @@ src/config/sessions/session-pending-input-custody-error.ts
 src/config/sessions/session-pending-input-end-cause.types.ts
 src/config/sessions/session-pending-input-operations.types.ts
 src/config/sessions/session-predicate-columns.ts
+src/config/sessions/session-transcript-write-scope-match.ts
 src/config/sessions/session-transcript-writer-claim-error.ts
 src/config/sessions/session-source-authority.ts
 src/config/sessions/session-sqlite-target-paths.ts

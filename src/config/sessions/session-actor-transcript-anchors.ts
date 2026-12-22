@@ -8,6 +8,7 @@ import {
   runWithSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import {
   sameTranscriptEntryAnchor,
@@ -71,17 +72,7 @@ export function readSessionActorTranscriptAnchors(
     if (!current && replay.allowInitial) {
       return undefined;
     }
-    if (
-      !current ||
-      current.sessionId !== scope.sessionId ||
-      (replay.expectedOwner !== undefined &&
-        (current.lifecycleRevision !== replay.expectedOwner.lifecycleRevision ||
-          current.activeWriterRunId !== replay.expectedOwner.activeWriterRunId)) ||
-      (replay.expectedLifecycleRevision !== undefined &&
-        current.lifecycleRevision !== replay.expectedLifecycleRevision) ||
-      (replay.expectedWriterRunId !== undefined &&
-        current.activeWriterRunId !== replay.expectedWriterRunId)
-    ) {
+    if (!transcriptWriteScopeIsCurrent(current, scope.sessionId, replay)) {
       throw new SessionTranscriptWriterClaimReboundError();
     }
   }
