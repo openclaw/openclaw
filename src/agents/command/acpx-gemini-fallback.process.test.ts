@@ -33,7 +33,7 @@ const { retirePreparedModelRuntimeAgent } = requireHost(
   "../prepared-model-runtime.ts",
 ) as typeof import("../prepared-model-runtime.js");
 
-useNativeProcessFixture();
+const fixture = useNativeProcessFixture();
 
 const geminiModel = "gemini-3.1-pro-preview";
 const nativeGeminiId = "fixture-existing-gemini";
@@ -68,7 +68,7 @@ it.for(["auto", "openclaw/gpt-5"] as const)(
   "keeps %s, native bindings and compaction separate across ACP to Gemini fallback",
   { timeout: 60_000 },
   async (modelProfile, { signal }) => {
-    await withOpenClawTestState(
+    const work = withOpenClawTestState(
       { label: "acpx-gemini-fallback", env: { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" } },
       async (state) => {
         const target = {
@@ -111,6 +111,8 @@ it.for(["auto", "openclaw/gpt-5"] as const)(
             },
           },
           plugins: {
+            allow: ["acpx", "google"],
+            slots: { memory: "none" },
             entries: {
               acpx: {
                 enabled: true,
@@ -334,5 +336,6 @@ for (const item of [
         );
       },
     );
+    await fixture.track(work);
   },
 );
