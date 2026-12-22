@@ -279,22 +279,7 @@ A reload validates metadata and config, waits for in-flight work, stops services
 
 Plugins can declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) when each generation owns its registration, services, state, and cleanup. Both generations must opt in. New work moves to the successor while admitted turns finish on the predecessor. Shared module globals and exclusive ports are unsafe.
 
-For a process-local resource shared across instances of one package version,
-register `retireBuild({ packageVersion })` with `api.lifecycle.registerRuntimeLifecycle`.
-After a serialized replacement commits, the new registration receives the old
-package version. Close only that version's resources and wait for shutdown.
-Both builds must have the same nonempty package name and known versions. Same-version
-reloads and failed publication leave the resource open. On disable, the outgoing
-registration handles its own version after admitted work settles. A cleanup error does not roll back a published version or make an otherwise
-healthy Gateway unready. If cleanup times out, retry the affected plugin's reload
-once cleanup finishes. If cleanup rejects, restart the Gateway before reloading
-that plugin.
-Do not combine this callback with `generationOverlap`. Keep normal shutdown
-cleanup separate.
-
-This requires a Gateway that supports `retireBuild`. Older hosts ignore the
-callback. A downgrade to a build without this callback cannot release the
-previous build's resources through this path. Restart the Gateway in either case.
+For version-shared resources, register `retireBuild({ packageVersion })` through `api.lifecycle.registerRuntimeLifecycle` without `generationOverlap`. After replacement, the successor closes the previous version's resources. On disable, the outgoing plugin closes its own. Same-version reloads skip retirement. After a timeout, retry once cleanup finishes. Restart the Gateway if cleanup fails or the host or successor lacks support.
 
 ### Plugin value boundary
 
