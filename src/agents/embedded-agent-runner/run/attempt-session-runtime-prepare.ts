@@ -433,6 +433,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         if (forkPin) {
           return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);
         }
+        if (attempt.disableTools) {
+          return tools;
+        }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
