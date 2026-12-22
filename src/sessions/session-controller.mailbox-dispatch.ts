@@ -118,7 +118,11 @@ function selectNextInTurnOrder(
   const head = eligible[0];
   let index = eligible.findIndex((input) => input.fromPerson);
   const person = eligible[index];
-  if (head?.phase !== "waiting" || !person || !canStart(person)) {
+  // An earlier input still being prepared may turn out to be a person's message; keep the old order.
+  const unknownBefore = eligible
+    .slice(0, index)
+    .some((input) => input.phase === "preparing" && input.fromPerson === undefined);
+  if (head?.phase !== "waiting" || !person || !canStart(person) || unknownBefore) {
     return head;
   }
   if (mailbox.personStreak >= 5) {

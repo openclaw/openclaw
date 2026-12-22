@@ -382,6 +382,74 @@ describe("controller mailbox scheduling", () => {
       expect(order.at(-1)).toBe("held result");
     });
 
+    function finishPreparing(
+      order: string[],
+      input: ReturnType<typeof reserveSource>,
+      name: string,
+    ) {
+      input.fromPerson = true;
+      return claimSessionControllerTask(input, () => order.push(name)).then(async (claim) => {
+        retireSessionControllerInput(input);
+        await releaseClaim(claim);
+      });
+    }
+
+    it.each([0, 5])(
+      "keeps an attachment message before a later text after %i people's messages",
+      async (earlier) => {
+        const active = activeOperation("running-turn");
+        const order: string[] = [];
+        const people = Array.from({ length: earlier }, (_, index) =>
+          queueTask(order, `person ${index + 1}`),
+        );
+        const held = queueTask(order, "held result");
+        const release = holdSessionControllerSourceWithdrawal(held.input);
+        const attachment = reserveSource();
+        const text = queueTask(order, "person text");
+        active.complete();
+        await Promise.all(people.map((person) => person.done));
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
+        const sent = people.map((_, index) => `person ${index + 1}`);
+        expect(order).toEqual(sent);
+        const attachmentDone = finishPreparing(order, attachment, "person attachment");
+        release();
+        await Promise.all([held.done, attachmentDone, text.done]);
+        expect(order.filter((name) => name !== "held result")).toEqual([
+          ...sent,
+          "person attachment",
+          "person text",
+        ]);
+        expect(order).toHaveLength(earlier + 3);
+      },
+    );
+
+    it("runs the text once an earlier attachment message is dropped", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      const attachment = reserveSource();
+      const text = queueTask(order, "person text");
+      active.complete();
+      await result.done;
+      expect(order).toEqual(["result"]);
+      retireSessionControllerInput(attachment);
+      await text.done;
+      expect(order).toEqual(["result", "person text"]);
+    });
+
+    it("lets a person pass a waiting input that never got a sender mark", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const voice = queueTask(order, "voice wake");
+      voice.input.fromPerson = undefined;
+      const person = queueTask(order, "person");
+      active.complete();
+      await Promise.all([voice.done, person.done]);
+      expect(order).toEqual(["person", "voice wake"]);
+    });
+
     it("runs the older result while a barrier keeps a person's follow-up waiting", async () => {
       const active = activeOperation("running-turn");
       const barrier = createDeferredCore();
