@@ -12,18 +12,10 @@ const { resolveAdmittedRunActiveAssertion } = await import("../agents/admitted-r
 const { createAdmittedGatewayToolCallerIdentity, withGatewayToolCallerIdentity } =
   await import("../agents/tools/gateway-caller-context.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
-const { prepareCronRunAdmission } = await import("./run-admission.js");
+const { prepareScheduledTestRun } = await import("./execution-context-run.test-support.js");
 
 type Outcome = { ok: true; details: unknown } | { ok: false; error: string };
 
-/**
- * Forces one run of a stored operator job on a real CronService, Gateway cron
- * handlers and store. The run's CLI loopback automations tool removes the run's
- * own job. With `settleDuringRemove`, the service's `remove` is held before it
- * reaches persistence; the run settles (invocation closed, run context
- * released, admission closed) and then the real removal proceeds.
- */
 async function removeOwnJobFromCliRun(settleDuringRemove: boolean) {
   let outcome: Outcome | undefined;
   let stored: unknown;
@@ -45,7 +37,6 @@ async function removeOwnJobFromCliRun(settleDuringRemove: boolean) {
     const runKey = `agent:main:cron:${job.id}:run:s1`;
     replaceSessionEntrySync({ sessionKey: runKey }, { sessionId: "run-session", updatedAt: now });
 
-    // Holds the service's removal before persistence until the run has settled.
     let resume = () => {};
     const held = new Promise<void>((resolve) => {
       resume = resolve;
@@ -64,32 +55,16 @@ async function removeOwnJobFromCliRun(settleDuringRemove: boolean) {
     });
 
     vi.mocked(fixture.runIsolatedAgentJob).mockImplementation(async ({ executionIdentity }) => {
-      const occurrence = await admitScheduledOccurrence({
+      const { occurrence, admission } = await prepareScheduledTestRun({
         cfg: fixture.cfg,
         job,
-        agentId: "main",
-        trigger: "cron",
-      });
-      const admission = prepareCronRunAdmission({
-        cfg: fixture.cfg,
-        agentId: "main",
-        runId: "run-1",
         sessionKey: runKey,
-        jobId: job.id,
-        deliveryAttemptFence: null,
+        toolsAllow: ["*"],
         resolveGatewayContext: () => fixture.context,
-        scheduledExecution: await occurrence.mint({
-          cfg: fixture.cfg,
-          agentId: "main",
-          runId: "run-1",
-          runSessionKey: runKey,
-          toolsAllow: ["*"],
-        }),
       });
       const invocation: { nextCheckEnabled: boolean; assertCurrent: () => void; closed?: boolean } =
         { nextCheckEnabled: false, assertCurrent: () => {} };
       let claim: string | undefined;
-      // Settles the run the way src/cron/isolated-agent/run.ts does.
       const settle = () => {
         if (!invocation.closed) {
           invocation.closed = true;

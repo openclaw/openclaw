@@ -155,11 +155,9 @@ it.each(["close", "abort"] as const)(
     const storeRead = vi
       .spyOn(secretStore, "readSecretStoreExecEnvironment")
       .mockImplementationOnce((params) => {
-        // The waiting test resumes before exec's import/read promise continuation.
         enteredStoreRead.resolve();
         return readStore(params);
       });
-    // Drain the implementation itself: cancellation can settle an outer wrapper first.
     const retiredExecution = retired.execute().then(
       (result) => ({ result, rejected: false }),
       () => ({ result: undefined, rejected: true }),
@@ -172,7 +170,6 @@ it.each(["close", "abort"] as const)(
     if (revocation === "abort") {
       retired.controller.abort();
     }
-    // Closing admission rejects the next call; only abort cancels admitted work.
     retired.admission.close();
     const { result: retiredResult, rejected } = await retiredExecution;
     const lateRegistrationCount = registrations.mock.calls.length;

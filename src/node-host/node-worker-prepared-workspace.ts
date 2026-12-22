@@ -4,6 +4,13 @@ import path from "node:path";
 import type { WorkspaceHashMemo } from "../gateway/worker-environments/workspace-hash-memo.js";
 import { workspaceQuiescenceArgv } from "../gateway/worker-environments/workspace-quiescence-scripts.js";
 import { pathEntryExists } from "../infra/path-existence.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
+import {
+  captureIdleProcessExecutionWitness,
+  currentProcessExecutionGeneration,
+  processExecutionWitnessFallbackReason,
+} from "../process/process-execution-witness.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import type {
   NodeWorkerPreparedWorkspaceInput,
@@ -14,6 +21,7 @@ import type {
   NodeWorkerWorkspaceExecInput,
 } from "../worker/node-workspace-protocol.js";
 import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../worker/node-workspace-transfer-protocol.js";
+import { workerGitInspectionArgv } from "../worker/workspace-git-policy.js";
 import type { NodeWorkerCommandIsolation } from "./node-worker-command-filesystem.js";
 import {
   type NodeWorkerPreparedWorkspaceRow,
@@ -36,6 +44,8 @@ import {
   resolveNodePreparedWorkspaceIdentity,
 } from "./node-worker-workspace-identity.js";
 
+const log = createSubsystemLogger("node/worker-workspace");
+
 function projectPreparedWorkspace(row: NodeWorkerPreparedWorkspaceRow) {
   return {
     preparationKey: row.preparation_key,
@@ -49,7 +59,6 @@ function projectPreparedWorkspace(row: NodeWorkerPreparedWorkspaceRow) {
   };
 }
 
-/** Owns completed registration, one-session binding and durable retirement on one dedicated node. */
 export class NodeWorkerPreparedWorkspaceRuntime {
   readonly store?: NodeWorkerPreparedWorkspaceStore;
   readonly root: string;
@@ -61,6 +70,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
       sourceManifestRef: string;
       preparedManifestRef: string;
       baseCommit: string;
+      readyExecution?: object;
     }
   >();
   constructor(
@@ -120,7 +130,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
     if (!store) {
       throw new Error("INVALID_REQUEST: prepared workspaces require a dedicated ephemeral node");
     }
-    // Compatible snapshots keep absolute build paths; exact preparation stays in the binding row.
     const ownerRoot = path.join(root, input.gatewayNamespace, input.cacheKey);
     return await serializeNodeWorkerWorkspace(ownerRoot, async () => {
       signal?.throwIfAborted();
@@ -132,7 +141,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           preparedManifestRef: string;
         },
         hashMemo: WorkspaceHashMemo,
-        verifyContents = true,
+        verification: "contents" | "manifests" | "claim" = "contents",
       ) => {
         let admission = this.manifestAdmissions.get(hashMemo);
         if (
@@ -157,8 +166,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
               "INVALID_REQUEST: prepared workspace source does not match its manifest",
             );
           }
-          // Content-addressed node manifests are immutable. A new registration
-          // gets a fresh memo; refresh, retirement and process exit end this fact.
           admission = {
             workspaceDir: workspace.workspaceDir,
             homeDir: workspace.homeDir,
@@ -168,31 +175,60 @@ export class NodeWorkerPreparedWorkspaceRuntime {
           };
           this.manifestAdmissions.set(hashMemo, admission);
         }
+        const baseCommit = admission.baseCommit;
+        const readyExecution =
+          verification === "claim" ? captureIdleProcessExecutionWitness() : undefined;
         if (
-          verifyContents &&
-          (await captureManifest({
-            mode: "eligible",
-            workspaceDir: workspace.workspaceDir,
-            manifestHome: workspace.homeDir,
-            baseCommit: admission.baseCommit,
-            referenceManifestRef: workspace.preparedManifestRef,
-            baseManifestRef: workspace.sourceManifestRef,
-            hashMemo,
-            signal,
-            isolation: this.isolation,
-          })) !== workspace.preparedManifestRef
+          verification !== "manifests" &&
+          (!readyExecution || readyExecution !== admission.readyExecution)
         ) {
-          throw new Error("INVALID_REQUEST: prepared workspace source does not match its manifest");
+          if (verification === "claim") {
+            const fallbackReason =
+              processExecutionWitnessFallbackReason() ??
+              (admission.readyExecution ? "execution since READY" : "READY witness not recorded");
+            log.debug(`Prepared workspace claim verification fallback: ${fallbackReason}`);
+          }
+          const idleBeforeCapture = captureIdleProcessExecutionWitness();
+          const verifiedExecution = await withCommandProcessScope(async () => {
+            const execution = currentProcessExecutionGeneration();
+            if (
+              (await captureManifest({
+                mode: "eligible",
+                workspaceDir: workspace.workspaceDir,
+                manifestHome: workspace.homeDir,
+                baseCommit,
+                referenceManifestRef: workspace.preparedManifestRef,
+                baseManifestRef: workspace.sourceManifestRef,
+                hashMemo,
+                signal,
+                isolation: this.isolation,
+              })) !== workspace.preparedManifestRef
+            ) {
+              throw new Error(
+                "INVALID_REQUEST: prepared workspace source does not match its manifest",
+              );
+            }
+            return execution;
+          }, signal);
+          if (verification === "contents") {
+            admission.readyExecution =
+              idleBeforeCapture && captureIdleProcessExecutionWitness() === verifiedExecution
+                ? verifiedExecution
+                : undefined;
+          }
         }
-        return admission.baseCommit;
+        return baseCommit;
       };
       let row: NodeWorkerPreparedWorkspaceRow;
       let verifiedInitialState = false;
       if (input.action === "register") {
         const hashMemo: WorkspaceHashMemo = new Map();
         assertNodePreparedWorkspacePaths(root, input);
-        // Registration admits immutable manifests; first claim scans the mutable tree.
-        const baseCommit = await verifyPrepared(input, hashMemo, false);
+        const baseCommit = await verifyPrepared(
+          input,
+          hashMemo,
+          input.initialCheckpointCapture ? "manifests" : "contents",
+        );
         signal?.throwIfAborted();
         assertNodePreparedWorkspacePaths(root, input);
         row = await store.register(input, {
@@ -221,70 +257,76 @@ export class NodeWorkerPreparedWorkspaceRuntime {
               homeDir: input.homeDir,
               isolation: this.isolation,
               signal,
-              argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+              argv: workerGitInspectionArgv(input.workspaceDir, baseCommit, "head"),
             });
             if (head.trim() !== baseCommit) {
               throw new Error("Prepared repository HEAD changed. Rebuild the cloud device.");
             }
           };
-          const acquired = await control({
-            action: "acquire",
-            nonce: randomBytes(16).toString("hex"),
-            timeoutMs: 12 * 60_000,
-          });
-          const nonce = /^quiesced ([a-f0-9]{32})$/u.exec(acquired.trim())?.[1];
-          if (!nonce) {
-            throw new Error("Prepared checkpoint could not quiesce. Rebuild the cloud device.");
-          }
-          try {
-            await verifyHead();
-            for (const publication of [false, true]) {
-              const manifestRef = publication
-                ? NODE_WORKSPACE_EMPTY_MANIFEST_REF
-                : input.sourceManifestRef;
-              const captured = await runNodeWorkerWorkspaceTransfer({
-                gatewayUrl: gateway.url,
-                gatewayTlsFingerprint: gateway.tlsFingerprint,
-                gatewayCloudflareAccess: gateway.cloudflareAccess,
-                environmentId: input.environmentId,
-                workspaceDir: input.workspaceDir,
-                manifestHome: input.homeDir,
-                hashMemo,
-                signal,
-                isolation: this.isolation,
-                prepared: { row, store },
-                transfer: {
-                  direction: "upload",
-                  token: publication
-                    ? input.initialCheckpointCapture.publicationToken
-                    : input.initialCheckpointCapture.checkpointToken,
-                  baseManifestRef: manifestRef,
-                  referenceManifestRef: publication ? manifestRef : input.preparedManifestRef,
-                  ...(publication
-                    ? { publicationBaseCommit: baseCommit }
-                    : { resultVersion: 2 as const }),
-                },
-              });
-              if (!publication && captured !== input.preparedManifestRef) {
-                throw new Error(
-                  "Prepared checkpoint changed during capture. Rebuild the cloud device.",
-                );
-              }
-            }
-            await control({
-              action: "renew",
-              nonce,
+          const { checkpointToken, publicationToken } = input.initialCheckpointCapture;
+          await withCommandProcessScope(async () => {
+            const acquired = await control({
+              action: "acquire",
+              nonce: randomBytes(16).toString("hex"),
               timeoutMs: 12 * 60_000,
-              validationMode: "final",
             });
-            await verifyPrepared(input, hashMemo);
-            await verifyHead();
-          } finally {
-            await control({ action: "release", nonce });
-          }
+            const nonce = /^quiesced ([a-f0-9]{32})$/u.exec(acquired.trim())?.[1];
+            if (!nonce) {
+              throw new Error("Prepared checkpoint could not quiesce. Rebuild the cloud device.");
+            }
+            try {
+              await verifyHead();
+              const captures = await Promise.allSettled(
+                [false, true].map(async (publication) => {
+                  const manifestRef = publication
+                    ? NODE_WORKSPACE_EMPTY_MANIFEST_REF
+                    : input.sourceManifestRef;
+                  const captured = await runNodeWorkerWorkspaceTransfer({
+                    gatewayUrl: gateway.url,
+                    gatewayTlsFingerprint: gateway.tlsFingerprint,
+                    gatewayCloudflareAccess: gateway.cloudflareAccess,
+                    environmentId: input.environmentId,
+                    workspaceDir: input.workspaceDir,
+                    manifestHome: input.homeDir,
+                    hashMemo,
+                    signal,
+                    isolation: this.isolation,
+                    prepared: { row, store },
+                    transfer: {
+                      direction: "upload",
+                      token: publication ? publicationToken : checkpointToken,
+                      baseManifestRef: manifestRef,
+                      referenceManifestRef: publication ? manifestRef : input.preparedManifestRef,
+                      ...(publication
+                        ? { publicationBaseCommit: baseCommit }
+                        : { resultVersion: 2 as const }),
+                    },
+                  });
+                  if (!publication && captured !== input.preparedManifestRef) {
+                    throw new Error(
+                      "Prepared checkpoint changed during capture. Rebuild the cloud device.",
+                    );
+                  }
+                }),
+              );
+              for (const capture of captures) {
+                if (capture.status === "rejected") {
+                  throw capture.reason;
+                }
+              }
+              await control({
+                action: "renew",
+                nonce,
+                timeoutMs: 12 * 60_000,
+                validationMode: "final",
+              });
+              await verifyHead();
+            } finally {
+              await control({ action: "release", nonce });
+            }
+          });
+          await verifyPrepared(input, hashMemo);
         }
-        // Only successful registration publishes hashes; failed verification keeps
-        // its candidate memo private and cannot replace an accepted registration.
         hashMemos.set(ownerRoot, hashMemo);
       } else {
         const existing = await store.find(input.environmentId);
@@ -294,10 +336,8 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         const registeredWorkspace = projectPreparedWorkspace(existing);
         assertNodePreparedWorkspacePaths(root, registeredWorkspace);
         if (existing.state === "available") {
-          // Ready capacity must still match completed setup at its first claim.
-          // Exact bind replay belongs to the session and must preserve its later edits.
           const hashMemo = hashMemos.get(ownerRoot) ?? new Map();
-          await verifyPrepared(registeredWorkspace, hashMemo);
+          await verifyPrepared(registeredWorkspace, hashMemo, "claim");
           verifiedInitialState = true;
           signal?.throwIfAborted();
           hashMemos.set(ownerRoot, hashMemo);
@@ -310,8 +350,6 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         });
         const hashMemo = hashMemos.get(ownerRoot);
         if (hashMemo) {
-          // Move once, under the workspace fence. Bind replay must not overwrite
-          // newer capture hashes already owned by this exact session generation.
           hashMemos.set(nodeWorkerWorkspaceLaunchGenerationKey(input), hashMemo);
           hashMemos.delete(ownerRoot);
         }
@@ -361,11 +399,8 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         if (isProtected(generationKey)) {
           return;
         }
-        // Also fence legacy synchronous acquisitions while the durable tombstone is awaiting admission.
         const endRetirement = beginRetirement?.(generationKey);
         try {
-          // Retain passes serialize. Fence new claims before filesystem awaits;
-          // a later retain cannot reopen this durable retirement tombstone.
           const retiring = await store.retire(row, false, {
             assertCurrent: () => {
               signal?.throwIfAborted();

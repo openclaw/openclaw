@@ -158,12 +158,12 @@ struct PairingRequestCardView: View {
                 alignment: .leading,
                 spacing: 6)
             {
-                ForEach(rows.filter { !$0.isElevated && $0.id != "commands" }) { row in
+                ForEach(rows.filter { !$0.isElevated && !$0.isList }) { row in
                     self.accessLabel(row)
                 }
             }
-            // Unknown commands are still grants; show the complete list at full width.
-            ForEach(rows.filter { $0.id == "commands" }) { row in
+            // Unknown commands and permissions are still grants; show the complete lists at full width.
+            ForEach(rows.filter(\.isList)) { row in
                 self.accessLabel(row)
             }
             if rows.isEmpty {
@@ -239,6 +239,10 @@ enum PairingCardPresentation {
         let symbol: String
         let text: String
         let isElevated: Bool
+
+        var isList: Bool {
+            self.id == "commands" || self.id == "permissions"
+        }
     }
 
     static func headerTitle(for cards: [PairingApprovalCenter.Card]) -> String {
@@ -344,6 +348,14 @@ enum PairingCardPresentation {
                     id: "commands",
                     symbol: "terminal",
                     text: "Commands: \(otherCommands.joined(separator: ", "))",
+                    isElevated: false))
+            }
+            let permissions = card.permissions.filter(\.value).keys.sorted()
+            if !permissions.isEmpty {
+                rows.append(AccessRow(
+                    id: "permissions",
+                    symbol: "hand.raised",
+                    text: "Permissions: \(permissions.joined(separator: ", "))",
                     isElevated: false))
             }
             return rows

@@ -6,12 +6,9 @@ import { connect as connectNet } from "node:net";
 import path from "node:path";
 import { getDefaultHighWaterMark, setDefaultHighWaterMark } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { captureWorkspaceManifest } from "../gateway/worker-environments/workspace-manifest-worker.js";
 import {
   closeServer,
@@ -75,7 +72,7 @@ describe("node worker upload HTTP lifetime", () => {
   }) => {
     const f = await uploadFixture("captured result\n");
     const controller = new AbortController();
-    const readOpened = createDeferred();
+    const readOpened = createTestCheckpoint();
     const releaseOpen = createDeferred();
     const createReadStream = vi.fn();
     const openSpy = observeStagedReads(async (handle) => {
@@ -95,14 +92,7 @@ describe("node worker upload HTTP lifetime", () => {
       stage: "reconcile",
     });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          readOpened.promise,
-          operation,
-          "Upload settled before staged-file open",
-        ),
-        signal,
-      );
+      await readOpened.waitBefore(operation, "Upload settled before staged-file open", signal);
       controller.abort(new Error("upload cancelled while opening its staged file"));
       releaseOpen.resolve();
       await withinTest(rejected, signal);

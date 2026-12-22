@@ -43,7 +43,9 @@ import {
   classifyProviderRequestFacets,
   type ProviderRequestFacet,
 } from "./request-error-facets.js";
+import { SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT } from "./selected-auth-profile-copy.js";
 import type { FailoverClassification, FailoverReason } from "./signal.js";
+import { TEMPORARY_AUTHORIZATION_COPY } from "./temporary-authorization-copy.js";
 
 export { formatBillingErrorMessage } from "./billing-error-detail.js";
 
@@ -53,10 +55,8 @@ export const AUTH_INVALID_TOKEN_USER_TEXT =
   "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
 export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
-export const OAUTH_REFRESH_CONTENTION_USER_TEXT =
-  "Another sign-in is still in progress. Wait a moment, then try again.";
-const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
-  "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
+export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
+  "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
 export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
   code === "model_chat_unsupported"
     ? MODEL_CHAT_UNSUPPORTED_TEXT
@@ -68,12 +68,18 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
           ? (reason && renderAssistantRequestFailureCopy({ reason })) ||
             RATE_LIMIT_ERROR_USER_MESSAGE
           : code === "refresh_contention"
-            ? OAUTH_REFRESH_CONTENTION_USER_TEXT
-            : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+            ? TEMPORARY_AUTHORIZATION_COPY.refresh_contention
+            : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
+              ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
+              : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
-const OVERLOADED_ERROR_USER_MESSAGE =
-  "The AI service is temporarily overloaded. Please try again in a moment.";
+export function renderOverloadCause(modelRef?: string): string {
+  return modelRef
+    ? `The provider reported that ${modelRef} was too busy to respond.`
+    : "The AI service is temporarily overloaded.";
+}
+const OVERLOADED_ERROR_USER_MESSAGE = `${renderOverloadCause()} Please try again in a moment.`;
 const MODEL_CAPACITY_ERROR_RE = /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i;
 const RATE_LIMIT_SPECIFIC_HINT_RE =
   /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|重置|分钟|小时|秒后|额度|配额/i;
@@ -124,7 +130,6 @@ function renderProviderPromptSizeLimitCopy(raw: string): string | undefined {
     : undefined;
 }
 
-/** Render only controller-recorded exhaustion, never infer it from provider text. */
 export function renderRateLimitRetryExhaustion(
   retries: number | undefined,
   finalModel = false,
@@ -138,7 +143,6 @@ export function renderRateLimitRetryExhaustion(
     : `Rate-limit recovery stopped${scope} after ${retries} automatic ${retries === 1 ? "retry" : "retries"} without a completed model response. Check completed work before trying again.`;
 }
 
-/** A watchdog stop mid-backoff interrupted recovery; zero retries never means it was disabled. */
 export function renderRateLimitRecoveryStopped(retries: number): string {
   return (
     (retries > 0 && renderRateLimitRetryExhaustion(retries)) ||
@@ -154,11 +158,9 @@ type RateLimitResetContext = {
   locale?: string;
   timeZone?: string;
   nowMs?: number;
-  /** Overload wording; the provider-stated wait renders the same way. */
   overloaded?: boolean;
 };
 
-/** Provider deadlines outrank generic retry advice; diagnostic bodies never become this copy. */
 export function renderRateLimitResetCopy(params: RateLimitResetContext): string | undefined {
   const { nowMs = Date.now(), rateLimitAccounts: accounts } = params;
   const resetAt = params.rateLimitResetAt ?? 0;
@@ -181,21 +183,18 @@ export function renderRateLimitResetCopy(params: RateLimitResetContext): string 
     try {
       return `${new Intl.RelativeTimeFormat(params.locale).format(Math.ceil(remainingMs / divisor), unit)} (${new Intl.DateTimeFormat(params.locale, options).format(at)})`;
     } catch {
-      // Invalid saved display preferences must not hide the provider's reset.
       return `${new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit)} (${new Date(at).toISOString()})`;
     }
   };
   const provider = params.provider?.trim() && resolveProviderDisplayName(params.provider.trim());
   const model = params.model?.trim();
   const route = provider && model ? `${provider} (${model})` : provider || model || "This model";
-  // The enforced reset stays the latest; account facts only add which account resets first.
   if (accounts && accounts.earliest.at > nowMs) {
     return `⚠️ Retry with account ${accounts.earliest.account} ${format(accounts.earliest.at)}. Account ${accounts.latest.account} resets ${format(accounts.latest.at)}. To try sooner, choose another model or set up fallbacks in Settings.`;
   }
   return `⚠️ ${route} is ${params.overloaded ? "overloaded" : "rate-limited"}. The provider says to retry ${format(resetAt)}. Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
 }
 
-/** Render rate-limit versus overload copy from the canonical classified reason. */
 export function renderRateLimitOrOverloadedCopy(
   params: RateLimitResetContext & {
     reason: Extract<FailoverReason, "rate_limit" | "overloaded">;
@@ -203,7 +202,6 @@ export function renderRateLimitOrOverloadedCopy(
     rateLimitRetriesExhausted?: number;
   },
 ): string {
-  // A provider-stated wait outranks generic "in a moment" advice for both reasons.
   const deadlineCopy =
     renderRateLimitResetCopy({ ...params, overloaded: params.reason === "overloaded" }) ??
     (params.reason === "rate_limit"
@@ -266,7 +264,6 @@ export function isRawApiErrorPayload(raw?: string): boolean {
   return getApiErrorPayloadFingerprint(raw) !== null;
 }
 
-/** Recognize provider HTTP/HTML failures from canonical classification facts. */
 export function isLikelyHttpErrorText(raw: string): boolean {
   if (isCloudflareOrHtmlErrorPage(raw)) {
     return true;
@@ -296,7 +293,6 @@ function shouldRewriteRawPayloadWithoutErrorContext(raw: string): boolean {
   return Number.isFinite(code) && code >= 400;
 }
 
-/** Sanitize presentation text, then render error copy from classified facts when requested. */
 export function renderSanitizedUserFacingText(
   sanitized: string,
   opts?: { errorContext?: boolean },
@@ -345,7 +341,6 @@ export function renderSanitizedUserFacingText(
       ? formatBillingErrorMessage(undefined, undefined, undefined, trimmed)
       : renderRateLimitOrOverloadedCopy({ reason, raw: trimmed });
   }
-  // Labeled HTTP statuses require the full grammar; keep provider retry detail above.
   const providerRequestCode = resolveProviderRequestFailureCode({
     classification: reason ? { kind: "reason", reason } : null,
     facet: null,
@@ -382,7 +377,11 @@ export function renderSanitizedUserFacingText(
   return sanitized;
 }
 
-export const GENERIC_EXTERNAL_RUN_FAILURE_TEXT =
+export const GENERIC_EXTERNAL_RUN_FAILURE_TEXT = "OpenClaw couldn’t finish this reply.";
+
+// Older external runners returned this literal without an error flag. The shorter
+// user-facing sentence alone must never trigger a second model request.
+export const LEGACY_EXTERNAL_RUN_FAILURE_TEXT =
   "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 
 export const PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE =
@@ -414,7 +413,6 @@ function resolveProviderRequestFailureCode(params: {
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
   if (reason === "auth" && params.status === 401) {
-    // An expired key cannot be fixed by signing in; its copy is rendered from the provider code.
     return params.code === API_KEY_EXPIRED_ERROR_CODE ? undefined : "provider_authentication_error";
   }
   if (reason === "model_not_found") {
@@ -451,7 +449,6 @@ export function resolveProviderRequestFailureCopy(params: {
 
 export type ReplyFallbackAttempt = FallbackAttemptRecord & { authMode?: string };
 
-/** Render the reply surface's rate-limit copy, including structured cooldown context. */
 export function renderRateLimitReplyCopy(
   params: RateLimitResetContext & {
     message: string;
@@ -473,14 +470,12 @@ export function renderRateLimitReplyCopy(
   if (resetCopy && !attempts.some((attempt) => attempt.reason === "billing")) {
     return resetCopy;
   }
-  // Host-authored failures keep their own copy; cooldown copy below adds expiry detail.
   const code = params.code ?? attempts.at(-1)?.code;
   const codeCopy =
     code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ? undefined : renderFailoverCodeUserCopy(code);
   if (codeCopy) {
     return codeCopy;
   }
-  // Local cooldown diagnostics name the operator's saved login; only provider text becomes copy.
   const providerMessage = params.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ? "" : params.message;
   if (params.reason === "rate_limit") {
     const promptSizeCopy = renderProviderPromptSizeLimitCopy(params.message);
@@ -625,7 +620,6 @@ const CODEX_SESSION_GENERATION_NOT_CURRENT_RE =
 const CODEX_EXECUTION_NODE_DISCONNECTED_RE =
   /^Codex execution node disconnected; start a fresh attempt\. \((?:execution node (?:failed|disconnected)|execution socket (?:closed|failed))(?:: [^\r\n]{1,240})?\)(?:\r?\n|$)/u;
 
-// Codex forwards the provider's message without its structured refusal code.
 const CODEX_CREDENTIAL_PLACEHOLDER_REFUSAL_RE =
   /^unexpected status 403 Forbidden: A credential placeholder in the request body cannot be forwarded\. Remove the reference from conversation history or restore provider access; body credential rewriting is disabled\.(?:, (?:url|cf-ray|request id|auth error|auth error code): [^\r\n]+)?$/u;
 
@@ -703,7 +697,7 @@ const AUTH_PROFILE_COOLDOWN_COPY = {
   auth_permanent: (provider: string) => `${provider} isn't accepting your saved login anymore.`,
   format: authProfileUnavailableCopy,
   rate_limit: (provider: string) =>
-    `${provider} is asking us to slow down. Please wait a moment before trying again.`,
+    `${provider} is limiting requests. Wait a moment and try again.`,
   overloaded: (provider: string) =>
     `${provider} is overloaded right now. Please wait a moment before trying again.`,
   billing: (provider: string) =>

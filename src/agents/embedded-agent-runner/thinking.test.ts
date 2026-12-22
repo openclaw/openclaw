@@ -1,5 +1,3 @@
-// Thinking sanitization tests cover reasoning-block retention, stripping, and
-// recovery behavior for provider transcripts and active assistant turns.
 import type { AgentMessage, StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
@@ -17,6 +15,7 @@ import {
   dropReasoningFromHistory,
   dropThinkingBlocks,
   stripInvalidThinkingSignatures,
+  stripThinkingBlocksFromMessage,
   wrapAnthropicStreamWithRecovery,
 } from "./thinking.js";
 
@@ -455,6 +454,20 @@ function summary(timestamp: number | string = 2000) {
 
 describe("dropStaleThinking", () => {
   it.each([
+    [undefined, [toolCall]],
+    [{ preserveSigned: false }, [toolCall]],
+    [{ preserveSigned: true }, [thinking("", "AQ+/Ag=="), toolCall]],
+  ] as const)("applies signed thinking retention with %j", (options, expected) => {
+    const message = assistant([thinking("", "AQ+/Ag=="), toolCall, ...invalidThinking()], 1500);
+    expectContent(dropStaleThinking([summary(), message], options), 1, [...expected]);
+  });
+
+  it("uses omitted reasoning for unsigned-only turns even with retention enabled", () => {
+    const message = assistant(invalidThinking(), 1500);
+    expectContent(dropStaleThinking([summary(), message], { preserveSigned: true }), 1, omitted);
+  });
+
+  it.each([
     ["without a summary", () => [user("hello"), assistant([thinking("think", "sig")], 1000)]],
     ["without an assistant timestamp", () => [summary(), assistant([thinking("think", "sig")])]],
     [
@@ -488,6 +501,21 @@ describe("dropStaleThinking", () => {
       expect(result[4]).toBe(messages[4]);
     },
   );
+  it("keeps narration in place without replaying stale or rejected signatures", () => {
+    const update = {
+      ...text("Progress"),
+      textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "signed" }),
+    };
+    const other = { ...text("Normal"), textSignature: "other-provider" };
+    const blocks = [thinking("private", "signature"), other, update, toolCall];
+    const messages = [summary(), assistant(blocks, 1500), assistant(blocks, 2500)];
+    const result = dropStaleThinking(messages);
+    expectContent(result, 1, [other, text("Progress"), toolCall]);
+    expect(result[2]).toBe(messages[2]);
+    expect(stripThinkingBlocksFromMessage(assistant([update]))).toHaveProperty("content", [
+      text("Progress"),
+    ]);
+  });
   it("parses numeric-looking compaction strings as dates before numeric message timestamps", () => {
     const messages = [summary("2026"), assistant([thinking("old", "stale_sig")], 1_000_000)];
     expectContent(dropStaleThinking(messages), 1, omitted);

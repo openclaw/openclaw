@@ -1,4 +1,3 @@
-/** Tests command-control detection and authorization trigger heuristics. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { clearPluginCommands, registerPluginCommand } from "../plugins/commands.js";
@@ -327,7 +326,6 @@ describe("resolveCommandAuthorization", () => {
         channels: { whatsapp: { allowFrom: ["*"] } },
       } as OpenClawConfig;
 
-      // User in global list but not in whatsapp-specific list
       const globalUserCtx = {
         Provider: "whatsapp",
         Surface: "whatsapp",
@@ -337,10 +335,8 @@ describe("resolveCommandAuthorization", () => {
 
       const globalAuth = authorize(globalUserCtx, cfg);
 
-      // Provider-specific list overrides global, so globaluser is not authorized
       expect(globalAuth.isAuthorizedSender).toBe(false);
 
-      // User in whatsapp-specific list
       const whatsappUserCtx = {
         Provider: "whatsapp",
         Surface: "whatsapp",

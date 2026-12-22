@@ -7,10 +7,17 @@ import {
 } from "../config/io.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { isNixMode } from "../config/paths.js";
+import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  isCredentialNeutralConfigChange,
+  projectCredentialNeutralChange,
+} from "../secrets/runtime-source-contract.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { resolveGatewayAuth } from "./auth.js";
@@ -39,6 +46,7 @@ import type { GatewayHttpTransport } from "./server-transport-bridge.js";
 import { startWorkerHumanPresence } from "./server/client-human-presence.js";
 import { collectGatewayWorkerPoolMetrics } from "./server/process-vitals.js";
 import { disconnectDisallowedGatewayPolicyClients } from "./server/ws-origin-policy.js";
+import { checkGatewayInstallationReplacement } from "./stale-install.js";
 import { DEFAULT_TERMINAL_DETACH_SECONDS } from "./terminal/session-limits.js";
 
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -169,7 +177,11 @@ export async function finishGatewayStartup(params: {
       isPendingWorkerNodeSetup: workerEnvironmentService?.hasPendingNodeEnrollmentSetup,
       admitsNodeSetupCompletion: workerEnvironmentService?.admitsNodeSetupCompletion,
       gatewayMethods: runtimeState.gatewayMethods,
-      events: GATEWAY_EVENTS,
+      events: GATEWAY_EVENTS.filter(
+        (event) =>
+          (gatewaySubsystems.nodes || !event.startsWith("node.")) &&
+          (gatewaySubsystems.portals || !event.startsWith("portal.")),
+      ),
       logGateway: log,
       logHealth,
       logWsControl,
@@ -188,16 +200,39 @@ export async function finishGatewayStartup(params: {
       broadcastPortalChange({ broadcast }, runtime.portalService),
     );
   }
-  // Join independent preparation before channels start or failure cleanup retires its owners.
-  const requestRuntimeReady = runtime.ensureRequestRuntimeReady().then(() => {
-    // Readiness is also the performance collector's evidence boundary. Flush the
-    // terminal events for request-runtime spans before /readyz can become green.
+  const worktreeMaintenanceReady =
+    minimalTestGateway || opts.updateCanary
+      ? undefined
+      : startupTrace.measure("runtime.worktree-maintenance", async () => {
+          const { prepareGatewayWorktreeMaintenance } =
+            await import("./server-worktree-maintenance.js");
+          if (lifecycle.closePreludeStarted) {
+            return undefined;
+          }
+          const maintenance = withPluginRuntimeGatewayContextResolver(
+            resolvePluginGatewayContext,
+            () =>
+              prepareGatewayWorktreeMaintenance({
+                scheduler: runtime.scheduler,
+                getRuntimeConfig: gatewayRequestContext.getRuntimeConfig,
+                logHealth,
+              }),
+            { inheritRequestScope: false },
+          );
+          registerGatewayLifetimeSidecars({ name: "worktree-maintenance", stop: maintenance.stop });
+          return maintenance;
+        });
+  const requestRuntimeReady = Promise.all([
+    runtime.ensureRequestRuntimeReady(),
+    worktreeMaintenanceReady,
+  ]).then(([, worktreeMaintenance]) => {
     flushDiagnosticsTimeline();
     kernel.setDispatchReady(true);
     if (databaseStartupAdmission && !opts.updateCanary && !lifecycle.closePreludeStarted) {
       activateGatewayAgentDatabaseStartup({
         admission: databaseStartupAdmission,
         context: gatewayRequestContext,
+        defaultWorkspaceDir,
         preparationReady: databasePreparationReady.promise,
         waitForPostReadyWork: params.waitForPostReadyWork,
         scheduleSessionFactsBackfill,
@@ -208,10 +243,11 @@ export async function finishGatewayStartup(params: {
         log,
       });
     }
+    return worktreeMaintenance;
   });
   const earlyRuntimeReady = runtime.startEarlyRuntime();
   await Promise.allSettled([requestRuntimeReady, earlyRuntimeReady]);
-  await requestRuntimeReady;
+  const worktreeMaintenance = await requestRuntimeReady;
   const earlyRuntime = await earlyRuntimeReady;
   const sessionDeliveryRecoveryMaxEnqueuedAt = Date.now();
   let postAttachRuntimeReturned = false;
@@ -249,7 +285,6 @@ export async function finishGatewayStartup(params: {
   );
   const activeWorkInspectors = startGatewayActiveWork(runtime, log);
   const trackStartupWork = <T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    // Register before starting, without lending the connection scope to long-lived services.
     const operation = Promise.resolve().then(() => run(runtime.connectionWork.signal));
     return runtime.connectionWork.track(() => operation);
   };
@@ -324,7 +359,6 @@ export async function finishGatewayStartup(params: {
               prepared.publish();
               startupState.pendingReason = "startup-sidecars";
               prepared.afterCommit();
-              // Nodes can finish their handshake before deferred plugins attach.
               const nodeCapabilitySurfaces = indexPluginNodeCapabilitySurfaces(
                 getPluginNodeCapabilities(),
               );
@@ -349,22 +383,24 @@ export async function finishGatewayStartup(params: {
             if (lifecycle.closePreludeStarted) {
               return null;
             }
-            // Presence maintenance consumes registered repository capabilities. Reset
-            // crash-left presence after plugin attachment but before worker recovery.
             if (workerEnvironmentService) {
-              await startWorkerHumanPresence({
+              log.info("Prepared worker maintenance started in background");
+              void startWorkerHumanPresence({
                 clients,
                 service: workerEnvironmentService,
                 log,
                 registerSidecar: registerGatewayLifetimeSidecars,
-              });
+              }).then(
+                () => log.info("Prepared worker maintenance finished"),
+                (error: unknown) =>
+                  log.warn(`Prepared worker maintenance failed: ${String(error)}`),
+              );
             }
-            databasePreparationReady.resolve(); // Plugins are attached; worker recovery awaits admission.
+            databasePreparationReady.resolve();
             return workerPlacementRuntime
               ? await workerPlacementRuntime.startRuntime({
                   startupTrace,
                   isClosePreludeStarted: () => lifecycle.closePreludeStarted,
-                  // Close must see the drain handle before reconciliation can yield.
                   registerSidecar: registerConnectionDependentSidecars,
                   unregisterSidecar: unregisterConnectionDependentSidecar,
                 })
@@ -387,9 +423,6 @@ export async function finishGatewayStartup(params: {
       ),
     ),
   );
-  // The post-attach span ends inside startupTrace.measure(), but its timeline
-  // event is batched. Flush it before markSidecarsReady() can make /readyz green;
-  // performance collectors stop their startup interval at that response.
   flushDiagnosticsTimeline();
   postAttachSpanSettled = true;
   if (postAttachSidecarsReady && sidecarStartup !== "defer") {
@@ -406,12 +439,17 @@ export async function finishGatewayStartup(params: {
       : await startupTrace.measure("runtime.worker-pool-metrics", collectGatewayWorkerPoolMetrics)),
   ]);
   await logGatewayReady(
-    { getReadiness, log, startupTrace, isClosing: () => lifecycle.closePreludeStarted },
+    {
+      getReadiness,
+      log,
+      startupTrace,
+      isClosing: () => lifecycle.closePreludeStarted,
+      waitForAgentPreparation: databaseStartupAdmission?.waitForAgentPreparation,
+    },
     opts.updateCanary,
   );
   finishGatewayRestartTrace("restart.ready", collectGatewayProcessMemoryUsageMb());
   if (opts.updateCanary) {
-    // Copied queues and jobs must not resume; the canary owns only startup probes.
     return { startupSettled: postAttachHandles.startupSettled };
   }
   postAttachRuntimeReturned = true;
@@ -480,7 +518,6 @@ export async function finishGatewayStartup(params: {
     configRevisionProjector: gatewayRequestContext.configRevisionProjector,
     resolveGatewayContext: resolvePluginGatewayContext,
     minimalTestGateway,
-    // Preserve the published startup authority, including plugin activation or a no-op publish.
     initialConfig: getRuntimeConfig(),
     initialPluginInstallRecords: pluginMetadataSnapshot?.index.installRecords,
     initialCompareConfig: configSnapshot.sourceConfig,
@@ -495,9 +532,18 @@ export async function finishGatewayStartup(params: {
     subscribeToWrites: (listener) =>
       registerConfigWriteListener(listener, {
         ownsRuntimeActivationFor: configSnapshot.path,
-        preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh) => {
+        preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh, baseSnapshot) => {
+          let runtimeConfig = sourceConfig;
+          if (
+            baseSnapshot?.valid &&
+            isCredentialNeutralConfigChange(baseSnapshot.sourceConfig, sourceConfig)
+          ) {
+            runtimeConfig = { ...baseSnapshot.runtimeConfig };
+            projectCredentialNeutralChange(runtimeConfig, baseSnapshot.sourceConfig, sourceConfig);
+            copyConfigResolutionFacts(baseSnapshot.runtimeConfig, runtimeConfig);
+          }
           const candidate = await prepareReloadCandidate({
-            runtimeConfig: sourceConfig,
+            runtimeConfig,
             sourceConfig,
           });
           const prepared = await activateRuntimeSecrets(candidate.runtimeConfig, {
@@ -507,8 +553,6 @@ export async function finishGatewayStartup(params: {
             includeAuthStoreRefs: runtimeRefresh?.includeAuthStoreRefs,
           });
           const previousConfig = getRuntimeConfig();
-          // Runtime defaults and startup overlays are not authored changes; they
-          // must not classify a hot write as a restart and bypass this validation.
           const plan = buildGatewayReloadPlan(
             diffGatewayReloadPaths(
               getRuntimeConfigSourceSnapshot() ?? configSnapshot.sourceConfig,
@@ -585,8 +629,6 @@ export async function finishGatewayStartup(params: {
       for (const nodeSession of runtime.nodeRegistry.refreshRuntimePolicy(nextConfig)) {
         refreshConnectedNodeSurfaceCaches({ context: gatewayRequestContext, nodeSession });
       }
-      // Preset persistence needs managed write preflight after this publication releases
-      // its secrets lock. The service's queue and stop handle own this reconciliation.
       void runtime.openclawIdService.reconcileRuntimePolicy().catch((error: unknown) => {
         logReload.warn(`OpenClaw ID policy reconciliation failed: ${String(error)}`);
       });
@@ -594,7 +636,7 @@ export async function finishGatewayStartup(params: {
         runtime.hostDesktopService.reconcileRuntimePolicy(),
         runtime.gatewayComputerService.reconcileRuntimePolicy(),
         workerEnvironmentService?.reconcileDesktopPolicy(),
-        runtime.nodeDesktopService.reconcileRuntimePolicy(),
+        runtime.nodeDesktopService?.reconcileRuntimePolicy(),
         runtimeState.discovery?.update({ mdnsMode: nextConfig.discovery?.mdns?.mode }),
         (async () => {
           const customPluginUiEnabled = isCustomPluginUiEnabled(nextConfig);
@@ -620,7 +662,7 @@ export async function finishGatewayStartup(params: {
       const rateLimit = nextConfig.gateway?.auth?.rateLimit;
       authRateLimiter.updateConfig(rateLimit);
       browserAuthRateLimiter.updateConfig({ ...rateLimit, exemptLoopback: false });
-      nodeReapprovalCoordinator.updateConfig(rateLimit);
+      nodeReapprovalCoordinator?.updateConfig(rateLimit);
       terminalLaunchPolicy.commitConfig();
       workerEnvironmentService?.schedulePreparedRefill();
     },
@@ -665,9 +707,8 @@ export async function finishGatewayStartup(params: {
           await clearGatewayMaintenanceHandles(maintenance);
           return;
         }
-        // Publish the stop owner before cleanup can touch SQLite or state paths;
-        // shutdown may begin immediately after this synchronous handoff.
         kernel.setMaintenanceHandles(maintenance);
+        worktreeMaintenance?.startBackground();
         maintenance.startMediaCleanup();
       },
       shouldStartCron: () => !lifecycle.closePreludeStarted && !cronStartState.handled,
@@ -701,8 +742,6 @@ export async function finishGatewayStartup(params: {
         }),
       );
     }
-    // This Gateway may still import boot-generation code after an install retires
-    // it. Capture those paths before the idle delay; cleanup also protects the new ledger.
     const startupInstallPaths = [
       ...Object.values(pluginMetadataSnapshot?.index.installRecords ?? {}).flatMap((record) =>
         record.installPath ? [record.installPath] : [],
@@ -724,6 +763,9 @@ export async function finishGatewayStartup(params: {
         isBusy: () => getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
         run: async () => {
           await params.waitForPostReadyWork();
+          if (await checkGatewayInstallationReplacement()) {
+            return;
+          }
           const { cleanupGatewayRetiredPluginArtifacts } =
             await import("./server-retained-plugin-cleanup.js");
           await cleanupGatewayRetiredPluginArtifacts({

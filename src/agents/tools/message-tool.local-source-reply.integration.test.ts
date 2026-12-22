@@ -1,6 +1,3 @@
-// Prepared sends use the shipped Discord adapters with only network I/O substituted.
-// Plugin-action fallbacks and the capture consumer are synthetic; source matching,
-// transcript writes, accepted-turn publication and history reconciliation are real.
 import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
@@ -499,7 +496,7 @@ it("uses only progress still visible on this input and route for the automatic f
       await send("second", delivered);
       await mutate("edit", "first", edited);
       await expectVisible(edited, true);
-      await expectVisible(delivered, true); // The independent second post still says this.
+      await expectVisible(delivered, true);
       await mutate("delete", "second");
       await expectVisible(delivered, false);
       await mutate("edit", "first", edited);

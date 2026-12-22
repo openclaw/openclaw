@@ -8,6 +8,7 @@ import {
   validatePluginsCatalogCategoriesParams,
   validatePluginsCatalogGetParams,
   validatePluginsListParams,
+  validatePluginsRecipesParams,
   validatePluginsSearchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveIsConfigReadOnly } from "../../config/paths.js";
@@ -36,6 +37,7 @@ import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-
 import { inspectManagedPlugin, listManagedPlugins } from "../../plugins/management-service.js";
 import { readManagedPluginSkill } from "../../plugins/management-skill-read.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
+import { listPluginRecipes } from "../../plugins/plugin-recipes.js";
 import { getPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
 import {
   getPluginRegistryVersion,
@@ -128,7 +130,6 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         return;
       }
       const registry = getPluginRegistryForContext();
-      // The first loaded record owns shadowed IDs; read runtime facts after catalog I/O.
       const records = new Map(registry?.plugins.toReversed().map((record) => [record.id, record]));
       const failures = new Map(
         registry
@@ -161,6 +162,18 @@ export const pluginsHandlers: GatewayRequestHandlers = {
             });
           }),
         },
+        undefined,
+      );
+    },
+    (error) => errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)),
+  ),
+  "plugins.recipes": defineValidatedGatewayHandler(
+    "plugins.recipes",
+    validatePluginsRecipesParams,
+    ({ params, respond, context }) => {
+      respond(
+        true,
+        { recipes: listPluginRecipes({ config: context.getRuntimeConfig(), kind: params.kind }) },
         undefined,
       );
     },
@@ -200,8 +213,6 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         config: context.getRuntimeConfig(),
         ...target,
       });
-      // Cross-session acquisition IDs are administrator diagnostics, not catalog metadata.
-      // Recheck the connection after inventory/module I/O and immediately before disclosure.
       const canInspectRetentions =
         !remote &&
         client &&
@@ -350,10 +361,9 @@ export const pluginsHandlers: GatewayRequestHandlers = {
               cursor: params.cursor,
               limit: params.pageSize ?? 20,
             });
-      // Observe optional remote failure immediately; inventory failures still return promptly.
       const [[remoteResult], local] = await Promise.all([
         Promise.allSettled([remoteRequest]),
-        listManagedPlugins({ config: context.getRuntimeConfig() }),
+        listManagedPlugins({ config: context.getRuntimeConfig(), cachedCatalogOnly: true }),
       ]);
       const catalogOptions = {
         local,
@@ -428,15 +438,28 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const local = await listManagedPlugins({ config: context.getRuntimeConfig() });
+      const config = context.getRuntimeConfig();
+      const remoteRequest =
+        identity.origin === "local"
+          ? []
+          : [
+              fetchClawHubPluginDetail({
+                packageName: identity.identity,
+                ...(params.version ? { version: params.version } : {}),
+              }),
+            ];
+      const [[remoteResult], local] = await Promise.all([
+        Promise.allSettled(remoteRequest),
+        listManagedPlugins({ config, cachedCatalogOnly: true }),
+      ]);
       const localPlugin = findLocalPluginByIdentity(local, identity.identity, identity.origin);
       let remoteError: string | undefined;
-      if (identity.origin !== "local") {
+      if (remoteResult) {
         try {
-          const remote = await fetchClawHubPluginDetail({
-            packageName: identity.identity,
-            ...(params.version ? { version: params.version } : {}),
-          });
+          if (remoteResult.status === "rejected") {
+            throw remoteResult.reason;
+          }
+          const remote = remoteResult.value;
           registerClawHubCatalogIconUrls([remote.iconUrl, remote.owner?.imageUrl]);
           respond(true, joinClawHubPluginDetail({ remote, local }), undefined);
           return;

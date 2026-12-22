@@ -3,7 +3,6 @@ import type { CronStoreTransactionHooks } from "../../src/cron/store/transaction
 
 type CronStoreHook = NonNullable<CronStoreTransactionHooks[keyof CronStoreTransactionHooks]>;
 
-// requires explicitly synchronous cron write and post-commit hooks
 const hooks: CronStoreTransactionHooks = {
   beforeWrite() {},
   afterWrite() {},
@@ -12,5 +11,4 @@ const hooks: CronStoreTransactionHooks = {
 expectTypeOf(hooks.beforeWrite!).returns.toEqualTypeOf<undefined>();
 expectTypeOf<() => Promise<void>>().not.toExtend<CronStoreHook>();
 expectTypeOf<() => PromiseLike<undefined>>().not.toExtend<CronStoreHook>();
-// A void callback could have erased an async implementation's Promise return.
 expectTypeOf<() => void>().not.toExtend<CronStoreHook>();

@@ -79,7 +79,6 @@ async function shellPid(
 ) {
   const cursor = connection.events.length;
   const marker = `HOT_TERMINAL_${label}`;
-  // Separate the marker in stdin so echoed keystrokes cannot prove shell execution.
   const command = `printf '%s%s=%s\\n' 'HOT_TERMINAL_' '${label}' "$$"\n`;
   if (write) {
     await write(command);
@@ -207,7 +206,6 @@ export async function proveHotReloadTerminalLifecycle({
   await proveGroup("gateway.terminal.enabled", async () => {
     await runQaGatewayFixture(
       async () => {
-        // Run after the existing first-model-response probes, preserving their cold-start order.
         await rpc("sessions.create", { key: "agent:qa:main", agentId: "qa" });
         await patch({
           gateway: { terminal: { enabled: true, detachedSessionTimeoutSeconds: 300 } },
@@ -308,7 +306,6 @@ export async function proveHotReloadTerminalLifecycle({
       () => context.close(),
       () => video?.saveAs(path.join(outputDir, "terminal-hot-reload.webm")),
       () => detachedConnection?.client.stopAndWait({ timeoutMs: 2_000 }),
-      // Retire the final browser-owned PTY, then restore the following groups' prerequisite.
       () => patch({ gateway: { terminal: { enabled: false } } }),
       () => patch({ gateway: { terminal: { enabled: true } } }),
     );

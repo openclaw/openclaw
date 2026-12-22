@@ -18,6 +18,7 @@ import {
   createWorkerEnvironmentAccess,
   createWorkerEnvironmentProcessObservation,
   createWorkerEnvironmentTransportLifecycle,
+  type WorkerEnvironmentNodeTunnel,
 } from "./environment-access.js";
 import {
   createWorkerEnvironmentErrorRecorder,
@@ -61,6 +62,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
   const scope = scheduler.scope();
   const warn = (message: string) => options.logger?.warn(message);
   const operations = new KeyedAsyncQueue();
+  const turnReceipts = new KeyedAsyncQueue();
   const activeOperations = new Set<Promise<unknown>>();
   const inferenceCancellations = new Set<Promise<unknown>>();
   const retainInferenceCancellation = (operation: Promise<unknown>) => {
@@ -99,8 +101,6 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     signal?: AbortSignal,
   ) => {
     signal?.throwIfAborted();
-    // The process owns packaging; an attempt only owns its wait. Shutdown must still
-    // drain the real producer after a canceled consumer releases its environment lock.
     const preparation = Promise.resolve().then(() => options.prepareInstallation(install));
     return racePromiseWithAbortSignal(trackOperation(preparation), signal);
   };
@@ -125,8 +125,6 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
         "Worker bootstrap operation",
       );
     } catch (error) {
-      // The production runner force-kills SSH on abort and settles after child close. Await that
-      // contract: provider teardown must never race a child still mutating the lease.
       controller.abort();
       await operation.catch(() => undefined);
       throw error;
@@ -168,6 +166,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     now,
     isStopping: () => stopping,
     cancelInferenceEnvironment: (environmentId) => inference.cancelEnvironment(environmentId),
+    onSessionAttached: (previous, attached) =>
+      providerLifecycle.noteLeaseAttachment(previous, attached),
     move,
     withLock,
   });
@@ -237,6 +237,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     },
     now,
     signal: scope.signal,
+    info: (message) => options.logger?.info?.(message),
     warn,
     resolveHumanPresenceDemand: options.resolveHumanPresenceDemand,
     presenceDemandStore: options.presenceDemandStore,
@@ -251,7 +252,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     inference,
     isStopping: () => stopping,
     now,
-    withLock,
+    withTurnLock: (environmentId, task) =>
+      trackOperation(turnReceipts.enqueue(environmentId, task)),
   });
 
   const reconcileEnvironmentCore = async (
@@ -274,12 +276,10 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
         await step("inventory", () => racePromiseWithAbortSignal(store.ready(), signal));
         signal?.throwIfAborted();
         const current = store.get(environmentId);
-        // Inventory readiness may recover a retired database admission before this read.
         traceContext.providerId = current?.providerId;
         if (!current || ["destroyed", "failed", "orphaned"].includes(current.state)) {
           return;
         }
-        // Conversation cleanup has one retry owner, including its backoff and parked budget.
         if (
           current.destroyRequestedAtMs !== null &&
           (await racePromiseWithAbortSignal(store.hasSessionAttachment(environmentId), signal))
@@ -289,8 +289,6 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
         await providerLifecycle.reconcileRecord(current, signal, retainProviderSettlement);
       }),
     );
-    // A queued observer must not keep the guard alive behind an admitted mutation.
-    // The mutation and queued callback remain tracked until their actual settlement.
     await racePromiseWithAbortSignal(Promise.race([entered.promise, operation]), signal);
     await operation;
   };
@@ -342,7 +340,6 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     if (isReconciliationPaused() || environmentId !== undefined) {
       return;
     }
-    // The resident inventory includes terminal rows and receives every committed store write.
     if (store.list().length > 0) {
       await reconcileStep("retention", () =>
         store.pruneTerminalEnvironments({ canPruneDemand: preparedPool.canPruneDemand }),
@@ -355,15 +352,10 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       return Promise.resolve();
     }
     if (environmentId !== undefined) {
-      // Preserve per-environment failure reporting without joining unrelated sweep work.
-      // Shutdown still owns this pass; the installed guard coalesces its exact environment.
       return trackOperation(reconcilePass(environmentId));
     }
-    // Unassigned capacity has no placement owner; provider waits must not hold its fence.
     schedulePreparedRefill();
     if (options.maintainProviders && !maintenanceInFlight) {
-      // Keep cleanup off the placement/reconcile wait path, but retain the actual promise
-      // until shutdown has aborted and drained every provider-owned command.
       maintenanceInFlight = trackOperation(
         Promise.resolve()
           .then(() => {
@@ -383,8 +375,6 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     const pass = (reconcileInFlight ??= reconcilePass().finally(() => {
       reconcileInFlight = undefined;
     }));
-    // Placement shutdown can proceed to transport cleanup while this service still
-    // retains every admitted mutation in its guard and active-operation joins.
     return racePromiseWithAbortSignal(pass, scope.signal).catch((error: unknown) => {
       if (!scope.signal.aborted) {
         throw error;
@@ -417,7 +407,6 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       atMs: scope.now() + everyMs,
       everyMs,
       run: () => {
-        // The service joins its work; slow inspection must not hold the other maintenance duties.
         runOutsideAsyncWorkScope(() => {
           void reconcileOnce().catch(() => warn("Worker environment reconcile sweep failed"));
         });
@@ -448,8 +437,6 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       measureGatewayCloseStep(`shutdown.worker-environments.${name}`, run);
     beginClose();
     await step("scope", () => scope.stop());
-    // Shutdown owns the guard handoff: stop new admission and drain admitted recovery before
-    // inference or tunnel teardown can invalidate its closure-bound placement authority.
     await step("reconcile-guard", closeReconcileEnvironmentGuard);
     await step("computers", () =>
       options
@@ -464,29 +451,32 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     credentialBroker.clear();
     options.liveEvents?.clear();
     await step("bundle-transfers", () => options.stopNodeWorkerBundleTransfers?.());
+    const drainAcceptedOperations = () =>
+      step("accepted-operations", async () => {
+        while (activeOperations.size > 0) {
+          await Promise.allSettled(activeOperations);
+        }
+      });
+    const operationsSettled = (async () => {
+      await step("reconciliation", () => reconcileInFlight?.catch(() => {}));
+      await drainAcceptedOperations();
+    })();
     try {
       await step("tunnels", () =>
         joinWorkerTunnelStops([
-          environmentAccess.stopAllTunnels(),
+          environmentAccess.stopAllTunnels(operationsSettled),
           options.nodePortalCarrier?.stopAll(),
         ]),
       );
     } catch (error) {
       if (error instanceof WorkerTunnelOwnerDisconnectedError) {
-        // An unreachable machine cannot be stopped now; its durable attachment keeps the
-        // physical stop for reconnect or provider teardown, so restart must not fail on it.
         warn(`Worker environment stop deferred during Gateway shutdown: ${error.message}`);
       } else {
         failures.push(error);
       }
     } finally {
-      // Tunnel failures cannot release shutdown before admitted owner-bound operations drain.
-      await step("reconciliation", () => reconcileInFlight?.catch(() => {}));
-      await step("accepted-operations", async () => {
-        while (activeOperations.size > 0) {
-          await Promise.allSettled(activeOperations);
-        }
-      });
+      await operationsSettled;
+      await drainAcceptedOperations();
       const cancellations = await step("inference-cancellations", () =>
         Promise.allSettled(inferenceCancellations),
       );
@@ -595,19 +585,33 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     inspectTurnLease: (params: Parameters<typeof providerLifecycle.inspectTurnLease>[0]) => {
       const signal = params.signal ? AbortSignal.any([scope.signal, params.signal]) : scope.signal;
       const operation = trackOperation(
-        withLock(params.environmentId, async () => {
+        (async () => {
           signal.throwIfAborted();
           await store.ready();
           await providerLifecycle.inspectTurnLease({ ...params, signal });
-        }),
+        })(),
       );
-      // A cancelled waiter cannot detach accepted cleanup from the service lifetime.
       return racePromiseWithAbortSignal(operation, signal);
     },
     supportsProviderExecutionMode: providerSupportsExecutionMode,
     supportsExecutionMode: (profileId: string, mode: WorkerExecutionMode) => {
       const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
       return profile ? providerSupportsExecutionMode(profile.provider, mode) : false;
+    },
+    sandboxExecTargetError: (profileId: string, machineClass?: string, os?: string) => {
+      const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
+      const target = profile
+        ? options
+            .resolveProvider(profile.provider)
+            ?.resolveNodeRuntimeTarget?.(
+              requireWorkerProfile(profile.settings ?? {}),
+              machineClass,
+              os,
+            )
+        : undefined;
+      return target?.platform === "win32"
+        ? `Worker profile ${profileId} targets native Windows, which can't host OpenClaw sessions yet. Choose a Linux or macOS target, or run the session on the Gateway.`
+        : undefined;
     },
     requiresNodeEnrollment: (profileId: string, providerId?: string) => {
       const id = providerId ?? options.getConfig().cloudWorkers?.profiles?.[profileId]?.provider;
@@ -624,7 +628,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     getPreparedCandidates: (intent: WorkerProviderPreparedIntent) =>
       preparedPool.candidates(intent).map(environmentAccess.project),
     schedulePreparedRefill,
-    setHumanPresence: preparedPool.setHumanPresence,
+    setHumanPresence: (present: boolean) => trackOperation(preparedPool.setHumanPresence(present)),
     inventoryVersion: store.inventoryVersion,
     machineShapeVersion: providerLifecycle.machineShapeVersion,
     machineShapeNotifications: providerLifecycle.machineShapeNotifications,
@@ -702,12 +706,26 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       abandonment?: WorkerEnvironmentAbandonment,
       forceAbandon?: () => Promise<void>,
       authorize?: () => void,
-    ) =>
-      environmentAccess.project(
+    ) => {
+      const cancellation = preparedPool.cancelActivePreparation(environmentId, authorize);
+      if (cancellation) {
+        await cancellation;
+      }
+      return environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { abandonment, forceAbandon, authorize }),
-      ),
+      );
+    },
     reclaim: async (environmentId: string) =>
       environmentAccess.project(await providerLifecycle.reclaim(environmentId)),
+    recoverDisconnectedNode: (environmentId: string, ownerEpoch: number) =>
+      trackOperation(
+        providerLifecycle.recoverDisconnectedNode(environmentId, ownerEpoch).then((outcome) => {
+          if (outcome === "retired") {
+            schedulePreparedRefill();
+          }
+          return outcome;
+        }),
+      ),
     requestDestroy: async (environmentId: string) =>
       environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { retryRequested: false }),
@@ -731,6 +749,15 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     createGatewayTools: options.createGatewayTools,
     prepareComputer: options.prepareComputer,
     resolveSshIdentity: environmentAccess.resolveSshIdentity,
+    openNodeSandboxProcess: async (
+      ...args: Parameters<NonNullable<WorkerEnvironmentNodeTunnel["openSandboxProcess"]>>
+    ) => {
+      const open = options.nodeTunnelManager?.openSandboxProcess;
+      if (!open) {
+        throw new Error("Device worker node sandbox transport is unavailable");
+      }
+      return await open(...args);
+    },
     attachSession: credentialBroker.attachSession,
     takeMintedCredential: credentialBroker.takeMintedCredential,
     acquireTurnCredential: credentialBroker.acquireTurnCredential,

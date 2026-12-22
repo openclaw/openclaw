@@ -1,4 +1,4 @@
-import type { CopilotClient, SessionConfig } from "@github/copilot-sdk";
+import type { CopilotClient, CreateSessionOptions } from "@microsoft/copilot-sdk";
 import {
   attachModelProviderRequestTransport,
   type AgentHarness,
@@ -9,7 +9,7 @@ import {
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { useAutoCleanupTempDirTracker, withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CopilotSessionBinding } from "./harness.js";
 import {
@@ -52,7 +52,11 @@ const KEY = {
   authMode: "useLoggedInUser",
   copilotHome: "/tmp/copilot",
 } satisfies PoolKey;
-const CONFIG = { availableTools: [], model: "gpt-4.1", tools: [], workingDirectory: "/workspace" };
+const CONFIG = {
+  model: "gpt-4.1",
+  tools: { definitions: [], availableTools: [] },
+  workingDirectory: "/workspace",
+};
 const ISOLATED = createCopilotIsolatedCompletionParams({ thinkLevel: "high" });
 const MODEL = {
   provider: "custom-proxy",
@@ -111,7 +115,7 @@ function nextSession(
   sdkSessionId: string,
   options: {
     client?: CopilotClient;
-    config?: SessionConfig;
+    config?: CreateSessionOptions;
     after?: (deps: CopilotAttemptDeps) => void | Promise<void>;
     result?: typeof RESULT & { sdkSessionId?: string; journalValidated?: boolean };
   } = {},
@@ -268,21 +272,26 @@ describe("Copilot harness", () => {
     "uses the Fusion %s tier for isolated completions",
     async (fusionTier) => {
       const f = isolated({ content: "Four.", messageId: "fusion-answer" });
-      const result = await f.complete({
-        modelId: "fusion",
-        authorization: {
-          ...ISOLATED.authorization,
-          model: { ...ISOLATED.authorization.model, id: "fusion" },
-        },
-        config: {
-          agents: {
-            defaults: { models: { "github-copilot/fusion": { params: { fusionTier } } } },
+      const result = await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () =>
+        f.complete({
+          modelId: "fusion",
+          authorization: {
+            ...ISOLATED.authorization,
+            model: { ...ISOLATED.authorization.model, id: "fusion" },
           },
-        },
-      });
+          config: {
+            agents: {
+              defaults: { models: { "github-copilot/fusion": { params: { fusionTier } } } },
+            },
+          },
+        }),
+      );
       expect(result?.assistant.content).toEqual([{ type: "text", text: "Four." }]);
       expect(f.createSession).toHaveBeenCalledWith(
-        expect.objectContaining({ model: "fusion", capi: { fusionTier } }),
+        expect.objectContaining({
+          model: "fusion",
+          github: expect.objectContaining({ capi: { fusionTier }, token: "prepared-github-token" }),
+        }),
       );
     },
   );
@@ -308,36 +317,39 @@ describe("Copilot harness", () => {
     expect(f.createSession).toHaveBeenCalledOnce();
     expect(f.resumeSession).not.toHaveBeenCalled();
     expect(f.createSession.mock.calls[0]?.[0]).toMatchObject({
-      availableTools: [],
-      coauthorEnabled: false,
-      customAgents: [],
-      enableConfigDiscovery: false,
-      enableFileHooks: false,
-      enableHostGitOperations: false,
-      enableOnDemandInstructionDiscovery: false,
-      enableSessionStore: false,
-      enableSkills: false,
-      excludedTools: ["builtin:*", "mcp:*", "custom:*"],
-      includeSubAgentStreamingEvents: false,
-      manageScheduleEnabled: false,
-      mcpServers: {},
-      memory: { enabled: false },
       model: "gpt-4.1",
-      pluginDirectories: [],
-      requestCanvasRenderer: false,
-      requestExtensions: false,
-      skillDirectories: [],
-      skipCustomInstructions: true,
-      skipEmbeddingRetrieval: true,
-      tools: [],
+      permissions: { onRequest: expect.any(Function) },
+      enableConfigDiscovery: false,
+      agents: { definitions: [], localDiscoveryOnly: true },
+      canvases: { requestRenderer: false },
+      events: { includeSubAgentStreamingEvents: false },
+      extensions: { enabled: false },
+      git: { coauthorEnabled: false, enableHostGitOperations: false },
+      hooks: { enableRepositoryHooks: false, enableHostHooks: false },
+      instructions: { directories: [], onDemandDiscovery: false, skipCustomInstructions: true },
+      mcp: { servers: {}, oauthTokenStorage: "in-memory" },
+      plugins: { directories: [] },
+      skills: { enabled: false, directories: [] },
+      state: {
+        enableCrossSessionStore: false,
+        embeddingCacheStorage: "in-memory",
+        infiniteSessions: { enabled: false },
+        memory: { enabled: false },
+        skipEmbeddingRetrieval: true,
+      },
+      tools: {
+        definitions: [],
+        availableTools: [],
+        excludedTools: ["builtin:*", "mcp:*", "custom:*"],
+        manageScheduleEnabled: false,
+      },
       systemMessage: { mode: "replace", content: "Answer only from the supplied prompt." },
     });
     for (const key of [
-      "hooks",
+      "hooks.handlers",
       "maxTokens",
-      "onEvent",
-      "onPermissionRequest",
-      "onUserInputRequest",
+      "events.onEvent",
+      "interaction.onUserInputRequest",
       "temperature",
     ]) {
       expect(f.createSession.mock.calls[0]?.[0]).not.toHaveProperty(key);
@@ -525,12 +537,18 @@ describe("Copilot harness", () => {
       { type: "text", text: "Done." },
     ]);
     expect(f.createSession.mock.calls[0]?.[0]).toMatchObject({
-      model: "prepared-model",
-      provider: {
-        apiKey: "prepared-byok-key",
-        baseUrl: "https://inference.example/v1",
-        headers: { "x-tenant": "tenant-a" },
-        maxOutputTokens: 321,
+      model: "openclaw/prepared-model",
+      github: { capi: { enabled: false } },
+      inference: {
+        providers: [
+          {
+            name: "openclaw",
+            apiKey: "prepared-byok-key",
+            baseUrl: "https://inference.example/v1",
+            headers: { "x-tenant": "tenant-a" },
+          },
+        ],
+        models: [{ provider: "openclaw", id: "prepared-model", maxOutputTokens: 321 }],
       },
     });
     expect(f.session.sendAndWait).toHaveBeenCalledWith(
@@ -982,7 +1000,7 @@ describe("Copilot harness", () => {
     ).toBe(true);
     expect(f.resumeSession).toHaveBeenCalledWith(
       "sdk",
-      expect.objectContaining({ gitHubToken: "ghp_test" }),
+      expect.objectContaining({ github: expect.objectContaining({ token: "ghp_test" }) }),
     );
   });
 
@@ -996,9 +1014,9 @@ describe("Copilot harness", () => {
       type: "openai" as const,
       wireApi: "responses" as const,
       baseUrl: MODEL.baseUrl,
-      modelId: MODEL.id,
-      wireModel: MODEL.id,
+      name: "openclaw",
     };
+    const model = { id: MODEL.id, provider: provider.name, wireModel: MODEL.id, modelId: MODEL.id };
     const close = vi.fn(async () => undefined);
     mocks.proxy.mockImplementation(async (resolved: any) => ({
       close,
@@ -1007,7 +1025,13 @@ describe("Copilot harness", () => {
         provider: { ...resolved.provider, baseUrl: "http://127.0.0.1:49152/proxy/v1" },
       },
     }));
-    f.establish("sdk", { config: { ...CONFIG, provider } });
+    f.establish("sdk", {
+      config: {
+        ...CONFIG,
+        model: "openclaw/" + model.id,
+        inference: { providers: [provider], models: [model] },
+      },
+    });
     await f.run({ model: MODEL });
     expect(
       await f.compact({
@@ -1017,11 +1041,20 @@ describe("Copilot harness", () => {
     ).toEqual(failed("missing_thread_binding"));
     expect(f.resumeSession).not.toHaveBeenCalled();
     expect((await f.compact({ model: MODEL.id, runtimeModel: MODEL }))?.compacted).toBe(true);
-    expect(mocks.proxy).toHaveBeenCalledWith({ mode: "byok", provider });
+    expect(mocks.proxy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: "byok",
+        provider: expect.objectContaining(provider),
+        model: expect.objectContaining(model),
+      }),
+    );
     expect(f.resumeSession).toHaveBeenCalledWith(
       "sdk",
       expect.objectContaining({
-        provider: expect.objectContaining({ baseUrl: "http://127.0.0.1:49152/proxy/v1" }),
+        inference: {
+          models: [model],
+          providers: [expect.objectContaining({ baseUrl: "http://127.0.0.1:49152/proxy/v1" })],
+        },
       }),
     );
     expect(close).toHaveBeenCalledOnce();

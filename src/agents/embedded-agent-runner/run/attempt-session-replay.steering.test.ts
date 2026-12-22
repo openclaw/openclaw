@@ -2,8 +2,10 @@ import { expect, it } from "vitest";
 import { recordDeliveredCommandExchange } from "../../../config/sessions/command-transcript.js";
 import type { Context } from "../../../llm/types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import { resolveOpenClawPluginToolInputs } from "../../openclaw-tools.plugin-context.js";
 import {
   createAssistant,
+  createAssistantResultStream,
   holdAssistantResponse,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
@@ -33,7 +35,6 @@ it.each(["legacy", "worker"] as const)(
         };
         await withReplaySession(
           fixture,
-          false,
           async (session, submit) => {
             const requests: Context["messages"][] = [];
             streamMocks.streamSimple.mockImplementation((_model, context) => {
@@ -78,7 +79,6 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
   await withInterruptedTurn(
     true,
     async (fixture) => {
-      // The compaction retry resends the persisted turn, as the runner prepares it.
       fixture.attempt.replayCurrentTranscript = true;
       fixture.attempt.suppressNextUserMessagePersistence = true;
       const followUp = createUserTurnTranscriptRecorder({
@@ -87,7 +87,10 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
       });
       await followUp.stageApproved!({ runId: fixture.attempt.runId, assertCurrent: () => {} });
       try {
-        await withReplaySession(fixture, true, async (session, submit, sessionManager) => {
+        await withReplaySession(fixture, async (session, submit, sessionManager, currentInput) => {
+          const { context } = resolveOpenClawPluginToolInputs({
+            options: { getCurrentUserMessages: currentInput },
+          });
           const fixtureOperations: Promise<PromiseSettledResult<unknown>[]>[] = [];
           streamMocks.streamSimple
             .mockImplementationOnce(() => {
@@ -101,11 +104,33 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
               );
               return resumed.response;
             })
-            .mockImplementation((model) => {
+            .mockImplementation((model, request) => {
               const answer = holdAssistantResponse(() => createAssistant(model, "EDGE-ALIVE-PINE"));
-              // The follow-up's ingress commits its row while the run answers it.
               fixtureOperations.push(
-                Promise.allSettled([followUp.persistApproved().finally(answer.release)]),
+                Promise.allSettled([
+                  followUp
+                    .persistApproved()
+                    .then(() => {
+                      const lastUser = request.messages.findLast(
+                        (message) => message.role === "user",
+                      );
+                      const shown =
+                        typeof lastUser?.content === "string"
+                          ? lastUser.content
+                          : lastUser?.content.find((part) => part.type === "text")?.text;
+                      expect(shown).toMatch(/^\[.+\] Reply with EDGE-ALIVE-PINE$/u);
+                      expect(context.resolveUserMessageExcerpt?.(shown!)).toBe(
+                        "Reply with EDGE-ALIVE-PINE",
+                      );
+                      expect(
+                        context.resolveUserMessageExcerpt?.("Reply  with EDGE—ALIVE PINE!"),
+                      ).toBe("Reply with EDGE-ALIVE-PINE");
+                      expect(
+                        context.resolveUserMessageExcerpt?.(fixture.attempt.prompt),
+                      ).toBeUndefined();
+                    })
+                    .finally(answer.release),
+                ]),
               );
               return answer.response;
             });
@@ -138,5 +163,108 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
       }
     },
     { interruptedTurn: false, toolProgress: true, compactedInput: true, admittedReceipt: true },
+  );
+});
+
+it("quotes every committed message of a live turn after tool work and a text response", async () => {
+  await withInterruptedTurn(
+    false,
+    async (fixture) => {
+      const steered = createUserTurnTranscriptRecorder({
+        target: { ...fixture.target, sessionEntry: undefined },
+        input: { text: "Attach the signed copy", timestamp: 5, idempotencyKey: "steered:user" },
+      });
+      await steered.stageApproved!({ runId: fixture.attempt.runId, assertCurrent: () => {} });
+      const quotes: Record<string, string | undefined>[] = [];
+      let steering: Promise<unknown> | undefined;
+      let onToolCall: (() => Promise<void>) | undefined;
+      try {
+        await withReplaySession(
+          fixture,
+          async (session, submit, _manager, currentInput) => {
+            const { context } = resolveOpenClawPluginToolInputs({
+              options: { getCurrentUserMessages: currentInput },
+            });
+            const candidates = [
+              fixture.attempt.prompt,
+              "Attach the signed copy",
+              "Tool result text",
+              "Assistant progress text",
+            ];
+            onToolCall = async () => {
+              quotes.push(
+                Object.fromEntries(
+                  candidates.map((text) => [text, context.resolveUserMessageExcerpt?.(text)]),
+                ),
+              );
+            };
+            const callTool = (id: string) =>
+              streamMocks.streamSimple.mockImplementationOnce((model) =>
+                createAssistantResultStream(
+                  createAssistant(
+                    model,
+                    [
+                      { type: "text", text: "Assistant progress text" },
+                      { type: "toolCall", id, name: "look_up", arguments: {} },
+                    ],
+                    "toolUse",
+                  ),
+                ),
+              );
+            callTool("before-steer");
+            streamMocks.streamSimple.mockImplementationOnce(() => {
+              const progress = holdAssistantResponse("Assistant progress text");
+              steering = session
+                .steer("Attach the signed copy", undefined, steered)
+                .finally(progress.release);
+              return progress.response;
+            });
+            callTool("after-steer");
+            streamMocks.streamSimple.mockImplementation((model) =>
+              createAssistantResultStream(createAssistant(model, "Done.")),
+            );
+            await submit();
+            await steering;
+            expect(session.getLastAssistantText()).toBe("Done.");
+          },
+          {
+            customTools: [
+              {
+                name: "look_up",
+                label: "Look up",
+                description: "Look up a record",
+                parameters: { type: "object", properties: {} } as never,
+                execute: async () => {
+                  await onToolCall?.();
+                  return {
+                    content: [{ type: "text" as const, text: "Tool result text" }],
+                    details: {},
+                  };
+                },
+              },
+            ],
+          },
+        );
+      } finally {
+        steered.finishPendingInput!("interrupted", "failed");
+      }
+      const refused = {
+        "Tool result text": undefined,
+        "Assistant progress text": undefined,
+      };
+      expect(quotes).toEqual([
+        {
+          [fixture.attempt.prompt]: fixture.attempt.prompt,
+          "Attach the signed copy": undefined,
+          ...refused,
+        },
+        {
+          [fixture.attempt.prompt]: fixture.attempt.prompt,
+          "Attach the signed copy": "Attach the signed copy",
+          ...refused,
+        },
+      ]);
+    },
+    { interruptedTurn: false, admittedReceipt: true },
   );
 });

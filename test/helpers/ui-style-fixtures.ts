@@ -1,4 +1,3 @@
-// UI style fixtures load expected UI style files for tests.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 

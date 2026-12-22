@@ -29,7 +29,7 @@ scenario:
     - A stored xhigh preference survives switching to an Anthropic model without xhigh support while the effective level clamps to high, then returns to xhigh when switching back.
   docsRefs:
     - docs/tools/thinking.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - src/auto-reply/thinking.ts

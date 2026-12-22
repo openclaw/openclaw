@@ -1,9 +1,3 @@
-/**
- * Model runtime policy resolution.
- *
- * Agent execution uses this to choose a model/provider-specific runtime policy
- * from agent entries, model catalog config, provider config, or QA overrides.
- */
 import {
   parseModelCatalogRef,
   type ProviderModelRef,
@@ -29,16 +23,15 @@ import {
   resolveNativeModelPrimary,
   resolveSessionAgentIds,
 } from "./agent-scope-config.js";
+import { hasExactConfiguredProviderModel } from "./configured-provider-model.js";
 import { resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
-/** A prepared owner is already selected; defaults deliberately have no agent owner. */
 export type AgentRuntimePolicyScope = { sessionKey?: string } & (
   | { agentId?: string; agentScope?: never }
   | { agentId?: never; agentScope: { kind: "prepared"; agentId: string } | { kind: "defaults" } }
 );
 
-/** Resolve request hints; prepared owner facts never re-admit a canonical sentinel. */
 export function resolveAgentRuntimePolicyAgentId(
   params: AgentRuntimePolicyScope & { config?: OpenClawConfig },
 ): string | undefined {
@@ -54,10 +47,8 @@ export function resolveAgentRuntimePolicyAgentId(
     : params.agentId;
 }
 
-/** Runtime policy plus the config surface that supplied it. */
 type ResolvedModelRuntimePolicy = {
   policy?: AgentRuntimePolicyConfig;
-  /** Config surface that supplied a resolved model runtime policy. */
   source?: "model" | "provider";
   matchedProvider?: string;
   forcedByEnvironment?: true;
@@ -142,7 +133,6 @@ function readAgentModelPolicyIndex(
     }
     const parsed = parseModelCatalogRef(entryId.trim());
     const match = { entryId, provider: parsed?.provider ?? "", policy };
-    // A full ref can itself be another provider's model ID. Index only the model segment.
     const key = parsed?.modelId ?? entryId.trim();
     const matches = index.get(key);
     if (matches) {
@@ -151,7 +141,6 @@ function readAgentModelPolicyIndex(
       index.set(key, [match]);
     }
   }
-  // Published revisions and immutable captures own these facts; unbound mutable callers rebuild.
   if (cacheable) {
     agentModelPolicyIndexes.set(models, { publication, index });
   }
@@ -179,8 +168,6 @@ function normalizeModelIdForProvider(
   const modelProvider = normalizeProviderId(trimmed.slice(0, slash));
   const expectedProvider = normalizeProviderId(provider ?? "");
   if (expectedProvider && modelProvider !== expectedProvider) {
-    // Provider-owned model ids may contain a different provider's name. Only
-    // remove a model-ref prefix when it belongs to the selected provider.
     return trimmed;
   }
   return trimmed.slice(slash + 1).trim() || undefined;
@@ -252,12 +239,10 @@ function resolveAgentModelEntryRuntimePolicy(params: {
   agentId?: string;
   matchKind: Exclude<ModelEntryMatchKind, "none">;
 }): AgentModelRuntimePolicyResolution {
-  const modelId = normalizeModelIdForProvider(params.provider, params.modelId);
+  const modelId = params.modelId;
   if (!params.config || (!modelId && params.matchKind !== "provider-wildcard")) {
     return {};
   }
-  // Point lookup: projecting the whole roster per model ref made runtime
-  // collection O(agents² × models) on large fleets.
   const agentEntry = params.agentId ? resolveAgentEntry(params.config, params.agentId) : undefined;
   const modelMaps: Array<Record<string, AgentModelEntryConfig> | undefined> = [
     agentEntry?.models,
@@ -282,8 +267,6 @@ function resolveAgentModelEntryRuntimePolicy(params: {
       }
       scopeMatches.push(match);
     }
-    // Unqualified model ids can match multiple provider-qualified entries; avoid
-    // choosing an arbitrary runtime when the provider is unknown.
     const resolved = resolvePolicyMatch(scopeMatches, callerProvider);
     if (resolved.policy || resolved.ambiguous) {
       return resolved;
@@ -303,7 +286,7 @@ function resolveModelConfig(params: {
   indexed?: ProviderIndex;
   modelId?: string;
 }): ModelDefinitionConfig | undefined {
-  const modelId = normalizeModelIdForProvider(params.provider, params.modelId);
+  const modelId = params.modelId;
   const models = params.providerConfig?.models;
   if (!modelId || !models) {
     return undefined;
@@ -311,6 +294,7 @@ function resolveModelConfig(params: {
   if (params.indexed) {
     if (!params.indexed.byModelId) {
       const index = new Map<string, ModelDefinitionConfig>();
+      const aliases = new Map<string, ModelDefinitionConfig>();
       const callerProvider = normalizeProviderId(params.provider ?? "");
       models.forEach((entry) => {
         if (!entry) {
@@ -323,25 +307,31 @@ function resolveModelConfig(params: {
         if (!index.has(id)) {
           index.set(id, entry);
         }
-        if (alias && !index.has(alias)) {
-          index.set(alias, entry);
+        if (alias && !aliases.has(alias)) {
+          aliases.set(alias, entry);
         }
       });
+      for (const [alias, entry] of aliases) {
+        if (!index.has(alias)) {
+          index.set(alias, entry);
+        }
+      }
       params.indexed.byModelId = index;
     }
     return params.indexed.byModelId.get(modelId);
   }
-  return models.find((entry) => {
-    const entryId = entry.id.trim();
-    return (
-      entryId === modelId ||
-      (entryId.endsWith(modelId) &&
-        modelEntryMatchKind({ entryId, provider: params.provider, modelId }) === "exact")
-    );
-  });
+  // Prefer the literal row regardless of config order before accepting
+  // a qualified spelling of the same ID.
+  return (
+    models.find((entry) => entry.id.trim() === modelId) ??
+    models.find(
+      (entry) =>
+        entry.id.trim().endsWith(modelId) &&
+        modelEntryMatchKind({ entryId: entry.id, provider: params.provider, modelId }) === "exact",
+    )
+  );
 }
 
-/** Resolves the effective runtime policy for an agent/model/provider selection. */
 export function resolveModelRuntimePolicy(
   params: {
     config?: OpenClawConfig;
@@ -365,10 +355,20 @@ export function resolveModelRuntimePolicy(
   const agentId = hasAgentScope
     ? resolveAgentRuntimePolicyAgentId(params)
     : params.config && tryResolveLegacyCompatibilityAgentId(params.config);
+  const rawId = params.modelId?.trim();
+  const normalizedId = normalizeModelIdForProvider(effectiveProvider, rawId);
+  const modelId =
+    callerProvider &&
+    rawId &&
+    normalizedId !== rawId &&
+    hasExactConfiguredProviderModel({ cfg: params.config, provider: callerProvider, model: rawId })
+      ? rawId
+      : normalizedId;
   const agentModelPolicy = resolveAgentModelEntryRuntimePolicy({
     ...params,
     agentId,
     provider: effectiveProvider,
+    modelId,
     matchKind: "exact",
   });
   if (agentModelPolicy.ambiguous) {
@@ -392,7 +392,7 @@ export function resolveModelRuntimePolicy(
     providerConfig,
     provider: effectiveProvider,
     indexed: owner ? facts : undefined,
-    modelId: params.modelId,
+    modelId,
   });
   if (hasRuntimePolicy(modelConfig?.agentRuntime)) {
     return {
@@ -405,6 +405,7 @@ export function resolveModelRuntimePolicy(
     ...params,
     agentId,
     provider: effectiveProvider,
+    modelId,
     matchKind: "provider-wildcard",
   });
   if (agentWildcardModelPolicy.policy) {
@@ -420,7 +421,6 @@ export function resolveModelRuntimePolicy(
   return {};
 }
 
-/** Projects authored routing intent without changing harness compatibility or selection. */
 export function resolveModelRouteIntent(
   params: Parameters<typeof resolveModelRuntimePolicy>[0] & {
     runtimePolicy?: ReturnType<typeof resolveModelRuntimePolicy>;

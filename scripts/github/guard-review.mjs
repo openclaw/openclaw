@@ -1,5 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { collectDependencyManifestChanges } from "./dependency-manifests.mjs";
+import {
+  collectDependencyManifestChanges,
+  dependencyDeclarationFields,
+  isMaintainerDependencyWorkspaceChange,
+} from "./dependency-manifests.mjs";
 import {
   GitHubDiffDataError,
   GitHubRateLimitError,
@@ -452,18 +456,29 @@ async function approverRole(guard, user, { author = false } = {}) {
       return "admin";
     }
     if (author && permission?.role_name === "maintain") {
-      const { isDependencyFile, isDependencyManifest } = loadSecurityReviewPolicy();
-      // Native merge admission has no workflow analysis; use the same pinned diff.
+      const { isDependencyFile, isDependencyManifest, isPackageLockfile } =
+        loadSecurityReviewPolicy();
       const files = guard.files ?? (await readGuardFileSnapshot(guard)).files;
+      const workspaceChanges = (guard.maintainerDependencyWorkspaceChange ??=
+        await isMaintainerDependencyWorkspaceChange(guard.api, {
+          owner: guard.owner,
+          repo: guard.repo,
+          pullRequest: guard.pullRequest,
+          files,
+        }));
+      const patchChanges = files.some((file) =>
+        [file.filename, file.previous_filename].some((path) => path?.startsWith("patches/")),
+      );
       if (
         !files.some((file) =>
           [file.filename, file.previous_filename].some(
             (path) =>
               typeof path === "string" &&
-              (isDependencyFile(path) ||
-                // Metadata-only manifests can be absent from the protected-field diff.
-                (isDependencyManifest(path) &&
-                  ["added", "removed", "copied"].includes(file.status))),
+              ((isDependencyFile(path) &&
+                !path.startsWith("patches/") &&
+                !(workspaceChanges && path === "pnpm-workspace.yaml") &&
+                (!isPackageLockfile(path) || file.previous_filename)) ||
+                (isDependencyManifest(path) && ["removed", "copied"].includes(file.status))),
           ),
         )
       ) {
@@ -474,8 +489,14 @@ async function approverRole(guard, user, { author = false } = {}) {
           files,
         });
         if (
-          guard.dependencyManifestChanges.length > 0 &&
-          guard.dependencyManifestChanges.every((change) => change.releaseVersionOnly)
+          (guard.dependencyManifestChanges.length > 0 || workspaceChanges || patchChanges) &&
+          guard.dependencyManifestChanges.every((change) => change.maintainerUpdateOnly) &&
+          (workspaceChanges ||
+            patchChanges ||
+            !files.some((file) => isPackageLockfile(file.filename)) ||
+            guard.dependencyManifestChanges.some((change) =>
+              change.fields.some((field) => dependencyDeclarationFields.includes(field)),
+            ))
         ) {
           return "maintain";
         }

@@ -1,4 +1,3 @@
-// OC Path tests cover oc path plugin behavior.
 import { describe, expect, it } from "vitest";
 import { OcPathError, formatOcPath, parseOcPath } from "../oc-path.js";
 

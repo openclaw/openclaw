@@ -1,27 +1,6 @@
-import { getRenderedMarkdownMathSource } from "../../../components/markdown-math-element.ts";
+import { selectedMathParts } from "../../../components/markdown-math-element.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 
-/** Read prose and original equation literals in alternating parts. */
-export function selectedMathParts(root: Element, range: Range, readText: (part: Range) => string) {
-  const parts: string[] = [];
-  const part = range.cloneRange();
-  for (const leaf of root.getElementsByTagName("openclaw-markdown-math")) {
-    const math = getRenderedMarkdownMathSource(leaf);
-    if (math && range.intersectsNode(leaf)) {
-      part.setEndBefore(leaf);
-      parts.push(readText(part), math.literal);
-      part.setStartAfter(leaf);
-    }
-  }
-  if (parts.length) {
-    part.setEnd(range.endContainer, range.endOffset);
-    parts.push(readText(part));
-    return parts;
-  }
-  return undefined;
-}
-
-/** Resolve the saved DOM text offsets without changing the transcript's text nodes. */
 export function resolveChatCommentAnchor(
   bubbles: Iterable<HTMLElement>,
   source: ChatSelectionSource,
@@ -60,15 +39,10 @@ export function resolveChatCommentAnchor(
     }
     offset = next;
   }
-  // Rendered selections include line breaks that DOM Range text can omit. Never
-  // pin a stale offset to different content after a message is replaced.
   if (!ended) {
     return null;
   }
-  const projected =
-    source.quoteText !== undefined
-      ? selectedMathParts(bubble, range, (part) => part.toString())?.join("")
-      : undefined;
+  const projected = source.quoteText !== undefined ? selectedMathParts(range)?.join("") : undefined;
   if ((projected ?? range.toString()).replace(/\s/gu, "") !== source.text.replace(/\s/gu, "")) {
     return null;
   }

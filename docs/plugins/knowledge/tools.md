@@ -12,18 +12,14 @@ Reference for the `knowledge_*` agent tools. Part of the
 [Knowledge plugin](/plugins/knowledge) guide.
 
 Every tool acts on the calling agent's effective store and authorized partition.
-Tools take no store, agent, path, or scope argument. The Control UI and the tools
-use the same typed service and access checks.
-When Knowledge is enabled, its declared tools are included in the built-in
-`coding` and `full` tool profiles. This does not enable other plugins or
-override explicit tool denies, narrower policies, or Knowledge store access.
+Tools take no store, agent, path, or scope argument. When Knowledge is enabled,
+its tools are included in the built-in `coding` and `full` tool profiles;
+explicit tool denies, narrower policies, and store access still apply.
 
 ## Agent response shapes
 
-Agent tools return what an agent needs and nothing more. Their inputs select
-which data to read, never how much of each record to show, so there is no
-"full" mode. The Control UI, operator inspection, and commands receive complete
-responses through their own operations.
+Agent tools return compact responses; there is no "full" mode. The Control UI
+and commands receive complete responses through their own operations.
 
 - **List rows** (connections, records, search, lookup, timeline) carry the
   record ID, revision, and the first 16 characters of its hash. Pages add title
@@ -33,24 +29,19 @@ responses through their own operations.
   `assertionOrigin` appear only when not `active` or `source`.
 - `knowledge_record`, `knowledge_records`, and `knowledge_connections` expose a
   known year, month, or day for a claim. Follow a search or lookup hit's ID
-  with `knowledge_record` for its occurrence. A standalone year or month
-  has no day to place on the occurrence timeline.
+  with `knowledge_record` for its occurrence.
 - **Single records** (`knowledge_record`) return the full hash, the body or claim
   text, aliases, tags, dependencies, non-empty domain fields, and linked pages.
 - **Write receipts** return the record `id`, new `revision` and full `hash`,
   and the `ontologyFingerprint` the next write needs. Pending or conflicted
-  receipts include `state` and `message`. A duplicate-only resume or historical
-  receipt-only recovery also includes them to explain the published outcome.
-  Changed `items`, `impact`, and a page `budget` appear when present.
+  receipts include `state` and `message`. Changed `items`, `impact`, and a page `budget` appear when present.
   `knowledge_mutation` returns the complete receipt.
 - `nextOffset` appears only while another page remains, and `snapshot` only
   when paging (including the last page); coverage appears only when incomplete.
 
 Every write fence (`expectedHash`) accepts the full hash or a lowercase prefix of
 at least 16 characters, so a list row's hash fences a write directly; the
-revision must still match. Shorter prefixes are rejected. The fence protects
-against concurrent and external edits to one record selected by ID, not against
-forged content, so 64 bits of the content hash are enough.
+revision must still match. Shorter prefixes are rejected.
 
 ## Ontology
 
@@ -71,9 +62,7 @@ forged content, so 64 bits of the content hash are enough.
 Definitions default to 10 per page; other views to 50. `limit` accepts 1–100.
 Follow `nextOffset` with unchanged view and filters, and compare fingerprints
 across definition pages. Source text offsets count UTF-16 code units (`maxChars`
-256–65,536). Pages preserve surrogate pairs and may stop one unit before the cap;
-use the returned `nextOffset`. An offset inside a surrogate pair is refused.
-Raw YAML is for debugging a manifest; normal authoring uses `definitions`.
+256–65,536); use the returned `nextOffset`. Raw YAML is for debugging a manifest; normal authoring uses `definitions`.
 See [Records and ontology](/plugins/knowledge/records-and-ontology).
 
 ## Reading records
@@ -96,15 +85,11 @@ page from an incomplete body. Evidence previews left out to fit are named in
 with `knowledge_verify` `expectedLinks` and list neighbors with
 `knowledge_connections`.
 
-Timeline summaries, claim cards, related statements, and evidence excerpts preserve
-UTF-16 surrogate pairs. A preview may stop one unit before its cap; later source
-lines do not fill that gap.
-
 `knowledge_evidence_read({id, path, sha256})` reads a retained source passage as
 UTF-8 text, with optional `startLine`/`endLine`. It returns the passage text and
 its line range, plus `nextCursor` while more remains; continue with the same id,
-path, and hash until no `nextCursor` is returned. `maxChars` is 256–3,000 (default 3,000). Each call
-re-authorizes and re-verifies the source. Binary sources use
+path, and hash until no `nextCursor` is returned. `maxChars` is 256–3,000
+(default 3,000). Binary sources use
 `knowledge_attachment`. A source aggregated from a related claim must be read
 through that claim's ID.
 
@@ -156,33 +141,52 @@ replacement of a matching superseded record, after direct matches, with `via`
 naming the earlier record. See
 [Retrieval and dates](/plugins/knowledge/retrieval#superseded-wording).
 
+Active results with an ontology include `expectedVaultId` and
+`expectedOntologyFingerprint` in `writeFences`. Each claim or relationship has
+a [correctionRef](/plugins/knowledge/corrections#correct-a-claim-or-relationship)
+for the current record, even when matched through `via`.
+
 For bodies over 64 KiB, search snippets are opening excerpts rather than
 located matches. Open the record to inspect content.
 
 ## Remembering claims
 
 `knowledge_remember` is the cheap path for discrete claims from a conversation.
-One call takes a short `attribution`, the supporting conversation `excerpt` (at
+One call takes an `attribution`, the supporting `excerpt` (at
 most 16 KiB), and 1–20 `items`. Each item has `text`, a claim `kind`, an
 optional `subject`, an optional `about`, an `origin` of `source` (default) or
 `user_belief`, and optional dates. Agent inference is rejected.
 
-Omit `requestId` for an ordinary new save, including a deliberate re-save after
-withdrawal. If a separate call in the original scope must recover the exact save when its reply
-is canceled or lost, generate and retain a fresh UUID before submitting it.
-Pass that UUID as `requestId` on the original call. When a Code Mode cell may run again,
-retain that UUID outside the cell and pass it on each execution. The cell can
-take a different branch and issue a new child tool call for the same save.
+For user quotes, pass the speaker’s name as `attribution` and copy their words
+from any message they sent during the current turn, including steering. When
+punctuation or spacing differs, Knowledge retains the original passage. Copy
+numbers and dates whole and as written: neither `$1200` nor `$1` matches
+`$1,200`. An item
+marked `user_belief` always needs the user's own words. Each accepted item keeps
+its supplied `text` as the claim body.
 
-A save can be published before cancellation suppresses its result. Redelivery
-of the original logical call in the same run reuses its ID. A new ordinary call
-without an ID gets its own ID even with identical input. To retry a known save, pass the original ID
-and identical input. If acceptance is uncertain, inspect
-that ID with `knowledge_mutation` in its original scope. A duplicate-only save
-has no changed files or record IDs in history, so its history entry cannot
-distinguish it from another duplicate-only save. If an identical retry reports
-a payload mismatch after an upgrade, use `knowledge_resume` with the known ID
-of the accepted request.
+For user-sourced claims, Knowledge refuses the whole save when an item directly
+reverses an unqualified English statement in its cited passage, such as “The pump
+is running” against “The pump is not running.” The refusal identifies the item so
+the caller can resubmit the supported claims. Qualified passages remain
+eligible. Role swaps, antonyms, and changed numbers fall outside this check.
+
+For a workspace file, pass `attribution: { filePath, start_line, end_line }`.
+One save retains the original, checks the excerpt against those inclusive lines,
+and credits the file on the claim and citation. You can supply `sha256` to pin
+a specific version. For an already retained file, use `{ source: evidence.source, start_line, end_line }`
+as the attribution. An accepted request replays its receipt even if the
+workspace file has since moved. Put separate claims supported by the same
+passage in `items`.
+
+Omit `requestId` for an ordinary new save, including a deliberate re-save after
+withdrawal. To be able to recover a save whose reply is canceled or lost,
+generate a fresh UUID, pass it as `requestId`, and keep it (outside the cell
+when a Code Mode cell may run again). To retry, pass the original ID and
+identical input. If acceptance is uncertain, inspect that ID with
+`knowledge_mutation` in its original scope. If an identical retry reports a
+payload mismatch after an upgrade, use `knowledge_resume` with the accepted
+request's ID.
 
 `about` is the saver's own description of what the claim concerns, such as
 `"bundled plugin hot reload, PR #180466"`. It needs no lookup and does not have
@@ -191,7 +195,7 @@ to match a page. It is stored on the claim as `subject_hint`.
 ```json
 {
   "attribution": "user in openclaw session 8f3a, 2026-10-19",
-  "excerpt": "User: use option B, it ships sooner.",
+  "excerpt": "Use option B, it ships sooner.",
   "items": [
     {
       "text": "Chose option B because it ships sooner.",
@@ -215,33 +219,13 @@ The server:
    false` turns this off for one item.
 3. Returns `duplicate` with the existing ID for an exact repeat: same normalized
    text, kind, linked subjects, assertion origin, occurrence/due/validity dates,
-   and commitment owner. Dates keep their original precision and explicit offset;
-   a date-only occurrence is not the same as a timestamp on that date. Different
-   dates or origins remain separate claims. Use `YYYY` or `YYYY-MM` when that
-   is the source's full precision. Knowledge stores the partial date in the
-   `period` field of a `claim_occurrence` block tagged `knowledge-occurrence-v1`.
-   An `originalPeriod` requires both the passage key (`citation`) and the excerpt
-   digest (`excerptSha256`). A date-only correction can preserve it when the original
-   passage is identifiable and the replacement retains it. Knowledge verifies
-   the stored digest against the cited passage before using it for a fresh save.
-   Read from explicit `offset: 0` when copying the authored claim body into a correction.
-   Knowledge retains a digest for a bounded excerpt, including when it occupies only part
-   of a transcript. A fresh save of that passage can match the corrected claim.
-   Multiple citations without an existing passage key do not identify which
-   one supplied the date.
-   A duplicate-only result without a receipt or returned request ID has no
-   journal entry for recovery. Repeating that call after a withdrawal can
-   create a new claim.
-   For an accepted batch containing a year or month, the SQLite mutation plan
-   stores each item's original subject and duplicate decision in `rememberPlan`.
-   An exact retry returns those decisions even after a later correction.
-   An older journal without these decisions returns the original receipt and
-   an empty `items` list. A fresh request compares its claims with current records.
-   A precise `occurred_at` or legacy `fields.occurred_at` takes precedence
-   over a partial period. Legacy years and months keep their precision in
-   record and verification results. Diagnostics flag a malformed tagged period
-   while preserving the claim. The occurrence timeline requires a known day or timestamp.
-   For partial periods, use `knowledge_records` without a date filter.
+   and commitment owner. Dates keep their original precision and offset; a
+   date-only occurrence is not the same as a timestamp on that date. Use `YYYY`
+   or `YYYY-MM` when that is the source's full precision. The occurrence
+   timeline requires a known day or timestamp; find partial periods with
+   `knowledge_records` without a date filter. A duplicate-only result without a
+   receipt has nothing to recover, so repeating it after a withdrawal can create
+   a new claim.
 4. Retains the excerpt as `artifacts/<requestId>/excerpt.txt` and cites it from
    every inserted claim.
 5. Publishes the inserted claims as one batch with one receipt.
@@ -265,8 +249,7 @@ resending it:
 - `start` is inclusive and `end` exclusive, in UTF-16 offsets over the full body
   (not frontmatter). Equal offsets insert; an empty replacement deletes. There is
   no fuzzy matching or rebasing.
-- Each call publishes a complete revision. Incremental appends are not a cheap
-  bulk upload; use attachments for long originals.
+- Each call publishes a complete revision; use attachments for long originals.
 
 A single body or replacement is limited to 48,000 characters. A complete record
 can grow to 5,000,000 UTF-8 bytes, but page bodies have a smaller
@@ -283,32 +266,24 @@ units, as `knowledge_record` windows do), not frontmatter.
 | Hub       | 12,000 characters: one default `knowledge_record` body read |
 | Any other | 24,000 characters: two default reads                        |
 
-A page's **degree** is the number of distinct current pages it links to or that
-link to it with wikilinks or Markdown links. Typed relationships and claims do
-not count: a hub is a page other prose routes through, not one with many facts.
-A page is a hub when all of these hold within its store partition:
+A page's **degree** is the number of distinct current pages linked to or from
+it with wikilinks or Markdown links; typed relationships and claims do not
+count. A page is a hub when, within its store partition, its degree is at or
+above `pageBudgets.hubPercentile` (default 90) among current pages, the
+partition has at least 20 current pages, and its degree is at least 10.
 
-- Its degree is at or above `pageBudgets.hubPercentile` (default 90, the top
-  tenth) among current pages, measured as the share of pages with a lower degree.
-- The partition has at least 20 current pages. Below that, one page spans five or
-  more percentile points.
-- Its degree is at least 10, so a small or sparsely linked vault has no hubs.
-
-The rule is the same for every page-body write: `knowledge_save_page` creates and
-edits, `knowledge_edit_body`, `knowledge_publish_batch` page items,
-`knowledge_merge` with a combined `body`, and the destination of
-`knowledge_extract_section`. It is checked once, against the same vault snapshot
-the publication is fenced on:
+The rule applies to every page-body write: `knowledge_save_page`,
+`knowledge_edit_body`, `knowledge_publish_batch` page items, `knowledge_merge`
+with a combined `body`, and the destination of `knowledge_extract_section`:
 
 - A write that makes a body **larger than before and larger than its budget** is
   rejected. Nothing is saved and no receipt is stored.
 - A write that keeps a body the same size or smaller always succeeds, even on a
-  page already over budget. Oversized pages can be cleaned up and corrected, but
-  never grow; no migration is needed.
+  page already over budget.
 - Claims, relationships, `knowledge_remember`, corrections, annotations,
-  withdrawals, undoing a merge, recall approval and evidence reconciliation
-  are never limited: none of them grows a page body. A fact can always be saved as
-  a claim when page prose is rejected.
+  withdrawals, undoing a merge, recall approval and evidence reconciliation are
+  never limited. A fact can always be saved as a claim when page prose is
+  rejected.
 - Markdown edited directly on disk is observed, not gated; the next tool write
   to that page follows the rule above.
 
@@ -355,15 +330,12 @@ single revision-fenced publication:
   `{id, expectedRevision, expectedHash}` of an existing page connected to the
   source by a body link (either way) or a typed relationship. The section is
   appended to an existing page's body.
-- The section moves verbatim. Links are read in the complete source and
-  destination pages. Relative inline Markdown links are rewritten for the
-  destination's directory, and only inside the parsed link: code, escaped text
-  and every other byte stay as written. Any link that would lead elsewhere in the
-  complete destination rejects the request: for example a reference-style link
-  whose definition stays on the source, or a destination that ends inside an open
-  code block. Write such links as inline or `[[id|label]]` links first. Source-page evidence whose quote, retained path or filename
-  appears in the section is copied to the destination; add more with
-  `evidence`. The source keeps all of its evidence.
+- The section moves verbatim. Relative inline Markdown links are rewritten for
+  the destination's directory. Any link that would lead elsewhere in the
+  destination rejects the request, for example a reference-style link whose
+  definition stays on the source; write such links as inline or `[[id|label]]`
+  links first. Source-page evidence that appears in the section is copied to the
+  destination; add more with `evidence`. The source keeps all of its evidence.
 - The source keeps the heading line, followed by `summary` and a link to the
   destination (`[[<id>|<title>]]`).
 - Claims the section links to that name the source page as an entity get the
@@ -371,10 +343,8 @@ single revision-fenced publication:
   including the source. Whether the source is still a subject is your call:
   remove it explicitly with `knowledge_annotate` `entities` when it is not.
   Claim text, evidence and lifecycle are unchanged.
-- Every changed record is validated together, and the destination is checked to
-  contain the section with the same link targets, before the publication is
-  accepted. Any failure leaves every file unchanged. The destination's own budget
-  applies. Previous revisions stay in history.
+- Any validation failure leaves every file unchanged. The destination's own
+  budget applies. Previous revisions stay in history.
 
 The receipt has `operation: "extract"`, `targetId` set to the source page, and
 `items` for the destination and the source.
@@ -387,8 +357,10 @@ Before authoring:
    ontology `fingerprint`. Resolve existing pages.
 2. Retain source bytes with `knowledge_attach`, or reuse evidence from an
    authorized record. Use only locators and quotes verified against the source.
-3. Publish with a new UUID per genuinely new write. Replay the exact request
-   and payload after an uncertain outcome.
+3. For `knowledge_create_claim`, omit `requestId` to get a generated UUID in the
+   receipt. For relationships, or when the receipt could be lost, supply a
+   fresh lowercase UUID on the first call and retry with the same ID and
+   identical input.
 
 ```json
 {
@@ -426,12 +398,10 @@ Before authoring:
   uncertainty, attribution confidence, continuity links, fixture classification,
   or extra evidence) without changing assertion text or lifecycle. Identity
   candidates are set only here; saves, creates, and batch items accept identity
-  `status` and `context`. `entities` and
-  `addEvidence` are top-level siblings beside `annotations`, not fields inside it.
-  Omit `annotations` for entity-only or evidence-only changes; `entities: []`
-  unlinks a claim. A call with no changes is rejected. Nested `entities` or
-  `addEvidence` are rejected with guidance naming the correct top-level fields;
-  the compact input hint also includes both fields within its size budget.
+  `status` and `context`. `entities` and `addEvidence` are top-level siblings
+  of `annotations`, not fields inside it. Omit `annotations` for entity-only or
+  evidence-only changes; `entities: []` unlinks a claim. A call with no changes
+  is rejected.
 - `knowledge_annotate` `aliases: { add, remove }` changes an active page's
   aliases while keeping its other aliases, title and body. Matching ignores case
   and Unicode form; an added alias equal to the title or an existing alias is
@@ -460,28 +430,17 @@ referenced by an authorized record, in chunks of at most 32 KiB decoded. Follow
 
 ## Receipts, history, and recovery
 
-An accepted publication has durable intent and recovery material. A request
-rejected before acceptance, including a stale revision or hash, creates no draft
-or receipt; read the current record, reconcile, and submit a new request.
+A request rejected before acceptance, including a stale revision or hash,
+creates no receipt; read the current record, reconcile, and submit a new
+request.
 
-- Published agent write receipts for a changed record normally omit `state`.
-  Resuming an all-duplicate save returns `state: "published"`, an explanation,
-  empty `id` and `hash`, and revision zero. A legacy batch receipt identifies
-  the claims it inserted. An explicit retry matching those claims returns the
-  published receipt with an empty per-item list. If a legacy batch is still
-  pending, use `knowledge_resume` with its original ID to finish that publication.
-  The batch cannot establish which subject the caller supplied. Use the same
-  receipt recovery when a published batch has no entry for a submitted claim.
-- When a remember batch inserts claims, its publication journal covers the shared
-  excerpt and its source descriptor alongside the claim files. The journal
-  keeps the excerpt bytes until publication succeeds. The Git outbox retains the exact
-  bytes until the checkpoint commits. Retrying an upload that a previous writer
-  accepted before the claim batch requires the same attribution and excerpt. The published receipt
-  identifies the claims, which cite the retained excerpt. An all-duplicate
-  batch saves no excerpt.
-- Agent write receipts include
-  `git: {state, message}` only when the local Git checkpoint is `pending` or
-  `unavailable`. A `published` receipt is a successful save even then.
+- Published agent write receipts normally omit `state`. Resuming an
+  all-duplicate save returns `state: "published"`, an explanation, empty `id`
+  and `hash`, and revision zero. If a batch is still pending, use
+  `knowledge_resume` with its original ID to finish it.
+- Agent write receipts include `git: {state, message}` only when the local Git
+  checkpoint is `pending` or `unavailable`. A `published` receipt is a
+  successful save even then.
 - A complete receipt (`knowledge_mutation`, `knowledge_history`) also has
   `requestId`, `path`, `at`, the Git commit, and `indexed: false`, which
   means keyword indexing is pending until the next search.
@@ -503,10 +462,7 @@ or receipt; read the current record, reconcile, and submit a new request.
 
 ## Live state
 
-The Control UI subscribes to change events that contain no record data or
-paths. Filesystem watches coalesce hints; authorized scans do the reconciliation
-and Git checkpointing. Reconnect, manual refresh, and a 30-second fallback on a
-visible page request fresh snapshots. Open views coalesce hints into one
-refresh per 750 ms quiet period, at most 3 seconds after the first hint.
-Status reports the private-partition watcher as `live`: `watching`,
-`unavailable`, or `stopped`. Conversation partitions reconcile on demand.
+The Control UI refreshes on change events, reconnect, manual refresh, and every
+30 seconds on a visible page. Status reports the private-partition watcher as
+`live`: `watching`, `unavailable`, or `stopped`. Conversation partitions
+reconcile on demand.

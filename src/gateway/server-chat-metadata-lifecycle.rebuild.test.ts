@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   cleanupPreparedModelRuntimeHarness,
@@ -73,7 +72,6 @@ it("retains unchanged providers during discovery and immediately applies auth an
     sidecars.publish,
   );
   const read = async () => {
-    // The replacement below never settles; a read that waits on it fails this budget.
     let timer: NodeJS.Timeout | undefined;
     const budget = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("models.list waited for the rebuild")), 1_000);

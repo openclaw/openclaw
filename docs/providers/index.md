@@ -22,6 +22,9 @@ Looking for chat channel docs (WhatsApp/Telegram/Discord/Slack/Mattermost (plugi
 }
 ```
 
+Hosted providers with an OpenAI-compatible API share one setup flow: see
+[OpenAI-compatible providers](/providers/openai-compatible).
+
 ## Provider docs
 
 - [Abliteration](/providers/abliteration)
@@ -49,6 +52,7 @@ Looking for chat channel docs (WhatsApp/Telegram/Discord/Slack/Mattermost (plugi
 - [GitHub Copilot](/providers/github-copilot)
 - [GMI Cloud](/providers/gmi)
 - [Google (Gemini)](/providers/google)
+- [Google AI Ultra plan](/providers/google-ai-ultra-plan)
 - [Gradium](/providers/gradium)
 - [Groq (LPU inference)](/providers/groq)
 - [Hugging Face (Inference)](/providers/huggingface)
@@ -71,6 +75,7 @@ Looking for chat channel docs (WhatsApp/Telegram/Discord/Slack/Mattermost (plugi
 - [Ollama (cloud + local models)](/providers/ollama)
 - [Ollama Cloud](/providers/ollama-cloud)
 - [oMLX (local Apple Silicon models)](/providers/omlx)
+- [omp pass](/providers/stencil)
 - [OpenAI (API + Codex)](/providers/openai)
 - [OpenCode](/providers/opencode)
 - [OpenCode Go](/providers/opencode-go)

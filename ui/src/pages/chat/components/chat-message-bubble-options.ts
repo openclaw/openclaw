@@ -19,7 +19,6 @@ import type { ToolRenderOptions } from "./chat-tool-render-model.ts";
 
 export type ActivityOperationGroup = Omit<ToolCallGroup<ToolCard>, "children"> & {
   children: ActivityOperationGroup[];
-  /** Recorded execution containers, available only in the operation inspector. */
   executionCards?: readonly ToolCard[];
 };
 
@@ -39,8 +38,8 @@ export type ActivityOperationProps = {
 };
 
 export type MessageRenderOptions = {
+  pendingDelivery?: boolean;
   skillCommands?: readonly SlashCommandDef[];
-  /** Links a handoff's child sessions; absent where this pane cannot open sessions. */
   handoffSessionLinks?: import("../chat-subagent-wait.ts").HandoffSessionLinks;
   onOpenReply?: (replyToId: string) => void;
   replyNavigationId?: string | null;
@@ -55,7 +54,8 @@ export type MessageRenderOptions = {
   asyncQuestions?: AsyncQuestionPresentation;
   mediaOwner?: object;
   toolMessageSource?: ChatToolMessageSource;
-  /** Saved transcript text can render before live resource admission. */
+  retainGroupedToolOutput?: ToolRenderOptions["retainGroupedToolOutput"];
+  contextGrowth?: ToolRenderOptions["contextGrowth"];
   mediaReadAllowed?: boolean;
   canvasPluginSurfaceUrl?: string | null;
   resourceBasePath?: string;
@@ -82,12 +82,10 @@ export type GroupedMessageOptions = MessageRenderOptions & {
   isStreaming: boolean;
   isForwarded?: boolean;
   forwardedDescription?: { text: string; disclosureId: string };
-  /** Search reveals matching transcript text inside disclosures. */
   searchResult?: boolean;
   transcriptVisible?: PresentationValue;
   showReasoning: boolean;
   bubbleMode?: boolean;
-  /** First visible message of the containing group/frame; null means none. */
   firstBubbleKey?: string | null;
   showToolCalls?: boolean;
   inlineCommands?: InlineCommandPresentation;
@@ -105,6 +103,5 @@ export type GroupedMessageOptions = MessageRenderOptions & {
   fileLinkSessionKey?: string;
   avatar?: () => JSX.Element;
   entryId?: string;
-  /** This message's own "Replying to" line, drawn inside the bubble. */
   replyLine?: ReplyLine;
 };

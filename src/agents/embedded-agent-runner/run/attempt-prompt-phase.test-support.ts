@@ -14,6 +14,7 @@ import type {
 import type { prepareEmbeddedAttemptPromptPreflight } from "./attempt-prompt-preflight.js";
 import type { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import type { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
+import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   applyPromptToolsAllow: vi.fn(),
@@ -48,7 +49,8 @@ vi.mock("./attempt-prompt-build.js", () => ({
   prepareEmbeddedAttemptPromptAssembly: mocks.preparePromptAssembly,
   prepareEmbeddedAttemptPromptContext: mocks.preparePromptContext,
 }));
-vi.mock("./attempt-prompt-submit.js", () => ({
+vi.mock("./attempt-prompt-submit.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attempt-prompt-submit.js")>()),
   handleEmbeddedAttemptPromptError: mocks.handlePromptError,
   submitEmbeddedAttemptPrompt: mocks.submitPrompt,
 }));
@@ -228,6 +230,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
     },
     diagnostics: { diagnosticTrace: {}, runTrace: {} },
     prepared: {
+      bootstrap: createEmptyPromptBootstrap(),
       bundleTools: {},
       sessionRuntime: {
         agentSession: {
@@ -256,7 +259,10 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         },
         cacheTrace: null,
         contextGuards: {
-          observeRequestPressure: vi.fn(async () => 0),
+          observeRequestPressure: vi.fn(async () => ({
+            estimatedPromptTokens: 0,
+            source: "transcript_estimate",
+          })),
         },
         preparedUserTurnMessage: {
           ...makeUserMessage("hello", 100),
@@ -267,14 +273,17 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         state: sessionRuntimeState,
         toolResultPromptProjectionState: {},
         trajectoryRecorder: null,
-        transcriptPolicy: { appendOnlyRuntimeContext: true },
+        transcriptPolicy: {},
         transport: {
           effectiveAgentTransport: "sse",
           effectiveExtraParams: {},
           streamStrategy: "default",
         },
       },
-      systemPrompt: { runtimeInfo: { model: "model-1" } },
+      systemPrompt: {
+        runtimeInfo: { model: "model-1" },
+        promptCapabilityToolNames: new Set(["read"]),
+      },
       toolCatalog: {
         toolSearch: { compacted: false },
         toolSearchRunPlan: { capabilityToolNames: new Set(["read"]) },
@@ -283,6 +292,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         current: {
           activeToolNames: ["read"],
           callableToolNames: ["read"],
+          getPluginToolRoutes: () => new Map(),
           effectiveTools: [{ name: "read" }],
           uncompactedEffectiveTools: [{ name: "read" }],
           tools: [{ name: "read" }],

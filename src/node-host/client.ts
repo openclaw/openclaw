@@ -3,7 +3,6 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import type { GatewayClient } from "../gateway/client.js";
 import type { NodeInvokeRequestPayload } from "./invoke-types.js";
 
-/** Gateway request surface and bound replies used by the node-host runtime. */
 export type NodeHostClient = Pick<GatewayClient, "request"> & {
   readonly serverCapabilities?: ReadonlySet<string>;
 };
@@ -30,9 +29,7 @@ export function createNodeInvokeResponder(client: NodeHostClient, frame: NodeInv
             }
           : {}),
       });
-    } catch {
-      // Node invoke responses are best-effort.
-    }
+    } catch {}
   };
   const error = async (code: string, message: string) =>
     await send({ ok: false, error: { code, message } });

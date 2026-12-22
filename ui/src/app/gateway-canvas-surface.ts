@@ -48,8 +48,6 @@ export function createGatewayCanvasSurfaceLease(
     canvasSurfaceLeaseGeneration += 1;
     canvasSurfaceLeaseClient = nextClient;
     canRefresh = hasOperatorReadAccess(auth);
-    // Rotation keeps mounted frames; a new hello starts a connection and must
-    // re-key them before the synchronously published URL can render.
     bumpCanvasWidgetFrameConnectionGeneration();
     return canvasSurfaceLeaseGeneration;
   };
@@ -71,10 +69,7 @@ export function createGatewayCanvasSurfaceLease(
           lease.start(helloUrl);
         }
       })
-      .catch(() => {
-        // main.ts owns lazy-chunk fetch recovery through the Vite preload-error
-        // listener; retrying the same module URL cannot escape its cached failure.
-      });
+      .catch(() => {});
   };
   const stopCanvasSurfaceLease = () => {
     if (!canvasSurfaceLeaseClient) {
@@ -83,8 +78,6 @@ export function createGatewayCanvasSurfaceLease(
     canvasSurfaceLeaseGeneration += 1;
     canvasSurfaceLeaseClient = null;
     canvasSurfaceLease?.stop();
-    // Disconnect invalidates every capability URL, including those held by a
-    // frame that remounts after the socket closes.
     bumpCanvasWidgetFrameConnectionGeneration();
   };
   return {

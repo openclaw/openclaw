@@ -1,8 +1,3 @@
-/**
- * Encodes terminal key, hex, literal, and paste inputs into PTY byte
- * sequences. The encoder handles xterm modifiers and DECCKM application
- * cursor mode.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const ESC = "\x1b";
@@ -19,7 +14,6 @@ type Modifiers = {
   shift: boolean;
 };
 
-/** SS3 sequences for DECCKM application cursor key mode (smkx). */
 const DECCKM_SS3_KEYS: Record<string, string> = {
   up: `${ESC}OA`,
   down: `${ESC}OB`,
@@ -135,7 +129,6 @@ export function encodeKeySequence(
   const keys = request.keys
     ?.map((token) => encodeKeyToken(token, warnings, cursorKeyMode, terminalName))
     .join("");
-  // Hex values are already bytes; only text fragments pass through UTF-8 encoding.
   const data = Buffer.concat([
     Buffer.from(request.literal ?? ""),
     Buffer.from(hexBytes),
@@ -177,12 +170,10 @@ function encodeKeyToken(
     return `${ESC}[Z`;
   }
 
-  // DECCKM only changes unmodified cursor keys; modified keys use xterm modifier scheme.
   if (modifiableNamedKeys.has(baseLower) && !hasAnyModifier(parsed.mods)) {
-    // Screen advertises the same Home/End keys in both cursor modes.
     if (
       (baseLower === "home" || baseLower === "end") &&
-      /^screen(?:[.-]|$)/.test(terminalName ?? "")
+      /^(?:screen|tmux)(?:[.-]|$)/.test(terminalName ?? "")
     ) {
       return baseLower === "home" ? `${ESC}[1~` : `${ESC}[4~`;
     }
@@ -257,6 +248,10 @@ function toCtrlChar(char: string): string | null {
     return "\x00";
   }
   const code = char.toUpperCase().charCodeAt(0);
+  // tmux maps Ctrl+3 through Ctrl+7 to 0x1b through 0x1f.
+  if (char >= "3" && char <= "7") {
+    return String.fromCharCode(code - 0x18);
+  }
   if (code >= 64 && code <= 95) {
     return String.fromCharCode(code & 0x1f);
   }

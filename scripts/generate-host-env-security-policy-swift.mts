@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Generates Swift constants for the host environment security policy.
 import fs from "node:fs";
 import path from "node:path";
 import { loadHostEnvSecurityPolicy } from "../src/infra/host-env-security-policy.js";

@@ -33,7 +33,6 @@ const requestSchema = z.union(
         kind: z.enum(["app", "plugin", "skill"]).optional(),
       })
       .strict(),
-    // npm caps package names at 214 characters.
     z.object({ plugin: z.string().trim().min(1).max(214) }).strict(),
   ],
   {
@@ -42,7 +41,6 @@ const requestSchema = z.union(
   },
 );
 
-// Search ranks descriptions too. Inspect a page of candidates before applying the chat card cap.
 const APP_TITLE_SEARCH_LIMIT = 20;
 
 function pluginCards(
@@ -78,12 +76,11 @@ export async function resolveClawHubRecommendations(params: {
   const request = requestSchema.parse(params.request);
   const unavailable = {
     cards: [],
-    text: "ClawHub recommendations are unavailable right now, so I could not verify a matching capability or its installation status. Please try again.",
+    text: "ClawHub recommendations are unavailable. OpenClaw couldn’t verify any matches or their installation status. Try again.",
   };
   let cards: ClawHubRecommendation[] = [];
   let appReplyText: string | undefined;
   if ("plugin" in request) {
-    // The plugin detail route answers 404 for unknown names and for packages that are not plugins.
     const found = await Promise.all([
       fetchClawHubPluginDetail({ packageName: request.plugin }),
       listManagedPlugins({ config: params.config }),
@@ -112,9 +109,8 @@ export async function resolveClawHubRecommendations(params: {
       return unavailable;
     }
     const [catalog, local] = found;
-    // The registry resolves aliases for this request and returns at most one app.
-    const connection = catalog.connections?.[0];
-    const appName = request.kind === "app" ? (connection?.app.name ?? query) : undefined;
+    const appName =
+      request.kind === "app" ? (catalog.connections?.[0]?.app.name ?? query) : undefined;
     const title =
       appName &&
       new RegExp(
@@ -127,7 +123,6 @@ export async function resolveClawHubRecommendations(params: {
           (item) =>
             item.isOfficial &&
             (!title ||
-              // With no published title ClawHub sends the literal package name as displayName.
               (item.displayName !== item.packageName &&
                 title.test(normalizedAppName(item.displayName)))),
         )
@@ -135,44 +130,11 @@ export async function resolveClawHubRecommendations(params: {
       local,
     );
     if (appName && !cards.length) {
-      // The detail reader verifies the requested package identity and installable family.
-      const details = await Promise.allSettled(
-        (connection?.connectors ?? []).map(({ packageName }) =>
-          fetchClawHubPluginDetail({ packageName }),
-        ),
-      );
-      const incomplete =
-        catalog.connectionsIncomplete || details.some((detail) => detail.status === "rejected");
-      const connectors = pluginCards(
-        details.flatMap((detail) =>
-          detail.status === "fulfilled" && detail.value.isOfficial ? [detail.value] : [],
-        ),
-        local,
-      );
-      cards = connectors.filter((card) => !card.installed).slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
-      const installed = connectors.filter((card) => card.installed);
       const searched =
         catalog.items.length >= APP_TITLE_SEARCH_LIMIT
           ? ` in the first ${APP_TITLE_SEARCH_LIMIT} results`
           : "";
-      const notes = [`No official plugin with “${appName}” in its title was returned${searched}.`];
-      if (cards.length) {
-        const names = new Intl.ListFormat("en").format(cards.map((card) => card.name));
-        notes.push(
-          `${names} can connect ${appName}. Install ${cards.length === 1 ? "it" : "one of these connectors"} to continue.`,
-        );
-      } else if (installed.length) {
-        const names = new Intl.ListFormat("en").format(installed.map((card) => card.name));
-        notes.push(
-          `${names} ${installed.length === 1 ? "is" : "are"} already installed and can connect ${appName}.`,
-        );
-      } else if (catalog.connections && !incomplete) {
-        notes.push("No verified connector was returned.");
-      }
-      if (incomplete) {
-        notes.push("ClawHub could not check all app connections; try again.");
-      }
-      appReplyText = notes.join(" ");
+      appReplyText = `No official plugin with “${appName}” in its title was returned${searched}. Search by capability instead, or name the exact plugin package.`;
     }
   }
   if (

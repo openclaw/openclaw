@@ -1,5 +1,7 @@
-// Bench Test Changed tests cover bench test changed script behavior.
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   formatRss,
@@ -7,19 +9,96 @@ import {
   parseMaxRssBytes,
   resolveBenchRssResult,
 } from "../../scripts/bench-test-changed.mts";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { createScriptTestHarness } from "./test-helpers.js";
 
-function runBenchTestChanged(args: string[]) {
+const { createTempDir } = createScriptTestHarness();
+
+function runBenchTestChanged(args: string[], env = process.env) {
   return spawnSync(
     process.execPath,
     ["--import", "tsx", "scripts/bench-test-changed.mts", ...args],
     {
       cwd: process.cwd(),
       encoding: "utf8",
+      env,
     },
   );
 }
 
 describe("bench-test-changed script", () => {
+  it.each([
+    { mode: "worktree", consumer: true },
+    { mode: "ref", consumer: true },
+    { mode: "worktree", consumer: false },
+  ])("benchmarks source changes in $mode mode with consumer=$consumer", ({ mode, consumer }) => {
+    const root = createTempDir("openclaw-changed-bench-");
+    const env = createNestedGitEnv();
+    const git = (...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args],
+        { cwd: root, env, stdio: "pipe" },
+      );
+    fs.mkdirSync(path.join(root, "src"));
+    fs.mkdirSync(path.join(root, "scripts"));
+    fs.mkdirSync(path.join(root, "node_modules"));
+    fs.symlinkSync(
+      path.dirname(fileURLToPath(import.meta.resolve("tsx/package.json"))),
+      path.join(root, "node_modules/tsx"),
+      "junction",
+    );
+    fs.writeFileSync(path.join(root, ".gitignore"), "node_modules/\n");
+    fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}\n');
+    fs.writeFileSync(
+      path.join(root, "vitest.config.ts"),
+      'export default { test: { globals: true, include: ["src/**/*.test.ts"], maxWorkers: 1 } };\n',
+    );
+    // Isolate the root baseline: routing is a separate owner, but Vitest selection is real.
+    fs.writeFileSync(path.join(root, "scripts/test-projects.mts"), "export {};\n");
+    const vitestCli = path.join(
+      path.dirname(fileURLToPath(import.meta.resolve("vitest/package.json"))),
+      "vitest.mjs",
+    );
+    fs.writeFileSync(
+      path.join(root, "scripts/run-vitest.mjs"),
+      `await import(${JSON.stringify(pathToFileURL(vitestCli).href)});\n`,
+    );
+    const source = path.join(root, "src/value.ts");
+    fs.writeFileSync(source, "export const value = 42;\n");
+    const receipt = path.join(root, "executed.txt");
+    if (consumer) {
+      fs.writeFileSync(
+        path.join(root, "src/value.test.ts"),
+        [
+          'import fs from "node:fs";',
+          'import { value } from "./value.ts";',
+          'test("source consumer", () => { expect(value).toBe(42); fs.writeFileSync("executed.txt", String(value)); });',
+        ].join("\n"),
+      );
+    }
+    git("init", "--quiet");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "fixture");
+    fs.appendFileSync(source, "\n");
+    if (mode === "ref") {
+      git("commit", "--quiet", "-am", "source change");
+    }
+    const result = runBenchTestChanged(
+      ["--cwd", root, "--no-rss", ...(mode === "worktree" ? ["--worktree"] : ["--ref", "HEAD^"])],
+      env,
+    );
+    expect(result.status, result.stderr).toBe(consumer ? 0 : 1);
+    if (consumer) {
+      expect(fs.readFileSync(receipt, "utf8")).toBe("42");
+      expect(result.stdout).toContain("[bench-test-changed] delta wall=");
+    } else {
+      expect(fs.existsSync(receipt)).toBe(false);
+      expect(result.stderr).toContain("No test files found");
+      expect(result.stdout).not.toContain("[bench-test-changed] delta wall=");
+    }
+  });
+
   it("formats macOS time RSS bytes as MiB", () => {
     expect(parseMaxRssBytes("  2097152  maximum resident set size\n")).toBe(2_097_152);
     expect(parseMaxRssBytes("  2097152kb  maximum resident set size\n")).toBeNull();

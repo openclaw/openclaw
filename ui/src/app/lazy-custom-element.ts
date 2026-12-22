@@ -1,6 +1,5 @@
 const pendingLoads = new Map<string, Promise<void>>();
 
-/** Load a custom-element module once and verify that it registered its tag. */
 export function ensureCustomElementDefined(
   tagName: string,
   loadModule: () => Promise<unknown>,

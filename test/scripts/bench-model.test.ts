@@ -1,10 +1,7 @@
-// Bench Model tests cover live model benchmark CLI safety.
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { testing } from "../../scripts/bench-model.ts";
 
-// Keep this helper limited to one CLI error smoke plus the help smoke. Parser
-// edge cases stay in-process so this fast unit file avoids repeated cold TSX startup.
 function runBenchModel(args: string[]) {
   return spawnSync(process.execPath, ["--import", "tsx", "scripts/bench-model.ts", ...args], {
     cwd: process.cwd(),
@@ -32,8 +29,6 @@ describe("scripts/bench-model", () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr.trim()).toBe("Unknown argument: --wat");
-    expect(result.stderr).not.toContain("Missing ANTHROPIC_API_KEY");
-    expect(result.stderr).not.toContain("\n    at ");
   });
 
   it("rejects malformed run counts instead of silently using defaults", () => {

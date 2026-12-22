@@ -364,7 +364,7 @@ class ChatControllerStreamReplayTest {
             .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, null)
             .items
             .filterIsInstance<ChatTimelineItem.ToolActivity>()
-            .associate { it.disclosureKey to it.tools.map { tool -> tool.toolCallId } }
+            .associate { it.disclosureKey to it.tools.map { it.activity }.map { tool -> tool.toolCallId } }
         val expected = mapOf("z-original:user" to listOf("original-tool"), "a-followup:user" to listOf("followup-tool"))
         val followup = async { send("a-followup") }
         try {
@@ -843,6 +843,33 @@ class ChatControllerStreamReplayTest {
     assertEquals(listOf("user" to "failed send"), transcript(controller))
     assertEquals(expectedError, controller.errorText.value)
   }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun lateSideAnswerSettlesTheParkedSendWithoutHistory() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondChatSend(status = "started")
+      val controller = loadController(gateway)
+      assertTrue(controller.sendMessageAwaitAcceptance("/btw what changed?", "off", emptyList()))
+      val runId = requireNotNull(gateway.lastRunId)
+      advanceTimeBy(120_001)
+      runCurrent()
+      assertEquals(
+        ChatOutboxStatus.Failed,
+        controller.outboxItems.value
+          .single()
+          .status,
+      )
+
+      controller.handleGatewayEvent("chat.side_result", """{"kind":"btw","sessionKey":"main","runId":"$runId","text":"The build passed."}""")
+      controller.handleGatewayEvent("chat", chatTerminalPayload("main", runId, seq = 2))
+      runCurrent()
+      val question = controller.messages.value.single()
+      assertEquals("The build passed.", controller.sideAnswers.value[question.id])
+      assertTrue(controller.outboxItems.value.isEmpty())
+      assertNull(controller.errorText.value)
+    }
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)

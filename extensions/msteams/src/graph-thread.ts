@@ -1,4 +1,4 @@
-import { fetchAllGraphPages, fetchGraphJson } from "./graph.js";
+import { fetchAllGraphPages, fetchGraphJson, type MSTeamsGraphToken } from "./graph.js";
 import { htmlToPlainText } from "./inbound.js";
 import type { MSTeamsRequestDeadline } from "./request-timeout.js";
 
@@ -12,7 +12,6 @@ export type GraphThreadMessage = {
   createdDateTime?: string;
 };
 
-/** Keep inbound thread enrichment bounded while still reaching recent replies. */
 const MAX_REPLY_PAGES = 50;
 
 function compareThreadMessagesChronologically(
@@ -23,20 +22,12 @@ function compareThreadMessagesChronologically(
   return timeDelta || (a.id ?? "").localeCompare(b.id ?? "");
 }
 
-/**
- * Strip HTML tags from Teams message content, preserving @mention display names.
- * Teams wraps mentions in <at>Name</at> tags.
- */
 export function stripHtmlFromTeamsMessage(html: string): string {
   return htmlToPlainText(html.replace(/<at[^>]*>(.*?)<\/at>/gi, "@$1"));
 }
 
-/**
- * Fetch a single channel message (the parent/root of a thread).
- * Returns undefined on error so callers can degrade gracefully.
- */
 export async function fetchChannelMessage(
-  token: string,
+  token: MSTeamsGraphToken,
   groupId: string,
   channelId: string,
   messageId: string,
@@ -54,25 +45,12 @@ export async function fetchChannelMessage(
   }
 }
 
-/**
- * Fetch a single chat message's full text via Graph and return plain text.
- *
- * Used to recover the complete quoted message for Teams quote replies: the
- * inbound blockquote only carries a Teams-truncated `preview` snippet. The
- * app-only `GET /chats/{chatId}/messages/{messageId}` endpoint IS permitted
- * with the `Chat.Read.All` application permission.
- *
- * Returns undefined on any failure so callers degrade to the truncated preview.
- */
 export async function fetchChatMessageText(
-  token: string,
+  token: MSTeamsGraphToken,
   chatId: string,
   messageId: string,
   deadline?: MSTeamsRequestDeadline,
 ): Promise<string | undefined> {
-  // The get-chatMessage endpoint does not support OData query params (e.g.
-  // `$select`); tenants that enforce the documented contract reject the request,
-  // which would silently fall back to the truncated preview. Request it plainly.
   const path = `/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`;
   try {
     const msg = await fetchGraphJson<GraphThreadMessage>({
@@ -88,14 +66,8 @@ export async function fetchChatMessageText(
   }
 }
 
-/**
- * Fetch thread replies for a channel message, ordered chronologically.
- *
- * Graph caps each replies page at 50 and does not support `$orderby`. Follow
- * `@odata.nextLink`, then return the newest bounded window in chronological order.
- */
 export async function fetchThreadReplies(
-  token: string,
+  token: MSTeamsGraphToken,
   groupId: string,
   channelId: string,
   messageId: string,
@@ -115,8 +87,6 @@ export async function fetchThreadReplies(
   if (items.length <= 50) {
     return items;
   }
-  // Once trimming is required, an incomplete timestamp set cannot identify the newest
-  // window safely; do not present an oldest or arrival-order prefix as current context.
   const hasCompleteTimestamps = items.every((item) =>
     Number.isFinite(Date.parse(item.createdDateTime ?? "")),
   );

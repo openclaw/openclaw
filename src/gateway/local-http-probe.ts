@@ -8,8 +8,6 @@ import { registerManagedProxyGatewayLoopbackBypass } from "../infra/net/proxy/pr
 
 const GATEWAY_HTTP_PROBE_MAX_RESPONSE_CHARS = 64 * 1024;
 const directHttpAgent = new HttpAgent({ keepAlive: false });
-// Do not reuse sockets or TLS sessions: certificate renewal must expose the
-// listener's current certificate to the pin check on every local probe.
 const directHttpsAgent = new HttpsAgent({ keepAlive: false, maxCachedSessions: 0 });
 
 type GatewayHttpProbeResponse = {
@@ -80,12 +78,8 @@ async function requestGatewayLocalHttpProbe(params: {
         port: params.port,
         path: params.pathname,
         method: "GET",
-        // agent:false reconstructs the global agent without its required proxy
-        // options. Select an explicit agent without overriding loopback policy.
         agent: proxyAgent ?? (pins ? directHttpsAgent : directHttpAgent),
         ...(params.signal ? { signal: params.signal } : {}),
-        // Self-signed local Gateway certificates are trusted only by the exact
-        // configured pin below; never accept them on ordinary HTTPS requests.
         ...(pins ? { rejectUnauthorized: false } : {}),
       },
       (res) => {
@@ -147,7 +141,6 @@ export function createConfiguredGatewayLocalProbe(
   const tlsConfig = config.gateway?.tls;
   let inspection: Promise<string | undefined> | undefined;
   let verified: { fingerprint: string; endpoint: string } | undefined;
-  // Health and readiness probes share their pending public-certificate read.
   const inspectCertificate = () =>
     (inspection ??= import("../infra/tls/gateway.js")
       .then(async ({ inspectGatewayTlsCertificate }) => {
@@ -166,8 +159,6 @@ export function createConfiguredGatewayLocalProbe(
     if (tlsConfig?.enabled === true) {
       const candidate = await inspectCertificate();
       params.signal?.throwIfAborted();
-      // Files may precede listener acceptance. Retain only this endpoint's last
-      // verified serving pin while a replacement is incomplete or reload is off.
       tlsFingerprints = [
         ...(candidate ? [candidate] : []),
         ...(previous?.endpoint === endpoint ? [previous.fingerprint] : []),

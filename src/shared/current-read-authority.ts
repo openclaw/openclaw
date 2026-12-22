@@ -9,7 +9,6 @@ export function canYieldCurrentReadAuthority(): boolean {
   return syncOnlyAuthorityDepth === 0;
 }
 
-/** Begin private preparation in the same synchronous frame as the refreshed authority. */
 export async function withCurrentReadAuthority<T>(
   authority: CurrentReadAuthority | undefined,
   consume: () => T,
@@ -30,7 +29,6 @@ export async function withCurrentReadAuthority<T>(
   return await (authority?.withCurrent ? authority.withCurrent(read) : read());
 }
 
-/** Keep the first failure while joining every preparation already started by the caller. */
 export async function settleCurrentReadPreparations<T extends readonly unknown[]>(
   preparations: T,
 ): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }> {

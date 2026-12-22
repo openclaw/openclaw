@@ -23,7 +23,6 @@ function createGatewayToolConnectionFixture(
     connectParams,
     reconnectBackoff: { initialMs: 1, maxMs: 1, factor: 1, jitter: 0 },
     createSocket: () => {
-      // ws exposes its unconnected server constructor at runtime, but its types expose clients only.
       const socket: unknown = Reflect.construct(WebSocket, [null, undefined, {}]);
       if (!(socket instanceof WebSocket)) {
         throw new Error("Expected a WebSocket fixture");
