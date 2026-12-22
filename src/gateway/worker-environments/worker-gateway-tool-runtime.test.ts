@@ -12,6 +12,10 @@ import {
 import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { PlacedSessionsSpawnSchema } from "../../../packages/gateway-protocol/src/schema/worker-session-tools.js";
 import { validateWorkerGatewayToolResponseFrame } from "../../../packages/gateway-protocol/src/worker-response-validators.js";
+import {
+  isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
+} from "../../agents/agent-tool-availability.js";
 import { bindAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
 import {
   buildBlockedToolResult,
@@ -138,6 +142,21 @@ function request(
   const { generation } = surface;
   return { generation, toolId: entry.id, toolCallId: call, arguments: { value: "input" } };
 }
+
+it("preserves unavailable definitions without advertising them as callable", async () => {
+  const { runtime } = await issued([markAgentToolExecutionUnavailable(tool()), tool("ready")]);
+  const before = await runtime.getPromptProjection(identity);
+  expect(before.tools.map(({ name }) => name)).toEqual(["remote", "ready"]);
+  expect(before.tools.filter(isAgentToolExecutionAvailable).map(({ name }) => name)).toEqual([
+    "ready",
+  ]);
+  expect(runtime.applyPromptToolsAllow()).toEqual(["ready"]);
+  expect(runtime.applyPromptToolsAllow(["remote", "ready"])).toEqual(["ready"]);
+  expect(runtime.applyPromptToolsAllow([])).toEqual([]);
+  expect(runtime.applyPromptToolsAllow(["ready"])).toEqual([]);
+  expect((await runtime.getPromptProjection(identity)).tools).toHaveLength(0);
+  expect(before.tools.filter(isAgentToolExecutionAvailable)).toHaveLength(1);
+});
 
 it("enforces the deployment action policy when dispatching an issued worker handle", async () => {
   const config: OpenClawConfig = {

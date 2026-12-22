@@ -105,9 +105,9 @@ export async function prepareWorkerTurnPrompt(params: {
     preparedModelRuntime,
   };
   const isRawModelRun = turn.modelRun === true || turn.promptMode === "none";
-  const capabilityToolNames = new Set(
-    params.surface.tools.map(({ definition }) => definition.name),
-  );
+  // The surface retains gated definitions for prefix stability. Only issued, callable
+  // handles can inform bootstrap, the context engine and capability guidance.
+  const capabilityToolNames = new Set(params.toolRuntime.applyPromptToolsAllow());
   const setup = {
     sessionAgentId: agentId,
     resolvedWorkspace: turn.workspaceDir,

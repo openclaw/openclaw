@@ -5,6 +5,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
+import { gateAgentToolExecution } from "../../agents/agent-tool-availability.js";
 import { bindAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
 import { createContextEngineLogicalTurnLease } from "../../agents/harness/context-engine-logical-turn.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
@@ -13,6 +14,7 @@ import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
 } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { createStubTool } from "../../agents/test-helpers/agent-tool-stubs.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { registerContextEngineInRegistry } from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
@@ -171,6 +173,10 @@ it.each(["direct", "outer"] as const)(
       publishAcceptedWorkspace: published,
       environments: worker.workerTurnEnvironments(tunnel, {
         acknowledgeCredentialDelivery: async () => true,
+        createGatewayTools: async ({ prepareTools }) => [
+          ...((await prepareTools?.([])) ?? []),
+          gateAgentToolExecution(createStubTool("unavailable"), "Unavailable this turn"),
+        ],
       }),
     });
     try {

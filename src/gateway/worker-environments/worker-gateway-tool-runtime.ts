@@ -10,6 +10,10 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
+import {
+  copyAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "../../agents/agent-tool-availability.js";
 import { getAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
@@ -73,7 +77,7 @@ export function createWorkerGatewayToolRuntime(params: {
         throw new Error("Worker tools have not been prepared");
       }
       if (toolsAllow === undefined) {
-        return Array.from(handles.values(), (tool) => tool.name);
+        return [...handles.values()].filter(isAgentToolExecutionAvailable).map((tool) => tool.name);
       }
       const allowed = new Set(
         applyEmbeddedAttemptToolsAllow([...handles.values()], toolsAllow).map((tool) => tool.name),
@@ -89,7 +93,7 @@ export function createWorkerGatewayToolRuntime(params: {
       }
       preparedSurface.tools = preparedSurface.tools.filter((tool) => handles.has(tool.id));
       modelTools = undefined;
-      return [...allowed];
+      return [...handles.values()].filter(isAgentToolExecutionAvailable).map((tool) => tool.name);
     },
     getAdditionalInheritedToolNames() {
       assertCurrent();
@@ -163,22 +167,22 @@ export function createWorkerGatewayToolRuntime(params: {
         try {
           const execute: AnyAgentTool["execute"] = () =>
             Promise.reject(new Error("Schema projection cannot execute tools"));
-          const tools = surface.tools.map(({ definition, plugin }) => {
+          const tools = surface.tools.map(({ id, definition, plugin }) => {
             const tool: AnyAgentTool = Object.assign({ execute }, definition);
             if (plugin) {
               setPluginToolMeta(tool, plugin);
             }
-            return tool;
+            const issued = issuedTools?.get(id);
+            return issued ? copyAgentToolAvailability(issued, tool) : tool;
           });
           const projected = runtime
             .compactTools(tools, { prepared: { preserveToolNames: [] } })
             .promptToolPolicy.apply();
           modelTools = {
-            tools: projected.tools.map(({ name, description, parameters }) => ({
-              name,
-              description,
-              parameters,
-            })),
+            tools: projected.tools.map((tool) => {
+              const { name, description, parameters } = tool;
+              return copyAgentToolAvailability(tool, { name, description, parameters });
+            }),
             toolSchemaDirectoryPrompt: projected.toolSchemaDirectoryPrompt,
             // Render before cleanup disposes the catalog.
             runGrantedToolDirectory: projected.toolSchemaDirectoryPrompt
