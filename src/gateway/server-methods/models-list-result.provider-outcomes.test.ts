@@ -1488,4 +1488,74 @@ it("distinguishes defaulted text input from explicit text-only choices across pi
       admitted,
     ),
   ).toBeUndefined();
+
+  const { configuredModelSupportsNativeVideo, supportsRecordingInput } =
+    await import("../../agents/model-input.js");
+  const { loadBundledPluginManifestRegistry } =
+    await import("../../plugins/manifest-registry-build.js");
+  const googleCfg = applyModelDefaults(
+    {
+      models: {
+        providers: {
+          google: {
+            api: "google-generative-ai",
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            models: [
+              { id: "gemini-2.5-flash", name: "Gemini Text Only", input: ["text"] },
+              { id: "gemini-2.5-pro", name: "Gemini Omitted Input" },
+            ],
+          },
+          nvidia: {
+            api: "openai-completions",
+            baseUrl: "https://integrate.api.nvidia.com/v1",
+            models: [{ id: "nvidia/nemotron-3.5-super-vl-120b-a12b", name: "Nemotron VL" }],
+          },
+        },
+      },
+    } as unknown as OpenClawConfig,
+    { manifestRegistry: loadBundledPluginManifestRegistry() },
+  );
+
+  const googleFlashRoute = {
+    provider: "google",
+    id: "gemini-2.5-flash",
+    api: "google-generative-ai" as const,
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    input: ["text"] as Array<"text" | "image">,
+  };
+  expect(supportsRecordingInput(googleFlashRoute, googleFlashRoute, { cfg: googleCfg })).toBe(
+    false,
+  );
+  expect(resolveAttemptProviderInput(googleFlashRoute, googleCfg)).toBeUndefined();
+
+  const googleProRoute = {
+    provider: "google",
+    id: "gemini-2.5-pro",
+    api: "google-generative-ai" as const,
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    input: ["text"] as Array<"text" | "image">,
+  };
+  expect(supportsRecordingInput(googleProRoute, googleProRoute, { cfg: googleCfg })).toBe(true);
+  expect(resolveAttemptProviderInput(googleProRoute, googleCfg)).toEqual(["text", "audio"]);
+
+  expect(
+    configuredModelSupportsNativeVideo({
+      cfg: googleCfg,
+      provider: "nvidia",
+      modelId: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      api: "openai-completions",
+    }),
+  ).toBe(true);
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider: "nvidia",
+        id: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        api: "openai-completions",
+        baseUrl: "https://integrate.api.nvidia.com/v1",
+        input: ["text", "image"],
+      },
+      googleCfg,
+    ),
+  ).toEqual(["text", "image", "video"]);
 });

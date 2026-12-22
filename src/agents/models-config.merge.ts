@@ -191,15 +191,25 @@ export function mergeProviderModels(
       options?.owners,
     );
     const alias = catalogRoute.api === "openai-completions" && resolveVendorAlias(id);
-    const useListing = alias && modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
+    const samePhysicalRoute = modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
+    const useListing = alias && samePhysicalRoute;
+    const inheritedInput: ModelDefinitionConfig["input"] | undefined =
+      implicitModel.input !== undefined &&
+      !samePhysicalRoute &&
+      implicitModel.input.includes("audio")
+        ? (() => {
+            const filtered = implicitModel.input.filter((modality) => modality !== "audio");
+            return filtered.length > 0 ? filtered : ["text"];
+          })()
+        : implicitModel.input;
     const input =
       (sourceFields?.inputOmitted || hasDefaultedInput(explicitModel)) &&
       (!alias || useListing) &&
-      implicitModel.input !== undefined
-        ? implicitModel.input
+      inheritedInput !== undefined
+        ? inheritedInput
         : "input" in explicitModel
           ? explicitModel.input
-          : implicitModel.input;
+          : inheritedInput;
     const listedWindow = asPositiveFiniteNumber(implicitModel.contextWindow);
     const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
     const contextWindow =

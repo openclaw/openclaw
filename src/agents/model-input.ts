@@ -43,8 +43,31 @@ function configuredInput(params: ConfiguredModelRef) {
   return {
     api: model?.api ?? providerConfig?.api,
     baseUrl: model?.baseUrl ?? providerConfig?.baseUrl,
-    modalities: model && !hasDefaultedInput(model) ? model.input : undefined,
+    modalities: model?.input,
+    authoredInput: model?.input !== undefined && !hasDefaultedInput(model),
   };
+}
+
+export function hasAuthoredInputWithoutAudio(params: {
+  cfg?: OpenClawConfig;
+  provider: string;
+  modelId: string;
+  route: RecordingRoute;
+}): boolean {
+  if (!params.cfg) {
+    return false;
+  }
+  const endpoint = configuredInput({
+    cfg: params.cfg,
+    provider: params.provider,
+    modelId: params.modelId,
+    api: params.route.api,
+  });
+  return (
+    endpoint.authoredInput &&
+    modelTransportRoutesPhysicallyMatch(params.route, endpoint) &&
+    endpoint.modalities?.includes("audio") !== true
+  );
 }
 
 export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): boolean {
@@ -165,7 +188,11 @@ export function supportsRecordingInput(
     inference?: { audioInput?: boolean };
   },
   route: RecordingRoute = model,
-  options?: { manifestRegistry?: { plugins: readonly PluginManifestRecord[] } },
+  options?: {
+    cfg?: OpenClawConfig;
+    authoredInput?: boolean;
+    manifestRegistry?: { plugins: readonly PluginManifestRecord[] };
+  },
 ): boolean {
   if (!route.api || !acceptsAudioBlocks(route.api)) {
     return false;
@@ -173,11 +200,24 @@ export function supportsRecordingInput(
   if (model.inference?.audioInput === false) {
     return false;
   }
+  if (model.input?.includes("audio") === true) {
+    return true;
+  }
+  const authoredRestriction =
+    options?.authoredInput ??
+    hasAuthoredInputWithoutAudio({
+      cfg: options?.cfg,
+      provider: model.provider,
+      modelId: model.id,
+      route,
+    });
+  if (authoredRestriction) {
+    return false;
+  }
   const manifestRegistry = options?.manifestRegistry?.plugins.length
     ? options.manifestRegistry
     : undefined;
   return (
-    model.input?.includes("audio") === true ||
     resolveBundledProviderPolicySurface(
       model.provider,
       manifestRegistry ? { manifestRegistry } : undefined,
@@ -193,7 +233,12 @@ export function supportsRecordingInput(
 export function resolveAttemptProviderInput(
   model: Pick<ProviderRuntimeModel, "id" | "provider" | "api" | "baseUrl" | "input"> & {
     inference?: { audioInput?: boolean };
-    [endpointInput]?: ReturnType<typeof configuredInput>;
+    [endpointInput]?: {
+      api?: string;
+      baseUrl?: string;
+      modalities?: readonly string[];
+      authoredInput?: boolean;
+    };
   },
   cfg?: OpenClawConfig,
   admitted?: ModelCatalogSnapshot,
@@ -203,15 +248,15 @@ export function resolveAttemptProviderInput(
   const extra: ProviderModel["input"] = [];
   const media = transportMedia(model.api);
   if (media?.audio !== undefined) {
-    const endpoint = model[endpointInput] ?? configuredInput(ref);
-    let modalities: readonly string[] | undefined = modelTransportRoutesPhysicallyMatch(
-      model,
-      endpoint,
-    )
-      ? endpoint.modalities
-      : undefined;
+    const dynamicEndpoint = model[endpointInput];
+    const endpoint = dynamicEndpoint ?? configuredInput(ref);
+    const routeMatches = modelTransportRoutesPhysicallyMatch(model, endpoint);
+    const authoredInput = dynamicEndpoint
+      ? routeMatches && endpoint.modalities !== undefined
+      : routeMatches && endpoint.authoredInput === true;
+    let modalities: readonly string[] | undefined = authoredInput ? endpoint.modalities : undefined;
     let inference = model.inference;
-    if (!model[endpointInput] && model.baseUrl && admitted) {
+    if (!dynamicEndpoint && model.baseUrl && admitted) {
       const entry = findSelectedCatalogEntry({
         catalog: admitted.entries,
         provider: model.provider,
@@ -228,7 +273,7 @@ export function resolveAttemptProviderInput(
             variant.api && variant.baseUrl && modelTransportRoutesPhysicallyMatch(model, variant),
         );
       if (row) {
-        if (!endpoint.modalities) {
+        if (!authoredInput) {
           modalities = row.input;
         }
         inference =
@@ -237,8 +282,12 @@ export function resolveAttemptProviderInput(
             : (row.inference ?? inference);
       }
     }
+    if (modalities === undefined && routeMatches) {
+      modalities = endpoint.modalities;
+    }
     if (
       supportsRecordingInput({ ...model, input: modalities, inference }, model, {
+        authoredInput,
         manifestRegistry,
       })
     ) {

@@ -517,4 +517,44 @@ describe("models-config merge", () => {
     expect(byId.get("own-url-audio")?.input).toEqual(["text", "audio"]);
     expect(byId.get("own-url-audio")?.inference).toEqual({ chat: true, audioInput: false });
   });
+
+  it("keeps inherited audio on the physical endpoint that advertised it when per-model baseUrl overrides it", async () => {
+    const { applyModelDefaults } = await import("../config/defaults.js");
+    const materialized = applyModelDefaults({
+      models: {
+        providers: {
+          custom: {
+            api: "openai-completions",
+            baseUrl: "https://a.example/v1",
+            models: [
+              { id: "local-voice", name: "Override Endpoint", baseUrl: "https://b.example/v1" },
+              { id: "same-endpoint", name: "Same Endpoint" },
+              {
+                id: "declared-dest",
+                name: "Declared Destination",
+                baseUrl: "https://b.example/v1",
+                input: ["text", "image", "audio"],
+              },
+            ],
+          },
+        },
+      },
+    } as unknown as import("../config/types.openclaw.js").OpenClawConfig);
+    const merged = merge.mergeProviderModels(
+      provider({
+        api: "openai-completions",
+        baseUrl: "https://a.example/v1",
+        models: [
+          model({ id: "local-voice", input: ["text", "audio"] }),
+          model({ id: "same-endpoint", input: ["text", "audio"] }),
+          model({ id: "declared-dest", input: ["text"] }),
+        ],
+      }),
+      materialized.models!.providers!.custom!,
+    );
+    const byId = new Map(merged.models.map((entry) => [entry.id, entry]));
+    expect(byId.get("local-voice")?.input).toEqual(["text"]);
+    expect(byId.get("same-endpoint")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("declared-dest")?.input).toEqual(["text", "image", "audio"]);
+  });
 });

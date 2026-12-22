@@ -11,6 +11,7 @@ import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.ty
 import {
   isVllmQwenThinkingCompat,
   modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
   normalizeCatalogRouteBaseUrl,
 } from "./model-compat-catalog.js";
 import { effectiveModelServingContextWindow } from "./model-serving-context.js";
@@ -167,6 +168,8 @@ export function configuredModelCatalogEntry(params: {
   const baseUrl = model.baseUrl ?? accepted?.baseUrl ?? provider.baseUrl;
   const routed =
     accepted && modelTransportRoutesMatch(accepted, { api, baseUrl }) ? accepted : undefined;
+  const physicallyRouted =
+    routed && modelTransportRoutesPhysicallyMatch(routed, { api, baseUrl }) ? routed : undefined;
   const parameterCount = model.parameterCount ?? routed?.parameterCount;
   const family = model.family ?? routed?.family;
   const name = normalizeOptionalString(model?.name) || id;
@@ -178,7 +181,22 @@ export function configuredModelCatalogEntry(params: {
     typeof model?.contextTokens === "number" && model.contextTokens > 0
       ? model.contextTokens
       : undefined;
-  const input = hasDefaultedInput(model) ? (routed?.input ?? model.input) : model.input;
+  const input = hasDefaultedInput(model) ? (physicallyRouted?.input ?? model.input) : model.input;
+  const inheritedInference = (() => {
+    if (model.inference) {
+      return model.inference;
+    }
+    if (!routed?.inference) {
+      return undefined;
+    }
+    if (physicallyRouted || routed.inference.audioInput === undefined) {
+      return routed.inference;
+    }
+    const { audioInput: _audioInput, ...rest } = routed.inference;
+    return rest.chat && rest.chatEvidence === undefined && rest.decision === undefined
+      ? undefined
+      : rest;
+  })();
   const reasoning =
     model.reasoning ?? (isVllmQwenThinkingCompat(providerId, model.compat) ? true : undefined);
   return {
@@ -191,9 +209,7 @@ export function configuredModelCatalogEntry(params: {
     contextTokens,
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     ...(family ? { family } : {}),
-    ...((model.inference ?? routed?.inference)
-      ? { inference: model.inference ?? routed?.inference }
-      : {}),
+    ...(inheritedInference ? { inference: inheritedInference } : {}),
     reasoning,
     ...(typeof model?.reasoning === "boolean" ? { configuredReasoning: model.reasoning } : {}),
     ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),

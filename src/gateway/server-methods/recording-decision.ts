@@ -10,7 +10,11 @@ import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
-import { recordingDestinationRevision, supportsRecordingInput } from "../../agents/model-input.js";
+import {
+  hasAuthoredInputWithoutAudio,
+  recordingDestinationRevision,
+  supportsRecordingInput,
+} from "../../agents/model-input.js";
 import {
   resolveDefaultModelForAgent,
   resolveEffectiveModelFallbacks,
@@ -201,6 +205,7 @@ export function recordingDecision(input: {
   }
   const supported = entry
     ? supportsRecordingInput(entry, evaluation?.selectedRoute, {
+        cfg,
         manifestRegistry: facts?.projector.metadataSnapshot?.manifestRegistry,
       })
     : choice.input?.includes("audio") === true;
@@ -209,6 +214,13 @@ export function recordingDecision(input: {
     const refreshed = findSelectedCatalogEntry({ catalog: discovered?.entries, provider, model });
     if (
       entry?.inference?.audioInput === false ||
+      (entry &&
+        hasAuthoredInputWithoutAudio({
+          cfg,
+          provider: entry.provider,
+          modelId: entry.id,
+          route: evaluation?.selectedRoute ?? entry,
+        })) ||
       !refreshed ||
       refreshed.inference?.audioInput === false ||
       !acceptsAudioBlocks(refreshed.api) ||

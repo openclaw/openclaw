@@ -577,6 +577,7 @@ export async function prepareModelsListResult({
           runtimeId === "openclaw" &&
           (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
           supportsRecordingInput(entry, route, {
+            cfg,
             manifestRegistry: metadataSnapshot?.manifestRegistry,
           });
         const deniedInput =
