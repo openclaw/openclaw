@@ -58,7 +58,7 @@ describe("MCP App sandbox security", () => {
     const hostOrigin = "https://gateway.example:8443";
     const invalidMessage = t("mcpApp.errors.invalidSandboxUrl");
     const resolve = (
-      value = "/mcp-app-sandbox",
+      value: string,
       port = 8444,
       origin?: string,
       gateway = gatewayUrl,

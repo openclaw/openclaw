@@ -780,24 +780,68 @@ describe("recoverEmbeddedRunAttempt", () => {
     beforeEach(() => registerAgentRunContext(runId, {}));
     afterEach(() => clearAgentRunContext(runId));
 
-    it("hands the turn to the next model fallback in continuation mode", async () => {
-      const fixture = await recoverAfterTransportDrop(overCap);
-      expect(fixture.recovery).toEqual({
-        action: "proceed",
-        settledToolContinuation: "model_fallback",
-      });
-      expect(sleepWithAbort).not.toHaveBeenCalled();
-      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
-        name: "FailoverError",
-        reason: "rate_limit",
-        status: 429,
-      });
-      expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
-      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
+    it.each([402, 429])("continues after a thrown %i following settled tools", async (status) => {
+      const message = status === 402 ? "402 insufficient credits" : overCap.errorMessage;
+      await expect(
+        recoverAfterTransportDrop({
+          ...overCap,
+          errorMessage: message,
+          ...promptError(providerError(undefined, message, status)),
+        }),
+      ).rejects.toMatchObject({ reason: status === 402 ? "billing" : "rate_limit" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
     });
 
+    it("resumes settled tools when a thrown rate limit rotates profiles", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...overCap,
+        ...promptError(providerError(undefined, overCap.errorMessage)),
+        nextProfileAvailable: true,
+      });
+      expect(fixture.recovery).toMatchObject({
+        action: "retry",
+        lastRetryFailoverReason: "rate_limit",
+      });
+      expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+        transcript: fixture.attempt.messagesSnapshot,
+        unsettledTail: true,
+      });
+    });
+
+    it("continues after a billing rejection following settled tools", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...overCap,
+        errorMessage: "402 insufficient credits",
+      });
+      expect(fixture.recovery).toMatchObject({ settledToolContinuation: "model_fallback" });
+      await expect(handleAssistantFailureAfterRecovery(fixture, "billing")).rejects.toMatchObject({
+        reason: "billing",
+      });
+    });
+
+    it.each([{}, { asyncStarted: true }, { replaySafe: true, preToolText: "Checking now." }])(
+      "hands settled tools to the next model: %j",
+      async (scenario) => {
+        const fixture = await recoverAfterTransportDrop({ ...overCap, ...scenario });
+        expect(fixture.recovery).toEqual({
+          action: "proceed",
+          settledToolContinuation: "model_fallback",
+        });
+        expect(sleepWithAbort).not.toHaveBeenCalled();
+        await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+          name: "FailoverError",
+          reason: "rate_limit",
+          status: 429,
+        });
+        expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+        expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
+      },
+    );
+
     it.each<[string, TransportDropScenario]>([
-      ...unsettledBatches,
+      ...unsettledBatches.filter(([, scenario]) => !scenario.asyncStarted),
+      ["background work has no recorded result", { asyncStarted: true, missingToolResult: true }],
       ["the model yielded", { yieldDetected: true }],
       ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
       ["no model fallback is configured", { fallbackConfigured: false }],

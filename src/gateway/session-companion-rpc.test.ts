@@ -297,6 +297,26 @@ it.each([
   expectError(respond, "UNAVAILABLE", { retryable: true, details });
 });
 
+it("withholds execution facts when another session takes the key after selection", () =>
+  withProfiles(async () => {
+    const client = viewer("companion-replacement", "replacement-connection");
+    using _ = {
+      [Symbol.dispose]: (await profileReader.prepareUserProfileCatalog()).release,
+    };
+    const sessionKey = "agent:main:companion-replacement";
+    const observed = vi.fn();
+    const profileId = client.authenticatedUserProfile?.profileId;
+    await createDraft(sessionKey, "original", profileId);
+    const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
+      await createDraft(sessionKey, "replacement", profileId);
+      observed(await request.readEntry());
+      return { answer: "No session", ts: 1 };
+    });
+    await invoke("ask", { sessionKey, question: "Why?" }, { ask }, { client });
+    expect(loadSessionEntry({ agentId: "main", sessionKey })?.sessionId).toBe("replacement");
+    expect(observed).toHaveBeenCalledExactlyOnceWith(undefined);
+  }));
+
 it("stops only the named ask and refuses a stop that did not match", async () => {
   const reset = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
   const params = { sessionKey: askParams.sessionKey, cancelAskId: "question-id" };

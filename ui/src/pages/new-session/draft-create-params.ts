@@ -6,9 +6,9 @@ import type { DraftSessionCreateSelection } from "./create-params.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 
 export function selectedDraftProjectId(
-  place: Pick<DraftPlaceState, "hostedEnvironment" | "execNode" | "browser">,
+  place: Pick<DraftPlaceState, "hostedEnvironment" | "browser">,
 ): string | undefined {
-  return place.hostedEnvironment || place.execNode
+  return place.hostedEnvironment
     ? undefined
     : (place.browser.remoteProject?.projectId ?? place.browser.projectId) || undefined;
 }
@@ -104,24 +104,18 @@ export function buildSelectedSessionCreateParams(
       : {}),
     ...(draft.toolOverrides ? { toolOverrides: draft.toolOverrides } : {}),
     ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
-    ...(place.execNode
-      ? { execNode: place.execNode }
-      : {
-          ...(projectId ? { projectId } : {}),
-          ...(projectGitUrl ? { projectGitUrl } : {}),
-          ...(repository ? { repository: { ...repository } } : {}),
-          ...(deviceFolder
-            ? { deviceFolder: { ...deviceFolder, path: deviceFolder.path.trim() } }
-            : {}),
-          ...(customFolder ? { cwd: customFolder } : {}),
-          ...(emptyWorkspace ? { worktree: true, worktreeSource: "empty" as const } : {}),
-          ...(draft.worktree && !deviceFolder && !repository && !emptyWorkspace
-            ? {
-                worktree: true,
-                ...(baseRef ? { worktreeBaseRef: baseRef } : {}),
-                ...(worktreeName ? { worktreeName } : {}),
-              }
-            : {}),
-        }),
+    ...(projectId ? { projectId } : {}),
+    ...(projectGitUrl ? { projectGitUrl } : {}),
+    ...(repository ? { repository: { ...repository } } : {}),
+    ...(deviceFolder ? { deviceFolder: { ...deviceFolder, path: deviceFolder.path.trim() } } : {}),
+    ...(customFolder ? { cwd: customFolder } : {}),
+    ...(emptyWorkspace ? { worktree: true, worktreeSource: "empty" as const } : {}),
+    ...(draft.worktree && !deviceFolder && !repository && !emptyWorkspace
+      ? {
+          worktree: true,
+          ...(baseRef ? { worktreeBaseRef: baseRef } : {}),
+          ...(worktreeName ? { worktreeName } : {}),
+        }
+      : {}),
   };
 }

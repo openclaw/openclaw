@@ -138,7 +138,8 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     expect(newest).not.toContain("x".repeat(2_000));
 
     const requester = await append(31, {
-      ...makeUserMessage("Delegate the ORCHID-123 lookup", 31_000),
+      ...makeUserMessage("Delegate the lookup", 31_000),
+      __openclaw: { modelPromptProjection: { version: 1, text: "Delegate the ORCHID-123 lookup" } },
       idempotencyKey: "channel-message-42",
     });
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);

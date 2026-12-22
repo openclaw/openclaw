@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -276,7 +276,7 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
     label: "Before",
   });
   let pause = false;
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const resume = createDeferredCore();
   const originalConfig = cfg;
   const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
@@ -317,11 +317,7 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
     pause = true;
     const pending = ask("ask", { question: "Again" });
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Side chat returned before model execution",
-      );
+      await entered.waitBefore(pending, "Side chat returned before model execution");
       memorySessionActorOwners.closeSession(location, sessionKey);
       client.invalidated = true;
     } finally {

@@ -25,8 +25,6 @@ const KNOWLEDGE_CLAIM_KINDS = [
   "event",
   "belief",
 ] as const;
-type KnowledgeClaimKind = (typeof KNOWLEDGE_CLAIM_KINDS)[number];
-const KNOWLEDGE_CLAIM_KIND_SET = new Set<string>(KNOWLEDGE_CLAIM_KINDS);
 const KNOWLEDGE_STORE_FIELDS: readonly MemoryStoreFieldRequirement[] = [
   {
     field: "excerpt",
@@ -221,13 +219,13 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               };
             }
             const rawKind = request.kind?.trim().toLowerCase() ?? "";
-            if (!KNOWLEDGE_CLAIM_KIND_SET.has(rawKind)) {
+            const kind = KNOWLEDGE_CLAIM_KINDS.find((candidate) => candidate === rawKind);
+            if (kind === undefined) {
               return {
                 status: "rejected" as const,
                 reason: `Knowledge requires kind to be one of: ${KNOWLEDGE_CLAIM_KINDS.join(", ")}.`,
               };
             }
-            const kind = rawKind as KnowledgeClaimKind;
             const subject = request.subject?.trim();
             if (subject && subject.length > 200) {
               return {

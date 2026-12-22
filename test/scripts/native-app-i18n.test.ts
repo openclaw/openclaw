@@ -37,7 +37,7 @@ function testEntry(
   id: string,
   surface: "android" | "apple",
   source: string,
-  sitePath = `apps/${surface}/Fixture.${surface === "apple" ? "swift" : "kt"}`,
+  sitePath = surface === "apple" ? "apps/ios/Fixture.swift" : "apps/android/Fixture.kt",
 ): NativeI18nEntry {
   return { id, source, surface, sites: [{ kind: "ui-call", path: sitePath }] };
 }
@@ -1146,6 +1146,43 @@ describe("native app i18n inventory", () => {
       });
     },
   );
+
+  it("translates only entries read by an app catalog or permission prompt", async () => {
+    const translationsDir = tempDirs.make("openclaw-native-i18n-");
+    const entries = assignNativeI18nIds([
+      testCandidate("apple", "apps/ios/Screen.swift", 1, String.raw`Turn \(number)`),
+      testCandidate(
+        "apple",
+        "apps/ios/Screen.swift",
+        2,
+        String.raw`^[\(count) photo](inflect: true)`,
+      ),
+      testCandidate("apple", "apps/ios/Sources/Info.plist", 3, "Camera access", "plist-string"),
+      testCandidate("apple", "apps/macos/Sources/OpenClawCLI/Tool.swift", 4, "Console only"),
+      testCandidate("android", "apps/android/Screen.kt", 5, "Turn ${number}"),
+    ]);
+    const unused = expectDefined(
+      entries.find((entry) => entry.source === "Console only"),
+      "CLI entry",
+    );
+    const selected = entries.filter(
+      (entry) => !["Console only", String.raw`Turn \(number)`].includes(entry.source),
+    );
+    await syncNativeLocale("sv", entries, {
+      translationsDir,
+      translate: async (pending) => {
+        expect(pending.map((entry) => entry.id).toSorted()).toEqual(
+          selected.map((entry) => entry.id).toSorted(),
+        );
+        return new Map(pending.map((entry) => [entry.id, entry.source]));
+      },
+    });
+    const artifact = JSON.parse(await readFile(path.join(translationsDir, "sv.json"), "utf8"));
+    expect(() => validateNativeLocaleArtifact("sv", entries, artifact)).not.toThrow();
+    await expect(
+      syncNativeLocale("sv", entries, { translationsDir, refreshIds: [unused.id] }),
+    ).rejects.toThrow("unused by app resources");
+  });
 
   it("rejects unknown refresh IDs before provider calls or artifact writes", async () => {
     const translationsDir = tempDirs.make("openclaw-native-i18n-");

@@ -20,6 +20,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { readCommittedSteeredInputs } from "../../sessions/reply-operation-steered-input.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
@@ -177,6 +178,16 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
       ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
       : undefined;
+  const getCurrentUserMessages = () => {
+    if (loopbackAttempt.skipPreparedUserTurnMessage || loopbackAttempt.trigger === "memory") {
+      return [];
+    }
+    const opener = loopbackAttempt.userTurnTranscriptRecorder?.getPersistedMessage?.();
+    return [
+      ...(opener ? [opener] : []),
+      ...readCommittedSteeredInputs(loopbackAttempt.replyOperation),
+    ];
+  };
   const callerSource = {
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
@@ -697,6 +708,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           questionAnswerAuthority: resolveAgentQuestionAnswerAuthority(capabilities),
           skillsSnapshot,
           userTurnEntryId: userTurnEntryId(),
+          getCurrentUserMessages,
           nativeTools,
           options,
         }),

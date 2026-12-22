@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as placement from "../agents/session-placement-admission.js";
 import { setDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
@@ -137,7 +134,7 @@ describe.each([true, false])("controller recovery with Incognito=%s", (incognito
         incognito,
         "retired",
       );
-      const placementStarted = createDeferred();
+      const placementStarted = createTestCheckpoint();
       const terminalTurn = createDeferred<string | undefined>();
       vi.spyOn(placement, "recoverTerminalSessionPlacementTurn").mockImplementationOnce(() => {
         placementStarted.resolve();
@@ -152,12 +149,9 @@ describe.each([true, false])("controller recovery with Incognito=%s", (incognito
       const recovery = recoverStuckDiagnosticSession({ ...request, sessionId });
 
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            placementStarted.promise,
-            recovery,
-            "recovery completed before placement lookup",
-          ),
+        await placementStarted.waitBefore(
+          recovery,
+          "recovery completed before placement lookup",
           signal,
         );
         if (retirement === "during-placement") {

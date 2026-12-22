@@ -7,6 +7,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { restoreAndClearMocks } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import { createChatRunState } from "../server-chat-state.js";
@@ -258,10 +259,7 @@ async function withDemandFixture(
 }
 
 describe("sessions.dispatch after admitted sessions.send", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-  });
+  afterEach(restoreAndClearMocks);
 
   it("spreads later Auto work while a completed dispatch awaits physical slot publication", async () => {
     await withDemandFixture(async ({ dispatch, send, nodes, placements, service }) => {

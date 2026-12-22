@@ -131,7 +131,7 @@ function readCheckpointResult(row: Record<string, SQLOutputValue> | undefined) {
 const MAX_RECENT_CHECKPOINTS = 32;
 const recentCheckpoints = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteRecentCheckpoints"),
-  () => [] as { start: number; end: number }[],
+  (): { start: number; end: number }[] => [],
 );
 
 export function sqliteWalCheckpointOverlapMs(posted: number, received: number): number | undefined {
