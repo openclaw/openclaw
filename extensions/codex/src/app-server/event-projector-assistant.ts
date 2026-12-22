@@ -63,7 +63,7 @@ export class CodexAssistantProjection {
 
   constructor(
     private readonly params: CodexRunAttemptParams,
-    private readonly emitAgentEvent: (event: AgentEvent) => void,
+    private readonly emitAgentEvent: (event: AgentEvent, clearedOccurrenceId?: string) => void,
     private readonly matchesToolProgressEcho: (text: string) => boolean,
     private readonly nextTranscriptTimestamp: () => number,
     private readonly checkpointCommentary?: (
@@ -599,17 +599,20 @@ export class CodexAssistantProjection {
     }
     const current = { phase: params.phase, text: progressText };
     this.lastCommentaryProgressEventByItem.set(params.itemId, current);
-    this.emitAgentEvent({
-      stream: "item",
-      data: {
-        itemId: params.itemId,
-        kind: "preamble",
-        title: "Preamble",
-        phase: params.phase,
-        progressText,
-        source: "codex-app-server",
+    this.emitAgentEvent(
+      {
+        stream: "item",
+        data: {
+          itemId: params.itemId,
+          kind: "preamble",
+          title: "Preamble",
+          phase: params.phase,
+          progressText,
+          source: "codex-app-server",
+        },
       },
-    });
+      cleared?.occurrenceId,
+    );
   }
 
   private emitAnswerCandidate(itemId: string, status: AnswerCandidateStatus, delta = ""): void {

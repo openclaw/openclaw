@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { projectChatDisplayMessages } from "../../../../src/gateway/chat-display-projection.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 
@@ -213,6 +214,68 @@ describe("model fallback transcript dividers", () => {
     const prompt = (message: object, tokens: number) => ({
       ...message,
       usage: { contextUsage: { state: "available", promptTokens: tokens } },
+    });
+
+    it("keeps a silent backup's handoff after the next turn and reload", () => {
+      const silent = {
+        ...reply("b", 1500),
+        content: "NO_REPLY",
+        __openclaw: {
+          id: "hidden",
+          runId: "run-1",
+          contextHandoff: { previousModel: "fixture/a", omitted: 0 },
+        },
+      };
+      const mirror = {
+        ...notice,
+        openclawDeliveryMirror: {
+          ...notice.openclawDeliveryMirror,
+          fromModel: "fixture/failed",
+          toModel: "fixture/b",
+          reason: "rate_limit",
+        },
+      };
+      const history = [userTurn(1000), silent, mirror];
+      const live = buildItems({
+        messages: [history[0]],
+        liveContextHandoff: {
+          runId: "run-1",
+          route: "fixture/b",
+          previousModel: "fixture/a",
+          omitted: 0,
+          sentAt: 1400,
+        },
+      }).find((item) => item.kind === "notice");
+      expect(live?.label).toBe("Context handoff fixture/a → fixture/b");
+      for (const rows of [history, [...history, userTurn(3000)]]) {
+        const projected = projectChatDisplayMessages(rows);
+        expect(projected).toHaveLength(rows.length - 1);
+        expect(transitions(projected)).toMatchObject([
+          {
+            kind: "notice",
+            label: live?.label,
+            description: "Reason: rate limit",
+            handoffDetail: "Context handoff done",
+          },
+        ]);
+      }
+      for (const other of [
+        notice,
+        {
+          ...mirror,
+          openclawDeliveryMirror: { ...mirror.openclawDeliveryMirror, runId: " run-1 " },
+        },
+        {
+          ...mirror,
+          openclawDeliveryMirror: { ...mirror.openclawDeliveryMirror, runId: "other" },
+          __openclaw: { ...mirror["__openclaw"], runId: "other" },
+        },
+      ]) {
+        expect(transitions(projectChatDisplayMessages([silent, other]))).toMatchObject([
+          { kind: "divider" },
+        ]);
+      }
+      expect(mirror["__openclaw"]).not.toHaveProperty("contextHandoff");
     });
 
     it("keeps a handoff before its prompt when a later fallback supplies the reason", () => {

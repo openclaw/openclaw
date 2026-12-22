@@ -148,9 +148,11 @@ export async function handleSendChat(
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
-  const attachmentsToSend = snapshotChatAttachments(
-    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []),
-  );
+  const draftAttachments = fromComposer ? host.chatAttachments : opts.attachmentsOverride;
+  const attachmentsToSend =
+    !intent && !widgetPrompt && isChatStopCommand(rawMessage)
+      ? []
+      : snapshotChatAttachments(draftAttachments ?? []);
   const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
@@ -753,6 +755,7 @@ export async function handleSendChat(
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
     registerControlUiSendTiming(sendRunId, submitStartedAtMs);
+    host.autoRetryRunId = fromComposer && !rawParsedCommand && !intent ? sendRunId : undefined;
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
     let sendResult: Awaited<ReturnType<typeof withChatSubmitHandoff>>;
     try {
@@ -771,6 +774,7 @@ export async function handleSendChat(
         (deliveryItem) =>
           deliverChatQueueItem(host, deliveryItem, {
             ...recovery,
+            userInitiated: true,
             refreshTarget,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
             ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),

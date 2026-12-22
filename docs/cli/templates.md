@@ -456,10 +456,11 @@ openclaw templates add @openclaw/api-integration-engineer
 Preview uses a frozen SQLite snapshot of local state. If the database and its
 journals exceed 64 MiB, preview in an isolated profile with comparable configuration.
 
-With a running Gateway, Add sends the ClawHub name to that Gateway, which chooses
-the workspace; `--workspace` is rejected. Local paths take precedence over
-registry names (use `./name` to be explicit) and require the Gateway to be stopped.
-Offline Add does not start scheduled execution and keeps explicitly disabled
+With a running Gateway, Add sends the ClawHub name or a [local
+project](#add-an-unpublished-local-project-to-a-running-gateway) to that Gateway,
+which chooses the workspace; `--workspace` is rejected. Local paths take precedence
+over registry names (use `./name` to be explicit). Without a running Gateway, Add
+runs offline, does not start scheduled execution and keeps explicitly disabled
 automations disabled.
 
 A registry name resolves to the latest release's exact version and digest.
