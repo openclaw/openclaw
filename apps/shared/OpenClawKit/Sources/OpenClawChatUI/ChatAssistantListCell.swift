@@ -16,6 +16,7 @@ struct ChatAssistantListCell: Identifiable {
     private(set) var position: Int
     private let partIndex: Int
     private(set) var hasLaterAnswer = false
+    private(set) var isSettlingAnswer = false
 
     var part: ChatAssistantRunGroup.Part? {
         self.partIndex < self.group.parts.count ? self.group.parts[self.partIndex] : nil
@@ -112,7 +113,7 @@ struct ChatAssistantListCell: Identifiable {
                 if previous.sessionID != sessionID { self.last?.sessionID = sessionID }
                 return previous.cells
             }
-            let next: [ChatAssistantListCell]
+            var next: [ChatAssistantListCell]
             if !hasLive, let previous, previous.sessionID == sessionID,
                let settled = self.settled(previous, rows: rows)
             {
@@ -126,6 +127,9 @@ struct ChatAssistantListCell: Identifiable {
                 next = ChatAssistantListCell.cells(groups[...])
             }
             let streamedRun = (hasLiveText ? liveRunID : nil) ?? previous?.streamedRun
+            if markdown != nil, hasLive, !hasLiveText, let streamedRun {
+                ChatAssistantListCell.settleAnswer(in: &next, run: streamedRun)
+            }
             #if os(iOS)
             let displayed = markdown.map {
                 ChatAssistantListCell.paginate(next, cache: $0, keeping: streamedRun)
@@ -182,6 +186,15 @@ struct ChatAssistantListCell: Identifiable {
             if group.id != .live { ChatAssistantListCell.append(group, to: &cells) }
             return cells
         }
+    }
+
+    static func settleAnswer(in cells: inout [Self], run: String) {
+        guard let tail = cells.lastIndex(where: { $0.id == .live }),
+              cells[tail].group.runID == run, let answer = cells[tail].group.answerID,
+              let reply = cells[..<tail].lastIndex(where: { $0.id == .row(answer) })
+        else { return }
+        cells[tail].isSettlingAnswer = true
+        cells[reply].isSettlingAnswer = true
     }
 
     static func cells(_ groups: ArraySlice<ChatAssistantRunGroup>) -> [Self] {

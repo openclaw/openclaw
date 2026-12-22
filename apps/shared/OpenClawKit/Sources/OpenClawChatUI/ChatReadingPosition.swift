@@ -29,11 +29,12 @@ enum ChatReadingRowKey: Hashable {
     init(_ cell: ChatAssistantListCell) {
         if let runID = cell.group.runID, !cell.hasLaterAnswer, cell.page?.first != false {
             if cell.part == nil {
-                self = .answer(runID)
+                self = cell.isSettlingAnswer ? .cell(cell.id) : .answer(runID)
                 return
             }
-            // While the run is live its earlier replies keep their own keys; the live cell is the answer.
-            if !cell.group.includesLive, case let .row(row) = cell.part, row.id == cell.group.answerID {
+            if !cell.group.includesLive || cell.isSettlingAnswer,
+               case let .row(row) = cell.part, row.id == cell.group.answerID
+            {
                 self = .answer(runID)
                 return
             }
@@ -1422,6 +1423,17 @@ final class ChatReadingPosition {
     }
 
     // MARK: Scroller
+
+    func positionOpeningHistory(_ place: () -> Void) {
+        let wasReconciling = self.reconciling
+        self.reconciling = true
+        defer {
+            self.reconciling = wasReconciling
+            self.lastLayoutInput = nil
+            self.sentinel?.setNeedsLayout()
+        }
+        place()
+    }
 
     func attach(from view: UIView) {
         var parent = view.superview

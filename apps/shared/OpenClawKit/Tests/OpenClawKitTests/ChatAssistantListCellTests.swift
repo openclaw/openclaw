@@ -1,8 +1,25 @@
 import Foundation
 import Testing
+#if os(iOS)
+import SwiftUI
+import UIKit
+#endif
 @testable import OpenClawChatUI
 
 struct ChatAssistantListCellTests {
+    #if os(iOS)
+    @MainActor
+    @Test func `a recycled transcript cell drops the previous message before configuration`() {
+        let cell = ChatTranscriptCell(frame: .zero)
+        cell.contentConfiguration = UIHostingConfiguration { Text(verbatim: "Previous answer") }
+        #expect(cell.contentConfiguration != nil)
+
+        cell.prepareForReuse()
+
+        #expect(cell.contentConfiguration == nil)
+    }
+    #endif
+
     @Test func `trimming input changes grouping without replacing surviving cells`() throws {
         let user = testChatText(role: "user", text: "Request", at: 1, runID: "run")
         let answer = testChatText(role: "assistant", text: "Answer", at: 2, runID: "run", phase: "final_answer")
@@ -81,6 +98,19 @@ struct ChatAssistantListCellTests {
         let settled = ChatAssistantListCell.paginate(previous, cache: cache)
         #expect(settled.map(\.id) == previous.map(\.id))
         #expect(settled.map(\.position) == previous.map(\.position))
+    }
+
+    @Test func `a working tail cannot take the paragraph anchor from an arriving reply`() {
+        let answer = testChatText(role: "assistant", text: "Final", at: 1, runID: "one", phase: "final_answer")
+        let group = ChatAssistantRunGroup(
+            id: .run("one", UUID(), 0), runID: "one", parts: [.row(.message(answer))], includesLive: true)
+        var cells = ChatAssistantListCell.cells([group][...])
+        let live = cells.map(ChatReadingRowKey.init)
+        #expect(live == [.cell(.row(answer.id)), .answer("one")])
+        ChatAssistantListCell.settleAnswer(in: &cells, run: "other")
+        #expect(cells.map(ChatReadingRowKey.init) == live)
+        ChatAssistantListCell.settleAnswer(in: &cells, run: "one")
+        #expect(cells.map(ChatReadingRowKey.init) == [.answer("one"), .cell(.live)])
     }
 
     @MainActor

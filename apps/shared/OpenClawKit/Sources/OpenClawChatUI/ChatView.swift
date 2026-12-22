@@ -533,6 +533,73 @@ extension OpenClawChatView {
         #endif
     }
 
+    #if os(iOS)
+    private func transcriptCells(
+        _ transcript: TranscriptPresentation,
+        markdown: ChatCompletedMarkdownCache? = nil) -> [ChatAssistantListCell]
+    {
+        let runs = Set(self.viewModel.liveAdvertisedRunIDs).union(self.viewModel.liveLocalRunIDs)
+        return self.listHistory.project(
+            rows: transcript.rows,
+            model: self.viewModel,
+            liveRunID: runs.count == 1 ? runs.first : nil,
+            hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
+            search: self.isSearchPresented,
+            markdown: markdown,
+            hasLiveText: markdown != nil && self.hasVisibleStreamingAssistantText)
+    }
+
+    private func nativeHistory(_ transcript: TranscriptPresentation) -> some View {
+        let inputs = self.rowPassInputs(transcript)
+        let cells = self.transcriptCells(transcript, markdown: self.completedMarkdown)
+        let spacing = ChatRowSpacing(cells, peers: inputs.peers)
+        let queue = ChatUserSendPresentation.queuedContinuations(in: cells, viewModel: self.viewModel)
+        return GeometryReader { proxy in
+            ChatTranscriptCollection(
+                history: self.listHistory,
+                boundary: self.viewModel.canLoadOlderHistory ?
+                    ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory) : nil,
+                cells: cells,
+                topInset: proxy.safeAreaInsets.top,
+                revision: self.listHistory.revision,
+                generation: self.viewModel.sessionGeneration,
+                target: self.viewModel.currentSessionTarget,
+                reading: self.scroll.readingPosition,
+                phase: { self.handleTranscriptScrollPhase($0, hasVisibleContent: true) },
+                geometry: { top, distance, height in
+                    self.handleTranscriptDistanceChange(distance)
+                    self.widgetPages.readerMoved(to: .init(distanceFromEnd: distance, viewportHeight: height))
+                    if self.olderHistory.observe(topDistance: top, readerScrolling: self.scroll.isUserScrolling),
+                       !self.viewModel.olderHistoryLoadFailed
+                    {
+                        self.loadOlderHistory()
+                    }
+                },
+                row: { cell in
+                    self.transcriptListCell(cell, spacing: spacing, transcript: transcript, inputs: inputs)
+                        .environment(\.openClawQueueContinues, queue.contains(cell.id))
+                        .environment(\.openClawToolRepeats, transcript.repeats)
+                        .chatColumn(self.columnLayout)
+                })
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .environment(\.openClawCompletedMarkdownCache, self.completedMarkdown)
+        .environment(\.openClawReadingPosition, self.scroll.readingPosition)
+        .modifier(ChatWorkingLineExit(self.showsWorkingIndicator, answer: self.hasVisibleStreamingAssistantText))
+        .chatOlderHistoryTrigger(
+            self.olderHistory,
+            viewModel: self.viewModel,
+            scroll: self.scroll,
+            load: self.loadOlderHistory)
+    }
+
+    private var canShowNativeHistory: Bool {
+        !self.isSearchPresented && !self.hasSideContext && !self.usesInlineProgressCard &&
+            self.visibleEmptyAssistantIntro == nil && self.viewModel.visibleQuestionCards.isEmpty &&
+            self.viewModel.transcriptSubagentWait == nil
+    }
+    #endif
+
     private func messageListScrollContent(transcript: TranscriptPresentation) -> some View {
         #if !os(iOS)
         let groups = self.runGroups(transcript)
@@ -541,68 +608,72 @@ extension OpenClawChatView {
         #endif
         return Group {
             #if os(iOS)
-            ScrollViewReader { proxy in
-                List {
-                    if !self.hidesSideContext {
-                        ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory)
-                    }
-                    if self.hasSideContext, !self.isSearchPresented {
-                        Button {
-                            self.expandedContextKey = self.hidesSideContext ? self.viewModel.sessionKey : nil
-                        } label: {
-                            Text(self.hidesSideContext ? "Show context" : "Hide context")
-                                .font(OpenClawChatTypography.footnote)
-                                .frame(maxWidth: .infinity)
+            if self.canShowNativeHistory, !transcript.rows.isEmpty {
+                self.nativeHistory(transcript)
+            } else {
+                ScrollViewReader { proxy in
+                    List {
+                        if !self.hidesSideContext {
+                            ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory)
                         }
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                    }
-                    Group {
-                        self.messageListRows(transcript: transcript)
-                            .environment(\.openClawToolRepeats, transcript.repeats)
-                        if self.showsComposer {
-                            ChatSubagentWaitRow(viewModel: self.viewModel) {
-                                self.activitySheet = .subagents
+                        if self.hasSideContext, !self.isSearchPresented {
+                            Button {
+                                self.expandedContextKey = self.hidesSideContext ? self.viewModel.sessionKey : nil
+                            } label: {
+                                Text(self.hidesSideContext ? "Show context" : "Hide context")
+                                    .font(OpenClawChatTypography.footnote)
+                                    .frame(maxWidth: .infinity)
                             }
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                         }
-                        if self.usesInlineProgressCard { self.progressCard }
-                    }
-                    .chatColumn(self.columnLayout)
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
-                    Color.clear
-                        .frame(height: Layout.messageListPaddingBottom + 1)
-                        .listRowInsets(EdgeInsets())
+                        Group {
+                            self.messageListRows(transcript: transcript)
+                                .environment(\.openClawToolRepeats, transcript.repeats)
+                            if self.showsComposer {
+                                ChatSubagentWaitRow(viewModel: self.viewModel) {
+                                    self.activitySheet = .subagents
+                                }
+                            }
+                            if self.usesInlineProgressCard { self.progressCard }
+                        }
+                        .chatColumn(self.columnLayout)
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
-                }
-                .listStyle(.plain)
-                .contentMargins(.top, 6, for: .scrollContent)
-                .scrollContentBackground(.hidden)
-                .environment(\.defaultMinListRowHeight, 0)
-                .environment(\.openClawCompletedMarkdownCache, self.completedMarkdown)
-                .environment(\.openClawReadingPosition, self.scroll.readingPosition)
-                .modifier(ChatWorkingLineExit(
-                    self.showsWorkingIndicator,
-                    answer: self.hasVisibleStreamingAssistantText))
-                .chatOlderHistoryTrigger(
-                    self.olderHistory,
-                    viewModel: self.viewModel,
-                    scroll: self.scroll,
-                    load: self.loadOlderHistory)
-                .onAppear {
-                    self.scroll.readingPosition.listHistory = self.listHistory
-                    self.scroll.readingPosition.seekPrependRow = { id in
-                        var transaction = Transaction(animation: nil)
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) { proxy.scrollTo(id, anchor: .top) }
+                        .listRowInsets(EdgeInsets())
+                        Color.clear
+                            .frame(height: Layout.messageListPaddingBottom + 1)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                     }
-                }
-                .onDisappear {
-                    self.scroll.readingPosition.endOlderPageLanding()
-                    self.scroll.readingPosition.seekPrependRow = nil
-                    self.scroll.readingPosition.listHistory = nil
+                    .listStyle(.plain)
+                    .contentMargins(.top, 6, for: .scrollContent)
+                    .scrollContentBackground(.hidden)
+                    .environment(\.defaultMinListRowHeight, 0)
+                    .environment(\.openClawCompletedMarkdownCache, self.completedMarkdown)
+                    .environment(\.openClawReadingPosition, self.scroll.readingPosition)
+                    .modifier(ChatWorkingLineExit(
+                        self.showsWorkingIndicator,
+                        answer: self.hasVisibleStreamingAssistantText))
+                    .chatOlderHistoryTrigger(
+                        self.olderHistory,
+                        viewModel: self.viewModel,
+                        scroll: self.scroll,
+                        load: self.loadOlderHistory)
+                    .onAppear {
+                        self.scroll.readingPosition.listHistory = self.listHistory
+                        self.scroll.readingPosition.seekPrependRow = { id in
+                            var transaction = Transaction(animation: nil)
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) { proxy.scrollTo(id, anchor: .top) }
+                        }
+                    }
+                    .onDisappear {
+                        self.scroll.readingPosition.endOlderPageLanding()
+                        self.scroll.readingPosition.seekPrependRow = nil
+                        self.scroll.readingPosition.listHistory = nil
+                    }
                 }
             }
             #else
@@ -900,15 +971,7 @@ extension OpenClawChatView {
         }
 
         #if os(iOS)
-        let runs = Set(self.viewModel.liveAdvertisedRunIDs).union(self.viewModel.liveLocalRunIDs)
-        let cells = self.listHistory.project(
-            rows: transcript.rows,
-            model: self.viewModel,
-            liveRunID: runs.count == 1 ? runs.first : nil,
-            hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
-            search: self.isSearchPresented,
-            markdown: self.canPageReplies ? self.completedMarkdown : nil,
-            hasLiveText: self.hasVisibleStreamingAssistantText)
+        let cells = self.transcriptCells(transcript)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
         let queueContinues = ChatUserSendPresentation.queuedContinuations(in: cells, viewModel: self.viewModel)
@@ -964,12 +1027,6 @@ extension OpenClawChatView {
     }
 
     #if os(iOS)
-    private var canPageReplies: Bool {
-        !self.isSearchPresented && !self.hasSideContext && !self.usesInlineProgressCard &&
-            self.visibleEmptyAssistantIntro == nil && self.viewModel.visibleQuestionCards.isEmpty &&
-            self.viewModel.transcriptSubagentWait == nil
-    }
-
     private func transcriptListCell(
         _ cell: ChatAssistantListCell,
         spacing: ChatRowSpacing,
@@ -1004,7 +1061,9 @@ extension OpenClawChatView {
             listID: cell.id))
         .environment(\.openClawReadingAnswerRun, cell.page == nil ? key.answerRun : cell.group.runID)
     }
+    #endif
 
+    #if os(iOS)
     func replyPage(_ page: ChatReplyPage, message: OpenClawChatMessage) -> some View {
         ChatMarkdownRenderer(page: page, variant: self.markdownVariant, textColor: OpenClawChatTheme.assistantText)
             .chatMarkdownFileLinks()
