@@ -37,6 +37,7 @@ export function isPendingInputDismissHidden(view: ChatPendingInputView, id: stri
 }
 
 export function reconcileQueuedInputs(
+  state: ChatState,
   queued: ChatPendingInputsPage["items"],
   page: ChatPendingInputsPage,
   receipts?: ChatInputReceipts,
@@ -56,12 +57,21 @@ export function reconcileQueuedInputs(
       current.delete(input.id);
     }
   }
-  return [...current.values()].filter((input) => {
+  const retained = [...current.values()].filter((input) => {
     const receipt = input.runId ? observed.get(input.runId) : undefined;
     return receipt
       ? receipt.state === "pending" && receipt.queued
       : !input.runId || !queried.has(input.runId);
   });
+  const localRunId = state.chatRunId;
+  if (
+    localRunId &&
+    !state.chatStream &&
+    retained.some((input) => input.runId === localRunId && input.queued && input.waitingFor)
+  ) {
+    reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
+  }
+  return retained;
 }
 
 export function getChatPendingInputs(state: ChatState): ChatPendingInputView | undefined {
@@ -117,16 +127,6 @@ export function reconcilePendingInputPage(
   receipts?: ChatInputReceipts,
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
-  const localRunId = state.chatRunId;
-  if (
-    localRunId &&
-    !state.chatStream &&
-    displayPage.items.some(
-      (input) => input.runId === localRunId && input.queued && input.waitingFor,
-    )
-  ) {
-    reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
-  }
   const stopped = new Set(
     receipts
       ?.filter((receipt) => receipt.state === "pending" && receipt.cancelled)
@@ -192,6 +192,7 @@ export function applyChatPendingInputs(
     view.before = undefined;
   }
   const queuedInputs = reconcileQueuedInputs(
+    state,
     view?.queuedInputs ?? [],
     displayPage,
     options.receipts,

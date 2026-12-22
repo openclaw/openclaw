@@ -296,8 +296,10 @@ export function createChatSendMessageInjectionStarter(params: {
               : "incompatible",
         );
       }
-      if (readAutomationDisplayState(target.runId) !== "ordinary") {
-        return rejected("incompatible");
+      const waitForAutomation =
+        !activeSteer && readAutomationDisplayState(target.runId) !== "ordinary";
+      if (waitForAutomation && input.steer) {
+        input.steer.requestedAtSequence = undefined;
       }
       const preparedJoin = join.kind === "prepared" ? join : undefined;
       const replaceQuestion =
@@ -396,6 +398,7 @@ export function createChatSendMessageInjectionStarter(params: {
           steeringMode: "all",
           steeringTiming: input.steer?.timing,
           isInboundUserMessage: true,
+          waitForAutomation,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
             : {}),

@@ -9,6 +9,7 @@ import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { observeBackgroundWorkRpc } from "./background-work.real-gateway.test-support.ts";
 import { chatControls, assertServedUi, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { connectChatGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
@@ -111,6 +112,7 @@ suite.define(() => {
             viewport: { width: 1280, height: 900 },
           });
           const page = await context.newPage();
+          const wire = observeBackgroundWorkRpc(page, signal);
           const proof =
             process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
               ? createControlUiE2eArtifactDir("automation-session-queue")
@@ -191,14 +193,32 @@ suite.define(() => {
           const { sessionId } = await rpc<{ sessionId: string }>("chat.history", {
             sessionKey: fixture.key,
           });
-          await rpc("chat.steerNow", { sessionKey: fixture.key, sessionId, runId });
+          expect(
+            await rpc("chat.steerNow", {
+              sessionKey: fixture.key,
+              sessionId,
+              runId,
+              retryQueued: true,
+            }),
+          ).toMatchObject({ status: "queued", reason: "incompatible" });
           expect(await pending()).toMatchObject({ queued: true, waitingFor: "automation" });
+          await composer.fill("QUEUE_EXPLICIT");
+          await composer.press("Control+Enter");
+          const explicit = await wire.waitFor(
+            ({ request }) =>
+              request.method === "chat.send" &&
+              (request.params as { message?: string }).message === "QUEUE_EXPLICIT",
+          );
+          expect(explicit.request.params).toMatchObject({ queueMode: "steer" });
+          expect(explicit.response.ok).toBe(true);
+          await expect.poll(() => queued.count(), { timeout: 9000 }).toBe(2);
           expect(provider.answers).toEqual(["BEFORE"]);
           const r = await finish(2);
           expect(r?.result?.outcome).toBe("no_change");
           provider.next("progress");
           provider.release();
           await visible("ANSWER_IMAGE");
+          await visible("ANSWER_EXPLICIT");
           await pane.getByText("ANSWER_IMAGE", { exact: true }).waitFor();
           await expect.poll(() => stop.count()).toBe(0);
           await expect.poll(() => queued.count()).toBe(0);
@@ -217,11 +237,18 @@ suite.define(() => {
           expect(
             history.find((m) => JSON.stringify(m.content).includes("ANSWER_IMAGE")),
           ).toMatchObject({ __openclaw: { runId } });
+          expect(
+            history.find((m) => JSON.stringify(m.content).includes("ANSWER_EXPLICIT")),
+          ).toMatchObject({
+            __openclaw: {
+              runId: (explicit.request.params as { idempotencyKey: string }).idempotencyKey,
+            },
+          });
           expect(JSON.stringify(history)).not.toContain("cron-failure-alert:");
-          expect(provider.answers).toEqual(["BEFORE", "IMAGE", "AFTER"]);
+          expect(provider.answers).toEqual(["BEFORE", "IMAGE", "EXPLICIT", "AFTER"]);
           await provider.waitStarted(signal);
           await finish(4, "error");
-          expect(provider.answers).toEqual(["BEFORE", "IMAGE", "AFTER"]);
+          expect(provider.answers).toEqual(["BEFORE", "IMAGE", "EXPLICIT", "AFTER"]);
         } finally {
           provider.release();
         }

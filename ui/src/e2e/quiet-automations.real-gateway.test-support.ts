@@ -139,7 +139,7 @@ export async function startQuietProvider(options: { baseline?: boolean; queue?: 
               users.findLast(
                 (text) => text.includes(quietFixture.prompt) || text.includes("QUEUE_"),
               ) ?? "";
-            const question = latest.match(/QUEUE_(BEFORE|IMAGE|AFTER)/u)?.[1];
+            const question = latest.match(/QUEUE_(BEFORE|IMAGE|EXPLICIT|AFTER)/u)?.[1];
             if (question && !latest.includes(quietFixture.prompt)) {
               if (question === "IMAGE") {
                 expect(JSON.stringify(body.input)).toContain('"input_image"');
