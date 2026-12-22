@@ -56,6 +56,21 @@ describe("uninstallCommand", () => {
   });
 
   it.each([
+    ["darwin", true],
+    ["linux", false],
+  ] as const)("previews the kept service log on %s: %s", async (platform, expected) => {
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+
+    await runUninstall({ service: true, dryRun: true });
+
+    expect(
+      cleanupCommandLogMessages(runtime).some((message) =>
+        message.startsWith("[dry-run] service log is not removed: "),
+      ),
+    ).toBe(expected);
+  });
+
+  it.each([
     ["host", "isAbsent"],
     ["host", "isLoaded"],
     ["host", "nix"],
