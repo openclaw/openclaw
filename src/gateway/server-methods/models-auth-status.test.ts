@@ -546,6 +546,34 @@ describe("models.authStatus", () => {
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
   });
 
+  it("reports a rejected setup key to readers when the working account is outside the order", async () => {
+    await useRealHealth();
+    const provider = "anthropic";
+    setPreparedAuthStore({
+      version: 1,
+      profiles: {
+        saved: {
+          type: "api_key",
+          provider,
+          key: "rejected",
+          setup: { modelRef: "anthropic/chat", configJson: "{}", replacement: false },
+        },
+        other: { type: "api_key", provider, key: "working" },
+      },
+      order: { anthropic: ["saved"] },
+      usageStats: { saved: { signInRejected: true } },
+    });
+    const reader = createOptions({ agentId: "main" }, ["operator.read"]);
+    await handler(reader);
+    const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
+    const account = result.providers.find((entry) => entry.provider === provider);
+    expect(account).toMatchObject({ status: "missing", effectiveProfileOrder: ["saved"] });
+    expect(account?.profiles).toHaveLength(2);
+    expect(account?.profiles.find((entry) => entry.profileId === "saved")).not.toHaveProperty(
+      "reconnectRequired",
+    );
+  });
+
   it("marks externally supplied profiles and configuration-owned priority", async () => {
     mocks.getRuntimeConfig.mockReturnValue({
       auth: { order: { openai: ["openai:default"] } },

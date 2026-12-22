@@ -134,15 +134,14 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
 
 export function providerSignInRejected(card: ModelProviderCard): boolean {
   return (
-    (!card.apiKey || card.apiKey.shadowedByProfiles === true) &&
-    card.configApiKeys.length === 0 &&
-    card.profiles.length > 0 &&
-    card.profiles.every((profile) => profile.type === "api_key" && profile.reconnectRequired)
+    card.auth?.kind === "missing" &&
+    card.configAuthMode !== "oauth" &&
+    card.profiles.some((profile) => profile.type === "api_key" && profile.status === "static")
   );
 }
 
 export function needsAuthAttention(card: ModelProviderCard): boolean {
-  if (providerSignInRejected(card) || card.auth?.kind === "missing") {
+  if (card.auth?.kind === "missing") {
     return true;
   }
   if (card.auth?.kind !== "expired" && card.auth?.kind !== "expiring") {

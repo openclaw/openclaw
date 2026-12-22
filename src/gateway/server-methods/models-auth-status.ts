@@ -31,6 +31,7 @@ import { readPersonalCatalogProfiles } from "../../agents/auth-profiles/sqlite-r
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import {
   hasPermanentSignInFailure,
+  hasRejectedSetupSignIn,
   isActiveUnusableWindow,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
@@ -625,6 +626,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           !explicitConfigApiKeyProviders.has(providerKey)
             ? { ...rawApiKey, shadowedByProfiles: true as const }
             : rawApiKey;
+        const rejected =
+          (!apiKey || apiKey.shadowedByProfiles) &&
+          effectiveProfileOrder.length > 0 &&
+          effectiveProfileOrder.every((id) => hasRejectedSetupSignIn(store, id));
         const hasRefreshableProfile = prov.profiles.some(
           (profile) => profile.type === "oauth" || profile.type === "token",
         );
@@ -632,8 +637,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           provider: prov.provider,
           authProvider: authProviderKey,
           displayName: resolveProviderDisplayName(prov.provider, nameSources),
-          status:
-            apiKey && !hasRefreshableProfile && rollup.status === "missing"
+          status: rejected
+            ? "missing"
+            : apiKey && !hasRefreshableProfile && rollup.status === "missing"
               ? "static"
               : rollup.status,
           expiry: buildExpiry(rollup.remainingMs, rollup.expiresAt),

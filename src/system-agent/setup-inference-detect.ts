@@ -487,7 +487,7 @@ export async function scanSetupInference(agentId?: string): Promise<{
           candidate.kind.startsWith("provider-auto:"),
       )
     : -1;
-  if (firstUnsafe !== 0 && ranked[0]) {
+  if (firstUnsafe !== 0 && ranked[0] && ranked[0].credentials !== false) {
     ranked[0].recommended = true;
   }
   const excludeInstalls = new Set(idleProviders.map(({ brandId }) => brandId));
