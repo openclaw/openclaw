@@ -683,8 +683,27 @@ async function materializePromptMediaMessages(
   options: PromptMediaOptions,
 ): Promise<AgentMessage[]> {
   let hydrated: AgentMessage[] | undefined;
-  const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
+  const supportsNativeVideo = options.provider && options.supportsNativeVideo !== false;
+  const videosByMessage = new Map<number, Map<number, ModelInputContent>>();
+  if (supportsNativeVideo) {
+    const videoBudget = { remaining: MAX_VIDEO_BYTES };
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message?.role !== "user") {
+        continue;
+      }
+      const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message) ?? [];
+      for (let factIndex = media.length - 1; factIndex >= 0; factIndex--) {
+        const fact = media[factIndex];
+        if (fact && !fact.nativeAudio && isVideoMediaFact(fact)) {
+          const videos = videosByMessage.get(index) ?? new Map<number, ModelInputContent>();
+          videos.set(factIndex, await materializeVideoFact(fact, videoBudget, options));
+          videosByMessage.set(index, videos);
+        }
+      }
+    }
+  }
   const activeUserIndex = messages.findLastIndex(
     (message) =>
       message.role === "user" &&
@@ -776,11 +795,13 @@ async function materializePromptMediaMessages(
         } else if (options.provider && fact.nativeAudio) {
           projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
-          projected.push(
-            options.provider && options.supportsNativeVideo !== false
-              ? await materializeVideoFact(fact, videoBudget, options)
-              : unsupportedVideo,
-          );
+          const video = supportsNativeVideo
+            ? videosByMessage.get(index)?.get(factIndex)
+            : unsupportedVideo;
+          if (!video) {
+            throw new Error("Missing materialized video");
+          }
+          projected.push(video);
         }
       }
       projected.push(...factlessImages);

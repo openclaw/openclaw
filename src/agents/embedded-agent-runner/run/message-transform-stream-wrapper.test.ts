@@ -356,23 +356,76 @@ describe("direct provider context handoff", () => {
     expect(readFile).toHaveBeenCalledOnce();
   });
 
-  it("applies one aggregate byte budget to persisted videos before reading", async () => {
-    const readFile = vi.fn(async () => MP4);
-    const bridge = sandboxBridge(readFile);
-    const current = persistedVideo([
-      videoFact({ path: "/workspace/first.mp4", sizeBytes: MP4.length }),
-      videoFact({ path: "/workspace/second.mp4", sizeBytes: MAX_VIDEO_BYTES }),
+  it("prioritizes the newest turn within the aggregate video budget", async () => {
+    const largeVideo = Buffer.alloc(MAX_VIDEO_BYTES);
+    MP4.copy(largeVideo);
+    const readFile = vi.fn(async ({ filePath }: { filePath: string }) =>
+      filePath.endsWith("old.mp4") ? largeVideo : MP4,
+    );
+    const old = persistedVideo([
+      videoFact({ path: "/workspace/old.mp4", sizeBytes: MAX_VIDEO_BYTES }),
     ]);
-    const resolved = await sandboxMaterializer(bridge)({
-      context: { systemPrompt: "system", messages: [current], tools: [] },
+    const current = { ...persistedVideo(), content: "current", timestamp: 2 };
+    const resolved = await sandboxMaterializer(sandboxBridge(readFile))({
+      context: { systemPrompt: "system", messages: [old, current], tools: [] },
     });
-    expect(resolved.messages[0]?.content).toEqual([
-      text("inspect"),
-      VIDEO,
-      text("(video omitted: native video byte limit exceeded)"),
+    expect(
+      resolved.messages.map((message) =>
+        Array.isArray(message.content)
+          ? message.content.map((block) => (block.type === "video" ? { type: "video" } : block))
+          : message.content,
+      ),
+    ).toEqual([
+      [text("inspect"), text("(video omitted: native video byte limit exceeded)")],
+      [text("current"), { type: "video" }],
     ]);
-    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(readFile).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ filePath: "/workspace/clip.mp4" }),
+    );
   });
+
+  it.each([false, true])(
+    "prioritizes later videos within one turn without reordering attachments (mixed audio: %s)",
+    async (mixed) => {
+      const largeVideo = Buffer.alloc(MAX_VIDEO_BYTES);
+      MP4.copy(largeVideo);
+      const wav = Buffer.from(
+        "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+        "hex",
+      );
+      const readFile = vi.fn(async ({ filePath }: { filePath: string }) =>
+        filePath.endsWith("first.mp4") ? largeVideo : filePath.endsWith(".wav") ? wav : MP4,
+      );
+      const recordings: MediaFact[] = mixed
+        ? [{ nativeAudio: true, contentType: "audio/wav", path: "/workspace/voice.wav" }]
+        : [];
+      const current = persistedVideo([
+        videoFact({ path: "/workspace/first.mp4", sizeBytes: MAX_VIDEO_BYTES }),
+        ...recordings,
+        videoFact({ path: "/workspace/second.mp4", sizeBytes: MP4.length }),
+      ]);
+      const resolved = await materializeProviderContext({
+        context: { messages: [current] },
+        workspaceDir: "/workspace",
+        sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+        supportsNativeAudio: mixed,
+        supportsNativeVideo: true,
+      });
+      const content = resolved.messages[0]?.content;
+      expect(Array.isArray(content) ? content.map((block) => block.type) : content).toEqual(
+        mixed ? ["text", "text", "audio", "video"] : ["text", "text", "video"],
+      );
+      expect(content).toEqual([
+        text("inspect"),
+        text("(video omitted: native video byte limit exceeded)"),
+        ...(mixed ? [{ type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" }] : []),
+        VIDEO,
+      ]);
+      expect(readFile.mock.calls.map(([{ filePath }]) => filePath).toSorted()).toEqual(
+        mixed ? ["/workspace/second.mp4", "/workspace/voice.wav"] : ["/workspace/second.mp4"],
+      );
+    },
+  );
 
   it("does no I/O for a nonconsumer and reloads each opted-in physical call", async () => {
     const readFile = vi.fn(async () => MP4);
