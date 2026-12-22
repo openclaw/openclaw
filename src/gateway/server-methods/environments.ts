@@ -43,7 +43,7 @@ import {
 } from "../node-command-policy.js";
 import { readNodeSessionWithheldCommands, type NodeSession } from "../node-registry.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
-import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import { resolveWorkerPlacementCapabilities } from "../worker-environments/placement-capabilities.js";
 import type { WorkerEnvironmentServiceRecord } from "../worker-environments/service-contract.js";
@@ -609,7 +609,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         return summarizeWorkerEnvironment(
           await service.createWithRequest({
             ...options.params,
-            provisionSource: captureQueuedOperatorRecoverySource(captured?.authority) ?? {
+            provisionSource: captureOrdinaryOperatorRecoverySource(captured?.authority) ?? {
               kind: "unavailable",
             },
             beforeProvision: () => invocation.assertCurrent(),

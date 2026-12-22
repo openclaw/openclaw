@@ -150,6 +150,8 @@ describe("agent database recreation product proof", () => {
             import.meta.url,
           ),
           maxWorkers: 1,
+          // The proof follows one worker, so idle or memory-pressure retirement must not replace it.
+          idleTimeoutMs: 0,
         });
         const readGate = createEnteredGate();
         const input = { database: { agentId: AGENT_ID, path: databasePath } };

@@ -1,6 +1,6 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.ui.OpenClawTheme
 import android.app.Application
@@ -45,7 +45,7 @@ class ChatBrowserCardLayoutTest {
               ChatBrowserCard(
                 tab = ChatBrowserTab("host", null, "openclaw", "travel", "https://example.test/travel", "Travel checklist"),
                 sessionKey = "agent:main:travel",
-                page = NodeRuntime.GatewayControlPage(baseUrl = "https://gateway.example.test", tlsFingerprintSha256 = null, browserFocusAvailable = true),
+                page = GatewayControlPage(baseUrl = "https://gateway.example.test", tlsFingerprintSha256 = null, browserFocusAvailable = true),
                 connected = connected.value,
                 canControl = canControl.value,
                 availableHeight = availableHeight,
