@@ -460,10 +460,9 @@ export function reduceSessionEntryPatch(
         ) {
           return {
             ...projection.patch,
-            pendingShellCalls:
-              terminal.reason === "aborted" || terminal.reason === "cancelled"
-                ? packPendingShellRuns(runs.filter((run) => run.runId !== event.runId))
-                : entry.pendingShellCalls,
+            pendingShellCalls: packPendingShellRuns(
+              runs.filter((run) => run.runId !== event.runId),
+            ),
           };
         }
       }

@@ -745,7 +745,13 @@ async function resumeRestartStore(
               retained:
                 skip === "subagent" ? findRestartRetainedSubagentRun(sessionKey) : undefined,
             });
-            const { orphanedRun, marker, reason } = resolved;
+            const { orphanedRun, reason } = resolved;
+            const moved = pendingShellRuns(selected.pendingShellCalls).filter(
+              (run) => run.background,
+            );
+            const marker = moved.some((run) => run.runId === resolved.marker?.sourceRunId)
+              ? undefined
+              : resolved.marker;
             const childResume =
               skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
             skipReason = reason ?? skipReason;
@@ -777,7 +783,7 @@ async function resumeRestartStore(
               !isRestartResumeEntryOutOfScope(selected) &&
               selected.sessionId === snapshotEntry.sessionId &&
               selected.lifecycleRevision === snapshotEntry.lifecycleRevision &&
-              pendingShellRuns(selected.pendingShellCalls).some((run) => run.background);
+              moved.length > 0;
             return {
               result:
                 marker || backgroundShell
