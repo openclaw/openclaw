@@ -33,6 +33,7 @@ import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
 import {
   admitSessionPrincipalScope,
+  assertOpenClawIdAccessRemains,
   decideOperatorAdmission,
   prepareOperatorAdmission,
   refuseSessionPrincipalAccess,
@@ -193,6 +194,10 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
+      if (identity) {
+        await assertOpenClawIdAccessRemains(identity, getConfig());
+        assertCurrent();
+      }
       const facts = {
         kind: "person",
         operation: params.operation,
