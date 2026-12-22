@@ -140,12 +140,14 @@ it.each([
         updatedAt: NOW_MS,
         usageFamilyKey: sourceSessionKey,
         usageFamilySessionIds: ["source-first", "source-last"],
+        communication: { send: "never", receive: "ask" },
       },
       targetEntry: existingTarget
         ? {
             sessionId: "target-last",
             updatedAt: NOW_MS,
             usageFamilySessionIds: ["target-first", "target-last"],
+            communication: { send: "ask", receive: "never" },
           }
         : undefined,
     });
@@ -154,6 +156,9 @@ it.each([
       existingTarget ? ["target-first", "target-last", result.sessionEntry.sessionId] : undefined,
     );
     expect(result.sessionEntry.createdActor).toBeUndefined();
+    expect(result.sessionEntry.communication).toEqual(
+      existingTarget ? { send: "ask", receive: "never" } : undefined,
+    );
     expect(result.lifecycleRevision).not.toBe("source-revision");
   },
 );

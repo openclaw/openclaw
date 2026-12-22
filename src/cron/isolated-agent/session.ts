@@ -46,7 +46,6 @@ const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
   "color",
   "boardFace",
   "boardPresentation",
-  "communication",
 ] as const satisfies readonly (keyof SessionEntry)[];
 
 const AMBIENT_SESSION_CONTEXT_FIELDS = [
@@ -288,6 +287,7 @@ export function resolveCronSession(
     // Fresh cron sessions keep user preference/auth overrides but drop resume
     // handles and auto-fallback model overrides that belong to the old run.
     ...baseEntry,
+    communication: structuredClone(targetEntry?.communication),
     skillLibrarySelections: structuredClone(
       targetEntry?.skillLibrarySelections ??
         params.skillLibrarySelections ??
