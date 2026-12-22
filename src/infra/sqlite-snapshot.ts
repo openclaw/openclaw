@@ -15,6 +15,7 @@ import {
 import { formatErrorMessage } from "./errors.js";
 import { openNodeSqliteDatabase, resolveSqliteFilesystemPath } from "./node-sqlite.js";
 import { pathEntryExists } from "./path-existence.js";
+import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { copySqliteFile } from "./sqlite-file-copy.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
@@ -703,6 +704,7 @@ async function verifyAndPublishSqliteSnapshot(
       // Publication validates this output once, after transfer and before exposing the target.
       const userVersion = readSqliteUserVersion(snapshot);
       snapshot.close();
+      retireSqliteDatabaseAdmissionForPath(stagedPath);
       await syncFile(outputPath);
       stagedIdentity = await fs.lstat(outputPath, { bigint: true });
       const publishedBytes = Number(stagedIdentity.size);
@@ -729,6 +731,7 @@ async function verifyAndPublishSqliteSnapshot(
               options.validate?.(published, options.targetPath);
             } finally {
               published.close();
+              retireSqliteDatabaseAdmissionForPath(publishedPath);
             }
           },
         },
