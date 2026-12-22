@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { MessageChannel } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import {
@@ -33,6 +34,7 @@ import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
 } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
@@ -66,6 +68,7 @@ import {
   useSubagentRegistryWorkerFixture,
 } from "./subagent-registry-worker.test-support.js";
 import { streamSubagentRegistryInWorker } from "./subagent-registry.store.restore.worker.js";
+import { subagentRegistryOperations } from "./subagent-registry.store.worker.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
@@ -696,6 +699,60 @@ it("installs captured raw postimages and runtime custody before notifying every 
     await Promise.allSettled([pending]);
   }
 });
+
+it.each(["accepted", "revoked"] as const)(
+  "rechecks authority once after a busy registry BEGIN when the commit is %s",
+  (result) => {
+    seed(entry("pending"));
+    const database = openOpenClawStateDatabase();
+    const busy = Object.assign(new Error("writer busy"), { errcode: 5 });
+    const timeouts: (number | undefined)[] = [];
+    const stages: string[] = [];
+    vi.spyOn(operationAdmission, "requestSqliteWorkerOperationAdmission").mockImplementation(
+      ({ stage }) => {
+        stages.push(stage);
+        if (stage === "commit" && result === "revoked") {
+          throw busy;
+        }
+      },
+    );
+    const { port1, port2 } = new MessageChannel();
+    const persist = () =>
+      subagentRegistryOperations["subagents.persistChanges"](
+        { writeId: "attempt", values: [], deleteRunIds: ["pending"] },
+        {
+          open: () => database,
+          stateOptions: () => ({ env: fixture.state.env, path: database.path }),
+          writeAdmitted: () => {
+            throw new Error("Registry writes use their own admission");
+          },
+          write: (operation, options) => {
+            timeouts.push(options?.busyTimeoutMs);
+            if (timeouts.length === 1) {
+              throw busy;
+            }
+            return operationAdmission.withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+              runOpenClawStateWriteTransaction(operation, { database }, options),
+            );
+          },
+        },
+      );
+    try {
+      if (result === "revoked") {
+        expect(persist).toThrow(busy);
+        expect(stored("pending")).toBeDefined();
+      } else {
+        persist();
+        expect(stored("pending")).toBeUndefined();
+      }
+      expect(timeouts).toEqual([undefined, 250]);
+      expect(stages).toEqual(["transaction", "commit"]);
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  },
+);
 
 it.each(["transaction", "commit"] as const)(
   "revalidates live caller authority at native %s admission",
