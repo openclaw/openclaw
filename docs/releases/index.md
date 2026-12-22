@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.18" href="/releases/2026.12.18">
-    See which messages will send after you stop a reply, correct a saved fact in your own words, and check dictation settings before you speak.
+    Review suggestions for recurring automations, bring your memories into Knowledge, and pick up coding sessions you started outside OpenClaw.
   </Card>
   <Card title="v2026.12.17" href="/releases/2026.12.17">
     Patch fixes for interrupted chats, message delivery, updates and model settings.
