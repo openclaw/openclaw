@@ -34,6 +34,8 @@ import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 const MAX_TRANSIENT_RETRIES = 8;
+const MAX_SILENT_MODEL_RETRIES = 2;
+const MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK = 1;
 const CONNECTION_FALLBACK_MAX_RETRIES = 2;
 const CONNECTION_FAILURE_CODES = new Set([
   "ECONNREFUSED",
@@ -361,7 +363,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       code?: string;
       retryAfterMs?: number;
       maxRetryDelayMs?: number;
-      defaultMaxRetries?: number;
+      idleTimedOut?: boolean;
       failoverEligible?: boolean;
       connectionFailureReplaySafe?: boolean;
       onRetry?: (status: {
@@ -468,8 +470,13 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const retryBudget = Math.min(
         connectionFallback ? CONNECTION_FALLBACK_MAX_RETRIES : Infinity,
         transientRetryBudget ??
-          retry.defaultMaxRetries ??
-          (rateLimit ? MAX_RATE_LIMIT_ATTEMPTS - 1 : MAX_TRANSIENT_RETRIES),
+          (retry.idleTimedOut
+            ? hasFallback
+              ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
+              : MAX_SILENT_MODEL_RETRIES
+            : rateLimit
+              ? MAX_RATE_LIMIT_ATTEMPTS - 1
+              : MAX_TRANSIENT_RETRIES),
         retries.rateLimitSeen ? MAX_RATE_LIMIT_ATTEMPTS - 1 : Infinity,
         retries.sharedTpmFallback ? SHARED_TPM_FALLBACK_MAX_RETRIES : Infinity,
         retry.retryDelaysMs?.length ?? Infinity,

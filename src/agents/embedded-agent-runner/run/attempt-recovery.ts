@@ -71,9 +71,6 @@ import {
 } from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
 
-const MAX_SILENT_MODEL_RETRIES = 2;
-const MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK = 1;
-
 export type SettledToolContinuation = "same_model" | "model_fallback";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
@@ -579,11 +576,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      defaultMaxRetries: !idleTimedOut
-        ? undefined
-        : runInput.fallbackConfigured && params.isFinalFallbackAttempt !== true
-          ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
-          : MAX_SILENT_MODEL_RETRIES,
+      idleTimedOut,
       failoverEligible: currentAttemptReplaySafe,
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
