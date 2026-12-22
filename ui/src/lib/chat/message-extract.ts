@@ -4,7 +4,7 @@ import { stripInternalRuntimeContext } from "../../../../src/agents/internal-run
 import { stripUserEnvelopeForDisplay } from "../../../../src/auto-reply/reply/user-envelope-display.js";
 import { projectImportedMessageForDisplay } from "../../../../src/chat/session-catalog-display.js";
 import { projectChatWorkContextForDisplay } from "../../../../src/chat/work-context.js";
-import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
 import { stripEnvelope } from "../../../../src/shared/chat-envelope.js";
 import { extractAssistantPhaseText } from "../../../../src/shared/chat-message-content.js";
 import { stripAssistantMessageText } from "./assistant-message-text.ts";
@@ -120,7 +120,9 @@ export function readTranscriptMediaEntries(message: unknown) {
             path,
             mediaType: fact.contentType ?? fact.kind,
             fileName: fact.fileName,
-            ...(fact.nativeAudio ? { nativeAudio: true, audioCaption: fact.audioCaption } : {}),
+            ...(isRecordedAudioFact(fact)
+              ? { nativeAudio: true, audioCaption: fact.audioCaption }
+              : {}),
             ...(fact.origin ? { origin: fact.origin } : {}),
             ...(fact.sizeBytes !== undefined ? { sizeBytes: fact.sizeBytes } : {}),
             ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}),

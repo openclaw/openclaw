@@ -872,5 +872,25 @@ describe("session roster event traffic", () => {
         { profileId: "ada", open: 8, running: counts.running },
       ]);
     }
+    for (const [index, waitingForBackgroundProcess] of [true, false].entries()) {
+      counts.running = waitingForBackgroundProcess ? 2 : 1;
+      emitEvent(
+        changed(
+          snapshot(
+            {
+              ...other,
+              updatedAt: 200 + index,
+              hasActiveSubagentRun: false,
+              waitingForBackgroundProcess,
+            },
+            { agentId: "main" },
+          ),
+        ),
+      );
+      await advance(5_000);
+      expect(listResult(query)?.ownerSessionCounts).toEqual([
+        { profileId: "ada", open: 8, running: counts.running },
+      ]);
+    }
   });
 });

@@ -160,6 +160,7 @@ it.each(["creating", "uncertain"] as const)(
     const capturing = expiredImage("chk_capturing");
     capturing.operation = captureOperation("capture-owner", {
       phase,
+      leaseId: "cbx_capture_source",
       startedAtMs: Date.now() - 1_200_000,
     });
     for (const [key, record] of Object.entries({ recent, pinned, capturing })) {
@@ -186,7 +187,7 @@ it.each(["creating", "uncertain"] as const)(
     } else {
       expectText(
         s.warn.mock.calls[0]?.[0],
-        ["may still be"],
+        ["may still be", "no allocation for its source lease"],
         ["--recover", "Stop the owning Gateway", "failed"],
       );
     }

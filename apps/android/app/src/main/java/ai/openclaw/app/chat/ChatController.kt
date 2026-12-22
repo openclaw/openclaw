@@ -92,6 +92,8 @@ internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
 private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
 private const val CHAT_HISTORY_MAX_ENTRIES = 1000
+private const val CHAT_INPUT_RECEIPT_MAX_RUN_IDS = 50
+private const val CHAT_INPUT_RUN_ID_MAX_CHARS = 256
 private const val MAX_VISIBLE_SIDE_ANSWERS = 32
 private const val SESSION_SCOPED_CHAT_METADATA_CAPABILITY = "session-scoped-chat-metadata"
 private const val SESSION_SCOPED_MODEL_CATALOG_CAPABILITY = "session-scoped-model-catalog"
@@ -540,6 +542,7 @@ class ChatController internal constructor(
   private data class HistoryRunSnapshot(
     val requestSequence: Long,
     val runId: String?,
+    val pendingInputIds: Set<String> = emptySet(),
   )
 
   private sealed interface HistoryRefreshResult {
@@ -1046,6 +1049,7 @@ class ChatController internal constructor(
   private val outboxBranchReconcileInFlight = AtomicBoolean(false)
   private val outboxBranchReconcileRequested = AtomicBoolean(false)
   private val outboxBranchReconcileRetryScheduled = AtomicBoolean(false)
+  private val queuedOutboxRechecks = ConcurrentHashMap.newKeySet<String>()
   private val outboxRecoveryMutex = Mutex()
   private var outboxPublicationRevision = 0L
   private var outboxRecoveryComplete = false
@@ -3435,11 +3439,19 @@ class ChatController internal constructor(
       !_messagesFromCache.value
   }
 
-  private fun normalizeRequestedSessionKey(sessionKey: String): String {
+  internal fun normalizeRequestedSessionKey(sessionKey: String): String {
     val key = sessionKey.trim()
     if (key.isEmpty()) return appliedMainSessionKey
     if (key == "main" && appliedMainSessionKey != "main") return appliedMainSessionKey
     return key
+  }
+
+  internal fun matchesDesktopCommand(
+    sessionKey: String,
+    agentId: String,
+  ): Boolean {
+    val currentKey = normalizeRequestedSessionKey(_sessionKey.value)
+    return normalizeRequestedSessionKey(sessionKey) == currentKey && agentId == resolveAgentIdForSessionKey(currentKey)
   }
 
   internal fun selectedTalkTarget(): SelectedTalkTarget =
@@ -4892,16 +4904,25 @@ class ChatController internal constructor(
                         put("messageId", JsonPrimitive(it))
                         put("sessionId", JsonPrimitive(checkNotNull(window?.history?.sessionId)))
                       }
-                    }.toString()
-                  val historyJson =
-                    if (transcriptOwner == null) {
-                      requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", historyParams)
+                    }
+                  val inputRunIds =
+                    if (directional) {
+                      emptySet()
                     } else {
-                      val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
-                      lease.request("chat.history", historyParams) { enqueue ->
-                        synchronized(gatewayScopeApplyLock) {
-                          if (!isCurrent()) throw GatewayRequestNotEnqueued("history owner changed")
-                          enqueue()
+                      acceptedInputRunIds(ChatOutboxScope(sessionKey, requestAgentId), _outboxItems.value) +
+                        unresolvedRepliesByRunId.keys + runIdsOwnedAtRequest
+                    }
+                  val historyJson =
+                    requestInputHistory(historyParams, inputRunIds) { params ->
+                      if (transcriptOwner == null) {
+                        requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", params)
+                      } else {
+                        val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
+                        lease.request("chat.history", params) { enqueue ->
+                          synchronized(gatewayScopeApplyLock) {
+                            if (!isCurrent()) throw GatewayRequestNotEnqueued("history owner changed")
+                            enqueue()
+                          }
                         }
                       }
                     }
@@ -5042,7 +5063,8 @@ class ChatController internal constructor(
                         requestSettingsGeneration != settingsPublicationGeneration.get() ||
                           pendingSettingsMutations.containsKey(sessionSettingsKey(sessionKey)),
                     )
-                  latestAppliedRunSnapshot = HistoryRunSnapshot(requestSequence, snapshotRunId)
+                  latestAppliedRunSnapshot =
+                    HistoryRunSnapshot(requestSequence, snapshotRunId, history.pendingInputIds)
                 }
                 resolvePersistedReplies(history.messages)
                 prunePersistedOptimisticMessages(history.messages)
@@ -5053,6 +5075,7 @@ class ChatController internal constructor(
                   reconciliationRunIds
                     .filterTo(mutableSetOf()) {
                       it != snapshotRunId &&
+                        it !in history.pendingInputIds &&
                         !optimisticMessagesByRunId.containsKey(it) &&
                         !unresolvedRepliesByRunId.containsKey(it)
                     }.forEach { clearPendingRun(it, publishRunState = false) }
@@ -5095,10 +5118,11 @@ class ChatController internal constructor(
                 }
                 if (reconcileRunState && reportedRun == null) {
                   // Only raw absence settles other acknowledged runs; rejecting an ended run does not.
-                  // Unknown-outcome sends stay owned until reply proof, a terminal, or expiry.
+                  // Queued pending inputs and unknown-outcome sends stay owned until started, settled, or expired.
                   reconciliationRunIds
                     .filterNot { runId ->
-                      unknownOutcomeRunIds.contains(runId) && unresolvedRepliesByRunId.containsKey(runId)
+                      runId in history.pendingInputIds ||
+                        (unknownOutcomeRunIds.contains(runId) && unresolvedRepliesByRunId.containsKey(runId))
                     }.forEach { clearPendingRun(it, publishRunState = false) }
                 }
                 if (reconcileRunState) {
@@ -6207,6 +6231,19 @@ class ChatController internal constructor(
     }
   }
 
+  private fun scheduleQueuedOutboxRecheck(gatewayId: String) {
+    if (!queuedOutboxRechecks.add(gatewayId)) return
+    scope.launch {
+      delay(pendingRunTimeoutMs)
+      queuedOutboxRechecks.remove(gatewayId)
+      if (_healthOk.value && currentCacheScope()?.gatewayId == gatewayId &&
+        _outboxItems.value.any { it.status == ChatOutboxStatus.Accepted && !locallyOwnedOutboxRow(it.id) }
+      ) {
+        requestOutboxFlush()
+      }
+    }
+  }
+
   private suspend fun flushOutboxPass() {
     // The unscoped recovery sweep must succeed before this process claims a row. A transient
     // storage failure stays retryable, but never lets younger queued work bypass an ambiguous send.
@@ -6392,11 +6429,10 @@ class ChatController internal constructor(
           val previousState = commandOutbox.branchState(flushScope.gatewayId, branchScope) ?: continue
           if (previousState.switchPendingSinceMs != null) continue
           val historyJson =
-            requestGatewayBound(
-              flushScope.gatewayId,
-              "chat.history",
-              sessionRequestParams(branchScope.sessionKey, branchScope.ownerAgentId).toString(),
-            )
+            requestInputHistory(
+              sessionRequestParams(branchScope.sessionKey, branchScope.ownerAgentId),
+              acceptedInputRunIds(branchScope, rows),
+            ) { params -> requestGatewayBound(flushScope.gatewayId, "chat.history", params) }
           val history = parseHistory(historyJson, sessionKey = branchScope.sessionKey, previousMessages = emptyList())
           // Record continuity before retiring the only send that can prove an empty root's
           // first append. Otherwise the next refresh can park its queued successors.
@@ -6444,7 +6480,12 @@ class ChatController internal constructor(
           (row.ownerAgentId ?: resolveAgentIdFromMainSessionKey(row.sessionKey)) == ownerAgentId
       }
     var changed = false
-    val confirmed = history.persistedOutboxAttempts(sessionRows)
+    val confirmed = history.persistedOutboxAttempts(sessionRows).toMutableMap()
+    for (row in sessionRows) {
+      if (row.status == ChatOutboxStatus.Accepted && (acknowledgedRunIdByRowId[row.id] ?: row.id) in history.consumedInputIds) {
+        confirmed[row.id] = row.attemptVersion
+      }
+    }
     if (confirmed.isNotEmpty()) {
       changed = confirmDeliveredOutboxAttempts(confirmed)
     }
@@ -6462,10 +6503,10 @@ class ChatController internal constructor(
       if (locallyOwnedOutboxRow(row.id)) continue
       // inFlightRunId must be non-null before the map compare: a missing in-flight run would
       // otherwise match rows with no acknowledged id (null == null) and block parking forever.
-      val rowInFlight =
-        inFlightRunId != null &&
-          (row.id == inFlightRunId || acknowledgedRunIdByRowId[row.id] == inFlightRunId)
-      if (rowInFlight) {
+      val acknowledgedId = acknowledgedRunIdByRowId[row.id]
+      val queued = row.id in history.pendingInputIds || acknowledgedId?.let { it in history.pendingInputIds } == true
+      if (queued || (inFlightRunId != null && (row.id == inFlightRunId || acknowledgedId == inFlightRunId))) {
+        scheduleQueuedOutboxRecheck(gatewayId)
         // The run is still alive on the gateway; its user turn persists with the run.
         unconfirmedSightings.remove(row.id)
         continue
@@ -7978,7 +8019,9 @@ class ChatController internal constructor(
             val currentSession = watchdogSessionKey == _sessionKey.value
             val freshSnapshotApplied =
               (latestAppliedRunSnapshot?.requestSequence ?: 0L) > latestAppliedBeforeRefresh
-            Triple(currentSession, freshSnapshotApplied, latestAppliedRunSnapshot?.runId == runId)
+            val runStillAlive =
+              latestAppliedRunSnapshot?.let { it.runId == runId || runId in it.pendingInputIds } == true
+            Triple(currentSession, freshSnapshotApplied, runStillAlive)
           }
         val (currentSession, freshSnapshotApplied, latestRunMatches) = refreshState
         if (currentSession && freshSnapshotApplied && latestRunMatches) {
@@ -8242,7 +8285,11 @@ class ChatController internal constructor(
         // A persisted user row is not terminal proof: the assistant row can lag
         // behind it even after the run disappears from the history snapshot.
         if (!refreshAfter(pendingRunTimeoutMs - recoveryHistoryRetryDelayMs)) return@launch
-        val unresolvedRunIds = reconciliationRunIds.filter(unresolvedRepliesByRunId::containsKey)
+        val unresolvedRunIds =
+          reconciliationRunIds.filter { runId ->
+            unresolvedRepliesByRunId.containsKey(runId) &&
+              latestAppliedRunSnapshot?.pendingInputIds?.contains(runId) != true
+          }
         if (unresolvedRunIds.isEmpty()) return@launch
         unresolvedRunIds.forEach(::removeOptimisticMessage)
         unresolvedRunIds.forEach(unresolvedRepliesByRunId::remove)
@@ -8454,6 +8501,35 @@ class ChatController internal constructor(
     return restored(pages.asReversed().flatten(), page)
   }
 
+  private fun acceptedInputRunIds(
+    scope: ChatOutboxScope,
+    rows: List<ChatOutboxItem>,
+  ): Set<String> =
+    rows.mapNotNullTo(mutableSetOf()) { row ->
+      if (row.status == ChatOutboxStatus.Accepted && row.outboxScope() == scope) acknowledgedRunIdByRowId[row.id] ?: row.id else null
+    }
+
+  private suspend fun requestInputHistory(
+    params: JsonObject,
+    inputRunIds: Set<String>,
+    request: suspend (String) -> String,
+  ): String {
+    val ids = inputRunIds.filter { it.length in 1..CHAT_INPUT_RUN_ID_MAX_CHARS }.take(CHAT_INPUT_RECEIPT_MAX_RUN_IDS)
+    if (ids.isEmpty()) return request(params.toString())
+    val withReceipts = JsonObject(params + ("inputRunIds" to JsonArray(ids.map(::JsonPrimitive))))
+    return try {
+      request(withReceipts.toString())
+    } catch (err: GatewayRequestRejected) {
+      if (
+        err.gatewayError.code != "INVALID_REQUEST" ||
+        err.gatewayError.message != "invalid chat.history params: at root: unexpected property 'inputRunIds'"
+      ) {
+        throw err
+      }
+      request(params.toString())
+    }
+  }
+
   private fun parseHistory(
     historyJson: String,
     sessionKey: String,
@@ -8499,6 +8575,26 @@ class ChatController internal constructor(
         if (activity?.containsKey(message.entryId) == true) message.copy(activity = activity[message.entryId]) else message
       }
     val defaults = root["defaults"].asObjectOrNull()
+    val pendingInputItems =
+      root["pendingInputs"]
+        .asObjectOrNull()
+        ?.get("items")
+        .asArrayOrNull()
+        .orEmpty()
+        .mapNotNull { it.asObjectOrNull() }
+    val queuedInputIds =
+      pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
+        if (item["state"].asJsonStringOrNull() == "queued") item["runId"].asJsonStringOrNull() else null
+      }
+    val consumedInputIds = mutableSetOf<String>()
+    for (element in root["inputReceipts"].asArrayOrNull().orEmpty()) {
+      val receipt = element.asObjectOrNull() ?: continue
+      val runId = receipt["runId"].asJsonStringOrNull() ?: continue
+      when (receipt["state"].asJsonStringOrNull()) {
+        "pending" -> if (receipt["queued"] == JsonPrimitive(true) && receipt["cancelled"] != JsonPrimitive(true)) queuedInputIds.add(runId)
+        "consumed" -> if (!receipt["consumedByEventId"].asJsonStringOrNull().isNullOrBlank()) consumedInputIds.add(runId)
+      }
+    }
     return ChatHistory(
       sessionKey = sessionKey,
       sessionId = sid,
@@ -8507,8 +8603,7 @@ class ChatController internal constructor(
       messages = reconcileMessageIds(previousMessages, messages).distinctBy { it.id },
       sessionInfo = sessionInfo,
       stoppedInputIds =
-        root["pendingInputs"].asObjectOrNull()?.get("items").asArrayOrNull().orEmpty().mapNotNullTo(mutableSetOf()) { input ->
-          val item = input.asObjectOrNull() ?: return@mapNotNullTo null
+        pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
           if (item["state"].asJsonStringOrNull() == "cancelled" && item["endCause"].asJsonStringOrNull() == "user-stop") item["runId"].asJsonStringOrNull() else null
         },
       inFlightRun = parseInFlightRun(root),
@@ -8520,6 +8615,8 @@ class ChatController internal constructor(
       hasActiveLeafEntryId = infoObject?.containsKey("activeLeafEntryId") == true,
       isDelta = delta,
       loadedOlder = delta && previousHistory?.loadedOlder == true,
+      pendingInputIds = queuedInputIds,
+      consumedInputIds = consumedInputIds,
       olderComplete =
         if (delta) {
           previousHistory?.olderComplete == true
