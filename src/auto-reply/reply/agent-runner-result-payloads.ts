@@ -69,6 +69,7 @@ import {
 } from "./automation-reply-payloads.js";
 import { attachMcpAppChannelAction, attachMcpConnectChannelAction } from "./mcp-channel-actions.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 import {
   recordReplyOperationAgentTurn,
   resolveReplyOperationRunState,
@@ -312,7 +313,6 @@ export async function prepareReplyAgentPayloads(state: {
   if (sourceReplyDelivery === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
-  const currentMessageId = sessionCtx.MessageSidFull ?? sessionCtx.MessageSid;
   // A terminal fallback is built separately after normal payload filtering.
   // Share this state across deliverable lanes so replyToMode=first still threads
   // at most one visible payload without hidden reasoning/commentary consuming it.
@@ -342,7 +342,7 @@ export async function prepareReplyAgentPayloads(state: {
       directBlockDeliveries,
       replyToMode,
       replyToChannel,
-      currentMessageId,
+      currentMessageId: resolveSessionReplyMessageId(sessionCtx),
       replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
       applyReplyToMode: applyFinalReplyToMode,
       messageProvider: followupRun.run.messageProvider,

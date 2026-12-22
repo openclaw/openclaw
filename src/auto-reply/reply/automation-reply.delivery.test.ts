@@ -6,6 +6,7 @@ import { prepareReplyAgentPayloads } from "./agent-runner-result-payloads.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { createTurn } from "./followup-delivery.test-helpers.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 import { createMockFollowupRun, createMockReplyOperation } from "./test-helpers.js";
 
 function createContext() {
@@ -117,4 +118,43 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
 
     expect((await prepare(lane, context)).map((payload) => payload.text)).toEqual(row.expected);
   });
+});
+
+it("posts an exec wake as a top-level final while retaining an explicit Talk quote", async () => {
+  const { context } = createContext();
+  context.execution.automation = undefined;
+  context.followupRun.originatingChannel = "nextcloud-talk";
+  context.followupRun.run.messageProvider = "nextcloud-talk";
+  context.replyToChannel = "nextcloud-talk";
+  context.replyToMode = "all";
+  context.sessionCtx = {
+    Provider: "nextcloud-talk",
+    Surface: "nextcloud-talk",
+    InternalTurnSource: "event",
+    InputProvenance: { kind: "internal_system", sourceTool: "exec" },
+    MessageSid: "42ab1234-2222-4333-8444-555555555555",
+  };
+  context.execution.result.payloads = [
+    { text: "The build passed." },
+    { text: "[[reply_to:321]] An explicit follow-up." },
+  ];
+
+  const payloads = await prepare("ordinary", context);
+
+  expect(payloads.map(({ text, replyToId }) => ({ text, replyToId }))).toEqual([
+    { text: "The build passed.", replyToId: undefined },
+    { text: "An explicit follow-up.", replyToId: "321" },
+  ]);
+});
+
+it("keeps genuine IDs and restart quotes separate from event settlement IDs", () => {
+  const ids = { MessageSid: "short", MessageSidFull: "full", ReplyToId: "quote" };
+  expect(resolveSessionReplyMessageId(ids)).toBe("full");
+  expect(resolveSessionReplyMessageId({ ...ids, InternalTurnSource: "event" })).toBeUndefined();
+  expect(
+    resolveSessionReplyMessageId({
+      ...ids,
+      InputProvenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
+    }),
+  ).toBe("quote");
 });
