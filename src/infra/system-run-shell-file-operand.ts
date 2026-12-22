@@ -32,10 +32,11 @@ function isPosixShellStdinOption(token: string): boolean {
   );
 }
 
-export function resolvePosixShellScriptOperandIndex(
+export function resolvePosixShellScriptOperand(
   argv: string[],
   executable: string,
-): number | null {
+  rejectOption?: (token: string) => boolean,
+): { index: number; shellTerminator: boolean } | null {
   const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
   if (
     resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
@@ -47,32 +48,22 @@ export function resolvePosixShellScriptOperandIndex(
     return null;
   }
   const normalizeOption = createPosixShellOptionNormalizer(argv);
-  for (let i = 1; i < argv.length; i += 1) {
-    const token = normalizeOption(argv[i]?.trim() ?? "", i);
-    if (!token) {
-      continue;
+  for (let i = 1; i < argv.length;) {
+    const token = normalizeOption(argv[i] ?? "", i);
+    if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
+      return { index: i, shellTerminator: false };
     }
-    if (isPosixShellStdinOption(token)) {
+    if (isPosixShellStdinOption(token) || rejectOption?.(token)) {
       return null;
     }
+    const next = i + advancePosixInlineOptionScan(token, executable);
     if (isShellOptionTerminator(token, executable, supportsPlusOptions)) {
-      return i + 1 < argv.length ? i + 1 : null;
+      return next < argv.length ? { index: next, shellTerminator: token !== "--" } : null;
     }
     if (token === "-") {
       return null;
     }
-    if (isPosixShellOptionToken(token, supportsPlusOptions)) {
-      const flag = normalizeOptionFlag(token);
-      if (POSIX_SHELL_CODE_LOADING_OPTIONS.has(flag)) {
-        if (!token.includes("=")) {
-          i += 1;
-        }
-        continue;
-      }
-      i += advancePosixInlineOptionScan(token, executable) - 1;
-      continue;
-    }
-    return i;
+    i = next;
   }
   return null;
 }
@@ -84,10 +75,7 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
   const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
   const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length; i += 1) {
-    const token = normalizeOption(argv[i]?.trim() ?? "", i);
-    if (!token) {
-      continue;
-    }
+    const token = normalizeOption(argv[i] ?? "", i);
     if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
       return false;
     }

@@ -360,29 +360,101 @@ it("matches persisted shell script paths through dispatch wrappers", async () =>
   await f.expectAllowed(command, [{ pattern: f.script }], true);
 });
 
-it.skipIf(process.platform === "win32").each([
-  ["sh", "-"],
-  ["dash", "-e -"],
-  ["bash", "-x -"],
-  ["zsh", "+"],
-  ["zsh", "-xb"],
-  ["zsh", "-x-"],
-  ["ksh", "+"],
-])("grants only the script immediately after %s %s", async (shell, options) => {
+function systemShellFixture() {
   const f = fixture();
-  f.exe(shell);
-  const script = f.write("-x");
+  f.env.PATH = "/bin:/usr/bin";
+  return f;
+}
+
+it.skipIf(process.platform === "win32").each([
+  ["sh", "-", "-x"],
+  ["dash", "-e -", "-x"],
+  ["bash", "-x -", "-x"],
+  ["bash", "-o pipefail -", "pipefail"],
+  ["zsh", "+", "-x"],
+  ["zsh", "-xb", "-x"],
+  ["zsh", "-x-", "-x"],
+  ["zsh", "-bo badpattern", "-x"],
+  ["ksh", "+", "-x"],
+])("grants only the script after %s %s", async (shell, options, name) => {
+  const f = systemShellFixture();
+  const script = f.write(name);
   const argument = f.write("later.sh");
-  const command = `${shell} ${options} -x ./later.sh`;
-  await f.reject(command, [{ pattern: argument }]);
+  const option = f.write("badpattern");
+  const command = `${shell} ${options} ${name} ./later.sh`;
+  await f.reject(command, [{ pattern: argument }, { pattern: option }]);
+  await f.reject(command, [{ pattern: script, argPattern: "^- .*" }]);
   const { entries } = await f.persist(command);
+  if (!fs.existsSync(`/bin/${shell}`) && !fs.existsSync(`/usr/bin/${shell}`)) {
+    expect(entries).toEqual([]);
+    return;
+  }
+  await f.expectAllowed(command, [{ pattern: script, argPattern: "^\\./later[.]sh$" }], true);
   expect(entries).toEqual([{ pattern: script, argPattern: f.hash([script, "./later.sh"]) }]);
   const grants = entries.map((entry) =>
     Object.assign({}, entry, { source: "allow-always" as const }),
   );
   await f.expectAllowed(command, grants, true);
-  await f.reject(`${shell} ${options} -x other`, grants);
+  await f.expectAllowed(`${shell} ./${name} ./later.sh`, grants, true);
+  await f.reject(`${shell} ${options} ${name} other`, grants);
 });
+
+it.skipIf(process.platform === "win32")(
+  "keeps startup options separate from script arguments",
+  async () => {
+    const f = systemShellFixture();
+    const rules = [{ pattern: f.write("-x") }];
+    for (const prefix of ["sh -i -", "sh -l -", "zsh -l-", "zsh -o login -"]) {
+      const command = `${prefix} -x later.sh`;
+      await f.reject(command, rules);
+      expect((await f.persist(command)).entries).toEqual([]);
+    }
+    await f.expectAllowed("sh - -x -i", rules, true);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "requires an identified shell for a script after lone dash",
+  async () => {
+    const f = fixture();
+    const shell = f.exe("bash");
+    const rule = [{ pattern: f.write("-x") }];
+    await f.reject("bash - -x", rule);
+    expect((await f.persist("bash - -x")).entries).toEqual([]);
+    await f.expectAllowed("bash ./-x", rule, true);
+    await f.expectAllowed("bash - -x", [{ pattern: shell, argPattern: "^- -x$" }], true);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps generated script grants literal and manual globs usable",
+  async () => {
+    const f = systemShellFixture();
+    const pattern = f.write("-x?.sh");
+    f.write("-x1.sh");
+    const command = "sh - -x1.sh report";
+    await f.reject(command, [
+      { pattern, source: "allow-always", argPattern: f.hash([pattern, "report"]) },
+    ]);
+    await f.expectAllowed(command, [{ pattern }], true);
+    expect((await f.persist("sh - '-x?.sh' report")).entries).toEqual([]);
+    await f.reject("sh - -missing", [{ pattern: path.join(f.dir, "-missing") }]);
+    expect((await f.persist("sh - -missing")).entries).toEqual([]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps blank script arguments in direct grants",
+  async () => {
+    const f = systemShellFixture();
+    const script = f.write("-x");
+    const analysis = await f.analyze(["sh", "-", "-x", "", " ", "tail"]);
+    expect(await f.allowed(analysis, [{ pattern: script, argPattern: "^tail$" }])).toBe(false);
+    expect(await f.patterns(analysis)).toEqual([
+      { pattern: script, argPattern: f.hash([script, "", " ", "tail"]) },
+    ]);
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "does not authorize a builtin after zsh ends options",

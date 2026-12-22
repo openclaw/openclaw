@@ -46,7 +46,7 @@ import {
 import {
   hasPosixShellCodeLoadingOption,
   hasPosixShellStartupEnvironment,
-  resolvePosixShellScriptOperandIndex,
+  resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
@@ -375,8 +375,8 @@ async function resolveMutableFileOperandIndex(
     if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable)) {
       return null;
     }
-    const shellIndex = resolvePosixShellScriptOperandIndex(unwrapped.argv, executable);
-    return shellIndex === null ? null : unwrapped.baseIndex + shellIndex;
+    const operand = resolvePosixShellScriptOperand(unwrapped.argv, executable);
+    return operand === null ? null : unwrapped.baseIndex + operand.index;
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = readTrimmedArgToken(unwrapped.argv, 1);
@@ -657,7 +657,13 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: null };
   }
   const rawOperand = readTrimmedArgToken(params.argv, argvIndex);
-  if (!rawOperand) {
+  if (
+    !rawOperand ||
+    (POSIX_SHELL_WRAPPERS.has(executable) &&
+      (rawOperand !== params.argv[argvIndex] ||
+        (rawOperand.split("/").includes("..") &&
+          resolvePosixShellScriptOperand(unwrapped.argv, executable)?.shellTerminator)))
+  ) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",

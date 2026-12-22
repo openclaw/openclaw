@@ -380,6 +380,47 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "tracks only the script after a value-taking shell option",
+    async () => {
+      await withTempDir("openclaw-shell-operand-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "-x");
+        const later = path.join(cwd, "later.sh");
+        fs.writeFileSync(script, "# initial");
+        fs.writeFileSync(later, "");
+        fs.writeFileSync(path.join(cwd, "badpattern"), "");
+        const argv = ["zsh", "-bo", "badpattern", "-x", "later.sh"];
+        const binding = await bind({ kind: "argv", argv }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        fs.writeFileSync(later, "# changed");
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "# changed");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "refuses ambiguous script snapshots after lone dash",
+    async () => {
+      await withTempDir("openclaw-shell-operand-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "-x"), "");
+        fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+        fs.writeFileSync(path.join(cwd, "sub", "-x"), "# other");
+        fs.symlinkSync("sub/dir", path.join(cwd, "-link"));
+        for (const operand of [" -x", "-link/../-x"]) {
+          await expect(
+            prepareSystemRunMutableFileBinding({
+              cwd,
+              command: { kind: "argv", argv: ["sh", "-", operand] },
+            }),
+          ).resolves.toMatchObject({ ok: false });
+        }
+      });
+    },
+  );
+
   it("binds every script in a compound command and detects drift", async () => {
     await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {
       const cwd = fs.realpathSync(rawCwd);

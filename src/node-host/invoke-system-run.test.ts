@@ -1071,6 +1071,56 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "checks the selected shell script before node dispatch",
+    async () => {
+      const cwd = fixtureDir("shell-operand-");
+      const script = path.join(cwd, "-x");
+      const later = path.join(cwd, "later.sh");
+      fs.writeFileSync(script, "# original");
+      fs.writeFileSync(later, "");
+      const command = ["/bin/sh", "-", "-x", "", "later.sh"];
+      const grant = (pattern: string) =>
+        approvalsStore.saveExecApprovals(
+          allowlistPolicy({ agents: { main: { allowlist: [{ pattern }] } } }),
+        );
+      grant(later);
+      for (const argv of [command, ["/bin/sh", "-c", "sh - -x '' later.sh"]]) {
+        const denied = await runLocal({
+          security: "allowlist",
+          ask: "on-miss",
+          command: argv,
+          cwd,
+        });
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectApprovalRequired(denied.sendNodeEvent, denied.sendInvokeResult);
+      }
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      const pending = await runLocal({
+        security: "allowlist",
+        ask: "on-miss",
+        preparedPlan: prepared.plan,
+      });
+      expect(pending.runCommand).not.toHaveBeenCalled();
+      expectApprovalRequired(pending.sendNodeEvent, pending.sendInvokeResult);
+      grant(script);
+      const allowed = await runLocal({ security: "allowlist", ask: "on-miss", command, cwd });
+      expectOk(allowed.sendInvokeResult);
+      expect(runArgv(allowed.runCommand).slice(1)).toEqual(command.slice(1));
+      const approved = { preparedPlan: prepared.plan, approved: true };
+      fs.writeFileSync(script, "# changed");
+      const changed = await runLocal(approved);
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "script operand changed");
+      fs.writeFileSync(script, "# original");
+      fs.writeFileSync(later, "# unrelated");
+      const restored = await runLocal(approved);
+      expectOk(restored.sendInvokeResult);
+      expect(restored.runCommand).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("revalidates approved script operands after authorization commit", async () => {
     const tmp = fixtureDir("openclaw-approval-script-post-commit-drift-");
     const fixture = createMutableScriptOperandFixture(tmp);

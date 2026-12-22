@@ -194,10 +194,6 @@ function combinedSeparateValueOptionCount(token: string, shell: string): number 
   return countSeparateValueOptionChars(token, shell);
 }
 
-function isPosixShortOption(token: string, option: string): boolean {
-  return token.startsWith("-") && !token.includes("-", 1) && token.includes(option, 1);
-}
-
 export function isShellOptionTerminator(token: string, shell: string, posix = false): boolean {
   if (token === "--") {
     return true;
@@ -388,10 +384,22 @@ function hasPosixStartupModeBeforeInlineCommand(
     if (token === "--") {
       return false;
     }
-    if (token === longOption || isPosixShortOption(token, shortOption)) {
+    const short = token.startsWith("-") && !token.startsWith("--") ? token.slice(1) : "";
+    const named = shell === "zsh" ? short.indexOf("o") : -1;
+    const switches = named < 0 ? short : short.slice(0, named);
+    const name = named < 0 ? "" : short.slice(named + 1) || argv[i + 1] || "";
+    if (
+      token === longOption ||
+      switches.includes(shortOption) ||
+      (shell === "zsh" && name.toLowerCase().replaceAll("_", "") === longOption.slice(2))
+    ) {
       sawStartupMode = true;
     }
-    if (flags.has(token) || parseCombinedCommandFlag(token, shell) !== null) {
+    if (
+      flags.has(token) ||
+      parseCombinedCommandFlag(token, shell) !== null ||
+      isShellOptionTerminator(token, shell, true)
+    ) {
       return sawStartupMode;
     }
     if (!token.startsWith("-") && !token.startsWith("+")) {
