@@ -223,14 +223,16 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     const anthropic = api === "anthropic-messages";
     const anthropicEffort = anthropic && isKimiEffortModelId(model.id);
     const openaiEffort = api === "openai-completions" && isKimiEffortModelId(model.id);
+    const enabledOnly = (anthropic || openaiEffort) && isKimiCodeEnabledOnlyModelId(model.id);
     const requestedLevel =
       options?.reasoning ??
       ctx.thinkingLevel ??
-      (anthropicEffort ? resolveKimiEffortDefault(model.id) : undefined);
-    const enabledOnly = anthropic && isKimiCodeEnabledOnlyModelId(model.id);
+      (anthropicEffort || (openaiEffort && enabledOnly)
+        ? resolveKimiEffortDefault(model.id)
+        : undefined);
     const thinkingLevel =
       enabledOnly && (!requestedLevel || requestedLevel === "off")
-        ? anthropicEffort
+        ? anthropicEffort || openaiEffort
           ? "high"
           : KIMI_CODING_ON
         : requestedLevel;

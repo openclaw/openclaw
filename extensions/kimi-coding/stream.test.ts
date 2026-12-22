@@ -256,7 +256,11 @@ describe("kimi tool-call markup wrapper", () => {
             ...floor,
           });
           await wrapped({ ...selected, api: "openai-completions" }, KIMI_CONTEXT, {});
-          expect(captured.payload).toEqual({ thinking: { type: "disabled" } });
+          expect(captured.payload).toEqual(
+            "max_tokens" in floor
+              ? { thinking: { type: "enabled" }, reasoning_effort: effort }
+              : { thinking: { type: "disabled" } },
+          );
           await wrapped(selected, KIMI_CONTEXT, { reasoning: "max" });
           expect(captured.payload).toEqual({
             thinking: adaptiveThinking,
@@ -325,6 +329,23 @@ describe("kimi tool-call markup wrapper", () => {
           reasoning_effort: "max",
           reasoningEffort: "max",
         },
+      );
+    },
+  );
+
+  it.each([
+    ["k3.1-pro", "off", "high"],
+    ["k3.2-flash", "off", "high"],
+    ["kimi-for-coding", "off", undefined],
+    ["kimi-for-coding", undefined, "high"],
+  ] as const)(
+    "keeps OpenAI-compatible %s with explicit %s at effort %s",
+    (modelId, thinking, effort) => {
+      expectPayload(
+        { modelId, api: "openai-completions", thinkingLevel: "off", extraParams: { thinking } },
+        effort
+          ? { thinking: { type: "enabled" }, reasoning_effort: effort }
+          : { thinking: { type: "disabled" } },
       );
     },
   );

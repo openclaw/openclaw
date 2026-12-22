@@ -130,6 +130,44 @@ describeLive("Kimi Code K3 reasoning live", () => {
     180_000,
   );
 
+  it.each(["k3.2-flash", "kimi-for-coding"] as const)(
+    "%s keeps thinking on for OpenAI-compatible simple completions",
+    async (modelId) => {
+      const registered = await registerSingleProviderPlugin(plugin);
+      const model = {
+        ...resolveModel(modelId),
+        api: "openai-completions",
+        baseUrl: "https://api.kimi.com/coding/v1",
+      } as Model;
+      const wrapped = registered.wrapSimpleCompletionStreamFn?.({
+        provider: "kimi",
+        modelId,
+        model,
+        streamFn: streamSimple,
+      } as never);
+      if (!wrapped) {
+        throw new Error("Missing Kimi simple completion wrapper");
+      }
+      const message = await collectDoneMessage(
+        wrapped(
+          model,
+          {
+            messages: [
+              makeUserMessage(
+                "How many integers from 1 to 300 are divisible by 4 or 6 but not by 9? Reply with only the number.",
+                Date.now(),
+              ),
+            ],
+          },
+          { apiKey: process.env.KIMI_API_KEY?.trim() ?? "", maxTokens: 16_000 },
+        ),
+      );
+      expect(countContentChars(message, "thinking")).toBeGreaterThan(0);
+      expect(extractNonEmptyAssistantText(message.content)).toBe("84");
+    },
+    180_000,
+  );
+
   it.each(["low", "adaptive"] as const)(
     "k3 accepts %s reasoning",
     async (thinkingLevel) => {
