@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isHostNoticePayload } from "../../auto-reply/reply-payload.js";
 import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
@@ -89,7 +90,10 @@ function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
       { maxChars: 800 },
     );
     if (message?.role === "assistant" && message.text) {
-      text = kind === "block" && text ? `${text}\n${message.text}`.slice(0, 800) : message.text;
+      text =
+        kind === "block" && text
+          ? truncateUtf16Safe(`${text}\n${message.text}`, 800)
+          : message.text;
     }
   }
   return text || undefined;

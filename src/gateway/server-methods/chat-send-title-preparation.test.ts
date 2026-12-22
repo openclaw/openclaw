@@ -338,6 +338,19 @@ it.each([
   });
 });
 
+it("uses the committed rewrite rather than the original request in a deferred title", async () => {
+  await withTitle({}, async ({ append, start, reply, finish }) => {
+    await append("Review release");
+    await start("Review original", Promise.resolve(await reply("Deployment summary")));
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userMessage: "User: Review release\nAssistant: Deployment summary",
+      }),
+    );
+    await finish();
+  });
+});
+
 it("uses the start of a streamed answer when there is no final delivery", async () => {
   await withTitle({}, async ({ append, start, finish }) => {
     await append("Review this");

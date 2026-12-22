@@ -470,7 +470,7 @@ export function createGatewayChatUserTurnController(params: {
       }
       return requiresRuntimeApproval ||
         !admission.admittedSessionEntry ||
-        recorder.getPendingInputMessage?.()
+        (!admission.admittedSessionEntry.titleFallbackReady && recorder.getPendingInputMessage?.())
         ? committedInput.promise
         : undefined;
     },

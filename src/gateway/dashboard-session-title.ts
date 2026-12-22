@@ -24,6 +24,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import {
+  SESSION_TITLE_OPENING_MAX_CHARS,
   SESSION_TITLE_SOURCE_MAX_CHARS,
   resolveSessionTitleSource,
 } from "../sessions/session-title-source.js";
@@ -598,11 +599,8 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       }
       markStarted();
       if (reply) {
-        const opening = entry.pendingWorktree?.titleSource
-          ? sourceText
-          : (resolveSessionTitleSource(params.userMessage, skillCommands) ?? sourceText);
         titleSource = truncateUtf16Safe(
-          `User: ${truncateUtf16Safe(opening, 500)}\nAssistant: ${reply}`,
+          `User: ${truncateUtf16Safe(sourceText, SESSION_TITLE_OPENING_MAX_CHARS)}\nAssistant: ${reply}`,
           SESSION_TITLE_SOURCE_MAX_CHARS,
         );
       }
