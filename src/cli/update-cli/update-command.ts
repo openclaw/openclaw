@@ -7,8 +7,10 @@ import type { RetainUpdateRuntime } from "../../infra/update-retained-runtime.js
 import { finishUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { reportUpdateStepCompletion } from "../../infra/update-runner-command.js";
+import { resolveUpdateInstallSurface } from "../../infra/update-runner-install-surface.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { withSystemPackageOwnershipRun } from "../../infra/update-system-package-ownership.js";
+import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { resolveDebugProxySettings } from "../../proxy-capture/env.js";
 import { withDeferredDebugProxyCapture } from "../../proxy-capture/runtime-deferral.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -18,6 +20,7 @@ import type { createUpdateProgress } from "./progress.js";
 import { confirmUpdateDowngrade, type UpdateCommandOptions } from "./shared.js";
 import {
   reportPreMutationUpdateResult,
+  reportUnreportedUpdateAdmissionOutcome,
   tryRunReleaseUpdateCommand,
   withUpdateAdmissionReporting,
 } from "./update-command-admission-report.js";
@@ -35,7 +38,11 @@ import { runMutableUpdateRecovery } from "./update-command-mutable-signals.js";
 import { preparePackageUpdateRuntime } from "./update-command-node-runtime.js";
 import { assertUpdatePackageActivationAdmission } from "./update-command-package-activation.js";
 import type { StagedPackageInstallUpdate } from "./update-command-package.js";
-import { UpdateCommandPendingRecoveryFailure } from "./update-command-result.js";
+import {
+  UpdateCommandPendingRecoveryFailure,
+  UnreportedUpdateAdmissionOutcome,
+  type UpdateAdmissionReportParams,
+} from "./update-command-result.js";
 import {
   createUpdateRunProgress,
   prepareUpdateCommand,
@@ -46,7 +53,7 @@ import {
 import { preflightUpdateCommandSchemas, previewUpdateCommand } from "./update-command-schema.js";
 import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-command-service-env.js";
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
-import { resolveUpdateCommandTarget } from "./update-command-target.js";
+import { resolveUpdateCommandTarget, UNSUPPORTED_MAIN_MESSAGE } from "./update-command-target.js";
 
 type PreparedUpdate = NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>;
 
@@ -116,7 +123,8 @@ async function updateCommandWithRuntime(
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
-          if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
+          const route = await tryRunReleaseUpdateCommand(inputOpts, prepared, env);
+          if (route === "released") {
             return;
           }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {
@@ -127,6 +135,15 @@ async function updateCommandWithRuntime(
           assertUpdatePackageActivationAdmission(root, { serviceRoot, dryRun: inputOpts.dryRun });
           const needsInitialization =
             !configReadable || (await updateStateNeedsInitialization(env));
+          const refusal =
+            route === "refuse" && prepared.installKind !== "unknown"
+              ? await unsupportedTargetReport(inputOpts, prepared, root, prepared.installKind)
+              : undefined;
+          if (refusal && needsInitialization) {
+            return await reportUnreportedUpdateAdmissionOutcome(
+              new UnreportedUpdateAdmissionOutcome(refusal),
+            );
+          }
           const captureOriginal =
             !inputOpts.dryRun &&
             !inputOpts.run &&
@@ -142,20 +159,26 @@ async function updateCommandWithRuntime(
               invocationCwd,
               env,
               (opts, presentation, executor) =>
-                updateCommandInternal(
-                  opts,
-                  recoveryState,
-                  invocationCwd,
-                  prepared,
-                  presentation,
-                  executor,
-                  retainRuntime,
-                  initialization,
-                ),
+                refusal
+                  ? reportPreMutationUpdateResult({
+                      ...refusal,
+                      opts,
+                      controlPlaneUpdateSentinelMeta: prepared.controlPlaneUpdateSentinelMeta,
+                    })
+                  : updateCommandInternal(
+                      opts,
+                      recoveryState,
+                      invocationCwd,
+                      prepared,
+                      presentation,
+                      executor,
+                      retainRuntime,
+                      initialization,
+                    ),
               initialization,
               executorOptions,
             );
-          if (needsInitialization || captureOriginal) {
+          if (!refusal && (needsInitialization || captureOriginal)) {
             const { initializeAndRunUpdate } =
               await import("./update-command-initialization-run.js");
             return await initializeAndRunUpdate(
@@ -180,6 +203,34 @@ async function updateCommandWithRuntime(
     },
     "unknown",
   );
+}
+
+async function unsupportedTargetReport(
+  opts: UpdateCommandOptions,
+  prepared: PreparedUpdate,
+  root: string,
+  installKind: "git" | "package",
+): Promise<UpdateAdmissionReportParams> {
+  const { mode } = await withCommandProcessScope(() =>
+    resolveUpdateInstallSurface({
+      root,
+      installKind,
+      timeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+    }),
+  );
+  const steps = prepared.packageActivationSteps ?? [];
+  return {
+    opts,
+    root,
+    mode,
+    installKind,
+    serviceRoot: prepared.servicePlan?.serviceRoot,
+    controlPlaneUpdateSentinelMeta: prepared.controlPlaneUpdateSentinelMeta,
+    ...(steps.length ? { stepResult: { steps } } : {}),
+    ...(installKind === "git"
+      ? { reason: "unsupported_git_channel" }
+      : { reason: "unsupported-package-target", message: UNSUPPORTED_MAIN_MESSAGE }),
+  };
 }
 
 async function updateCommandInternal(

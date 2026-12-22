@@ -120,11 +120,11 @@ export async function tryRunReleaseUpdateCommand(
     nodeOnlyTrial?: Trial;
   },
   env: NodeJS.ProcessEnv = process.env,
-): Promise<boolean> {
+): Promise<"released" | "preview" | "node-package" | "historical-dev" | "refuse"> {
   const operatorEnv = resolveServiceRefreshEnv(process.env);
   return await withOwnedManagedUpdateEnv(env, async () => {
     if (opts.dryRun) {
-      return false;
+      return "preview";
     }
     const channelConfig = await readUpdateChannelConfig(false);
     const tagOverride = normalizeTag(opts.tag);
@@ -135,18 +135,18 @@ export async function tryRunReleaseUpdateCommand(
       (prepared.installKind === "package" && (switching || !isMainPackageTarget(tagOverride))) ||
       (prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable");
     const owned = await hasReleaseUpdateOwner(env);
-    const legacyRoute = (resident: boolean) => {
-      if (resident) {
+    const assertUnconverted = () => {
+      if (owned) {
         const channel = switching ? "dev" : opts.channel;
         const route = channel ? `--channel ${channel}` : "--tag main";
         throw new Error(
           `The resident launcher owns this installation. ${route} requires the in-place installer, which cannot replace it. To update the current installation instead, run: ${formatCliCommand("openclaw update", env)}`,
         );
       }
-      return false;
     };
     if (!releaseRoute) {
-      return legacyRoute(owned);
+      assertUnconverted();
+      return "refuse";
     }
     const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
     if (!resume && prepared.installKind === "package") {
@@ -155,7 +155,7 @@ export async function tryRunReleaseUpdateCommand(
           ? await readNodeOnlyPendingTrial(prepared.discoveredRoot, env)
           : undefined;
       if (owned ? prepared.nodeOnlyTrial : await isNodeOnlyUpdateInstallation(env)) {
-        return false;
+        return "node-package";
       }
     }
     const helper =
@@ -176,7 +176,8 @@ export async function tryRunReleaseUpdateCommand(
       prepared.devTarget = { ...pin, cursor: resume.cursor };
     }
     if (helper) {
-      return legacyRoute(owned);
+      assertUnconverted();
+      return "historical-dev";
     }
     await assertReleaseUpdateAdmission({
       root: prepared.discoveredRoot,
@@ -226,7 +227,7 @@ export async function tryRunReleaseUpdateCommand(
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
     });
-    return true;
+    return "released";
   });
 }
 

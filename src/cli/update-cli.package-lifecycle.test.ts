@@ -30,6 +30,7 @@ import {
   ExitError,
   listUpdateRuns,
   replaceConfigFile,
+  resolveUpdateInstallKind,
   updateCommand,
   updateGitRelease,
   runCommandWithTimeout,
@@ -152,6 +153,36 @@ describe("update-cli", () => {
     expect(packageInstallCommandCall()).toBeUndefined();
     expect(runRelease).not.toHaveBeenCalled();
     expect(listUpdateRuns()).toEqual(runsBefore);
+  });
+
+  it("rejects the package-only extended stable channel before starting a Git update", async () => {
+    await mockPackageInstallAtCaseDir();
+    vi.mocked(resolveUpdateInstallKind).mockResolvedValue("git");
+    const resolveLegacyTarget = vi.spyOn(legacyTarget, "resolveUpdateCommandTarget");
+    await expect(
+      updateCommand({ channel: "extended-stable", yes: true, json: true }),
+    ).rejects.toEqual(new ExitError(1));
+    expect(lastWriteJsonCall()).toMatchObject({
+      status: "error",
+      reason: "unsupported_git_channel",
+      mode: "git",
+    });
+    expectNoSideEffects(resolveLegacyTarget, updateGitRelease, replaceConfigFile);
+  });
+
+  it("rejects a package main tag before starting the in-place installer", async () => {
+    await mockPackageInstallAtCaseDir();
+    const resolveLegacyTarget = vi.spyOn(legacyTarget, "resolveUpdateCommandTarget");
+    await expect(updateCommand({ tag: "main", yes: true, json: true })).rejects.toEqual(
+      new ExitError(1),
+    );
+    expect(lastWriteJsonCall()).toMatchObject({
+      status: "error",
+      reason: "unsupported-package-target",
+    });
+    expect(getErrorOutput()).toContain("openclaw update --channel dev");
+    expect(resolveLegacyTarget).not.toHaveBeenCalled();
+    expect(packageInstallCommandCall()).toBeUndefined();
   });
 
   it("refuses --tag main without replacing the last real update with a failed preview", async () => {

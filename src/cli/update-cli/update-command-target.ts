@@ -78,6 +78,9 @@ import {
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
 import { checkUpdateTargetSnapshotSpace } from "./update-command-target-space.js";
 
+export const UNSUPPORTED_MAIN_MESSAGE =
+  "`--tag main` cannot update a package install. Run `openclaw update --channel dev` to switch to the supported Git checkout and build flow.";
+
 export async function resolveUpdateCommandTarget(
   opts: UpdateCommandOptions,
   recoveryState: UpdateCommandRecoveryState,
@@ -305,12 +308,8 @@ export async function resolveUpdateCommandTarget(
         }
       }
 
-      const unsupportedMain = updateInstallKind === "package" && isMainPackageTarget(explicitTag);
-      if (unsupportedMain) {
-        await refuseUpdate(
-          "unsupported-package-target",
-          "`--tag main` cannot update a package install. Run `openclaw update --channel dev` to switch to the supported Git checkout and build flow.",
-        );
+      if (updateInstallKind === "package" && isMainPackageTarget(explicitTag)) {
+        await refuseUpdate("unsupported-package-target", UNSUPPORTED_MAIN_MESSAGE);
         return undefined;
       }
       let tag = explicitTag ?? channelToNpmTag(channel);
