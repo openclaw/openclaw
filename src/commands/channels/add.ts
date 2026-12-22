@@ -118,7 +118,7 @@ export async function channelsAddCommand(
         runtime.error(
           channelOmitsEnvBackedSetupOption(opts.channel)
             ? `Interactive channel setup requires a TTY. Run ${formatCliCommand(`openclaw channels add --channel ${opts.channel?.trim() || "<id>"} --help`)} to list the setup flags this channel accepts, then pass them for non-interactive setup.`
-            : "Interactive channel setup requires a TTY. Use `openclaw channels add --channel <id> --use-env` or pass the channel's credential flags for non-interactive setup.",
+            : `Interactive channel setup requires a TTY. Use \`${formatCliCommand("openclaw channels add --channel <id> --use-env")}\` or pass the channel's credential flags for non-interactive setup.`,
         );
         runtime.exit(1);
         return;
