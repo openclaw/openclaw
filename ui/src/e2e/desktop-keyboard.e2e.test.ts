@@ -105,13 +105,18 @@ suite.define(() => {
             await page.evaluate((value) => navigator.clipboard.writeText(value), text);
             await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
           };
+          const notice = panel
+            .getByRole("status")
+            .filter({ hasText: "Paste failed. Try a smaller selection (up to 16 KiB)." });
           if (auth === "none") {
             await paste("🦀".repeat(4096) + "a");
             expect(await peer.events()).toEqual(["authenticated:1"]);
             expect((await peer.keyEvents()).some(({ keysym }) => keysym === 0x76)).toBe(false);
+            await expect.poll(() => notice.isVisible()).toBe(true);
           }
           const text = auth === "none" ? "café 東京 🦀" : "café";
           await paste(text);
+          await expect.poll(() => notice.isVisible()).toBe(false);
           const bytes = Buffer.from(text, auth === "none" ? "utf8" : "latin1");
           expect(await peer.events()).toEqual([
             "authenticated:1",

@@ -61,6 +61,12 @@ export async function runNodeStreamTransport(params: {
   const socket = "stream" in params.target ? params.target.stream : new net.Socket();
   socket.pause();
   const diagnostics: NodeStreamDiagnostics = {};
+  // A supplied target can fail during the WebSocket handshake. Its error is
+  // available on socket.errored before attach and owned by the splice afterward.
+  const onStartupError = () => {
+    diagnostics.trigger ??= "target-error";
+  };
+  socket.once("error", onStartupError);
   let ws: WebSocket | undefined;
   const onAbort = () => {
     diagnostics.trigger ??= "owner-abort";
@@ -257,6 +263,7 @@ export async function runNodeStreamTransport(params: {
           finish("target-close");
         }
       });
+      socket.off("error", onStartupError);
       socket.once("error", (error) => finish("target-error", error));
     });
     void done.catch(() => undefined);

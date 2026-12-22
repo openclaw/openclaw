@@ -224,9 +224,6 @@ export async function invokeNodeDesktopStream(params: {
         },
         signal: params.signal,
       });
-      // The transport only starts listening to the target after the WebSocket opens.
-      const failed = new AbortController();
-      stream.once("error", (error) => failed.abort(error));
       await runNodeStreamTransport({
         gatewayUrl: params.gatewayUrl,
         gatewayTlsFingerprint: params.gatewayTlsFingerprint,
@@ -236,10 +233,9 @@ export async function invokeNodeDesktopStream(params: {
         target: { stream },
         metadata: { auth: "paired-native" },
         streamName: "desktop",
-        signal: AbortSignal.any([params.signal, failed.signal]),
+        signal: params.signal,
         emitStatus: params.emitStatus,
       });
-      failed.signal.throwIfAborted();
     } finally {
       stream?.destroy();
       await close("desktop-disconnect");

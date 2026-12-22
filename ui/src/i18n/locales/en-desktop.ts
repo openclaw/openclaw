@@ -53,6 +53,7 @@ const enDesktop = {
     preparing: "Preparing the desktop…",
     takeControl: "Take control",
     copyToMyComputer: "Copy to my computer",
+    pasteTooLarge: "Paste failed. Try a smaller selection (up to {limit} KiB).",
     clickToTakeControl: "Click to take control",
     takingControl: "Taking control…",
     switchingToViewing: "Switching to view only…",

@@ -642,6 +642,7 @@ export function createDesktopPanel(
       apps: desktopApps,
     }),
     get view() {
+      const pasteLimit = keyboardTarget()?.rejectedPasteLimitKiB;
       return projectDesktopPanelView(
         {
           host,
@@ -655,7 +656,9 @@ export function createDesktopPanel(
           hostSetup: hostSetup.view(),
           controlling,
           errorText,
-          noticeText,
+          noticeText: pasteLimit
+            ? t("desktop.pasteTooLarge", { limit: String(pasteLimit) })
+            : noticeText,
           disconnectedReason,
           connectionTransition,
           connectionFailure,

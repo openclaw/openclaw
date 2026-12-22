@@ -101,6 +101,7 @@ function createDesktopViewport(host: HTMLElement) {
 
 export type DesktopConnectionHandle = {
   readonly clipboardText?: string;
+  readonly rejectedPasteLimitKiB?: number;
   disconnect(): void;
   disableInput(): void;
   setPresented(presented: boolean): boolean;
@@ -220,6 +221,7 @@ export class DesktopClient {
     const heldKeys = new Map<string, KeyboardEvent>();
     const activePointers = new Set<number>();
     let clipboardText: string | undefined;
+    let pasteTooLarge = false;
     let copyRequested = false;
     const cancelCopy = () => {
       copyRequested = false;
@@ -294,7 +296,12 @@ export class DesktopClient {
       if (options.nativeInput) {
         // The native adapter reads UTF-8 bytes from noVNC's Latin-1 ClientCutText carrier.
         const bytes = new TextEncoder().encode(text);
-        if (bytes.length > MAX_NATIVE_CLIPBOARD_BYTES) {
+        const rejected = bytes.length > MAX_NATIVE_CLIPBOARD_BYTES;
+        if (pasteTooLarge !== rejected) {
+          pasteTooLarge = rejected;
+          options.onClipboardChange?.();
+        }
+        if (rejected) {
           return;
         }
         text = String.fromCharCode(...bytes);
@@ -438,6 +445,9 @@ export class DesktopClient {
       get clipboardText() {
         return rfb.viewOnly ? undefined : clipboardText;
       },
+      get rejectedPasteLimitKiB() {
+        return !rfb.viewOnly && pasteTooLarge ? MAX_NATIVE_CLIPBOARD_BYTES / 1024 : undefined;
+      },
       disconnect,
       disableInput,
       setPresented: (value) => {
@@ -451,6 +461,7 @@ export class DesktopClient {
         if (!presented) {
           cancelCopy();
           clipboardText = undefined;
+          pasteTooLarge = false;
           releaseHeldKeys();
         }
         rfb.resizeSession = false;

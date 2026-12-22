@@ -11,10 +11,13 @@ import { WebSocketServer } from "ws";
 import { WebSocket } from "../../packages/gateway-client/src/websocket.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import * as rfbProbe from "../gateway/desktop/rfb-probe.js";
+import { onInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import { NODE_STREAM_MAX_FRAME_BYTES } from "../shared/node-desktop-stream.js";
+import { invokeNodeDesktopStream } from "./desktop-stream-command.js";
 import { runNodeStreamTransport } from "./node-stream-transport.js";
 
 type StreamOptions = Parameters<typeof runNodeStreamTransport>[0];
@@ -57,6 +60,7 @@ async function streamHarness(
   const gatewayUrl = `ws://127.0.0.1:${await listenServer(server)}`;
   const controller = new AbortController();
   return {
+    gatewayUrl,
     target,
     controller,
     run: (options: Partial<StreamOptions> = {}) =>
@@ -167,6 +171,49 @@ afterEach(async () => {
   }
 });
 afterAll(async () => logPaths.cleanup());
+
+it("records an attached native capture failure as a target error", async () => {
+  const closed = createDeferred<unknown>();
+  const probe = vi.spyOn(rfbProbe, "connectRfbServer").mockResolvedValue({
+    kind: "unreachable",
+    connectionRefused: true,
+  });
+  const harness = await websocketHarness((ws) => {
+    ws.once("message", () =>
+      ws.send(Buffer.concat([Buffer.from("RFB 003.008\n"), Buffer.from([1, 1])])),
+    );
+  });
+  const unsubscribe = onInternalDiagnosticEvent((event) => {
+    if (event.type === "log.record" && event.message === STREAM_CLOSED) {
+      closed.resolve(event.attributes);
+    }
+  });
+  try {
+    await expect(
+      invokeNodeDesktopStream({
+        gatewayUrl: harness.gatewayUrl,
+        paramsJSON: JSON.stringify({ ticket, attachPath: `/node-desktop/attach?ticket=${ticket}` }),
+        signal: harness.controller.signal,
+        config: { enabled: true, native: true },
+        openComputer: async () => ({
+          snapshot: async () => {
+            throw new Error("capture failed");
+          },
+          act: vi.fn(),
+          close: async () => {},
+        }),
+      }),
+    ).rejects.toThrow("capture failed");
+    await expect(closed.promise).resolves.toMatchObject({
+      streamKind: "desktop",
+      trigger: "target-error",
+    });
+  } finally {
+    unsubscribe();
+    probe.mockRestore();
+    await harness.cleanup();
+  }
+});
 
 describe.each([false, true])("node stream TLS (managed proxy: %s)", (managed) => {
   it.each([
