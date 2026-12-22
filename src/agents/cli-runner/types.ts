@@ -95,6 +95,7 @@ export type RunCliAgentParams = Pick<
   executionMode?: CliBackendExecutionMode;
   promptOrigin?: "host";
   isolatedCompletion?: true;
+  onWebSearchResults?: import("../isolated-completion-types.js").RunIsolatedCompletionParams["onWebSearchResults"];
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   controlOperation?: "compact" | "fork";
@@ -185,6 +186,7 @@ export function captureCliRunStartTime() {
 
 export type PreparedCliRunContext = {
   memoryScribe?: MemoryScribeWork;
+  memoryImportTools?: readonly import("../agent-tools.types.js").AnyAgentTool[];
   params: RunCliAgentParams & { admittedRunContext: AdmittedRunContext };
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;

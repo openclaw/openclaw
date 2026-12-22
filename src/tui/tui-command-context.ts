@@ -46,6 +46,10 @@ export type CommandHandlerContext = {
   localCli?: ReturnType<typeof createTuiLocalCliRunner>;
   attachImageFromPath?: (rawPath: string) => Promise<void>;
   takePendingAttachments?: () => TuiPendingImageAttachment[];
-  restorePendingAttachments?: (attachments: readonly TuiPendingImageAttachment[]) => void;
+  restorePendingAttachments?: (
+    attachments: readonly TuiPendingImageAttachment[],
+    text: string,
+    selection: { sessionKey: string; agentId: string },
+  ) => void;
   requestExit: (result?: Partial<TuiResult>) => void;
 };

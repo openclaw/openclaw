@@ -25,7 +25,10 @@ import {
   formatReplayToolResult,
   formatReplayToolResults,
 } from "./providers/tool-result-text.js";
-import type { ResolvedOpenAICompletionsCompat } from "./transports/openai-completions-compat.js";
+import {
+  resolveCompletionsReasoningField,
+  type ResolvedOpenAICompletionsCompat,
+} from "./transports/openai-completions-compat.js";
 import { observesStreamedReasoning } from "./transports/openai-completions-reasoning-replay.js";
 import { replayCompletionsToolCall } from "./transports/openai-completions-replay.js";
 import {
@@ -246,7 +249,7 @@ export function convertMessages(
         }
         if (nonEmptyThinkingBlocks.length > 0) {
           const replayField = (field: string | undefined) =>
-            model.provider === "opencode-go" && field === "reasoning" ? "reasoning_content" : field;
+            resolveCompletionsReasoningField(model.provider, field);
           const signature = replayField(
             opaque ? opaque.field : nonEmptyThinkingBlocks.at(0)?.thinkingSignature,
           );

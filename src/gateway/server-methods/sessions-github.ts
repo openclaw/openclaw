@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { ok } from "@openclaw/normalization-core/result";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { Value } from "typebox/value";
 import {
   ErrorCodes,
@@ -19,6 +20,7 @@ import type { SessionGitHubOptionsResult } from "../../../packages/gateway-proto
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { GitHubIdentityError } from "../../agents/github-read-identity.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { githubAccountAvatarUrl } from "../../shared/github-account-avatar.js";
 import { OpenClawStateLeaseAcquisitionError } from "../../state/openclaw-state-lease-error.js";
@@ -47,11 +49,17 @@ import { admitGitHubPublicationRequester } from "../github-publication-requester
 import { readSharedGitHubPublication } from "../github-publication-shared-read.js";
 import { prepareGitHubPublicationTaskWorkspace } from "../github-publication-task-workspace.js";
 import { WRITE_SCOPE, authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
-import { isParticipantPublicationMethod } from "../session-method-policy.js";
+import {
+  isGitHubPublicationReadMethod,
+  isParticipantPublicationMethod,
+} from "../session-method-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
+import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { SessionStoreUnavailableError } from "../session-utils-store-error.js";
 import { resolveLocalWorkspaceOwner } from "../worker-environments/local-workspace-projection.js";
 import { SessionWorkspaceReservationBusyError } from "../worker-environments/placement-workspace-reservation.kernel.js";
+import { workerCapacityErrorShape } from "../worker-overload-error.js";
 import {
   prepareGitHubPublicationOptionsRead,
   preparePersonalGitHubSessionActionV2,
@@ -157,9 +165,7 @@ function defineSessionGitHubMethod<Method extends SessionGitHubMethod>(
     if (
       participant &&
       !isParticipantPublicationMethod(method, options.params) &&
-      !["sessions.github.readiness", "sessions.github.options", "sessions.github.status"].includes(
-        method,
-      )
+      !isGitHubPublicationReadMethod(method)
     ) {
       throw new Error(
         "Participation does not authorize this GitHub action or publisher selection.",
@@ -189,28 +195,39 @@ function defineSessionGitHubMethod<Method extends SessionGitHubMethod>(
         error instanceof OpenClawStateLeaseAcquisitionError ? error.outcome : undefined;
       const busy = error instanceof SessionWorkspaceReservationBusyError;
       const timedOut = error instanceof GitHubOptionsTimeoutError;
+      const reading = isGitHubPublicationReadMethod(method);
+      const factsUnavailable = error instanceof SessionMutationFactsUnavailableError;
+      const unavailable =
+        busy ||
+        timedOut ||
+        (reading &&
+          (factsUnavailable ||
+            error instanceof SessionStoreUnavailableError ||
+            (error instanceof WorkerTaskError && error.code !== "failed") ||
+            classifyGatewayStorageFailure(error) !== undefined));
       const forbidden = acquisition
         ? acquisition.kind === "held"
-        : !publishing && method !== "sessions.github.action" && !busy && !timedOut;
+        : !publishing && method !== "sessions.github.action" && !unavailable;
       options.respond(
         false,
         undefined,
-        errorShapeFromError(forbidden ? ErrorCodes.FORBIDDEN : ErrorCodes.UNAVAILABLE, error, {
-          message: error instanceof Error ? error.message : sessionGitHubFailureMessages[method],
-          ...(acquisition
-            ? {
-                retryable: acquisition.kind === "store-unavailable",
-                details: { leaseAcquisition: acquisition },
-              }
-            : busy || timedOut
-              ? { retryable: true }
-              : publishing &&
-                  error instanceof GitHubPublicationKnownFailure &&
-                  "idempotencyKey" in options.params &&
-                  error.rejection?.idempotencyKey === options.params.idempotencyKey
-                ? { details: error.rejection }
-                : {}),
-        }),
+        (reading ? workerCapacityErrorShape(error, method) : undefined) ??
+          errorShapeFromError(forbidden ? ErrorCodes.FORBIDDEN : ErrorCodes.UNAVAILABLE, error, {
+            message: error instanceof Error ? error.message : sessionGitHubFailureMessages[method],
+            ...(acquisition
+              ? {
+                  retryable: acquisition.kind === "store-unavailable",
+                  details: { leaseAcquisition: acquisition },
+                }
+              : unavailable
+                ? { retryable: !factsUnavailable || error.retryable }
+                : publishing &&
+                    error instanceof GitHubPublicationKnownFailure &&
+                    "idempotencyKey" in options.params &&
+                    error.rejection?.idempotencyKey === options.params.idempotencyKey
+                  ? { details: error.rejection }
+                  : {}),
+          }),
         ...(timedOut && error.logMeta ? [error.logMeta] : []),
       );
     }
