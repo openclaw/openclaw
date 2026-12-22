@@ -138,7 +138,7 @@ function SessionSection(params: {
     () =>
       collapsed() &&
       (section().work || section().id === "ungrouped") &&
-      section().rows.some(showsSessionActivity),
+      (section().hiddenRunning ?? section().rows.some(showsSessionActivity)),
   );
   const collapsedAttentionDot = createMemo(
     () =>

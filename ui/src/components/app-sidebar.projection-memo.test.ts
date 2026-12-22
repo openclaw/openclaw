@@ -928,6 +928,21 @@ describe("sidebar projection memo", () => {
     expect(enumerate).not.toHaveBeenCalled();
   });
 
+  it("refreshes collapsed Other when a background wait starts and ends", async () => {
+    const chat = session("background", { hasActiveRun: false });
+    const peer = session("peer", { category: "Planning" });
+    const { sidebar, publish } = await mount([chat, peer]);
+    const other = sidebar.querySelector('[data-session-section="ungrouped"]')!;
+    other.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!.click();
+    await settleLitElement(sidebar);
+    const dot = () => other.querySelector(".sidebar-session-group-running");
+    expect(dot()).toBeNull();
+    publish([{ ...chat, yieldWaitReasons: ["background-command"] }, peer]);
+    await vi.waitFor(() => expect(dot()).not.toBeNull());
+    publish([chat, peer]);
+    await vi.waitFor(() => expect(dot()).toBeNull());
+  });
+
   it("shares one cached row graph between navigation, geometry and badge consumers", async () => {
     const target = session("shared-cached-row", { unread: true });
     const mounted = await mount([target]);

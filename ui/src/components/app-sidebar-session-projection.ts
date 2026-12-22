@@ -686,7 +686,8 @@ export class SidebarSessionProjection {
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
       const initialCount = Math.min(totalRowCount, initialLimit);
-      let hiddenRunning = false;
+      let hiddenRunning =
+        collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity);
       let hiddenAttention = false;
       if (!collapsed) {
         const sticky = previousWindows.get(section.id);
