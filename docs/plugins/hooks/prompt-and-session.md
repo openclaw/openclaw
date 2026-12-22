@@ -378,12 +378,21 @@ a request. Its returned payload is what OpenClaw sends.
 | Side questions (`/btw`) and session forks (`api.runtime.subagent.forkSession`) | Once per provider request, on embedded and CLI runtimes. A thrown error fails the side question                      |
 | CLI-backed runtimes such as `claude-cli`                                       | Once per CLI turn dispatch (including recovery retries) and once per steered input, before image paths are attached  |
 
-Not intercepted: external harnesses such as Codex (including their side questions),
-cloud-worker turns, compaction a CLI runs itself, background completions on a CLI or external
-harness, image descriptions, PDFs sent natively to a provider, other control
-operations, tool results a CLI reads inside its own loop, custom provider transports
-that bypass both `onPayload` and host encoding, and provider-hosted tool results that
-never return to the client.
+Not intercepted:
+
+- External harnesses such as Codex, including their side questions and background work.
+- Background work that runs on a CLI such as `claude-cli`, and compaction a CLI runs itself.
+- Cloud-worker turns.
+- Image, audio, and video understanding, and PDFs sent natively to a provider.
+- Speech synthesis, image and video generation, embeddings, and decision model evaluations.
+- Tool results a CLI reads inside its own loop, and provider-hosted tool results that
+  never return to the client.
+- Plugins that call a provider directly, and custom provider transports that bypass both
+  `onPayload` and host encoding.
+- Other control operations.
+
+A replacement applies only to the request it was made for. If that request then fails for
+another reason, a fallback model on one of these routes gets the original text.
 
 The event is `{ runtime, requestKind, payload, provider, model, messages, contextSpans? }`:
 
@@ -414,7 +423,8 @@ edits are sent too. Handlers run in priority order and see the previous replacem
 The context carries the usual agent fields (`agentId`, `sessionKey`, `sessionId`,
 `runId`, channel and sender fields when known) plus `modelProviderId` and `modelId`.
 A `"background"` request carries only `agentId` (when known), `modelProviderId`, and
-`modelId`. Model calls a handler makes itself are not screened again.
+`modelId`. Model calls a handler makes, including
+work it starts, are not screened again.
 
 A thrown error or a timeout (10 seconds by default) fails the model request, and the
 original payload is never sent. For a `"background"` request, OpenClaw also stops

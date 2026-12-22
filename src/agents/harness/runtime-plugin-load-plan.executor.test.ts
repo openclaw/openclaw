@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { providerConfig } from "../model-catalog-fixtures.test-support.js";
 import {
+  createAgentRuntimeMetadataPluginIdScope,
   resolveAgentRuntimePluginLoadPlan,
   resolveAgentRuntimePluginSelectionOwners,
 } from "./runtime-plugin-load-plan.js";
@@ -158,4 +159,12 @@ it.each([
     purpose: "isolated-completion",
   });
   expect(plan.pluginIds).toEqual(expected);
+  const scope = createAgentRuntimeMetadataPluginIdScope({
+    config,
+    workspaceDir: "/fixture/workspace",
+    selections: [],
+  });
+  expect(scope.resolve({ index: metadataSnapshot.index })?.includes("request-policy")).toBe(
+    Boolean(entry.hooks),
+  );
 });
