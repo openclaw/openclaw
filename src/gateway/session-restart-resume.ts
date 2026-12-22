@@ -259,7 +259,7 @@ export async function prepareAgentRestartRecovery(
     assertCurrent: () => void;
   },
 ) {
-  const targets = (await discoverRestartSessionStores(params, params.env)).filter(
+  const targets = (await discoverRestartSessionStores(params, params.env, params.agentId)).filter(
     (target) => target.physicalAgentId === params.agentId,
   );
   params.assertCurrent();

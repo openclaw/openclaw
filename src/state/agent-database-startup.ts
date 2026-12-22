@@ -4,18 +4,12 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { retryAsync } from "../infra/retry.js";
-import {
-  getOrLoadSqliteDatabaseAdmissionForPath,
-  prepareSqliteDatabaseAdmission,
-  readSqliteDatabaseCleanClose,
-} from "../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
 import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
-import { schemaAdmission } from "../infra/sqlite-schema-admission.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { assertionSucceeds } from "../shared/assertion.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createPermitPool } from "../shared/permit-pool.js";
@@ -46,6 +40,10 @@ import {
   startAgentDatabasePreparationProgress,
   recoveryTiming,
 } from "./agent-database-startup-observation.js";
+import {
+  recordStateSchemaPreparation,
+  takePreparedStateSchema,
+} from "./agent-database-startup-state-preparation.js";
 import type {
   PreparedSchemaHeader,
   PreparedSchemaHeaders,
@@ -108,6 +106,8 @@ class AgentDatabaseStartupAdmission {
   private readonly opening = createPermitPool(AGENT_DATABASE_PREFLIGHT_CONCURRENCY);
   private readonly migrating = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
   // Readiness releases the whole fleet; leave room for other shared-state readers.
+  private readonly preparing = createPermitPool(16);
+  private readonly maintaining = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
   private readonly journalReads = createPermitPool(8);
   private preparedSchemaHeaders?: PreparedSchemaHeaders;
 
@@ -155,45 +155,18 @@ class AgentDatabaseStartupAdmission {
   }
 
   recordStateSchemaPreparation(env: NodeJS.ProcessEnv): void {
-    const prepared = this.preparedSchemaHeaders;
-    if (this.stopped || prepared?.statePath !== resolveOpenClawStateSqlitePath(env)) {
-      return;
-    }
-    const schema = getOrLoadSqliteDatabaseAdmissionForPath(
-      prepared.statePath,
-      schemaAdmission,
-      () => undefined,
-    );
-    const identity = prepareSqliteDatabaseAdmission(prepared.statePath);
-    if (schema && identity) {
-      prepared.state = { identity, schemaAdmissionId: schema.admissionId };
-    }
+    recordStateSchemaPreparation(this.preparedSchemaHeaders, this.stopped, env);
   }
-
   takePreparedStateSchema(env: NodeJS.ProcessEnv): (() => void) | undefined {
-    const prepared = this.preparedSchemaHeaders;
-    const state = prepared?.state;
-    if (!prepared || !state || prepared.statePath !== resolveOpenClawStateSqlitePath(env)) {
-      return undefined;
-    }
-    const assertCurrent = () => {
-      const schema = getOrLoadSqliteDatabaseAdmissionForPath(
-        prepared.statePath,
-        schemaAdmission,
-        () => undefined,
-      );
-      if (
-        this.stopped ||
-        prepareSqliteDatabaseAdmission(prepared.statePath) !== state.identity ||
-        schema?.admissionId !== state.schemaAdmissionId
-      ) {
-        throw new Error("Prepared startup state schema changed before source inspection");
-      }
-    };
-    return assertionSucceeds(assertCurrent) ? assertCurrent : undefined;
+    return takePreparedStateSchema(this.preparedSchemaHeaders, () => this.stopped, env);
+  }
+  /** Joins startup work already scheduled before a background consumer begins. */
+  get pendingAdmissions(): Promise<unknown> | undefined {
+    return this.pending.size > 0
+      ? Promise.all(Array.from(this.pending.values(), (agent) => agent.completion))
+      : undefined;
   }
 
-  /** Joins startup work already scheduled before a background consumer begins. */
   get pendingPreparation(): Promise<unknown> | undefined {
     return this.work.size > 0 ? Promise.allSettled(this.work) : undefined;
   }
@@ -360,6 +333,7 @@ class AgentDatabaseStartupAdmission {
         };
         let integrity: ReturnType<typeof prepareAgentDatabaseStartupVerification>;
         let preparedSuccessfully = false;
+        let releasePreparation: (() => void) | null = null;
         try {
           const results = await checked;
           phase("activation");
@@ -443,6 +417,8 @@ class AgentDatabaseStartupAdmission {
               this.verifying,
             );
           }
+          releasePreparation = await this.preparing.acquire({ signal: this.signal });
+          this.signal.throwIfAborted();
           const preparationOptions = { env, assertCurrent, signal: this.signal };
           await withSqliteReadOnlyWorkerScope(
             async () => {
@@ -628,6 +604,7 @@ class AgentDatabaseStartupAdmission {
           if (!preparedSuccessfully) {
             integrity?.revoke();
           }
+          releasePreparation?.();
           revokeReadAdmission?.();
           // Failed publication releases only after its per-agent refusal is recorded.
           releasePublication();
@@ -666,9 +643,16 @@ class AgentDatabaseStartupAdmission {
           finishInputs();
         }
         // End the admission borrow and publication turn before advisory repair.
-        if (!readAgentDatabaseAdmissionRefusal(agentId, { env }) && !this.stopped) {
+        if (
+          preparation.maintenance &&
+          !readAgentDatabaseAdmissionRefusal(agentId, { env }) &&
+          !this.stopped
+        ) {
+          const release = await this.maintaining.acquire({ signal: this.signal });
+          const releaseSlot = await this.preparing.acquire({ signal: this.signal });
           try {
-            await preparation.maintenance?.();
+            this.signal.throwIfAborted();
+            await preparation.maintenance();
           } catch (error) {
             if (!this.stopped) {
               log.warn("agent database background maintenance failed", {
@@ -676,6 +660,9 @@ class AgentDatabaseStartupAdmission {
                 reason: formatErrorMessage(error),
               });
             }
+          } finally {
+            releaseSlot?.();
+            release?.();
           }
         }
       });

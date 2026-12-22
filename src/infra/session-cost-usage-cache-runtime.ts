@@ -3,8 +3,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
-import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import { createPermitPool } from "../shared/permit-pool.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -25,6 +26,11 @@ import {
   settleUsageCostReadersAfterInterruption,
 } from "./session-cost-usage-refresh-readers.js";
 import {
+  type UsageCostRefreshState,
+  usageCostRefreshDelay,
+  waitForUsageCostRefresh,
+} from "./session-cost-usage-refresh-schedule.js";
+import {
   prepareUsageCostWorker,
   resolveUsageCostWorkerDayBucket,
   runUsageCostWorker,
@@ -40,36 +46,16 @@ import type {
   UsageCacheStatus,
   UsageDailyBucket,
 } from "./session-cost-usage.types.js";
+import { resolveSqliteBrokerWorkerCount } from "./worker-pool-sizing.js";
 
+const backgroundRefreshes = createPermitPool(resolveSqliteBrokerWorkerCount());
 const USAGE_COST_REFRESH_RETRY_MIN_MS = 50;
-const USAGE_COST_PUBLICATION_QUIET_MS = 30_000;
-const USAGE_COST_PUBLICATION_MAX_WAIT_MS = 5 * 60_000;
 const USAGE_COST_REFRESH_BATCH_SIZE = 50;
 const USAGE_COST_REFRESH_RETRY_MAX_MS = 5_000;
 // Reports wait this long for the refreshes they request; it stays inside the 15-second
 // usage request budget so a slow refresh still returns the report.
 const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
-
-type UsageCostRefreshState = {
-  agentId: string;
-  config?: OpenClawConfig;
-  databasePath: string;
-  statePath: string;
-  queueKey: string;
-  env?: NodeJS.ProcessEnv;
-  sessionActor?: SessionActorStorageBinding;
-  fullRefreshRequested: boolean;
-  pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
-  pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
-  storePath: string;
-  dirtySessionFiles: Set<string>;
-  readingSessionFiles: Map<string, Deferred>;
-  runningSessionFiles: Set<string> | "all";
-  agentBusy: boolean;
-  idleAt: number;
-  resume?: () => void;
-};
 
 type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" | "storePath"> & {
   databasePath?: string;
@@ -523,61 +509,6 @@ function mergeUsageCostRefreshRequest(
   }
 }
 
-function usageCostRefreshDelay(state: UsageCostRefreshState, now: number, file?: string): number {
-  if (
-    (file === undefined && (state.readingSessionFiles.size > 0 || state.fullRefreshRequested)) ||
-    (file !== undefined && state.readingSessionFiles.has(file))
-  ) {
-    return 0;
-  }
-  const delays =
-    file === undefined
-      ? state.pendingSessionFiles.entries()
-      : [[file, state.pendingSessionFiles.get(file)] as const];
-  let delay = Infinity;
-  for (const [pendingFile, pending] of delays) {
-    if (!pending) {
-      return 0;
-    }
-    const quietAt =
-      state.agentBusy && state.dirtySessionFiles.has(pendingFile)
-        ? Infinity
-        : Math.max(pending.lastAt, state.idleAt) + USAGE_COST_PUBLICATION_QUIET_MS;
-    delay = Math.min(
-      delay,
-      Math.min(pending.firstAt + USAGE_COST_PUBLICATION_MAX_WAIT_MS, quietAt) - now,
-    );
-  }
-  return Math.max(0, delay);
-}
-
-function waitForUsageCostRefresh(
-  signal: AbortSignal | undefined,
-  delayMs: number,
-  state?: UsageCostRefreshState,
-): Promise<void> {
-  return new Promise((resolve) => {
-    // Zero must remain a real timer so cache reads return before refresh starts.
-    const timer = Number.isFinite(delayMs) ? setTimeout(finish, delayMs) : undefined;
-    timer?.unref?.();
-    function finish() {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", finish);
-      if (state) {
-        state.resume = undefined;
-      }
-      resolve();
-    }
-    if (state) {
-      state.resume = finish;
-    }
-    signal?.addEventListener("abort", finish, { once: true });
-    if (signal?.aborted) {
-      finish();
-    }
-  });
-}
-
 async function runQueuedUsageCostRefresh(
   state: UsageCostRefreshState,
   refreshes: Map<string, UsageCostRefreshState>,
@@ -586,6 +517,7 @@ async function runQueuedUsageCostRefresh(
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
   let recoveredPartialFailure = false;
+  const hasReader = () => state.readingSessionFiles.size > 0;
   const offActivity = observeAgentRunActivity(state.agentId, (busy) => {
     state.agentBusy = busy;
     if (!busy) {
@@ -606,8 +538,24 @@ async function runQueuedUsageCostRefresh(
       if (monotonicNow() < retryAt || usageCostRefreshDelay(state, monotonicNow()) > 0) {
         continue;
       }
+      let release: (() => void) | null = null;
+      if (!hasReader() && !state.sessionActor) {
+        const wake = new AbortController();
+        state.resume = () => {
+          if (hasReader()) {
+            wake.abort();
+          }
+        };
+        release = await backgroundRefreshes.acquire({
+          signal: signal ? AbortSignal.any([signal, wake.signal]) : wake.signal,
+        });
+        state.resume = undefined;
+      }
       let partialBatch = false;
       try {
+        if (signal?.aborted) {
+          return;
+        }
         // Publications queued before deletion leave discovery before acquiring storage.
         if (
           (await readAgentDeletionJournalStatusInWorker(
@@ -618,7 +566,13 @@ async function runQueuedUsageCostRefresh(
         ) {
           return;
         }
-        if (state.fullRefreshRequested || state.pendingSessionFiles.size > 0) {
+        if (!release && !state.sessionActor && !hasReader()) {
+          continue;
+        }
+        if (
+          (state.fullRefreshRequested || state.pendingSessionFiles.size > 0) &&
+          usageCostRefreshDelay(state, monotonicNow()) === 0
+        ) {
           const priorityFiles = [...state.readingSessionFiles.keys()];
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
@@ -728,6 +682,8 @@ async function runQueuedUsageCostRefresh(
         for (const file of state.readingSessionFiles.keys()) {
           state.pendingSessionFiles.set(file, null);
         }
+      } finally {
+        release?.();
       }
     } while (state.fullRefreshRequested || state.pendingSessionFiles.size > 0);
   } finally {
