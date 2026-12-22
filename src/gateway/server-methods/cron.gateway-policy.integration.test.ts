@@ -2003,6 +2003,29 @@ it.each(["on-exit", "stream"] as const)(
   },
 );
 
+it("lets the owner pause a host job whose saved execution seal is stale", async () => {
+  await withSharedOwner(async ({ context, call, readJobs, source }) => {
+    const owner = profileWriter("owner");
+    const ownerProfileId = expectDefined(owner.authenticatedUserProfile, "owner").profileId;
+    const job: CronStoredJob = {
+      ...createCronJob({ ...commandJob, enabled: true, ownerProfileId }),
+      createdActor: profileActor(ownerProfileId),
+      operatorSource: {
+        source: { ...source, snapshot: { ...source.snapshot, profileId: ownerProfileId } },
+        executionRevision: "stale",
+      },
+    };
+    await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
+    await context.cron.status();
+    const result = await call(owner, "cron.update", { id: job.id, patch: { enabled: false } });
+    expect(result[0], result[2]?.message).toBe(true);
+    expect((await readJobs()).jobs[0]).toMatchObject({
+      enabled: false,
+      operatorSource: job.operatorSource,
+    });
+  });
+});
+
 it("distinguishes exhausted host stream activation from a passive edit", async () => {
   await withSharedOwner(async ({ cron, rpc, writer, admin, source, readJobs }) => {
     const id = "gateway-owner";

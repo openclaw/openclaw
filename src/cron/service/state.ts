@@ -663,6 +663,7 @@ export type CronUpdateOptions = Pick<
   requireOwnerReauthorization?: true;
   reauthorizeOpenClawId?: true;
   operatorSourceCaptured?: true;
+  ownerDeviceAction?: "replace";
   editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   watchedCommandExited?: true;

@@ -8,6 +8,7 @@ import { createAccountCronScheduledToolPolicy } from "./scheduled-tool-policy.js
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
+import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import type { CronAddOptions } from "./service/state.js";
 import { loadCronStore } from "./store.js";
 import type { CronJob, CronJobCreate } from "./types.js";
@@ -331,6 +332,50 @@ it.each(["gateway", "session"] as const)(
       payload: executable.payload,
       operatorSource: { source: { kind: "gateway", snapshot: { profileId: "owner" } } },
     });
+  },
+);
+
+it.each(["owner", "other-admin"])(
+  "retains requester authority on direct service controls from %s",
+  async (profileId) => {
+    const { cron, storePath } = await setup();
+    const original: NonNullable<CronAddOptions["operatorSource"]> = {
+      version: 1,
+      kind: "gateway",
+      agentId: "ops",
+      sourceRunId: "original-control",
+      snapshot: operatorRecoverySnapshotFixture("owner", "original", {
+        scopes: ["operator.read", "operator.write"],
+      }),
+    };
+    const { id } = await add(cron, declaration({ agentId: "ops" }), {
+      operatorSource: original,
+    });
+    const before = await storedJob(storePath, id);
+    await cron.update(
+      id,
+      { enabled: false },
+      {
+        operatorSource: {
+          ...original,
+          sourceRunId: "renewed-control",
+          snapshot: operatorRecoverySnapshotFixture(profileId, "renewed", {
+            scopes: ["operator.admin"],
+            localOperator: true,
+            controlUiAdmin: true,
+          }),
+        },
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(before),
+      },
+    );
+    const saved = (await storedJob(storePath, id)).operatorSource!.source;
+    expect(saved.snapshot.profileId).toBe("owner");
+    expect(saved.snapshot.scopes).toEqual(original.snapshot.scopes);
+    expect(saved.snapshot.controlUiAdmin).toBe(false);
+    expect(saved.snapshot.localOperator).toBe(false);
+    if (profileId !== "owner") {
+      expect(saved).toEqual(original);
+    }
   },
 );
 

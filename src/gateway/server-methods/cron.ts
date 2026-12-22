@@ -541,7 +541,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         keepExecutionSource = true;
       }
       if (passiveHost && sealed) {
-        if (sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
+        if (
+          sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) &&
+          !(singleField && patch.enabled === false)
+        ) {
           throw new AutomationEditError("changed");
         }
         const revision = resolveCronJobConfigRevision(currentJob);
@@ -722,6 +725,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
+      ...(ownerDeviceAction === "replace" ? { ownerDeviceAction } : {}),
       ...(sourceConversation ? { sourceConversation } : {}),
       ...(operatorSourceCaptured
         ? {

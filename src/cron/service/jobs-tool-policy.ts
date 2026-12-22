@@ -206,7 +206,7 @@ export function reconcileCronOperatorSource(params: {
   capturedExecutionRevision?: string;
   requestedExecutionRevision?: string;
   directGatewayCapture?: boolean;
-  replacingDeclaration?: boolean;
+  ownerDeviceAction?: "replace";
   defaultAgentId?: string;
 }): void {
   const { job, previousJob } = params;
@@ -243,16 +243,13 @@ export function reconcileCronOperatorSource(params: {
     job.operatorSource = previous;
     return;
   }
-  if (
-    previousJob &&
-    previous &&
-    (params.replacingDeclaration || resolveCronExecutionChanges(previousJob, job).executionChanged)
-  ) {
+  if (previousJob && previous) {
     const retained = retainCronOperatorSource({
       job: previousJob,
       currentExecutionRevision: resolveCronOperatorExecutionRevision(previousJob),
       executionChanged: resolveCronExecutionChanges(previousJob, job).executionChanged,
       fresh: captured,
+      ownerDeviceAction: params.ownerDeviceAction,
     });
     acceptedCapture = retained.retention !== "original" && retained.operatorSource !== undefined;
     captured = retained.operatorSource;
