@@ -34,6 +34,8 @@ export function registerModelAuthSetApiKeyTests({
       new Error("refresh failed"),
     );
     const opts = createOptions({ provider: "OpenRouter", apiKey: "test-key", agentId: "Writer" });
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     await setApiKeyHandler(opts);
     expect(mocks.saveModelProviderApiKey).toHaveBeenCalledWith({
       config,
@@ -49,7 +51,9 @@ export function registerModelAuthSetApiKeyTests({
       warning: expect.any(String),
     });
     expect(firstRespondCall(opts)?.[1]?.warning).toContain(warning);
-    expect(firstRespondCall(opts)?.[1]?.warning).toContain("openclaw gateway restart");
+    expect(firstRespondCall(opts)?.[1]?.warning).toContain(
+      "`openclaw --profile work gateway restart`",
+    );
   });
 
   it("models.authSetApiKey returns billing-route notices without an apply warning", async () => {

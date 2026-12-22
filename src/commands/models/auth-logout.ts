@@ -302,7 +302,7 @@ export async function removeModelAuthCredentials(params: {
     throw new Error("Saved credentials could not be removed. Wait a moment and retry.");
   }
   if (configChanged && !(application.claimed && (await application.result) === "applied")) {
-    return "Credentials were removed, but the Gateway has not confirmed applying the change. Run `openclaw gateway restart` to apply it.";
+    return `Credentials were removed, but the Gateway has not confirmed applying the change. Run \`${formatCliCommand("openclaw gateway restart")}\` to apply it.`;
   }
   return undefined;
 }

@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileCredential, AuthProfileStore } from "../../agents/auth-profiles.js";
 import {
   createApiKeyCredential,
@@ -116,7 +116,7 @@ async function dispatchAuthLogout(
   }
   expect(payload).toHaveProperty(
     "warning",
-    "Credentials were removed, but the Gateway has not confirmed applying the change. Run `openclaw gateway restart` to apply it.",
+    "Credentials were removed, but the Gateway has not confirmed applying the change. Run `openclaw --profile work gateway restart` to apply it.",
   );
 }
 
@@ -177,6 +177,8 @@ async function withStdinIsTty<T>(isTTY: boolean, run: () => Promise<T>): Promise
     ttyMock.restore();
   }
 }
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("models auth logout", () => {
   beforeEach(() => {
@@ -375,6 +377,8 @@ describe("models auth logout", () => {
         order: { openai: allProfiles ? [otherId] : [keyId, otherId] },
       });
       expect(liveConfig().models?.providers?.openai?.apiKey).toBe(otherId);
+      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       await dispatchAuthLogout(liveConfig(), allProfiles ? { profileIds: [otherId] } : selection);
       expect(liveConfig().auth).toEqual({
         profiles: allProfiles ? {} : { [otherId]: otherConfig },
