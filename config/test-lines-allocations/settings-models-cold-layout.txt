@@ -1,0 +1,4 @@
+# Real Chromium/Gateway: hold and verify both inventory reply orders on cold and
+# Profile entry; prove original-coordinate clicks, viewport geometry, and account
+# state across reconnect/reload. A mocked DOM or RPC result cannot prove those.
+68

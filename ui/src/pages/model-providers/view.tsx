@@ -224,26 +224,45 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
-  const catalog = () => (
-    <ProviderCatalog
-      providers={props.catalogProviders}
-      connected={connected()}
-      first={first() === true}
-      agentLabel={props.credentialAgentLabel}
-      disabled={
-        configMutationDisabled(props) ||
-        props.loginBusy ||
-        props.addProviderOpen ||
-        props.firstRunUnresolved === true
-      }
-      loading={props.loading}
-      providerQuery={props.providerQuery}
-      searchRef={props.catalogSearchRef}
-      onConnect={props.onCatalogConnect}
-      onDiscover={props.onDiscover}
-      discoverDisabled={props.discoverDisabled}
-    />
-  );
+  const makeCatalog = () => {
+    const Catalog = props.renderCatalog ?? ProviderCatalog;
+    return (
+      <Catalog
+        presented={first() !== undefined}
+        providers={props.catalogProviders}
+        connected={connected()}
+        first={first() === true}
+        disabled={
+          configMutationDisabled(props) ||
+          props.loginBusy ||
+          props.addProviderOpen ||
+          props.firstRunUnresolved === true
+        }
+        loading={props.loading}
+        providerQuery={props.providerQuery}
+        searchRef={props.catalogSearchRef}
+        onManage={(id) => {
+          const target = canonicalModelAuthProviderId(id);
+          const card = props.cards.find(
+            (card) =>
+              isProviderUsable(card) &&
+              !providerSignInRejected(card) &&
+              [card.id, ...card.credentialProviderIds].some(
+                (id) => canonicalModelAuthProviderId(id) === target,
+              ),
+          );
+          if (card) props.onManageProvider(card.id);
+        }}
+        onConnect={props.onCatalogConnect}
+        onDiscover={props.onDiscover}
+        discoverDisabled={props.discoverDisabled}
+      />
+    );
+  };
+  // Only normal Settings embeds local setup. Let it load in parallel with credential and agent
+  // details; the search ref and remote actions mount when the page actually presents the catalog.
+  const settingsCatalog = props.renderCatalog ? makeCatalog() : undefined;
+  const catalog = () => settingsCatalog ?? makeCatalog();
   const providerDetails = () => (
     <>
       <Show when={props.loading && first() === false}>
@@ -262,7 +281,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           <ProviderAccess {...props} />
         </div>
       </Show>
-      {props.installedAgents}
+      {props.renderCatalog ? undefined : props.installedAgents}
       {props.modelPull}
       <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
     </>
@@ -286,6 +305,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             </div>
           }
         >
+          {props.renderCatalog ? props.installedAgents : undefined}
           <For each={first() ? [catalog, providerDetails] : [providerDetails, catalog]}>
             {(renderSection) => renderSection()}
           </For>

@@ -34,9 +34,9 @@ async function loadModelProvidersRouteData(
   const provider = search.get("provider")?.trim() ?? "";
   const pluginId = connect ? search.get("plugin")?.trim() || undefined : undefined;
   const firstRun = modelProvidersFirstRun(options.location.search);
-  if (firstRun) {
-    void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
-  }
+  // Both Settings and first-run consume local setup. Warm its module alongside the independent
+  // credential read; the page’s lazy boundary owns load failures and never holds remote actions.
+  void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
   const gateway = context.gateway;
   const gatewaySnapshot = gateway.snapshot;
   const selection = firstRun ? context.agentSelection : context.settingsAgentSelection;

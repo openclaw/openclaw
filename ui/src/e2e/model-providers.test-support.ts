@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect } from "vitest";
+import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import type { MockGatewayControls, MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
 
@@ -10,6 +11,13 @@ export async function openTencentTokenHubKeyForm(page: Page) {
   await page.getByRole("button", { name: "Connect: Tencent Cloud", exact: true }).click();
   await page.getByRole("button", { name: /^Tencent TokenHub API key\b/ }).click();
   return page.getByRole("dialog", { name: "Add provider" });
+}
+
+export async function openCatalogAddAccount(page: Page, provider: string) {
+  const card = page.locator(`[data-models-catalog-provider="${provider}"]`);
+  await card.getByRole("button", { name: /^Manage:/u }).click();
+  const row = page.locator(`li[data-provider-id="${provider}"]`);
+  await row.getByRole("button", { name: /^Add account:/u }).click();
 }
 
 export async function openMoreModelSettings(scope: Locator) {
@@ -45,14 +53,7 @@ export async function resolveConfigMutation(
   hash: string,
   apiKeyProvider?: string,
 ) {
-  await gateway.setMethodResponse("config.get", {
-    config,
-    sourceConfig: config,
-    hash,
-    issues: [],
-    raw: JSON.stringify(config),
-    valid: true,
-  });
+  await gateway.setMethodResponse("config.get", sourceConfigSnapshot(config, hash));
   await gateway.resolveDeferred(
     apiKeyProvider ? "models.authSetApiKey" : "config.patch",
     apiKeyProvider

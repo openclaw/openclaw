@@ -38,10 +38,19 @@ import { ModelSetupWizardRunner, type ModelSetupWizardCompletion } from "./wizar
 export type ModelSetupPageProps = {
   routeData?: ModelSetupRouteData;
   discoveryOpen?: boolean;
+  /** Settings hosts the catalog inline and opens advanced setup only on request. */
+  inlineCatalog?: (
+    view: import("./view-types.ts").ModelSetupViewProps,
+  ) => import("@solidjs/web").JSX.Element;
   agentLabel?: string;
   credentialChoices?: readonly string[];
   onClose?: () => void;
-  onFirstRunState?: (state: { unresolved: boolean; detected: boolean }) => void;
+  /**
+   * The first finished discovery decides where results render. In first run, an unresolved
+   * activation also fences catalog sign-in.
+   */
+  onSetupState?: (state: { unresolved: boolean; detected: boolean }) => void;
+  /** The catalog painted before discovery finished; late results render below it. */
   resultsBelow?: boolean;
 };
 
@@ -211,7 +220,7 @@ export function createModelSetup(
     };
     if (next.unresolved !== reported.unresolved || next.detected !== reported.detected) {
       reported = next;
-      props.onFirstRunState?.(next);
+      props.onSetupState?.(next);
     }
   }
 
@@ -523,6 +532,14 @@ export function createModelSetup(
     }
   }
 
+  function dismissSuccess() {
+    state.activationState = { phase: "idle" };
+    if (routeData()?.firstRun === true) {
+      void detect();
+    }
+    props.onClose?.();
+  }
+
   const view = () => {
     i18nRevision();
     projection.read();
@@ -541,7 +558,9 @@ export function createModelSetup(
       detecting: state.detectionRequest !== null,
       detectionIdentity,
       embedded: routeData()?.firstRun !== true,
-      discoveryOpen: routeData()?.firstRun !== true || props.discoveryOpen === true,
+      discoveryOpen:
+        (!props.inlineCatalog && routeData()?.firstRun !== true) || props.discoveryOpen === true,
+      inlineCatalog: props.inlineCatalog,
       resultsBelow: props.resultsBelow === true,
       agentLabel: props.agentLabel ?? "",
       credentialChoices: props.credentialChoices ?? [],
@@ -623,15 +642,9 @@ export function createModelSetup(
       },
       onIconError: iconLoader.invalidate,
       onOpenChat: () =>
-        routeData()?.firstRun === true ? firstRun.continueSetup() : props.onClose?.(),
+        routeData()?.firstRun === true ? firstRun.continueSetup() : dismissSuccess(),
       onOpenSetupAssistant: () => firstRun.continueSetup("utility"),
-      onSuccessClose: () => {
-        if (routeData()?.firstRun === true) {
-          state.activationState = { phase: "idle" };
-          void detect();
-        }
-        props.onClose?.();
-      },
+      onSuccessClose: dismissSuccess,
       onWizardValueChange: (value: unknown) => {
         state.wizardDraft = { ...state.wizardDraft, value };
       },

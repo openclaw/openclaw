@@ -1,0 +1,301 @@
+import { writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import type { GatewayFrame } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import { waitForControlUiFrameLayout } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
+import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
+import { assertServedUi } from "./chat-lifecycle.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import * as ui from "./control-ui-e2e-suite.test-support.ts";
+import { createModelGatewayFixture } from "./model-gateway.test-support.ts";
+import { createProviderProofCapture } from "./model-providers.test-support.ts";
+import { installWarmConnectSocketTrace } from "./warm-connect-socket.test-support.ts";
+
+const root = path.resolve("dist/control-ui");
+const models = "/settings/model-providers";
+const profile = "/settings/profile";
+const modulePath = "ui/src/pages/model-setup/model-setup-page.tsx";
+const target = '[data-models-catalog-provider="anthropic"] button[aria-label="Connect: Anthropic"]';
+const modelKey = "cold-layout-fixture";
+const modelRef = `lmstudio/${modelKey}`;
+const listing = JSON.stringify({
+  models: [
+    {
+      type: "llm",
+      key: modelKey,
+      capabilities: { trained_for_tool_use: true },
+      max_context_length: 65536,
+      loaded_instances: [{ id: modelKey, config: { context_length: 32768 } }],
+    },
+  ],
+});
+let modelListGets = 0;
+const fixture = createModelGatewayFixture({
+  name: "Models cold layout real Gateway",
+  instanceName: "models-cold-layout",
+  createUpstream: () =>
+    createServer((req, res) => {
+      if (req.method !== "GET" || req.url !== "/api/v1/models") {
+        res.writeHead(404).end();
+        return;
+      }
+      res.once("finish", () => modelListGets++);
+      res.writeHead(200, { "content-type": "application/json" }).end(listing);
+    }),
+  config: (base) => ({
+    gateway: { controlUi: { enabled: true, root } },
+    agents: { entries: { main: {} } },
+    plugins: { allow: ["anthropic", "lmstudio", "ollama", "llama-cpp"] },
+    models: { providers: { lmstudio: { baseUrl: `${base}/v1`, api: "openai-completions" } } },
+  }),
+});
+const { suite } = fixture;
+const capture = createProviderProofCapture(() => suite.artifactDir);
+const options = "openclaw.setup.options";
+const detect = "openclaw.setup.detect";
+const mutation =
+  /^(openclaw\.setup\.|wizard\.(start|next|cancel)|config\.(set|patch|apply)|models\.auth(Set|Login|Logout|OrderSet|ProfileRename))/u;
+
+// Gate real replies without changing their bytes; retain only method names in the wire proof.
+async function gateInventory(page: Page) {
+  const gates = new Map([options, detect].map((m) => [m, Promise.withResolvers<void>()]));
+  const replyIds = new Map<string, string>();
+  const replies: string[] = [],
+    unexpected: string[] = [],
+    scanGets: number[] = [];
+  await page.routeWebSocket(`ws://127.0.0.1:${fixture.instance.port}/**`, (socket) => {
+    const server = socket.connectToServer();
+    const pending = new Map<string, { method: string; gets: number }>();
+    socket.onMessage((msg) => {
+      const f: GatewayFrame = JSON.parse(String(msg));
+      if (f.type === "req" && gates.has(f.method)) {
+        pending.set(f.id, { method: f.method, gets: modelListGets });
+        if ((f.params as { agentId?: string })?.agentId !== "main") unexpected.push(f.method);
+      } else if (f.type === "req" && mutation.test(f.method)) unexpected.push(f.method);
+      server.send(msg);
+    });
+    server.onMessage(async (msg) => {
+      const f: GatewayFrame = JSON.parse(String(msg));
+      const request = f.type === "res" && pending.get(f.id);
+      if (f.type === "res" && request) {
+        const { method, gets } = request;
+        if (method === detect) scanGets.push(modelListGets - gets);
+        replies.push(method);
+        replyIds.set(f.id, method);
+        const data = f.payload as { candidates?: { kind: string; modelRef: string }[] } | undefined;
+        const found = data?.candidates?.some(
+          (c) => c.kind === "provider-auto:lmstudio" && c.modelRef === modelRef,
+        );
+        if (!f.ok || found !== (method === detect)) unexpected.push(method);
+        await gates.get(method)!.promise;
+      }
+      socket.send(msg);
+    });
+  });
+  // Install after routing so message events belong to the page-facing socket, not its upstream.
+  await page.addInitScript(installWarmConnectSocketTrace);
+  const received = () =>
+    page.evaluate(
+      (ids) =>
+        window.warmConnectSocketTrace!.events.flatMap(({ direction, type, ok, id }) => {
+          const method = id && ids[id];
+          return direction === "receive" && type === "res" && ok && method ? [method] : [];
+        }),
+      Object.fromEntries(replyIds),
+    );
+  return {
+    replies,
+    received,
+    unexpected,
+    scanGets,
+    release: (m: string) => gates.get(m)!.resolve(),
+  };
+}
+
+function trackTarget(page: Page) {
+  return page.evaluateHandle((selector) => {
+    if (!PerformanceObserver.supportedEntryTypes.includes("layout-shift"))
+      throw Error("Chromium layout-shift required");
+    const button = () => document.querySelector<HTMLButtonElement>(selector);
+    const r = button()!.getBoundingClientRect();
+    const point = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    const read = () => {
+      const el = button();
+      const scroll = [[scrollX, scrollY]];
+      for (let p = el?.parentElement; p; p = p.parentElement) {
+        if (p.scrollTop || p.scrollLeft) scroll.push([p.scrollLeft, p.scrollTop]);
+      }
+      return {
+        box: el?.getBoundingClientRect().toJSON(),
+        scroll,
+        viewport: [innerWidth, innerHeight],
+        focused: !!el && document.activeElement === el,
+        enabled: !!el && !el.disabled && el.checkVisibility(),
+        hit: !!el?.contains(document.elementFromPoint(point.x, point.y)),
+      };
+    };
+    const initial = read();
+    const samples = [{ phase: "held", at: performance.now(), state: initial }];
+    const mark = (phase = "paint") => {
+      const state = read();
+      if (phase !== "paint" || JSON.stringify(state) !== JSON.stringify(samples.at(-1)!.state)) {
+        samples.push({ phase, at: performance.now(), state });
+      }
+    };
+    let raf: number;
+    const tick = () => {
+      mark();
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+    return { initial, point, samples, mark, stop: () => cancelAnimationFrame(raf) };
+  }, target);
+}
+
+async function measure(page: Page, entry: string, width: number, order: string, label: string) {
+  const chunk = await ui.holdModuleResponse(page, controlUiE2eBuiltModuleRequest(modulePath, root));
+  const { release, received, ...wire } = await gateInventory(page);
+  const { replies, unexpected, scanGets } = wire;
+  const catalog = page.locator("[data-models-catalog]");
+  const connect = page.locator(target);
+  const refresh = page.getByRole("button", { name: "Refresh local models", exact: true });
+  const local = catalog.locator(".model-providers__catalog-group").filter({ has: refresh });
+  const rows = local.locator("[data-models-catalog-provider]");
+  const frames: string[] = [];
+  const proof: Record<string, unknown> = {
+    entry,
+    order,
+    viewport: page.viewportSize(),
+    frames,
+    ...wire,
+  };
+  const expectReceived = (...methods: string[]) =>
+    expect
+      .poll(async () => {
+        const delivered = await received();
+        proof.delivered = delivered;
+        return delivered;
+      })
+      .toEqual(methods);
+  const frame = async (phase: string) => {
+    const name = `${label}-${phase}.png`;
+    await capture(name, catalog);
+    frames.push(name);
+  };
+  try {
+    const url = await fixture.open(entry === "direct" ? models : profile);
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    if (entry === "profile-nav") {
+      await waitForControlUiRoute(page, { pathname: profile, routeId: "profile" });
+      if (width < 1280) await page.locator(".topbar-nav-toggle").click();
+      await page.getByRole("link", { name: "Models", exact: true }).click();
+    }
+    await page.waitForURL((u) => u.pathname === models && !u.search);
+    await connect.waitFor();
+    await expect.poll(() => connect.isEnabled()).toBe(true);
+    await assertServedUi(page, suite.server.baseUrl);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await connect.scrollIntoViewIfNeeded();
+    await connect.focus(); // No further scroll or focus actions until the original coordinate click.
+    await frame("remote-visible"); // Common catalog state; main need not mount inline setup.
+    await expect.poll(() => chunk.requests()).toBeGreaterThan(0);
+    proof.chunk = new URL(await chunk.request).pathname;
+    expect(await rows.count()).toBe(0);
+    const probe = await trackTarget(page);
+    const shifts = await observeLayoutShifts(page);
+    const { point, initial } = await probe.evaluate(({ point, initial }) => ({ point, initial }));
+    const click = { ...point, sent: false, destination: null as string | null };
+    Object.assign(proof, { initial, click });
+    expect(initial).toMatchObject({ enabled: true, focused: true, hit: true });
+    expect(initial.viewport).toEqual([width, page.viewportSize()!.height]);
+    await frame("delayed");
+    if (order !== "held-click") {
+      chunk.release();
+      await expect.poll(() => new Set(replies).size, { timeout: 45_000 }).toBe(2);
+      expect(scanGets).toHaveLength(1);
+      expect(scanGets[0]).toBeGreaterThan(0);
+      expect(unexpected).toEqual([]);
+      await expectReceived();
+      expect(await rows.count()).toBe(0);
+      const first = order === "options-first" ? options : detect;
+      const second = first === options ? detect : options;
+      release(first);
+      await expectReceived(first);
+      for (const name of ["LM Studio", "Ollama"])
+        await local.getByRole("heading", { name, exact: true }).waitFor();
+      await expect.poll(() => refresh.isEnabled()).toBe(first === detect);
+      proof.firstInventoryRows = await rows.count();
+      await probe.evaluate((p) => p.mark("first-inventory"));
+      release(second);
+      await expectReceived(first, second);
+      await expect.poll(() => refresh.isEnabled()).toBe(true);
+      await waitForControlUiFrameLayout([connect]);
+      await probe.evaluate((p) => p.mark("settled"));
+      await frame("settled");
+    }
+    const samples = await probe.evaluate((p) => {
+      p.stop();
+      p.mark("pre-click");
+      return p.samples;
+    });
+    const shift = await shifts.evaluate((s) => s.read());
+    proof.samples = samples;
+    proof.shiftSum = shift.value;
+    proof.shifts = shift.entries.map((s) => [s.startTime, s.value, s.hadRecentInput]);
+    // Record the measured rollback before failing; never click a displaced action.
+    for (const { state, phase } of samples) expect(state, phase).toEqual(initial);
+    expect(shift.value).toBe(0);
+    expect(unexpected).toEqual([]);
+    await page.mouse.click(point.x, point.y);
+    click.sent = true;
+    const form = page.getByRole("dialog", { name: "Add provider", exact: true });
+    await form.getByRole("textbox", { name: "API key", exact: true }).waitFor();
+    await form.getByRole("heading", { name: "Anthropic", exact: true }).waitFor();
+    click.destination = "Anthropic API key form";
+    if (order !== "held-click") {
+      // Connected can mask the inline Detected badge. The Advanced setup row is owned by detect alone.
+      await form
+        .locator(".oc-dialog__header")
+        .getByRole("button", { name: "Close", exact: true })
+        .click();
+      await page.locator("[data-models-login-discover]").click();
+      const choice = page
+        .getByRole("dialog")
+        .locator('[data-candidate-kind="provider-auto:lmstudio"]');
+      const description = choice.locator(".settings-row__desc").first();
+      await description.waitFor({ state: "visible" });
+      const [observedModel] = (await description.innerText()).split(" · ");
+      expect(observedModel).toBe(modelRef);
+      expect(replies).toHaveLength(2);
+      expect(scanGets).toHaveLength(1);
+      proof.retainedCandidate = observedModel;
+    }
+    expect(unexpected).toEqual([]);
+  } finally {
+    chunk.release();
+    release(options);
+    release(detect);
+    await writeFile(path.join(suite.artifactDir, `${label}-geometry.json`), JSON.stringify(proof));
+  }
+}
+
+suite.define(() => {
+  const media = { colorScheme: "light", reducedMotion: "reduce", deviceScaleFactor: 1 } as const;
+  const defaults = { ...ui.createControlUiE2eContextOptions(), ...media };
+  for (const entry of ["direct", "profile-nav"]) {
+    for (const width of [400, 820, 1280]) {
+      const height = width === 400 ? 844 : width === 820 ? 1180 : 900;
+      const orders = ["options-first", "detect-first", ...(width === 820 ? ["held-click"] : [])];
+      for (const order of orders) {
+        const label = `${entry}-${width}x${height}-${order}`;
+        const context = { ...defaults, viewport: { width, height } };
+        const run = () =>
+          suite.withPage(context, ({ page }) => measure(page, entry, width, order, label));
+        it(label, run, 120_000);
+      }
+    }
+  }
+});
