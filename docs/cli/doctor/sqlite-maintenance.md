@@ -394,6 +394,11 @@ With writers stopped, `openclaw doctor --session-sqlite restore
 artifacts to their original paths. This supports recovery from retained originals;
 it does not reverse SQLite schema migrations or replace a pre-update backup.
 
+Restoring also brings back chats you deleted. If a session with the same ID was
+created in the meantime, the restored files cannot be imported and the Gateway
+does not start. Stop it and move those files out of the agent's `sessions`
+folder.
+
 Run recovery before `openclaw update cleanup` retires those originals. After
 cleanup, restore reports intentional disposal and cannot recreate them. A refused
 restore leaves the shared database and its WAL unchanged. Sessions created only in

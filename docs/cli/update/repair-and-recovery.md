@@ -556,6 +556,7 @@ It keeps `protected` items:
 - `awaiting-later-verified-update`: incomplete capture or snapshot
 - `unfinished-update-run`, `pending-update-recovery`: update or rollback unsettled
 - `unresolved-failed-update`: manual recovery source of a failed update
+- `chats-not-in-database`: some archived chats are missing from the database
 - `retained-doctor-capture`: newest Doctor copy
 - `superseded-unsealed-capture`, `orphan-update-capture`: no matching update; select it by path
 - `unmanifested-update-capture`, `unreadable-update-history`: unreadable capture, file, or history
