@@ -11,10 +11,18 @@ import { prepareSessionSourceEffect } from "./session-source-authority.js";
 import { parseSessionTranscriptAuthorityReceipts } from "./session-transcript-authority.js";
 import { throwSessionWorkerOutcomeUnknown } from "./session-worker-receipt.js";
 
+export type TranscriptInitialization = {
+  sessionKey: string;
+  sessionId: string;
+  cwd?: string;
+  transcriptStorage?: "v2";
+  transcriptSourceId?: string;
+};
+
 export async function initializeSessionTranscriptInWorker(
   options: OpenClawAgentDatabaseOptions & { path: string },
   databaseIdentity: string,
-  input: { sessionKey: string; sessionId: string; cwd?: string },
+  input: TranscriptInitialization,
   assertCurrent: () => void,
 ): Promise<void> {
   const authority = await prepareSessionSourceEffect(assertCurrent);

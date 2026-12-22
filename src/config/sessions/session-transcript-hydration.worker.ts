@@ -48,6 +48,7 @@ import {
   readTranscriptStorageEncoding,
   transcriptEventJsonSql,
 } from "./transcript-payload.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2.js";
 export type { SessionTranscriptHydrationConsumer } from "./session-transcript-hydration-stream.js";
 
 export function readSessionCompactionPreparation(
@@ -107,6 +108,7 @@ export async function streamSessionTranscriptHydration(
         assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
       }
       snapshot = beginEngineStoreReadSnapshot(database.db);
+      assertTranscriptV2Coverage(database.db, request.resolvedScope.sessionId);
       const fence = resolveSqliteSessionTranscriptReadFence({ database, ...request.resolvedScope });
       const { version, coldArchive } = readTranscriptContextStateInTransaction(
         database,

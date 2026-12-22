@@ -65,6 +65,7 @@ import {
   composeSessionSourceAssertion,
   prepareSessionSourceEffect,
 } from "./session-source-authority.js";
+import type { TranscriptInitialization } from "./session-transcript-initialization.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
@@ -79,7 +80,7 @@ type CreationProjection = {
   scope: ResolvedSqliteScope & { path: string; env: NodeJS.ProcessEnv };
   sessionKey: string;
   creationSnapshot: SessionCreationSnapshot & { databaseIdentity: string };
-  initializeTranscript?: { sessionKey: string; sessionId: string; cwd?: string };
+  initializeTranscript?: TranscriptInitialization;
   onWriterAdmitted?: () => void;
 };
 

@@ -86,6 +86,7 @@ import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reco
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import { createTranscriptEventInserter, transcriptSerializedBytes } from "./transcript-payload.js";
+import { openTranscriptV2Writer, prepareTranscriptV2Payload } from "./transcript-v2.js";
 
 export {
   rewriteSqliteTranscriptEventRowsInTransaction,
@@ -259,6 +260,22 @@ export function appendTranscriptEventInTransaction(
           preparedPayload: options.preparedPayload,
         };
         row.preparedPayload = insertEvent.prepare(row);
+        const storedPayload = row.preparedPayload;
+        cursor.storage ??= {
+          append: openTranscriptV2Writer(database.db, scope.sessionId, seq, options),
+        };
+        const writeV2 = cursor.storage.append;
+        const sharedPayload = writeV2
+          ? prepareTranscriptV2Payload(
+              database.db,
+              eventJson,
+              persistedEvent,
+              storedPayload.payload,
+            )
+          : undefined;
+        if (sharedPayload) {
+          row.preparedPayload = { ...storedPayload, payload: sharedPayload };
+        }
         if (batch) {
           batch.events.push(row);
           batch.bytes += serializedBytes;
@@ -275,6 +292,7 @@ export function appendTranscriptEventInTransaction(
             return;
           }
         }
+        writeV2?.(seq, eventJson, storedPayload.payload, sharedPayload !== undefined);
         if (actor) {
           actor.hot.transcript.version.rawSeq = seq;
           actor.hot.transcript.watermark.maxSeq = seq;
@@ -593,6 +611,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
       const seenMessageIdempotencyKeys = new Set<string>();
       const insertEvent = createTranscriptEventInserter(database.db, resolved.sessionId);
       const insertIdentity = createTranscriptIdentityInserter(database, resolved.sessionId, false);
+      const writeV2 = openTranscriptV2Writer(database.db, resolved.sessionId, 0, {});
       const appendToIndex = createTranscriptIndexAppenderInTransaction(
         database.db,
         resolved.sessionId,
@@ -619,7 +638,12 @@ export function replaceSqliteTranscriptEventsInTransaction(
             createdAt,
             parsedEvent: persistedEvent,
           });
-          insertEvent({ seq, eventJson, createdAt, preparedPayload: payload });
+          const sharedPayload = writeV2
+            ? prepareTranscriptV2Payload(database.db, eventJson, persistedEvent, payload.payload)
+            : undefined;
+          const preparedPayload = sharedPayload ? { ...payload, payload: sharedPayload } : payload;
+          insertEvent({ seq, eventJson, createdAt, preparedPayload });
+          writeV2?.(seq, eventJson, payload.payload, sharedPayload !== undefined);
           if (priorWorkspace) {
             nextIdentities.push({
               id: identity?.eventId ?? null,
@@ -635,7 +659,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
             });
           }
           appendToIndex.append({
-            preparedPayload: payload,
+            preparedPayload,
             serializedBytes: transcriptSerializedBytes(database.db, eventJson),
             seq,
             event: persistedEvent,

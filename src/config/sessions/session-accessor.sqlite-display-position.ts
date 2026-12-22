@@ -26,6 +26,7 @@ import { findSessionTranscriptHeader } from "./session-entry-codec.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { readInheritedThrough } from "./transcript-header.js";
 import { transcriptPredicateSql } from "./transcript-payload.js";
+import { transcriptEventRelation } from "./transcript-v2.js";
 
 export function readTranscriptDisplaySource(
   projection: CurrentTranscriptProjection,
@@ -63,7 +64,7 @@ export function positionTranscriptDisplayEvents<
   })?.beforeRawSeq;
   const maxSeq = Math.min(indexedSeq, beforeRawSeq === undefined ? Infinity : beforeRawSeq - 1);
   const transcript = getActiveTranscriptKysely(projection.database)
-    .selectFrom("transcript_events")
+    .selectFrom(transcriptEventRelation(projection.database.db, "transcript_events"))
     .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
     .where("session_id", "=", projection.resolved.sessionId)
     .where("seq", "<=", maxSeq)

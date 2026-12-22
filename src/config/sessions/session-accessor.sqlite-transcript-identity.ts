@@ -20,6 +20,7 @@ import {
   transcriptEventJsonSql,
   type TranscriptIdentityInsertRow,
 } from "./transcript-payload.js";
+import { transcriptEventRelation } from "./transcript-v2.js";
 
 export function createTranscriptIdentityInserter(
   database: OpenClawAgentDatabase,
@@ -141,7 +142,7 @@ function readTranscriptMessageByIdentity(
   const eventRow = executeSqliteQueryTakeFirstSync(
     database.db,
     db
-      .selectFrom("transcript_events")
+      .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
       .select(transcriptEventJsonSql(database.db).as("event_json"))
       .where("session_id", "=", scope.sessionId)
       .where("seq", "=", identity.seq),

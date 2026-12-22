@@ -28,6 +28,7 @@ import {
   runWithSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
 import { transcriptEventJsonSql, transcriptEventResetNavigationSql } from "./transcript-payload.js";
+import { assertTranscriptV2Coverage, transcriptEventRelation } from "./transcript-v2.js";
 
 type TranscriptExportOptions = {
   projection?: "reset-boundary";
@@ -118,6 +119,7 @@ export function readTranscriptExportSnapshotsFromDatabase(
   const snapshots = requests.map((request, index) =>
     runWithSessionTranscriptReadFence(request.admission, () => {
       const { resolved, scope, options } = request;
+      assertTranscriptV2Coverage(database.db, resolved.sessionId);
       const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
       const { generation, cold, sessionKey, ...stats } = exportStats[index]!;
       if (cold) {
@@ -172,7 +174,13 @@ export function readTranscriptExportSnapshotsFromDatabase(
       const rows = iterateSqliteQuerySync(
         database.db,
         getSessionKysely(database.db)
-          .selectFrom("transcript_events")
+          .selectFrom(
+            transcriptEventRelation(
+              database.db,
+              "transcript_events",
+              projection !== "reset-boundary",
+            ),
+          )
           .select([
             "session_id",
             "seq",

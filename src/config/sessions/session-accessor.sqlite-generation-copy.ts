@@ -5,6 +5,7 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
+  getNodeSqliteKysely,
   prepareSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -47,6 +48,7 @@ import {
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
+import { hasTranscriptV2Storage, type TranscriptV2Database } from "./transcript-v2.js";
 
 export function readSqliteSessionGenerationWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -289,6 +291,18 @@ export function copySqliteSessionGenerationRows(params: {
     readOpenClawAgentDatabaseIdentity(params.destination).identity
   ) {
     return;
+  }
+  if (
+    hasTranscriptV2Storage(params.source.db) &&
+    executeSqliteQueryTakeFirstSync(
+      params.source.db,
+      getNodeSqliteKysely<TranscriptV2Database>(params.source.db)
+        .selectFrom("transcript_v2_heads")
+        .select("session_id")
+        .where("session_id", "=", params.sessionId),
+    )
+  ) {
+    throw new Error("Experimental V2 transcripts do not support legacy generation copies");
   }
   assertSessionTranscriptHot(params.source.db, params.sessionId);
   assertSessionTranscriptHot(params.destination.db, params.sessionId);

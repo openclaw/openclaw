@@ -255,6 +255,14 @@ test.each([
   ).toBe(expected);
 });
 
+test("keeps session transcript storage optional and accepts only v1 or v2", () => {
+  expect(SessionSchema.parse({})).not.toHaveProperty("transcriptStorage");
+  for (const transcriptStorage of ["v1", "v2"]) {
+    expect(SessionSchema.parse({ transcriptStorage })?.transcriptStorage).toBe(transcriptStorage);
+  }
+  expectSchemaIssue({ session: { transcriptStorage: "v3" } }, ["session", "transcriptStorage"]);
+});
+
 test.each([
   ["preserveRecent", "forever"],
   ["resetArchiveRetention", "0d"],

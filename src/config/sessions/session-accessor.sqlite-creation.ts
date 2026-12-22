@@ -184,22 +184,36 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
           },
         );
         options.onPhase?.("entry");
+        const existingSessionId = existingEntry?.sessionId;
+        const targetSessionId = targetEntry?.sessionId;
         const created = await createEntry({ existingEntry, targetEntry, labelInUse });
         if (!created.ok) {
           return { ok: false, error: created.error, phase: "entry" };
         }
         const owner = options.resolveOwnerAssignment?.();
+        const { sessionId } = created.entry;
+        const storage =
+          options.transcriptStorage === "v2" &&
+          sessionId !== existingSessionId &&
+          sessionId !== targetSessionId
+            ? { transcriptStorage: options.transcriptStorage }
+            : undefined;
         const preparedTranscript = created.transcriptEvents
           ? {
               sessionKey: normalizedKey,
-              sessionId: created.entry.sessionId,
+              sessionId,
               events: created.transcriptEvents,
+              ...storage,
+              ...(storage && created.transcriptSourceId
+                ? { transcriptSourceId: created.transcriptSourceId }
+                : {}),
             }
           : undefined;
         const initialization = {
           sessionKey: normalizedKey,
-          sessionId: created.entry.sessionId,
+          sessionId,
           cwd: options.cwd,
+          ...storage,
         };
         const separateHeader = source.kind === "native" || legacyKeys.length > 0;
         if (separateHeader) {
@@ -220,7 +234,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
                   env: scope.env,
                   storePath: scope.path,
                   sessionKey: normalizedKey,
-                  sessionId: created.entry.sessionId,
+                  sessionId,
                 });
                 await runExclusiveSqliteSessionWrite(
                   transcriptScope,
@@ -228,7 +242,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
                     runOpenClawAgentWriteTransaction(
                       (database) => {
                         assertHeld();
-                        ensureTranscriptHeader(database, transcriptScope, options.cwd);
+                        ensureTranscriptHeader(database, transcriptScope, options.cwd, storage);
                       },
                       toDatabaseOptions(transcriptScope),
                       { operationLabel: "session.entry.create-transcript" },

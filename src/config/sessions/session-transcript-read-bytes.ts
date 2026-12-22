@@ -5,6 +5,7 @@ import { assertSqliteJsonlReadBudget } from "../../infra/sqlite-jsonl-budget.js"
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { transcriptEventUtf8BytesSql, type TranscriptPayloadAlias } from "./transcript-payload.js";
+import { transcriptEventRelation } from "./transcript-v2.js";
 
 export const POSTGRES_TRANSCRIPT_SLICE_ROWS = 256;
 export const TRANSCRIPT_PAYLOAD_SLICE_BYTES = 2 * 1024 * 1024;
@@ -39,7 +40,7 @@ function selectTranscriptPayloadPage(
 ) {
   const db = getSessionKysely(database);
   const range = db
-    .selectFrom("transcript_events")
+    .selectFrom(transcriptEventRelation(database, "transcript_events"))
     .where("session_id", "=", sessionId)
     .$if(throughSeq !== undefined, (query) => query.where("seq", "<=", throughSeq!))
     .$if(afterSeq !== undefined, (query) => query.where("seq", ">", afterSeq!))

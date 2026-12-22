@@ -8,6 +8,7 @@ import type {
   SessionEntryReadWorkerInput,
 } from "../config/sessions/session-entry-read.types.js";
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
+import type { TranscriptInitialization } from "../config/sessions/session-transcript-initialization.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { createAgentDatabaseMaintenanceOwner } from "./openclaw-agent-execution-maintenance.js";
@@ -16,7 +17,6 @@ import {
   initializeReplacementTranscript,
   loadAgentTranscriptOperations,
   loadAgentTranscriptReadOperations,
-  type TranscriptInitialization,
 } from "./openclaw-agent-execution-transcript.worker.js";
 import { loadUsageCacheOperations } from "./openclaw-agent-execution-usage.worker.js";
 import { loadAgentVoiceSessionOperations } from "./openclaw-agent-execution-voice-operations.js";

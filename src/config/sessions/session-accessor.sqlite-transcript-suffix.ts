@@ -51,6 +51,7 @@ import {
   isSessionTranscriptLeafControl,
   parseSessionTranscriptTreeEntry,
 } from "./transcript-tree.js";
+import { transcriptEventRelation, truncateTranscriptV2 } from "./transcript-v2.js";
 
 type SqliteTranscriptSuffixMutationPlan = {
   expectedRows: readonly SqliteTranscriptStorageRow[];
@@ -80,7 +81,7 @@ function readTranscriptSuffixStorageRows(
   return executeSqliteQuerySync(
     database.db,
     getSessionKysely(database.db)
-      .selectFrom("transcript_events")
+      .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
       .select([
         "created_at",
         projectTranscriptRetainedDataSql(
@@ -434,6 +435,7 @@ export function replaceSqliteTranscriptSuffixInTransaction(
         .$if(stagedData !== undefined, (query) => query.where("seq", "<", stagedData!.startSeq)),
     ),
   );
+  truncateTranscriptV2(database.db, resolved.sessionId, plan.startSeq);
   insertTranscriptRowsWithoutProjectionInTransaction(
     database,
     resolved.sessionId,

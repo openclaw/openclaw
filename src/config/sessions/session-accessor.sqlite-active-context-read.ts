@@ -50,6 +50,7 @@ import {
   transcriptPredicateSql,
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
+import { transcriptEventRelation } from "./transcript-v2.js";
 
 function readUnindexedLogicalParents(
   projection: CurrentTranscriptProjection,
@@ -223,15 +224,14 @@ export function createSessionTranscriptActiveContextReader(
       };
     }
     const db = getActiveTranscriptKysely(projection.database);
-    const transcript = db
-      .selectFrom("transcript_events")
-      .where("session_id", "=", projection.resolved.sessionId);
     const covered = limits ? projection.contextMetadata : undefined;
     const header = covered
       ? covered.header
       : executeSqliteQueryTakeFirstSync(
           projection.database.db,
-          transcript
+          db
+            .selectFrom("transcript_events")
+            .where("session_id", "=", projection.resolved.sessionId)
             .select([
               "seq",
               transcriptPredicateSql(projection.database.db, "navigation_valid").as(
@@ -561,7 +561,9 @@ export function createSessionTranscriptActiveContextReader(
     if (payloadSequences.length > 0) {
       for (const row of iterateSqliteQuerySync(
         projection.database.db,
-        transcript
+        db
+          .selectFrom(transcriptEventRelation(projection.database.db, "transcript_events"))
+          .where("session_id", "=", projection.resolved.sessionId)
           .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
           .where("seq", "in", transcriptPositionSet(projection, payloadSequences)),
       )) {

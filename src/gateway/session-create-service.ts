@@ -988,6 +988,9 @@ async function createGatewaySessionInScope(
       },
       {
         onPhase,
+        ...(!incognito && params.cfg.session?.transcriptStorage === "v2"
+          ? { transcriptStorage: "v2" as const }
+          : {}),
         ...(params.initialCatalogContinuation && params.atomicInitialization
           ? { certifyNotCommitted: true as const }
           : {}),

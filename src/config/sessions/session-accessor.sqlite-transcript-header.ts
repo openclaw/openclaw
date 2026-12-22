@@ -11,7 +11,9 @@ export function ensureTranscriptHeader(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
   cwd: string | undefined,
-  projection?: {
+  options?: {
+    transcriptStorage?: "v2";
+    transcriptSourceId?: string;
     scheduleProjectionReconcile?: boolean;
     onProjectionReconcileNeeded?: () => void;
     onPlaceholderInserted?: (placeholder: { sessionKey: string; sessionId: string }) => void;
@@ -36,7 +38,7 @@ export function ensureTranscriptHeader(
     database,
     scope,
     createSessionTranscriptHeader({ cwd, sessionId: scope.sessionId }),
-    projection,
+    options,
   );
   if (cursor) {
     cursor.initialState = undefined;

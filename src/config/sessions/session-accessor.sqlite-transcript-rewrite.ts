@@ -40,6 +40,14 @@ import {
   transcriptEventJsonSql,
   transcriptSerializedBytes,
 } from "./transcript-payload.js";
+import {
+  hasTranscriptV2Storage,
+  isTranscriptV2,
+  prepareTranscriptV2Payload,
+  releaseTranscriptV2Position,
+  replaceTranscriptV2Payload,
+  transcriptEventRelation,
+} from "./transcript-v2.js";
 
 export function rewriteSqliteTranscriptEventRowsInTransaction(
   database: OpenClawAgentDatabase,
@@ -55,17 +63,24 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     return undefined;
   }
   const writeScopes = new Set([resolved.sessionKey, sqliteSessionIdWriteScope(resolved.sessionId)]);
+  const v2 = isTranscriptV2(database.db, resolved.sessionId);
   let firstChangedSeq = Infinity;
   const rewrites = rows.map((row) => {
     firstChangedSeq = Math.min(firstChangedSeq, row.seq);
     writeScopes.add(modelContextPageWriteScope(resolved.sessionId, row.seq));
     const eventJson = JSON.stringify(canonicalizeTranscriptEventMedia(row.event));
+    const payload = options.legacyTextStorage
+      ? undefined
+      : prepareTranscriptPayload(database.db, eventJson);
+    const sharedPayload =
+      v2 && payload
+        ? prepareTranscriptV2Payload(database.db, eventJson, JSON.parse(eventJson), payload)
+        : undefined;
     return {
       ...row,
       eventJson,
-      payload: options.legacyTextStorage
-        ? undefined
-        : prepareTranscriptPayload(database.db, eventJson),
+      payload: sharedPayload ?? payload,
+      sharedPayload: sharedPayload ? payload : undefined,
     };
   });
   const projectionUnchanged =
@@ -123,7 +138,19 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
             parameter((row) => row.seq),
           )
           .where(
-            options.legacyTextStorage ? "event_json" : transcriptEventJsonSql(database.db),
+            options.legacyTextStorage
+              ? "event_json"
+              : hasTranscriptV2Storage(database.db)
+                ? db
+                    .selectFrom(transcriptEventRelation(database.db, "event"))
+                    .select(transcriptEventJsonSql(database.db, "event").as("event_json"))
+                    .where("event.session_id", "=", resolved.sessionId)
+                    .where(
+                      "event.seq",
+                      "=",
+                      parameter((row) => row.seq),
+                    )
+                : transcriptEventJsonSql(database.db),
             "=",
             parameter((row) => row.expectedEventJson),
           )
@@ -148,6 +175,11 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         const result = rewrite(row);
         if (captureGeneration ? result.rows.length !== 1 : result.numAffectedRows !== 1n) {
           throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
+        }
+        if (row.sharedPayload) {
+          replaceTranscriptV2Payload(database.db, resolved.sessionId, row.seq, row.sharedPayload);
+        } else {
+          releaseTranscriptV2Position(database.db, resolved.sessionId, row.seq);
         }
         previousGeneration ??= result.rows[0]?.generation;
         if (!options.legacyTextStorage) {
@@ -245,9 +277,21 @@ export function updateSqliteTranscriptEventJsonInTransaction(
       !options.indexUnchanged &&
       shouldRebuildSessionTranscriptIndexSynchronously(database.db, sessionId);
     const update = createTranscriptPayloadUpdater(database.db, sessionId);
+    const v2 = isTranscriptV2(database.db, sessionId);
     for (const row of updates) {
       const eventJson = typeof row.eventJson === "string" ? row.eventJson : row.eventJson();
-      update({ seq: row.seq, ...prepareTranscriptPayload(database.db, eventJson) });
+      const payload = prepareTranscriptPayload(database.db, eventJson);
+      const sharedPayload = v2
+        ? prepareTranscriptV2Payload(database.db, eventJson, JSON.parse(eventJson), payload)
+        : undefined;
+      const result = update({ seq: row.seq, ...(sharedPayload ?? payload) });
+      if ((result.numAffectedRows ?? 0n) > 0n) {
+        if (sharedPayload) {
+          replaceTranscriptV2Payload(database.db, sessionId, row.seq, payload);
+        } else {
+          releaseTranscriptV2Position(database.db, sessionId, row.seq);
+        }
+      }
     }
     const generation = rotateTranscriptGenerationInTransaction(database, sessionId);
     priorWorkspace?.commit(generation);

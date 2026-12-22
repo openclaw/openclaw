@@ -11,6 +11,7 @@ import type {
   TranscriptEventInsertRow,
   TranscriptIdentityInsertRow,
 } from "./transcript-payload.js";
+import type { openTranscriptV2Writer } from "./transcript-v2.js";
 
 export type TranscriptInsertRow = {
   event: TranscriptEvent;
@@ -21,6 +22,8 @@ export type TranscriptInsertRow = {
 };
 
 export type TranscriptAppendOptions = {
+  transcriptStorage?: "v2";
+  transcriptSourceId?: string;
   eventJson?: string;
   preparedPayload?: PreparedTranscriptPayload;
   allowStoredAlias?: boolean;
@@ -34,6 +37,7 @@ export type TranscriptAppendOptions = {
 };
 
 export type TranscriptAppendCursor = {
+  storage?: { append: ReturnType<typeof openTranscriptV2Writer> };
   deferWrites?: boolean;
   windowUpdatedAt?: number;
   rowTranscript?: SessionRowTranscriptProjection;

@@ -35,6 +35,7 @@ import {
   resolveSqliteSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
+import { transcriptEventRelation } from "./transcript-v2.js";
 
 /** @public Pinned-source benchmarks import this from older history-query modules. */
 export function readTranscriptRawDeltaFromProjection(
@@ -152,7 +153,6 @@ export function readRawDeltaInTransaction(
     return reset("generation_mismatch");
   }
   const db = getNodeSqliteKysely<Pick<DB, "transcript_events">>(database);
-  const transcript = db.selectFrom("transcript_events").where("session_id", "=", scope.sessionId);
   const frontier = snapshot ? snapshot.indexedSeq : watermark?.maxSeq;
   const maxSeq = Math.min(
     sqliteNumber(frontier ?? -1),
@@ -173,7 +173,9 @@ export function readRawDeltaInTransaction(
   let hasMore = false;
   let requiredBytes: number | undefined;
   if (lastSeq < maxSeq) {
-    const metadataQuery = transcript
+    const metadataQuery = db
+      .selectFrom("transcript_events")
+      .where("session_id", "=", scope.sessionId)
       .select([
         "seq",
         /* kysely-allow-raw: SQLite byte length avoids fetching or parsing excluded JSON. */
@@ -212,7 +214,9 @@ export function readRawDeltaInTransaction(
       : Array.from(
           iterateSqliteQuerySync(
             database,
-            transcript
+            db
+              .selectFrom(transcriptEventRelation(database, "transcript_events"))
+              .where("session_id", "=", scope.sessionId)
               .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
               .where("seq", ">", cursor.lastSeq)
               .where("seq", "<=", lastSeq)

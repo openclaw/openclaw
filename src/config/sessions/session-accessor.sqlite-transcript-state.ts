@@ -57,6 +57,7 @@ import {
   type TranscriptMutationOptions,
 } from "./session-transcript-mutation-projection.js";
 import { resolveDeliveryProvenCanonicalSessionKey } from "./store-entry.js";
+import { truncateTranscriptV2 } from "./transcript-v2.js";
 
 const transcriptContextVersionQuery = createSqliteQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
@@ -611,6 +612,7 @@ export function deleteTranscriptEventsInTransaction(
 ): boolean {
   return withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
     assertSessionTranscriptHot(database.db, sessionId);
+    truncateTranscriptV2(database.db, sessionId, 0);
     const db = getSessionKysely(database.db);
     const result = executeSqliteQuerySync(
       database.db,

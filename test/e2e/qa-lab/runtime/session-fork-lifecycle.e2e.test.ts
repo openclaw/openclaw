@@ -14,7 +14,10 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import { resolveSessionStorePathCore } from "../../../../src/config/sessions/paths.js";
 import { readTranscriptExportSnapshotReadOnlySync } from "../../../../src/config/sessions/session-accessor.transcript.js";
+import type { TranscriptV2Database } from "../../../../src/config/sessions/transcript-v2.js";
 import { createTrackedProvider } from "../../../../src/gateway/test-helpers.tracked-provider.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../../src/infra/kysely-sync.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../../../src/state/openclaw-agent-db-readonly.js";
 import { isRecord } from "../../../../src/utils.js";
 import { respondJson } from "../../../helpers/gateway-integration-fixtures.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
@@ -62,7 +65,9 @@ async function fork(gateway: QaGatewayChild, parentSessionKey: string, key: stri
 
 async function turn(gateway: QaGatewayChild, sessionKey: string, message: string) {
   const sent = await sendChat(gateway, sessionKey, message);
-  expect(await waitForRun(gateway, sent.runId)).toMatchObject({ status: "ok" });
+  const result = await waitForRun(gateway, sent.runId);
+  const error = "error" in result && typeof result.error === "string" ? result.error : undefined;
+  expect(result, error).toMatchObject({ status: "ok" });
 }
 
 async function seedHistory(gateway: QaGatewayChild, source: string[]) {
@@ -125,6 +130,7 @@ async function withForkGateway(
   run: (gateway: QaGatewayChild, prompts: string[]) => Promise<void>,
   reply: (prompt: string) => Promise<string | { overflow: true }> = async () => "LocalReceipt",
   engine?: "probe" | { id: string; root: string; env: NodeJS.ProcessEnv },
+  transcriptStorage: "default" | "v2" = "default",
 ) {
   const owner = createQaGatewayChild();
   const prompts: string[] = [];
@@ -178,6 +184,7 @@ async function withForkGateway(
         runtimeEnvPatch: plugin?.env,
         mutateConfig: (cfg) => ({
           ...cfg,
+          ...(transcriptStorage === "v2" ? { session: { ...cfg.session, transcriptStorage } } : {}),
           plugins: plugin
             ? {
                 allow: ["openai", plugin.id],
@@ -212,7 +219,16 @@ async function withForkGateway(
       });
       await run(gateway, prompts);
     },
-    () => stopQaGatewayFixture(owner),
+    () =>
+      stopQaGatewayFixture(owner, {
+        preserveToDir: path.join(
+          process.cwd(),
+          ".artifacts",
+          "fork-v2",
+          "gateway-evidence",
+          randomUUID(),
+        ),
+      }),
     () => provider.close(),
   );
 }
@@ -609,10 +625,10 @@ it(
   },
 );
 
-it(
-  "assembles only the fork snapshot under the child's identity after a cold engine restart",
+it.for(["default", "v2"] as const)(
+  "assembles only the fork snapshot under the child's identity after a cold engine restart (%s)",
   { timeout: 120_000 },
-  async (context) => {
+  async (transcriptStorage, context) => {
     await withForkGateway(
       context,
       async (gateway, prompts) => {
@@ -620,20 +636,110 @@ it(
         await turn(gateway, parent, "EngineProbeSHARED");
         await fork(gateway, parent, side);
         const child = await page(gateway, side);
+        const shared = ["EngineProbeSHARED", "LocalReceipt"];
+        expect(texts(child)).toEqual(shared);
         await turn(gateway, parent, "EngineProbePARENT");
         await turn(gateway, side, "EngineProbeCHILD");
+        if (transcriptStorage === "v2") {
+          const source = await page(gateway, parent);
+          expect(source.sessionId).not.toBe(child.sessionId);
+          expect(texts(source)).toEqual([...shared, "EngineProbePARENT", "LocalReceipt"]);
+          await gateway.restartAfterStateMutation(async ({ runtimeEnv: env }) => {
+            const checked = withOpenClawAgentDatabaseReadOnly(
+              (database) => {
+                expect(database.path.startsWith(gateway.tempRoot + path.sep)).toBe(true);
+                const db = getNodeSqliteKysely<TranscriptV2Database>(database.db);
+                const sharing = executeSqliteQuerySync(
+                  database.db,
+                  db
+                    .selectFrom("transcript_v2_spans as child")
+                    .innerJoin("transcript_v2_spans as source", (join) =>
+                      join
+                        .onRef("source.block_id", "=", "child.block_id")
+                        .onRef("source.first_seq", "<", "child.end_seq")
+                        .onRef("source.end_seq", ">", "child.first_seq"),
+                    )
+                    .select("child.block_id")
+                    .where("child.session_id", "=", child.sessionId)
+                    .where("source.session_id", "=", source.sessionId),
+                ).rows;
+                expect(sharing.length).toBeGreaterThan(0);
+              },
+              {
+                agentId: "qa",
+                env,
+              },
+            );
+            expect(checked.found).toBe(true);
+          });
+          expect(
+            await gateway.call("sessions.delete", {
+              key: parent,
+              expectedSessionId: source.sessionId,
+              purge: true,
+            }),
+          ).toMatchObject({ deleted: true, purgeStatus: "purged" });
+        }
         await gateway.restartAfterStateMutation(async () => {});
         const start = prompts.length;
         await turn(gateway, side, "Continue the child");
-        const submitted = prompts.slice(start).find((p) => p.includes("Continue the child"));
+        const submitted = prompts[start];
+        expect(submitted).toContain("Continue the child");
         expect(submitted).toContain(`EngineView:${child.sessionId}:SHARED,CHILD:end`);
         expect(submitted?.match(/EngineProbe[A-Z]+/gu)).toEqual([
           "EngineProbeSHARED",
           "EngineProbeCHILD",
         ]);
+        const continued = await page(gateway, side);
+        expect(continued.sessionId).toBe(child.sessionId);
+        expect(texts(continued)).toEqual([
+          ...shared,
+          "EngineProbeCHILD",
+          "LocalReceipt",
+          "Continue the child",
+          "LocalReceipt",
+        ]);
       },
       undefined,
       "probe",
+      transcriptStorage,
+    );
+  },
+);
+
+it(
+  "continues a V2 fork through the standard context path after parent purge and restart",
+  { timeout: 120_000 },
+  async (context) => {
+    await withForkGateway(
+      context,
+      async (gateway, prompts) => {
+        await gateway.call("sessions.create", { agentId: "qa", key: parent });
+        await turn(gateway, parent, "StandardSharedMarker");
+        await fork(gateway, parent, side);
+        const child = await page(gateway, side);
+        await turn(gateway, parent, "StandardParentOnly");
+        await turn(gateway, side, "StandardChildOnly");
+        const source = await page(gateway, parent);
+        expect(
+          await gateway.call("sessions.delete", {
+            key: parent,
+            expectedSessionId: source.sessionId,
+            purge: true,
+          }),
+        ).toMatchObject({ purgeStatus: "purged" });
+        await gateway.restartAfterStateMutation(async () => {});
+        const start = prompts.length;
+        await turn(gateway, side, "StandardContinueMarker");
+        const submitted = prompts[start];
+        expect(submitted).toContain("StandardSharedMarker");
+        expect(submitted).toContain("StandardChildOnly");
+        expect(submitted).not.toContain("StandardParentOnly");
+        expect((await page(gateway, side)).sessionId).toBe(child.sessionId);
+      },
+      undefined,
+      undefined,
+      "v2",
     );
   },
 );

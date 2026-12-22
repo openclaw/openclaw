@@ -34,6 +34,7 @@ import {
   createTranscriptEventInserter,
   TRANSCRIPT_INSERT_BATCH_SIZE,
 } from "./transcript-payload.js";
+import { openTranscriptV2Writer, prepareTranscriptV2Payload } from "./transcript-v2.js";
 
 export function createTranscriptAppendBatch(
   database: OpenClawAgentDatabase,
@@ -203,18 +204,41 @@ export function insertTranscriptRowsWithoutProjectionInTransaction(
   return withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
     const insertEvent = createTranscriptEventInserter(database.db, sessionId);
     const insertIdentity = createTranscriptIdentityInserter(database, sessionId, false);
+    const writeV2 =
+      rows.length > 0
+        ? openTranscriptV2Writer(database.db, sessionId, rows[0]!.seq, {})
+        : undefined;
     for (const row of rows) {
       const event = withoutSqliteDatabaseWriteScope(database.db, () =>
         canonicalizeTranscriptEventMedia(row.event),
       );
+      const eventJson = withoutSqliteDatabaseWriteScope(database.db, () => JSON.stringify(event));
+      const preparedPayload = writeV2
+        ? insertEvent.prepare({ seq: row.seq, eventJson, createdAt: row.createdAt })
+        : undefined;
+      const sharedPayload = preparedPayload
+        ? prepareTranscriptV2Payload(database.db, eventJson, event, preparedPayload.payload)
+        : undefined;
       if (row.storedEventSeq === undefined) {
         insertEvent({
           seq: row.seq,
-          eventJson: withoutSqliteDatabaseWriteScope(database.db, () => JSON.stringify(event)),
+          eventJson,
           createdAt: row.createdAt,
+          preparedPayload:
+            sharedPayload && preparedPayload
+              ? { ...preparedPayload, payload: sharedPayload }
+              : preparedPayload,
         });
       } else {
         copyRetainedTranscriptPayload(database, sessionId, row.storedEventSeq, row.seq);
+      }
+      if (preparedPayload) {
+        writeV2?.(
+          row.seq,
+          eventJson,
+          preparedPayload.payload,
+          row.storedEventSeq === undefined && sharedPayload !== undefined,
+        );
       }
       const identity = readTranscriptEventIdentity(event);
       if (!identity) {

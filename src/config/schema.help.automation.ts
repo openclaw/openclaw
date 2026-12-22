@@ -33,6 +33,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     "Provides channel-specific reset overrides keyed by provider/channel id for fine-grained behavior control. Use this only when one channel needs exceptional reset behavior beyond type-level policies.",
   "session.store":
     "Sets the session storage file path used to persist session records across restarts. Use an explicit path only when you need custom disk layout, backup routing, or mounted-volume storage.",
+  "session.transcriptStorage":
+    'Selects the storage format for new transcripts: "v1" (default) or experimental "v2". Changing this setting does not migrate existing transcripts.',
   "session.mainKey":
     'Accepted but ignored: the per-agent main session suffix is always "main". Omit this field; global session scope uses "global" instead.',
   "session.sendPolicy":

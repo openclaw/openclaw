@@ -8,7 +8,7 @@ read_when:
 
 # Copy-on-write session forks
 
-**Draft, 2026-12-22.** Proposal only. No schema, retention change, or rollout is approved. Update the evidence and decision log when a result changes the design.
+**Draft, 2026-12-22.** An unmerged implementation is approved for isolated evaluation. The final schema, release compatibility, merge and rollout are not approved. Update the evidence and decision log when a result changes the design.
 
 ## What a fork promises
 
@@ -189,7 +189,7 @@ Median last-64 reads were 0.23 ms for copies and 0.23–0.24 ms for ordered slic
 
 ### Review request
 
-Review the ownership and creation contract before adding durable tables or configuration. An absent setting must continue creating V1. A new V2 history must be independently readable after a config reversal, restore or parent purge. No migration, retention relaxation, deferred purge completion or live enablement is requested. The next implementation proof should exercise one complete same-store path with a source and a child, including restart and recovery. Stop if a fast fork requires scanning all payloads, rebuilding every projection, or moving the delay to the first prompt.
+The initial maintainer review accepted the ownership and creation contract for an unshipped implementation. Use the real worker and Gateway on isolated state, then bring a running candidate and measured results to the broader review. An absent setting must continue creating V1. A new V2 history must be independently readable after a config reversal, restore or parent purge. No migration, retention relaxation, deferred purge completion or live enablement is requested. The next implementation proof should exercise one complete same-store path with a source and a child, including restart and recovery. Stop if a fast fork requires scanning all payloads, rebuilding every projection, or moving the delay to the first prompt.
 
 ## Experiments and open decisions
 
@@ -200,7 +200,7 @@ Review the ownership and creation contract before adding durable tables or confi
 
 ## Verification record
 
-The following suites test independent copies. Repeat with synthetic data on both storage layouts.
+The baseline below tests independent copies. The V2 checkpoint after it is a separate, narrower proof.
 
 On the `faaa73590928` base, 64 focused tests passed across the five storage, access, backup and recovery files. Both [seeded SQLite comparisons](../../src/config/sessions/session-fork.differential.test.ts) passed. Seed `9122026` exercises appends and current or completed cuts. A disposable adapter ignoring the completed cutoff failed on case two and shrank eight times. Path `1:0:0:0:0:0:1:1:0` replayed that same four-operation failure. Seed `22122026` adds branch-local rewrites and suffix removal. The other lifecycle checks below are targeted scenarios, not generated operations.
 
@@ -212,6 +212,18 @@ A network-isolated build exercised nine Gateway scenarios with a synthetic provi
 - [Retry](../../src/config/sessions/session-accessor.parent-fork.test.ts) and [writer exit](../../src/config/sessions/session-parent-fork.crash.test.ts): same-store and cross-store replay, no child before commit, complete child after commit.
 - [Eviction](../../src/config/sessions/session-history-eviction.test.ts) and [cold backup](../../src/snapshot/session-cold-storage-backup.test.ts): reclaim an old source generation and restore a full backup with divergent history after removing access to the original database.
 
+### Integrated V2 path, 2026-12-22
+
+An unmerged integration branch now exercises new V2 histories through the real creation service, SQLite owner and Gateway. Existing histories remain in their recorded format. No migration, reader-floor change or deployment was performed.
+
+Forty focused local tests passed across V2 payload ownership and corruption checks, message rewrites, and the existing V1 fork and differential regressions. Shared-message edits allocate a new private cell, retain the sibling's original payload, reject stale edits and reclaim the original cell after its last owner disappears. A later fork reuses the edited payload without another cell allocation.
+
+Three selected Gateway checks passed in a network-isolated runtime built from a hash-verified source snapshot: the default V1 engine control, the V2 engine path across restart, and the V2 standard-context path after parent purge and restart. The V2 checks assert physical sharing separately from logical histories and verify the resumed provider request's branch contents and identity. These are correctness scenarios, not fork-latency measurements.
+
+The first V2 agent turns exposed a physical payload read in message-rewrite preparation. Preparation and its expected-body comparison now use logical payloads; replacement preserves V2 ownership rather than falling back to inline message copies. Temporary stack-only diagnostics were removed before the passing runtime build. An independent read-only review of this rewrite change found no P0–P2 findings; it was not the broader storage review required before shipping.
+
+Cold archive preparation and archive-backed history eviction still encounter physical payload readers and fail before live history is deleted. Whole-file SQLite backup appears to retain the new objects by construction, but a V2 restore round trip remains unproven. Mixed-format and cross-store lifecycle coverage, archive recovery, compatibility floors, integrated performance comparisons, reusable-boundary extraction and the landing split remain unfinished. Keep the creation setting off on live installations.
+
 ## Decision log
 
 - **2026-12-20, agreed:** establish a passing behavioral baseline before changing storage. Explore bulk copy and temporary sessions independently.
@@ -221,3 +233,4 @@ A network-isolated build exercised nine Gateway scenarios with a synthetic provi
 - **2026-12-22, agreed:** configuration opts new transcripts into V2. Leave existing transcripts in their original format. Preserve the option of a later migration without building one now. Establish the V1 differential baseline before prototyping V2; review evidence before production work.
 - **2026-12-22, research:** require independently verifiable logical coverage. A missing physical payload must not look like a valid shorter history. No production storage change follows from the prototype alone.
 - **2026-12-22, measured:** ordered range reads avoided the join sort in the synthetic worker. Retain the independent-copy control and require an integrated comparison before enabling V2.
+- **2026-12-22, scoped maintainer decision:** build one vertical path on an unmerged integration branch. Use `session.transcriptStorage` to select new V1 or V2 histories for evaluation. Keep existing data in place. Test through real production entry points with disposable state. Extract reusable boundaries and split the change for landing only after the path works. Require broader review before shipping; this decision does not authorize migration, a version bump, changed retention or deployment.

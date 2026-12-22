@@ -30,6 +30,7 @@ import {
   transcriptEventModelNavigationSql,
   transcriptEventNavigationSql,
 } from "./transcript-payload.js";
+import { transcriptEventRelation } from "./transcript-v2.js";
 
 export function readSessionTranscriptReplayGroupsCore(
   scope: SessionTranscriptReadScope,
@@ -53,15 +54,22 @@ export function readSessionTranscriptReplayGroupsCore(
       const navigation = transcriptEventNavigationSql(database.db, "event");
       const modelNavigation = transcriptEventModelNavigationSql(database.db, "event");
       const createReader = (beforeRawSeq: number) => {
-        const rows = db
-          .selectFrom("session_transcript_active_events as active")
-          .innerJoin("transcript_events as event", (join) =>
-            join
-              .onRef("event.session_id", "=", "active.session_id")
-              .onRef("event.seq", "=", "active.event_seq"),
-          )
-          .where("active.session_id", "=", resolved.sessionId)
-          .where("active.event_seq", "<", beforeRawSeq);
+        const selectRows = (source: "navigation" | "payload") =>
+          db
+            .selectFrom("session_transcript_active_events as active")
+            .innerJoin(
+              source === "navigation"
+                ? "transcript_events as event"
+                : transcriptEventRelation(database.db, "event"),
+              (join) =>
+                join
+                  .onRef("event.session_id", "=", "active.session_id")
+                  .onRef("event.seq", "=", "active.event_seq"),
+            )
+            .where("active.session_id", "=", resolved.sessionId)
+            .where("active.event_seq", "<", beforeRawSeq);
+        const rows = selectRows("navigation");
+        const payloadRows = selectRows("payload");
         let operatorBoundary: number | undefined;
         const readOperatorBoundary = () => {
           for (const row of iterateSqliteQuerySync(
@@ -108,7 +116,7 @@ export function readSessionTranscriptReplayGroupsCore(
           }
           const payload = executeSqliteQueryTakeFirstSync(
             database.db,
-            rows
+            payloadRows
               .select(["event.event_json", "event.event_zstd", "event.event_utf8_bytes"])
               .where("active.event_seq", "=", row.event_seq),
           );

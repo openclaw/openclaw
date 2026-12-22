@@ -5,6 +5,7 @@ import type {
   SessionTranscriptExecutionReadInputs,
   SessionTranscriptExecutionReadResult,
 } from "../config/sessions/session-transcript-execution-read.types.js";
+import type { TranscriptInitialization } from "../config/sessions/session-transcript-initialization.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
@@ -12,7 +13,6 @@ import type { AgentWorkerOperationContext } from "./openclaw-agent-operation-con
 import type { WorkerOperationHandlers } from "./worker-operation-registry.js";
 
 type Handlers = WorkerOperationHandlers<AgentWorkerOperationContext>;
-export type TranscriptInitialization = { sessionKey: string; sessionId: string; cwd?: string };
 
 let transcript:
   | {
@@ -46,21 +46,23 @@ export async function loadAgentTranscriptOperations() {
       const { initialize, readPublication } = transcript;
       const assertIdentity: typeof transcript.assertIdentity = transcript.assertIdentity;
       assertIdentity(input);
+      const { sessionKey, sessionId, cwd, ...transcriptOptions } = input;
       return context.writeTransaction(
         "session.entry.create-with-transcript",
         "Session transcript",
         (current) => {
           const publication: SessionTranscriptInitializationPublication = {
             kind: "session-transcript-initialized",
-            sessionKey: input.sessionKey,
+            sessionKey,
           };
           initialize(
             current,
-            { agentId: context.options.agentId, path: context.options.path, ...input },
-            input.cwd,
+            { agentId: context.options.agentId, path: context.options.path, sessionKey, sessionId },
+            cwd,
             {
-              onPlaceholderInserted: ({ sessionId }) => {
-                publication.placeholder = { sessionId };
+              ...transcriptOptions,
+              onPlaceholderInserted: (placeholder) => {
+                publication.placeholder = { sessionId: placeholder.sessionId };
               },
             },
           );
@@ -89,10 +91,12 @@ export function initializeReplacementTranscript(
     const { initialize } = transcript;
     const assertIdentity: typeof transcript.assertIdentity = transcript.assertIdentity;
     assertIdentity(initialization);
+    const { sessionKey, sessionId, cwd, ...transcriptOptions } = initialization;
     initialize(
       current,
-      { agentId: options.agentId, path: options.path, ...initialization },
-      initialization.cwd,
+      { agentId: options.agentId, path: options.path, sessionKey, sessionId },
+      cwd,
+      transcriptOptions,
     );
   } catch (error) {
     throw Object.assign(new Error(formatErrorMessage(error), { cause: error }), {

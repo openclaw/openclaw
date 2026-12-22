@@ -51,6 +51,7 @@ import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-w
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
 import { transcriptEventFieldsSql } from "./transcript-payload.js";
+import { transcriptEventRelation } from "./transcript-v2.js";
 import type { InternalSessionEntry } from "./types.js";
 
 export type SessionTranscriptAnchorSelection = {
@@ -371,7 +372,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
             (cte) => cte("tail_fields").materialized(),
             () =>
               db
-                .selectFrom("transcript_events")
+                .selectFrom(transcriptEventRelation(connection, "transcript_events"))
                 .select([
                   "seq",
                   transcriptEventFieldsSql(connection, "transcript_events", [

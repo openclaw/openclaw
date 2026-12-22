@@ -136,12 +136,14 @@ export type ProjectedLifecycleCommitInput = {
   maintenance: SessionEntryMaintenanceInput | null;
 };
 
-type SessionLifecycleCreation = {
+export type SessionLifecycleCreation = {
   receipt?: { operation: SessionCreationOperation; sessionKey: string; entry: SessionEntry };
   preparedTranscript?: {
     sessionKey: string;
     sessionId: string;
     events: readonly TranscriptEvent[];
+    transcriptStorage?: "v2";
+    transcriptSourceId?: string;
   };
   ownerAssignment?: { sessionKey: string; owner: SessionOwnerAssignment };
 };

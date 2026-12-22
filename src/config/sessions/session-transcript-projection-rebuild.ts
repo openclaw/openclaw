@@ -10,6 +10,7 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
@@ -53,6 +54,7 @@ import {
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
+import { transcriptEventRelation } from "./transcript-v2.js";
 
 type TranscriptProjectionDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -198,7 +200,7 @@ function readProjectionSource(
     ...projectionFactsColumns(db),
   ] as const;
   const query = kysely
-    .selectFrom("transcript_events")
+    .selectFrom(transcriptEventRelation(db, "transcript_events"))
     .select("seq")
     .select(payload)
     .where("session_id", "=", sessionId);
@@ -214,11 +216,13 @@ function readProjectionSource(
     transcriptGeneration: session.generation,
     transcriptUpdatedAt: session.transcript_updated_at,
     rows: (navigationOnly) =>
-      iterateTranscriptPayloadRows(db, sessionId, (page) =>
-        navigationOnly
-          ? page.select([transcriptEventNavigationSql(db).as("event_json"), "created_at"])
-          : page.select(payload),
-      ),
+      !navigationOnly && !isPostgresSqlConnection(db)
+        ? iterateSqliteQuerySync(db, query.orderBy("seq", "asc"))
+        : iterateTranscriptPayloadRows(db, sessionId, (page) =>
+            navigationOnly
+              ? page.select([transcriptEventNavigationSql(db).as("event_json"), "created_at"])
+              : page.select(payload),
+          ),
     row: (seq) => read(seq).rows[0],
   };
 }
@@ -620,7 +624,7 @@ function prepareProjectionTailCatchUp(
   const rows = executeSqliteQuerySync(
     db,
     getProjectionKysely(db)
-      .selectFrom("transcript_events")
+      .selectFrom(transcriptEventRelation(db, "transcript_events"))
       .select([transcriptEventJsonSql(db).as("event_json"), "seq", "created_at"])
       .select(projectionFactsColumns(db))
       .where("session_id", "=", plan.sessionId)
