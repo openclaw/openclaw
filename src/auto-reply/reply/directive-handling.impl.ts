@@ -192,10 +192,12 @@ export async function handleDirectiveOnly(
   const modelSelection = requested?.resetToDefault
     ? {
         ...requested,
-        ...resolveSessionChannelModelRef(
-          { ...params, entry: sessionEntry },
-          params.operatorAuthority?.modelPolicy,
-        ),
+        ...resolveSessionChannelModelRef({
+          ...params,
+          entry: sessionEntry,
+          agentPolicy: params.modelPolicy,
+          operatorPolicy: params.operatorAuthority?.modelPolicy,
+        }),
       }
     : requested;
   if (modelSelection && isModelSelectionLocked(sessionEntry)) {

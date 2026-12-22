@@ -34,6 +34,7 @@ import {
   resolveDefaultModelForAgent,
 } from "../agents/model-selection.js";
 import { resolveThinkingDefaultCore } from "../agents/model-thinking-default-core.js";
+import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../agents/prepared-model-catalog-owner.js";
 import {
   concretizeAgentRuntime,
@@ -721,6 +722,7 @@ export function resolveSessionDisplayModelIdentityRefCached(params: {
 }
 
 export function projectSessionPatchResult(params: {
+  operatorPolicy?: PreparedOperatorModelPolicy;
   canonicalKey: string;
   cfg: OpenClawConfig;
   entry: SessionEntry;
@@ -740,6 +742,7 @@ export function projectSessionPatchResult(params: {
     params.entry,
     agentId,
     params.canonicalKey,
+    params.operatorPolicy,
   );
   const entry = projectPublicSessionEntry(params.entry);
   delete entry.skillsSnapshot;

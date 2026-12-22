@@ -190,10 +190,12 @@ export async function applySessionModelSelectionInternal(
       })
     : params.request;
   const selectedRef = resetToDefault
-    ? (resolveSessionChannelModelRef(
-        { ...params, entry: startingEntry },
-        operatorAuthority?.modelPolicy,
-      ) ?? configuredRef)
+    ? (resolveSessionChannelModelRef({
+        ...params,
+        entry: startingEntry,
+        agentPolicy: policy,
+        operatorPolicy: operatorAuthority?.modelPolicy,
+      }) ?? configuredRef)
     : configuredRef;
   const validateOperatorSelection = () => {
     try {

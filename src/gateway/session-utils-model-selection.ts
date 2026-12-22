@@ -11,6 +11,7 @@ import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-
 import {
   needsSelectionCatalog,
   createModelVisibilityPolicy,
+  type ModelVisibilityPolicy,
 } from "../agents/model-visibility-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
@@ -39,10 +40,11 @@ export function resolveSessionChannelModelRef(
     entry: SessionEntry | undefined;
     sessionKey?: string;
     ctx?: MsgContext;
+    agentPolicy?: Pick<ModelVisibilityPolicy, "allows">;
+    operatorPolicy?: PreparedOperatorModelPolicy;
     defaultProvider: string;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
-  policy?: PreparedOperatorModelPolicy,
 ) {
   const { cfg, entry } = params;
   if (!cfg.channels?.modelByChannel || !entry || isModelSelectionLocked(entry)) {
@@ -64,7 +66,13 @@ export function resolveSessionChannelModelRef(
         manifestPlugins: params.manifestPlugins,
       })?.ref
     : undefined;
-  return ref && policy && !policy.allows(ref) ? undefined : ref;
+  if (
+    ref &&
+    (params.agentPolicy?.allows(ref) === false || params.operatorPolicy?.allows(ref) === false)
+  ) {
+    return undefined;
+  }
+  return ref;
 }
 
 export function shouldClearSessionModelPin(
@@ -150,6 +158,7 @@ export function resolveSessionSelectedModelRef(
   params: {
     cfg: OpenClawConfig;
     source: GatewaySessionModelSource;
+    operatorPolicy?: PreparedOperatorModelPolicy;
     forTurn?: boolean;
     catalog?: ModelCatalogSnapshot;
     agentId: string;
@@ -197,6 +206,7 @@ export function resolveSessionSelectedModelRef(
     entry,
     sessionKey: params.sessionKey,
     defaultProvider: lookup.defaultProvider,
+    operatorPolicy: params.operatorPolicy,
     allowPluginNormalization: params.allowPluginNormalization,
     manifestPlugins: params.manifestPlugins,
   });
@@ -300,8 +310,10 @@ export function resolvePatchedSessionModelRef(
   entry: SessionEntry,
   agentId: string,
   sessionKey: string,
+  operatorPolicy?: PreparedOperatorModelPolicy,
 ) {
   return resolveSessionSelectedModelRef({
+    operatorPolicy,
     cfg,
     agentId,
     sessionKey,

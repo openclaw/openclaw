@@ -211,6 +211,9 @@ export function resolveChannelModelOverride(
       : null;
   };
 
+  if (providerEntries["*"] && Object.keys(providerEntries).length === 1) {
+    return resolveMatch([]);
+  }
   if (normalizeChatType(params.groupChatType ?? undefined) === "direct") {
     const directKeys = buildChannelKeyCandidates(
       params.groupId,
