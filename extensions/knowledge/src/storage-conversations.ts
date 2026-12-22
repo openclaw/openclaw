@@ -279,17 +279,14 @@ function historyProgress(
 }
 
 export class StorageConversations extends StorageIngestion {
-  async historyImportProgress(input: { sourcePath?: string }, access: VaultAccess) {
+  async historyImportProgress(access: VaultAccess) {
     access.assertCurrent();
-    if (
-      access.scope.visibility !== "private" ||
-      (input.sourcePath !== undefined && !historySourceOwned(input.sourcePath, access.agentId))
-    ) {
+    if (access.scope.visibility !== "private") {
       throw new Error("History progress requires this agent's private source.");
     }
     await this.initialize(access);
     const progress = this.store.withDatabase((db) => {
-      const saved = historyProgress(db, access, input.sourcePath);
+      const saved = historyProgress(db, access);
       if (!saved.pendingRequestId) {
         this.identity(db, new PublicationFiles(this.config.root));
       }

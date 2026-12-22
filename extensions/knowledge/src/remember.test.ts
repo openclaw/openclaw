@@ -243,7 +243,7 @@ async function historyFixture(
       return runtime;
     },
     run: () => importMemoryHistorySource({ api: f.api, tool: f.owner.tool, runtime, access }),
-    progress: () => runtime.client.call("historyImportProgress", access, { sourcePath }),
+    progress: () => runtime.client.call("historyImportProgress", access),
     claims: () => runtime.client.call("records", access, { kind: "claim" }),
     async reopen() {
       await runtime.retire();
@@ -261,7 +261,7 @@ it.each(["text", "provenance"])(
   async (change) => {
     const f = await historyFixture(["User: The harbor is blue."]);
     await f.run();
-    const saved = (await f.progress()).published;
+    const saved = (await f.progress()).sources?.[f.sourcePath];
     if (change === "text") {
       f.state.lines[0] = "User: The harbor is green.";
     } else {
@@ -271,7 +271,7 @@ it.each(["text", "provenance"])(
     f.complete.mockClear();
     await expect(f.run()).rejects.toThrow("published history prefix changed");
     expect(f.complete).not.toHaveBeenCalled();
-    expect((await f.progress()).published).toEqual(saved);
+    expect((await f.progress()).sources?.[f.sourcePath]).toEqual(saved);
   },
 );
 
@@ -298,12 +298,9 @@ it.each(["source changed", "cancelled", "access lost"])(
     await expect(f.run()).rejects.toThrow(failure);
     f.owner.tool.assertInvocationCurrent = assertInvocationCurrent;
     const storage = new KnowledgeStorage(f.config);
-    const progress = await storage.historyImportProgress(
-      { sourcePath: f.sourcePath },
-      accessFor(f.owner, true),
-    );
+    const progress = await storage.historyImportProgress(accessFor(f.owner, true));
     expect(progress.pendingRequestId).toBeUndefined();
-    expect(progress.published?.sourceWindow.complete).toBe(false);
+    expect(progress.sources?.[f.sourcePath]?.sourceWindow.complete).toBe(false);
   },
 );
 
@@ -331,15 +328,21 @@ it("retains paid history lessons for their shared-store owner and preserves norm
   });
   const normal = { sessionKey: "agent:main:normal", through: 1_800_000_000_000, lessons: [] };
   const storage = f.stopAt("after-accept");
+  await expect(
+    storage.finishConversation(
+      { ...normal, sessionKey: "sessions/other/harbor.jsonl" },
+      f.access,
+      undefined,
+      false,
+      { revision: "sqlite:foreign", start: 0, end: 0, prefixHash: digest(""), complete: true },
+    ),
+  ).rejects.toThrow("private, fully read conversation");
   await expect(storage.finishConversation(normal, f.access)).rejects.toThrow("interrupted");
   const pendingNormal = storage.history(f.access, {}).mutations[0]!;
   await expect(f.run()).rejects.toThrow("publication pending or conflicted");
   expect(f.read).not.toHaveBeenCalled();
   expect(f.complete).not.toHaveBeenCalled();
   expect(storage.mutation(f.access, pendingNormal.requestId).receipt?.state).toBe("accepted");
-  await expect(
-    storage.historyImportProgress({ sourcePath: "sessions/other/harbor.jsonl" }, f.access),
-  ).rejects.toThrow("private source");
   const normalReceipt = await f.runtime.client.call("resume", f.access, {
     requestId: pendingNormal.requestId,
   });
@@ -394,7 +397,7 @@ it("retains paid history lessons for their shared-store owner and preserves norm
   expect(detail.record?.body).toBe("The harbor is blue.");
   expect(detail.evidence?.[0]?.excerpt).toBe("The harbor is blue.");
   expect(detail.record?.metadata?.attribution).toContain('User; {"excerptEnd":25,"excerptStart":6');
-  const progress = (await f.progress()).published!;
+  const progress = (await f.progress()).sources![f.sourcePath]!;
   expect(progress.sourceWindow).toMatchObject({
     end: f.state.lines[0]!.length + 1,
     complete: true,
@@ -409,7 +412,7 @@ it("retains paid history lessons for their shared-store owner and preserves norm
   f.complete.mockClear();
   await f.run();
   expect(f.complete).not.toHaveBeenCalled();
-  const completed = (await f.progress()).published!;
+  const completed = (await f.progress()).sources![f.sourcePath]!;
   expect(completed).toEqual(progress);
   expect(copiedReader.mutation(f.access, pending).receipt?.state).toBe("published");
   const records = await f.runtime.client.call("records", f.access, { kind: "page" });

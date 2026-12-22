@@ -130,7 +130,7 @@ export async function importMemoryHistorySource(params: {
   const call = <T>(work: () => Promise<T>) =>
     runtime.enqueue(assertCurrent, work, { signal: access.signal });
   const progress = async () => {
-    let saved = await call(() => runtime.client.call("historyImportProgress", access, {}));
+    let saved = await call(() => runtime.client.call("historyImportProgress", access));
     if (saved.pendingRequestId) {
       const requestId = saved.pendingRequestId;
       const receipt = await call(() => runtime.client.call("resume", access, { requestId }));
@@ -139,7 +139,7 @@ export async function importMemoryHistorySource(params: {
           "The original history publication is still pending; retry its original receipt.",
         );
       }
-      saved = await call(() => runtime.client.call("historyImportProgress", access, {}));
+      saved = await call(() => runtime.client.call("historyImportProgress", access));
       if (saved.pendingRequestId) {
         throw new Error("History publication is still pending; retry its original receipt.");
       }
