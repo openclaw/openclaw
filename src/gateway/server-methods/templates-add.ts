@@ -446,6 +446,15 @@ export async function applyTemplateAddForRequest(
             return "applied";
           }
           const outcome = application.claimed ? await application.result : "unclaimed";
+          if (
+            typeof outcome === "object" &&
+            "kind" in params.source &&
+            params.source.kind === "upload"
+          ) {
+            throw new Error(
+              "OpenClaw is busy. Try importing the template again after any running chats finish.",
+            );
+          }
           if (outcome !== "applied" && outcome !== "applied-restart-required") {
             throw new Error(
               `Template agent configuration was saved but its application to the active Gateway was not confirmed (${typeof outcome === "string" ? outcome : JSON.stringify(outcome)}); inspect config.get before retrying.`,

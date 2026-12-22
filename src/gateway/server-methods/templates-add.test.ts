@@ -378,6 +378,21 @@ it.each(["applied", "applied-restart-required", "restart-pending"] as const)(
   },
 );
 
+it("explains when to retry an upload if plugin reload is deferred", async () => {
+  applyAdd.mockResolvedValue(ready);
+  await callAdd("apply", () => enabled, { source: { kind: "upload", archiveBase64: "YWJj" } });
+  const [input] = expectDefined(applyAdd.mock.calls[0], "reviewed upload");
+  const application = getRuntimeConfigWriteApplication(input.configWriteOptions);
+  expectDefined(application?.claim(), "upload claim").settle({
+    status: "deferred",
+    reason: "Plugin reload is waiting for retained work.",
+    appliesWhen: "After the retained work finishes.",
+  });
+  await expect(input.waitForAgentRuntime()).rejects.toThrow(
+    new Error("OpenClaw is busy. Try importing the template again after any running chats finish."),
+  );
+});
+
 it("uses separate exact-write runtime receipts for admission and verified Template initialization", async () => {
   const response = await applyThrough(async (input) => {
     const admission = expectDefined(
