@@ -7,6 +7,7 @@
 // asked to run (each commits the turn's effect when it runs), the custody writes, and the wake and
 // delivery timer the notice requests.
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -17,6 +18,7 @@ import { drainSystemEventEntries, peekSystemEvents } from "../../infra/system-ev
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
+import { AsyncWorkScope, getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -38,6 +40,7 @@ import {
 } from "./work-dispatch-flow-mock.test-support.js";
 import {
   dispatchPendingContinuationWork,
+  dispatchPendingContinuationWorkFromDetachedCallback,
   rearmContinuationWorkDispatch,
   resetContinuationWorkDispatchForTests,
   scheduleContinuationWork,
@@ -61,6 +64,7 @@ const world = vi.hoisted(() => ({
 vi.mock("../reply/get-reply.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../reply/get-reply.js")>()),
   getReplyFromConfig: async (ctx: { Body?: string }, opts?: GetReplyOptions) => {
+    getAsyncWorkSignal()?.throwIfAborted();
     const runId = opts?.runId ?? "run-not-named-by-the-dispatcher";
     opts?.onPreparedAgentRunStart?.({ runId, transcriptStart: null });
     world.turns.push({ body: ctx.Body ?? "", ...(opts?.runId ? { runId: opts.runId } : {}) });
@@ -526,5 +530,23 @@ describe("controls", () => {
       expect(await stateOf(recordId)).not.toHaveProperty("turnStart");
       expect(await interruptedNotices()).toEqual({ rows: [], events: 0, wakes: 0 });
     });
+  });
+});
+
+it("runs a detached wake after its electing async owner closes", async () => {
+  await withSession(async () => {
+    const { recordId, dueAt } = await elect();
+    const parent = new AsyncWorkScope();
+    const invoke = parent.run(() => {
+      void parent.signal;
+      return AsyncLocalStorage.bind(() =>
+        dispatchPendingContinuationWorkFromDetachedCallback({ sessionKey: KEY }),
+      );
+    });
+    await parent.drain();
+    vi.setSystemTime(dueAt + 1);
+    await invoke();
+    expect(wakeTurns()).toHaveLength(1);
+    expect(await readWork(recordId)).toMatchObject({ status: "succeeded" });
   });
 });

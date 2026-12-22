@@ -15,7 +15,7 @@ import {
   withPluginRuntimeGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { runWithGatewayIndependentRootWorkAdmission } from "../../process/gateway-work-admission.js";
+import { runWithGatewayDetachedWorkAdmission } from "../../process/gateway-work-admission.js";
 import { clampDelayMs, resolveContinuationRuntimeConfig } from "./config.js";
 import {
   abortContinuationDispatchClaims,
@@ -109,7 +109,7 @@ export function dispatchPendingContinuationWorkFromDetachedCallback(
       withPluginRuntimeGatewayContextResolver(
         resolveGatewayContext,
         () =>
-          runWithGatewayIndependentRootWorkAdmission(() =>
+          runWithGatewayDetachedWorkAdmission(() =>
             // Continuation (karmaterminal): admit on the plugin generation current at fire time.
             runOnCurrentPluginGeneration(() => dispatchPendingContinuationWork(params)),
           ),
