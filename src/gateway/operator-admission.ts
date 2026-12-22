@@ -68,9 +68,9 @@ import {
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
 import {
+  admitRecordedOpenClawIdGrantPrincipal,
   browserChannelGuard,
   isOpenClawIdScheduledPrincipalCurrent,
-  isOpenClawIdTunnelPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipalLookup,
@@ -497,7 +497,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   const live = facts.kind === "live" ? facts.authority : undefined;
   const snapshot = facts.kind === "live" ? facts.authority : facts.snapshot;
   const gateway = facts.kind === "gateway" ? facts.snapshot : undefined;
-  const principal =
+  let principal =
     live?.openclawIdPrincipal ??
     (facts.kind === "recorded" ? facts.snapshot.openclawIdPrincipal : gateway?.openclawIdPrincipal);
   const device = gateway?.device ?? live?.device;
@@ -525,15 +525,19 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           }
           throw new OperatorRefusalError("sign-in-ended");
         }
-        const current =
-          facts.originStartGrant === "operator.cron"
-            ? isOpenClawIdScheduledPrincipalCurrent(principal)
-            : isOpenClawIdTunnelPrincipalCurrent(principal);
+        const current = isOpenClawIdScheduledPrincipalCurrent(principal);
         if (current === null) {
           throw new GatewayOperatorAccessUnavailableError();
         }
         if (!current) {
           throw new OperatorRefusalError("sign-in-ended");
+        }
+        // Saved principals lose their channel guard. Bind v2 ones to the grant for later checks.
+        if (principal.authority && "v" in principal.authority) {
+          principal = admitRecordedOpenClawIdGrantPrincipal(principal);
+          if (!principal) {
+            throw new OperatorRefusalError("sign-in-ended");
+          }
         }
       } catch (error) {
         if (

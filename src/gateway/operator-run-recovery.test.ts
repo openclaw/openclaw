@@ -37,9 +37,11 @@ import {
 } from "./device-revocation.js";
 import { retireDeviceTokenClients } from "./device-token-client-lifecycle.js";
 import {
+  guardBrowserChannel,
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
+  type ScheduledOwnerLookup,
 } from "./openclaw-id/tunnel-principal.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
@@ -237,6 +239,105 @@ describe("scheduled authenticated operator source", () => {
         setOpenClawIdMemberAccountLookup(undefined);
       }
     }));
+
+  it.each([
+    { channel: "open", source: "recorded" },
+    { channel: "closed", source: "recorded" },
+    { channel: "open", source: "live" },
+    { channel: "closed", source: "live" },
+  ] as const)(
+    "starts $source work from a v2 browser turn on its durable grant with the channel $channel",
+    async ({ channel, source }) => {
+      const grant = { v: 2, clawId: "claw", generation: "g1", grantId: "owner-grant" } as const;
+      const browser: OpenClawIdTunnelPrincipal = Object.freeze({
+        kind: "owner",
+        peerKey: `iroh:${"ab".repeat(32)}`,
+        authority: grant,
+      });
+      let connected = true;
+      let durable: ReturnType<ScheduledOwnerLookup> = grant;
+      guardBrowserChannel(browser, () => connected);
+      // Production serves v2 browsers from the grant lookup; the listing lookup only knows v1 peers.
+      setOpenClawIdTunnelPrincipalLookup(
+        () => undefined,
+        undefined,
+        (peerKey, recorded) =>
+          peerKey === browser.peerKey && recorded.kind === "owner" ? durable : undefined,
+      );
+      try {
+        await withRecovery(
+          async (fixture) => {
+            if (source === "live") {
+              fixture.client.internal!.operatorDeviceTokenIdentity = undefined;
+            }
+            using caller = {
+              ...acceptedCaller(fixture),
+              [Symbol.dispose]() {
+                this.release();
+              },
+            };
+            using turn = {
+              ...expectDefined(await caller.capture(), "admitted browser turn"),
+              [Symbol.dispose]() {
+                this.release();
+              },
+            };
+            const queuedSource = captureQueuedOperatorRecoverySource(turn.authority);
+            expect(queuedSource?.kind).toBe(source === "live" ? "unavailable" : "gateway");
+            connected = channel === "open";
+            const startQueued = () =>
+              restoreGatewayQueuedOperatorRecovery({
+                source: queuedSource,
+                liveAuthority: turn.authority,
+                context: fixture.context,
+                assertCurrent() {},
+              });
+            const startChild = (operatorRunAuthority = turn.authority) =>
+              captureGatewayOperatorContinuation({
+                client: {
+                  ...fixture.client,
+                  internal: { ...fixture.client.internal, operatorRunAuthority },
+                },
+                context: fixture.context,
+              });
+            using queued = {
+              ...(await startQueued()),
+              [Symbol.dispose]() {
+                this.release();
+              },
+            };
+            using child = {
+              ...expectDefined(await startChild(), "child authority"),
+              [Symbol.dispose]() {
+                this.release();
+              },
+            };
+            expect(queued.authority.openclawIdPrincipal).toEqual(browser);
+            expect(child.authority.scopes).toEqual(["operator.admin"]);
+            (await startChild(child.authority))?.release();
+            if (channel === "closed") {
+              await expect(caller.capture()).rejects.toThrow("Reconnect and try again");
+            }
+            for (const revoked of [undefined, { ...grant, generation: "g2" }]) {
+              durable = revoked;
+              await expect(startQueued()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+              await expect(startChild()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+              await expect(startChild(child.authority)).rejects.toMatchObject({
+                refusal: "sign-in-ended",
+              });
+            }
+            durable = null;
+            await expect(startQueued()).rejects.toBeInstanceOf(
+              GatewayOperatorAccessUnavailableError,
+            );
+          },
+          { openclawIdPrincipal: browser },
+        );
+      } finally {
+        setOpenClawIdTunnelPrincipalLookup(undefined);
+      }
+    },
+  );
 
   it.each(["pending", "uncertain"] as const)(
     "keeps admitted profile facts but refuses a new start while mutation is %s",

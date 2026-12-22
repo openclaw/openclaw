@@ -160,6 +160,7 @@ export function isOpenClawIdTunnelPrincipalCurrent(principal: OpenClawIdTunnelPr
   );
 }
 
+/** Checks the saved v2 grant itself, so work already admitted does not depend on its browser channel. */
 export function isOpenClawIdScheduledPrincipalCurrent(
   principal: OpenClawIdTunnelPrincipal,
 ): boolean | null {
@@ -167,8 +168,7 @@ export function isOpenClawIdScheduledPrincipalCurrent(
     scheduledOwner &&
     principal.kind !== "node" &&
     principal.authority &&
-    "v" in principal.authority &&
-    !browserChannelGuard(principal)
+    "v" in principal.authority
   ) {
     const current = scheduledOwner(principal.peerKey, principal);
     return current === null
