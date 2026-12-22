@@ -24,8 +24,8 @@ import {
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { prepareCliRunContext } from "./prepare.js";
 
-it.each(["plain", "missing", "file URL", "@ reference"])(
-  "CLI MCP skill accounting: %s",
+it.each(["plain", "missing", "file URL", "@ reference", "skills_read"])(
+  "CLI MCP skill access: %s",
   async (file) => {
     const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
     onTestFinished(() => fixture.cleanup());
@@ -53,8 +53,20 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
       agentId: "main",
       provider: "claude-cli",
       workspaceDir,
-      cliToolAvailability: { native: [], openClaw: ["read", "write"] },
-      skillsSnapshot: snapshot,
+      ...(file === "skills_read"
+        ? {
+            toolsAllow: ["skills_read"],
+            skillsSnapshot: {
+              ...snapshot,
+              prompt: "",
+              discoverySkills: snapshot.resolvedSkills,
+              resolvedSkills: [],
+            },
+          }
+        : {
+            cliToolAvailability: { native: [], openClaw: ["read", "write"] },
+            skillsSnapshot: snapshot,
+          }),
       sessionKey: sessionTarget.sessionKey,
     });
     onTestFinished(async () => {
@@ -81,6 +93,18 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
           captureKey,
         }),
       );
+    if (file === "skills_read") {
+      expect(await call("skills_read", { name: "weather" })).toMatchObject({
+        result: {
+          isError: false,
+          content: [{ text: expect.stringContaining("Read forecast data before replying.") }],
+        },
+      });
+      expect(await call("read", { path })).toMatchObject({
+        result: { isError: true, content: [{ text: "Tool not available: read" }] },
+      });
+      return;
+    }
     if (file === "plain") {
       const sibling = join(dir, "skills", "other");
       mkdirSync(sibling);

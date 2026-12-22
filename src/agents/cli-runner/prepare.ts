@@ -1050,7 +1050,7 @@ async function prepareCliRunContextWithinReadFence(
           token: mcpClientGrant.token,
           runtimeOwnerToken: runtime.ownerToken,
           admittedRunContext,
-          ...(skillsSnapshot?.resolvedSkills?.length ? { skillsSnapshot } : {}),
+          skillsSnapshot,
         })
       ) {
         throw new Error("CLI MCP client grant is no longer valid for this admitted run");

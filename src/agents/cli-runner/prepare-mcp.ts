@@ -107,6 +107,7 @@ export async function prepareCliMcpToolProjection(
   const filesystemTools = listCoreToolFactoryDescriptors().filter(
     ({ name }) =>
       isCoreCodingSurfaceToolName(name) ||
+      name === "skills_read" ||
       ["view_image", "pdf", "image_generate", "video_generate", "music_generate"].includes(name),
   );
   const needsSandbox =
@@ -163,6 +164,7 @@ export async function prepareCliMcpToolProjection(
       ? { messageActionTurnCapability: admittedParams.messageActionTurnCapability }
       : {}),
     defaultMediatedToolNames: options.defaultMediatedToolNames,
+    skillsSnapshot: admittedParams.skillsSnapshot,
     preparedSandbox,
     signal: admittedParams.abortSignal,
     context,
