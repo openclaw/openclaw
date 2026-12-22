@@ -560,6 +560,9 @@ describe("hardenApprovedExecutionPaths", () => {
       for (const command of [
         "command /bin/sh - -x report",
         "exec /bin/sh - -x report",
+        "LANG=C /bin/sh - -x report",
+        "LANG=C exec /bin/sh - -x report",
+        "command env LANG=C /bin/sh - -x report",
         "bash -c 'sh - -x report'",
         "bash -c '/bin/sh - -x report'",
         "bash -c '/bin/sh - -x \"$HOME\"'",
@@ -567,6 +570,8 @@ describe("hardenApprovedExecutionPaths", () => {
         expect(await shellPlan(command, cwd), command).toEqual(DENIED_RUNTIME_APPROVAL);
       }
       expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("LANG=C /bin/echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("command env LANG=C /bin/echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("bash -c '/bin/echo okay'", cwd)).ok).toBe(true);
     },
   );

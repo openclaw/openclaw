@@ -434,6 +434,7 @@ describe("mutable file operand binding", () => {
           "sh - FILE report",
           "command sh - FILE report",
           "env LANG=C /bin/sh - FILE report",
+          "command env LANG=C /bin/sh - FILE report",
           "LANG=C /bin/sh - FILE report",
           mapped,
         ]) {
@@ -467,38 +468,71 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it
+    .runIf(process.platform !== "win32")
+    .each([
+      "LANG=C /bin/sh ./job.sh report",
+      "LANG=C exec sh ./job.sh report",
+      "command env LANG=C /bin/sh ./job.sh report",
+    ])("keeps a one-time approval bound to the script in %s", async (command) => {
+    await withTempDir("openclaw-script-prefix-", async (rawCwd) => {
+      const cwd = fs.realpathSync(rawCwd);
+      const script = path.join(cwd, "job.sh");
+      fs.writeFileSync(script, "# initial");
+      const plan = expectOk(await planShellAuthorization({ command, cwd }));
+      const candidates = plan.groups.flatMap((group) => group.candidates);
+      expect(candidates.map((c) => c.trustMode)).toEqual(["prompt-only"]);
+      const segments = candidates.map((c) => c.sourceSegment);
+      const binding = await bind({ kind: "segments", segments }, cwd);
+      expect(scriptPaths(binding)).toEqual([script]);
+      const prompt = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
+      expect(prompt.requiresOneShot).toBe(true);
+      fs.writeFileSync(script, "# changed");
+      await expectRevalidation(binding, cwd, false);
+      expect((await prompt.revalidate()).ok).toBe(false);
+      fs.writeFileSync(script, "# initial");
+      await expectRevalidation(binding, cwd);
+      expect((await prompt.revalidate()).ok).toBe(true);
+    });
+  });
+
   it.runIf(process.platform !== "win32")(
-    "keeps literal assignment prefixes eligible for a one-time script approval",
+    "rechecks the shell behind a modified env invocation separately from its script",
     async () => {
-      await withTempDir("openclaw-script-prefix-", async (rawCwd) => {
-        const cwd = fs.realpathSync(rawCwd);
-        const script = path.join(cwd, "job.sh");
-        fs.writeFileSync(script, "# initial");
-        const command = "LANG=C /bin/sh ./job.sh report";
-        const plan = expectOk(await planShellAuthorization({ command, cwd }));
-        const candidates = plan.groups.flatMap((group) => group.candidates);
-        expect(candidates.map((c) => c.trustMode)).toEqual(["prompt-only"]);
-        const segments = candidates.map((c) => c.sourceSegment);
-        const binding = await bind({ kind: "segments", segments }, cwd);
-        expect(scriptPaths(binding)).toEqual([script]);
-        const prompt = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
-        expect(prompt.requiresOneShot).toBe(true);
-        fs.writeFileSync(script, "# changed");
-        await expectRevalidation(binding, cwd, false);
-        expect((await prompt.revalidate()).ok).toBe(false);
-        fs.writeFileSync(script, "# initial");
-        await expectRevalidation(binding, cwd);
-        expect((await prompt.revalidate()).ok).toBe(true);
-        for (const prefix of ["BASH_ENV=profile", "env ENV=profile"]) {
-          expect(
-            (
-              await prepareSystemRunMutableFileApproval({
-                command: prefix + " /bin/bash ./job.sh",
-                cwd,
-              })
-            ).ok,
-          ).toBe(false);
+      await withTempDir("openclaw-env-launcher-", async (cwd) => {
+        const launcher = path.join(cwd, "sh");
+        fs.writeFileSync(launcher, "# initial", { mode: 0o755 });
+        fs.writeFileSync(path.join(cwd, "job.sh"), "# script");
+        const command = "command env LANG=C ./sh ./job.sh report";
+        const approval = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
+        fs.writeFileSync(launcher, "# changed");
+        expect((await approval.revalidate()).ok).toBe(false);
+        fs.writeFileSync(launcher, "# initial");
+        expect((await approval.revalidate()).ok).toBe(true);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "declines approval when a prefix changes shell lookup or startup",
+    async () => {
+      await withTempDir("openclaw-shell-lookup-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "job.sh"), "# initial");
+        for (const command of [
+          "PATH=./bin:/bin exec sh ./job.sh report",
+          "command env PATH=./bin:/bin sh ./job.sh report",
+          "BASH_ENV=profile /bin/bash ./job.sh",
+          "env ENV=profile /bin/bash ./job.sh",
+          "command env BASH_ENV=profile /bin/bash ./job.sh",
+          "sh ./job.sh ~/report",
+        ]) {
+          expect((await prepareSystemRunMutableFileApproval({ command, cwd })).ok, command).toBe(
+            false,
+          );
         }
+        expect(
+          scriptPaths(await bind({ kind: "shell", text: "sh ./job.sh report~" }, cwd)),
+        ).toEqual([fs.realpathSync(path.join(cwd, "job.sh"))]);
       });
     },
   );

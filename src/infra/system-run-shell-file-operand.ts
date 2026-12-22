@@ -36,6 +36,10 @@ function isPosixShellStdinOption(token: string): boolean {
   );
 }
 
+export function isLookupPreservingAssignment(word: string): boolean {
+  return isEnvAssignmentToken(word) && !word.startsWith("PATH=");
+}
+
 export function hasLiteralShellWords(
   segment: { raw: string; argv: string[] },
   shell?: { argv: string[]; executable: string },
@@ -43,6 +47,7 @@ export function hasLiteralShellWords(
   let firstGlob = Number.POSITIVE_INFINITY;
   const words = splitShellArgs(segment.raw, {
     rejectShellSyntax: true,
+    allowLiteralTilde: true,
     onUnquotedGlob: (index) => {
       firstGlob = Math.min(firstGlob, index);
     },
@@ -55,7 +60,7 @@ export function hasLiteralShellWords(
     const prefix = words.slice(0, offset);
     if (
       !shell ||
-      !prefix.every(isEnvAssignmentToken) ||
+      !prefix.every(isLookupPreservingAssignment) ||
       hasPosixShellStartupEnvironment({ argv: prefix, executable: shell.executable })
     ) {
       return false;

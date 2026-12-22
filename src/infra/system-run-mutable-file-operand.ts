@@ -134,6 +134,11 @@ export function unwrapSystemRunMutableFileOperandArgv(argv: string[]): string[] 
   return unwrapArgvForMutableOperand(argv).argv;
 }
 
+export function resolveMutablePosixShellArgv(argv: string[]): string[] | undefined {
+  const inner = unwrapSystemRunMutableFileOperandArgv(argv);
+  return isPosixScriptShell(inner[0] ?? "") ? inner : undefined;
+}
+
 async function resolveOptionFilteredFileOperandIndex(params: {
   argv: string[];
   startIndex: number;
@@ -475,18 +480,28 @@ async function shellPayloadNeedsStableBinding(
       return true;
     }
     argv = plan.argv;
-  } else if (plan.shellWrapperExecutable && isPosixScriptShell(plan.argv[0] ?? "")) {
-    argv = plan.argv;
-    if (plan.shellInlineCommand !== null) {
-      const nested = await planShellAuthorization({ command: plan.shellInlineCommand, cwd });
+  } else {
+    let payload: string | null = null;
+    if (isEnvAssignmentToken(argv[0] ?? "")) {
+      payload = shellCommand;
+    } else if (resolveMutablePosixShellArgv(plan.argv)) {
+      argv = plan.argv;
+      payload = plan.shellInlineCommand;
+    }
+    if (payload !== null) {
+      const nested = await planShellAuthorization({ command: payload, cwd });
       if (!nested.ok) {
         return true;
       }
       for (const group of nested.groups) {
         for (const { sourceSegment } of group.candidates) {
-          const inner = sourceSegment.resolution?.effectiveArgv ?? sourceSegment.argv;
-          const shell = normalizeExecutableToken(inner[0] ?? "");
-          if (isPosixScriptShell(shell) && resolvePosixShellScriptOperand(inner, shell)) {
+          const inner = resolveMutablePosixShellArgv(
+            sourceSegment.resolution?.effectiveArgv ?? sourceSegment.argv,
+          );
+          if (
+            inner &&
+            resolvePosixShellScriptOperand(inner, normalizeExecutableToken(inner[0] ?? ""))
+          ) {
             return true;
           }
         }

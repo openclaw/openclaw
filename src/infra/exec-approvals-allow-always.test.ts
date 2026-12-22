@@ -463,6 +463,21 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "preserves a literal trailing tilde in a saved shell script argument",
+  async () => {
+    const f = fixture(true);
+    const pattern = f.write("job.sh");
+    const { entries } = await f.persist("sh ./job.sh report~");
+    expect(entries).toEqual([{ pattern, argPattern: f.hash([pattern, "report~"]) }]);
+    const rule = [{ ...entries[0], pattern, source: "allow-always" as const }];
+    await f.expectAllowed("sh ./job.sh report~", rule, true);
+    await f.expectAllowed("sh ./job.sh 'report~'", rule, true);
+    await f.expectAllowed("sh ./job.sh report", rule, false);
+    await f.expectAllowed("sh ./job.sh ~/report", [{ pattern }], false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "requires an identified shell for a script after lone dash",
   async () => {
     const f = fixture();
