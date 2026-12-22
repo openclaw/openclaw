@@ -1141,6 +1141,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       });
       expect(pending.runCommand).not.toHaveBeenCalled();
       expectApprovalRequired(pending.sendNodeEvent, pending.sendInvokeResult);
+      const once = await runLocal({
+        preparedPlan: prepared.plan,
+        approved: true,
+        approvalDecision: "allow-always",
+      });
+      expectOk(once.sendInvokeResult);
+      expect(once.runCommand).toHaveBeenCalledTimes(1);
+      expect(loadExecApprovals().agents?.main?.allowlist?.map((rule) => rule.pattern)).toEqual([
+        later,
+      ]);
       grant(script);
       const allowed = await runLocal({ security: "allowlist", ask: "on-miss", command, cwd });
       expectOk(allowed.sendInvokeResult);

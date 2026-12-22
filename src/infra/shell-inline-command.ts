@@ -381,7 +381,7 @@ function hasPosixStartupModeBeforeInlineCommand(
       return sawStartupMode;
     }
     const short = token.startsWith("-") && !token.startsWith("--") ? token.slice(1) : "";
-    const named = shell === "zsh" ? short.indexOf("o") : -1;
+    const named = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell) ? short.indexOf("o") : -1;
     const switches = named < 0 ? short : short.slice(0, named);
     const name = token.startsWith("--")
       ? token.slice(2)

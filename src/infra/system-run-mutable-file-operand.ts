@@ -478,7 +478,7 @@ async function shellPayloadNeedsStableBinding(
   } else if (plan.shellWrapperExecutable && isPosixScriptShell(plan.argv[0] ?? "")) {
     argv = plan.argv;
     if (plan.shellInlineCommand !== null) {
-      const nested = await planShellAuthorization({ command: shellCommand, cwd });
+      const nested = await planShellAuthorization({ command: plan.shellInlineCommand, cwd });
       for (const group of nested.ok ? nested.groups : []) {
         for (const { sourceSegment } of group.candidates) {
           const inner = sourceSegment.resolution?.effectiveArgv ?? sourceSegment.argv;

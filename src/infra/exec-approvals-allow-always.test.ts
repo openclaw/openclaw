@@ -76,7 +76,7 @@ function fixture(inheritPath = false) {
       authorizationPlan: analysis.authorizationPlan,
     });
     const entries = decision.kind === "patterns" ? decision.patterns : [];
-    return { entries, persisted: entries.map((entry) => entry.pattern) };
+    return { decision, entries, persisted: entries.map((entry) => entry.pattern) };
   };
   return {
     dir,
@@ -376,28 +376,35 @@ it.skipIf(process.platform === "win32").each([
   ["zsh", "-x-", "-x"],
   ["zsh", "-bo badpattern", "-x"],
   ["ksh", "+", "-x"],
-])("grants only the script after %s %s", async (shell, options, name) => {
-  const f = systemShellFixture();
-  const script = f.write(name);
-  const argument = f.write("later.sh");
-  const option = f.write("badpattern");
-  const command = `${shell} ${options} ${name} ./later.sh`;
-  await f.reject(command, [{ pattern: argument }, { pattern: option }]);
-  await f.reject(command, [{ pattern: script, argPattern: "^- .*" }]);
-  const { entries } = await f.persist(command);
-  if (!fs.existsSync(`/bin/${shell}`) && !fs.existsSync(`/usr/bin/${shell}`)) {
-    expect(entries).toEqual([]);
-    return;
-  }
-  await f.expectAllowed(command, [{ pattern: script, argPattern: "^\\./later[.]sh$" }], true);
-  expect(entries).toEqual([{ pattern: script, argPattern: f.hash([script, "./later.sh"]) }]);
-  const grants = entries.map((entry) =>
-    Object.assign({}, entry, { source: "allow-always" as const }),
-  );
-  await f.expectAllowed(command, grants, true);
-  await f.expectAllowed(`${shell} ./${name} ./later.sh`, grants, true);
-  await f.reject(`${shell} ${options} ${name} other`, grants);
-});
+])(
+  "checks only the script after %s %s without issuing a new rule",
+  async (shell, options, name) => {
+    const f = systemShellFixture();
+    const script = f.write(name);
+    const argument = f.write("later.sh");
+    const option = f.write("badpattern");
+    const command = `${shell} ${options} ${name} ./later.sh`;
+    await f.reject(command, [{ pattern: argument }, { pattern: option }]);
+    await f.reject(command, [{ pattern: script, argPattern: "^- .*" }]);
+    const { decision } = await f.persist(command);
+    expect(resolveExecApprovalAllowedDecisions({ allowAlwaysPersistence: decision })).toEqual([
+      "allow-once",
+      "deny",
+    ]);
+    if (!fs.existsSync(`/bin/${shell}`) && !fs.existsSync(`/usr/bin/${shell}`)) {
+      return;
+    }
+    await f.expectAllowed(command, [{ pattern: script, argPattern: "^\\./later[.]sh$" }], true);
+    const { entries } = await f.persist(`${shell} ./${name} ./later.sh`);
+    expect(entries).toEqual([{ pattern: script, argPattern: f.hash([script, "./later.sh"]) }]);
+    const grants = entries.map((entry) =>
+      Object.assign({}, entry, { source: "allow-always" as const }),
+    );
+    await f.expectAllowed(command, grants, true);
+    await f.expectAllowed(`${shell} ./${name} ./later.sh`, grants, true);
+    await f.reject(`${shell} ${options} ${name} other`, grants);
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "keeps startup options separate from script arguments",
@@ -476,7 +483,7 @@ it.skipIf(process.platform === "win32")(
     const f = fixture(true);
     const pattern = f.write("-x");
     const shell = f.exe("bash");
-    const { entries } = await f.persist("/bin/sh - -x report");
+    const { entries } = await f.persist("/bin/sh ./-x report");
     expect(entries).toEqual([{ pattern, argPattern: f.hash([pattern, "report"]) }]);
     const grants = entries.map((entry) =>
       Object.assign({}, entry, { source: "allow-always" as const }),
@@ -494,6 +501,44 @@ it.skipIf(process.platform === "win32")(
     );
     await f.expectAllowed("/bin/bash -- -x report", grants, true);
     await f.expectAllowed("bash ./-x report", [{ pattern }], true);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "requires the saved local script even when a different file is on PATH",
+  async () => {
+    const f = systemShellFixture();
+    const script = f.write("-x");
+    const { entries } = await f.persist("/bin/sh ./-x report");
+    const grants = entries.map((entry) =>
+      Object.assign({}, entry, { source: "allow-always" as const }),
+    );
+    fs.mkdirSync(path.join(f.dir, "bin"));
+    f.write("bin/-x", "# other", true);
+    f.env.PATH = path.join(f.dir, "bin") + ":" + f.env.PATH;
+    const command = "/bin/bash -- -x report";
+    await f.expectAllowed(command, grants, true);
+    fs.unlinkSync(script);
+    await f.reject(command, grants);
+    expect((await f.persist(command)).entries).toEqual([]);
+    f.write("-x");
+    await f.expectAllowed(command, grants, true);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "does not grant the source spelling of a partially quoted script",
+  async () => {
+    const f = systemShellFixture();
+    const literal = f.write("-x'[1]'");
+    const script = f.write("-x[1]");
+    const command = "sh - -x'[1]' report";
+    await f.reject(command, [{ pattern: literal }]);
+    expect((await f.persist(command)).entries).toEqual([]);
+    await f.expectAllowed("sh - '-x[1]' report", [{ pattern: script }], true);
+    expect(
+      await f.allowed(await f.analyze(["sh", "-", "-x'[1]'", "report"]), [{ pattern: literal }]),
+    ).toBe(true);
   },
 );
 
@@ -565,15 +610,18 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "keeps blank script arguments in direct grants",
+  "keeps direct blank arguments distinct without issuing a new rule",
   async () => {
     const f = systemShellFixture();
     const script = f.write("-x");
     const analysis = await f.analyze(["sh", "-", "-x", "", " ", "tail"]);
     expect(await f.allowed(analysis, [{ pattern: script, argPattern: "^tail$" }])).toBe(false);
-    expect(await f.patterns(analysis)).toEqual([
-      { pattern: script, argPattern: f.hash([script, "", " ", "tail"]) },
-    ]);
+    expect(await f.patterns(analysis)).toEqual([]);
+    expect(
+      await f.allowed(analysis, [
+        { pattern: script, argPattern: f.hash([script, "", " ", "tail"]) },
+      ]),
+    ).toBe(true);
   },
 );
 
@@ -787,6 +835,11 @@ it.each([
   ["mksh -eoerrexit {payload} {script}", false],
   ["ksh -onoglob {payload} {script}", false],
   ["yash +onoglob {payload} {script}", false],
+  ["ksh -onoglob {script}", true],
+  ["mksh -onoglob {script}", true],
+  ["yash -onoglob {script}", true],
+  ["zsh -onoglob {script}", true],
+  ["ksh -lonoglob {script}", false],
   ["zsh -o badpattern {script}", true],
   ["zsh -xo badpattern {script}", true],
   ["mksh +o errexit {script}", true],

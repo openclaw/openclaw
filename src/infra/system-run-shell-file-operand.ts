@@ -1,5 +1,6 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper-resolution.js";
 import { resolveExecutableRealPath } from "./exec-command-resolution.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
@@ -34,6 +35,29 @@ function isPosixShellStdinOption(token: string): boolean {
   );
 }
 
+export function hasLiteralShellWords(
+  segment: { raw: string; argv: string[] },
+  shell?: { argv: string[]; executable: string },
+): boolean {
+  const operand = shell && resolvePosixShellOperand(shell.argv, shell.executable);
+  const count =
+    shell && operand
+      ? segment.argv.length - shell.argv.length + operand.index + 1
+      : segment.argv.length;
+  let expanded = false;
+  const words = splitShellArgs(segment.raw, {
+    rejectShellSyntax: true,
+    onUnquotedGlob: (index) => {
+      expanded ||= index < count;
+    },
+  });
+  return (
+    !expanded &&
+    words?.length === segment.argv.length &&
+    words.every((word, index) => index >= count || word === segment.argv[index])
+  );
+}
+
 export async function isAmbiguousShellScriptPath(token: string, cwd?: string): Promise<boolean> {
   if (token !== token.trim()) {
     return true;
@@ -56,15 +80,23 @@ export function resolvePosixShellScriptOperand(
   executable: string,
   rejectOption?: (token: string) => boolean,
 ): { index: number; terminator?: string } | null {
+  const operand = resolvePosixShellOperand(argv, executable, rejectOption);
+  return operand?.inline ? null : operand;
+}
+
+function resolvePosixShellOperand(
+  argv: string[],
+  executable: string,
+  rejectOption?: (token: string) => boolean,
+): { index: number; inline?: boolean; terminator?: string } | null {
   const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
-  if (
-    resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
-      allowCombinedC: true,
-      isOptionToken: (token) => isPosixShellOptionToken(token, supportsPlusOptions),
-      stopAtFirstNonOption: true,
-    }).valueTokenIndex !== null
-  ) {
-    return null;
+  const { valueTokenIndex } = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
+    allowCombinedC: true,
+    isOptionToken: (token) => isPosixShellOptionToken(token, supportsPlusOptions),
+    stopAtFirstNonOption: true,
+  });
+  if (valueTokenIndex !== null) {
+    return { index: valueTokenIndex, inline: true };
   }
   const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length;) {

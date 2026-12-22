@@ -7,7 +7,6 @@ import type {
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
-import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   type ExecutableResolution,
   isPosixScriptShell,
@@ -40,8 +39,8 @@ import {
   readNonBlankString,
 } from "./system-run-normalize.js";
 import {
+  hasLiteralShellWords,
   hasPosixShellStartupEnvironment,
-  resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
@@ -357,10 +356,9 @@ async function prepareMutableFileBindingsForSegments(params: {
       !segment.resolution?.policyBlocked &&
       isPosixScriptShell(effective[0] ?? "");
     const scriptArgv = scriptShell ? effective : segment.argv;
-    if (scriptShell && hasUnquotedShellExpansionSource(segment.raw)) {
-      const shell = normalizeExecutableToken(scriptArgv[0] ?? "");
-      const operand = resolvePosixShellScriptOperand(scriptArgv, shell);
-      if (operand && /[*?[{~]/u.test(scriptArgv[operand.index] ?? "")) {
+    if (scriptShell) {
+      const executable = normalizeExecutableToken(scriptArgv[0] ?? "");
+      if (!hasLiteralShellWords(segment, { argv: scriptArgv, executable })) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
     }

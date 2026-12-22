@@ -561,10 +561,12 @@ describe("hardenApprovedExecutionPaths", () => {
         "command /bin/sh - -x report",
         "exec /bin/sh - -x report",
         "bash -c 'sh - -x report'",
+        "bash -c '/bin/sh - -x report'",
       ]) {
         expect(await shellPlan(command, cwd), command).toEqual(DENIED_RUNTIME_APPROVAL);
       }
       expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("bash -c '/bin/echo okay'", cwd)).ok).toBe(true);
     },
   );
 

@@ -36,7 +36,6 @@ import {
   planShellAuthorization,
   type ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
-import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
   resolveExecutableRealPath,
@@ -74,6 +73,7 @@ import {
 } from "./shell-inline-command.js";
 import { resolvesToExistingFile } from "./system-run-mutable-file-policy.js";
 import {
+  hasLiteralShellWords,
   isAmbiguousShellScriptPath,
   resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
@@ -761,7 +761,7 @@ async function evaluateAuthorizationPlan(params: {
             ? candidate.transport.wrapperArgv
             : undefined,
       });
-      shellLaunch.blocksScript ||= hasUnquotedShellExpansionSource(segment.raw);
+      shellLaunch.blocksScript ||= !hasLiteralShellWords(segment);
       segment = { ...segment, resolution: { ...resolution, shellLaunch } };
       result.segments[index] = segment;
     }
@@ -984,7 +984,7 @@ async function resolveShellScriptCandidate(
   const expanded = token.startsWith("~") ? expandHomePrefix(token) : token;
   const base = cwd?.trim() ? cwd : process.cwd();
   const candidate = path.isAbsolute(expanded) ? expanded : path.resolve(base, expanded);
-  const checkIdentity =
+  const oneShot =
     posix &&
     ((operand.terminator !== undefined && operand.terminator !== "--") ||
       segment.argv.some(
@@ -1007,7 +1007,7 @@ async function resolveShellScriptCandidate(
   }
   const realPath = await resolveExecutableRealPath(candidate);
   if (
-    checkIdentity &&
+    posix &&
     (!realPath || realPath !== realPath.trim() || !(await resolvesToExistingFile(realPath, cwd)))
   ) {
     return undefined;
@@ -1016,13 +1016,13 @@ async function resolveShellScriptCandidate(
   const interpreter = segment.argv[0] ?? "";
   const optionLike = posix && /^[+-]/u.test(path.basename(trustPath));
   const reusable =
-    (!checkIdentity && !optionLike) ||
+    (!oneShot && !optionLike) ||
     (await isTrustedSystemExecutable(interpreter, segment.resolution?.execution));
-  if (!reusable && (checkIdentity || interpreter.includes("/"))) {
+  if (!reusable && (oneShot || interpreter.includes("/"))) {
     return undefined;
   }
   const argv: [string, ...string[]] = [candidate, ...segment.argv.slice(index + 1)];
-  return { argv, trustPath, posix, reusable };
+  return { argv, trustPath, posix, reusable, oneShot };
 }
 
 type ShellWrapperPositionalArgvCandidate = {
@@ -1238,7 +1238,7 @@ async function collectAllowAlwaysPatterns(
       powerShellFileScriptArgv,
       inputSegment,
     );
-    if (script?.reusable && !(script.posix && /[*?]/u.test(script.trustPath))) {
+    if (script?.reusable && !script.oneShot && !(script.posix && /[*?]/u.test(script.trustPath))) {
       const argPattern = buildCwdBoundHashedArgPattern(
         script.argv,
         params.cwd?.trim() ? params.cwd : process.cwd(),

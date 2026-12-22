@@ -453,6 +453,39 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "requires literal words through the script operand",
+    async () => {
+      await withTempDir("openclaw-script-words-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        for (const name of ["pipefail", "pipefail2", "-x", "-x[1]", "-x'[1]'"]) {
+          fs.writeFileSync(path.join(cwd, name), "# inert");
+        }
+        for (const text of [
+          "bash -o pipefail* - -x report",
+          "command bash -o pipefail* - -x report",
+          "command bash -o pipefail* -c 'echo okay'",
+          "/bin/bash -o pipefail* -c 'echo okay'",
+          "bash -o pipefail*",
+          "sh - -x'[1]' report",
+        ]) {
+          expect(
+            await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }),
+            text,
+          ).toMatchObject({ ok: false });
+        }
+        for (const text of ["bash -o 'pipefail' - -x report", "sh - -x pipefail*"]) {
+          expect(scriptPaths(await bind({ kind: "shell", text }, cwd))).toEqual([
+            path.join(cwd, "-x"),
+          ]);
+        }
+        for (const text of ["/bin/echo pipefail*", "/bin/bash -c 'echo okay' pipefail*"]) {
+          expect(scriptPaths(await bind({ kind: "shell", text }, cwd))).toEqual([]);
+        }
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")("refuses ambiguous shell script snapshots", async () => {
     await withTempDir("openclaw-shell-operand-", async (cwd) => {
       fs.writeFileSync(path.join(cwd, "-x"), "");

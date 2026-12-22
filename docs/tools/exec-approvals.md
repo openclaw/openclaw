@@ -42,9 +42,10 @@ headless node).
 - Authenticated Gateway callers are trusted operators. Paired nodes extend that trust to the node host.
 - Approvals reduce accidental damage. They are **not** a per-user security boundary, and an approved command can
   still change files.
-- An approval covers one exact command, working directory, environment, and executable. If one of these changes
-  before the command starts, for example a new executable earlier on `PATH`, the run is denied.
-- For scripts, OpenClaw also checks that the script file did not change. See
+- Approval covers the exact command, working directory, and environment. OpenClaw rechecks each wrapper and
+  executable before launch. A changed path, including an earlier match on `PATH`, blocks execution.
+  OpenClaw also checks writable executables for content changes.
+- Changing the selected script blocks execution. See
   [Interpreter and runtime commands](/tools/exec-approvals#interpreter%2Fruntime-commands).
 
 ### macOS split
@@ -342,8 +343,12 @@ In allowlist mode:
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
-`allow-always` looks through `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout`, `busybox`, and `toybox`, and saves the
-real program. If that is not safe, it saves nothing.
+`allow-always` saves the inner executable only when it can safely unwrap
+`env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` or BusyBox/Toybox shell
+applets. POSIX script prompts offer only **Allow once** and **Deny** for
+special option terminators such as `-` in `sh - -x report`, blank arguments,
+or an earlier word resolving to the script path. A substitute on `PATH`
+cannot inherit a missing script's rule.
 
 For `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx`, and `bunx`, the entry is for the package manager itself.
 **Always allow here** saves the full arguments. A manual path-only entry for `npx` gives broad access: it can run any
@@ -440,10 +445,9 @@ Set `safeBins`, `safeBinTrustedDirs`, and `safeBinProfiles` under `tools.exec.*`
 
 ## Interpreter/runtime commands
 
-When a command needs approval and runs a script or an interpreter, OpenClaw must identify one local script file, so that it
-can detect changes. This works for direct forms such as `python3 script.py`, and for `pnpm exec`, `pnpm node`, `npm exec`,
-and `npx` when they lead to one file. If it cannot find exactly one file, for example for package scripts, inline code, or
-several files, the run is denied. Use a sandbox, a separate host, or an explicit allowlist or full policy instead.
+Script approvals require one identifiable local file, including for `python3 script.py`, `pnpm exec`, `pnpm node`,
+`npm exec`, and `npx`. If inline code, package scripts, or multiple files prevent that check, OpenClaw denies
+the run. Use a sandbox, a separate host, or an explicit allowlist or full policy.
 
 In `mode=auto`, some commands always go to a human instead of the reviewer:
 
