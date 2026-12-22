@@ -1,7 +1,12 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { hasRuntimeContextMarker } from "../../llm/types.js";
+import {
+  hasRuntimeContextMarker,
+  labelRuntimeContextContent,
+  RUNTIME_CONTEXT_FOOTER,
+  RUNTIME_CONTEXT_HEADER,
+} from "../../llm/types.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
 import { isStoppedPartialMessage } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -360,14 +365,33 @@ export function validateGeminiTurns(messages: AgentMessage[]): AgentMessage[] {
   return validateGeminiTurnsWithAdapter(messages, agentMessageReplayTurnAdapter);
 }
 
+// Frame a text-only operator update before concatenation, never the neighboring user text.
+function projectPromptUpdateMessage(message: PersistedUserTurnMessage): PersistedUserTurnMessage {
+  if (!message.operatorMessage || hasRuntimeContextMarker(message)) {
+    return message;
+  }
+  const { content } = message;
+  if (typeof content !== "string" && !content.every((block) => block.type === "text")) {
+    return message;
+  }
+  const text = typeof content === "string" ? content : content.map((block) => block.text).join("");
+  if (
+    text.startsWith(`${RUNTIME_CONTEXT_HEADER}\n`) &&
+    text.endsWith(`\n${RUNTIME_CONTEXT_FOOTER}`)
+  ) {
+    return message;
+  }
+  return { ...message, content: labelRuntimeContextContent(content) };
+}
+
 function mergeConsecutiveUserTurns(
   previous: PersistedUserTurnMessage,
   current: PersistedUserTurnMessage,
 ): Extract<AgentMessage, { role: "user" }> {
   // Materialize each row before merging so the newest projection cannot replace
   // the first text block of the combined turn on later replay.
-  const previousMessage = projectRecordedModelPrompt(previous);
-  const currentMessage = projectRecordedModelPrompt(current);
+  const previousMessage = projectPromptUpdateMessage(projectRecordedModelPrompt(previous));
+  const currentMessage = projectPromptUpdateMessage(projectRecordedModelPrompt(current));
   const mergedContent = [
     ...normalizeUserContentForMerge(previousMessage.content),
     ...normalizeUserContentForMerge(currentMessage.content),

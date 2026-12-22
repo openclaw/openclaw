@@ -182,3 +182,21 @@ it("keeps operator updates separate while Bedrock still merges every adjacent us
     },
   ]);
 });
+
+it("frames a text-only operator update once before the Bedrock merge", () => {
+  const framed = "OpenClaw runtime context:\nUpdated skill\nEnd OpenClaw runtime context.";
+  for (const content of ["Updated skill", framed]) {
+    const update: UserMessage = { ...user(content), operatorMessage: { turnScoped: false } };
+    const bedrock = { ...model, api: "bedrock-converse-stream" };
+    expect(sanitize(bedrock, [update, current]).messages).toMatchObject([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: framed },
+          { type: "text", text: current.content },
+        ],
+      },
+    ]);
+    expect(update.content).toBe(content);
+  }
+});
