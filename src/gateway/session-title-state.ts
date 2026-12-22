@@ -71,21 +71,23 @@ export function isTitlePending(record: {
   preparedPrivate?: object;
   storeTarget: { storePath: string };
 }): boolean {
-  if (record.entry.titleFallbackReady) {
-    return (
+  if (record.entry.displayName || record.entry.label) {
+    return false;
+  }
+  return (
+    sessionTitleRequests.isPending({
+      storePath: record.storeTarget.storePath,
+      sessionKey: record.key,
+      sessionId: record.entry.sessionId,
+    }) ||
+    Boolean(
+      record.entry.titleFallbackReady &&
       !record.preparedPrivate &&
       record.materialized.row.hasMessages === true &&
       record.fallbackTitle === undefined &&
-      !record.materialized.row.derivedTitle &&
-      !record.entry.displayName &&
-      !record.entry.label
-    );
-  }
-  return sessionTitleRequests.isPending({
-    storePath: record.storeTarget.storePath,
-    sessionKey: record.key,
-    sessionId: record.entry.sessionId,
-  });
+      !record.materialized.row.derivedTitle,
+    )
+  );
 }
 
 export function resolveExplicitSessionName(entry: SessionEntry | undefined): string | undefined {

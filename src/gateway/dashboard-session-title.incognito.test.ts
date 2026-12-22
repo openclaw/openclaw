@@ -6,11 +6,15 @@ import {
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import * as entries from "../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
+import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
-import { maybeGenerateSessionTitle } from "./dashboard-session-title.js";
+import {
+  maybeGenerateDashboardSessionTitle,
+  maybeGenerateSessionTitle,
+} from "./dashboard-session-title.js";
 
 const generate = vi.hoisted(() => vi.fn());
 // mock-isolation: Supply inference results without loading model runtimes; title persistence uses the real memory actor.
@@ -36,10 +40,13 @@ async function fixture() {
   return {
     scope,
     title: () => owner.readSession(sessionKey, authority)?.entry?.displayName,
-    generate: () =>
+    generate: (openingReply?: Promise<string>) =>
       withPluginMetadataSnapshotScope(
         createPluginMetadataSnapshotFixture(),
-        () => maybeGenerateSessionTitle(params),
+        () =>
+          openingReply
+            ? maybeGenerateDashboardSessionTitle({ ...params, openingReply })
+            : maybeGenerateSessionTitle(params),
         { config: cfg, trustConfigIdentity: true },
       ),
   };
@@ -78,4 +85,29 @@ it("keeps a user title saved while automatic title inference is running", async 
     resume.resolve("Generated title");
     await settled;
   }
+});
+
+it("retains incognito storage through naming after chat dispatch releases its actor", async () => {
+  const target = await fixture();
+  const entered = createDeferred();
+  const resume = createDeferred<string>();
+  generate.mockImplementation(() => {
+    entered.resolve();
+    return resume.promise;
+  });
+  const result = await withSessionActorStorage(
+    target.scope,
+    {
+      authority,
+      lifetime: { assertCurrent() {}, assertReadable() {} },
+    },
+    async () => {
+      const pending = target.generate(Promise.resolve("Plan a workspace layout"));
+      await awaitGateBeforeSettlement(entered.promise, pending, "title inference was skipped");
+      return { pending };
+    },
+  );
+  resume.resolve("Workspace layout");
+  expect(await result?.pending).toBe(true);
+  expect(target.title()).toBe("Workspace layout");
 });

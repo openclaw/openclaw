@@ -1,4 +1,5 @@
-const LINK = /\[[^\]]*\]\([^)\s]*\)|<[a-z][\w+.-]*:[^>\s]*>|\b[a-z][\w+.-]*:\/\/\S+|\bwww\.\S+/giu;
+const LINK =
+  /\[[^[\]]*\]\([^)\s]*\)|<[a-z][\w+.-]{0,63}:[^>\s]*>|\b[a-z][\w+.-]{0,63}:\/\/\S+|\bwww\.\S+/giu;
 
 export function isThinTitleOpening(message: string): boolean {
   const source = message.trim();

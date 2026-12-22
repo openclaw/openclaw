@@ -338,8 +338,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   });
   const phase = diagnostics.scope("dispatch");
   const titleScope = { agentId, cfg, context, sessionKey };
-  if (userTurn.titleInput) {
-    void userTurn.titleInput.then(({ anchor, message }) => {
+  const titleInput = userTurn.titleInput;
+  if (titleInput) {
+    void titleInput.then(({ anchor, message }) => {
       if (anchor.sessionKey !== sessionKey) {
         return;
       }

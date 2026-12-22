@@ -225,16 +225,13 @@ export function createGatewayChatUserTurnController(params: {
   const requiresRuntimeApproval = requiresRuntimeApprovedChatInput(params.client);
   const deferTranscript =
     requiresRuntimeApproval && !isChatSendTextCommand(request) && !request.humanAddressed;
-  const committedInput =
-    requiresRuntimeApproval || !admission.admittedSessionEntry
-      ? createDeferredCore<UserTurnOriginalInputCommit>()
-      : undefined;
+  const committedInput = createDeferredCore<UserTurnOriginalInputCommit>();
   const submittedInput =
     requiresRuntimeApproval && !deferTranscript ? createDeferredCore() : undefined;
   const recorder: UserTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
     onMessagePersisted: params.onMessagePersisted,
     onInputSubmitted: submittedInput?.resolve,
-    onOriginalInputCommitted: committedInput?.resolve,
+    onOriginalInputCommitted: committedInput.resolve,
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
     pendingInputRequestFingerprint:
@@ -401,7 +398,7 @@ export function createGatewayChatUserTurnController(params: {
               }
             : {}),
           onOriginalInputCommitted: (commit: UserTurnOriginalInputCommit) => {
-            committedInput?.resolve(commit);
+            committedInput.resolve(commit);
             const { message, anchor } = commit;
             const { retained, text } = selectedCommittedMentions(message);
             if (!retained.length) {
@@ -467,10 +464,16 @@ export function createGatewayChatUserTurnController(params: {
       return await persist(options).catch(() => undefined);
     },
     recorder,
-    titleInput:
-      committedInput && submittedInput
-        ? submittedInput.promise.then(() => committedInput.promise)
-        : committedInput?.promise,
+    get titleInput() {
+      if (submittedInput) {
+        return submittedInput.promise.then(() => committedInput.promise);
+      }
+      return requiresRuntimeApproval ||
+        !admission.admittedSessionEntry ||
+        recorder.getPendingInputMessage?.()
+        ? committedInput.promise
+        : undefined;
+    },
     replyContextFieldsPromise,
     getSessionInitializationOptions: () => ({
       requestedSessionId: session.requestedSessionId,

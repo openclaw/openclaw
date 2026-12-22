@@ -77,6 +77,24 @@ export function scheduleCreatedDashboardSessionTitle(
   });
 }
 
+function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
+  let text = "";
+  for (const { input, kind } of replies ?? []) {
+    const payload = readChatSendReplyPayload(input);
+    if (payload.isReasoning || isHostNoticePayload(payload)) {
+      continue;
+    }
+    const message = projectSessionDisplayMessage(
+      { ...payload, role: "assistant", content: payload.text },
+      { maxChars: 800 },
+    );
+    if (message?.role === "assistant" && message.text) {
+      text = kind === "block" && text ? `${text}\n${message.text}`.slice(0, 800) : message.text;
+    }
+  }
+  return text || undefined;
+}
+
 export function scheduleChatDashboardSessionTitle(
   params: DashboardSessionTitleRequest,
   retryAfter?: Promise<readonly DeliveredChatSendReply[] | void>,
@@ -94,19 +112,7 @@ export function scheduleChatDashboardSessionTitle(
   const openingReply =
     inputAnchor?.activeMessagePosition === 0 &&
     isThinTitleOpening(stripInboundMetadata(params.request.rawMessage))
-      ? retryAfter?.then(
-          (replies) =>
-            replies
-              ?.map(({ input }) => readChatSendReplyPayload(input))
-              .filter((payload) => payload.isReasoning !== true && !isHostNoticePayload(payload))
-              .map((payload) =>
-                projectSessionDisplayMessage(
-                  { ...payload, role: "assistant", content: payload.text },
-                  { maxChars: 800 },
-                ),
-              )
-              .findLast((message) => message?.role === "assistant")?.text,
-        )
+      ? retryAfter?.then(openingReplyText)
       : undefined;
   void runWithGatewayIndependentRootWorkContinuation(async () => {
     await maybeGenerateDashboardSessionTitle({

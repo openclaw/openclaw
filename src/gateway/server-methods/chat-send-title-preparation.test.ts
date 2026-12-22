@@ -38,6 +38,7 @@ vi.mock("../../auto-reply/reply/conversation-label-generator.js", () => ({
 }));
 
 type TitleOptions = {
+  sessionKey?: string;
   cfg?: OpenClawConfig;
   writeConfig?: boolean;
   legacyPath?: boolean;
@@ -50,7 +51,7 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
   }
   const scope = {
     agentId: "main",
-    sessionKey: "agent:main:dashboard:title-test",
+    sessionKey: options.sessionKey ?? "agent:main:dashboard:title-test",
     sessionId: "title-test",
     storePath: options.legacyPath
       ? resolveSessionStorePathCore(undefined, { agentId: "main" })
@@ -313,10 +314,12 @@ it.each([
     try {
       if (deferred) {
         await ready;
+        const previewReady = loadSessionEntry(scope)?.titleFallbackReady;
         expect(generate).not.toHaveBeenCalled();
         const replies = await reply();
         expect(generate).not.toHaveBeenCalled();
         turn.resolve(replies);
+        expect(previewReady).toBe(true);
       }
       await started;
       expect(generate).toHaveBeenCalledExactlyOnceWith(
@@ -333,6 +336,40 @@ it.each([
       await started;
     }
   });
+});
+
+it("uses the start of a streamed answer when there is no final delivery", async () => {
+  await withTitle({}, async ({ append, start, finish }) => {
+    await append("Review this");
+    const dispatch = createReplyDispatch("stream-title");
+    const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+    dispatcher.sendBlockReply({ text: "Duplicate reminders" });
+    dispatcher.sendBlockReply({ text: "Tests passed" });
+    await dispatcher.waitForIdle();
+    dispatcher.markComplete();
+    await start("Review this", Promise.resolve(dispatch.deliveredReplies));
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userMessage: "User: Review this\nAssistant: Duplicate reminders\nTests passed",
+      }),
+    );
+    await finish();
+  });
+});
+
+it("still infers a native title from the opening after a failed turn", async () => {
+  await withTitle(
+    { sessionKey: "agent:main:ios-first-chat" },
+    async ({ scope, append, start, reply, finish }) => {
+      await append("Plan the release");
+      await start("Plan the release", Promise.resolve(await reply("Failed", true)));
+      expect(generate).toHaveBeenCalledWith(
+        expect.objectContaining({ userMessage: "Plan the release" }),
+      );
+      await finish("Release plan");
+      expect(loadSessionEntry(scope)?.displayName).toBe("Release plan");
+    },
+  );
 });
 
 it("keeps a thin opening untitled when the turn only delivers an error", async () => {
