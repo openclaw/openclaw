@@ -50,8 +50,13 @@ const startAt = integer("start-at", 0);
 assert.ok(
   historyRetry || workload === "settled" || workload === "mixed" || workload === "obligations",
 );
+assert.ok(
+  historyRetry || values["owner-dir"] === undefined,
+  "--owner-dir requires --workload history-retry",
+);
 assert.ok(!historyRetry || !values.timer, "History retries run directly, outside the sweep timer");
 assert.ok(global.gc, "Run with --expose-gc");
+const collectGarbage = global.gc;
 const stateDir = values["state-dir"]
   ? path.resolve(values["state-dir"])
   : mkdtempSync(path.join(os.tmpdir(), "subagent-sweep-"));
@@ -61,13 +66,22 @@ if (values["state-dir"]) {
 mkdirSync(path.join(stateDir, "home"));
 const configPath = path.join(stateDir, "openclaw.json");
 writeFileSync(configPath, JSON.stringify({ plugins: { enabled: false } }));
-process.env = {
+const benchEnv = {
   ...createGatewayBenchEnv(path.join(stateDir, "home"), configPath, { startupTrace: false }),
   OPENCLAW_STATE_DIR: stateDir,
 };
+// Native workers use SHARE_ENV and keep Node's original environment object.
+for (const key of Object.keys(process.env)) {
+  delete process.env[key];
+}
+for (const [key, value] of Object.entries(benchEnv)) {
+  if (value !== undefined) {
+    process.env[key] = value;
+  }
+}
 const profilePath = path.join(stateDir, "allocation.heapprofile");
 writeGatewayGcTraceMarker("identify-start", profilePath);
-global.gc();
+collectGarbage();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
 
 await activateBenchmarkBaseline(values["owner-dir"]);
@@ -115,7 +129,7 @@ const requester = {
   storePath: path.join(stateDir, "transcript.sqlite"),
 };
 
-async function prepareHistoryRetry() {
+async function measureHistoryRetries() {
   const ownerDir = values["owner-dir"];
   if (ownerDir !== undefined) {
     // The overlay falls back to the checkout for missing files. Never time that fallback.
@@ -138,22 +152,20 @@ async function prepareHistoryRetry() {
       import("../../src/agents/subagents/completion/subagent-completion-admission.store.js"),
     ]);
   await upsertSessionEntryCore(requester, { sessionId: requester.sessionId, updatedAt: 1 });
-  // Reproduce retries for one running requester, without waiting for the cleanup timers.
-  return () =>
-    withSessionTurn(requester, async () => {
-      const outcomes = await Promise.all(
-        Array.from(subagentRuns.values(), (subagent) =>
-          settleSubagentCompletionInHistory({ subagent }),
-        ),
-      );
+  // V8 also counts async resumptions. Count the synchronous call into settlement once per child.
+  function settleHistoryRetry(subagent: SubagentRunRecord) {
+    return settleSubagentCompletionInHistory({ subagent });
+  }
+  // Cleanup retries share an already-running parent. Keep its setup and teardown out of timing.
+  await withSessionTurn(requester, async (turn) => {
+    assert.ok(turn, "History retries require an active requester");
+    await measure(async () => {
+      const outcomes = await Promise.all(Array.from(subagentRuns.values(), settleHistoryRetry));
       assert.equal(outcomes.length, runCount);
       assert.ok(outcomes.every((outcome) => outcome === "requesterBusy"));
     });
+  });
 }
-
-const sweepOnce = historyRetry
-  ? await prepareHistoryRetry()
-  : () => (values.timer ? sweeper.runTick() : sweeper.sweepOnce());
 
 const composition = { settled: 0, running: 0, pendingDelivery: 0, futureArchive: 0 };
 const claims = new Map<string, string | undefined>();
@@ -254,7 +266,7 @@ const collections: { kind: number; ms: number }[] = [];
 let measuredStart = Infinity;
 let measuredEnd = Infinity;
 
-try {
+async function measure(sweepOnce: () => Promise<void>) {
   assert.equal(subagentRuns.size, 0, "The harness requires an empty process-local registry");
   const expected = Array.from({ length: runCount }, (_, index) => makeRun(index));
   for (const entry of expected) {
@@ -273,7 +285,7 @@ try {
     await sweepOnce();
   }
   assertUnchanged();
-  global.gc();
+  collectGarbage();
   await nextTurn();
   inspector.connect();
   loop.enable();
@@ -345,7 +357,7 @@ try {
   const stepNames = new Set([
     ...(historyRetry ? ["readSessionEntryReadOnlyInWorker"] : []),
     "getRecordedSubagentChildAuthority",
-    "settleSubagentCompletionInHistory",
+    historyRetry ? "settleHistoryRetry" : "settleSubagentCompletionInHistory",
     "reconcileRetiredSubagentCancellation",
     "settleUnreachableYieldedSubagentRun",
     "reconcileDurableSubagentKillIntent",
@@ -357,7 +369,10 @@ try {
   for (const script of coverage.result) {
     if (
       !script.url.includes("/subagents/") &&
-      !(historyRetry && script.url.includes("/session-entry-read-runtime."))
+      !(
+        historyRetry &&
+        (script.url === import.meta.url || script.url.includes("/session-entry-read-runtime."))
+      )
     ) {
       continue;
     }
@@ -368,7 +383,7 @@ try {
     }
   }
   if (historyRetry) {
-    assert.equal(stepCalls.settleSubagentCompletionInHistory, runCount);
+    assert.equal(stepCalls.settleHistoryRetry, runCount);
   }
   if (profile) {
     writeFileSync(profilePath, JSON.stringify(profile));
@@ -439,6 +454,14 @@ try {
     writeFileSync(values.output, output);
   }
   writeSync(1, output);
+}
+
+try {
+  if (historyRetry) {
+    await measureHistoryRetries();
+  } else {
+    await measure(() => (values.timer ? sweeper.runTick() : sweeper.sweepOnce()));
+  }
 } finally {
   stalls?.stop();
   observer.disconnect();
