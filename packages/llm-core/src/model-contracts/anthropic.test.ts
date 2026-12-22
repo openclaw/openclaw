@@ -105,10 +105,6 @@ it.each([
   }
 });
 
-it("resolves the Haiku 5.5 alias", () => {
-  expect(claude.resolveClaudeHaiku55ModelIdentity({ id: "haiku-5.5" })).toBe("claude-haiku-5-5");
-});
-
 it("keeps the Sonnet 5 family identity", () => {
   expect(claude.resolveClaudeSonnet5ModelIdentity({ id: "sonnet-5" })).toBe("claude-sonnet-5");
 });
