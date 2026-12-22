@@ -9,36 +9,53 @@ import UIKit
 struct ChatAssistantListCellTests {
     #if os(iOS)
     @MainActor
-    @Test func `opening a long transcript reaches the last answer without walking the history`() throws {
-        let groups = (0..<100).map { index in
-            let run = "run-\(index)"
-            let answer = testChatText(
-                role: "assistant", text: "Answer \(index)", at: Double(index), runID: run, phase: "final_answer")
-            return ChatAssistantRunGroup(id: .run(run, UUID(), 0), runID: run, parts: [.row(.message(answer))])
+    @Observable
+    final class Navigation {
+        var command = ChatScrollCommand()
+    }
+
+    @MainActor
+    @Test func `a long chat opens at the end and can reveal an offscreen original while waiting`() async throws {
+        let rows = (0..<100).map { index in
+            ChatTranscriptRow.message(testChatText(
+                role: index == 50 ? "user" : "assistant",
+                text: "Message \(index)", at: Double(index), runID: "run-\(index)"))
         }
+        let groups = ChatAssistantRunGroup.build(rows, liveRunID: nil, hasLiveContent: false, searchActive: false)
         let cells = ChatAssistantListCell.cells(groups[...])
-        let reading = ChatReadingPosition()
+        let follow = ChatScrollFollowState()
+        let reading = follow.readingPosition
+        let history = ChatAssistantListCell.History()
+        let target = OpenClawChatSessionTarget(sessionKey: "main", agentID: "main")
+        @Bindable var navigation = Navigation()
         var rendered = Set<Int>()
-        let transcript = ChatTranscriptCollection(
-            history: .init(),
-            boundary: nil,
-            cells: cells,
-            topInset: 0,
-            revision: 1,
-            generation: 1,
-            target: .init(sessionKey: "main", agentID: "main"),
-            reading: reading,
-            phase: { _ in },
-            geometry: { _, _, _ in },
-            row: { cell in
-                rendered.insert(cell.position)
-                return Text(verbatim: "Answer \(cell.position)").frame(height: 120)
-                    .background(ChatReadingContentMarker())
-                    .background(ChatReadingRowMarker(key: ChatReadingRowKey(cell), owner: reading, listID: cell.id))
-            })
+        func transcript(waiting: Bool) -> some View {
+            ChatTranscriptCollection(
+                history: history,
+                boundary: nil,
+                status: waiting ? Text(verbatim: "Waiting") : nil,
+                cells: cells,
+                topInset: 0,
+                revision: 1,
+                generation: 1,
+                target: target,
+                reading: reading,
+                phase: { _ in },
+                geometry: { _, _, _ in },
+                row: { cell in
+                    rendered.insert(cell.position)
+                    return Text(verbatim: "Message \(cell.position)").frame(height: 120)
+                        .background(ChatReadingContentMarker())
+                        .background(ChatReadingRowMarker(key: ChatReadingRowKey(cell), owner: reading, listID: cell.id))
+                })
+                .modifier(ChatScrollCommandModifier(
+                    command: $navigation.command,
+                    currentSessionTarget: { target },
+                    reading: reading))
+        }
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        let host = UIHostingController(rootView: transcript)
+        let host = UIHostingController(rootView: transcript(waiting: true))
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true }
@@ -46,6 +63,19 @@ struct ChatAssistantListCellTests {
 
         #expect(rendered.contains(cells.count - 1))
         #expect(!rendered.contains(cells.count / 2))
+        let original = rows[50].id
+        #expect(!follow.revealReplyOriginal(original))
+        navigation.command.enqueue(to: original, anchor: .top, sessionTarget: target)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while navigation.command.pending != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        host.view.layoutIfNeeded()
+        #expect(navigation.command.pending == nil)
+        #expect(reading.isTurnRealized(original))
+        host.rootView = transcript(waiting: false)
+        host.view.layoutIfNeeded()
+        #expect(reading.isTurnRealized(original))
     }
 
     @MainActor
@@ -102,6 +132,45 @@ struct ChatAssistantListCellTests {
     }
 
     #if os(iOS)
+    @MainActor
+    @Test func `the first answer to a participant keeps its attribution and original together`() throws {
+        func sender(_ name: String) throws -> OpenClawChatMessage {
+            let json = """
+            {"role":"user","content":"Hello","__openclaw":{"senderIdentity":{"type":"profile","id":"\(name)"},\
+            "senderName":"\(name)"}}
+            """
+            return try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+        }
+        let first = try sender("Alex")
+        let prompt = try sender("Sam")
+        let text = (1...25).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let next = testChatText(role: "assistant", text: text, at: 2, runID: "two", phase: "final_answer")
+        let rows = [first, prompt, answer, next].map(ChatTranscriptRow.message)
+        let lines = ChatReplyAttribution.lines(in: rows)
+        #expect(lines[answer.presentationID] == ChatReplyLine(name: "Sam", targetID: prompt.presentationID))
+        let groups = ChatAssistantRunGroup.build(rows, liveRunID: nil, hasLiveContent: false, searchActive: false)
+        let cells = ChatAssistantListCell.paginate(
+            ChatAssistantListCell.cells(groups[...]), cache: ChatCompletedMarkdownCache(), replyLines: lines)
+        let original = try #require(cells.first { $0.id == .row(answer.id) })
+        #expect(original.page == nil)
+        #expect(cells.contains { $0.id == .row(next.id) && $0.page != nil })
+    }
+
+    @MainActor
+    @Test func `an answer that becomes a video card never gets a raw text page`() {
+        let paragraphs = (1...25).map { "Paragraph \($0)" }
+        let text = (paragraphs + [#"[embed url="https://youtu.be/AbCdEfGhI_1" /]"#]).joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let group = ChatAssistantRunGroup(id: .run("one", UUID(), 0), runID: "one", parts: [.row(.message(answer))])
+        let rows = ChatAssistantListCell.cells([group][...])
+        let cells = ChatAssistantListCell.paginate(rows, cache: ChatCompletedMarkdownCache())
+        #expect(cells.map(\.id) == rows.map(\.id))
+        #expect(cells.first?.page == nil)
+        #expect(answer.presentingYouTubeEmbeds(restoredFromCache: false).content.compactMap(\.preview).count == 1)
+        #expect(answer.presentingYouTubeEmbeds(restoredFromCache: true).content == answer.content)
+    }
+
     @MainActor
     @Test func `paragraph pages keep the formatted text and references defined later`() throws {
         let paragraphs = (1...24).map { "**Part \($0)**: résumé" }

@@ -767,8 +767,7 @@ final class ChatReadingPosition {
 
     private var jumpClock: JumpClock?
     private var prependClock: JumpClock?
-    /// Scrolls List to a row by its ForEach identity.
-    var seekPrependRow: ((ChatAssistantListCell.ID) -> Void)?
+    var seekRow: ((ChatAssistantListCell.ID) -> Void)?
     /// ForEach identities of the captured prepend anchors, read while they were laid out.
     private var prependListIDs: [ChatReadingRowKey: ChatAssistantListCell.ID] = [:]
     var listHistory: ChatAssistantListCell.History?
@@ -966,7 +965,7 @@ final class ChatReadingPosition {
         // The seek is a scroll command; it never moves the transcript under the reader's finger.
         if let scroller = self.scroller, self.readerOwnsScroll(scroller) { return }
         guard let id = self.prependListIDs[key] else { return }
-        self.seekPrependRow?(id)
+        self.seekRow?(id)
     }
 
     func jumpToLatest() {
@@ -1424,7 +1423,18 @@ final class ChatReadingPosition {
 
     // MARK: Scroller
 
-    func positionOpeningHistory(_ place: () -> Void) {
+    func seekOriginal(_ id: UUID) -> Bool {
+        guard let seekRow else { return false }
+        self.endOlderPageLanding()
+        self.positionHistory {
+            seekRow(.row(id))
+            self.scroller?.layoutIfNeeded()
+            self.readerSettled()
+        }
+        return true
+    }
+
+    func positionHistory(_ place: () -> Void) {
         let wasReconciling = self.reconciling
         self.reconciling = true
         defer {

@@ -26,10 +26,11 @@ final class ChatTranscriptCell: UICollectionViewCell {
 }
 
 @MainActor
-struct ChatTranscriptCollection<Row: View>: UIViewRepresentable {
+struct ChatTranscriptCollection<Row: View, Status: View>: UIViewRepresentable {
     typealias Item = ChatAssistantListCell
     let history: Item.History
     let boundary: ChatOlderHistoryBoundaryRow?
+    let status: Status?
     let cells: [Item]
     let topInset: CGFloat
     let revision: UInt64
@@ -83,6 +84,7 @@ struct ChatTranscriptCollection<Row: View>: UIViewRepresentable {
     final class Coordinator: NSObject, UICollectionViewDelegate {
         enum Element: Hashable {
             case boundary
+            case status
             case row(ChatReadingRowKey)
         }
 
@@ -107,6 +109,12 @@ struct ChatTranscriptCollection<Row: View>: UIViewRepresentable {
             case .boundary:
                 cell.contentConfiguration = UIHostingConfiguration {
                     state.boundary.environment(\.self, environment)
+                }
+                .margins(.all, 0)
+                .minSize(width: 0, height: 0)
+            case .status:
+                cell.contentConfiguration = UIHostingConfiguration {
+                    state.status.environment(\.self, environment)
                 }
                 .margins(.all, 0)
                 .minSize(width: 0, height: 0)
@@ -138,7 +146,7 @@ struct ChatTranscriptCollection<Row: View>: UIViewRepresentable {
         func disconnect() {
             if let state, state.reading.listHistory === state.history {
                 state.reading.endOlderPageLanding()
-                state.reading.seekPrependRow = nil
+                state.reading.seekRow = nil
                 state.reading.listHistory = nil
             }
             self.state = nil
@@ -154,14 +162,17 @@ struct ChatTranscriptCollection<Row: View>: UIViewRepresentable {
             self.state = state
             self.environment = environment
             state.reading.listHistory = state.history
-            state.reading.seekPrependRow = { [weak self, weak list, weak source] id in
+            state.reading.seekRow = { [weak self, weak list, weak source] id in
                 guard let cell = self?.state?.cells.first(where: { $0.id == id }),
                       let path = source?.indexPath(for: .row(ChatReadingRowKey(cell))) else { return }
                 list?.scrollToItem(at: path, at: .top, animated: false)
             }
             let hasBoundary = state.boundary != nil
             let hadBoundary = previous?.boundary != nil
-            if !opening, previous?.revision == state.revision, hasBoundary == hadBoundary {
+            let hasStatus = state.status != nil
+            if !opening, previous?.revision == state.revision, hasBoundary == hadBoundary,
+               hasStatus == (previous?.status != nil)
+            {
                 for path in list.indexPathsForVisibleItems {
                     if let cell = list.cellForItem(at: path) as? ChatTranscriptCell,
                        let element = source.itemIdentifier(for: path)
@@ -178,9 +189,10 @@ struct ChatTranscriptCollection<Row: View>: UIViewRepresentable {
             self.indices = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
             if hasBoundary { snapshot.appendItems([.boundary]) }
             snapshot.appendItems(ids)
+            if hasStatus { snapshot.appendItems([.status]) }
             if opening {
                 self.lastDistance = nil
-                state.reading.positionOpeningHistory {
+                state.reading.positionHistory {
                     source.applySnapshotUsingReloadData(snapshot)
                     if !ids.isEmpty {
                         list.scrollToItem(

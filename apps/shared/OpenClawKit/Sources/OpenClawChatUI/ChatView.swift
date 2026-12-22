@@ -546,6 +546,7 @@ extension OpenClawChatView {
             hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented,
             markdown: markdown,
+            replyLines: transcript.replyLines,
             hasLiveText: markdown != nil && self.hasVisibleStreamingAssistantText)
     }
 
@@ -554,11 +555,15 @@ extension OpenClawChatView {
         let cells = self.transcriptCells(transcript, markdown: self.completedMarkdown)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         let queue = ChatUserSendPresentation.queuedContinuations(in: cells, viewModel: self.viewModel)
+        let showWait = self.showsComposer && self.viewModel.transcriptSubagentWait != nil
         return GeometryReader { proxy in
             ChatTranscriptCollection(
                 history: self.listHistory,
                 boundary: self.viewModel.canLoadOlderHistory ?
                     ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory) : nil,
+                status: showWait ? ChatSubagentWaitRow(viewModel: self.viewModel) {
+                    self.activitySheet = .subagents
+                }.chatColumn(self.columnLayout) : nil,
                 cells: cells,
                 topInset: proxy.safeAreaInsets.top,
                 revision: self.listHistory.revision,
@@ -595,8 +600,7 @@ extension OpenClawChatView {
 
     private var canShowNativeHistory: Bool {
         !self.isSearchPresented && !self.hasSideContext && !self.usesInlineProgressCard &&
-            self.visibleEmptyAssistantIntro == nil && self.viewModel.visibleQuestionCards.isEmpty &&
-            self.viewModel.transcriptSubagentWait == nil
+            self.visibleEmptyAssistantIntro == nil && self.viewModel.visibleQuestionCards.isEmpty
     }
     #endif
 
@@ -663,7 +667,7 @@ extension OpenClawChatView {
                         load: self.loadOlderHistory)
                     .onAppear {
                         self.scroll.readingPosition.listHistory = self.listHistory
-                        self.scroll.readingPosition.seekPrependRow = { id in
+                        self.scroll.readingPosition.seekRow = { id in
                             var transaction = Transaction(animation: nil)
                             transaction.disablesAnimations = true
                             withTransaction(transaction) { proxy.scrollTo(id, anchor: .top) }
@@ -671,7 +675,7 @@ extension OpenClawChatView {
                     }
                     .onDisappear {
                         self.scroll.readingPosition.endOlderPageLanding()
-                        self.scroll.readingPosition.seekPrependRow = nil
+                        self.scroll.readingPosition.seekRow = nil
                         self.scroll.readingPosition.listHistory = nil
                     }
                 }
@@ -788,7 +792,7 @@ extension OpenClawChatView {
         .modifier(ChatScrollCommandModifier(
             command: self.$scrollCommand,
             currentSessionTarget: { self.viewModel.currentSessionTarget },
-            shouldNavigate: { !self.scroll.readingPosition.isTurnRealized($0) }))
+            reading: self.scroll.readingPosition))
         #else
         .modifier(ChatScrollCommandModifier(
             command: self.$scrollCommand,
