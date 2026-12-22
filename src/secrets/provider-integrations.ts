@@ -11,6 +11,7 @@ import type {
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
+import { resolveWindowsNativeRedirect } from "../infra/windows-native-redirect.js";
 import { normalizePluginsConfig, type NormalizedPluginsConfig } from "../plugins/config-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "../plugins/hardlink-policy.js";
 import { isActivatedManifestOwner } from "../plugins/manifest-owner-policy.js";
@@ -150,10 +151,22 @@ function materializeExecProviderConfig(
   if (tailArgs.length !== integration.args.length - 1) {
     return undefined;
   }
+  const redirect =
+    record.origin === "bundled"
+      ? resolveWindowsNativeRedirect(path.resolve(pluginRoot, "../../.."))
+      : undefined;
+  const runtimeArgs = redirect ? ["--import", redirect.preload] : resolveRuntimeArgs();
+  const providerEnv = redirect
+    ? {
+        ...integration.env,
+        OPENCLAW_NATIVE_APP_ROOT: redirect.appRoot,
+        OPENCLAW_NATIVE_STAGED_ROOT: redirect.stagedRoot,
+      }
+    : integration.env;
   return {
     source: "exec",
     command: process.execPath,
-    args: [...resolveRuntimeArgs(), nodeEntrypoint, ...tailArgs],
+    args: [...runtimeArgs, nodeEntrypoint, ...tailArgs],
     ...(integration.timeoutMs !== undefined ? { timeoutMs: integration.timeoutMs } : {}),
     ...(integration.noOutputTimeoutMs !== undefined
       ? { noOutputTimeoutMs: integration.noOutputTimeoutMs }
@@ -162,7 +175,7 @@ function materializeExecProviderConfig(
       ? { maxOutputBytes: integration.maxOutputBytes }
       : {}),
     ...(integration.jsonOnly === false ? { jsonOnly: false } : {}),
-    ...(integration.env ? { env: integration.env } : {}),
+    ...(providerEnv ? { env: providerEnv } : {}),
     ...(integration.passEnv ? { passEnv: integration.passEnv } : {}),
     // The Node placeholder needs both the executable and plugin entrypoint roots.
     trustedDirs: [...new Set([path.dirname(process.execPath), pluginRoot])],
