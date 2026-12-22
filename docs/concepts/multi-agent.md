@@ -41,6 +41,21 @@ Each agent has its own:
 | Sessions and transcripts         | `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`                             | `session.store`                                                                             |
 | Legacy/archive session artifacts | `~/.openclaw/agents/<agentId>/sessions`                                                | —                                                                                           |
 
+### Reading the agent directory path
+
+Each level of the default agent directory has its own job:
+
+```text
+~/.openclaw/agents/<agentId>/agent/
+│            │         │       │
+│            │         │       └─ agent: the agent's state directory (agentDir) with its accounts and openclaw-agent.sqlite sessions
+│            │         └─ <agentId>: the ID the agent is configured and addressed by (main for the default agent)
+│            └─ agents: fixed directory that holds one folder per agent
+└─ state dir: ~/.openclaw, or ~/.openclaw-<profile> for a named profile
+```
+
+The middle folder is the agent ID, not its display name: `~/.openclaw/agents/ops/agent` belongs to the agent configured under `agents.entries.ops`, whether the name shown in chat is different. If `agents.entries.<id>.agentDir` is set, it replaces the whole default path. `openclaw` and `crestodian` are reserved IDs and cannot be used as that middle folder name; see [Reserved agent IDs](/cli/agents#reserved-agent-ids).
+
 ### Single-agent mode (default)
 
 If you configure nothing, OpenClaw runs one agent named `main`, with the main session key `agent:main:main`.
