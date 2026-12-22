@@ -431,11 +431,11 @@ function installZalouserFixture() {
         },
       },
     };
-    const value = new sdk.API(
-      context,
-      new Proxy({}, { get: () => ["https://zalouser.example"] }),
-      [],
-    );
+    // API constructs a listener before the fixture can replace it. A valid
+    // synthetic URL admits construction without opening a WebSocket.
+    const value = new sdk.API(context, new Proxy({}, { get: () => ["https://zalouser.example"] }), [
+      "wss://zalouser.example/proof",
+    ]);
     const listener = new EventEmitter();
     listener.start = () => queueMicrotask(() => listener.emit("connected"));
     listener.stop = () => listener.removeAllListeners();

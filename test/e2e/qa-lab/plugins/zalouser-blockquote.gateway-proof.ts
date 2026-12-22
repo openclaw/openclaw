@@ -20,6 +20,7 @@ import { runtimeFiles, startZalouserFixture } from "./zalouser-sdk.fixture.mjs";
 const BASELINE = "e86434ea4002cdd7ff484a06811256e126fd0612";
 const BASELINE_TREE = "b49c00b19f31c943a79526f75a2b358a6c487455";
 const ACCOUNT = "default";
+const OBSERVER_PLUGIN_ID = "qa-zalouser-delivery-observer";
 // The explicit paragraph break survives the mock directive's outer trim. The
 // unchanged IR keeps two newlines; 28 quote levels clamp to wire style ind_50.
 const STRESS = "probe\n\n" + "   >".repeat(28) + "x";
@@ -140,10 +141,49 @@ type RpcResult = {
   acceptedAt?: number;
   terminal?: Record<string, unknown>;
   terminalAt?: number;
+  sessionKey?: string;
   promptSha256?: string;
   error?: string;
 };
 type Health = { start: number; end: number; ok: boolean; error?: string };
+
+async function writeDeliveryObserver(directory: string, baseUrl: string, token: string) {
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(
+    path.join(directory, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: OBSERVER_PLUGIN_ID,
+      activation: { onStartup: true },
+      configSchema: { type: "object", additionalProperties: false, properties: {} },
+    }),
+    { flag: "wx", mode: 0o600 },
+  );
+  // Observe the existing post-ACK hook; do not wrap or replace delivery itself.
+  await writeFile(
+    path.join(directory, "index.cjs"),
+    `module.exports = {
+    id: ${JSON.stringify(OBSERVER_PLUGIN_ID)},
+    register(api) {
+      api.on("message_sent", async (event, context) => {
+        if (context.channelId !== "zalouser") return;
+        const response = await fetch(${JSON.stringify(new URL("/witness", baseUrl).href)}, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-qa-token": ${JSON.stringify(token)} },
+          body: JSON.stringify({ phase: "gateway-message-sent", pid: process.pid,
+            threadId: require("node:worker_threads").threadId,
+            event: { success: event.success, messageId: event.messageId, runId: event.runId,
+              sessionKey: event.sessionKey, error: event.error, to: event.to },
+            context: { channelId: context.channelId, accountId: context.accountId,
+              runId: context.runId, sessionKey: context.sessionKey } }),
+          signal: AbortSignal.timeout(1000),
+        });
+        if (!response.ok) throw new Error("proof observer rejected the post-ACK event");
+      });
+    },
+  };`,
+    { flag: "wx", mode: 0o600 },
+  );
+}
 
 // An observation deadline is never a stopped-process receipt. Native owner.stop
 // supplies cancellation/settlement; expiry leaves a durable unknown outcome.
@@ -362,7 +402,7 @@ async function sample(
     timingKind: "instrumented synthetic provider/channel transport",
     timingCondition: "fresh Gateway warmed by one fixed readiness turn; fresh stress session",
     arrivalMetric: "real SDK request arrival at synthetic transport",
-    completionMetric: "successful agent.wait terminal after SDK send",
+    completionMetric: "later of agent terminal and matching post-ACK message_sent observation",
   };
   let mock: Awaited<ReturnType<typeof startQaMockOpenAiServer>> | undefined;
   let fixture: Awaited<ReturnType<typeof startZalouserFixture>> | undefined;
@@ -372,10 +412,34 @@ async function sample(
   let profileWriteSettled = false;
   let profileStarted = false;
   let work: Promise<void> | undefined;
+  let workSettled = false;
   let healthTask: Promise<void> | undefined;
   let observing = false;
   const health: Health[] = [];
   const errors: string[] = [];
+  const expectedDeliveries: Array<{ runId: string; sessionKey: string; messageId: string }> = [];
+  let servicesClosing = false;
+  let fixtureStop: Promise<void> | undefined;
+  let mockStop: Promise<void> | undefined;
+  const stopOwnedServices = () => {
+    servicesClosing = true;
+    if (fixture && !fixtureStop) {
+      fixtureStop = fixture.stop();
+      void fixtureStop.catch(() => {});
+    }
+    if (mock && !mockStop) {
+      mockStop = mock.stop();
+      void mockStop.catch(() => {});
+    }
+  };
+  const deliveryEvents = (runId: string) =>
+    fixture!.records.filter(
+      (entry: Observation) =>
+        entry.kind === "witness" &&
+        entry.data.phase === "gateway-message-sent" &&
+        isRecord(entry.data.event) &&
+        entry.data.event.runId === runId,
+    );
   const spawned: Array<{ kind: "gateway" | "cli"; pid: number; at: number }> = [];
   report.processes = spawned;
   const expiry = setTimeout(
@@ -394,12 +458,17 @@ async function sample(
     work = (async () => {
       mock = await startQaMockOpenAiServer();
       report.mockOrigin = mock.baseUrl;
+      if (servicesClosing) stopOwnedServices();
       stop.signal.throwIfAborted();
       fixture = await startZalouserFixture({
         upstreamBaseUrl: mock.baseUrl,
         deadlineMs: activeDeadline,
       });
       report.fixtureOrigin = fixture.baseUrl;
+      if (servicesClosing) stopOwnedServices();
+      stop.signal.throwIfAborted();
+      const observerDirectory = path.join(output, id + "-observer");
+      await writeDeliveryObserver(observerDirectory, fixture.baseUrl, fixture.token);
       stop.signal.throwIfAborted();
       const gateway = await owner.start({
         onProcessSpawn: (process) => {
@@ -420,6 +489,18 @@ async function sample(
               zalouser: { enabled: true, profile: ACCOUNT, dmPolicy: "open", allowFrom: ["*"] },
             },
           }),
+        },
+        mutateConfig: (config) => {
+          config.plugins = {
+            ...config.plugins,
+            allow: [...(config.plugins?.allow ?? []), OBSERVER_PLUGIN_ID],
+            load: {
+              ...config.plugins?.load,
+              paths: [...(config.plugins?.load?.paths ?? []), observerDirectory],
+            },
+            entries: { ...config.plugins?.entries, [OBSERVER_PLUGIN_ID]: { enabled: true } },
+          };
+          return config;
         },
         command: { executablePath: process.execPath, cwd: target.root, argsPrefix: [target.entry] },
         runtimePreloads: [fixtureUrl.href],
@@ -475,12 +556,13 @@ async function sample(
       async function deliver(text: string, label: string, observation: RpcResult) {
         const prompt = "Proof sample " + id + "-" + label + ". Reply exactly \x60" + text + "\x60.";
         observation.promptSha256 = hash(prompt);
+        observation.sessionKey = "agent:main:proof-" + id + "-" + label;
         fixture!.armModel(prompt, text);
         observation.accepted = object(
           await call(
             "agent",
             {
-              sessionKey: "agent:main:proof-" + id + "-" + label,
+              sessionKey: observation.sessionKey,
               message: prompt,
               deliver: true,
               replyChannel: "zalouser",
@@ -498,8 +580,42 @@ async function sample(
           await call("agent.wait", { runId, timeoutMs: 20_000 }, 25_000),
         );
         assert.equal(observation.terminal.status, "ok");
+        const delivery = object(observation.terminal.terminalDelivery);
+        assert.equal(delivery.status, "sent");
+        assert.equal(delivery.resultCount, 1);
         observation.terminalAt = performance.now();
         return observation.terminalAt;
+      }
+      async function confirmGatewayDelivery(
+        delivered: Observation,
+        observation: RpcResult,
+        deadline: number,
+      ) {
+        const expected = {
+          runId: string(observation.accepted?.runId),
+          sessionKey: string(observation.sessionKey),
+          messageId: string(delivered.data.receipt),
+        };
+        const confirmed = await fixture!.waitFor(
+          (entry: Observation) => deliveryEvents(expected.runId).includes(entry),
+          deadline,
+          stop.signal,
+        );
+        assert.equal(deliveryEvents(expected.runId).length, 1, "duplicate Gateway delivery events");
+        const event = object(confirmed.data.event);
+        const context = object(confirmed.data.context);
+        assert.equal(event.success, true);
+        assert.equal(event.error, undefined);
+        assert.equal(event.messageId, expected.messageId);
+        assert.equal(event.sessionKey, expected.sessionKey);
+        assert.equal(context.runId, expected.runId);
+        assert.equal(context.sessionKey, expected.sessionKey);
+        assert.equal(context.channelId, "zalouser");
+        assert.equal(context.accountId, ACCOUNT);
+        assert.equal(confirmed.data.pid, gateway.pid);
+        assert.equal(confirmed.data.threadId, 0);
+        expectedDeliveries.push(expected);
+        return confirmed;
       }
       const benignRpc: RpcResult = {};
       await deliver(BENIGN, "readiness", benignRpc);
@@ -516,6 +632,7 @@ async function sample(
         ver: 0,
       });
       validateWitness(benign.data.witness);
+      const benignConfirmed = await confirmGatewayDelivery(benign, benignRpc, activeDeadline);
       const benignModel = await fixture.waitFor(
         (entry: Observation) =>
           entry.kind === "model" && entry.data.promptSha256 === benignRpc.promptSha256,
@@ -528,6 +645,7 @@ async function sample(
         connected: true,
         agent: benignRpc,
         wireReceipt: benign.data.receipt,
+        gatewayDelivery: benignConfirmed,
         verifiedModelOutput: benignModel,
       };
       if (profiled) {
@@ -605,7 +723,10 @@ async function sample(
           report.wireReceipt = delivered.data.receipt;
           report.arrivalMs = replyMs;
           if (replyMs <= 2_000) {
-            turnEnd = await observeUntil(completion, deadline, "Gateway/SDK completion");
+            const terminalAt = await observeUntil(completion, deadline, "Gateway terminal");
+            const confirmed = await confirmGatewayDelivery(delivered, agent, deadline);
+            turnEnd = Math.max(terminalAt, confirmed.at);
+            report.gatewayDelivery = confirmed;
             const completionMs = turnEnd - forwarded.at;
             assert(completionMs >= 0, "Gateway terminal preceded the provider origin");
             if (completionMs <= 2_000) {
@@ -667,7 +788,7 @@ async function sample(
         (probe) => probe.start < replyWindowEnd && probe.end > forwarded.at,
       );
       report.healthObservation = {
-        scope: "agent-acceptance-received to terminal-received or censor observation",
+        scope: "agent-acceptance-received to confirmed delivery or censor observation",
         wholeTurn: {
           start: acceptedAt,
           end: turnEnd!,
@@ -684,7 +805,14 @@ async function sample(
         },
       };
     })();
-    void work.catch(() => {});
+    void work.then(
+      () => {
+        workSettled = true;
+      },
+      () => {
+        workSettled = true;
+      },
+    );
     await observeUntil(work, activeDeadline, "sample work");
   } catch (error) {
     errors.push(String(error));
@@ -787,7 +915,6 @@ async function sample(
       errors.push("Gateway cleanup unconfirmed: " + String(error));
     }
     if (nativeStopped) {
-      let joined = false;
       try {
         await observeUntil(
           Promise.allSettled([
@@ -800,20 +927,41 @@ async function sample(
           sampleDeadline,
           "work, acquisition, write and probe join",
         );
-        joined = true;
       } catch (error) {
         cleanupUnknown = true;
         errors.push("work join unconfirmed: " + String(error));
       }
-      if (joined)
-        for (const close of [() => fixture?.stop(), () => mock?.stop()]) {
-          try {
-            await observeUntil(Promise.resolve(close()), sampleDeadline, "fixture cleanup");
-          } catch (error) {
-            cleanupUnknown = true;
-            errors.push("fixture cleanup unconfirmed: " + String(error));
-          }
-        }
+    }
+    // A late acquisition sees servicesClosing and starts the same idempotent
+    // shutdown. Join our servers even when the native child's state is unknown.
+    stopOwnedServices();
+    try {
+      const settled = await observeUntil(
+        Promise.allSettled([
+          ...(fixtureStop ? [fixtureStop] : []),
+          ...(mockStop ? [mockStop] : []),
+        ]),
+        sampleDeadline,
+        "owned HTTP server cleanup",
+      );
+      for (const result of settled) {
+        if (result.status === "rejected") throw result.reason;
+      }
+      for (const expected of expectedDeliveries) {
+        assert.equal(
+          deliveryEvents(expected.runId).length,
+          1,
+          "late duplicate Gateway delivery event",
+        );
+      }
+      report.serviceCleanup = {
+        fixture: fixtureStop ? "closed" : "not-acquired",
+        mock: mockStop ? "closed" : "not-acquired",
+        lateAcquisitionPossible: !workSettled,
+      };
+    } catch (error) {
+      cleanupUnknown = true;
+      errors.push("owned HTTP cleanup unconfirmed: " + String(error));
     }
     report.cleanupUnknown = cleanupUnknown;
     report.resourceDisposition = cleanupUnknown
