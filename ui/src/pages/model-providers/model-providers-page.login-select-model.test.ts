@@ -75,6 +75,29 @@ it.each([
         expect(text(".model-setup-wizard__success-description")).toBe(
           "Example best is ready for your agent.",
         );
+        const starter = page.querySelector<HTMLButtonElement>("[data-login-start-chat]")!;
+        starter.focus();
+        expect(document.activeElement).toBe(starter);
+        laterCatalog.resolve({
+          models: [
+            localModel,
+            { provider: "example", id: "other", name: "Example other", available: true },
+            { provider: "example", id: "best", name: "Example best", available: true },
+          ],
+        });
+        await waitForSolid(() =>
+          expect(page.querySelector(".model-setup-wizard__success .model-picker")).not.toBeNull(),
+        );
+        expect(page.querySelector("[data-login-start-chat]")).toBe(starter);
+        expect(document.activeElement).toBe(starter);
+        expect(starter.textContent).toBe("Start a new chat with Example best");
+        starter.click();
+        await waitForSolid(() =>
+          expect(create).toHaveBeenCalledWith(
+            { agentId: "writer", model: "example/best" },
+            { signal: expect.any(AbortSignal) },
+          ),
+        );
       } else {
         await waitForSolid(() =>
           expect(text(".model-setup-wizard")).toContain("Example browser sign-in connected"),
