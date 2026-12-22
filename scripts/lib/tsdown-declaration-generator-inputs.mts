@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript/ast";
 import { API } from "typescript/sync";
+import { SANDBOX_DOC_PAGES } from "../../src/agents/sandbox-docs.ts";
 import { collectModuleReferencesFromSource } from "./guard-inventory-utils.mjs";
 import { resolveTsxImport } from "./local-check-runtime.mts";
 import { resolveInstalledNativeTypeScriptCompiler } from "./native-typescript.mts";
@@ -225,6 +226,7 @@ export function resolveTsdownDeclarationGeneratorInputs(
     ...[...files.entries()]
       .toSorted(([left], [right]) => left.localeCompare(right))
       .map(([, file]) => file),
+    ...SANDBOX_DOC_PAGES.map(({ file }) => file),
     ...STATE_SCHEMA_GENERATOR_INPUTS,
     ...resolveSqliteSchemaAssetInputs(root),
     ...resolveWorkerDeployGeneratorInputs(root),

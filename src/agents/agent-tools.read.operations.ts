@@ -1,6 +1,4 @@
-import { root } from "@openclaw/fs-safe/root";
 import { detectMime } from "@openclaw/media-core/mime";
-import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
@@ -15,37 +13,6 @@ type SandboxFileOperationsParams = {
   abortSignal?: AbortSignal;
   root: string;
   bridge: SandboxFsBridge;
-};
-
-const publicDocs = new Map(
-  [
-    "gateway/sandboxing",
-    "gateway/sandboxing/docker-backend",
-    "gateway/sandboxing/podman-backend",
-    "gateway/sandboxing/workspace-access",
-    "gateway/sandbox-vs-tool-policy-vs-elevated",
-    "gateway/configuration",
-    "gateway/configuration-reference",
-    "tools/index",
-  ].map((page) => [`openclaw-docs://${page}`, `docs/${page}.md`]),
-);
-
-export const sandboxDocs = {
-  resolvePath: (id: string) => id,
-  resolveQueueKey: (id: string) => id,
-  access: async () => undefined,
-  async readFile(id: string) {
-    if (id === "openclaw-docs://index") {
-      return Buffer.from(JSON.stringify([...publicDocs.keys()].map((path) => ({ path }))));
-    }
-    const page = publicDocs.get(id);
-    const dir = page && (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }));
-    if (!page || !dir) {
-      throw createFsAccessError("ENOENT", id);
-    }
-    const files = await root(dir);
-    return (await files.read(page, { symlinks: "reject", hardlinks: "reject" })).buffer;
-  },
 };
 
 export function createSandboxReadOperations(params: SandboxFileOperationsParams) {
