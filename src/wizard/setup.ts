@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -578,6 +579,9 @@ async function runSetupWizardOnce(
     secretInputMode: opts.secretInputMode,
     prompter,
   });
+  if (allowWorkspaceChange) {
+    await fs.mkdir(workspaceDir, { recursive: true });
+  }
   const { ensureOnboardingAgent } = await import("../commands/onboard-agent.js");
   const onboardingAgent = await ensureOnboardingAgent({
     config: gateway.nextConfig,

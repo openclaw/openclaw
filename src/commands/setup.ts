@@ -297,6 +297,11 @@ async function setupUnderOwner(
     }
   }
 
+  // Baseline never seeds starter files or runs git init: the bootstrap ritual needs a
+  // conversation to finish, so the first persistent conversation seeds the workspace.
+  const workspaceDir = resolveUserPath(workspace);
+  await fs.mkdir(workspaceDir, { recursive: true });
+
   if (plan.configChanged) {
     const { replaceConfigFile } = await import("../config/config.js");
     // Preserve inherited values in the candidate; explicit leaves become local overrides.
@@ -328,10 +333,6 @@ async function setupUnderOwner(
     );
   }
 
-  // Baseline never seeds starter files or runs git init: the bootstrap ritual needs a
-  // conversation to finish, so the first persistent conversation seeds the workspace.
-  const workspaceDir = resolveUserPath(workspace);
-  await fs.mkdir(workspaceDir, { recursive: true });
   if (!opts?.json) {
     runtime.log(
       `Workspace OK: ${displayPath(workspaceDir)} (${STARTER_FILES_NOTE[plan.starterFiles]})`,
