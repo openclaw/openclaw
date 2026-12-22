@@ -42,6 +42,7 @@ export function createProviderModelSelection(options: {
 }) {
   let models: ModelCatalogEntry[] = [];
   let choosing = false;
+  let requested = false;
   const label = () => t("modelSetup.nativeModels.choose");
   const select = (model: ModelCatalogEntry | undefined) => {
     options.setModel(model);
@@ -51,6 +52,10 @@ export function createProviderModelSelection(options: {
   return {
     get choosing() {
       return choosing;
+    },
+    /** The user opened the picker, so focus follows it. */
+    get requested() {
+      return requested;
     },
     updateCatalog(
       catalogModels: readonly ModelCatalogEntry[],
@@ -65,9 +70,11 @@ export function createProviderModelSelection(options: {
       const selected = options.getModel();
       if (authProviderId && !activating) {
         models = catalogModels.filter(available);
-        select(
-          selected ? models.find((model) => modelRef(model) === modelRef(selected)) : undefined,
-        );
+        const retained = selected && models.find((model) => modelRef(model) === modelRef(selected));
+        // The dialog already offers a chat with this model. Add the picker beside that
+        // button instead of swapping the button's action under the pointer.
+        choosing ||= Boolean(retained);
+        select(retained);
         return;
       }
       select(
@@ -84,6 +91,7 @@ export function createProviderModelSelection(options: {
     clear() {
       models = [];
       choosing = false;
+      requested = false;
     },
     action() {
       return models.length && !choosing
@@ -94,6 +102,7 @@ export function createProviderModelSelection(options: {
                 return;
               }
               choosing = true;
+              requested = true;
               select(models.find((model) => model.recommended) ?? models[0]);
             },
           }
