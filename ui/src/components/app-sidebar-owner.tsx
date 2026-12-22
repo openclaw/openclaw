@@ -428,7 +428,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   resetVisibleSessionLimit(sectionId: string): void {
-    const saved = this.sidebarSnapshot?.sections.find((section) => section.id === sectionId);
+    const snapshot = this.sidebarSnapshot;
+    const saved =
+      snapshot && !snapshot.grouping && sectionId === "ungrouped"
+        ? snapshot.sections.find((section) => section.id === sectionId)
+        : undefined;
     this.setVisibleSessionLimit(
       sectionId,
       saved?.collapsedVisibleRowCount || this.sessionPage(sectionId).initialLimit,
