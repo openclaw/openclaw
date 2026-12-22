@@ -19,6 +19,8 @@ export {
 
 const refreshErrorSnapshots = new WeakMap<Error, Error>();
 
+export class PreparedModelRuntimeCatalogSupersededError extends PreparedModelRuntimePublicationSupersededError {}
+
 function refreshErrorText(error: Error, field: "name" | "message" | "stack", fallback: string) {
   try {
     return String(error[field]);
@@ -37,6 +39,7 @@ export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
   // Never copy a plugin-defined prototype or capture another lazy stack of this build.
   const kind = [
     PreparedModelRuntimeInitialRunAdmissionError,
+    PreparedModelRuntimeCatalogSupersededError,
     PreparedModelRuntimePublicationSupersededError,
     PreparedModelRuntimeOwnerNotPublishedError,
     PreparedModelRuntimePluginGenerationRetiredError,

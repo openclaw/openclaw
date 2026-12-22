@@ -29,6 +29,7 @@ import {
   assertPreparedModelRuntimeInputCurrent,
   capturePreparedModelRuntimeRefreshError,
   isPreparedModelRuntimePluginLifecycleFailure,
+  PreparedModelRuntimeCatalogSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
@@ -567,7 +568,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       return;
     }
     if (captureRemoteModelCatalogStartupSnapshot() !== catalogGeneration) {
-      throw new PreparedModelRuntimePublicationSupersededError(
+      throw new PreparedModelRuntimeCatalogSupersededError(
         "Accepted model catalog changed during runtime preparation",
       );
     }

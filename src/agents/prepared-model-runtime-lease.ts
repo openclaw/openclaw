@@ -15,7 +15,10 @@ import {
   runOutsidePreparedModelRuntimePluginGenerationScope,
 } from "./prepared-model-runtime-generation-scope.js";
 import { capturePreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
-import { isPreparedModelRuntimeMissingOwnerError } from "./prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimeCatalogSupersededError,
+} from "./prepared-model-runtime.errors.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
@@ -154,7 +157,8 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       // Explicit and inherited pins belong to admitted work, including nested completions.
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
-        provenance !== "run" ||
+        (provenance === "ephemeral" &&
+          !(error instanceof PreparedModelRuntimeCatalogSupersededError)) ||
         options.pluginGeneration ||
         getPreparedModelRuntimePluginGeneration()
       ) {
@@ -162,6 +166,9 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       }
       assertAdmission();
       if (attempt === 1) {
+        if (provenance === "ephemeral") {
+          throw error;
+        }
         throw new PreparedModelRuntimePublicationSupersededError(
           "Model runtime changed during both preparation attempts; retry the request",
           { cause: error },
