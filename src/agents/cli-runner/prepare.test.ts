@@ -15,6 +15,7 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
@@ -39,8 +40,10 @@ import {
 } from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import type { resolveMcpLoopbackScopedTools as resolveLoopbackTools } from "../../gateway/mcp-http.runtime.js";
+import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
 import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
   CliBackendExecuteV2,
@@ -87,6 +90,7 @@ import {
   withTestRunAdmission,
   wrapRunWithTestPreparedAdmission,
 } from "../admitted-run-context.test-support.js";
+import { markAgentToolExecutionUnavailable } from "../agent-tool-availability.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
@@ -3039,19 +3043,21 @@ describe("prepareCliRunContext", () => {
   it.each([
     {
       name: "materializes exact availability when the caller did not provide it",
+      readExecutable: true,
       cliToolAvailability: undefined,
       hookToolsAllow: ["read"],
       projectedToolNames: ["read", "message"],
     },
     {
       name: "keeps existing CLI availability as the upper bound",
+      readExecutable: false,
       cliToolAvailability: { native: [], openClaw: ["read", "message"] },
       hookToolsAllow: ["read", "write"],
       projectedToolNames: ["read", "message", "write"],
     },
   ])(
     "applies before_prompt_build tool filtering before CLI guidance and submission: $name",
-    async ({ cliToolAvailability, hookToolsAllow, projectedToolNames }) => {
+    async ({ cliToolAvailability, hookToolsAllow, projectedToolNames, readExecutable }) => {
       const prepareExecution = vi.fn(async () => ({ toolAvailabilityEnforced: true as const }));
       const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
       const hookRunner = {
@@ -3069,16 +3075,19 @@ describe("prepareCliRunContext", () => {
         prepareExecution,
         config: createJsonlStdinBackendConfig("claude"),
       });
+      const projectedTools = projectedToolNames.map((name) =>
+        name === "read" && !readExecutable ? markAgentToolExecutionUnavailable({ name }) : { name },
+      );
       setCliRunnerPrepareTestDeps({
         getActiveMcpLoopbackRuntime: vi.fn(createLoopbackRuntime),
         mintMcpLoopbackClientGrant,
         resolveMcpLoopbackPolicyTools: vi.fn(() => ({
           agentId: "main",
-          tools: projectedToolNames.map((name) => ({ name })),
+          tools: projectedTools,
         })),
         resolveMcpLoopbackScopedTools: vi.fn(() => ({
           agentId: "main",
-          tools: projectedToolNames.map((name) => ({ name })),
+          tools: projectedTools,
         })),
       });
       const finalizePromptForResolvedTools = vi.fn(
@@ -3107,6 +3116,7 @@ describe("prepareCliRunContext", () => {
       );
       expect(mintMcpLoopbackClientGrant.mock.calls[0]?.[0]?.context.toolsAllow).toEqual(["read"]);
       expect(context.systemPromptReport.tools.entries.map((entry) => entry.name)).toEqual(["read"]);
+      expect(context.toolNames).toEqual(readExecutable ? ["read"] : []);
       expect(finalizePromptForResolvedTools).toHaveBeenCalledWith({
         prompt: "latest ask",
         messageToolAvailable: false,
@@ -3593,16 +3603,40 @@ describe("prepareCliRunContext", () => {
     expect(inputs.at(-1)).not.toContain("account A private history");
   });
 
-  it("carries uncompacted fork history into a fresh CLI without replaying native resumes", async () => {
+  it.each(["direct", "spawned"])("keeps a stopped first turn's PNG in a %s fork", async (kind) => {
     const { dir, sessionTarget } = fixture.session;
     const parent = SessionManager.open(sessionTarget, dir);
-    await parent.appendMessageAsync(makeUserMessage("Remember the code AMBER-HERON-731.", 1));
+    const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+    const saved = await saveMediaBuffer(png, "image/png");
+    const screenshot = {
+      ...makeUserMessage("Remember the code AMBER-HERON-731.", 1),
+      idempotencyKey: "first:user",
+      __openclaw: {
+        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    };
+    await parent.appendMessageAsync(screenshot);
+    const partial = await appendInjectedAssistantMessageToTranscript({
+      ...sessionTarget,
+      message: "The card shows",
+      abortMeta: { aborted: true, origin: "rpc", runId: "first" },
+    });
+    expect(partial.ok).toBe(true);
     const prompt = "What code did I give you earlier?";
     const ordinary = await fixture.prepare({ sessionKey: sessionTarget.sessionKey, prompt });
     expect(ordinary.openClawHistoryPrompt).toBeUndefined();
 
     const sessionKey = "agent:main:subagent:fork-history";
+    const forkRequesterUserEntryId =
+      kind === "spawned"
+        ? await SessionManager.appendMessageToTranscriptAsync(
+            sessionTarget,
+            makeUserMessage("Spawn a fork to read the code.", 2),
+          )
+        : undefined;
     const fork = await forkSessionEntryFromParent({
+      entryPatch: { forked: { forkRequesterUserEntryId } },
       agentId: sessionTarget.agentId,
       fallbackEntry: { sessionId: "", updatedAt: 2 },
       storePath: sessionTarget.storePath,
@@ -3631,6 +3665,17 @@ describe("prepareCliRunContext", () => {
 
     const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
     expect(resumed.openClawHistoryPrompt).toBeUndefined();
+
+    setCliBackendForPrepareTest({
+      prepareExecution: async () => ({ executeV2: vi.fn<CliBackendExecuteV2>() }),
+    });
+    const claude = await fixture.prepare({
+      ...child,
+      provider: "claude-cli",
+      model: "opus",
+      userTurnTranscriptRecorder: recorder,
+    });
+    expect(claude.forkImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
   });
 
   it("does not replay the already-admitted current user turn during fresh CLI recovery", async () => {

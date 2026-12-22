@@ -487,11 +487,15 @@ export function buildExternalRunFailureReply(
   };
 }
 
-export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(payload: T): T {
+export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(
+  payload: T,
+  generic = false,
+): T {
   payload.isError = true;
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
     runFailureReply: true,
+    ...(generic && payload.text ? { genericRunFailure: true as const } : {}),
   });
 }
 
@@ -534,13 +538,16 @@ export function buildTerminalAgentRunFailureReplyPayload(params: {
   replyExpectation: ReplyExpectation;
   visibleReplyDelivered: boolean;
 }): ReplyPayload {
-  return markAgentRunFailureReplyPayload({
-    text: resolveAgentRunFailureText({
-      ...params,
-      text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
-      isGenericRunnerFailure: true,
-    }),
-  });
+  return markAgentRunFailureReplyPayload(
+    {
+      text: resolveAgentRunFailureText({
+        ...params,
+        text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+        isGenericRunnerFailure: true,
+      }),
+    },
+    true,
+  );
 }
 
 export function shouldAppendRefusalToMediaOnlyReply(
@@ -567,6 +574,9 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
   run: Parameters<typeof shouldDeliverMissingReplyNotice>[0];
   visibleReplyDelivered: () => Promise<boolean>;
 }): Promise<ReplyPayload | undefined> {
+  if (params.result.meta?.suppressErrorNotice === true) {
+    return undefined;
+  }
   const terminalError = params.result.meta?.error;
   const missingReplyNotice =
     terminalError?.kind === "incomplete_turn" &&

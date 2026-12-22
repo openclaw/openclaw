@@ -5,6 +5,7 @@ import { measureAgentStartup } from "../agents/startup-timing.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import { shouldShowDebugDetails } from "../cli/failure-output.js";
+import { withSqliteAuthReaderReuse } from "../infra/sqlite-readonly-worker-context.js";
 import {
   startOneShotDiagnosticsExporters,
   type OneShotDiagnosticsHandle,
@@ -80,7 +81,7 @@ export async function runLocalAgentCliTurn(
   opts: EmbeddedAgentCommandOpts & { abortSignal: AbortSignal },
   runtime: RuntimeEnv,
 ) {
-  const runTurn = async () => await runEmbeddedAgentCommand(opts, runtime);
+  const runTurn = () => withSqliteAuthReaderReuse(() => runEmbeddedAgentCommand(opts, runtime));
   const startedAt = Date.now();
   const [
     { onAgentEvent },

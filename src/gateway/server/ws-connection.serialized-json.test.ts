@@ -465,3 +465,131 @@ it("shares broadcast compression by audience and window and packs small outputs"
     );
   }
 });
+
+it("deflates the shared prefix once per window across clients when all segments are under threshold", async () => {
+  const peers: Array<Awaited<ReturnType<typeof connectTransport>>> = [];
+  for (let index = 0; index < 8; index++) {
+    peers.push(await connectTransport({ serverMaxWindowBits: index % 2 === 0 ? 15 : 10 }));
+  }
+  const prefix = Buffer.from('{"type":"event","event":"sessions.changed"');
+  const envelope = Buffer.from(
+    `,"payload":{"reason":"activity-summary","note":"${"a".repeat(620)}",`,
+  );
+  const session = Buffer.from(
+    `"session":{"key":"agent:main:global","label":"${"b".repeat(620)}"}}`,
+  );
+  expect(prefix.byteLength).toBeLessThan(GATEWAY_PER_MESSAGE_DEFLATE.threshold);
+  expect(envelope.byteLength).toBeLessThan(GATEWAY_PER_MESSAGE_DEFLATE.threshold);
+  expect(session.byteLength).toBeLessThan(GATEWAY_PER_MESSAGE_DEFLATE.threshold);
+  const frames = peers.map(
+    (_, index) =>
+      new SerializedGatewayFrame(
+        [
+          prefix,
+          envelope,
+          session,
+          Buffer.from(`,"seq":${index + 1},"recipientProfileId":"user-${index}"}`),
+        ],
+        true,
+      ),
+  );
+  expect(frames[0]!.byteLength).toBeGreaterThanOrEqual(GATEWAY_PER_MESSAGE_DEFLATE.threshold);
+  expect(frames[0]!.byteLength).toBeLessThan(2048);
+
+  const probe = createDeflateRaw();
+  const handle = Object.getPrototypeOf(Reflect.get(probe, "_handle")) as {
+    writeSync: (...args: unknown[]) => void;
+  };
+  probe.close();
+  using deflates = vi.spyOn(handle, "writeSync");
+  const compressedPrefixes = new Map<number, Uint8Array>();
+
+  const received = await Promise.all(
+    peers.map(async ({ peer, codec, transport }, index) => {
+      using compressSpy = vi.spyOn(codec, "compress");
+      const message = once(peer, "message");
+      await send(transport, frames[index]!);
+      const [data, binary] = await message;
+      expect(binary).toBe(false);
+      const encoded = compressSpy.mock.results[0]?.value;
+      expect(encoded).toBeInstanceOf(SerializedGatewayFrame);
+      const windowBits = index % 2 === 0 ? 15 : 10;
+      const firstSegment = (encoded as SerializedGatewayFrame).segments[0]!;
+      if (compressedPrefixes.has(windowBits)) {
+        expect(firstSegment).toBe(compressedPrefixes.get(windowBits));
+      } else {
+        compressedPrefixes.set(windowBits, firstSegment);
+      }
+      return rawDataToString(data);
+    }),
+  );
+
+  for (const [index, text] of received.entries()) {
+    expect(text).toBe(frames[index]!.toString());
+  }
+  const largeDeflateCalls = deflates.mock.calls.filter(
+    (call) => typeof call[3] === "number" && call[3] >= GATEWAY_PER_MESSAGE_DEFLATE.threshold,
+  );
+  expect(largeDeflateCalls).toHaveLength(2);
+});
+
+it("keeps single-call whole-frame deflate for non-shared RPC responses and single-recipient broadcasts", async () => {
+  const { peer, transport } = await connectTransport({ serverMaxWindowBits: 15 });
+  const probe = createDeflateRaw();
+  const handle = Object.getPrototypeOf(Reflect.get(probe, "_handle")) as {
+    writeSync: (...args: unknown[]) => void;
+  };
+  probe.close();
+  using deflates = vi.spyOn(handle, "writeSync");
+
+  // 1. Serialized RPC response with <1024B payload segment + envelope totaling >=1024B
+  const rpcPayload = new SerializedJsonPayload({ value: "x".repeat(980) });
+  const rpcFrame = serializeGatewayFrame({
+    type: "res",
+    id: "req-1234567890-padding-to-cross-1024-bytes",
+    ok: true,
+    payload: rpcPayload,
+  });
+  expect(rpcFrame).toBeInstanceOf(SerializedGatewayFrame);
+  expect((rpcFrame as SerializedGatewayFrame).byteLength).toBeGreaterThanOrEqual(
+    GATEWAY_PER_MESSAGE_DEFLATE.threshold,
+  );
+  expect(
+    (rpcFrame as SerializedGatewayFrame).segments.every(
+      (segment) => segment.byteLength < GATEWAY_PER_MESSAGE_DEFLATE.threshold,
+    ),
+  ).toBe(true);
+  const rpcReceived = once(peer, "message");
+  await send(transport, rpcFrame as SerializedGatewayFrame);
+  expect(rawDataToString((await rpcReceived)[0])).toBe(rpcFrame.toString());
+  expect(deflates).toHaveBeenCalledTimes(1);
+
+  // 2. Single-recipient broadcast with <1024B payload segment totaling >=1024B
+  deflates.mockClear();
+  const clients = new GatewayClientRegistry([
+    {
+      connId: "solo",
+      preparedRecipientProfileId: "solo-user-profile-id-padding",
+      socket: transport,
+      usesSharedGatewayAuth: false,
+      connect: {
+        minProtocol: 3,
+        maxProtocol: 3,
+        client: { id: "openclaw-control-ui", version: "test", platform: "web", mode: "ui" },
+        role: "operator",
+        scopes: ["operator.admin"],
+      },
+    },
+  ]);
+  const { broadcastToConnIds } = createGatewayBroadcaster({ clients });
+  const soloReceived = once(peer, "message");
+  broadcastToConnIds("tick", { note: "y".repeat(980) }, new Set(["solo"]));
+  const [soloData] = await soloReceived;
+  expect(JSON.parse(rawDataToString(soloData))).toMatchObject({
+    type: "event",
+    event: "tick",
+    payload: { note: "y".repeat(980) },
+    seq: 1,
+  });
+  expect(deflates).toHaveBeenCalledTimes(1);
+});

@@ -2,6 +2,7 @@ import { createMemo, createSignal, onSettled, useContext } from "solid-js";
 import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
 import { createResizeObserver } from "../lib/reactive/observers.ts";
 import { createPendingFocus } from "../lib/reactive/pending-focus.ts";
+import { trackSidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { visibleSessionChildren, type SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
@@ -19,13 +20,17 @@ export function createSidebarSessionWindow(
   const [rowFloor, setRowFloor] = createSignal(scroll?.rowFloor() ?? 32);
   const [focusedKey, setFocusedKey] = createSignal<string>();
   const [view, setView] = createSignal<{ items: WindowItem[]; height: number }>();
-  const retained = (row: SidebarRecentSession, focused: string | undefined): boolean =>
-    row.visuallyActive ||
+  const retained = (
+    row: SidebarRecentSession,
+    focused: string | undefined,
+    highlighted: string | null,
+  ): boolean =>
+    row.key === highlighted ||
     row.key === focused ||
     host().selectedSessionKeys.has(row.key) ||
     host().sessionOrganizer.draggingSessionKey === row.key ||
     host().sidebarMenus.sessionMenu?.session.key === row.key ||
-    row.children.some((child) => retained(child, focused));
+    row.children.some((child) => retained(child, focused, highlighted));
   const describe = (
     row: SidebarRecentSession,
   ): { height: number; signature: GeometrySignature } => {
@@ -37,6 +42,7 @@ export function createSidebarSessionWindow(
       return { height: ownHeight, signature: [preview] };
     }
     const children = visibleSessionChildren({
+      route: () => trackSidebarRouteSelection(host()),
       session: row,
       fullyShown: host().isSessionChildrenFullyShown(row.key),
     }).map(describe);
@@ -54,6 +60,7 @@ export function createSidebarSessionWindow(
   const inputs = createMemo(() => {
     const source = enabled() ? rows() : [];
     const focusedIndex = source.findIndex((row) => row.key === focusedKey());
+    const { highlightedKey } = trackSidebarRouteSelection(host());
     return source.map((row, index) => {
       const description = describe(row);
       return {
@@ -61,7 +68,8 @@ export function createSidebarSessionWindow(
         height: description.height,
         signature: JSON.stringify(description.signature),
         retained:
-          retained(row, focusedKey()) || (focusedIndex >= 0 && Math.abs(index - focusedIndex) <= 1),
+          retained(row, focusedKey(), highlightedKey) ||
+          (focusedIndex >= 0 && Math.abs(index - focusedIndex) <= 1),
       };
     });
   });
@@ -109,6 +117,7 @@ export function createSidebarSessionWindow(
     const top = offset - margin;
     const first = positions.findIndex((item) => item.top + item.height > top);
     const beyond = positions.findIndex((item) => item.top >= top + viewportHeight);
+    const { highlightedKey } = host().sidebarRouteSelection();
     const start = first < 0 ? positions.length : Math.max(0, first - 2);
     const end =
       beyond < 0 ? positions.length : beyond === 0 ? 0 : Math.min(positions.length, beyond + 2);
@@ -116,7 +125,7 @@ export function createSidebarSessionWindow(
       (item, index) =>
         (index >= start && index < end) ||
         current[index]!.retained ||
-        retained(item.row, focusedKey()),
+        retained(item.row, focusedKey(), highlightedKey),
     );
   };
   const publish = () => {

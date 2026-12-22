@@ -9,7 +9,7 @@ import { buildCliMcpGrantContext } from "../../agents/cli-runner/mcp-grant-conte
 import { admitCliRunParams } from "../../agents/cli-runner/run-admission.js";
 import { prepareCliRunTerminalReply } from "../../agents/cli-runner/terminal-reply.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import {
   installSessionPlacementAdmissionProvider,
   type SessionPlacementAdmissionProvider,
@@ -301,7 +301,7 @@ it.each([
   state.runCliAgentMock.mockResolvedValueOnce(
     rejected
       ? cliResult(
-          GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+          LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
           settledBinding.sessionId,
           kind !== "rejected-clear",
         )
@@ -431,7 +431,7 @@ it.each(["ordinary", "rejected-clear", "room-event"] as const)(
       turn.followupRun.currentInboundEventKind = "room_event";
     }
     const candidate = cliResult(
-      kind === "rejected-clear" ? GENERIC_EXTERNAL_RUN_FAILURE_TEXT : "Captured reply",
+      kind === "rejected-clear" ? LEGACY_EXTERNAL_RUN_FAILURE_TEXT : "Captured reply",
       "replacement-native-session",
       kind !== "rejected-clear",
     );

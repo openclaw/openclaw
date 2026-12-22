@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { HOME_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
@@ -47,6 +48,8 @@ async function expectSidebar(page: Page, state: "open" | "collapsed") {
 
 async function resize(page: Page, width: number) {
   await page.setViewportSize({ width, height: HEIGHT });
+  // Let resize observers consume this width before another resize can replace it.
+  await twoFrames(page);
 }
 
 const composerWidth = (page: Page) =>

@@ -63,6 +63,7 @@ function refreshChatEventHistory(
 ): void {
   void loadChatHistory(state, {
     deferBranches: !presented,
+    reconcileBeforeSend: true,
     ...(supersedeInFlight ? { supersedeInFlight } : {}),
   });
 }
