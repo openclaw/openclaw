@@ -6,13 +6,18 @@ import {
   resolveChatSendSessionKey,
   resolveRequestedSessionAgentId,
 } from "../session-request-agent.js";
-import { sessionTitleRequests } from "../session-title-state.js";
 import { respondError } from "./response.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
+export type ChatSendStorage = {
+  release(): void;
+  retain(): void;
+  trackTitle(work: Promise<unknown>): void;
+};
+
 export async function runChatSendWithStorage(
   handlerOptions: GatewayRequestHandlerOptions,
-  run: (storage?: { release(): void; retain(sessionId: string): void }) => Promise<void>,
+  run: (storage?: ChatSendStorage) => Promise<void>,
 ): Promise<void> {
   const rawKey = handlerOptions.params.sessionKey;
   if (typeof rawKey !== "string" || !isIncognitoSessionKey(rawKey)) {
@@ -29,7 +34,8 @@ export async function runChatSendWithStorage(
     return;
   }
   let active = true;
-  let retainedSessionId: string | undefined;
+  let retained = false;
+  let title: Promise<unknown> | undefined;
   const assertCurrent = () => {
     if (!active) {
       throw new Error("Chat session storage admission ended");
@@ -65,13 +71,6 @@ export async function runChatSendWithStorage(
     });
   };
   const release = () => {
-    const title =
-      retainedSessionId &&
-      sessionTitleRequests.get({
-        sessionId: retainedSessionId,
-        sessionKey: binding.actor.target.sessionKey,
-        storePath: binding.path,
-      });
     if (title) {
       void title.then(close, close);
     } else {
@@ -82,13 +81,16 @@ export async function runChatSendWithStorage(
     await runWithSessionActorStorage(binding, () =>
       run({
         release,
-        retain(sessionId) {
-          retainedSessionId = sessionId;
+        retain() {
+          retained = true;
+        },
+        trackTitle(work) {
+          title = work;
         },
       }),
     );
   } finally {
-    if (!retainedSessionId) {
+    if (!retained) {
       release();
     }
   }

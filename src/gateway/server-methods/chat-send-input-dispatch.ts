@@ -66,6 +66,7 @@ import {
 } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
+import type { ChatSendStorage } from "./chat-send-storage.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import { createChatSendPendingInputAdmission } from "./chat-send-work-admission.js";
 import { prepareChatSendAckTiming } from "./chat-server-timing.js";
@@ -82,7 +83,7 @@ export async function handleChatSendWithStorage(
   onAdmissionOwned?: () => Promise<boolean>,
   externalAuthorityAdmission?: ChatSendExternalAuthorityAdmission,
   options?: ChatSendInternalOptions,
-  storage?: { release(): void; retain(sessionId: string): void },
+  storage?: ChatSendStorage,
 ): Promise<void> {
   const { req, respond, context, client, hasCurrentClientAuthority, sessionMutationCommitGuard } =
     handlerOptions;
@@ -113,7 +114,7 @@ export async function handleChatSendWithStorage(
     releaseSessionAuthorization?.();
     return;
   }
-  storage?.retain(setup.admission.admittedSessionId);
+  storage?.retain();
   const { request, session, admission } = setup;
   const requestAuthority = readGatewayRequestMutationAuthority(handlerOptions);
   admission.setPendingInputCleanup(() => releaseSessionAuthorization?.());
@@ -717,6 +718,7 @@ export async function handleChatSendWithStorage(
         chatSendTiming,
       },
       turn: preparedUserTurn,
+      trackTitle: storage?.trackTitle,
       userTurn: {
         ...userTurn,
         persist: persistGatewayUserTurnTranscript,

@@ -16,6 +16,7 @@ import {
 } from "./dashboard-session-title.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { runChatSendWithStorage } from "./server-methods/chat-send-storage.js";
+import { sessionTitleRequests } from "./session-title-state.js";
 
 const generate = vi.hoisted(() => vi.fn());
 // mock-isolation: Supply inference results without loading model runtimes; title persistence uses the real memory actor.
@@ -91,34 +92,51 @@ it("keeps a user title saved while automatic title inference is running", async 
   }
 });
 
-it("retains incognito storage through naming after chat dispatch releases its actor", async () => {
-  const target = await fixture();
-  const entered = createDeferred();
-  const resume = createDeferred<string>();
-  generate.mockImplementation(() => {
-    entered.resolve();
-    return resume.promise;
-  });
-  vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
-  const params = { sessionKey: target.scope.sessionKey };
-  let pending: Promise<boolean> | undefined;
-  await runChatSendWithStorage(
-    {
-      req: { type: "req", id: "title", method: "chat.send", params },
-      params,
-      client: null,
-      respond: vi.fn(),
-      context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
-      isWebchatConnect: () => true,
-    },
-    async (storage) => {
-      storage?.retain("title");
-      pending = target.generate(Promise.resolve("Plan a workspace layout"));
-      await awaitGateBeforeSettlement(entered.promise, pending, "title inference was skipped");
-      storage?.release();
-    },
-  );
-  resume.resolve("Workspace layout");
-  expect(await pending).toBe(true);
-  expect(target.title()).toBe("Workspace layout");
-});
+it.each([false, true])(
+  "retains incognito storage through naming after dispatch cleanup (joined: %s)",
+  async (joined) => {
+    const target = await fixture();
+    const entered = createDeferred();
+    const resume = createDeferred<string>();
+    generate.mockImplementation(() => {
+      entered.resolve();
+      return resume.promise;
+    });
+    vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+    const params = { sessionKey: target.scope.sessionKey };
+    let pending: Promise<boolean> | undefined;
+    await runChatSendWithStorage(
+      {
+        req: { type: "req", id: "title", method: "chat.send", params },
+        params,
+        client: null,
+        respond: vi.fn(),
+        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        isWebchatConnect: () => true,
+      },
+      async (storage) => {
+        storage?.retain();
+        const prior = createDeferred<boolean>();
+        if (joined) {
+          void sessionTitleRequests.run(
+            { ...target.scope, sessionId: "title" },
+            () => prior.promise,
+          );
+        }
+        pending = target.generate(Promise.resolve("Plan a workspace layout"));
+        storage?.trackTitle(pending);
+        if (joined) {
+          storage?.release();
+          prior.resolve(false);
+        }
+        await awaitGateBeforeSettlement(entered.promise, pending, "title inference was skipped");
+        if (!joined) {
+          storage?.release();
+        }
+      },
+    );
+    resume.resolve("Workspace layout");
+    expect(await pending).toBe(true);
+    expect(target.title()).toBe("Workspace layout");
+  },
+);

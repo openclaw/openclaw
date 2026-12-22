@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectChatWorkContextForDisplay } from "../chat/work-context.js";
 import {
   readSessionTranscriptBoundedMessageTailPage,
   readSessionTranscriptMessageEventPage,
@@ -76,7 +77,7 @@ function findFirstTitleUserText(
 ): string | null {
   for (const entry of entries) {
     const message = sqliteMessageEventWithSeq(entry);
-    const projected = projectSessionDisplayMessage(message, {
+    const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
       maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
     });
     if (

@@ -338,7 +338,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  const titleScope = { agentId, cfg, context, sessionKey };
+  const titleScope = { agentId, cfg, context, sessionKey, trackTitle: params.trackTitle };
   const titleInput = userTurn.titleInput;
   if (titleInput) {
     void titleInput.then(({ anchor, message }) => {

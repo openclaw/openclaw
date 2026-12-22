@@ -24,6 +24,7 @@ import { emitSessionTitleChanged } from "./session-change-event.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type DashboardSessionTitleRequest = {
+  trackTitle?: (work: Promise<unknown>) => void;
   admittedSessionId: string;
   agentId: string;
   cfg: OpenClawConfig;
@@ -122,7 +123,7 @@ export function scheduleChatDashboardSessionTitle(
     isThinTitleOpening(stripInboundMetadata(params.request.rawMessage))
       ? retryAfter?.then(openingReplyText)
       : undefined;
-  void runWithGatewayIndependentRootWorkContinuation(async () => {
+  const work = runWithGatewayIndependentRootWorkContinuation(async () => {
     await maybeGenerateDashboardSessionTitle({
       cfg: params.cfg,
       agentId: params.agentId,
@@ -149,4 +150,5 @@ export function scheduleChatDashboardSessionTitle(
       `dashboard session title generation failed: ${formatForLog(err)}`,
     );
   });
+  params.trackTitle?.(work);
 }
