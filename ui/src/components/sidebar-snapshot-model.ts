@@ -133,26 +133,28 @@ export function snapshotSections(
   collapsedSections: ReadonlySet<string>,
   presentation?: Parameters<typeof snapshotSessions>[1],
 ) {
-  const sections = source.flatMap(({ hiddenIncognitoCount = 0, ...section }) => {
-    const rows = snapshotSessions(section.rows, presentation);
-    if (section.rows.length > 0 && rows.length === 0) {
-      return [];
-    }
-    return [
-      {
-        ...section,
-        totalRowCount:
-          section.totalRowCount - hiddenIncognitoCount - (section.rows.length - rows.length),
-        rows,
-        ...(rows.length !== section.rows.length
-          ? {
-              visibleRowCount: Math.min(section.visibleRowCount, rows.length),
-              collapsedVisibleRowCount: Math.min(section.collapsedVisibleRowCount, rows.length),
-            }
-          : {}),
-      },
-    ];
-  });
+  const sections = source.flatMap(
+    ({ hiddenIncognitoCount = 0, collapsedRunning: _running, ...section }) => {
+      const rows = snapshotSessions(section.rows, presentation);
+      if (section.rows.length > 0 && rows.length === 0) {
+        return [];
+      }
+      return [
+        {
+          ...section,
+          totalRowCount:
+            section.totalRowCount - hiddenIncognitoCount - (section.rows.length - rows.length),
+          rows,
+          ...(rows.length !== section.rows.length
+            ? {
+                visibleRowCount: Math.min(section.visibleRowCount, rows.length),
+                collapsedVisibleRowCount: Math.min(section.collapsedVisibleRowCount, rows.length),
+              }
+            : {}),
+        },
+      ];
+    },
+  );
   const retained = new Set<string>(sections.map((section) => section.id));
   return {
     sections,
