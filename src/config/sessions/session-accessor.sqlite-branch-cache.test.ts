@@ -3,12 +3,12 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { estimateRetainedDataSize } from "../../infra/retained-data-size.js";
 import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
 
-vi.mock("../../infra/sqlite-database-admission.js", () => ({
+vi.mock("../../infra/sqlite-database-admission.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/sqlite-database-admission.js")>()),
   readSqliteDatabaseWriteTokenForPath: () => "write",
   readSqliteDatabaseScopedWriteTokenForPath: () => "scope",
   sqliteSessionIdWriteScope: (id: string) => id,
 }));
-vi.mock("./store-entry.js", () => ({ collectSessionEntryLookupKeys: (key: string) => [key] }));
 
 beforeEach(() => {
   vi.resetModules();
