@@ -93,6 +93,7 @@ Press Esc to return to the composer. The question stays pending; `/question` reo
 | Shift+Enter or Ctrl+J | Insert a new line                                                                                                   |
 | Ctrl+V or Alt+V       | Paste an image from the clipboard                                                                                   |
 | Backspace             | On an empty prompt, remove the last attached image                                                                  |
+| Up                    | After an interrupted send, restore the earlier message and images in an empty draft                                 |
 | Esc                   | Collapse an open question, or stop the active run and the subagents it started. `/stop` also stops older subagents. |
 | Ctrl+C                | Clear the input; press twice to exit                                                                                |
 | Ctrl+D                | Exit                                                                                                                |
