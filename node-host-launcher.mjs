@@ -18,7 +18,7 @@ import fs, {
 import { Socket } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveOpenClawCliInvocation } from "./cli-invocation.mjs";
+import { isStandaloneRuntimeExecutable, resolveOpenClawCliInvocation } from "./cli-invocation.mjs";
 
 const CHILD_ARGUMENT = "--openclaw-node-host-child";
 const MANAGED_CHILD_ARGUMENT = "--openclaw-node-host-managed-child";
@@ -576,7 +576,8 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
       let readyKillTimer;
       const result = await new Promise((resolve, reject) => {
         const childInvocation = resolveOpenClawCliInvocation({
-          entryPath: selected.entryPath,
+          entryPath:
+            !selected.runtimeRoot && isStandaloneRuntimeExecutable() ? null : selected.entryPath,
           execArgv: childExecArgv,
           args: [...childArguments, ...restartArgs],
         });

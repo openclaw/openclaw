@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -127,3 +128,51 @@ it("uses renamed manifests and rejects unrelated or invalid runtime metadata", (
   write({ ...manifest, executable: { ...manifest.executable, path: "../outside" } });
   invalid(() => cli.readStandaloneRuntimeManifestForRoot(runtime));
 });
+
+it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1")(
+  "respawns a compiled node host without treating its embedded entry as another installation",
+  () => {
+    const root = tempDirs.make("node-host-standalone-");
+    const entry = path.join(root, "entry.mjs");
+    const binary = path.join(root, process.platform === "win32" ? "standalone.exe" : "standalone");
+    fs.mkdirSync(path.join(root, "dist"));
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      '{"name":"openclaw","version":"2026.12.22","type":"module"}',
+    );
+    fs.writeFileSync(
+      path.join(root, "dist", "node-host-launcher-bootstrap.js"),
+      `
+      export const resolveNodeHostLauncherStateDir = () => process.cwd();
+      export const resolveOpenClawStateSqlitePath = () => "unused";
+      export const holdPackageReleaseLease = () => {};
+    `,
+    );
+    fs.writeFileSync(
+      entry,
+      `
+      import { runNodeHostLauncher } from ${JSON.stringify(path.resolve("node-host-launcher.mjs"))};
+      import { fileURLToPath, pathToFileURL } from "node:url";
+      globalThis.__openclawStandaloneRootUrl = pathToFileURL(process.cwd()).href;
+      if (process.argv[2] === "--openclaw-node-host-child") {
+        if (!process.connected) throw new Error("Missing supervisor channel");
+        console.log(JSON.stringify(process.argv.slice(2)));
+        process.disconnect();
+      } else {
+        await runNodeHostLauncher({ entryPath: fileURLToPath(import.meta.url), packageRoot: process.cwd() });
+      }
+    `,
+    );
+    const options = { cwd: root, encoding: "utf8", timeout: 15000 } as const;
+    const build = spawnSync(
+      process.env.BUN_BIN ?? "bun",
+      ["build", "--compile", entry, "--outfile", binary],
+      options,
+    );
+    expect(build.status, build.stderr).toBe(0);
+    const launched = spawnSync(binary, ["node", "run"], options);
+    expect(launched.status, launched.stderr).toBe(0);
+    expect(JSON.parse(launched.stdout)).toEqual(["--openclaw-node-host-child", "node", "run"]);
+  },
+  35000,
+);
