@@ -10,6 +10,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   createQaGatewayChild,
@@ -148,6 +149,22 @@ type RpcResult = {
   error?: string;
 };
 type Health = { start: number; end: number; ok: boolean; error?: string };
+
+function diagnosticText(value: string, limit = 2_048) {
+  const redacted = formatErrorMessage(value);
+  return { text: redacted.slice(0, limit), truncated: redacted.length > limit };
+}
+
+function loginResultSummary(value: unknown) {
+  if (!isRecord(value)) {
+    return { kind: typeof value };
+  }
+  return {
+    connected: typeof value.connected === "boolean" ? value.connected : undefined,
+    message: typeof value.message === "string" ? diagnosticText(value.message) : undefined,
+    hasQrDataUrl: typeof value.qrDataUrl === "string" && value.qrDataUrl.length > 0,
+  };
+}
 
 async function writeDeliveryObserver(directory: string, baseUrl: string, token: string) {
   await mkdir(directory, { mode: 0o700 });
@@ -444,6 +461,158 @@ async function sample(
   let observing = false;
   const health: Health[] = [];
   const errors: string[] = [];
+  const failures: unknown[] = [];
+  report.failures = failures;
+  const recordFailure = (stage: string, error: unknown) => {
+    let unreadableField = false;
+    const ownField = (value: unknown, key: string): unknown => {
+      if ((typeof value !== "object" && typeof value !== "function") || value === null) {
+        return undefined;
+      }
+      try {
+        return Object.hasOwn(value, key) ? Reflect.get(value, key) : undefined;
+      } catch {
+        unreadableField = true;
+        return undefined;
+      }
+    };
+    const messageField = ownField(error, "message");
+    const rawMessage =
+      typeof error === "string"
+        ? error
+        : typeof messageField === "string"
+          ? messageField
+          : "Failure details unavailable";
+    let summary = { text: "Failure details unavailable", truncated: false };
+    try {
+      summary = diagnosticText(rawMessage);
+    } catch {
+      unreadableField = true;
+    }
+    errors.push(stage + ": " + summary.text);
+    if (failures.length >= 16) {
+      report.failuresOmitted = true;
+      return;
+    }
+    try {
+      const queue: unknown[] = [];
+      const seen = new Set<unknown>();
+      let causesOmitted = false;
+      let repeatedNodesOmitted = false;
+      const enqueue = (value: unknown) => {
+        if (value === undefined || value === null) {
+          return;
+        }
+        if (seen.has(value)) {
+          repeatedNodesOmitted = true;
+          return;
+        }
+        if (queue.length >= 4) {
+          causesOmitted = true;
+          return;
+        }
+        seen.add(value);
+        queue.push(value);
+      };
+      enqueue(error);
+      const chain = [];
+      for (let index = 0; index < queue.length; index++) {
+        const failure = queue[index];
+        const name = ownField(failure, "name");
+        const code = ownField(failure, "code");
+        const message = ownField(failure, "message");
+        const stack = ownField(failure, "stack");
+        chain.push({
+          name: diagnosticText(
+            typeof name === "string"
+              ? name
+              : failure instanceof Error
+                ? "Error"
+                : "Non-Error failure",
+            128,
+          ),
+          code: diagnosticText(
+            typeof code === "string" ? code : typeof code === "number" ? String(code) : "",
+            128,
+          ),
+          message: diagnosticText(
+            typeof failure === "string"
+              ? failure
+              : typeof message === "string"
+                ? message
+                : "Failure details unavailable",
+          ),
+          stack: diagnosticText(typeof stack === "string" ? stack : "", 8_192),
+        });
+        // Aggregate entries come first so the original acquisition failure is
+        // retained when a later cleanup error is also exposed as the cause.
+        const aggregate = ownField(failure, "errors");
+        if (Array.isArray(aggregate)) {
+          causesOmitted ||= aggregate.length > 4;
+          for (let item = 0; item < Math.min(aggregate.length, 4); item++) {
+            enqueue(aggregate[item]);
+          }
+        }
+        enqueue(ownField(failure, "cause"));
+      }
+      failures.push({
+        stage,
+        summaryTruncated: summary.truncated,
+        causesOmitted,
+        repeatedNodesOmitted,
+        unreadableField,
+        chain,
+      });
+    } catch {
+      report.failureDiagnosticUnavailable = true;
+    }
+  };
+  const snapshotObservations = (phase: string) => {
+    try {
+      const records = fixture?.records ?? [];
+      const selected = records.slice(-32).map((entry: Observation) => {
+        const data: Record<string, unknown> = {};
+        for (const key of [
+          "phase",
+          "path",
+          "message",
+          "receipt",
+          "runtimeHash",
+          "sdkSha256",
+          "pid",
+          "threadId",
+          "node",
+          "textSha256",
+        ]) {
+          const value = entry.data[key];
+          if (typeof value === "string") {
+            data[key] = diagnosticText(value);
+          } else if (typeof value === "number" || typeof value === "boolean") {
+            data[key] = value;
+          }
+        }
+        if (Array.isArray(entry.data.caller)) {
+          data.caller = entry.data.caller
+            .slice(0, 8)
+            .filter(isRecord)
+            .map((caller) => ({
+              path: typeof caller.path === "string" ? diagnosticText(caller.path, 512) : undefined,
+              sha256:
+                typeof caller.sha256 === "string" ? diagnosticText(caller.sha256, 64) : undefined,
+            }));
+          data.callersOmitted = Math.max(0, entry.data.caller.length - 8);
+        }
+        return { kind: entry.kind, at: entry.at, data };
+      });
+      report[phase] = {
+        total: records.length,
+        omitted: Math.max(0, records.length - selected.length),
+        records: selected,
+      };
+    } catch {
+      report.observationDiagnosticUnavailable = true;
+    }
+  };
   const expectedDeliveries: Array<{ runId: string; sessionKey: string; messageId: string }> = [];
   let servicesClosing = false;
   let fixtureStop: Promise<void> | undefined;
@@ -483,12 +652,16 @@ async function sample(
   }
   try {
     work = (async () => {
+      report.stage = "mock-start";
+      report.stageStartedAt = performance.now();
       mock = await startQaMockOpenAiServer();
       report.mockOrigin = mock.baseUrl;
       if (servicesClosing) {
         stopOwnedServices();
       }
       stop.signal.throwIfAborted();
+      report.stage = "fixture-start";
+      report.stageStartedAt = performance.now();
       fixture = await startZalouserFixture({
         upstreamBaseUrl: mock.baseUrl,
         deadlineMs: activeDeadline,
@@ -499,8 +672,12 @@ async function sample(
       }
       stop.signal.throwIfAborted();
       const observerDirectory = path.join(output, id + "-observer");
+      report.stage = "observer-write";
+      report.stageStartedAt = performance.now();
       await writeDeliveryObserver(observerDirectory, fixture.baseUrl, fixture.token);
       stop.signal.throwIfAborted();
+      report.stage = "gateway-start";
+      report.stageStartedAt = performance.now();
       const gateway = await owner.start({
         onProcessSpawn: (process) => {
           assert(spawned.length < 64);
@@ -542,6 +719,9 @@ async function sample(
           OPENCLAW_QA_ZALOUSER_RUNTIME_HASH: target.runtimeHash,
         },
       });
+      report.stage = "gateway-start-returned";
+      report.stageStartedAt = performance.now();
+      report.gatewayStartup = { pid: gateway.pid, evidenceIdentity: gateway.evidenceIdentity };
       assert.equal(gateway.cliCommand?.executablePath, process.execPath);
       assert(gateway.cliCommand?.argsPrefix.includes(target.entry));
       assert.equal(gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME, "openclaw");
@@ -557,11 +737,28 @@ async function sample(
           gateway.call(method, args, { deadlineMs: activeDeadline, timeoutMs: cap, expectFinal }),
         );
       };
-      await call("web.login.start", { channel: "zalouser", accountId: ACCOUNT, timeoutMs: 5_000 });
-      const login = object(
-        await call("web.login.wait", { channel: "zalouser", accountId: ACCOUNT, timeoutMs: 5_000 }),
-      );
+      report.stage = "web.login.start";
+      report.stageStartedAt = performance.now();
+      const loginStart = await call("web.login.start", {
+        channel: "zalouser",
+        accountId: ACCOUNT,
+        timeoutMs: 5_000,
+      });
+      report.loginStart = loginResultSummary(loginStart);
+      report.stage = "web.login.wait";
+      report.stageStartedAt = performance.now();
+      const loginResult = await call("web.login.wait", {
+        channel: "zalouser",
+        accountId: ACCOUNT,
+        timeoutMs: 5_000,
+      });
+      report.loginWait = loginResultSummary(loginResult);
+      report.stage = "login-connected-assert";
+      report.stageStartedAt = performance.now();
+      const login = object(loginResult);
       assert.equal(login.connected, true);
+      report.stage = "login-witness";
+      report.stageStartedAt = performance.now();
       const loginWitness = await fixture.waitFor(
         (entry: Observation) => entry.kind === "witness" && entry.data.phase === "loginQR",
         activeDeadline,
@@ -576,6 +773,8 @@ async function sample(
         assert(Array.isArray(witness.caller) && witness.caller.length > 0);
         return witness;
       }
+      report.stage = "login-witness-validate";
+      report.stageStartedAt = performance.now();
       const execution = validateWitness(loginWitness.data);
       report.execution = {
         pid: execution.pid,
@@ -649,7 +848,11 @@ async function sample(
         return confirmed;
       }
       const benignRpc: RpcResult = {};
+      report.stage = "readiness-delivery";
+      report.stageStartedAt = performance.now();
       await deliver(BENIGN, "readiness", benignRpc);
+      report.stage = "readiness-sdk-receipt";
+      report.stageStartedAt = performance.now();
       const benign = await fixture.waitFor(
         (entry: Observation) => entry.kind === "delivery",
         activeDeadline,
@@ -663,7 +866,11 @@ async function sample(
         ver: 0,
       });
       validateWitness(benign.data.witness);
+      report.stage = "readiness-gateway-receipt";
+      report.stageStartedAt = performance.now();
       const benignConfirmed = await confirmGatewayDelivery(benign, benignRpc, activeDeadline);
+      report.stage = "readiness-model";
+      report.stageStartedAt = performance.now();
       const benignModel = await fixture.waitFor(
         (entry: Observation) =>
           entry.kind === "model" && entry.data.promptSha256 === benignRpc.promptSha256,
@@ -671,6 +878,8 @@ async function sample(
         stop.signal,
       );
       assert.equal(benignModel.data.text, BENIGN);
+      report.stage = "readiness-health";
+      report.stageStartedAt = performance.now();
       await call("health", {}, 1_000);
       report.readiness = {
         connected: true,
@@ -686,12 +895,20 @@ async function sample(
           profileDeadline,
           stop.signal,
         );
+        report.stage = "profile-open";
+        report.stageStartedAt = performance.now();
         profiler = await inspectorOpening;
         stop.signal.throwIfAborted();
+        report.stage = "profile-enable";
+        report.stageStartedAt = performance.now();
         await profiler.post("Profiler.enable");
+        report.stage = "profile-start";
+        report.stageStartedAt = performance.now();
         await profiler.post("Profiler.start");
         profileStarted = true;
       }
+      report.stage = "stress";
+      report.stageStartedAt = performance.now();
       const marker = fixture.records.length;
       observing = true;
       healthTask = (async () => {
@@ -854,7 +1071,9 @@ async function sample(
     );
     await observeUntil(work, activeDeadline, "sample work");
   } catch (error) {
-    errors.push(String(error));
+    report.failureStage = { name: report.stage, startedAt: report.stageStartedAt };
+    recordFailure("sample work", error);
+    snapshotObservations("observationsBeforeCleanup");
   } finally {
     observing = false;
     stop.abort(new Error("sample work complete or cut off"));
@@ -876,7 +1095,7 @@ async function sample(
     try {
       persist("cleanup-pending");
     } catch (error) {
-      errors.push("pending record: " + String(error));
+      recordFailure("pending record", error);
     }
     if (inspectorOpening) {
       try {
@@ -887,7 +1106,7 @@ async function sample(
         );
       } catch (error) {
         cleanupUnknown = true;
-        errors.push("inspector acquisition: " + String(error));
+        recordFailure("inspector acquisition", error);
       }
     }
     if (profiler) {
@@ -920,7 +1139,7 @@ async function sample(
             profileSaved = true;
           } catch (error) {
             cleanupUnknown = true;
-            errors.push("profile: " + String(error));
+            recordFailure("profile", error);
           }
           if (profileSaved) {
             const witness = fixture?.records.find((r: Observation) => r.kind === "witness");
@@ -944,13 +1163,13 @@ async function sample(
         if (profileWrite && !profileWriteSettled) {
           cleanupUnknown = true;
         }
-        errors.push("profile: " + String(error));
+        recordFailure("profile", error);
       }
       try {
         await observeUntil(profiler.close(), profileDeadline, "inspector close");
       } catch (error) {
         cleanupUnknown = true;
-        errors.push("inspector close unconfirmed: " + String(error));
+        recordFailure("inspector close unconfirmed", error);
       }
     }
     let nativeStopped = false;
@@ -962,7 +1181,7 @@ async function sample(
       assert.deepEqual(result.errors, []);
     } catch (error) {
       cleanupUnknown = true;
-      errors.push("Gateway cleanup unconfirmed: " + String(error));
+      recordFailure("Gateway cleanup unconfirmed", error);
     }
     if (nativeStopped) {
       try {
@@ -979,7 +1198,7 @@ async function sample(
         );
       } catch (error) {
         cleanupUnknown = true;
-        errors.push("work join unconfirmed: " + String(error));
+        recordFailure("work join unconfirmed", error);
       }
     }
     // A late acquisition sees servicesClosing and starts the same idempotent
@@ -997,7 +1216,7 @@ async function sample(
       const failedStop = settled.find((result) => result.status === "rejected");
       if (failedStop?.status === "rejected") {
         cleanupUnknown = true;
-        errors.push("owned HTTP cleanup unconfirmed: " + String(failedStop.reason));
+        recordFailure("owned HTTP cleanup unconfirmed", failedStop.reason);
       } else {
         for (const expected of expectedDeliveries) {
           assert.equal(
@@ -1014,12 +1233,13 @@ async function sample(
       }
     } catch (error) {
       cleanupUnknown = true;
-      errors.push("owned HTTP cleanup unconfirmed: " + String(error));
+      recordFailure("owned HTTP cleanup unconfirmed", error);
     }
     report.cleanupUnknown = cleanupUnknown;
     report.resourceDisposition = cleanupUnknown
       ? "retain unknown resources; outer command owner must reconcile"
       : "settled";
+    snapshotObservations("observationsAfterCleanup");
     persist(cleanupUnknown ? "cleanup-unconfirmed" : "settled");
   }
   assert.equal(errors.length, 0, "sample failed; inspect retained partial record " + id);
