@@ -11,6 +11,7 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { appendProviderErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
@@ -738,6 +739,12 @@ async function executeAgentTurnOutcome(
             workspaceLease = workspace.lease;
             run.workspaceDir = workspace.workspaceDir;
             run.cwd = workspace.cwd;
+            if (workspace.notice) {
+              executionParams.followupRun.currentInboundContext = appendCurrentInboundContext(
+                executionParams.followupRun.currentInboundContext,
+                [{ kind: "runtime-instruction", text: workspace.notice }],
+              );
+            }
           }
           execution.preparedRunAdmission.assertSourceCurrent();
           return await executeAgentTurnInternalLoop(

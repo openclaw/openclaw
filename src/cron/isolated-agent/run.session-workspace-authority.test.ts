@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { resolveAdmittedRunActiveAssertion } from "../../agents/admitted-run-context.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
+import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
 import { hasLiveWorktreeRunLease } from "../../agents/worktrees/run-lease.test-support.js";
 import { managedWorktrees } from "../../agents/worktrees/service.js";
 import {
@@ -83,6 +84,7 @@ it.each([
   "foreign",
   "foreign-same-owner",
   "foreign-managed",
+  "foreign-managed-removed",
   "foreign-unbound",
   "operator",
   "archived",
@@ -100,7 +102,7 @@ it.each([
   const isolatedChild = scenario.startsWith("isolated-child");
   const foreignWorkspace = tempDirs.make("cron-foreign-workspace-");
   const foreignKey = "agent:main:dashboard:another-person";
-  const foreignManaged = scenario === "foreign-managed";
+  const foreignManaged = scenario.startsWith("foreign-managed");
   const foreign = scenario === "foreign" || scenario === "foreign-same-owner" || foreignManaged;
   const targetKey =
     foreign || scenario === "foreign-unbound" || scenario === "operator" ? foreignKey : SESSION;
@@ -124,7 +126,7 @@ it.each([
   const managedRoot = scenario.includes("managed")
     ? tempDirs.make("cron-managed-workspace-")
     : undefined;
-  const removed = scenario === "managed-removed-snapshot" || scenario === "managed-removed-fresh";
+  const removed = scenario.includes("managed-removed");
   const repoRoot = managedRoot ? await createRepo(managedRoot) : undefined;
   if (repoRoot && removed) {
     await fs.writeFile(path.join(repoRoot, "sentinel.txt"), "COMMITTED_WORKSPACE");
@@ -140,7 +142,7 @@ it.each([
             name: "scheduled-workspace",
             baseRef: "HEAD",
             ownerKind: "session",
-            ownerId: SESSION,
+            ownerId: foreignManaged ? foreignKey : SESSION,
           })
         : await materializeManagedWorktreeFixture({
             env: process.env,
@@ -345,7 +347,7 @@ it.each([
     ),
   );
   if (worktree && removed) {
-    if (scenario === "managed-removed-snapshot") {
+    if (scenario !== "managed-removed-fresh") {
       await managedWorktrees.remove({ id: worktree.id, reason: "manual" });
     } else {
       await fs.rm(worktree.path, { recursive: true });
@@ -386,6 +388,10 @@ it.each([
     }
     if (worktree) {
       expect(hasLiveWorktreeRunLease(process.env, worktree.id)).toBe(false);
+      if (scenario === "foreign-managed-removed") {
+        await expect(fs.access(worktree.path)).rejects.toThrow();
+        expect(getRegistryWorktree(process.env, worktree.id)?.removedAt).toBeDefined();
+      }
     }
   } finally {
     execution.stop();

@@ -12,6 +12,7 @@ import { prepareProvisionalModelProfile } from "../../agents/model-profile-selec
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
+import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
@@ -19,6 +20,7 @@ import { resolveSessionChannelModelOverride } from "../../channels/model-overrid
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
+import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -885,6 +887,30 @@ async function resolveReplyFromConfig(
     let workspaceNotice: string | undefined;
     let workspaceRestoreError: Error | undefined;
     const worktreeEntry = sessionEntryHandle?.getCurrent() ?? sessionEntry;
+    const scheduledAutomation = preparedReplyOpts?.scheduledAutomation;
+    if (scheduledAutomation) {
+      if (!sessionKey) {
+        throw new Error("A scheduled session turn requires its admitted session key");
+      }
+      const ownershipError = resolveCronSessionWorkspaceOwnershipError({
+        cfg,
+        agentId,
+        sessionKey,
+        admissionSource: scheduledAutomation.admissionSource,
+        ownerSessionKey: scheduledAutomation.job.owner?.sessionKey,
+        hasWorkspaceBinding: Boolean(
+          worktreeEntry.worktree ||
+          resolveIngressWorkspaceOverrideForSessionRun({
+            spawnedBy: worktreeEntry.spawnedBy,
+            workspaceDir: worktreeEntry.spawnedWorkspaceDir,
+            cwd: worktreeEntry.spawnedCwd,
+          }),
+        ),
+      });
+      if (ownershipError) {
+        throw new Error(ownershipError);
+      }
+    }
     if (sessionKey && worktreeEntry.worktree) {
       const { resolveSessionWorktree, WORKTREE_RECREATED_NOTICE } =
         await import("../../agents/worktrees/session-lifecycle.js");
@@ -895,7 +921,10 @@ async function resolveReplyFromConfig(
           sessionKey,
           createdAt: worktreeEntry.createdAt,
           updatedAt: worktreeEntry.updatedAt,
-          assertCurrent: () => preparedReplyOpts?.abortSignal?.throwIfAborted(),
+          assertCurrent: () => {
+            preparedReplyOpts?.abortSignal?.throwIfAborted();
+            scheduledAutomation?.assertCurrent();
+          },
           turn: true,
           restore: {
             signal: preparedReplyOpts?.abortSignal,
