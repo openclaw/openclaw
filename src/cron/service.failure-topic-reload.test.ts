@@ -417,7 +417,10 @@ it("does not create report delivery when clearing an owned alert account", async
   }
 });
 
-it("keeps an owned account-only alert direct when a declaration moves the report", async () => {
+it.each([
+  ["an inherited topic", inherited],
+  ["an owned account-only alert", alertAccount],
+] as const)("retargets %s when a declaration moves the report", async (_name, initial) => {
   const { storePath } = await makeStorePath();
   const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
   const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(async () => undefined);
@@ -432,12 +435,24 @@ it("keeps an owned account-only alert direct when a declaration moves the report
   );
   try {
     await cron.start();
-    const input = cronTestInput({ ...alertAccount, declarationKey: "moved-report" });
+    const input = cronTestInput({ ...initial, declarationKey: "moved-report" });
     const job = await cron.add(input);
-    await cron.add({ ...input, delivery: { mode: "announce", ...move.delivery } });
+    const replacement = cronTestInput({
+      declarationKey: input.declarationKey,
+      delivery: { mode: "announce", ...move.delivery },
+    });
+    await cron.add(replacement);
+    expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
     await cron.run(job.id, "force");
     expect(repair).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledTimes(1);
+    const alert = expectDefined(send.mock.calls[0]?.[0], "failure alert");
+    expect([alert.channel, alert.to, alert.threadId, alert.accountId]).toEqual([
+      "telegram",
+      b,
+      77,
+      undefined,
+    ]);
   } finally {
     cron.stop();
   }

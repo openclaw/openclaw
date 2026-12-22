@@ -381,23 +381,27 @@ function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
-export function clearMovedFailureAlertAccount(
+export function prepareDeclaredFailureAlert(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,
-): boolean {
-  const alert = next.failureAlert;
-  const unpinned = alert && { ...next, failureAlert: { ...alert, accountId: undefined } };
-  if (unpinned && hasFailureRepairOwner(next) && !hasJobFailureDestination(unpinned, "announce")) {
-    return false;
+) {
+  if (!next.failureAlert || !next.delivery) {
+    return undefined;
   }
-  return clearRetargetedCronDeliveryAccount(
-    next.failureAlert,
-    {},
-    resolveFailureAlert(state, asAnnouncement(previous)),
-    resolveFailureAlert(state, asAnnouncement(next)),
-    true,
-  );
+  const candidate = { ...next, failureAlert: { ...next.failureAlert } };
+  const change = retargetFailureDelivery(state, previous, candidate, { delivery: next.delivery });
+  const prior = previous.delivery?.failureDestination;
+  const direct =
+    !next.delivery.failureDestination &&
+    hasFailureRepairOwner(next) &&
+    (hasDirectAlertTopic(candidate) ||
+      (hasDirectAlertTopic(previous) &&
+        prior?.threadId === undefined &&
+        !prior?.channel &&
+        !prior?.to &&
+        !prior?.accountId));
+  return change.failureAlert || direct ? { policy: candidate.failureAlert, direct } : undefined;
 }
 
 export function retargetFailureDelivery(
