@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import * as entryPublication from "@openclaw/fs-safe/advanced";
 import * as replaceFile from "@openclaw/fs-safe/atomic";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import {
@@ -55,6 +57,10 @@ import {
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 
 const { createLegacyStore } = useDoctorSessionSqliteTestFixture();
+
+vi.mock("@openclaw/fs-safe/advanced", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/fs-safe/advanced")>()),
+}));
 
 vi.mock("@openclaw/fs-safe/atomic", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@openclaw/fs-safe/atomic")>()),
@@ -181,22 +187,65 @@ for (const change of ["none", "index", "transcript"] as const) {
   });
 }
 
-it.runIf(process.platform === "linux")(
-  "archives separate verified stores with directory moves where supported and restores from v3 plans",
-  async (context) => {
+it.runIf(process.platform === "linux").each(["native", "unsupported"] as const)(
+  "archives separate verified stores through %s directory publication and restores from v3 plans",
+  async (publicationMode) => {
     const transcriptLines = [
       ...RECOVERY_TRANSCRIPT_LINES,
       '{"type":"message","id":"two","parentId":"one","message":{"role":"assistant","content":[{"type":"text","text":"second message"}]}}',
     ];
     const store = createLegacyStore({ transcriptLines });
-    const filesystem = fs.statfsSync(store.sessionDir).type;
-    const directoryMovesSupported = [0xef53, 0x58465342, 0x9123683e, 0x01021994].includes(
-      filesystem,
-    );
-    context.skip(
-      !directoryMovesSupported && filesystem !== 0x794c7630,
-      "the test requires a native no-replace filesystem or overlayfs for the fallback",
-    );
+    const attemptedDirectories = new Set<string>();
+    const directoryResults = new Map<string, entryPublication.EntryPublicationResult>();
+    const retain = entryPublication.retainEntryForPublication;
+    using directoryPublication = vi.spyOn(entryPublication, "retainEntryForPublication");
+    directoryPublication.mockImplementation((options) => {
+      const source = path.join(options.source.parent.path, options.source.basename);
+      attemptedDirectories.add(source);
+      if (publicationMode === "unsupported") {
+        const result: entryPublication.EntryPublicationResult = {
+          transition: "not-published",
+          verification: "not-performed",
+          resources: "closed",
+          issues: [
+            {
+              phase: "native",
+              cause: new FsSafeError("helper-unavailable", "no-replace is unsupported", {
+                details: { capability: "rename-noreplace" },
+              }),
+            },
+          ],
+        };
+        return {
+          receipt: {
+            source: options.source,
+            destination: options.destination,
+            capability: {
+              destinationAbsence: "atomic",
+              sourceIdentity: "observed-under-caller-exclusive-namespace",
+              parentBinding: "retained-object",
+              sourceFilesystem: "fixture",
+              destinationFilesystem: "fixture",
+            },
+          },
+          publish() {
+            options.assertBeforeMutation();
+            directoryResults.set(source, result);
+            return result;
+          },
+          dispose: () => result,
+          [Symbol.dispose]() {},
+        };
+      }
+      const retained = retain(options);
+      const publish = retained.publish.bind(retained);
+      vi.spyOn(retained, "publish").mockImplementation(() => {
+        const result = publish();
+        directoryResults.set(source, result);
+        return result;
+      });
+      return retained;
+    });
     const agents = ["main", "alpha", "occupied", "unselected"];
     const originals = agents.map((agentId) => {
       const dir = path.join(store.stateDir, "agents", agentId, "sessions");
@@ -255,7 +304,14 @@ it.runIf(process.platform === "linux")(
     const legacyPublications = filePublications.mock.calls.filter(([{ sourcePath }]) =>
       originals.some(({ dir }) => dir === path.dirname(sourcePath)),
     );
-    expect(legacyPublications).toHaveLength(directoryMovesSupported ? 8 : 16);
+    expect(attemptedDirectories).toEqual(new Set(originals.slice(0, 2).map(({ dir }) => dir)));
+    if (publicationMode === "unsupported") {
+      expect(directoryResults.size).toBe(2);
+    }
+    const movedDirectories = [...directoryResults.values()].filter(
+      ({ transition }) => transition === "committed",
+    ).length;
+    expect(legacyPublications).toHaveLength(16 - 4 * movedDirectories);
     expect(imported.totals).toMatchObject({
       issues: 0,
       importedEntries: 4,
@@ -276,20 +332,22 @@ it.runIf(process.platform === "linux")(
         "imported agent target",
       );
       const eligible = agentId === "main" || agentId === "alpha";
-      const bulk = directoryMovesSupported && eligible;
+      const bulk = directoryResults.get(dir)?.transition === "committed";
       expect(fs.existsSync(dir)).toBe(!bulk);
       const destinationProbes = namedArchiveProbes.filter((directory) => directory === archive);
-      if (bulk) {
+      if (directoryResults.has(dir)) {
         expect(destinationProbes).toHaveLength(0);
-        expect(fs.statSync(archive).ino).toBe(inode);
       } else {
         expect(destinationProbes.length).toBeGreaterThan(0);
+      }
+      if (bulk) {
+        expect(fs.statSync(archive).ino).toBe(inode);
       }
       expect(target.completedMoves).toEqual(target.plannedMoves);
       expect(target.completedMoves).toHaveLength(entries.size);
       for (const move of target.completedMoves) {
         const name = path.basename(move.sourcePath);
-        if (bulk) {
+        if (directoryResults.has(dir)) {
           expect(move.archivePath).toBe(path.join(archive, name));
         }
         expect(fs.readFileSync(move.archivePath)).toEqual(entries.get(name));

@@ -209,11 +209,11 @@ function isUnpublishedMigrationMove(
     if (fs.lstatSync(move.archivePath, { throwIfNoEntry: false })) {
       return false;
     }
+    assertSafeSessionSqliteMigrationMove(move, target);
+    return true;
   } catch {
     return false;
   }
-  assertSafeSessionSqliteMigrationMove(move, target);
-  return true;
 }
 
 function recordRestoredMigrationMove(
