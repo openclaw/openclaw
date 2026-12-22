@@ -294,6 +294,16 @@ it.each([
             throw new Error("Unexpected synthetic GitHub API request: " + argv.join(" "));
           }
           const mapped = argv.map((x) => (x === url ? bare : x));
+          if (
+            mapped.includes(bare) &&
+            argv.some((arg) => ["fetch", "push", "ls-remote"].includes(arg))
+          ) {
+            expect(options?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+            return actual.runCommandBuffered(mapped, {
+              ...options,
+              env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" },
+            });
+          }
           return actual.runCommandBuffered(mapped, options);
         },
       );
