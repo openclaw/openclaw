@@ -707,7 +707,9 @@ function compactControlUiDocument(html: string): string {
       return;
     }
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
-      node.value = " ";
+      node.value = /^(?:head|svg|g|defs|linearGradient)$/u.test(node.parentNode?.nodeName ?? "")
+        ? ""
+        : " ";
     }
     if ("childNodes" in node) {
       node.childNodes.forEach(compactIndentation);
