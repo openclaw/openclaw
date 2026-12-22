@@ -115,10 +115,16 @@ function resolvePromptBuildCurrentUserMessage(params: {
     return {};
   }
 
-  const userTurnMessage =
-    !attempt.skipPreparedUserTurnMessage && !attempt.replayCurrentTranscript
-      ? (preparedUserTurnMessage ?? attempt.userTurnTranscriptRecorder?.message)
-      : undefined;
+  const persistedUserTurnMessage = attempt.userTurnTranscriptRecorder?.getPersistedMessage?.();
+  const userTurnMessage = attempt.skipPreparedUserTurnMessage
+    ? attempt.pluginRuntimeRefreshUserPrompt !== undefined
+      ? persistedUserTurnMessage
+      : undefined
+    : attempt.replayCurrentTranscript
+      ? persistedUserTurnMessage
+      : (persistedUserTurnMessage ??
+        preparedUserTurnMessage ??
+        attempt.userTurnTranscriptRecorder?.message);
 
   if (userTurnMessage) {
     if (
@@ -137,6 +143,10 @@ function resolvePromptBuildCurrentUserMessage(params: {
 
   if (attempt.pluginRuntimeRefreshUserPrompt !== undefined) {
     return { currentUserMessage: attempt.pluginRuntimeRefreshUserPrompt };
+  }
+
+  if (attempt.replayCurrentTranscript && attempt.userTurnTranscriptRecorder) {
+    return {};
   }
 
   if (!attempt.skipPreparedUserTurnMessage) {

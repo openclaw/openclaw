@@ -31,14 +31,19 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-function createRecorderStub(message?: PersistedUserTurnMessage) {
+function createRecorderStub(
+  message?: PersistedUserTurnMessage,
+  options?: { persistedMessage?: PersistedUserTurnMessage },
+) {
   const resolveMessage = vi.fn(async () => message);
+  const getPersistedMessage = vi.fn(() => options?.persistedMessage);
   const recorder = {
     message,
     resolveMessage,
+    getPersistedMessage,
     getAdmissionReceipt: () => undefined,
   } as unknown as UserTurnTranscriptRecorder;
-  return { recorder, resolveMessage };
+  return { recorder, resolveMessage, getPersistedMessage };
 }
 
 async function runAssemblyWithPromptHooks({
@@ -252,7 +257,63 @@ describe("embedded runner currentUserMessage propagation", () => {
     }
   });
 
-  it("uses pluginRuntimeRefreshUserPrompt on plugin reload continuation", async () => {
+  it("preserves persisted request text and idempotencyKey on plugin reload continuation", async () => {
+    const persistedMessage: PersistedUserTurnMessage = {
+      role: "user",
+      content: "Recall the Orion launch checklist",
+      timestamp: 300,
+      idempotencyKey: "msg-reload-1",
+      provenance: { kind: "external_user", sourceChannel: "webchat" },
+    };
+    const { recorder, resolveMessage, getPersistedMessage } = createRecorderStub(persistedMessage, {
+      persistedMessage,
+    });
+
+    const { standardEvents, authorizedEvents } = await runAssemblyWithPromptHooks({
+      attempt: {
+        prompt: "A plugin was reloaded while you were working. Continue.",
+        pluginRuntimeRefreshUserPrompt: "Fallback prompt",
+        skipPreparedUserTurnMessage: true,
+        userTurnTranscriptRecorder: recorder,
+      },
+    });
+
+    expect(resolveMessage).not.toHaveBeenCalled();
+    expect(getPersistedMessage).toHaveBeenCalled();
+    for (const event of [...standardEvents, ...authorizedEvents]) {
+      expect(event.currentUserMessage).toBe("Recall the Orion launch checklist");
+      expect(event.currentUserMessageId).toBe("msg-reload-1");
+    }
+  });
+
+  it("fails closed on plugin reload continuation when persisted message is excluded or internal", async () => {
+    const excludedMessage: PersistedUserTurnMessage = {
+      role: "user",
+      content: "Secret turn",
+      timestamp: 300,
+      idempotencyKey: "msg-reload-excluded",
+      excludeFromContext: true,
+    };
+    const { recorder } = createRecorderStub(excludedMessage, {
+      persistedMessage: excludedMessage,
+    });
+
+    const { standardEvents, authorizedEvents } = await runAssemblyWithPromptHooks({
+      attempt: {
+        prompt: "A plugin was reloaded while you were working. Continue.",
+        pluginRuntimeRefreshUserPrompt: "Should not leak",
+        skipPreparedUserTurnMessage: true,
+        userTurnTranscriptRecorder: recorder,
+      },
+    });
+
+    for (const event of [...standardEvents, ...authorizedEvents]) {
+      expect(event).not.toHaveProperty("currentUserMessage");
+      expect(event).not.toHaveProperty("currentUserMessageId");
+    }
+  });
+
+  it("uses pluginRuntimeRefreshUserPrompt on plugin reload continuation when no message is persisted yet", async () => {
     const { recorder, resolveMessage } = createRecorderStub({
       role: "user",
       content: "Old recorder body",
@@ -470,15 +531,113 @@ describe("embedded runner currentUserMessage propagation", () => {
     }
   });
 
-  it("does not read userTurnTranscriptRecorder.message on replayCurrentTranscript", async () => {
-    const { recorder, resolveMessage } = createRecorderStub({
+  it("preserves persisted request text and idempotencyKey during replayCurrentTranscript without calling resolveMessage", async () => {
+    const persistedMessage: PersistedUserTurnMessage = {
       role: "user",
-      content: "Recorder body",
+      content: "Switch the Atlas deploy target to Fly.",
       timestamp: 200,
-      idempotencyKey: "msg-replay",
+      idempotencyKey: "msg-replay-1",
+      provenance: { kind: "external_user", sourceChannel: "webchat" },
+    };
+    const { recorder, resolveMessage, getPersistedMessage } = createRecorderStub(persistedMessage, {
+      persistedMessage,
     });
 
     const { standardEvents, authorizedEvents } = await runAssemblyWithPromptHooks({
+      attempt: {
+        prompt: "Retry prompt wrapper",
+        replayCurrentTranscript: true,
+        userTurnTranscriptRecorder: recorder,
+      },
+    });
+
+    expect(resolveMessage).not.toHaveBeenCalled();
+    expect(getPersistedMessage).toHaveBeenCalled();
+    for (const event of [...standardEvents, ...authorizedEvents]) {
+      expect(event.currentUserMessage).toBe("Switch the Atlas deploy target to Fly.");
+      expect(event.currentUserMessageId).toBe("msg-replay-1");
+    }
+  });
+
+  it("preserves empty string and idempotencyKey for persisted image-only input during replayCurrentTranscript", async () => {
+    const persistedImageOnly: PersistedUserTurnMessage = {
+      role: "user",
+      content: [{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" }],
+      timestamp: 200,
+      idempotencyKey: "msg-replay-image",
+    };
+    const { recorder, resolveMessage } = createRecorderStub(persistedImageOnly, {
+      persistedMessage: persistedImageOnly,
+    });
+
+    const { standardEvents, authorizedEvents } = await runAssemblyWithPromptHooks({
+      attempt: {
+        prompt: "[media attached: /tmp/a.png (image/png)]",
+        replayCurrentTranscript: true,
+        userTurnTranscriptRecorder: recorder,
+      },
+    });
+
+    expect(resolveMessage).not.toHaveBeenCalled();
+    for (const event of [...standardEvents, ...authorizedEvents]) {
+      expect(event.currentUserMessage).toBe("");
+      expect(event.currentUserMessageId).toBe("msg-replay-image");
+    }
+  });
+
+  it.each([
+    {
+      label: "excludeFromContext=true",
+      message: {
+        role: "user" as const,
+        content: "Excluded replay turn",
+        timestamp: 200,
+        idempotencyKey: "msg-replay-excluded",
+        excludeFromContext: true,
+      },
+    },
+    {
+      label: "non-external provenance",
+      message: {
+        role: "user" as const,
+        content: "Internal replay turn",
+        timestamp: 200,
+        idempotencyKey: "msg-replay-internal",
+        provenance: { kind: "internal_system" as const, sourceTool: "exec" },
+      },
+    },
+  ])(
+    "fails closed during replayCurrentTranscript when persisted message has $label",
+    async ({ message }) => {
+      const { recorder, resolveMessage } = createRecorderStub(message, {
+        persistedMessage: message,
+      });
+
+      const { standardEvents, authorizedEvents } = await runAssemblyWithPromptHooks({
+        attempt: {
+          prompt: "Retry prompt wrapper",
+          replayCurrentTranscript: true,
+          userTurnTranscriptRecorder: recorder,
+        },
+      });
+
+      expect(resolveMessage).not.toHaveBeenCalled();
+      for (const event of [...standardEvents, ...authorizedEvents]) {
+        expect(event).not.toHaveProperty("currentUserMessage");
+        expect(event).not.toHaveProperty("currentUserMessageId");
+      }
+    },
+  );
+
+  it("omits currentUserMessage on replayCurrentTranscript when recorder has no persisted message and preserves no-recorder fallback", async () => {
+    const { recorder, resolveMessage } = createRecorderStub({
+      role: "user",
+      content: "Unpersisted recorder body",
+      timestamp: 200,
+      idempotencyKey: "msg-unpersisted",
+    });
+
+    const withUnpersistedRecorder = await runAssemblyWithPromptHooks({
       attempt: {
         prompt: "Retry prompt",
         replayCurrentTranscript: true,
@@ -487,8 +646,22 @@ describe("embedded runner currentUserMessage propagation", () => {
     });
 
     expect(resolveMessage).not.toHaveBeenCalled();
-    for (const event of [...standardEvents, ...authorizedEvents]) {
-      expect(event.currentUserMessage).toBe("Retry prompt");
+    for (const event of [
+      ...withUnpersistedRecorder.standardEvents,
+      ...withUnpersistedRecorder.authorizedEvents,
+    ]) {
+      expect(event).not.toHaveProperty("currentUserMessage");
+      expect(event).not.toHaveProperty("currentUserMessageId");
+    }
+
+    const withoutRecorder = await runAssemblyWithPromptHooks({
+      attempt: {
+        prompt: "Retry prompt without recorder",
+        replayCurrentTranscript: true,
+      },
+    });
+    for (const event of [...withoutRecorder.standardEvents, ...withoutRecorder.authorizedEvents]) {
+      expect(event.currentUserMessage).toBe("Retry prompt without recorder");
       expect(event).not.toHaveProperty("currentUserMessageId");
     }
   });
