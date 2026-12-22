@@ -20,7 +20,7 @@ ARG OPENCLAW_NODE_TRIXIE_SLIM_IMAGE="docker.io/library/node:24.24.0-trixie-slim@
 ARG OPENCLAW_NODE_TRIXIE_SLIM_DIGEST="sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6"
 # Keep in sync with .github/actions/setup-node-env/action.yml and seed-bun-from-image.mjs.
 # To update: docker buildx imagetools inspect docker.io/oven/bun:<version> and use the manifest-list digest.
-ARG OPENCLAW_BUN_IMAGE="docker.io/oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d"
+ARG OPENCLAW_BUN_IMAGE="docker.io/oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8"
 
 # Base images are pinned to SHA256 digests for reproducible builds.
 # Dependabot refreshes these reviewed base snapshots; runtime stages apply
