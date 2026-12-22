@@ -277,7 +277,7 @@ describe("provider failures in configured shared rooms", () => {
         ...fallback,
         reason: "auth",
         requested,
-        attempts,
+        attempts: attempts.map((attempt) => Object.assign(attempt, { reason: "auth" as const })),
       });
     };
     const cause = "⚠️ This assistant’s credential gateway has no credentials for the AI service.";
