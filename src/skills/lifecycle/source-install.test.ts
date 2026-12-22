@@ -438,6 +438,16 @@ describe("installSkillFromSource", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "keeps ENOTDIR when a parent of the skill path is a file",
+    async () => {
+      await fs.writeFile(sourceDir, "not a directory");
+      const spec = path.join(sourceDir, "child");
+      const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+      expect(formatErrorMessage(error)).toContain("ENOTDIR");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "keeps the system error when a path cannot be read for another reason",
     async () => {
       const spec = path.join(root, "x".repeat(300));

@@ -5,7 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
+import { formatErrorMessage, hasErrnoCode } from "../../infra/errors.js";
 import { acquireGitSource } from "../../infra/git-source.js";
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
 import { withInstallWorkspace } from "../../infra/install-source-utils.js";
@@ -241,7 +241,7 @@ export async function installSkillFromSource(
   try {
     stat = await fs.stat(sourceDir);
   } catch (error) {
-    if (!isMissingPathError(error)) {
+    if (!hasErrnoCode(error, "ENOENT")) {
       throw new Error(`Skill path not found: ${sourceDir}`, { cause: error });
     }
   }
