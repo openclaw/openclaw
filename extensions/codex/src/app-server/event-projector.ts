@@ -699,10 +699,10 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     if (!item) {
       return;
     }
-    if (item.role === "assistant" && this.isCompacting()) {
+    const type = readString(item, "type");
+    if (type === "message" && item.role === "assistant" && this.isCompacting()) {
       return;
     }
-    const type = readString(item, "type");
     const phase =
       type && Object.hasOwn(RAW_TOOL_ITEM_PHASE, type) ? RAW_TOOL_ITEM_PHASE[type] : undefined;
     const itemId = readString(item, "call_id");
