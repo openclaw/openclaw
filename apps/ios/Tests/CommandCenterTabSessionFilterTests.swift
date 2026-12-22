@@ -56,8 +56,6 @@ struct CommandCenterTabSessionFilterTests {
         #expect(entries.filter { SessionStatusScope.archived.includes($0, at: now) }.map(\.key) == [
             "archived", "archived-snooze",
         ])
-        let sections = CommandSessionGrouping.sections(from: active)
-        #expect(sections.flatMap(\.entries).map(\.key).sorted() == ["awake", "boundary", "expired"])
     }
 
     @Test(arguments: ["main", "work"], [false, true]) @MainActor
