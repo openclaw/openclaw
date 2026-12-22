@@ -417,11 +417,7 @@ async function measured(name, sessionKey, expected) {
   };
 }
 const runtimeIds = () =>
-  engine(["ps", "-aq", "--no-trunc"])
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .toSorted();
+  engine(["ps", "-aq", "--no-trunc"]).trim().split("\n").filter(Boolean).toSorted();
 const assertInventory = (saved) =>
   assert.deepEqual(
     runtimeIds(),
