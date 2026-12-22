@@ -85,6 +85,7 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
   readonly embeddingProbeCache = new Map<string, MemoryEmbeddingProbeCacheEntry>();
   private readonly cache = new Map<string, T>();
   private readonly scopeOperations = new Map<string, Promise<void>>();
+  private readonly runtimeDrains = new Set<Promise<void>[]>();
   private closePromise: Promise<void> | null = null;
   private readonly managers = new Map<T, ManagerOwnership>();
   constructor(private readonly lifecycle: MemoryManagerLifecycle = {}) {
@@ -150,10 +151,17 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
         }
         this.embeddingProbeCache.delete(owner.key);
       }
+      const lateCloses: Promise<void>[] = [];
+      if (reload.retireRuntime) {
+        this.runtimeDrains.add(lateCloses);
+      }
       const results = await Promise.allSettled([
         ...(reload.retireRuntime ? this.scopeOperations.values() : []),
         ...selected.map(([manager, owner]) => this.closeEntry(owner.key, manager)),
       ]);
+      if (this.runtimeDrains.delete(lateCloses)) {
+        results.push(...(await Promise.allSettled(lateCloses)));
+      }
       return {
         errors: results.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
       };
@@ -179,8 +187,15 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
         const manager = await prepared.create();
         const owner = this.track(manager, prepared.key);
         if (this.reload?.retireRuntime) {
+          const alreadyRetiring = owner.retiring;
           owner.retiring = true;
-          await this.closeEntry(prepared.key, manager);
+          const close = this.closeEntry(prepared.key, manager);
+          if (!alreadyRetiring) {
+            for (const lateCloses of this.runtimeDrains) {
+              lateCloses.push(close);
+            }
+          }
+          await close;
           if (params.purpose === "maintenance") {
             return null;
           }
