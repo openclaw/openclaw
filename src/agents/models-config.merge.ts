@@ -111,9 +111,9 @@ export function buildSourceModelFields(
   );
 }
 
-function withoutRouteAudio<T extends Partial<Pick<ModelDefinitionConfig, "input" | "inference">>>(
-  model: T,
-) {
+export function withoutRouteAudio<
+  T extends Partial<Pick<ModelDefinitionConfig, "input" | "inference">>,
+>(model: T) {
   if (!model.input?.includes("audio") && model.inference?.audioInput === undefined) {
     return model;
   }

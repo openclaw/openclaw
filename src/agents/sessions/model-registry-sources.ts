@@ -14,7 +14,11 @@ import {
   modelTransportRoutesPhysicallyMatch,
 } from "../model-compat-catalog.js";
 import { MODELS_JSON_STATE } from "../models-config-state.js";
-import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
+import {
+  mergeProviderModels,
+  type ProviderModelCatalog,
+  withoutRouteAudio,
+} from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
 import { readLegacyPluginModelCatalogWarning } from "../plugin-model-catalog-read.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
@@ -282,13 +286,20 @@ export function readGeneratedPluginModelCatalogProviders<
           delete metadata.family;
         }
         const { inference: discoveredInference, ...discovered } = model;
+        const inheritedInference = samePhysicalRoute
+          ? row.inference
+          : withoutRouteAudio({ inference: row.inference }).inference;
         const audioDenied = discoveredInference?.audioInput === false;
         const inference =
           discoveredInference?.chat === false
             ? discoveredInference
             : audioDenied
-              ? { ...row.inference, chat: row.inference?.chat ?? true, audioInput: false }
-              : row.inference;
+              ? {
+                  ...inheritedInference,
+                  chat: inheritedInference?.chat ?? true,
+                  audioInput: false,
+                }
+              : inheritedInference;
         const routeApi = model.api ?? provider.api;
         let input = metadata.input;
         if (input) {

@@ -9,6 +9,7 @@ import {
 } from "../../plugins/provider-manifest-defaults.js";
 import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../plugin-model-catalog.js";
 import { AuthStorage } from "./auth-storage.js";
+import { readGeneratedPluginModelCatalogProviders } from "./model-registry-sources.js";
 import { ModelRegistry } from "./model-registry.js";
 
 vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
@@ -205,15 +206,30 @@ describe("ModelRegistry generated catalog description", () => {
                 hostedRow("saved-host"),
                 hostedRow("saved-api"),
                 hostedRow("same-host"),
-                hostedRow("same-region-class"),
+                { ...hostedRow("same-region-class"), inference: { chat: true, audioInput: false } },
               ],
             },
           },
           pricing: {},
           upstreamPricing: {},
         },
-        () =>
-          ModelRegistry.fromCapturedSources(
+        () => {
+          const rows = readGeneratedPluginModelCatalogProviders({
+            catalogPluginId: pluginId,
+            pluginMetadataSnapshot,
+            isProviderAvailable: () => true,
+            config: {},
+            providers: {
+              [provider]: {
+                baseUrl: regionalUrl,
+                api: "openai-completions",
+                models: [{ ...discovered("same-region-class"), input: ["text", "audio"] }],
+              },
+            },
+          });
+          expect(rows[provider]?.models[0]).toMatchObject({ input: ["text", "image", "audio"] });
+          expect(rows[provider]?.models[0]).not.toHaveProperty("inference.audioInput");
+          return ModelRegistry.fromCapturedSources(
             AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
             "/unused/models.json",
             {
@@ -249,7 +265,11 @@ describe("ModelRegistry generated catalog description", () => {
                             family: "local",
                           },
                           { ...discovered("same-host"), baseUrl: baseUrl + "/" },
-                          { ...discovered("same-region-class"), baseUrl: regionalUrl },
+                          {
+                            ...discovered("same-region-class"),
+                            baseUrl: regionalUrl,
+                            input: ["text", "audio"],
+                          },
                           discovered("unknown-listed"),
                         ],
                       },
@@ -259,7 +279,8 @@ describe("ModelRegistry generated catalog description", () => {
               ],
               pluginMetadataSnapshot,
             },
-          ),
+          );
+        },
       );
 
       expect(registry.find(provider, "hosted-listed")).toMatchObject({

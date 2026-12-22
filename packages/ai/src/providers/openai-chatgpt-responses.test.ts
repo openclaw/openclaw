@@ -11,7 +11,11 @@ import {
   runWithAiTransportHost,
 } from "../host.js";
 import { responsesPromptObserver, type ResponsesPromptObservation } from "../internal/openai.js";
-import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  PROVIDER_STATE_SCOPE,
+} from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import { createNodeLlmRuntime } from "../stream.js";
 import { withProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
@@ -834,6 +838,37 @@ describe("streamOpenAICodexResponses transport", () => {
     expect(payload).toBeDefined();
     return payload ?? {};
   }
+  it("uses the runner handoff only for an audio-capable ChatGPT subscription model", async () => {
+    const handoff = vi.fn(async () => ({
+      messages: [
+        {
+          role: "user" as const,
+          timestamp: 1,
+          content: [{ type: "audio" as const, mimeType: "audio/wav", data: "UklGRgQAAABXQVZF" }],
+        },
+      ],
+    }));
+    const textOnly = await capturePayload(context, {
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+      [PROVIDER_MODEL_INPUT]: ["text", "image"],
+    });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(JSON.stringify(textOnly.input)).not.toContain("input_audio");
+    const audio = await capturePayload(context, {
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+      [PROVIDER_MODEL_INPUT]: ["text", "image", "audio"],
+    });
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(audio.input).toMatchObject([
+      {
+        role: "user",
+        content: [
+          { type: "input_audio", input_audio: { format: "wav", data: "UklGRgQAAABXQVZF" } },
+        ],
+      },
+    ]);
+  });
+
   async function simplePayload(
     options: SimpleStreamOptions,
     requestModel: Model<"openai-chatgpt-responses"> = model,

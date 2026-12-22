@@ -8,7 +8,6 @@ import {
   readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
-  readLiveModelChatCapability,
   resolveOpenAICompatibleModelDefaults,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
@@ -22,6 +21,7 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
 } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const HUGGINGFACE_MANIFEST_CATALOG = manifest.modelCatalog.providers.huggingface;
@@ -159,44 +159,37 @@ export async function discoverHuggingfaceModels(
       const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) =>
         readLiveModelCatalogStringField(row, "id"),
       );
-      const selected = new Map<string, HFModelEntry>();
+      const ambiguousSizes = new Set<string>();
       for (const row of rows) {
-        const entry = row as HFModelEntry | undefined;
-        if (!entry || !readLiveModelCatalogStringField(entry, "id")) {
+        const id = readLiveModelCatalogStringField(row, "id");
+        if (!id || !isRecord(row)) {
           continue;
         }
-        const id = readEligibleOpenAICompatibleLiveModelId(entry);
-        if (!id) {
+        const winner = eligibleCapabilities.get(id);
+        if (
+          !winner ||
+          winner.representative === row ||
+          !readEligibleOpenAICompatibleLiveModelId(row)
+        ) {
           continue;
         }
-        const first = selected.get(id);
-        if (!first) {
-          selected.set(id, entry);
-        } else {
-          const firstChat = readLiveModelChatCapability(first);
-          const nextChat = readLiveModelChatCapability(entry);
-          const base =
-            firstChat !== nextChat && (nextChat === true || firstChat === undefined)
-              ? entry
-              : first;
-          const nextParameterCount =
-            readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
-            readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
-              ? undefined
-              : base.parameterCount;
-          if (base !== first || nextParameterCount !== first.parameterCount) {
-            selected.set(id, { ...base, parameterCount: nextParameterCount });
-          }
+        if (
+          readLiveModelCatalogPositiveSafeIntegerField(winner.representative, "parameterCount") !==
+          readLiveModelCatalogPositiveSafeIntegerField(row, "parameterCount")
+        ) {
+          ambiguousSizes.add(id);
         }
       }
-      for (const [id, entry] of selected) {
-        const next = applySelectedLiveModelAudioDecision(
-          entry,
-          eligibleCapabilities.get(id)?.audioDecision,
+      const selected = new Map<string, HFModelEntry>();
+      for (const [id, { representative, audioDecision }] of eligibleCapabilities) {
+        const entry = representative as HFModelEntry;
+        selected.set(
+          id,
+          applySelectedLiveModelAudioDecision(
+            ambiguousSizes.has(id) ? { ...entry, parameterCount: undefined } : entry,
+            audioDecision,
+          ),
         );
-        if (next !== entry) {
-          selected.set(id, next);
-        }
       }
       // Only bundled IDs have trusted defaults. Classify the selected listing
       // together so a named chat type is evidence for its siblings.

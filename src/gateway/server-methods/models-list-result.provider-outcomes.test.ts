@@ -404,6 +404,7 @@ it.each([
   { api: "google-interactions", supported: true },
   { api: "openai-completions", supported: true },
   { api: "azure-openai-responses", supported: true },
+  { api: "openai-chatgpt-responses", supported: true },
 ] as const)(
   "requires both declared audio and a compatible API ($api)",
   async ({ api, supported }) => {
@@ -762,7 +763,7 @@ it.each([
   },
 );
 
-it("offers native audio for direct OpenAI gpt-6.3-astra on the OpenClaw Platform route only", async () => {
+it("uses Platform defaults but requires an advertised grant on ChatGPT subscriptions", async () => {
   const provider = "openai";
   const id = "gpt-6.3-astra";
   const platformContext = createModelsListTestContext({
@@ -806,48 +807,59 @@ it("offers native audio for direct OpenAI gpt-6.3-astra on the OpenClaw Platform
     ],
   });
 
-  const subscriptionContext = createModelsListTestContext({
-    cfg: {
-      agents: {
-        defaults: {
-          models: { [`${provider}/${id}`]: { agentRuntime: { id: "openclaw" } } },
+  for (const advertised of [false, true]) {
+    const subscriptionContext = createModelsListTestContext({
+      cfg: {
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        agents: {
+          defaults: {
+            models: { [`${provider}/${id}`]: { agentRuntime: { id: "openclaw" } } },
+          },
         },
       },
-    },
-    catalog: [
-      {
-        provider,
-        id,
-        name: "GPT-6.3 Astra",
-        api: "openai-chatgpt-responses",
-        baseUrl: "https://chatgpt.com/backend-api/codex",
-        input: ["text", "image"],
-      },
-    ],
-    catalogComplete: true,
-    preparedAuthStore: modelAuthStore({
-      "openai:sub": { ...oauth(provider), provider },
-    }),
-  });
-  const subscriptionResponse = await requestModelsList(subscriptionContext, {
-    agentId: "main",
-    provider,
-  });
-  const subscriptionResult = subscriptionResponse.mock.calls[0]?.[1];
-  expect(subscriptionResult).toMatchObject({
-    models: [
-      {
-        provider,
-        id,
-        available: true,
-        agentRuntime: { id: "openclaw" },
-      },
-    ],
-  });
-  expect(subscriptionResult).not.toMatchObject({
-    models: [{ input: expect.arrayContaining(["audio"]) }],
-  });
-
+      catalog: [
+        {
+          provider,
+          id,
+          name: "GPT-6.3 Astra",
+          api: "openai-chatgpt-responses",
+          baseUrl: "https://chatgpt.com/backend-api/codex",
+          input: advertised ? ["text", "image", "audio"] : ["text", "image"],
+        },
+      ],
+      catalogComplete: true,
+      preparedAuthStore: modelAuthStore({
+        "openai:sub": { ...oauth(provider), provider },
+      }),
+    });
+    const subscriptionResponse = await requestModelsList(subscriptionContext, {
+      agentId: "main",
+      recordingTarget: { provider, model: id, agentRuntime: "openclaw" },
+      view: "configured",
+      includeDetails: true,
+    });
+    const subscriptionResult = subscriptionResponse.mock.calls[0]?.[1];
+    expect(subscriptionResult).toMatchObject({
+      models: [
+        {
+          provider,
+          id,
+          available: true,
+          agentRuntime: { id: "openclaw" },
+        },
+      ],
+    });
+    expect(subscriptionResult).toMatchObject({ recording: { supported: advertised } });
+    if (advertised) {
+      expect(subscriptionResult).toMatchObject({
+        models: [{ input: expect.arrayContaining(["audio"]) }],
+      });
+    } else {
+      expect(subscriptionResult).not.toMatchObject({
+        models: [{ input: expect.arrayContaining(["audio"]) }],
+      });
+    }
+  }
   const deniedContext = createModelsListTestContext({
     cfg: {
       agents: {
@@ -1381,7 +1393,14 @@ it("distinguishes defaulted text input from explicit text-only choices across pi
       },
     },
   } as unknown as OpenClawConfig;
-  const materializedCfg = applyModelDefaults(rawCfg);
+  const { captureDefaultedModelInputs, restoreDefaultedModelInputs } =
+    await import("../../config/model-provider-rows.js");
+  const runtimeCfg = applyModelDefaults(rawCfg);
+  const { materializedCfg, defaults } = structuredClone({
+    materializedCfg: runtimeCfg,
+    defaults: captureDefaultedModelInputs(runtimeCfg.models?.providers),
+  });
+  restoreDefaultedModelInputs(materializedCfg.models?.providers, defaults);
   const bifrostProvider = materializedCfg.models!.providers!.bifrost!;
   const sparseModel = bifrostProvider.models.find((model) => model.id === "sparse-audio")!;
   const explicitTextModel = bifrostProvider.models.find((model) => model.id === "explicit-text")!;

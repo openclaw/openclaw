@@ -68,7 +68,7 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
             display_name: "GPT-5.6 Sol",
             visibility: "list",
             supported_reasoning_levels: reasoningLevels("low", "medium", "high", "xhigh", "max"),
-            input_modalities: ["text", "image"],
+            input_modalities: ["text", "image", "audio"],
             context_window: 372_000,
             max_context_window: 372_000,
           },
@@ -147,6 +147,7 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
       const hidden = ["codex-auto-review", "codex-internal-fallback"];
       expect(result.outcomes?.[0]?.listedModelIds).toEqual([...shown, ...hidden]);
       expect(openai?.models.find((model) => model.id === "gpt-5.6-sol")).toMatchObject({
+        input: ["text", "image", "audio"],
         contextWindow: 372_000,
         compat: {
           supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],

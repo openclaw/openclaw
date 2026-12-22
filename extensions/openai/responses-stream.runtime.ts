@@ -1,4 +1,4 @@
-import { streamSimple, type SimpleStreamOptions, type Model } from "openclaw/plugin-sdk/llm";
+import { streamSimple, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -163,13 +163,13 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         transport: "sse",
       },
       streamFn: (model, context, options) => {
-        const sharingOptions: SimpleStreamOptions & { replayResponsesItemIds: false } = {
+        const sharingOptions = {
           ...options,
           headers: mergeTransportHeaders(options?.headers, {
             "x-openai-chatpass-test": "codex-direct",
           }),
-          transport: "sse",
-          replayResponsesItemIds: false,
+          transport: "sse" as const,
+          replayResponsesItemIds: false as const,
           onPayload: wrapProviderPayloadHook(
             options?.onPayload,
             (payload, transformed) => {
@@ -215,13 +215,16 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
     };
   }
   const baseStreamFn = wrapStreamFn?.(streamContext) ?? streamContext.streamFn;
-  const platformAudioStreamFn: typeof baseStreamFn = baseStreamFn
+  const audioStreamFn: typeof baseStreamFn = baseStreamFn
     ? (model, context, options) => {
         const endpoint = classifyOpenAIBaseUrl(model.baseUrl);
         const shouldInlineAudio =
-          (model.api === "openai-responses" ||
+          ((model.api === "openai-responses" ||
             model.api === "openclaw-openai-responses-transport") &&
-          (endpoint === "unresolved" || endpoint === "platform");
+            (endpoint === "unresolved" || endpoint === "platform")) ||
+          ((model.api === "openai-chatgpt-responses" ||
+            model.api === "openclaw-openai-chatgpt-responses-transport") &&
+            endpoint === "chatgpt");
         return baseStreamFn(
           model,
           context,
@@ -239,7 +242,7 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         );
       }
     : undefined;
-  return createOpenAIHostedWebSearchWrapper(platformAudioStreamFn, ({ model }) =>
+  return createOpenAIHostedWebSearchWrapper(audioStreamFn, ({ model }) =>
     addsHostedSearch(ctx, model),
   );
 }

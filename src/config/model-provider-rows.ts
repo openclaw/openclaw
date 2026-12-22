@@ -54,6 +54,28 @@ export function hasDefaultedInput(row: object | undefined): boolean {
   );
 }
 
+export function captureDefaultedModelInputs(
+  providers: Record<string, ModelProviderConfig> | undefined,
+) {
+  return Object.entries(providers ?? {}).flatMap(([provider, config]) =>
+    (config.models ?? []).flatMap((row, index) =>
+      hasDefaultedInput(row) ? [{ provider, index }] : [],
+    ),
+  );
+}
+
+export function restoreDefaultedModelInputs(
+  providers: Record<string, ModelProviderConfig> | undefined,
+  defaults: ReturnType<typeof captureDefaultedModelInputs>,
+) {
+  for (const { provider, index } of defaults) {
+    const row = providers?.[provider]?.models?.[index];
+    if (row) {
+      recordDefaultedInput(row);
+    }
+  }
+}
+
 function modelRoute(row: ThinkingRow, provider: ModelTransportRoute): ModelTransportRoute {
   return { api: row.api ?? provider.api, baseUrl: row.baseUrl ?? provider.baseUrl };
 }
@@ -166,23 +188,26 @@ export function getProviderModelId(model: ModelDefinitionConfig): string | undef
   return typeof model.id === "string" && model.id.trim() ? model.id : undefined;
 }
 
+export function mergeProviderModelRows<T extends { id: string }>(existing: T, incoming: T): T {
+  const defaulted = hasDefaultedInput(existing);
+  const incomingInput = asOptionalRecord(incoming)?.input;
+  const useIncoming =
+    incomingInput !== undefined &&
+    (asOptionalRecord(existing)?.input === undefined ||
+      (defaulted && !hasDefaultedInput(incoming)));
+  const merged = { ...incoming, ...existing, ...(useIncoming ? { input: incomingInput } : {}) };
+  copyDefaultedInput(useIncoming ? incoming : existing, merged);
+  return merged;
+}
+
 export function mergeNormalizedProviderModel(
   existing: ModelDefinitionConfig,
   incoming: ModelDefinitionConfig,
 ): ModelDefinitionConfig {
+  const merged = mergeProviderModelRows(existing, incoming);
   const cost = mergeModelCost(incoming.cost, existing.cost);
-  const existingDefaultedInput = hasDefaultedInput(existing);
-  const incomingDefaultedInput = hasDefaultedInput(incoming);
-  const useIncomingAuthoredInput =
-    existingDefaultedInput && incoming.input !== undefined && !incomingDefaultedInput;
-  const merged: ModelDefinitionConfig = {
-    ...incoming,
-    ...existing,
-    ...(useIncomingAuthoredInput ? { input: incoming.input } : {}),
-    ...(cost ? { cost } : {}),
-  };
-  if (existingDefaultedInput && !useIncomingAuthoredInput) {
-    copyDefaultedInput(existing, merged);
+  if (cost) {
+    merged.cost = cost;
   }
   return merged;
 }

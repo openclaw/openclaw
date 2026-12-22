@@ -1,5 +1,7 @@
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import { PROVIDER_MODEL_INPUT, type ProviderContext } from "../provider-types.js";
+import { resolveResponsesAudioHandoff } from "../transports/openai-responses-replay-messages-internal.js";
 import { awaitProviderLifecycleCallback } from "../transports/transport-stream-shared.js";
 import type { Context, Model } from "../types.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -27,12 +29,13 @@ export const CODEX_TOOL_CALL_PROVIDERS = new Set(["openai", "opencode"]);
 
 function buildRequestBody(
   model: Model<"openai-chatgpt-responses">,
-  context: Context,
+  context: ProviderContext,
   allowedToolCallProviders: ReadonlySet<string>,
   options?: OpenAICodexResponsesOptions,
 ): RequestBody {
   const cachesInstructions = model.compat?.cachesInstructions !== false;
   const messages = convertResponsesMessages(model, context, allowedToolCallProviders, {
+    providerInput: options?.[PROVIDER_MODEL_INPUT],
     includeSystemPrompt: !cachesInstructions,
     replayResponsesItemIds: false,
     sessionId: options?.sessionId,
@@ -107,9 +110,10 @@ export async function buildHookedRequestBody(params: {
   context: Context;
   options?: OpenAICodexResponsesOptions;
 }): Promise<RequestBody> {
+  const handoff = resolveResponsesAudioHandoff(params.model.api, params.context, params.options);
   let body = buildRequestBody(
     params.model,
-    params.context,
+    handoff ? await handoff : params.context,
     CODEX_TOOL_CALL_PROVIDERS,
     params.options,
   );

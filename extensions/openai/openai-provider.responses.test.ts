@@ -522,23 +522,30 @@ it.each(["priority", "ultrafast"])(
   },
 );
 
-it("inlines input_audio as audio_url only for OpenAI Platform Responses endpoints", async () => {
+it("inlines input_audio as audio_url for official Platform and ChatGPT Responses endpoints only", async () => {
   const wavBlock = {
     type: "input_audio",
     input_audio: { data: "UklGRgQAAABXQVZF", format: "wav" },
   };
-  for (const [baseUrl, expectedAudio] of [
+  for (const [api, baseUrl, expectedAudio] of [
     [
+      "openai-responses",
       "https://api.openai.com/v1",
       { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
     ],
-    ["https://proxy.example/v1", wavBlock],
+    [
+      "openai-chatgpt-responses",
+      "https://chatgpt.com/backend-api/codex",
+      { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
+    ],
+    ["openai-responses", "https://proxy.example/v1", wavBlock],
+    ["openai-chatgpt-responses", "https://proxy.example/v1", wavBlock],
   ] as const) {
-    const model: Model<"openai-responses"> = {
+    const model: Model<typeof api> = {
       id: "gpt-6.3-astra",
       name: "GPT-6.3 Astra",
       provider: "openai",
-      api: "openai-responses",
+      api,
       baseUrl,
       reasoning: true,
       input: ["text", "image"],

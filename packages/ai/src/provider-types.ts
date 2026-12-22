@@ -33,6 +33,8 @@ type TransportMedia = {
 
 const mediaByApi = new Map<string, TransportMedia>([
   ["openai-responses", { audio: "responses" }],
+  ["openai-chatgpt-responses", { audio: "responses" }],
+  ["openclaw-openai-chatgpt-responses-transport", { audio: "responses" }],
   ["openclaw-openai-responses-transport", { audio: "responses" }],
   ["azure-openai-responses", { audio: "responses" }],
   ["openclaw-azure-openai-responses-transport", { audio: "responses" }],

@@ -1,4 +1,7 @@
-import { readLiveModelAudioInputDecision } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  hasDefaultedInput,
+  readLiveModelAudioInputDecision,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   resolveDefaultModelMaxTokens,
   type ModelDefinitionConfig,
@@ -349,7 +352,9 @@ export function buildLlamaServerProviderConfig(params: {
     }
     const deniedAudio =
       discovered.inference?.chat === false || discovered.inference?.audioInput === false;
-    const baseInput = configured.input ?? discovered.input;
+    const baseInput = hasDefaultedInput(configured)
+      ? discovered.input
+      : (configured.input ?? discovered.input);
     const filteredInput = baseInput.filter((modality) => modality !== "audio");
     const mergedInput: ModelDefinitionConfig["input"] = deniedAudio
       ? filteredInput.length > 0
