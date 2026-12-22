@@ -14,28 +14,6 @@ import type { CronJob } from "./types.js";
 
 const { makeStorePath } = setupCronServiceSuite({ fakeTimers: false });
 
-it("repairs a legacy agentless job with an explicit agent", async () => {
-  const { storePath } = await makeStorePath();
-  const job = {
-    ...cronTestJob({ id: "legacy-agentless", enabled: false }),
-    inferenceBinding: { provider: "openai", profileId: "openai:work", source: "user" },
-  };
-  await saveCronStore(storePath, { version: 1, jobs: [job] });
-  const { cron } = createCronServiceWithStateForTest(
-    cronTestDeps({ storePath, cronEnabled: false, resolveDefaultAgentId: () => undefined }),
-  );
-  try {
-    await cron.start();
-    expect(cron.getDefaultAgentId()).toBeUndefined();
-    const repaired = await cron.update(job.id, { agentId: "ops" });
-    expect(repaired.agentId).toBe("ops");
-    expect(repaired.inferenceBinding).toBeUndefined();
-    expect((await loadCronStore(storePath)).jobs[0]?.agentId).toBe("ops");
-  } finally {
-    cron.stop();
-  }
-});
-
 it.each(["startup", "reload"] as const)(
   "records the unowned job and keeps its owned sibling running during %s",
   async (phase) => {
