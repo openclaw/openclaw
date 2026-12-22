@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ApiKeyCredential } from "../../../agents/auth-profiles/types.js";
 import { formatCliCommand } from "../../../cli/command-format.js";
 import { quoteCliArg } from "../../../cli/quote-cli-arg.js";
@@ -239,7 +240,12 @@ export async function applyNonInteractiveAuthChoice(params: {
           `Custom provider ID "${resolvedProviderId.providerIdRenamedFrom}" already exists for a different base URL. Using "${result.providerId}".`,
         );
       }
-      if (customApiKeyInput !== undefined && resolvedCustomApiKey?.source !== "profile") {
+      const existingApiKey = baseConfig.models?.providers?.[result.providerId]?.apiKey;
+      if (
+        customApiKeyInput !== undefined &&
+        resolvedCustomApiKey?.source !== "profile" &&
+        !isDeepStrictEqual(customApiKeyInput, existingApiKey)
+      ) {
         const { isSetupCredentialReplacement, saveSetupCredential } =
           await import("../../../system-agent/setup-inference-credentials.js");
         if (
