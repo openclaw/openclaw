@@ -61,7 +61,6 @@
   justify-content: center;
   width: var(--chat-stack-icon-size, 14px);
   height: 18px;
-  flex-shrink: 0;
 
   & svg {
     width: var(--chat-stack-icon-size, 14px);
@@ -110,16 +109,13 @@
 }
 
 .agent-chat__goal-elapsed {
-  flex-shrink: 0;
   color: var(--muted);
-  font-feature-settings: "tnum" 1;
   font-variant-numeric: tabular-nums;
 }
 
 .agent-chat__goal-actions {
   display: flex;
   align-items: center;
-  flex-shrink: 0;
   gap: 4px;
 }
 

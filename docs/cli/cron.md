@@ -309,7 +309,7 @@ openclaw automations create "*/30 * * * *" \
 
 Run `openclaw doctor --fix`. It updates old job fields, `cron.webhook` settings, and heartbeat jobs. See [Heartbeat migration](/gateway/heartbeat).
 
-If you still have `jobs.json`, `<name>-state.json`, or `runs/*.jsonl` files, install OpenClaw `2026.9.7` first, run `openclaw doctor --fix`, and then upgrade to the latest version.
+`openclaw doctor --fix` imports old `jobs.json` and `jobs-state.json` files and archives `runs/*.jsonl` history.
 
 `--wake` and `wakeMode` have no effect on scheduled jobs. For direct wakes, see [system events](/cli/system#system-event).
 

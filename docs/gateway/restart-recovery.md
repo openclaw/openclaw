@@ -65,7 +65,7 @@ message ran. Work from before you first set a token also ends.
 
 - **From a version with legacy main-session recovery:** a conversation continues only if it was interrupted within the last six hours. Otherwise send a new message.
 - **From 2026.10.9 or earlier:** startup and `openclaw doctor --fix` repair sessions left by the old recovery system. They back up the database first. Replies that were waiting to be sent are not sent again; their text stays in the backup. If Doctor names a session it cannot match, compare it with the transcript before you repair it.
-- **With a `restart-sentinel.json` or `.doctor-importing` file from an old version:** upgrade to `2026.9.7` first and run `openclaw doctor --fix`.
+- **With a `restart-sentinel.json` file from an old version:** run `openclaw doctor --fix`. Doctor archives the file.
 
 ## Automatic resume
 

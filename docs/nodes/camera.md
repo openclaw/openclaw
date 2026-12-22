@@ -7,20 +7,18 @@ read_when:
 title: "Camera capture"
 ---
 
-OpenClaw supports camera capture for agent workflows on paired **iOS**, **Android**, **macOS**, and **Linux** nodes: capture a photo (`jpg`) or a short video clip (`mp4`, with optional audio) via Gateway `node.invoke`.
+Agents can take a photo (`jpg`) or a short video clip (`mp4`, with optional audio) on paired **iOS**, **Android**, **macOS**, and **Linux** nodes. On macOS, they can also pan, tilt, and zoom supported USB cameras. Each platform has its own setting that allows camera use.
 
-When a capture request includes `deviceId`, an unknown ID fails instead of capturing from a different camera. Device IDs change when cameras reconnect; run `camera.list` to refresh them.
+Photos and clips also need `camera.snap` and `camera.clip` in `gateway.nodes.commands.allow`. See [Command policy](/nodes/command-policy#command-policy).
 
-The macOS app can also physically pan, tilt, and zoom supported USB UVC cameras.
-
-All camera access is gated behind a user-controlled setting per platform.
+A request with an unknown `deviceId` fails instead of using another camera. IDs change when cameras reconnect; run `camera.list` to refresh them.
 
 ## iOS node
 
 ### iOS user setting
 
 - iOS Settings tab → **Camera** → **Allow Camera** (`camera.enabled`).
-  - Default: **on** (missing key is treated as enabled).
+  - Default: **on**.
   - When off: `camera.*` commands return `CAMERA_DISABLED`.
 
 ### iOS commands (via Gateway `node.invoke`)
@@ -34,10 +32,10 @@ All camera access is gated behind a user-controlled setting per platform.
     - `maxWidth`: number (optional; default `1600`)
     - `quality`: `0..1` (optional; default `0.9`, clamped to `[0.05, 1.0]`)
     - `format`: `jpg` (the only supported value)
-    - `delayMs`: number (optional; default `0`, internally capped at `10000`)
+    - `delayMs`: number (optional; default `0`, maximum `10000`)
     - `deviceId`: string (optional; from `camera.list`)
   - Response payload: `format: "jpg"`, `base64`, `width`, `height`.
-  - Payload guard: photos are recompressed to keep the base64-encoded payload under 5MB.
+  - Photos are recompressed to keep the base64-encoded payload under 5MB.
 
 - `camera.clip`
   - Params:
@@ -67,7 +65,7 @@ openclaw nodes camera clip --node <id> --no-audio
 `--duration` accepts a bare number of milliseconds (`3000`) or a unit suffix
 (`10s`, `1m`, `1h30m`). It defaults to `3000` (3 seconds).
 
-Without `--facing`, `nodes camera snap` captures one photo from the node's default camera and labels it `unknown`. On non-Linux nodes, `--facing both` captures front then back and prints two paths; it cannot be combined with `--device-id`. Linux ignores `--facing` and labels the capture `unknown`. Output files go to the OS temp directory.
+Without `--facing`, the node picks one camera. `--facing both` cannot be combined with `--device-id`. Linux ignores `--facing`. Files go to the OS temp directory.
 
 ## Android node
 
@@ -96,26 +94,22 @@ The Android node only allows `camera.*` commands in the **foreground**. Backgrou
 - `camera.snap`
   - Params: `facing` (`front|back`, default `front`), `quality` (default `0.95`, clamped to `[0.1, 1.0]`), `maxWidth` (default `1600`), `deviceId` (optional; unknown id fails with `INVALID_REQUEST`).
   - Response payload: `format: "jpg"`, `base64`, `width`, `height`.
-  - Payload guard: recompressed to keep base64 under 5MB (same budget as iOS).
+  - Photos are recompressed to keep base64 under 5MB.
 
 - `camera.clip`
   - Params: `facing` (default `front`), `durationMs` (default `3000`, clamped to `[200, 60000]`), `includeAudio` (default `true`), `deviceId` (optional).
   - Response payload: `format: "mp4"`, `base64`, `durationMs`, `hasAudio`.
-  - Payload guard: raw MP4 is capped at 18MB before base64 encoding; oversize clips fail with `PAYLOAD_TOO_LARGE` (reduce `durationMs` and retry).
+  - Clips are limited to 18MB of MP4. Larger clips fail with `PAYLOAD_TOO_LARGE`; reduce `durationMs` and retry.
 
 ## macOS app
 
 ### macOS user setting
-
-The macOS companion app exposes a checkbox:
 
 - **Settings → General → Allow Camera** (`openclaw.cameraEnabled`).
   - Default: **off**.
   - When off: camera requests return `CAMERA_DISABLED: enable Camera in Settings`.
 
 ### CLI helper (node invoke)
-
-Use the main `openclaw` CLI to invoke camera commands on the macOS node.
 
 ```bash
 openclaw nodes camera list --node <id>                     # list camera ids
@@ -128,36 +122,34 @@ openclaw nodes camera clip --node <id> --device-id <id>
 openclaw nodes camera clip --node <id> --no-audio
 ```
 
-- `openclaw nodes camera snap` defaults to `maxWidth=1600` unless overridden.
-- `camera.snap` waits `delayMs` (default 2000ms, clamped to `[0, 10000]`) after warm-up/exposure settle before capturing.
-- Photo payloads are recompressed to keep base64 under 5MB.
-- Clips that would not fit the Gateway's 25 MiB result frame (about 18.75 MiB of MP4) fail with `UNAVAILABLE: camera.clip payload too large; reduce durationMs` and the node stays connected.
-
-If an external camera starts a photo session in portrait, OpenClaw switches to a matching landscape format when the camera offers one. `--max-width` only limits the returned JPEG width.
+- Photos default to `maxWidth=1600` and are recompressed to keep base64 under 5MB.
+- `camera.snap` waits `delayMs` (default `2000`, maximum `10000`) before capturing.
+- Clips above about 18.75 MiB of MP4 fail with `UNAVAILABLE: camera.clip payload too large; reduce durationMs`.
 
 ### macOS physical PTZ
 
-The Mac app supports PTZ on USB cameras with standard UVC absolute pan/tilt or zoom controls. It uses the same **Allow Camera** setting as capture. Other node platforms do not advertise these commands. PTZ moves the hardware; it does not transform captured images.
-
-Always pass an explicit `deviceId` returned by `camera.list`. OpenClaw never chooses a default camera for physical movement.
+PTZ physically moves USB cameras that have standard UVC absolute pan/tilt or zoom controls. It uses the same **Allow Camera** setting and works only on macOS. Always pass a `deviceId` from `camera.list`.
 
 - `camera.ptz.status` reads the current position without moving the camera. Request: `{ "deviceId": "<camera-id>" }`.
-  - The response contains only executable `pan`, `tilt`, and `zoom` axes under `axes`.
-  - Pan and tilt values are degrees. Zoom values are percentages.
-  - Each axis reports `current`, `min`, `max`, `step`, `unit`, `canSet`, and `canMove`. `default` appears only when the camera successfully reports a device default.
-  - `canHome` is true only when every executable exposed axis has a real device-advertised default, so the complete home plan can be attempted.
-- `camera.ptz.control` changes the camera hardware. Its closed operations are:
+  - The response lists the `pan`, `tilt`, and `zoom` axes that the camera supports. Pan and tilt are in degrees; zoom is a percentage.
+  - Each axis reports `current`, `min`, `max`, `step`, `unit`, `canSet`, and `canMove`, plus `default` when the camera has one.
+  - `canHome` is true only when every axis has a default.
+- `camera.ptz.control` moves the camera. Its operations are:
   - `{ "deviceId": "<camera-id>", "operation": "set", "target": { "panDegrees": 10, "tiltDegrees": -5, "zoomPercent": 40 } }`
   - `{ "deviceId": "<camera-id>", "operation": "move", "delta": { "panDegrees": 2, "zoomPercent": -5 } }`
   - `{ "deviceId": "<camera-id>", "operation": "home" }`
 
-`set` and `move` require at least one finite axis value. Omitted axes remain unchanged, and move deltas for zoom are percentage points. `home` restores the device-advertised defaults; it returns `CAMERA_PTZ_UNSUPPORTED` without moving the camera when `canHome` is false. The Mac app clamps and snaps requested values to the camera's range and resolution; the response returns the post-operation `state` and lists changed request fields in `adjusted`. Requesting an unsupported axis returns `CAMERA_PTZ_AXIS_UNSUPPORTED`.
+`set` and `move` need at least one axis; other axes stay as they are. Values are adjusted to the camera's range. The response returns the new `state` and lists adjusted fields in `adjusted`.
 
-Both PTZ commands briefly open a live camera stream, which turns on the camera privacy indicator, even for `camera.ptz.status`. No frames or files are kept.
+| Error                         | Meaning                                                                                                     |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `CAMERA_PTZ_UNSUPPORTED`      | `home` is not available because `canHome` is false. The camera did not move.                                |
+| `CAMERA_PTZ_AXIS_UNSUPPORTED` | The camera does not have that axis.                                                                         |
+| `CAMERA_PTZ_PARTIAL`          | Only part of the move worked. The error reports what changed. Run `camera.ptz.status` before you try again. |
 
-Pan/tilt and zoom are separate hardware writes. If a write or the final status read fails, or an axis misses its target, `CAMERA_PTZ_PARTIAL` reports what changed and the observed state; run `camera.ptz.status` before retrying. If positions drift, disable on-camera AI framing or tracking that can override UVC controls.
+Both commands turn on the camera privacy light briefly, even `camera.ptz.status`. No frames are kept. If positions drift, turn off AI framing or tracking on the camera.
 
-`camera.ptz.control` is dangerous and remains disarmed until the operator explicitly adds it to `gateway.nodes.commands.allow`:
+`camera.ptz.control` is a dangerous command. Allow it first:
 
 ```json5
 {
@@ -169,15 +161,13 @@ Pan/tilt and zoom are separate hardware writes. If a write or the final status r
 }
 ```
 
-The allow entry does not widen an existing node approval. After the Mac reconnects and declares PTZ control, run `openclaw nodes pending`, then `openclaw nodes approve <requestId>`.
+When the Mac reconnects, run `openclaw nodes pending`, then `openclaw nodes approve <requestId>`.
 
 In the agent `nodes` tool, use `action: "camera_ptz"`, the selected Mac node, `deviceId`, and `ptzOperation: "status" | "set" | "move" | "home"`. Axis inputs are `panDegrees`, `tiltDegrees`, and `zoomPercent`.
 
 ## Linux node host
 
-The bundled Linux Node plugin adds camera capture to the CLI `openclaw node` service. It works on a headless host and does not require the Linux desktop app.
-
-Camera access defaults to off. Enable it under the plugin entry, then restart the node service so its Gateway advertisement is rebuilt:
+The bundled Linux Node plugin adds camera capture to `openclaw node`, including on headless hosts. It is off by default. Turn it on, then restart the node service:
 
 ```json5
 {
@@ -199,20 +189,15 @@ Requirements:
 - a `/dev/video*` device readable by the node-service user; on common distributions, add that user to the `video` group
 - for clips with the default `includeAudio: true`, a working PulseAudio server or PipeWire PulseAudio compatibility layer with a default source
 
-`camera.list` returns readable, capture-capable V4L2 device paths. Device `position` is `unknown`, so use `deviceId` when a host has multiple cameras. `camera.snap` uses `delayMs` as FFmpeg warm-up and keeps aspect ratio while limiting width. `camera.clip` records microphone audio as the MP4 audio track; there is no standalone microphone command.
+Device `position` is always `unknown`, so use `deviceId` when a host has several cameras. `camera.clip` records microphone audio; there is no separate microphone command.
 
-An FFmpeg build without the required input or encoders returns `CAMERA_UNAVAILABLE`. Photos and clips over the 25MB base64 payload budget fail with `PAYLOAD_TOO_LARGE`.
+`CAMERA_UNAVAILABLE` means FFmpeg lacks the required input or encoders. `PAYLOAD_TOO_LARGE` means the capture is above 25MB of base64.
 
-`camera.snap` and `camera.clip` remain dangerous commands. Add them to `gateway.nodes.commands.allow` only when you intend to arm capture; enabling the plugin alone does not bypass Gateway policy.
-
-## Safety + practical limits
-
-- Camera and microphone access trigger the usual OS permission prompts (and require usage strings in `Info.plist`).
-- Video clips are capped at 60s to avoid oversized node payloads (base64 overhead plus message limits).
+<a id="safety-+-practical-limits" />
 
 ## macOS screen video (OS-level)
 
-For _screen_ video (not camera), use the macOS companion:
+To record the _screen_ instead of a camera:
 
 ```bash
 openclaw nodes screen record --node <id> --duration 10s --fps 15   # prints saved path

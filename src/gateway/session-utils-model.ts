@@ -34,8 +34,8 @@ import {
   resolveDefaultModelForAgent,
 } from "../agents/model-selection.js";
 import { resolveThinkingDefaultCore } from "../agents/model-thinking-default-core.js";
+import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../agents/prepared-model-catalog-owner.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import {
   concretizeAgentRuntime,
   resolveEffectiveAgentRuntime,
@@ -66,6 +66,7 @@ import {
   type GatewayModelThinkingProfile,
   type SessionListRowContext,
 } from "./session-utils-contracts.js";
+import { resolvePatchedSessionModelRef } from "./session-utils-model-selection.js";
 import {
   resolveGatewaySessionRuntimeProjection,
   resolveGatewaySessionRuntimeSelectionLocked,
@@ -721,6 +722,7 @@ export function resolveSessionDisplayModelIdentityRefCached(params: {
 }
 
 export function projectSessionPatchResult(params: {
+  operatorPolicy?: PreparedOperatorModelPolicy;
   canonicalKey: string;
   cfg: OpenClawConfig;
   entry: SessionEntry;
@@ -735,7 +737,13 @@ export function projectSessionPatchResult(params: {
     sessionKey: params.canonicalKey,
     agentId: params.targetAgentId,
   });
-  const resolved = resolveSessionModelRef(params.cfg, params.entry, agentId);
+  const resolved = resolvePatchedSessionModelRef(
+    params.cfg,
+    params.entry,
+    agentId,
+    params.canonicalKey,
+    params.operatorPolicy,
+  );
   const entry = projectPublicSessionEntry(params.entry);
   delete entry.skillsSnapshot;
   delete entry.systemPromptReport;
