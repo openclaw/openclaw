@@ -137,6 +137,50 @@ it("keeps account and topic routing operator-authored without rediscovering cach
   expect(page.cron.cronForm).toMatchObject(workRoute);
 });
 
+it("uses the channel default when returning from a webhook without a recipient", async () => {
+  const request = cronRpc({
+    "conversations.list": () => directoryResult(),
+    "cron.update": () => {
+      throw new Error("Stop at the update boundary");
+    },
+  });
+  const { page } = await mountPage(request);
+  page.selectJob(
+    digestJob("daily", {
+      delivery: { mode: "announce", channel: "telegram", to: "-100saved" },
+    }),
+  );
+  page.patchForm({ deliveryMode: "webhook" });
+  expect(page.cron.cronForm.deliveryTo).toBe("");
+  page.patchForm({ deliveryTo: "https://example.test/inventory" });
+  page.patchForm({ deliveryMode: "announce" });
+  expect(page.cron.cronForm.deliveryTo).toBe("");
+  page.submitForm();
+  await waitForCronPage(() =>
+    expect(request).toHaveBeenCalledWith(
+      "cron.update",
+      expect.objectContaining({
+        id: "daily",
+        patch: expect.objectContaining({
+          delivery: expect.objectContaining({ mode: "announce", channel: "telegram", to: null }),
+        }),
+      }),
+    ),
+  );
+});
+
+it("keeps an explicit destination and clears the webhook even through Don't send", async () => {
+  const { page } = await mountPage(cronRpc({}));
+  page.patchForm({ ...announce, deliveryTo: "-100chat" });
+  page.patchForm({ deliveryMode: "none" });
+  expect(page.cron.cronForm.deliveryTo).toBe("-100chat");
+  page.patchForm({ deliveryMode: "webhook", deliveryTo: "https://example.test/inventory" });
+  expect(page.cron.cronForm.deliveryTo).toBe("https://example.test/inventory");
+  page.patchForm({ deliveryMode: "none" });
+  page.patchForm({ deliveryMode: "webhook" });
+  expect(page.cron.cronForm.deliveryTo).toBe("");
+});
+
 it("restores saved recipient suggestions when canceling an edit with a directory read pending", async () => {
   const pending = pendingDirectory();
   const request = directoryRequest((params) =>
