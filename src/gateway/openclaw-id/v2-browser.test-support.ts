@@ -3,13 +3,19 @@ import type { IncomingMessage, Server } from "node:http";
 import { vi } from "vitest";
 import { markGatewayIngressTransport } from "../ingress-attribution.js";
 import { createTunnelChannelOwner } from "./tunnel-channel-owner.js";
-import { setOpenClawIdTunnelPrincipalLookup } from "./tunnel-principal.js";
+import {
+  setOpenClawIdMemberAccountLookup,
+  setOpenClawIdTunnelPrincipalLookup,
+} from "./tunnel-principal.js";
 
 const PEER_HEADER = "x-test-openclaw-id-peer";
 const CHANNEL_ID = 1;
 
-/** One v2 owner browser on a real channel owner, with requests marked as tunnel ingress. */
-export function createV2OwnerBrowser(serverPrototype: Pick<Server, "emit">) {
+/** One v2 browser on a real channel owner, with requests marked as tunnel ingress. */
+export function createV2Browser(
+  serverPrototype: Pick<Server, "emit">,
+  member?: { accountId: string; memberRole: string },
+) {
   const peerKey = `iroh:${"ab".repeat(32)}` as const;
   const lineage = { v: 2 as const, clawId: "studio", generation: "g1" };
   const state: { grantId: string | undefined } = { grantId: "owner-1" };
@@ -40,11 +46,14 @@ export function createV2OwnerBrowser(serverPrototype: Pick<Server, "emit">) {
     headers: { [PEER_HEADER]: peerKey },
     /** Mirrors production: v2 browsers are absent from the listing lookup. */
     publishGrants() {
+      setOpenClawIdMemberAccountLookup(
+        (accountId) => state.grantId !== undefined && accountId === member?.accountId,
+      );
       setOpenClawIdTunnelPrincipalLookup(
         () => undefined,
         undefined,
         (key, recorded) =>
-          key === peerKey && recorded.kind === "owner" && state.grantId
+          key === peerKey && recorded.kind === (member ? "member" : "owner") && state.grantId
             ? { ...lineage, grantId: state.grantId }
             : undefined,
       );
@@ -58,11 +67,12 @@ export function createV2OwnerBrowser(serverPrototype: Pick<Server, "emit">) {
             isCurrent: () => state.grantId === "owner-1",
             grant: {
               ...lineage,
-              role: "owner",
               grantId: "owner-1",
               scopeDigest: "scope",
               bindingDigest: "binding",
-              accountId: "acct_owner",
+              ...(member
+                ? { role: "member", ...member }
+                : { role: "owner", accountId: "acct_owner" }),
             },
           }),
         }),
@@ -89,6 +99,7 @@ export function createV2OwnerBrowser(serverPrototype: Pick<Server, "emit">) {
     },
     restore() {
       setOpenClawIdTunnelPrincipalLookup(undefined);
+      setOpenClawIdMemberAccountLookup(undefined);
       emit.mockRestore();
     },
   };

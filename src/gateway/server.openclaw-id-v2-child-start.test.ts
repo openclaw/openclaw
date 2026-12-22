@@ -1,18 +1,21 @@
 import type { ServerResponse } from "node:http";
 import https from "node:https";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
+import type { UsersSelfResult } from "../../packages/gateway-protocol/src/schema/users.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
-import { createV2OwnerBrowser } from "./openclaw-id/v2-browser.test-support.js";
+import { createV2Browser } from "./openclaw-id/v2-browser.test-support.js";
 import { findSubagentSpawnReceipt } from "./server.subagent-stop-settlement.product.test-support.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 
 it("starts a child session from a v2 browser turn until its grant ends", async ({ signal }) => {
-  const browser = createV2OwnerBrowser(https.Server.prototype);
+  const browser = createV2Browser(https.Server.prototype);
   try {
     await withInvitedGuestGateway(
       signal,
@@ -127,6 +130,95 @@ it("starts a child session from a v2 browser turn until its grant ends", async (
         await run("revoked");
       },
       { cronEnabled: true, tools: { profile: "minimal", alsoAllow: ["sessions_spawn"] } },
+    );
+  } finally {
+    browser.restore();
+  }
+});
+
+it("keeps a v2 member's automation from opening later turns in a session it creates", async ({
+  signal,
+}) => {
+  const browser = createV2Browser(https.Server.prototype, {
+    accountId: "acct_member",
+    memberRole: "administrator",
+  });
+  try {
+    await withInvitedGuestGateway(
+      signal,
+      async ({ gateway, state, providerReplies, origin, tlsFingerprint }) => {
+        browser.publishGrants();
+        await browser.open();
+        const client = await connectGatewayClient({
+          signal,
+          url: `wss://127.0.0.1:${gateway.port}`,
+          tlsFingerprint,
+          origin,
+          edgeAuthHeaders: browser.headers,
+          clientName: "openclaw-control-ui",
+          mode: "webchat",
+          scopes: ["operator.admin"],
+          deviceIdentity: loadOrCreateDeviceIdentity({
+            path: state.path("v2-member", "client", "credentials.sqlite"),
+          }),
+        });
+        try {
+          const prompt = "Create the member's session.";
+          const task = "Report the member's finding.";
+          const created = createDeferred<string>();
+          const childStarted = createDeferred();
+          providerReplies.reply = (body, response) => {
+            const { tools } = JSON.parse(body) as { tools?: unknown[] };
+            if (tools?.length && body.includes(prompt) && !body.includes("function_call_output")) {
+              writeToolCall(response, "sessions_create", {
+                message: task,
+                label: "From automation",
+              });
+              return;
+            }
+            if (body.includes(prompt) && body.includes("function_call_output")) {
+              created.resolve(body.match(/agent:main:dashboard:[0-9a-f-]{36}/)?.[0] ?? body);
+            } else if (body.includes(task)) {
+              childStarted.resolve();
+            }
+            writeOpenAiResponsesText(response, {
+              text: "NO_REPLY",
+              messageId: "msg-member",
+              responseId: "resp-member",
+            });
+          };
+          const { profile } = await client.request<UsersSelfResult>("users.self", {}, { signal });
+          const profileId = expectDefined(profile, "member profile").id;
+          const job = await client.request<{ id: string }>(
+            "cron.add",
+            {
+              name: "Member session",
+              agentId: "main",
+              enabled: true,
+              schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+              sessionTarget: "isolated",
+              wakeMode: "now",
+              payload: { kind: "agentTurn", message: prompt },
+              delivery: { mode: "none" },
+            },
+            { signal },
+          );
+          await client.request("cron.run", { id: job.id, mode: "force" }, { signal });
+          const sessionKey = await withinTest(created.promise, signal);
+          await withinTest(childStarted.promise, signal);
+          const entry = await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey });
+          expect(entry?.owner?.actor).toMatchObject({ type: "human", id: profileId });
+          // Without this source, later turns would be admitted through the member's role.
+          expect(entry?.operatorSources?.[profileId]).toMatchObject({
+            scopes: [],
+            openclawIdPrincipal: { kind: "member", accountId: "acct_member" },
+          });
+        } finally {
+          await disconnectGatewayClient(client);
+          await browser.close();
+        }
+      },
+      { cronEnabled: true, tools: { profile: "minimal", alsoAllow: ["sessions_create"] } },
     );
   } finally {
     browser.restore();

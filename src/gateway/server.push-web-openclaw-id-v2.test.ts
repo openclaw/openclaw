@@ -3,7 +3,7 @@ import http from "node:http";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import webPush from "web-push";
 import { getRuntimeConfig, writeConfigFile } from "../config/config.js";
-import { createV2OwnerBrowser } from "./openclaw-id/v2-browser.test-support.js";
+import { createV2Browser } from "./openclaw-id/v2-browser.test-support.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import { BROWSER_ORIGIN, CONTROL_UI_CLIENT, openWs } from "./server.auth.test-helpers.js";
 import {
@@ -18,11 +18,11 @@ import { listCurrentWebPushTargets, withCurrentWebPushAuthority } from "./web-pu
 installGatewayTestHooks({ scope: "suite" });
 
 const makeIdentityPath = useAuthIdentityFixture();
-let browser: ReturnType<typeof createV2OwnerBrowser>;
+let browser: ReturnType<typeof createV2Browser>;
 let started: Awaited<ReturnType<typeof createGatewaySuiteHarness>> | undefined;
 
 beforeAll(async () => {
-  browser = createV2OwnerBrowser(http.Server.prototype);
+  browser = createV2Browser(http.Server.prototype);
   testState.gatewayAuth = undefined;
   await writeConfigFile({
     gateway: {

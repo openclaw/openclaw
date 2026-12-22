@@ -40,7 +40,7 @@ type Save = (
   fixture: RecoveryFixture,
 ) => Promise<QueuedOperatorRecoverySource | undefined> | QueuedOperatorRecoverySource | undefined;
 
-const savers: Array<[string, Save]> = [
+const savers: Array<[string, Save, refusal?: string]> = [
   ["shared ordinary capture", (authority) => captureOrdinaryOperatorRecoverySource(authority)],
   [
     "background command wake",
@@ -83,12 +83,13 @@ const savers: Array<[string, Save]> = [
       const snapshot = entry?.operatorSources?.[authority.profileId];
       return snapshot && { kind: "gateway", snapshot };
     },
+    "role-denies",
   ],
 ];
 
 it.each(savers)(
   "%s keeps v2 automation authority out of ordinary recovery",
-  async (_name, save) => {
+  async (_name, save, refusal = "requester-source-unavailable") => {
     const grant = { v: 2, clawId: "claw", generation: "g1", grantId: "owner-grant" } as const;
     const browser: OpenClawIdTunnelPrincipal = Object.freeze({
       kind: "owner",
@@ -118,7 +119,7 @@ it.each(savers)(
                 ...common,
                 source: await stored(scheduled.authority),
               }),
-            ).rejects.toMatchObject({ refusal: "requester-source-unavailable" });
+            ).rejects.toMatchObject({ refusal });
             // Work the live run starts, and automations it creates, keep their real source.
             const live = await restoreGatewayQueuedOperatorRecovery({
               ...common,

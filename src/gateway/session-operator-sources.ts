@@ -22,14 +22,16 @@ function readRecordableSource(
     !authority ||
     !snapshot ||
     snapshot.profileId !== authority.profileId ||
-    authority.profileId === GATEWAY_OWNER_PROFILE_ID ||
-    isScheduledOnlyOperatorAuthority(authority)
+    authority.profileId === GATEWAY_OWNER_PROFILE_ID
   ) {
     return undefined;
   }
   const source = {
     ...snapshot,
-    scopes: intersectOperatorScopes(snapshot.scopes, authority.scopes),
+    // An empty grant keeps later session turns refused; a missing source would use the profile's role.
+    scopes: isScheduledOnlyOperatorAuthority(authority)
+      ? []
+      : intersectOperatorScopes(snapshot.scopes, authority.scopes),
   };
   return Buffer.byteLength(JSON.stringify(source), "utf8") <= MAX_SESSION_OPERATOR_SOURCE_BYTES
     ? source
@@ -65,7 +67,11 @@ export async function recordSessionOperatorSource(
   try {
     const existing = await readSessionEntryReadOnlyInWorker(params);
     const stored = existing?.operatorSources?.[source.profileId];
-    if (!existing || JSON.stringify(stored) === JSON.stringify(source)) {
+    if (
+      !existing ||
+      (stored && isScheduledOnlyOperatorAuthority(params.authority)) ||
+      JSON.stringify(stored) === JSON.stringify(source)
+    ) {
       return;
     }
     await applySessionEntryReplacements({
