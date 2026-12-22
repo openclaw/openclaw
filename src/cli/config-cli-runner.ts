@@ -49,7 +49,7 @@ import {
   type PathSegment,
   unsetAtPath,
 } from "./config-cli-path.js";
-import { ConfigMutationAgentRoster, resolveStoredAgentsEntryKey } from "./config-cli-roster.js";
+import { ConfigMutationAgentRoster } from "./config-cli-roster.js";
 import {
   assertStrictConfigForMutation,
   loadValidConfigForWrite,
@@ -222,7 +222,11 @@ export async function runConfigOperations(params: {
         }),
       )
       .catch(() => undefined));
-  const roster = new ConfigMutationAgentRoster(next, snapshot.sourceConfigBeforeMigrations);
+  const roster = new ConfigMutationAgentRoster(
+    next,
+    snapshot.sourceConfigBeforeMigrations,
+    operations,
+  );
   let unsetPaths: PathSegment[][] = [];
   const allowedAgentRosterRemovals: string[] = [];
   let explicitSetPaths: PathSegment[][] = [];
@@ -245,7 +249,6 @@ export async function runConfigOperations(params: {
     const merge =
       operation.mutation === "merge" || (options.merge && operation.mutation !== "replace");
     roster.prepare(operation, Boolean(merge));
-    operation.setPath = resolveStoredAgentsEntryKey(next, operation.setPath);
     if (
       currentExpectation &&
       !pathEquals(operation.requestedPath, roster.writePath(operation.setPath))

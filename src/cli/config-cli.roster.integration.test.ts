@@ -68,6 +68,32 @@ describe("config cli roster integration", () => {
     });
   });
 
+  it("keeps distinct patch keys literal while resolving a single agent spelling", async () => {
+    const raw = JSON.stringify({
+      agents: { ownership: "explicit", entries: { main: {}, Work: { name: "Original" } } },
+    });
+    await withConfig(raw, async ({ configPath, tempDir }) => {
+      const patchPath = path.join(tempDir, "patch.json");
+      const patch = async (entries: Record<string, unknown>) => {
+        writeFixtureJsonSync(patchPath, { agents: { entries } });
+        await invoke(["config", "patch", "--file", patchPath]);
+        return load(configPath).agents.entries;
+      };
+      expect(await patch({ Work: { name: "Updated" }, work: null })).toEqual({
+        main: {},
+        Work: { name: "Updated" },
+      });
+      expect(await patch({ work: { name: "Normalized" } })).toEqual({
+        main: {},
+        Work: { name: "Normalized" },
+      });
+      expect(await patch({ Work: null, work: { name: "Renamed" } })).toEqual({
+        main: {},
+        work: { name: "Renamed" },
+      });
+    });
+  });
+
   it("rejects conditional writes redirected by mixed-case key resolution", async () => {
     const raw = JSON.stringify({
       agents: { ownership: "explicit", entries: { main: {}, Work: { name: "Work Agent" } } },

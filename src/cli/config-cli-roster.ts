@@ -6,11 +6,21 @@ import { getAtPath, type PathSegment } from "./config-cli-path.js";
 
 export class ConfigMutationAgentRoster {
   private legacyOrder: string[] | undefined;
+  private readonly entrySpellings = new Map<string, string | null>();
 
   constructor(
     private readonly root: Record<string, unknown>,
     sourceConfigBeforeMigrations: unknown,
+    operations: readonly ConfigSetOperation[],
   ) {
+    for (const { setPath } of operations) {
+      const [section, kind, key] = setPath;
+      if (section === "agents" && kind === "entries" && key) {
+        const id = key.toLowerCase();
+        const prior = this.entrySpellings.get(id);
+        this.entrySpellings.set(id, prior === undefined || prior === key ? key : null);
+      }
+    }
     const sourceRoster = readAgentRosterProperty(sourceConfigBeforeMigrations);
     this.legacyOrder =
       sourceRoster?.kind === "list" ? parseLegacyAgentRoster(sourceRoster.value)?.order : undefined;
@@ -48,6 +58,9 @@ export class ConfigMutationAgentRoster {
     if (kind === "entries") {
       if (roster?.kind === "list") {
         this.canonicalize(true);
+      }
+      if (path[2] && this.entrySpellings.get(path[2].toLowerCase()) !== null) {
+        operation.setPath = resolveStoredAgentsEntryKey(this.root, path);
       }
       return;
     }
