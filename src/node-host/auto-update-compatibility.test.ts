@@ -16,6 +16,7 @@ import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import * as tmpOpenClawDir from "../infra/tmp-openclaw-dir.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import type { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
 import { snapshotPreflightSourceManifest } from "../state/openclaw-database-preflight.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -180,6 +181,28 @@ describe("candidate node runtime and database compatibility", () => {
         expect(system).not.toHaveBeenCalled();
       }
     });
+  });
+
+  it("waits for shared agent sessions until this machine's databases are readable", async () => {
+    await fs.rm(fixture.statePath);
+    const agentPath = path.join(fixture.stateDir, "agents/main/agent/openclaw-agent.sqlite");
+    await fs.mkdir(path.dirname(agentPath), { recursive: true });
+    const setVersion = (version: number) => {
+      using agent = new DatabaseSync(agentPath);
+      agent.exec(
+        `PRAGMA user_version = ${version}; CREATE TABLE IF NOT EXISTS probe (value TEXT);`,
+      );
+    };
+    setVersion(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    const sharing = { ...fixture, agentSessionConfig: {} };
+
+    await expect(assertNodeRuntimeUpdateCompatible(sharing)).rejects.toThrow(
+      `this node shares sessions from ${await fs.realpath(agentPath)}`,
+    );
+    await assertNodeRuntimeUpdateCompatible(fixture);
+
+    setVersion(OPENCLAW_AGENT_SCHEMA_VERSION);
+    await assertNodeRuntimeUpdateCompatible(sharing);
   });
 
   describe("candidate node database compatibility", () => {

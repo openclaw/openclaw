@@ -4,6 +4,9 @@ import { fileURLToPath } from "node:url";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
+import { listAgentIds } from "../agents/agent-roster.js";
+import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryReadJson } from "../infra/json-files.js";
 import { statIfExists } from "../infra/path-existence.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -12,6 +15,7 @@ import {
   resolveSqliteInspectionBudget,
   runSqliteReadOnlyWorker,
 } from "../infra/sqlite-readonly-worker.js";
+import { inspectSqliteSchemaHeaderInProcess } from "../infra/sqlite-schema-header-inspection.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -70,10 +74,31 @@ export async function readNodeRuntimeUpdateManifest(packageRoot: string): Promis
   return { version, schemaVersions };
 }
 
+async function assertLocalAgentSessionsReadable(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  supportedVersion: number,
+): Promise<void> {
+  for (const agentId of listAgentIds(config)) {
+    const databasePath = await preparePhysicalSessionStorePath({ agentId, env }, config);
+    if (!(await statIfExists(databasePath))) {
+      continue;
+    }
+    const { userVersion } = await inspectSqliteSchemaHeaderInProcess(databasePath);
+    // Version 0 is a new, empty database, which every release can open.
+    if (userVersion > 0 && userVersion < supportedVersion) {
+      throw new Error(
+        `Node auto-update deferred: this node shares sessions from ${databasePath}, which the release cannot read until OpenClaw on this machine is updated. Run openclaw update.`,
+      );
+    }
+  }
+}
+
 export async function assertNodeRuntimeUpdateCompatible(params: {
   packageRoot: string;
   stateDir: string;
   signal?: AbortSignal;
+  agentSessionConfig?: OpenClawConfig;
 }): Promise<void> {
   params.signal?.throwIfAborted();
   const { schemaVersions } = await readNodeRuntimeUpdateManifest(params.packageRoot);
@@ -86,6 +111,9 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
     );
   }
   const env = { ...process.env, OPENCLAW_STATE_DIR: params.stateDir };
+  if (params.agentSessionConfig) {
+    await assertLocalAgentSessionsReadable(params.agentSessionConfig, env, schemaVersions.agent);
+  }
   const current = await preflightOpenClawDatabaseSchemas({
     env,
     signal: params.signal,
