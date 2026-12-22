@@ -90,4 +90,27 @@ describe("runEmbeddedAgent CLI dispatch lane admission", () => {
       expectedLifecycleRevision: sessionEntry.lifecycleRevision,
     });
   });
+
+  it.each([true, undefined] as const)(
+    "tells CLI dispatch whether the stored session is private (%s)",
+    async (privateSession) => {
+      runEmbeddedAgentViaCliBackendIfEligible.mockResolvedValue(dispatchResult);
+      const params = laneRunParams();
+      const sessionKey = `agent:main:private-lane-${privateSession ?? "off"}`;
+      const sessionTarget = { ...params.sessionTarget, sessionKey };
+      setRuntimeConfigSnapshot(params.config);
+      onTestFinished(clearRuntimeConfigSnapshot);
+      await upsertSessionEntryCore(sessionTarget, {
+        sessionId: params.sessionId,
+        updatedAt: 1,
+        privateSession,
+      });
+
+      await runEmbeddedAgent({ ...params, sessionKey, sessionTarget });
+
+      expect(runEmbeddedAgentViaCliBackendIfEligible.mock.calls[0]?.[0].privateSession).toBe(
+        privateSession,
+      );
+    },
+  );
 });

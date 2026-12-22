@@ -85,6 +85,7 @@ export type RunCliAgentParams = Pick<
   publishContext?: (tokens: number) => Promise<void>;
   runtimePolicySessionKey?: string;
   sessionEntry?: SessionEntry;
+  privateSession?: true;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
   authProfileIdSource?: "auto" | "user";

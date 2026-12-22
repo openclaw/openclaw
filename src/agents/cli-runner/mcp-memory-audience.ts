@@ -9,6 +9,7 @@ export async function resolveCliMcpMemoryAudience(
     | "sessionId"
     | "senderIsOwner"
     | "sessionEntry"
+    | "privateSession"
     | "sessionTarget"
     | "storePath"
     | "admittedRunContext"

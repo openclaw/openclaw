@@ -276,6 +276,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       messageProvider: params.messageProvider,
       ...(policySessionKey ? { runtimePolicySessionKey: policySessionKey } : {}),
       ...(policySessionEntry ? { sessionEntry: policySessionEntry } : {}),
+      ...(params.privateSession ? { privateSession: true } : {}),
       agentAccountId: params.agentAccountId,
       groupId: params.groupId,
       groupChannel: params.groupChannel,

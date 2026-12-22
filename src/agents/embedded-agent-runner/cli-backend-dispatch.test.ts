@@ -465,6 +465,15 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     expect(cliParams).not.toHaveProperty("toolsAllow");
   });
 
+  it.each([true, undefined] as const)(
+    "tells the CLI run whether the session is private (%s)",
+    async (privateSession) => {
+      await runDispatch({ privateSession });
+
+      expect(runCliAgent.mock.calls[0]?.[0].privateSession).toBe(privateSession);
+    },
+  );
+
   it("forwards authoritative group type through embedded-to-CLI dispatch for opaque keys", async () => {
     const chatType = "group";
     await runEmbeddedAgentViaCliBackendIfEligible(

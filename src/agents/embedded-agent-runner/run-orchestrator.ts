@@ -21,6 +21,7 @@ import {
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { isPrivateMemoryRun } from "../../plugins/memory-audience.js";
 import { loadPluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import { withPluginRetentionOwner } from "../../plugins/plugin-retention-diagnostics.js";
 import {
@@ -171,6 +172,8 @@ async function runEmbeddedAgentForSession(
   } = prepared;
   const callerAbortSignal = paramsBase.abortSignal;
   let sessionAdmission = prepared.sessionAdmission;
+  const privateSession =
+    isPrivateMemoryRun(paramsBase) || sessionAdmission?.entry.privateSession === true;
   let lifecycleGeneration = paramsBase.lifecycleGeneration!;
   let params: RunEmbeddedAgentParamsWithSessionFile = withExecutionPhaseDiagnostics({
     ...paramsBase,
@@ -253,6 +256,7 @@ async function runEmbeddedAgentForSession(
             ? { toolsAllow: narrowToolsAllowToSenderCeiling(params.toolsAllow) }
             : {}),
           sessionTarget: { ...params.sessionTarget, ...runSessionTarget },
+          ...(privateSession ? { privateSession: true } : {}),
         });
         if (cliDispatched) {
           return cliDispatched;
@@ -471,6 +475,7 @@ async function runEmbeddedAgentForSession(
                 modelProviderId: provider,
                 modelId,
                 trigger: params.trigger,
+                ...(privateSession ? { privateSession: true } : {}),
                 ...buildAgentHookContextChannelFields(params),
                 ...buildAgentHookContextIdentityFields(params),
               };
