@@ -485,7 +485,15 @@ it.each(["script", "trigger"] as const)(
     };
     const { id } = await add(cron, input, { operatorSource: source });
     const before = await storedJob(storePath, id);
-    const executable = { ...input, state: { triggerState: { instruction: "changed" } } };
+    const stateOnly = { ...input, state: { triggerState: { instruction: "changed" } } };
+    expect(await add(cron, stateOnly)).toMatchObject({ updated: false });
+    expect(await storedJob(storePath, id)).toEqual(before);
+    const executable: CronJobCreate = {
+      ...stateOnly,
+      ...(kind === "script"
+        ? { payload: { kind: "script", script: "return { changed: trigger.state }" } }
+        : { trigger: { script: "return { fire: false }" } }),
+    };
     await expect(add(cron, executable)).rejects.toThrow("original requester");
     await expect(
       add(cron, executable, {
@@ -498,7 +506,7 @@ it.each(["script", "trigger"] as const)(
     expect(await storedJob(storePath, id)).toEqual(before);
     await add(cron, executable, { operatorSource: source });
     expect((await storedJob(storePath, id)).state.triggerState).toEqual(
-      executable.state.triggerState,
+      stateOnly.state.triggerState,
     );
   },
 );
