@@ -2611,7 +2611,8 @@ describe("runAcpHarnessAttempt contained turns", () => {
     expect(streamMock.consume).not.toHaveBeenCalled();
   });
 
-  it.each(["reattach", "stale", "recreate"])("rechecks the contained cwd on %s", async (stage) => {
+  const cwdStages = ["reattach", "stale", "recreate", "changed"];
+  it.each(cwdStages)("rechecks the contained cwd on %s", async (stage) => {
     const runtime = containedRuntime(["default"]);
     const cwd = path.join(testState.workspaceDir, "private");
     const refused = new Error("private working directory unavailable");
@@ -2619,9 +2620,16 @@ describe("runAcpHarnessAttempt contained turns", () => {
       await fs.mkdir(cwd, { recursive: true, mode: 0o700 });
       return { command: ["agy", "acp"], cwd };
     });
-    if (stage === "reattach") {
+    if (stage === "reattach" || stage === "changed") {
       runtime.close.mockImplementationOnce(async () => {
-        containedMock.prepare.mockRejectedValueOnce(refused);
+        if (stage === "changed") {
+          containedMock.prepare.mockResolvedValueOnce({
+            command: ["agy", "acp"],
+            cwd: path.join(testState.workspaceDir, "other"),
+          });
+        } else {
+          containedMock.prepare.mockRejectedValueOnce(refused);
+        }
       });
     } else {
       streamMock.consume.mockImplementationOnce(async () => {
@@ -2637,7 +2645,15 @@ describe("runAcpHarnessAttempt contained turns", () => {
       makeInput({ pluginHarnessToolPolicyRestricted: true }),
       runtime,
     );
-    if (stage === "recreate") {
+    if (stage === "changed") {
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        error: { detailCode: AcpRuntimeError.sessionChangedBeforeSend },
+      });
+      expect(containedMock.prepare).toHaveBeenCalledTimes(2);
+      expect(runtime.ensureSession).toHaveBeenCalledTimes(1);
+      expect(streamMock.consume).not.toHaveBeenCalled();
+    } else if (stage === "recreate") {
       expect(result.terminal.kind).toBe("ok");
       expect((await fs.stat(cwd)).isDirectory()).toBe(true);
       expect(runtime.ensureSession.mock.calls.at(-1)?.[0].cwd).toBe(cwd);

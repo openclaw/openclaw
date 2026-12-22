@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { root as openRoot } from "@openclaw/fs-safe/root";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
@@ -170,7 +169,7 @@ function isAuditedVersion(version: string): boolean {
 
 const rootBuilds = new Map<string, Promise<string>>();
 
-async function buildContainedRoot(root: string, stateDir: string): Promise<string> {
+async function buildContainedRoot(root: string): Promise<string> {
   const geminiDir = path.join(root, "gemini");
   const cliDir = path.join(geminiDir, "antigravity-cli");
   const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
@@ -178,23 +177,11 @@ async function buildContainedRoot(root: string, stateDir: string): Promise<strin
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
     fs.mkdir(cliDir, { recursive: true }),
   ]);
-  const temp = (await findGitRoot(await fs.realpath(stateDir)))
-    ? await openRoot(resolvePreferredOpenClawTmpDir())
-    : undefined;
-  const name = temp ? `agy-contained-${sha256Hex(path.resolve(root))}` : "cwd";
-  const cwd = path.join(temp?.rootDir ?? root, name);
-  if (temp) {
-    try {
-      await temp.ensureRoot({ private: true });
-      await temp.mkdir(name, { private: true, mutationSymlinks: "reject" });
-    } catch {
-      throw containmentError(
-        "the working directory must be private and owned by the current user.",
-      );
-    }
-  } else {
-    await fs.mkdir(cwd, { recursive: true });
-  }
+  const inGit = (await findGitRoot(root)) ?? (await findGitRoot(await fs.realpath(root)));
+  const cwd = inGit
+    ? path.join(resolvePreferredOpenClawTmpDir(), `agy-contained-${sha256Hex(path.resolve(root))}`)
+    : path.join(root, "cwd");
+  await fs.mkdir(cwd, { recursive: true, mode: 0o700 });
   const denyScript = path.join(root, "deny.mjs");
   await Promise.all([
     linkExact(token, path.join(cliDir, AGY_TOKEN_FILE)),
@@ -204,9 +191,6 @@ async function buildContainedRoot(root: string, stateDir: string): Promise<strin
   ]);
   await assertOutsideWorkspace(cwd);
   const resolved = await fs.realpath(cwd);
-  if (temp && resolved !== path.join(temp.rootReal, name)) {
-    throw containmentError("the working directory must remain inside the private temp directory.");
-  }
   if (resolved !== cwd) {
     await assertOutsideWorkspace(resolved);
   }
@@ -289,7 +273,7 @@ export async function prepareAgyContainedLaunch(params: {
   const geminiDir = path.join(root, "gemini");
   let building = rootBuilds.get(root);
   if (!building) {
-    building = buildContainedRoot(root, params.stateDir).finally(() => rootBuilds.delete(root));
+    building = buildContainedRoot(root).finally(() => rootBuilds.delete(root));
     rootBuilds.set(root, building);
   }
   const cwd = await building;

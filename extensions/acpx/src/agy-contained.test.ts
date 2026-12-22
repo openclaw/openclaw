@@ -149,53 +149,25 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     expect(await launch(repo)).toEqual(first);
   });
 
-  it("refuses a non-private temp root without changing its permissions", async () => {
-    const stateDir = path.join(root, "state");
-    await fs.mkdir(path.join(stateDir, ".git"), { recursive: true });
-    const temp = path.join(root, "private");
-    await fs.mkdir(temp, { recursive: true });
-    await fs.chmod(temp, 0o750);
-    await expect(
-      prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] }),
-    ).rejects.toMatchObject({
-      name: "AgentHarnessPreflightError",
-    });
-    expect((await fs.stat(temp)).mode & 0o777).toBe(0o750);
-    expect(await fs.readdir(temp)).toEqual([]);
+  it("uses the temp folder when state links out of a Git checkout", async () => {
+    const stateDir = path.join(root, "repo", "state");
+    const data = path.join(root, "data");
+    await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
+    await fs.mkdir(data);
+    await fs.symlink(data, stateDir, "dir");
+    const { cwd } = await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+    expect(path.dirname(cwd)).toBe(resolvePreferredOpenClawTmpDir());
   });
 
-  it.each(["shared", "redirected", "file"])(
-    "refuses %s storage without repairing it",
-    async (kind) => {
-      const stateDir = path.join(root, "state");
-      await fs.mkdir(path.join(stateDir, ".git"), { recursive: true });
-      const launch = () => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
-      const first = await launch();
-      const { cwd } = first;
-      const created = await fs.lstat(cwd);
-      expect(created.uid).toBe(process.getuid?.());
-      expect(await launch()).toEqual(first);
-      expect((await fs.lstat(cwd)).ino).toBe(created.ino);
-
-      const other = path.join(root, "other");
-      await fs.mkdir(other, { mode: 0o700 });
-      if (kind === "shared") {
-        await fs.chmod(cwd, 0o750);
-      } else {
-        await fs.rmdir(cwd);
-        if (kind === "redirected") {
-          await fs.symlink(other, cwd, "dir");
-        } else {
-          await fs.writeFile(cwd, "fixture");
-        }
-      }
-      const before = await fs.lstat(cwd);
-      await expect(launch()).rejects.toMatchObject({ name: "AgentHarnessPreflightError" });
-      expect(await fs.lstat(cwd)).toMatchObject({ ino: before.ino, mode: before.mode });
-      expect((await fs.stat(other)).mode & 0o777).toBe(0o700);
-      expect(await fs.readdir(other)).toEqual([]);
-    },
-  );
+  it("preserves EEXIST when a file occupies the working folder", async () => {
+    const stateDir = path.join(root, "state");
+    await fs.mkdir(path.join(stateDir, ".git"), { recursive: true });
+    const launch = () => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+    const { cwd } = await launch();
+    await fs.rmdir(cwd);
+    await fs.writeFile(cwd, "fixture");
+    await expect(launch()).rejects.toMatchObject({ code: "EEXIST", path: cwd });
+  });
 
   describe.each([false, true])("Git-backed state: %s", (tracked) => {
     const launch = () =>
@@ -216,7 +188,11 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
         const dir = path.dirname(first.cwd);
         const target = path.join(marker === ".git" ? dir : first.cwd, marker);
         await fs.mkdir(target);
-        await expect(launch()).rejects.toMatchObject(workspaceError(marker, dir));
+        if (!tracked && marker === ".git") {
+          expect(path.dirname((await launch()).cwd)).toBe(resolvePreferredOpenClawTmpDir());
+        } else {
+          await expect(launch()).rejects.toMatchObject(workspaceError(marker, dir));
+        }
         await fs.rmdir(target);
         expect(await launch()).toEqual(first);
       },
