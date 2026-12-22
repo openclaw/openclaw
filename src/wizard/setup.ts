@@ -610,6 +610,7 @@ async function runSetupWizardOnce(
   const modelAuth = await completeSetupModelAuth({
     config: nextConfig,
     baseConfig: preModelAuthConfig,
+    sourceConfig: currentSetupSnapshot.sourceConfig,
     stagedCandidate: stagedModelAuth,
     opts,
     prompter,
