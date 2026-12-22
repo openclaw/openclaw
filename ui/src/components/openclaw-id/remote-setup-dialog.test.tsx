@@ -1173,18 +1173,17 @@ it.each(["Close", "Sign in to cancel", "Wrong account"])(
   },
 );
 
-it("tells the owner the canceled downloaded kit is inactive", async () => {
-  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+it("warns that the new kit is inactive when canceled before save confirmation", async () => {
   const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
   mockPrepared(Date.now() + 60000, vi.fn());
   const { request, result } = open(upgrade("available"));
   await click("Sign in to continue");
-  await click("Download as text file");
+  await shows("Save your new recovery kit");
   await click("Cancel");
   await result;
   expect(request).toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" });
   expect(notice).toHaveBeenCalledWith(
-    expect.objectContaining({ message: expect.stringContaining("never became active") }),
+    expect.objectContaining({ message: "Setup canceled. The new kit never became active." }),
   );
 });
 
