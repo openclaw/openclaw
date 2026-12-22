@@ -64,6 +64,8 @@ struct RootSearchPageResults {
         if changedQuery {
             self.ids = ranked
         } else {
+            let matching = Set(RootSearchRanking.pages(base: base + catalog, catalog: [], query: query).map(\.id))
+            self.ids.removeAll { !matching.contains($0) }
             let seen = Set(self.ids)
             self.ids += ranked.filter { !seen.contains($0) }.prefix(max(0, ranked.count - seen.count))
         }

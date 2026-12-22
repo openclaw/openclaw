@@ -48,7 +48,7 @@ The node's stderr or service log shows why an update is waiting or was rolled ba
 
 | Problem                                                      | What to do                                                                                                                             |
 | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| The release needs a migration or repair                      | Run `openclaw node stop`, `openclaw update`, then `openclaw node start`. For a foreground node, stop and relaunch `openclaw node run`. |
+| The release needs to migrate or repair the state database    | Run `openclaw node stop`, `openclaw update`, then `openclaw node start`. For a foreground node, stop and relaunch `openclaw node run`. |
 | A plugin does not report that it is idle                     | Update the plugin, or finish its work, run `openclaw update`, and restart the node.                                                    |
 | The node refuses to start and names an installation          | Run `openclaw doctor --fix` with that installation. The node retries by itself.                                                        |
 | The service points directly at `dist/index.js`               | Run `openclaw doctor --fix` on the node machine.                                                                                       |
