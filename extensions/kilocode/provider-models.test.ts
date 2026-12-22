@@ -164,13 +164,20 @@ it("keeps a later valid duplicate when an earlier entry is malformed", async () 
   });
 });
 
-it("preserves audio input modalities advertised by the gateway catalog", async () => {
+it("preserves audio input modalities advertised by the gateway catalog and honors denials", async () => {
   const models = await discoverModels([
     {
       ...chatModel,
       id: "vendor/omni-audio",
       architecture: { input_modalities: ["text", "image", "audio"] },
     },
+    {
+      ...chatModel,
+      id: "vendor/denied-audio",
+      architecture: { input_modalities: ["text", "image", "audio"] },
+      capabilities: { audio_input: { supported: false } },
+    },
   ]);
   expect(modelById(models, "vendor/omni-audio")?.input).toEqual(["text", "image", "audio"]);
+  expect(modelById(models, "vendor/denied-audio")?.input).toEqual(["text", "image"]);
 });

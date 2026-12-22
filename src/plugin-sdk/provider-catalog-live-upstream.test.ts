@@ -317,9 +317,21 @@ it("preserves upstream audio input only on audio-compatible transports", () => {
     makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/anthropic"),
   );
   expect(anthropic?.input).toEqual(["text", "image"]);
+
+  const deniedUpstream = project(
+    {
+      id: "denied-upstream",
+      modalities: { input: ["text", "image", "audio"], output: ["text"] },
+      capabilities: { audio_input: { supported: false } },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/openai-compatible"),
+  );
+  expect(deniedUpstream?.input).toEqual(["text", "image"]);
 });
 
-it("reconciles live audio additions and denials on known snapshot rows and omits endpoint-input for static seeds", () => {
+it("reconciles live audio additions and denials on known snapshot rows without attaching public metadata as endpoint-input", async () => {
+  const { resolveAttemptProviderInput } = await import("../agents/model-input.js");
   const endpointInputSymbol = Symbol.for("openclaw.internal.endpoint-input.v1");
   const seededText = project(
     {
@@ -369,15 +381,30 @@ it("reconciles live audio additions and denials on known snapshot rows and omits
   expect(byId.get(seededAudio.id)?.input).toEqual(["text", "image"]);
   expect(byId.get(seededAnthropic.id)?.input).toEqual(["text", "image"]);
 
-  const seedRuntime = toProjectedCatalogRuntimeModel(seededText);
-  expect(seedRuntime?.input).toEqual(["text", "image"]);
-  expect(seedRuntime && Reflect.get(seedRuntime, endpointInputSymbol)).toBeUndefined();
+  const runtimeFromPublicAudio = toProjectedCatalogRuntimeModel(seededAudio);
+  assert(runtimeFromPublicAudio);
+  expect(runtimeFromPublicAudio.input).toEqual(["text", "image"]);
+  expect(Reflect.get(runtimeFromPublicAudio, endpointInputSymbol)).toBeUndefined();
 
-  const liveRuntime = toProjectedCatalogRuntimeModel(seededAudio, { attachEndpointInput: true });
-  expect(liveRuntime?.input).toEqual(["text", "image"]);
-  expect(liveRuntime && Reflect.get(liveRuntime, endpointInputSymbol)).toEqual({
-    api: seededAudio.api,
-    baseUrl: seededAudio.baseUrl,
-    modalities: ["text", "image", "audio"],
-  });
+  // Admitted account denial wins over positive public snapshot metadata.
+  const deniedAdmitted = byId.get(seededAudio.id);
+  assert(deniedAdmitted);
+  expect(
+    resolveAttemptProviderInput(runtimeFromPublicAudio, undefined, {
+      entries: [deniedAdmitted],
+      routeVariants: [deniedAdmitted],
+    }),
+  ).toBeUndefined();
+
+  // Admitted account addition enables audio for a text-only seed runtime model.
+  const runtimeFromTextSeed = toProjectedCatalogRuntimeModel(seededText);
+  assert(runtimeFromTextSeed);
+  const grantedAdmitted = byId.get(seededText.id);
+  assert(grantedAdmitted);
+  expect(
+    resolveAttemptProviderInput(runtimeFromTextSeed, undefined, {
+      entries: [grantedAdmitted],
+      routeVariants: [grantedAdmitted],
+    }),
+  ).toEqual(["text", "image", "audio"]);
 });

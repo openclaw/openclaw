@@ -818,3 +818,80 @@ it("resolves PROVIDER_CONTEXT_HANDOFF for Google Vertex SDK streams when audio i
     ],
   });
 });
+
+it("fits Google SDK encoded audio history below 20 MB and refuses oversized current turns", async () => {
+  const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } = await import("../provider-types.js");
+  const { createGoogleGenerateContentStreams } = await import("./google-provider-stream.js");
+  const clip = (byte: number, mib: number) => ({
+    type: "audio" as const,
+    mimeType: "audio/wav",
+    data: Buffer.alloc(mib * 1024 * 1024, byte).toString("base64"),
+  });
+  const generateContentStream = vi.fn(async (_params: unknown) =>
+    (async function* () {
+      yield {
+        candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: FinishReason.STOP }],
+      } as Awaited<
+        ReturnType<import("@google/genai").GoogleGenAI["models"]["generateContentStream"]>
+      > extends AsyncIterable<infer TChunk>
+        ? TChunk
+        : never;
+    })(),
+  );
+  const { stream } = createGoogleGenerateContentStreams("google-vertex", () => ({
+    models: { generateContentStream },
+  }));
+  const vertexModel = {
+    ...model,
+    api: "google-vertex" as const,
+    provider: "google-vertex",
+  };
+  const oldest = clip(1, 4);
+  const recent = clip(2, 4);
+  const current = clip(3, 8);
+  const fittedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          { role: "user" as const, content: [oldest], timestamp: 1 },
+          { role: "user" as const, content: [recent], timestamp: 2 },
+          { role: "user" as const, content: [current], timestamp: 3 },
+        ],
+      }),
+    },
+  ).result();
+  expect(fittedResult.stopReason).toBe("stop");
+  expect(generateContentStream).toHaveBeenCalledTimes(1);
+  const sent = generateContentStream.mock.calls[0]?.[0] as {
+    contents?: Array<{ parts?: unknown[] }>;
+  };
+  expect(sent.contents?.[0]?.parts).toEqual([
+    { text: "(audio omitted: recording history limit reached)" },
+  ]);
+  expect(sent.contents?.[1]?.parts).toEqual([
+    { inlineData: { mimeType: "audio/wav", data: recent.data } },
+  ]);
+  expect(sent.contents?.[2]?.parts).toEqual([
+    { inlineData: { mimeType: "audio/wav", data: current.data } },
+  ]);
+
+  generateContentStream.mockClear();
+  const oversizedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [{ role: "user" as const, content: [clip(4, 16)], timestamp: 4 }],
+      }),
+    },
+  ).result();
+  expect(oversizedResult.stopReason).toBe("error");
+  expect(oversizedResult.errorMessage).toContain(
+    "Google's request size limit includes encoded audio and chat history.",
+  );
+  expect(generateContentStream).not.toHaveBeenCalled();
+});

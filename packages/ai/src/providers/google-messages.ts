@@ -1,4 +1,5 @@
 import type { Part } from "@google/genai";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { AUDIO_OMISSION, invalidAudioReason } from "../provider-transcript-transform.js";
 import {
@@ -282,6 +283,64 @@ export function projectGoogleMessages(params: {
     contents.push({ role: "user", parts: [{ text: " " }] });
   }
   return contents;
+}
+
+export const GOOGLE_REQUEST_BYTES_EXCLUSIVE = 20_000_000;
+
+export function assertGoogleRequestSize(bytes: number): void {
+  if (bytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+    throw new Error(
+      `Google request body must be smaller than ${GOOGLE_REQUEST_BYTES_EXCLUSIVE} bytes`,
+    );
+  }
+}
+
+export function replaceGooglePartWithText(part: Record<string, unknown>, text: string): void {
+  Object.keys(part).forEach((key) => Reflect.deleteProperty(part, key));
+  part.text = text;
+}
+
+export function fitGoogleAudioHistory(
+  request: { contents?: unknown },
+  initialBytes: number,
+  historicalAudio?: WeakSet<object>,
+): string {
+  let bytes = initialBytes;
+  const turns = Array.isArray(request.contents) ? request.contents : [];
+  const omission = "(audio omitted: recording history limit reached)";
+  const replacementBytes = Buffer.byteLength(JSON.stringify({ text: omission }));
+  for (const turn of turns) {
+    if (!isRecord(turn) || turn.role !== "user" || !Array.isArray(turn.parts)) {
+      continue;
+    }
+    for (const part of turn.parts) {
+      if (
+        !isRecord(part) ||
+        !isRecord(part.inlineData) ||
+        typeof part.inlineData.mimeType !== "string" ||
+        !part.inlineData.mimeType.startsWith("audio/")
+      ) {
+        continue;
+      }
+      if (!historicalAudio?.has(part)) {
+        throw new Error(
+          "Google's request size limit includes encoded audio and chat history. Send fewer or shorter recordings, or start a new chat.",
+        );
+      }
+      bytes -= Buffer.byteLength(JSON.stringify(part)) - replacementBytes;
+      replaceGooglePartWithText(part, omission);
+      if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+        break;
+      }
+    }
+    if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+      break;
+    }
+  }
+  assertGoogleRequestSize(bytes);
+  const body = JSON.stringify(request);
+  assertGoogleRequestSize(Buffer.byteLength(body));
+  return body;
 }
 
 /**

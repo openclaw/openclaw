@@ -35,6 +35,8 @@ import type {
 import type { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import {
+  fitGoogleAudioHistory,
+  GOOGLE_REQUEST_BYTES_EXCLUSIVE,
   projectGoogleMessages,
   requiresGoogleToolCallId,
   convertGoogleTools,
@@ -118,6 +120,7 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
   context: Context | ProviderContext,
   options: GoogleProviderOptions = {},
 ): Omit<GenerateContentParameters, "contents"> & { contents: Content[] } {
+  const historicalAudio = model.input.includes("audio") ? new WeakSet<object>() : undefined;
   const contents: Content[] = projectGoogleMessages({
     model,
     messages: transformMessages(context.messages, model, (id) =>
@@ -125,6 +128,7 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     ),
     tools: context.tools,
     replay: "signed-parts",
+    historicalAudio,
     requiresToolCallSignature: model.provider !== "google-gemini-cli",
   });
 
@@ -161,6 +165,14 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     };
   } else {
     config.toolConfig = undefined;
+  }
+
+  if (historicalAudio) {
+    const wireRequest = { contents, ...config };
+    const encodedBytes = Buffer.byteLength(JSON.stringify(wireRequest));
+    if (encodedBytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+      fitGoogleAudioHistory(wireRequest, encodedBytes, historicalAudio);
+    }
   }
 
   if (options.signal) {

@@ -96,10 +96,7 @@ export async function prepareOpencodeZenModel(params: {
   modelId: string;
 }): Promise<ProviderRuntimeModel | undefined> {
   const snapshot = await opencodeZenCatalog.refreshMetadata({});
-  const model = snapshot?.get(params.modelId.trim().toLowerCase())?.model;
-  return toProjectedCatalogRuntimeModel(model, {
-    attachEndpointInput: model?.input.includes("audio") === true,
-  });
+  return toProjectedCatalogRuntimeModel(snapshot?.get(params.modelId.trim().toLowerCase())?.model);
 }
 
 export const {
@@ -113,10 +110,9 @@ export function listOpencodeZenModelCatalogEntries() {
 }
 
 export function resolveOpencodeZenModel(modelId: string): ProviderRuntimeModel | undefined {
-  const model = opencodeZenCatalog.getSnapshot().get(modelId.trim().toLowerCase())?.model;
-  return toProjectedCatalogRuntimeModel(model, {
-    attachEndpointInput: model?.input.includes("audio") === true,
-  });
+  return toProjectedCatalogRuntimeModel(
+    opencodeZenCatalog.getSnapshot().get(modelId.trim().toLowerCase())?.model,
+  );
 }
 
 export function normalizeOpencodeZenBaseUrl(params: {

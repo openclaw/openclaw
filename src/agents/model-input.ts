@@ -183,6 +183,7 @@ export function resolveAttemptProviderInput(
   },
   cfg?: OpenClawConfig,
   admitted?: ModelCatalogSnapshot,
+  manifestRegistry?: { plugins: readonly PluginManifestRecord[] },
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   const extra: ProviderModel["input"] = [];
@@ -211,7 +212,7 @@ export function resolveAttemptProviderInput(
         modalities = row.input;
       }
     }
-    if (supportsRecordingInput({ ...model, input: modalities })) {
+    if (supportsRecordingInput({ ...model, input: modalities }, model, { manifestRegistry })) {
       extra.push("audio");
     }
   }

@@ -1,5 +1,6 @@
 import {
   buildLiveModelProviderConfig,
+  readLiveModelAudioInputDecision,
   readLiveModelCatalogStringField,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -75,19 +76,14 @@ function toPricePerMillion(perToken: string | undefined, fallback = 0): number {
 
 function parseModality(entry: GatewayModelEntry): ModelDefinitionConfig["input"] {
   const modalities = entry.architecture?.input_modalities;
-  if (!Array.isArray(modalities)) {
-    return ["text"];
-  }
-  const normalized = new Set(
-    modalities
-      .filter((m): m is string => typeof m === "string")
-      .map((m) => normalizeLowercaseStringOrEmpty(m)),
-  );
+  const hasImage =
+    Array.isArray(modalities) &&
+    modalities.some((m) => typeof m === "string" && normalizeLowercaseStringOrEmpty(m) === "image");
   const input: ModelDefinitionConfig["input"] = ["text"];
-  if (normalized.has("image")) {
+  if (hasImage) {
     input.push("image");
   }
-  if (normalized.has("audio")) {
+  if (readLiveModelAudioInputDecision(entry) === true) {
     input.push("audio");
   }
   return input;

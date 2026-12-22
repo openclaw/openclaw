@@ -773,11 +773,7 @@ export function projectUpstreamProviderCatalogModel(params: {
   if (Array.isArray(modalities?.input) && modalities.input.includes("image")) {
     input.push("image");
   }
-  if (
-    api !== "anthropic-messages" &&
-    Array.isArray(modalities?.input) &&
-    modalities.input.includes("audio")
-  ) {
+  if (chat && api !== "anthropic-messages" && readLiveModelAudioInputDecision(model) === true) {
     input.push("audio");
   }
   const reasoningOptions = Array.isArray(model.reasoning_options)

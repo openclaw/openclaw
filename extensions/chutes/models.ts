@@ -1,5 +1,8 @@
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
-import { buildLiveModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  buildLiveModelProviderConfig,
+  readLiveModelAudioInputDecision,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -86,7 +89,7 @@ export async function discoverChutesModels(
           input: [
             "text",
             ...(entry.input_modalities?.includes("image") ? (["image"] as const) : []),
-            ...(entry.input_modalities?.includes("audio") ? (["audio"] as const) : []),
+            ...(readLiveModelAudioInputDecision(entry) === true ? (["audio"] as const) : []),
           ],
           cost: normalizeChutesModelPricing(entry.pricing) ?? {
             input: 0,

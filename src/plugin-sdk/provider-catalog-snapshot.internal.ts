@@ -11,8 +11,6 @@ import {
   type UpstreamProviderCatalog,
 } from "./provider-catalog-live-normalize.internal.js";
 
-const ENDPOINT_INPUT_SYMBOL = Symbol.for("openclaw.internal.endpoint-input.v1");
-
 export function normalizeProjectedCatalogModelCompat(
   model: ProjectedUpstreamProviderCatalogModel,
 ): ProjectedUpstreamProviderCatalogModel {
@@ -31,27 +29,16 @@ export function normalizeProjectedCatalogModelCompat(
 
 export function toProjectedCatalogRuntimeModel(
   model: ProjectedUpstreamProviderCatalogModel | undefined,
-  options?: { attachEndpointInput?: boolean },
 ): ProviderRuntimeModel | undefined {
   if (!model) {
     return undefined;
   }
-  const runtime: ProviderRuntimeModel = {
+  return {
     ...model,
     input: model.input.filter(
       (entry): entry is "text" | "image" => entry === "text" || entry === "image",
     ),
   };
-  if (options?.attachEndpointInput) {
-    return Object.assign(runtime, {
-      [ENDPOINT_INPUT_SYMBOL]: {
-        api: model.api,
-        baseUrl: model.baseUrl,
-        modalities: model.input,
-      },
-    });
-  }
-  return runtime;
 }
 
 export type ProviderCatalogSnapshot = ReadonlyMap<

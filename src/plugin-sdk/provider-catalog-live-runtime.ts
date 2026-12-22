@@ -66,6 +66,7 @@ export { clearLiveCatalogCacheForTests } from "./provider-catalog-shared.js";
 export {
   buildOpenAICompatibleLiveModels,
   readEligibleOpenAICompatibleLiveModelId,
+  readLiveModelAudioInputDecision,
   readLiveModelCatalogBooleanField,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
