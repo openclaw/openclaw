@@ -141,6 +141,7 @@ describe("Codex app-server model catalog", () => {
     },
     { label: "custom provider", config: { model_provider: "local" }, expected: false },
   ])("qualifies route evidence for $label", async ({ config, expected }) => {
+    vi.stubEnv("OPENAI_BASE_URL", undefined);
     const profileId = "openai:subscription";
     profiles.store = {
       version: 1,
