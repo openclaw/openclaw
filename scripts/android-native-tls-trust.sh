@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux CI only: temporary trust for a disposable, rooted Android emulator.
+
 set -euo pipefail
 [[ "$(uname -s)" == Linux ]]
 mode=${1:?prepare or cleanup}
@@ -23,9 +23,22 @@ case "$mode" in
     mkdir -p "$state"
     [[ ! -e "$state/baseline.sha256" ]]
     [[ "$(adb_task shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
-    adb_task root
+    root_status=0
+    adb_task root > "$state/adb-root-request.log" 2>&1 || root_status=$?
+    printf '%s\n' "$root_status" > "$state/adb-root-request.status"
+    cat "$state/adb-root-request.log"
+
+
+    if [[ "$root_status" -ne 0 ]]; then
+      if [[ "$root_status" -ne 1 ||
+            "$(cat "$state/adb-root-request.log")" != 'adb: unable to connect for root: closed' ]]; then
+        exit "$root_status"
+      fi
+    fi
     adb_task wait-for-device
-    [[ "$(adb_task shell id -u | tr -d '\r')" == 0 ]]
+    root_uid="$(adb_task shell id -u | tr -d '\r')"
+    printf '%s\n' "$root_uid" > "$state/adb-root-uid.txt"
+    [[ "$root_uid" == 0 ]]
     adb_task shell getprop ro.build.fingerprint > "$state/build-fingerprint.txt"
     adb_task shell getprop ro.build.version.security_patch > "$state/security-patch.txt"
     adb_task shell sha256sum /system/bin/toybox > "$state/toybox.sha256"
@@ -43,7 +56,7 @@ case "$mode" in
       namespace=$(adb_task shell readlink "/proc/$pid/ns/mnt" | tr -d '\r')
       [[ "$namespace" == mnt:* ]]
       printf '%s %s\n' "$pid" "$namespace" >> "$state/zygote-namespaces.txt"
-      # A 32/64-bit zygote pair may share one namespace; mount it only once.
+
       if ! grep -Fxq "$namespace" "$state/namespaces.txt"; then
         printf '%s\n' "$namespace" >> "$state/namespaces.txt"
         printf '%s\n' "$pid" >> "$state/zygotes.txt"
@@ -54,12 +67,12 @@ case "$mode" in
       [[ "$pid" =~ ^[0-9]+$ ]]
       manifest nsenter --mount="/proc/$pid/ns/mnt" -- > "$state/zygote-$pid.before.sha256"
       cmp "$state/baseline.sha256" "$state/zygote-$pid.before.sha256"
-      # This disposable image must not have a pre-existing mount at the fixture target.
+
       [[ "$(store_mount_count "$pid" before)" == 0 ]]
-      # Write intent before any bind, so cleanup covers a crash before its receipt.
+
       printf '%s\n' "$pid" >> "$state/eligible-zygotes.txt"
     done < "$state/zygotes.txt"
-    # Extract canonical public fixtures rather than maintaining duplicate certificates.
+
     python3 - "$state" <<'PY'
 from pathlib import Path
 import re, sys, textwrap
@@ -79,7 +92,7 @@ PY
       openssl x509 -in "$pem" -noout -subject -fingerprint -sha256 >> "$state/fixture-identities.txt"
     done
     adb_task shell "chown -R root:root $remote && chmod 755 $remote && chmod 644 $remote/* && chcon -R u:object_r:system_file:s0 $remote"
-    # New app processes inherit zygote mount namespaces on Android 14+.
+
     while read -r pid; do
       adb_task shell nsenter --mount="/proc/$pid/ns/mnt" -- mount --bind "$remote" "$store"
       printf '%s\n' "$pid" >> "$state/mounted-zygotes.txt"
@@ -88,14 +101,16 @@ PY
     done < "$state/eligible-zygotes.txt"
     ;;
   cleanup)
-    # Stop and uninstall the task app, including DeviceIdentityStore test state.
+
+    adb_task wait-for-device
+
     adb_task shell am force-stop ai.openclaw.app.debug
     adb_task uninstall ai.openclaw.app.debug.test > "$state/uninstall-test.txt" 2>&1 || true
     adb_task uninstall ai.openclaw.app.debug > "$state/uninstall-app.txt" 2>&1 || true
     adb_task shell pm list packages ai.openclaw.app.debug > "$state/packages.after-uninstall.txt"
     ! grep -Eq '^package:ai\.openclaw\.app\.debug(\.test)?[[:space:]]*$' "$state/packages.after-uninstall.txt"
-    # Inspect every pre-recorded namespace, even if interruption occurred between
-    # bind and the successful-mount receipt. Parent-namespace equality is insufficient.
+
+
     if [[ -f "$state/eligible-zygotes.txt" ]]; then
       while read -r pid; do
         count=$(store_mount_count "$pid" cleanup)

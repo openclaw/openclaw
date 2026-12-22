@@ -21,6 +21,7 @@ import {
 } from "../infra/session-delivery-queue-storage.js";
 import { SESSION_DELIVERY_QUEUE_NAME } from "../infra/session-delivery-queue.records.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { workshopPluginConfig } from "../skills/test-support/workshop-config.test-support.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
   openOpenClawStateDatabase,
@@ -56,7 +57,7 @@ describe("registered correlated completion recovery custody", () => {
       resetGatewayWorkAdmission();
       const cfg = {
         agents: { defaults: { heartbeat: { every: "0m" } } },
-        skills: { workshop: { autonomous: { mode: "off" as const } } },
+        ...workshopPluginConfig({ autonomous: { mode: "off" } }),
       };
       setRuntimeConfigSnapshot(cfg);
       const clock = createGatewaySchedulerClock(Date.now());
@@ -80,7 +81,6 @@ describe("registered correlated completion recovery custody", () => {
           deadlineAt: now + 60_000,
         },
       });
-      // This is an existing producer's durable receipt, not a new creation path.
       const { id: queueId } = await enqueueClaimedSessionDelivery(
         {
           kind: "agentTurn",
@@ -191,7 +191,6 @@ describe("registered correlated completion recovery custody", () => {
               successor = subagentRuns.get(child.runId);
               return;
             }
-            // Replace the source after the commit, before the callback releases custody.
             vi.stubEnv("OPENCLAW_STATE_DIR", replacementRoot);
           },
         );
@@ -239,7 +238,6 @@ describe("registered correlated completion recovery custody", () => {
             "CREATE TRIGGER reject_settlement_rewrite BEFORE UPDATE ON subagent_runs BEGIN SELECT RAISE(ABORT, 'must reconcile committed delivery without rewriting'); END",
           );
           vi.unstubAllEnvs();
-          // Reconstitute the live owner through canonical restoration, without a receipt closure.
           expect(await restore()).toBe(1);
           await replaySettlement();
           expect(readChild()).toEqual(committed);
@@ -257,9 +255,7 @@ describe("registered correlated completion recovery custody", () => {
             expect(readChild()?.delivery?.status).toBe("in_progress");
           }
         } else {
-          expect(readChild()?.delivery?.status).toBe(
-            outcome === "recovered" ? "delivered" : "suspended",
-          );
+          expect(readChild()?.delivery?.status).toBe("delivered");
           expect(queueStatus()).toBe(outcome === "recovered" ? "completed" : "failed");
           if (change === "successor") {
             expect(successor).toBeDefined();

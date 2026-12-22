@@ -148,7 +148,6 @@ describe("restart sentinel message dedup", () => {
       stats: { mode: "gateway.restart", reason: "Applying config changes" },
     };
     const result = formatRestartSentinelMessage(payload);
-    // The message text should appear exactly once, not duplicated as "Reason: ..."
     const occurrences = result.split("Applying config changes").length - 1;
     expect(occurrences).toBe(1);
     expect(result).not.toContain("Reason:");

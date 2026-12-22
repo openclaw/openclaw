@@ -1,6 +1,11 @@
 import type { ChildProcess } from "node:child_process";
 import { sleepWithAbort } from "@openclaw/retry";
-import { isChildProcessTreeAlive, signalChildProcessTree } from "../process/child-process-tree.js";
+import {
+  isChildProcessTreeAlive,
+  isChildProcessTreeAliveAsync,
+  isProcessGroupGoneByKernel,
+  signalChildProcessTree,
+} from "../process/child-process-tree.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 
@@ -9,13 +14,19 @@ const PROCESS_TREE_EXIT_POLL_MS = 25;
 
 export type ManagedLocalServiceProcess = {
   child: ChildProcess;
+  issuedLeases: number;
   closed: boolean;
   windowsRootGone?: boolean;
   pendingSignals: Map<"SIGTERM" | "SIGKILL", Promise<void>>;
 };
 
 export function trackLocalServiceProcess(child: ChildProcess): ManagedLocalServiceProcess {
-  const owned: ManagedLocalServiceProcess = { child, closed: false, pendingSignals: new Map() };
+  const owned: ManagedLocalServiceProcess = {
+    child,
+    issuedLeases: 0,
+    closed: false,
+    pendingSignals: new Map(),
+  };
   child.once("close", () => {
     owned.closed = true;
   });
@@ -45,21 +56,38 @@ function isLocalServiceProcessTreeAlive(owned: ManagedLocalServiceProcess): bool
   }
   const alive = isChildProcessTreeAlive(owned.child);
   if (windows && !alive) {
-    // A later live numeric PID cannot restore authority over the original child.
     owned.windowsRootGone = true;
   }
   return alive;
 }
 
-function isLocalServiceProcessSettled(owned: ManagedLocalServiceProcess): boolean {
-  return owned.closed && owned.pendingSignals.size === 0 && !isLocalServiceProcessTreeAlive(owned);
+async function isLocalServiceProcessTreeAliveAsync(
+  owned: ManagedLocalServiceProcess,
+): Promise<boolean> {
+  if (process.platform === "win32") {
+    return isLocalServiceProcessTreeAlive(owned);
+  }
+  return await isChildProcessTreeAliveAsync(owned.child);
+}
+
+async function isLocalServiceProcessSettled(owned: ManagedLocalServiceProcess): Promise<boolean> {
+  return (
+    owned.closed &&
+    !(await isLocalServiceProcessTreeAliveAsync(owned)) &&
+    owned.pendingSignals.size === 0
+  );
 }
 
 function signalLocalServiceProcess(
   owned: ManagedLocalServiceProcess,
   signal: "SIGTERM" | "SIGKILL",
 ) {
-  if (owned.pendingSignals.has(signal) || !isLocalServiceProcessTreeAlive(owned)) {
+  if (
+    owned.pendingSignals.has(signal) ||
+    (process.platform === "win32"
+      ? !isLocalServiceProcessTreeAlive(owned)
+      : typeof owned.child.pid === "number" && isProcessGroupGoneByKernel(owned.child.pid))
+  ) {
     return;
   }
   const completion = createDeferredCore();
@@ -85,26 +113,23 @@ export function forceStopLocalServiceProcess(owned: ManagedLocalServiceProcess):
 }
 
 export async function stopLocalServiceProcess(owned: ManagedLocalServiceProcess): Promise<void> {
-  if (isLocalServiceProcessSettled(owned)) {
+  if (await isLocalServiceProcessSettled(owned)) {
     return;
   }
   drainLocalServiceOutput(owned.child);
-  // Grace and final-exit budgets are consumed by sleepWithAbort polls on the
-  // monotonic clock; the deadlines must live there too, or a wall-clock step
-  // (NTP correction, VM resume) stretches the stop window past its bound.
   const gracefulDeadline = monotonicNow() + DEFAULT_PROBE_TIMEOUT_MS;
-  if (owned.pendingSignals.size === 0) {
+  if (owned.pendingSignals.size === 0 && (await isLocalServiceProcessTreeAliveAsync(owned))) {
     signalLocalServiceProcess(owned, "SIGTERM");
   }
   await waitForChildProcessTreeExit(owned, gracefulDeadline);
-  if (!isLocalServiceProcessSettled(owned)) {
-    signalLocalServiceProcess(owned, "SIGKILL");
-    // Windows taskkill owns its bounded completion deadline. Join every helper
-    // before timing final exit observation, even if the service already closed.
+  if (!(await isLocalServiceProcessSettled(owned))) {
+    if (await isLocalServiceProcessTreeAliveAsync(owned)) {
+      signalLocalServiceProcess(owned, "SIGKILL");
+    }
     await Promise.all(owned.pendingSignals.values());
     await waitForChildProcessTreeExit(owned, monotonicNow() + DEFAULT_PROBE_TIMEOUT_MS);
   }
-  if (!isLocalServiceProcessSettled(owned)) {
+  if (!(await isLocalServiceProcessSettled(owned))) {
     throw new Error(`Local model service process tree ${owned.child.pid} did not stop`);
   }
 }
@@ -113,7 +138,7 @@ async function waitForChildProcessTreeExit(
   owned: ManagedLocalServiceProcess,
   deadline: number,
 ): Promise<void> {
-  while (!isLocalServiceProcessSettled(owned)) {
+  while (!(await isLocalServiceProcessSettled(owned))) {
     const remainingMs = deadline - monotonicNow();
     if (remainingMs <= 0) {
       return;
@@ -122,7 +147,6 @@ async function waitForChildProcessTreeExit(
   }
 }
 
-/** Return whether a child process has already reported an exit code or signal. */
 export function hasLocalServiceProcessExited(
   child: Pick<ChildProcess, "exitCode" | "signalCode">,
 ): boolean {

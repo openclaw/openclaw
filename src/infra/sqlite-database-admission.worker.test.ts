@@ -1,12 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, linkSync, renameSync } from "node:fs";
+import { existsSync, linkSync, realpathSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MessagePort, Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { sqliteDatabaseAdmissionState } from "./sqlite-database-admission-context.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "./sqlite-database-admission-turn.js";
 import {
   captureSqliteDatabaseAdmissions,
@@ -16,7 +18,10 @@ import {
   readSqliteDatabaseScopedWriteToken,
   retireSqliteDatabaseWriteScopes,
   publishSqliteDatabaseAdmission,
+  prepareOwnedSqliteDatabaseAdmission,
   getSqliteDatabaseAdmission,
+  retireSqliteDatabaseAdmissionForPath,
+  trackSqliteDatabaseAdmissionWorker,
 } from "./sqlite-database-admission.js";
 import type {
   AdmissionTaskInput,
@@ -26,10 +31,17 @@ import {
   hostFactKey,
   type AdmissionOperations,
 } from "./sqlite-database-admission.worker.test-support.js";
+import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
+import { thrownBy } from "./sqlite-maintenance-fixture.test-support.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "./sqlite-schema-facts.js";
+import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
 import type { SqliteWorkerReply } from "./sqlite-worker-contract.js";
-import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
+import { readDatabaseIdentityBirthtime } from "./sqlite-worker-identity.js";
+import {
+  createSqliteDatabaseAdmissionRelay,
+  createSqliteWorkerOperationAdmission,
+} from "./sqlite-worker-operation-admission.js";
 import { createOwnedWorkerTaskPool } from "./worker-task-pool.js";
 
 const ownedBrokers: SqliteWorkerBroker[] = [];
@@ -88,7 +100,12 @@ function hostAdmission(
   });
 }
 
-function readerWorker(location: string, program: string) {
+function readerWorker(
+  location: string,
+  program: string,
+  options: { port?: MessagePort; transactionGate?: SharedArrayBuffer } = {},
+) {
+  const { port, transactionGate } = options;
   return new Worker(
     `
     const { parentPort, workerData } = require("node:worker_threads");
@@ -105,15 +122,127 @@ function readerWorker(location: string, program: string) {
       execArgv: [],
       workerData: {
         location,
+        port,
+        transactionGate,
+        relay: new URL("./sqlite-worker-database-admission-relay.ts", import.meta.url).href,
         key: hostFactKey.name,
         loader: import.meta.resolve("tsx/esm/api"),
         native: new URL("./node-sqlite.ts", import.meta.url).href,
         admission: new URL("./sqlite-database-admission.ts", import.meta.url).href,
         schema: new URL("./sqlite-schema-facts.ts", import.meta.url).href,
+        transaction: new URL("./sqlite-transaction.ts", import.meta.url).href,
       },
+      transferList: port ? [port] : [],
     },
   );
 }
+
+it("distinguishes the writers observed at the start and failure of a native BEGIN", async () => {
+  const location = path.join(tempDirs.make("sqlite-holder-"), "state.sqlite");
+  const database = openDatabase(location);
+  database.exec("CREATE TABLE proof (value); PRAGMA busy_timeout=0");
+  const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const worker = readerWorker(
+    location,
+    `
+    const { runSqliteImmediateTransactionSync } = await import(workerData.transaction);
+    const database = openNodeSqliteDatabase(workerData.location);
+    const gate = new Int32Array(workerData.transactionGate);
+    const waitForRelease = (phase, writer) => {
+      if (Atomics.wait(gate, 0, phase, 10_000) === "timed-out") {
+        throw new Error("Timed out releasing writer " + writer);
+      }
+    };
+    try {
+      Date.now = () => 1000;
+      runSqliteImmediateTransactionSync(database, () => {
+        parentPort.postMessage("writer A acquired");
+        waitForRelease(0, "A");
+      }, { operationLabel: "localWorkspace.pruneLegacy" });
+      if (Atomics.load(gate, 0) === 1) {
+        Date.now = () => 3000;
+        runSqliteImmediateTransactionSync(database, () => {
+          if (Atomics.compareExchange(gate, 0, 1, 2) === 1) {
+            Atomics.notify(gate, 0);
+            waitForRelease(2, "B");
+          }
+        }, { operationLabel: "session.metadata.append" });
+      }
+    } finally {
+      database.close();
+      unregister();
+    }
+  `,
+    { transactionGate: gate.buffer },
+  );
+  const writerThreadId = worker.threadId;
+  const exit = once(worker, "exit", { signal: AbortSignal.timeout(25_000) });
+  void exit.catch(() => {});
+  try {
+    const [ready] = await once(worker, "message", { signal: AbortSignal.timeout(10_000) });
+    expect(ready).toBe("writer A acquired");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(2_500);
+    const exec = database.exec.bind(database);
+    let nativeError: Error | undefined;
+    vi.spyOn(database, "exec").mockImplementation((sql) => {
+      if (sql !== "BEGIN IMMEDIATE") {
+        return exec(sql);
+      }
+      Atomics.store(gate, 0, 1);
+      Atomics.notify(gate, 0);
+      expect(Atomics.wait(gate, 0, 1, 5_000), "writer B did not acquire").not.toBe("timed-out");
+      expect(Atomics.load(gate, 0)).toBe(2);
+      clock.mockReturnValue(4_000);
+      try {
+        return exec(sql);
+      } catch (error) {
+        if (!(error instanceof Error)) {
+          throw new Error("native BEGIN threw a non-Error value", { cause: error });
+        }
+        nativeError = error;
+        throw error;
+      }
+    });
+    const logger = { warn: vi.fn() };
+    const operation = vi.fn();
+    const error = thrownBy(() =>
+      runSqliteImmediateTransactionSync(database, operation, {
+        operationLabel: "pluginState.register",
+        logger,
+      }),
+    );
+    expect(
+      isSqliteLockError(nativeError),
+      "native BEGIN should return SQLITE_BUSY or SQLITE_LOCKED",
+    ).toBe(true);
+    expect(error).toBe(nativeError);
+    expect(operation).not.toHaveBeenCalled();
+    expect(database.isTransaction).toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "SQLite transaction lock wait failed",
+      expect.objectContaining({
+        holderAtWaitStart: {
+          operation: "localWorkspace.pruneLegacy",
+          threadId: writerThreadId,
+          heldMs: 1_500,
+        },
+        holderAtFailure: {
+          operation: "session.metadata.append",
+          threadId: writerThreadId,
+          heldMs: 1_000,
+        },
+      }),
+    );
+  } finally {
+    Atomics.store(gate, 0, 3);
+    Atomics.notify(gate, 0);
+    try {
+      expect(await exit).toEqual([0]);
+    } finally {
+      await worker.terminate();
+    }
+  }
+}, 30_000);
 
 it("settles worker facts through admission without echoing snapshots in ordinary replies", async () => {
   const location = path.join(tempDirs.make("sqlite-admission-reply-"), "shared.sqlite");
@@ -136,10 +265,13 @@ it("settles worker facts through admission without echoing snapshots in ordinary
     return Reflect.apply(originalEmit, this, [event, reply]);
   });
   const store = await openStore(broker, location);
+  const received = vi.spyOn(sqliteDatabaseAdmissionState.registry, "install");
   publishSqliteDatabaseAdmission(database, hostFactKey, 1);
   await store!.execute({ type: "admitted", input: { measureHostAbsence: true } });
-  // The host receives the new worker fact before the broker sees the ordinary reply.
   expect(factAtReply).toBe(1);
+  expect(
+    received.mock.calls.flatMap(([rows]) => rows.flatMap((row) => [...row.facts.keys()])),
+  ).toEqual([workerFact.name]);
   await store!.close();
   for (const reply of replies) {
     expect(reply).not.toHaveProperty("databaseAdmissions");
@@ -233,7 +365,6 @@ it("settles scoped writes without host metadata round trips after peer registrat
   const outcomes = await Promise.allSettled([predecessor, rejected]);
   expect(outcomes[0]!.status).toBe("fulfilled");
   expect(outcomes[1]).toEqual({ status: "rejected", reason: refused });
-  // A new publication must not acknowledge scopes captured by a refused dispatch.
   token("after-rejection");
   await store!.execute({
     type: "writeRows",
@@ -274,7 +405,6 @@ it("settles scoped writes without host metadata round trips after peer registrat
     return published;
   };
 
-  // Publish after dispatch so the accepted writer cannot already have the new scope.
   const late = await writeAfterPublication(3, "late", () => token("late"));
   expect(token("late")).not.toBe(late);
   expect(token("first")).not.toBe(first);
@@ -282,7 +412,6 @@ it("settles scoped writes without host metadata round trips after peer registrat
   first = token("first");
   secondCommitted = token("second");
 
-  // A new unrelated scope does not prevent a known shared cell from settling exactly.
   const unrelated = await writeAfterPublication(5, "second", () => token("unrelated"));
   expect(token("unrelated")).toBe(unrelated);
   expect(token("first")).toBe(first);
@@ -295,7 +424,6 @@ it("settles scoped writes without host metadata round trips after peer registrat
   expect(token("second")).not.toBe(retired);
   first = token("first");
 
-  // Pressure evicts the writer's cell; settlement must invalidate its replacement too.
   const replacement = await writeAfterPublication(6, "second", () => {
     for (let index = 0; index < 160; index++) {
       token(`${index}:${"x".repeat(4096)}`);
@@ -354,6 +482,71 @@ function createDatabase(location: string, value: number): void {
   database.prepare("INSERT INTO proof VALUES (?)").run(value);
 }
 
+it("does not lend captured admission to a retained replacement", async () => {
+  const root = tempDirs.make("sqlite-admission-captured-replacement-");
+  const location = path.join(root, "proof.sqlite");
+  const replacementPath = path.join(root, "replacement.sqlite");
+  const archived = path.join(root, "original.sqlite");
+  createDatabase(location, 42);
+  const database = openDatabase(location);
+  admitSqliteSchema(database);
+  const original = captureSqliteDatabaseAdmissions().find(
+    (record) => record.location === location,
+  )!;
+  const relay = createSqliteDatabaseAdmissionRelay(() => {});
+  relay.bindDatabaseAuthority({
+    databasePath: location,
+    databaseIdentity: { ...original.physicalIdentity, databasePath: location },
+    assertAccess() {},
+    acquireSchema() {
+      throw new Error("Unexpected schema acquisition");
+    },
+  });
+  const worker = readerWorker(
+    location,
+    `
+    const { admitSqliteSchema } = await import(workerData.schema);
+    const { withSqliteDatabaseAdmissionExchange, readSqliteDatabaseScopedWriteToken } = await import(workerData.admission);
+    const { exchangeSqliteDatabaseAdmissions } = await import(workerData.relay);
+    const exchange = (callback) => withSqliteDatabaseAdmissionExchange(
+      (records, location, create, observed) => exchangeSqliteDatabaseAdmissions(workerData.port, records, location, create, observed), callback);
+    parentPort.postMessage("ready");
+    await new Promise((resolve) => parentPort.once("message", resolve));
+    let database;
+    try {
+      database = exchange(() => openNodeSqliteDatabase(workerData.location));
+      exchange(() => admitSqliteSchema(database));
+      parentPort.postMessage({ admitted: exchange(() => readSqliteDatabaseScopedWriteToken(database, ["proof"])) !== undefined });
+    } catch { parentPort.postMessage({ admitted: false }); }
+    if (database) exchange(() => database.close());
+    workerData.port.close();
+    unregister();
+  `,
+    { port: relay.port },
+  );
+  trackSqliteDatabaseAdmissionWorker(worker);
+  let replacement: DatabaseSync | undefined;
+  try {
+    expect((await once(worker, "message"))[0]).toBe("ready");
+    createDatabase(replacementPath, 42);
+    replacement = openDatabase(replacementPath);
+    admitSqliteSchema(replacement);
+    renameSync(location, archived);
+    renameSync(replacementPath, location);
+    const reply = once(worker, "message");
+    worker.postMessage("open", []);
+    expect((await reply)[0]).toEqual({ admitted: false });
+    expect(database.prepare("SELECT value FROM proof").get()).toEqual({ value: 42 });
+  } finally {
+    await worker.terminate();
+    await relay.finish();
+    database.close();
+    replacement?.close();
+    retireSqliteDatabaseAdmissionForPath(archived);
+    retireSqliteDatabaseAdmissionForPath(location);
+  }
+});
+
 it("publishes through a retained physical database after its original pathname is replaced", async () => {
   const root = tempDirs.make("sqlite-retained-admission-");
   const location = path.join(root, "original.sqlite");
@@ -365,7 +558,6 @@ it("publishes through a retained physical database after its original pathname i
   linkSync(location, retainedPath);
   const broker = createBroker();
 
-  // The worker's own filename stays valid; only the shared admission's first pathname changes.
   const store = await openStore(broker, retainedPath);
   createDatabase(replacementPath, 99);
   renameSync(replacementPath, location);
@@ -384,28 +576,56 @@ it("publishes through a retained physical database after its original pathname i
   expect(getAdmittedSqliteSchemaFacts(replacement)?.tables.has("worker_publication")).toBe(false);
   expect(replacement.prepare("SELECT value FROM proof").get()).toEqual({ value: 99 });
 });
-it("preserves a sibling writer's POSIX lock when an unhosted worker retires", async () => {
-  const location = path.join(tempDirs.make("sqlite-unhosted-lock-"), "shared.sqlite");
-  createDatabase(location, 1);
-  const writer = new DatabaseSync(location);
-  writer.exec("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE");
-  const worker = readerWorker(
-    location,
-    `
+it.each([false, true, "prepared"] as const)(
+  "preserves a sibling writer's POSIX lock when a worker retires (hosted: %s)",
+  async (hosted) => {
+    const location = path.join(tempDirs.make("sqlite-unhosted-lock-"), "shared.sqlite");
+    createDatabase(location, 1);
+    const broker = hosted ? createBroker() : undefined;
+    if (hosted === "prepared") {
+      const canonical = realpathSync.native(location);
+      const file = statSync(canonical, { bigint: true });
+      using filesystem = observeMainThreadFs();
+      await prepareOwnedSqliteDatabaseAdmission({
+        location: canonical,
+        expectedIdentity: {
+          key: `file:${file.dev}:${file.ino}`,
+          birthtime: readDatabaseIdentityBirthtime(file),
+        },
+        assertCurrent() {},
+      });
+      expect(filesystem.calls()).toEqual({});
+    } else if (hosted) {
+      const admitted = openDatabase(location);
+      admitSqliteSchema(admitted);
+      admitted.close();
+    }
+    const writer = new DatabaseSync(location);
+    writer.exec("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE");
+    const worker = hosted
+      ? undefined
+      : readerWorker(
+          location,
+          `
       const { admitSqliteSchema } = await import(workerData.schema);
       const database = openNodeSqliteDatabase(workerData.location, { readOnly: true });
       admitSqliteSchema(database);
       database.close();
       unregister();
   `,
-  );
-  try {
-    await once(worker, "exit");
-    const outcome = execFileSync(
-      process.execPath,
-      [
-        "-e",
-        `
+        );
+    try {
+      if (broker) {
+        await openStore(broker, location);
+        await broker.close();
+      } else {
+        await once(worker!, "exit");
+      }
+      const outcome = execFileSync(
+        process.execPath,
+        [
+          "-e",
+          `
       const { DatabaseSync } = require("node:sqlite");
       const db = new DatabaseSync(process.argv[1]);
       try {
@@ -416,17 +636,18 @@ it("preserves a sibling writer's POSIX lock when an unhosted worker retires", as
         process.stdout.write("busy");
       } finally { db.close(); }
     `,
-        location,
-      ],
-      { encoding: "utf8" },
-    );
-    expect(outcome).toBe("busy");
-  } finally {
-    await worker.terminate();
-    writer.exec("ROLLBACK");
-    writer.close();
-  }
-});
+          location,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(outcome).toBe("busy");
+    } finally {
+      await worker?.terminate();
+      writer.exec("ROLLBACK");
+      writer.close();
+    }
+  },
+);
 
 it("scopes admission replies to one database, shares them across isolates, and revalidates replacements", async () => {
   const root = tempDirs.make("sqlite-admission-workers-");

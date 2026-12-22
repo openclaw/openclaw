@@ -1,15 +1,22 @@
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { json as readJson } from "node:stream/consumers";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
 import { persistAuthProfileBatch } from "../src/agents/auth-profiles/upsert-with-lock.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../src/agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../src/agents/prepared-model-runtime.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../src/agents/tools/automations-tool-name.js";
+import { getCommandOwnerAuthority } from "../src/auto-reply/command-owner-authority.js";
 import { getReplyFromConfig } from "../src/auto-reply/reply/get-reply.js";
+import {
+  createHostIngressFixture,
+  ingressInput,
+  ingressMessage,
+} from "../src/channels/message-access/host-ingress.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfig,
@@ -37,6 +44,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../src/state/openclaw-state-db.js";
+import { withEnvAsync } from "../src/test-utils/env.js";
 import { createAccountOwnedScheduledJob } from "./helpers/cron/account-owned-scheduled-job.js";
 import { installScheduledMessageReadRuntime } from "./helpers/cron/message-read-runtime.js";
 import {
@@ -49,7 +57,6 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 import { createScheduledMessageReadModel } from "./helpers/scheduled-message-read-model.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
-// Attached devices are outside these scheduled message journeys.
 vi.mock("../src/agents/node-exec-availability.js", () => ({
   loadNodeExecAvailability: async () => ({ cacheKey: "no-nodes", isAvailable: () => false }),
 }));
@@ -112,12 +119,14 @@ const scenarios: Scenario[] = [
   ["claude-cli", "channel-edit", "native"],
 ];
 
-// Uses the maintained control/JSONL child protocol from anthropic/cli-process.test.ts.
-// Only the model's decisions and Discord responses are synthetic. This child reads
-// the real CLI-generated MCP config and credentials; it creates no authority.
 const PROTOCOL_CHILD = String.raw`
+import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+if (process.argv.length === 3 && (process.argv[2] === "--version" || process.argv[2] === "-v")) {
+  process.stdout.write("2.1.299 (Claude Code)\n");
+  process.exit(0);
+}
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const argument = (name) => process.argv[process.argv.indexOf(name) + 1];
 const configPath = argument("--mcp-config");
@@ -147,33 +156,54 @@ const rpc = async (method, params) => {
   if (!response.ok) throw new Error("MCP HTTP status " + response.status);
   return await response.json();
 };
-createInterface({ input: process.stdin }).on("line", (line) => {
+const input = createInterface({ input: process.stdin });
+let preToolUse;
+const callTool = async (name, args) => {
+  const id = "pre-tool-" + ++sequence;
+  const response = once(input, "line");
+  send({ type: "control_request", request_id: id, request: {
+    subtype: "hook_callback", callback_id: preToolUse, tool_use_id: "tool-" + sequence,
+    input: { hook_event_name: "PreToolUse", cwd: process.cwd(), tool_name: "mcp__openclaw__" + name, tool_input: args },
+  } });
+  const [line] = await response;
+  const frame = JSON.parse(line);
+  const hook = frame.response?.response?.hookSpecificOutput;
+  if (frame.type !== "control_response" || frame.response?.request_id !== id ||
+      frame.response.subtype !== "success" || hook?.hookEventName !== "PreToolUse" ||
+      hook.permissionDecision === "deny" || !hook.updatedInput) {
+    throw new Error("Claude PreToolUse did not allow the MCP tool call.");
+  }
+  return rpc("tools/call", { name, arguments: hook.updatedInput });
+};
+input.on("line", (line) => {
   const message = JSON.parse(line);
-  if (message.type === "control_request") {
+  if (message.type === "control_request" && message.request.subtype === "initialize") {
+    preToolUse = message.request.hooks.PreToolUse[0].hookCallbackIds[0];
     send({ type: "control_response", response: {
       subtype: "success", request_id: message.request_id, response: {},
     } });
   } else if (message.type === "user") {
     void (async () => {
       const sessionId = message.session_id || argument("--session-id");
-      send({ type: "system", subtype: "init", session_id: sessionId, tools: [] });
       const createJob = process.env.OPENCLAW_SCHEDULED_CREATE_JOB;
       if (!createJob) {
         const gap = await fetch(process.env.OPENCLAW_SCHEDULED_READ_CLOCK_URL, { method: "POST" });
         if (!gap.ok) throw new Error("Could not advance the scheduled-read fixture clock.");
       }
       const listed = await rpc("tools/list");
-      const reply = await rpc("tools/call", {
-        name: createJob ? "${AUTOMATIONS_TOOL_NAME}" : "message",
-        arguments: createJob
+      send({ type: "system", subtype: "init", session_id: sessionId, tools: [],
+        mcp_servers: [{ name: "openclaw", status: "connected" }],
+      });
+      const reply = await callTool(createJob ? "${AUTOMATIONS_TOOL_NAME}" : "message",
+        createJob
           ? { action: "add", job: JSON.parse(createJob) }
           : JSON.parse(process.env.OPENCLAW_SCHEDULED_READ_ARGUMENTS),
-      });
+      );
       const followupArguments = createJob
         ? undefined
         : process.env.OPENCLAW_SCHEDULED_MESSAGE_FOLLOWUP_ARGUMENTS;
       const followupReply = followupArguments
-        ? await rpc("tools/call", { name: "message", arguments: JSON.parse(followupArguments) })
+        ? await callTool("message", JSON.parse(followupArguments))
         : undefined;
       const resultFile = createJob ? "./created-job.json" : "./mcp-result.json";
       writeFileSync(new URL(resultFile, import.meta.url), JSON.stringify({ listed, reply, followupReply }));
@@ -205,8 +235,23 @@ describe("scheduled message actions", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   async function runScenario(...[runtime, action, creator, disableBeforeResponse]: Scenario) {
+    const started = performance.now();
+    const phases: Record<string, number> = {};
+    const mark = (phase: string) => {
+      phases[phase] = Math.round(performance.now() - started);
+    };
+    const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+    loopDelay.enable();
+    onTestFinished(() => {
+      loopDelay.disable();
+    });
+    onTestFailed(() => {
+      mark("failure");
+      process.stderr.write(
+        `Scheduled message phase starts (ms): ${JSON.stringify(phases)}; max event loop delay (ms): ${Math.round(loopDelay.max / 1e6)}\n`,
+      );
+    });
     const nativeCreator = creator === "native";
-    // Local creator turns use the default account identity, independent of provider defaults.
     const creatorAccountId = nativeCreator ? "work" : "default";
     const creatorSessionKey = nativeCreator
       ? buildAgentPeerSessionKey({
@@ -281,19 +326,24 @@ describe("scheduled message actions", () => {
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "openclaw.json");
     const childPath = path.join(root, "claude.mjs");
+    const teardown =
+      <T>(phase: string, run: () => T) =>
+      () => {
+        mark(phase);
+        return run();
+      };
     const cleanup: Array<() => void | Promise<void>> = [];
     const requests: Array<{ method: string; path: string; authorizationMatches: boolean }> = [];
     const edits: unknown[] = [];
     const heldPatch = disableBeforeResponse
       ? { entered: createDeferred(), release: createDeferred() }
       : undefined;
-    // Job cancellation may terminate the child before it can persist the MCP reply.
     const mcpHandlerSpy = disableBeforeResponse
       ? vi.spyOn(mcpHttpHandlers, "handleMcpJsonRpc")
       : undefined;
     const providerErrors: unknown[] = [];
     const providerWork = new Set<Promise<void>>();
-    let requesterPermissions = 16n; // Discord MANAGE_CHANNELS.
+    let requesterPermissions = 16n;
     const readObservedMcpResponse = async (method: "tools/list" | "tools/call") => {
       const spy = expectDefined(mcpHandlerSpy, "MCP handler observer for a disabled job");
       const index = spy.mock.calls.findIndex(
@@ -312,8 +362,6 @@ describe("scheduled message actions", () => {
       async () => {
         await mkdir(workspaceDir, { recursive: true });
         await writeFile(childPath, `#!${process.execPath}\n${PROTOCOL_CHILD}`, { mode: 0o700 });
-        // Minimal mode suppresses initial channel startup; the skip flags would also
-        // remove channel credentials from the published runtime config.
         for (const [key, value] of Object.entries({
           OPENCLAW_STATE_DIR: stateDir,
           OPENCLAW_CONFIG_PATH: configPath,
@@ -330,9 +378,9 @@ describe("scheduled message actions", () => {
         })) {
           vi.stubEnv(key, value);
         }
+        mark("port claim");
         const gatewayPortClaim = await acquireGatewayE2ePortBlock();
         const gatewayPort = gatewayPortClaim.port;
-        // Released here until Gateway startup owns the claim.
         let unstartedGatewayPortClaim: typeof gatewayPortClaim | undefined = gatewayPortClaim;
         cleanup.push(() => unstartedGatewayPortClaim?.release());
         const gatewayToken = "synthetic-scheduled-read-gateway-token";
@@ -361,7 +409,7 @@ describe("scheduled message actions", () => {
         }
         cleanup.push(() => clearRuntimeConfigSnapshot());
         cleanup.push(() => closeOpenClawStateDatabaseForTest());
-        cleanup.push(() => closeOpenClawStateDatabaseAsync());
+        cleanup.push(teardown("database close", () => closeOpenClawStateDatabaseAsync()));
 
         const provider = createServer((req, res) => {
           const work = (async () => {
@@ -369,7 +417,6 @@ describe("scheduled message actions", () => {
             if (req.method === "POST" && url.pathname === "/scheduled-clock-gap") {
               expect(runtime).toBe("claude-cli");
               const realNow = Date.now.bind(Date);
-              // The real CLI has its grant; model a pause beyond its former timeout-plus-grace TTL.
               vi.spyOn(Date, "now").mockImplementation(() => realNow() + 120_000);
               res.writeHead(200).end();
               return;
@@ -401,7 +448,6 @@ describe("scheduled message actions", () => {
                 }
               }
               if (nativeCreator) {
-                // Each edit must use B's current permissions, independent of attribution A.
                 requesterPermissions = 0n;
               }
               respondJson(res, { ...channelInfo, topic: expectedTopic });
@@ -441,11 +487,14 @@ describe("scheduled message actions", () => {
           void work.finally(() => providerWork.delete(work));
         });
         cleanup.push(async () => {
+          mark("provider close");
           if (provider.listening) {
             await closeHttpServer(provider);
           }
+          mark("provider drain");
           await Promise.all(providerWork);
         });
+        mark("provider listen");
         const providerOrigin = await listenLoopback(provider);
         vi.stubEnv("OPENCLAW_SCHEDULED_READ_CLOCK_URL", `${providerOrigin}/scheduled-clock-gap`);
         const embedded = buildMockOpenAiResponsesProvider(`${providerOrigin}/v1`, embeddedModelId);
@@ -508,7 +557,6 @@ describe("scheduled message actions", () => {
             order: { [inferenceProvider]: [inferenceProfileId] },
           },
           tools: {
-            // The scripted provider asserts the direct message schema and scheduled authority.
             toolSearch: false,
             allow: creator !== "trusted" ? ["message", "automations"] : ["message"],
           },
@@ -519,7 +567,6 @@ describe("scheduled message actions", () => {
           channels: {
             discord: {
               enabled: true,
-              // Advancing the grant clock must not start an unrelated Discord transport.
               healthMonitor: { enabled: false },
               ...(nativeCreator
                 ? {
@@ -550,7 +597,7 @@ describe("scheduled message actions", () => {
         };
         await writeFile(configPath, JSON.stringify(cfg));
         setRuntimeConfigSnapshot(cfg, cfg);
-        // Seed both routes so CLI jobs prove they do not borrow a host inference account.
+        mark("fixture profiles");
         await persistAuthProfileBatch({
           profiles: [
             {
@@ -571,8 +618,9 @@ describe("scheduled message actions", () => {
         }
 
         vi.stubEnv("DISCORD_API_URL", `${providerOrigin}/api/v10`);
+        mark("MCP startup");
         await ensureMcpLoopbackServer();
-        cleanup.push(() => closeMcpLoopbackServer());
+        cleanup.push(teardown("MCP close", () => closeMcpLoopbackServer()));
         const mcpRuntime = expectDefined(getActiveMcpLoopbackRuntime(), "task-owned MCP runtime");
         const mcpOrigin = `http://127.0.0.1:${mcpRuntime.port}`;
         const realFetch = globalThis.fetch.bind(globalThis);
@@ -591,6 +639,7 @@ describe("scheduled message actions", () => {
           }),
         );
 
+        mark("runtime install");
         const stopBindingManager = await installScheduledMessageReadRuntime({
           cfg,
           childPath,
@@ -601,12 +650,24 @@ describe("scheduled message actions", () => {
         const finished = createDeferred<Record<string, unknown>>();
         const scheduledJob: { id?: string } = {};
         unstartedGatewayPortClaim = undefined;
+        mark("Gateway startup");
         const gateway = await startGatewayWithClient({
           portClaim: gatewayPortClaim,
           cfg,
           configPath,
           token: gatewayToken,
           scopes: ["operator.admin"],
+          beforeConnect: async (server) => {
+            // Cold snapshot preparation can block the event loop past the client's tick deadline.
+            mark("startup settled wait");
+            await server.startupSettled;
+            mark("model snapshots");
+            await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
+              gatewayLifecycle: true,
+              catalogMode: "static",
+            });
+            mark("Gateway connect");
+          },
           onEvent: (event) => {
             if (
               event.event === "cron" &&
@@ -620,15 +681,12 @@ describe("scheduled message actions", () => {
         });
         cleanup.push(async () => {
           await runQaGatewayFixture(
-            () => disconnectGatewayClient(gateway.client),
-            () => stopBindingManager(),
-            () => gateway.server.close({ reason: "scheduled read fixture complete" }),
+            teardown("client disconnect", () => disconnectGatewayClient(gateway.client)),
+            teardown("binding stop", () => stopBindingManager()),
+            teardown("Gateway close", () =>
+              gateway.server.close({ reason: "scheduled read fixture complete" }),
+            ),
           );
-        });
-        await gateway.server.startupSettled;
-        await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
-          gatewayLifecycle: true,
-          catalogMode: "static",
         });
         const runtimeConfig = getRuntimeConfig();
         const params = {
@@ -652,32 +710,55 @@ describe("scheduled message actions", () => {
               ? { mode: "none", channel: "discord", accountId: "other" }
               : { mode: "none" },
         } satisfies CronJobCreate;
+        mark("job creation");
         let created: { id: string };
         if (nativeCreator) {
-          vi.stubEnv("OPENCLAW_SCHEDULED_CREATE_JOB", JSON.stringify(params));
-          let producerReply: Awaited<ReturnType<typeof getReplyFromConfig>>;
-          try {
-            producerReply = await getReplyFromConfig(
-              {
-                Body: "Schedule these Discord channel topic changes for later.",
-                From: `discord:channel:${channelId}`,
-                To: `channel:${channelId}`,
-                Provider: "discord",
-                Surface: "discord",
-                AccountId: creatorAccountId,
-                SessionKey: creatorSessionKey,
-                ChatType: "channel",
-                NativeChannelId: channelId,
-                GroupSpace: guildId,
-                SenderId: nativeRequesterId,
-                MessageSid: "100000000000000021",
-                WasMentioned: true,
+          const host = createHostIngressFixture("discord", runtimeConfig);
+          cleanup.push(() => host.retire());
+          const message = ingressMessage("discord", creatorSessionKey, nativeRequesterId, {
+            accountId: creatorAccountId,
+            messageId: "100000000000000021",
+            from: `discord:channel:${channelId}`,
+            conversation: {
+              kind: "channel",
+              id: channelId,
+              nativeChannelId: channelId,
+              spaceId: guildId,
+            },
+            reply: { to: `channel:${channelId}` },
+            message: { rawBody: "Schedule these Discord channel topic changes for later." },
+            access: { mentions: { canDetectMention: true, wasMentioned: true } },
+          });
+          const channelIngress = await host.ingress.resolveStable(
+            ingressInput(message, {
+              identity: { authentication: "verified" },
+              dmPolicy: "disabled",
+              groupPolicy: "allowlist",
+              allowFrom: [],
+              groupAllowFrom: [nativeRequesterId],
+              mentionFacts: { canDetectMention: true, wasMentioned: true },
+              contextBinding: {
+                agentId: "main",
+                sessionKey: creatorSessionKey,
+                nativeChannelId: channelId,
+                messageId: message.messageId,
+                inboundEventKind: "user_request",
               },
-              { runId: "native-cron-creator" },
-            );
-          } finally {
-            vi.stubEnv("OPENCLAW_SCHEDULED_CREATE_JOB", undefined);
-          }
+            }),
+          );
+          expect(channelIngress.ingress.admission).toBe("dispatch");
+          const creatorContext = host.buildContext({ ...message, channelIngress });
+          const authority = getCommandOwnerAuthority(creatorContext);
+          expect(authority?.isCurrent()).toBe(true);
+          expect(authority?.channelPrincipal).toEqual({
+            channelId: "discord",
+            accountId: creatorAccountId,
+            senderId: nativeRequesterId,
+          });
+          const producerReply = await withEnvAsync(
+            { OPENCLAW_SCHEDULED_CREATE_JOB: JSON.stringify(params) },
+            () => getReplyFromConfig(creatorContext, { runId: "native-cron-creator" }),
+          );
           for (const payload of Array.isArray(producerReply) ? producerReply : [producerReply]) {
             expect(payload?.isError).not.toBe(true);
           }
@@ -710,20 +791,13 @@ describe("scheduled message actions", () => {
           });
         }
         scheduledJob.id = created.id;
+        mark("job load");
         const storePath = resolveCronJobsStorePathFromConfig(getRuntimeConfig());
         const job = expectDefined(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === created.id),
           "persisted scheduled job",
         );
-        if (runtime === "openclaw") {
-          expect(job.inferenceBinding).toMatchObject({
-            version: 1,
-            provider: inferenceProvider,
-            profileId: inferenceProfileId,
-          });
-        } else {
-          expect(job.inferenceBinding).toBeUndefined();
-        }
+        expect(job).not.toHaveProperty("inferenceBinding");
         if (nativeCreator) {
           expect(job).toMatchObject({
             owner: accountOwner,
@@ -757,6 +831,7 @@ describe("scheduled message actions", () => {
           });
         }
         expect(job.payload.toolsAllow).toEqual(["message"]);
+        mark("cron.run");
         expect(
           await gateway.client.request("cron.run", { id: job.id, mode: "force" }),
         ).toMatchObject({ ok: true, enqueued: true });
@@ -807,7 +882,9 @@ describe("scheduled message actions", () => {
             heldPatch.release.resolve();
           }
         }
+        mark("cron finished wait");
         const completion = await waitFor(finished.promise);
+        mark("result checks");
         if (!disableBeforeResponse) {
           expect(completion, JSON.stringify(completion)).toMatchObject({ status: "ok" });
         }
@@ -858,7 +935,9 @@ describe("scheduled message actions", () => {
           text = embeddedModel.observation.toolOutput;
         }
         if (disableBeforeResponse === 429) {
-          expect(text).toMatch(/authority is no longer active|disabled by operator|abort|cancel/i);
+          expect(text).toMatch(
+            /authority is no longer active|disabled by operator|message turn has ended|abort|cancel/i,
+          );
         } else {
           assertToolResult(expectDefined(text, "scheduled provider tool result"));
         }
@@ -876,10 +955,9 @@ describe("scheduled message actions", () => {
         }
         expect(providerErrors).toEqual([]);
       },
-      // Release provider responses before Gateway shutdown waits for pending writes.
       () => heldPatch?.release.resolve(),
       () => runQaGatewayFixture(async () => {}, ...cleanup.toReversed()),
-      () => vi.restoreAllMocks(),
+      teardown("restore mocks", () => vi.restoreAllMocks()),
       () => vi.unstubAllGlobals(),
       () => vi.unstubAllEnvs(),
     );

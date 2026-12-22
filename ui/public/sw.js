@@ -7,7 +7,6 @@ const CACHE_VERSION =
   (EMBEDDED_CACHE_VERSION !== "__OPENCLAW_CONTROL_UI_BUILD_ID__"
     ? EMBEDDED_CACHE_VERSION
     : URL_CACHE_VERSION) || "dev";
-// Replaced by Vite with generic HTML and integrity-bound boot/deferred inventories.
 const OFFLINE_BOOT = null;
 const NAVIGATION_TIMEOUT_MS = 10_000;
 const NATIVE_AUTH_PARAM = "openclaw_http_auth";
@@ -25,16 +24,31 @@ function controlUiPathname(url) {
   return url.pathname.startsWith(SCOPE_PATH) ? `/${url.pathname.slice(SCOPE_PATH.length)}` : null;
 }
 
-// Older pages reload directly and cannot acquire new config-draft guards. Keep
-// their root/chat announcement contract; current pages also reconcile on resume.
 function isControlUiChatClient(url) {
   const pathname = controlUiPathname(new URL(url));
   return pathname === "/" || pathname === "/chat" || pathname?.startsWith("/chat/") === true;
 }
 
-// A resumed/BFCache document may have missed activation entirely. Build identity
-// belongs to the running worker, not its potentially old sw.js?v= registration URL.
+function isControlUiDocumentPathname(pathname) {
+  return ["/approve", "/ask"].some(
+    (route) => pathname === route || pathname.startsWith(`${route}/`),
+  );
+}
+
 self.addEventListener("message", (event) => {
+  if (
+    event.data?.type === "openclaw-foreground-activity" &&
+    event.source?.type === "window" &&
+    controlUiPathname(new URL(event.source.url)) !== null
+  ) {
+    if (event.data.active === true) {
+      foregroundClients.add(event.source.id);
+      offlineController?.abort();
+      deferredController?.abort();
+    } else if (foregroundClients.delete(event.source.id)) {
+      foregroundSettledAt = Date.now();
+    }
+  }
   if (event.data?.type === "sw-version-probe") {
     event.ports[0]?.postMessage({ type: "sw-updated", version: CACHE_VERSION });
     if (OFFLINE_BOOT) {
@@ -67,7 +81,9 @@ function cacheableResponse(response) {
     !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(
       response.headers.get("Cache-Control") || "",
     ) &&
-    !/(?:^|,)\s*(?:cookie|authorization)\s*(?:,|$)/i.test(response.headers.get("Vary") || "") &&
+    !/(?:^|,)\s*(?:cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(
+      response.headers.get("Vary") || "",
+    ) &&
     !response.headers.has("WWW-Authenticate") &&
     !response.headers.has("Set-Cookie") &&
     !response.headers.get("Content-Type")?.toLowerCase().includes("text/html")
@@ -75,23 +91,31 @@ function cacheableResponse(response) {
 }
 
 let offlinePreparation;
+let offlineController;
 function prepareOfflineShell() {
   if (!OFFLINE_BOOT || !self.navigator.onLine) {
     return Promise.resolve();
   }
-  // Registration/resume probes share the install work; a failed attempt remains
-  // retryable without a retry timer or delaying the build-identity reply.
-  // Only activation retires caches: an older worker can still answer probes
-  // while its replacement is installing.
   if (!offlinePreparation) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 60_000);
-    offlinePreparation = precacheOfflineShell(controller.signal)
-      .catch(() => {
-        // Cache storage is optional; updates and notifications must still work.
-      })
+    offlinePreparation = (async () => {
+      const deadline = Date.now() + 60_000;
+      while (await waitForForeground(deadline)) {
+        const controller = new AbortController();
+        offlineController = controller;
+        const timeout = setTimeout(() => controller.abort(), deadline - Date.now());
+        try {
+          await precacheOfflineShell(controller.signal);
+        } finally {
+          clearTimeout(timeout);
+          offlineController = undefined;
+        }
+        if (!controller.signal.aborted) {
+          return;
+        }
+      }
+    })()
+      .catch(() => {})
       .finally(() => {
-        clearTimeout(timeout);
         offlinePreparation = undefined;
       });
   }
@@ -111,23 +135,17 @@ async function completeCacheNames() {
 
 async function retireOldCaches() {
   const complete = await completeCacheNames();
-  // Keep one complete predecessor for open documents still importing its chunks.
-  // Even an incomplete replacement must retain the last usable shell.
   const previous = complete.find((name) => name !== CACHE_NAME);
   const retired = (await caches.keys()).filter(
     (name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME && name !== previous,
   );
   if (OFFLINE_BOOT && retired.length) {
-    // Promote unchanged content-addressed files before their only copy disappears.
-    // No network work here: installation never waits for deferred downloads.
     try {
       const cache = await caches.open(CACHE_NAME);
       for (const asset of [...OFFLINE_BOOT.assets, ...OFFLINE_BOOT.deferredAssets]) {
         await reuseOfflineAsset(cache, asset, retired);
       }
-    } catch {
-      // Optional reuse must not block quota recovery or update announcements.
-    }
+    } catch {}
   }
   await Promise.all(retired.map((name) => caches.delete(name)));
 }
@@ -144,9 +162,7 @@ async function matchOfflineShell(fallback = Response.error()) {
         return response;
       }
     }
-  } catch {
-    // Storage denial must not discard an available Gateway response.
-  }
+  } catch {}
   return fallback;
 }
 
@@ -155,8 +171,6 @@ async function isCachedOfflineAsset(response, integrity) {
     return false;
   }
   try {
-    // Runtime asset writes also enter this cache. Reuse bytes only if they match
-    // the inventory, not just a successful response under the expected URL.
     const digest = await crypto.subtle.digest("SHA-256", await response.arrayBuffer());
     return "sha256-" + btoa(String.fromCharCode(...new Uint8Array(digest))) === integrity;
   } catch {
@@ -178,7 +192,7 @@ async function reuseOfflineAsset(cache, asset, previous) {
   return false;
 }
 
-async function cacheOfflineAsset(cache, asset, signal, previous, background = false) {
+async function cacheOfflineAsset(cache, asset, signal, previous) {
   try {
     if (await reuseOfflineAsset(cache, asset, previous)) {
       return true;
@@ -187,14 +201,12 @@ async function cacheOfflineAsset(cache, asset, signal, previous, background = fa
       return false;
     }
     const url = new URL(asset.path, new URL(SCOPE_PATH, SCOPE_URL)).href;
-    // Reuse proxy sign-in for static assets, never follow login redirects.
-    // Fetch enforces SRI; cache reuse above verifies bytes from cache-on-use too.
     const response = await fetch(url, {
       credentials: "same-origin",
       redirect: "error",
       integrity: asset.integrity,
       signal,
-      ...(background ? { priority: "low" } : {}),
+      priority: "low",
     });
     if (!cacheableResponse(response) || signal.aborted) {
       return false;
@@ -211,6 +223,30 @@ let deferredPreparation;
 let deferredController;
 let foregroundRequests = 0;
 let foregroundSettledAt = 0;
+const foregroundClients = new Set();
+
+async function waitForForeground(deadline, initialQuietUntil = 0) {
+  while (Date.now() < deadline) {
+    if (foregroundClients.size) {
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const liveIds = new Set(clients.map((client) => client.id));
+      for (const id of foregroundClients) {
+        if (!liveIds.has(id)) {
+          foregroundClients.delete(id);
+          foregroundSettledAt = Date.now();
+        }
+      }
+    }
+    const quietMs = Math.max(initialQuietUntil, foregroundSettledAt + 1_000) - Date.now();
+    if (!foregroundClients.size && !foregroundRequests && quietMs <= 0) {
+      return true;
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, Math.min(deadline - Date.now(), Math.max(quietMs, 1_000)));
+    });
+  }
+  return false;
+}
 
 function prepareDeferredAssets() {
   if (!deferredPreparation) {
@@ -227,14 +263,8 @@ function prepareDeferredAssets() {
         if (!deferredAllowed || !self.navigator.onLine || Date.now() >= deadline) {
           return;
         }
-        // Wait for a quiet second after page traffic. Foreground requests abort
-        // the batch; verified writes survive and the same batch resumes.
-        const quietMs = Math.max(initialQuietUntil, foregroundSettledAt + 1_000) - Date.now();
-        if (foregroundRequests || quietMs > 0) {
-          await new Promise((resolve) => {
-            setTimeout(resolve, Math.max(quietMs, 1_000));
-          });
-          continue;
+        if (!(await waitForForeground(deadline, initialQuietUntil))) {
+          return;
         }
         const controller = new AbortController();
         deferredController = controller;
@@ -244,7 +274,7 @@ function prepareDeferredAssets() {
           ready = await Promise.all(
             OFFLINE_BOOT.deferredAssets
               .slice(index, index + 4)
-              .map((asset) => cacheOfflineAsset(cache, asset, controller.signal, previous, true)),
+              .map((asset) => cacheOfflineAsset(cache, asset, controller.signal, previous)),
           );
         } finally {
           clearTimeout(timeout);
@@ -254,14 +284,12 @@ function prepareDeferredAssets() {
           continue;
         }
         if (!ready.every(Boolean)) {
-          return; // A later startup/resume probe retries partial or failed work.
+          return;
         }
         index += 4;
       }
     })()
-      .catch(() => {
-        // Optional storage/download failure must not affect boot or page requests.
-      })
+      .catch(() => {})
       .finally(() => {
         deferredPreparation = undefined;
       });
@@ -271,6 +299,7 @@ function prepareDeferredAssets() {
 
 function respondToControlUiRequest(event, respond) {
   foregroundRequests++;
+  offlineController?.abort();
   deferredController?.abort();
   event.respondWith(
     respond().finally(() => {
@@ -288,28 +317,49 @@ async function precacheOfflineShell(signal) {
   const previous = (await caches.keys()).filter(
     (name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME,
   );
-  const ready = await Promise.all(
-    OFFLINE_BOOT.assets.map((asset) => cacheOfflineAsset(cache, asset, signal, previous)),
-  );
-  if (!ready.every(Boolean)) {
-    return;
+  for (let index = 0; index < OFFLINE_BOOT.assets.length; index += 4) {
+    if (signal.aborted) {
+      return;
+    }
+    const ready = await Promise.all(
+      OFFLINE_BOOT.assets
+        .slice(index, index + 4)
+        .map((asset) => cacheOfflineAsset(cache, asset, signal, previous)),
+    );
+    if (!ready.every(Boolean)) {
+      return;
+    }
   }
-  // A deep chat URL must resolve the portable bundle against the registered app
-  // root. No fetched document, credential, or route-specific metadata is retained.
   const escapedPath = SCOPE_PATH.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
-  const html = OFFLINE_BOOT.html
+  let html = OFFLINE_BOOT.html
     .replaceAll('src="./', () => `src="${escapedPath}`)
     .replaceAll('href="./', () => `href="${escapedPath}`)
     .replace(
       "<html",
       () => `<html data-openclaw-control-ui-base-path="${escapedPath.slice(0, -1)}"`,
     );
+  let csp = OFFLINE_BOOT.csp;
+  const importMap = /(<script\b[^>]*\btype="importmap"[^>]*>)([\s\S]*?)(<\/script>)/u.exec(html);
+  if (importMap) {
+    const rooted = importMap[2].replaceAll(
+      '"./assets/',
+      JSON.stringify(`${SCOPE_PATH}assets/`).slice(0, -1),
+    );
+    const [previousHash, rootedHash] = await Promise.all(
+      [importMap[2], rooted].map(async (source) => {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+        return `'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`;
+      }),
+    );
+    html = html.replace(importMap[0], () => importMap[1] + rooted + importMap[3]);
+    csp = csp.replace(previousHash, rootedHash);
+  }
   await cache.put(
     OFFLINE_SHELL_URL,
     new Response(html, {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": OFFLINE_BOOT.csp,
+        "Content-Security-Policy": csp,
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
       },
@@ -325,8 +375,6 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       await Promise.all([self.clients.claim(), retireOldCaches()]);
-      // Queue the announcement without waiting for suspended pages or navigating
-      // around their unsaved-work guards. Resumed pages also query our identity.
       const windowClients = await self.clients.matchAll({
         type: "window",
         includeUncontrolled: true,
@@ -341,7 +389,6 @@ self.addEventListener("activate", (event) => {
 });
 
 async function reportControlUiHttpFailure(event) {
-  // Reachability owns expected outage failures; they are not failed app reads.
   if (!event.clientId || event.request.headers.get("X-OpenClaw-Reachability-Probe") === "1") {
     return;
   }
@@ -350,9 +397,7 @@ async function reportControlUiHttpFailure(event) {
     if (client?.type === "window" && controlUiPathname(new URL(client.url)) !== null) {
       client.postMessage({ type: "openclaw-http-request-failed" }, []);
     }
-  } catch {
-    // Closing a tab during its request must not replace the HTTP outcome.
-  }
+  } catch {}
 }
 
 async function fetchControlUiRequest(event, cacheable) {
@@ -379,8 +424,6 @@ async function fetchControlUiRequest(event, cacheable) {
 
 async function matchControlUiAsset(request, currentVersion) {
   try {
-    // Writes use public URL-only keys. Match the same key rather than a module
-    // request whose Origin header can differ from credential-free install fetches.
     if (currentVersion) {
       const current = await caches.match(request.url, { cacheName: CACHE_NAME });
       if (current && cacheableResponse(current)) {
@@ -396,9 +439,7 @@ async function matchControlUiAsset(request, currentVersion) {
         return cached;
       }
     }
-  } catch {
-    // Storage denial must not prevent ordinary network delivery.
-  }
+  } catch {}
   return undefined;
 }
 
@@ -413,8 +454,6 @@ async function fetchChatNavigation(request, url, signal = request.signal) {
   const entry = new URL(`${SCOPE_PATH}__openclaw__/session-entry`, SCOPE_URL);
   entry.searchParams.set("path", url.pathname + url.search);
   try {
-    // Registration is only a navigation hint. The protected route still owns
-    // authentication and session access; never follow its denial/login redirects.
     const response = await fetch(entry.href, {
       credentials: "same-origin",
       redirect: "manual",
@@ -424,12 +463,8 @@ async function fetchChatNavigation(request, url, signal = request.signal) {
     if (response.status === 200 && response.headers.get("X-OpenClaw-Session-Entry") === "1") {
       return response;
     }
-  } catch {
-    // A failed handoff must not prevent a public conversation from opening.
-  }
+  } catch {}
   const response = await fetch(request, { signal });
-  // Some proxies also protect /chat. A worker response suppresses native HTTP
-  // auth dialogs, so hand those challenges to the unhandled protected navigation.
   return response.status === 401 && response.headers.has("WWW-Authenticate")
     ? Response.redirect(entry.href)
     : response;
@@ -443,8 +478,6 @@ async function fetchNavigation(request, url, sessionEntry) {
       ? fetchChatNavigation(request, url, controller.signal)
       : fetch(request, { signal: controller.signal }));
     if (response.status === 401 && response.headers.has("WWW-Authenticate")) {
-      // Worker responses suppress native HTTP auth dialogs. Hand the challenge
-      // back to an unhandled navigation; the document removes this one-shot hint.
       url.searchParams.set(NATIVE_AUTH_PARAM, "1");
       return Response.redirect(url.href);
     }
@@ -453,8 +486,6 @@ async function fetchNavigation(request, url, sessionEntry) {
     }
     return response;
   } catch {
-    // A VPN/proxy failure can reject while the browser still reports online.
-    // Never cache a fetched Gateway document or replace an HTTP auth response.
     return matchOfflineShell();
   } finally {
     clearTimeout(timeout);
@@ -462,8 +493,6 @@ async function fetchNavigation(request, url, sessionEntry) {
 }
 
 self.addEventListener("fetch", (event) => {
-  // Only the requesting app owns recovery. Other origins and scoped apps keep
-  // their own network and cache policies, even when this worker controls the tab.
   if (event.request.method !== "GET") {
     return;
   }
@@ -502,14 +531,14 @@ self.addEventListener("fetch", (event) => {
         (key) =>
           key === "dashboard" ||
           key === "draft" ||
+          key === "message" ||
+          key === "transcript" ||
           key === "openclaw_mount_recovery" ||
           key === "__openclawSessionFacePreference" ||
           key === "__openclawSessionKey" ||
           key === "__openclawComposerFocus",
       );
     const route = pathname.replace(/\/$/u, "") || "/";
-    // Static routes and dedicated dynamic namespaces come from the router.
-    // Shared plugin HTTP namespaces and standalone documents stay out.
     if (
       sessionEntry ||
       route === "/" ||
@@ -522,28 +551,22 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache only immutable build URLs, never arbitrary HTTP reads or credentials.
-  // Public asset membership comes from the same build inventory as their version.
   const hashedAsset =
     /^\/assets\/[^/]+-[\w-]{8,}\.(?:js|css|webp|png|svg|woff2)$/u.test(pathname) && !url.search;
+  const publicAsset =
+    OFFLINE_BOOT?.publicAssets.includes(pathname.slice(1)) && /^\?v=[^&]+$/u.test(url.search);
   const permitsCache =
-    event.request.cache !== "no-store" && !event.request.headers.has("Authorization");
+    (hashedAsset || publicAsset) &&
+    !event.request.headers.has("Authorization") &&
+    !event.request.headers.has("X-OpenClaw-Gateway-Authorization") &&
+    event.request.cache !== "no-store";
 
   respondToControlUiRequest(event, async () => {
     const cacheable = permitsCache && (hashedAsset || isVersionedPublicAsset(url, pathname));
-    // Prior documents retain versioned fonts/themes too. Only exact cached
-    // URLs are reusable; new network writes still require the current version.
-    const publicAsset =
-      OFFLINE_BOOT?.publicAssets.includes(pathname.slice(1)) && /^\?v=[^&]+$/u.test(url.search);
-    const cached =
-      permitsCache && (hashedAsset || publicAsset)
-        ? await matchControlUiAsset(event.request, cacheable)
-        : undefined;
+    const cached = permitsCache ? await matchControlUiAsset(event.request, cacheable) : undefined;
     return cached || fetchControlUiRequest(event, cacheable);
   });
 });
-
-// --- Web Push ---
 
 self.addEventListener("push", (event) => {
   if (!event.data) {
@@ -557,7 +580,6 @@ self.addEventListener("push", (event) => {
     data = { title: "OpenClaw", body: event.data.text() };
   }
 
-  const title = data.title || "OpenClaw";
   const options = {
     body: data.body || "",
     icon:
@@ -569,24 +591,21 @@ self.addEventListener("push", (event) => {
     badge: "./favicon-32.png",
     tag: data.tag || "openclaw-notification",
     renotify: data.renotify === true,
+    silent: false,
     data: {
       url: data.url || self.registration.scope,
       explicitUrl: Boolean(data.url),
     },
   };
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(self.registration.showNotification(data.title || "OpenClaw", options));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
 
-  // Relative targets belong beneath the registered scope even when its URL
-  // omits a trailing slash; keep the exact scope for default navigation.
   const scopeNavigationBase = new URL(SCOPE_PATH, SCOPE_URL);
   const notificationUrl = event.notification.data?.url;
-  // Notifications shown before an update stored "./" for implicit targets.
-  // Preserve their existing in-scope tabs when the new worker handles the click.
   const hasExplicitTarget =
     event.notification.data?.explicitUrl ?? Boolean(notificationUrl && notificationUrl !== "./");
   let targetUrl = SCOPE_URL;
@@ -598,9 +617,9 @@ self.addEventListener("notificationclick", (event) => {
     if (controlUiPathname(requestedUrl) !== null) {
       targetUrl = requestedUrl;
     }
-  } catch {
-    // Malformed notification targets can only fall back to the registered app scope.
-  }
+  } catch {}
+  const targetPathname = controlUiPathname(targetUrl);
+  const targetIsDocument = targetPathname !== null && isControlUiDocumentPathname(targetPathname);
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
@@ -621,8 +640,6 @@ self.addEventListener("notificationclick", (event) => {
           return client.focus();
         }
 
-        // Prefer the existing target tab before repurposing another app tab.
-        // Client.url can lag SPA history, so its match only chooses a candidate.
         const clientRank =
           clientUrl.href === targetUrl.href
             ? 3
@@ -631,6 +648,9 @@ self.addEventListener("notificationclick", (event) => {
                 ? 2
                 : 1
               : 0;
+        if (targetIsDocument && clientRank === 0) {
+          continue;
+        }
         if (clientRank > targetClientRank) {
           targetClient = client;
           targetClientRank = clientRank;
@@ -644,8 +664,6 @@ self.addEventListener("notificationclick", (event) => {
         return self.clients.openWindow(targetUrl.href);
       }
 
-      // Always navigate explicit targets; old or uncontrolled workers can
-      // reject navigation, so preserve the validated open-window fallback.
       return targetClient
         .navigate(targetUrl.href)
         .then((navigatedClient) => (navigatedClient ?? targetClient).focus())

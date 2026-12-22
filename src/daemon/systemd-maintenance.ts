@@ -21,7 +21,6 @@ type SystemdGatewayMaintenanceResult =
   | { kind: "refreshed" }
   | { kind: "failed" };
 
-/** Refresh policy without activation: an ordinary install would stop under the old budget. */
 export async function prepareSystemdGatewayMaintenance(params: {
   state: GatewayServiceState;
   root: string;
@@ -37,7 +36,9 @@ export async function prepareSystemdGatewayMaintenance(params: {
     assertCurrent();
     const audit = await auditGatewayServiceConfig({ env: state.env, command: state.command });
     assertCurrent();
-    const outdated = audit.definitionDrift?.some((fact) => fact.kind === "outdated");
+    const outdated = audit.definitionDrift?.some(
+      (fact) => fact.kind === "outdated" && !fact.key.startsWith("Service.Delegate"),
+    );
     if (!outdated && (timeout ?? 0) >= GATEWAY_SERVICE_STOP_TIMEOUT_MS) {
       return { kind: "unchanged" };
     }
@@ -46,13 +47,10 @@ export async function prepareSystemdGatewayMaintenance(params: {
       params.warn("The installed definition is unavailable for a managed refresh.");
       return { kind: "failed" };
     }
-    // The mutation owner checks live system ownership and artifacts. A capability
-    // captured before an operator removed a system unit must not veto that check.
     await withGatewayServiceOperationLock(state.env, async (assertNative) =>
       withGatewayServiceUpdateAuthority(
         assertCurrent,
         async () => {
-          // Refuse a live system owner before backup/recovery acquires user-unit custody.
           await assertNoSystemGatewayOwnership(state.env);
           assertCurrent();
           await reconcileGatewayServiceDefinition({
@@ -112,7 +110,6 @@ export async function prepareSystemdGatewayMaintenance(params: {
     params.warn(`Gateway service policy refresh skipped: ${String(error)}`);
     return { kind: "failed" };
   } finally {
-    // No-stop updates still need manager facts: a drop-in can override the repaired base.
     if (!params.stopping && inspectEffective) {
       assertCurrent();
       try {

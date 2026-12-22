@@ -60,6 +60,7 @@ import {
 } from "./update-command-migrated-package.test-support.js";
 import { continueMigratedUpdateInFreshProcess } from "./update-command-migrated.js";
 import { readMigratedUpdateRunRow } from "./update-command-migrated.test-support.js";
+import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 import {
   UpdateCommandFailure,
   UpdateCommandPendingRecoveryFailure,
@@ -67,8 +68,6 @@ import {
 import { createUpdateRunProgress } from "./update-command-run.js";
 import { withUpdateCommandTerminalResult } from "./update-command-terminal.js";
 
-// Model the already-running updater's older schema contract. The candidate
-// worker is a real unmocked process with the checkout's current contract.
 vi.mock("../../state/openclaw-schema-versions.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../state/openclaw-schema-versions.js")>();
   return { ...actual, OPENCLAW_STATE_SCHEMA_VERSION: actual.OPENCLAW_STATE_SCHEMA_VERSION - 1 };
@@ -88,8 +87,6 @@ beforeAll(async () => {
   );
   candidateRoot = fileURLToPath(new URL("../../", runtime.worker));
   const stateDir = runtimeFixture.createTempDir("migrated-candidate-contract-");
-  // The immutable candidate's compatibility probe is shared; each delegated
-  // finalizer still runs in its own process with its own live executor grant.
   candidateContract = await runtimeFixture.run(() =>
     childCommands.runUtf8CommandWithTimeout([...finalizerCommand({}), "--check"], {
       cwd: candidateRoot,
@@ -235,12 +232,9 @@ it.for([
     const migrationStep = { name: "core migrations", command: "doctor --fix", index: 0, total: 1 };
     await progress.onStepStart?.(migrationStep);
     const database = openOpenClawStateDatabase({ env });
-    // Original runtime intent belongs to the pre-migration observation. The old
-    // parent must not reopen its state DB after the candidate advances the schema.
     const originalRuntimePin = original
       ? readDaemonRuntimePin({ kind: "gateway", env }, { programArguments: [] })
       : undefined;
-    // The migration owner publishes its committed schema to the already-running updater.
     {
       using migrated = nodeSqlite.openNodeSqliteDatabase(database.path);
       migrated.exec(`
@@ -257,7 +251,6 @@ it.for([
       status: "not-attempted" as const,
       reason: "state-migrated-no-rollback",
     };
-    progress.onRollbackOutcome?.(rollbackOutcome);
     await progress.onStepComplete?.({ ...migrationStep, durationMs: 100, exitCode: 1 });
     vi.advanceTimersByTime(500);
     presentation.dispose();
@@ -323,7 +316,6 @@ it.for([
       async (argv, options) => {
         const child = legacy ? await nativeProbe(argv, options) : candidateContract;
         const allowance = typeof options === "number" ? options : options.timeoutMs;
-        // Keep the native admission/cleanup flow; model cold-start work in this phase only.
         return checkWorkMs !== undefined && (allowance ?? Infinity) < checkWorkMs
           ? { ...child, code: 124, stdout: "", killed: true, termination: "timeout" }
           : child;
@@ -407,7 +399,6 @@ it.for([
                     },
                     service: { serviceEnv: env },
                     packageIdentity: originalFingerprint,
-                    // Deliberately uncertified; these fields must not grant recovery.
                     launcher: {
                       path: path.join(serviceRoot, "unverified-launcher"),
                       realPath: path.join(serviceRoot, "unverified-launcher"),
@@ -470,7 +461,6 @@ it.for([
         stdoutAtExecutorSettlement = stdout;
         if (settlement === "release") {
           using leases = new DatabaseSync(path.join(control, "managed-update-handoffs.sqlite"));
-          // Refuse the real owner's final DELETE, after the delegated child has settled.
           leases.exec(
             "CREATE TRIGGER deny_migrated_release BEFORE DELETE ON managed_update_handoffs BEGIN SELECT RAISE(FAIL, 'fixture migrated release refused'); END",
           );
@@ -638,3 +628,38 @@ it.for([
     expect(origin.previousDrivers).toEqual(parentOwns ? [parentDriver] : undefined);
   },
 );
+
+it.each([
+  { code: 3, error: /worker termination=exit, code=3, signal=null, cleanup=normal\.$/u },
+  { code: 0, error: /the worker exited without a readable result\.$/u },
+])("reports a finalizer that exits $code without a result", async ({ code, error }) => {
+  const stateDir = await fs.realpath(dirs.make("migrated-worker-exit-"));
+  const root = path.join(stateDir, "candidate");
+  const worker = path.join(root, "dist", "infra", "update-migrated-finalize.worker.js");
+  await fs.mkdir(path.dirname(worker), { recursive: true });
+  await fs.writeFile(
+    worker,
+    `process.stderr.write("finalizer failed before its result\\n"); process.exitCode = ${code};`,
+  );
+  const env = { OPENCLAW_STATE_DIR: stateDir };
+  const runId = "migrated-worker-exit";
+  let stderr = "";
+  vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr += String(chunk);
+    return true;
+  });
+  const failure = await continueMigratedUpdateInFreshProcess(
+    finishParams({
+      root,
+      result: updateResult({ status: "error", root, runId, durationMs: 0 }),
+      configSnapshot: createTestConfigSnapshot({}, {}, path.join(stateDir, "openclaw.json")),
+      opts: { json: true, run: { runId, env } },
+      packageUpdateNodeRunner: process.execPath,
+      rollbackBlockedReason: "state-migrated-no-rollback",
+    }),
+    [],
+  ).catch((caught: unknown) => caught);
+  expect(failure).not.toBeInstanceOf(UpdateCommandRecoveryPendingError);
+  expect(failure).toMatchObject({ message: expect.stringMatching(error) });
+  expect(stderr).toContain("finalizer failed before its result");
+});

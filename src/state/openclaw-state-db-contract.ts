@@ -1,7 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import type { SqliteTransactionOptions } from "../infra/sqlite-transaction.js";
 import type { SqliteWalMaintenance } from "../infra/sqlite-wal.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
+
+export const STATE_DATABASE_LIFECYCLE_KEY = Symbol.for("openclaw.stateDatabaseLifecycle");
 
 export type OpenClawStateSchemaReadAdmission = (database: DatabaseSync) => (() => void) | undefined;
 
@@ -9,11 +12,12 @@ export const MEETING_TRANSCRIPT_START_TIME_SCHEMA_VERSION = 23;
 export const CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION = 29;
 export { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 export const OPENCLAW_STATE_STRICT_SCHEMA_VERSION = 3;
-// Absence records lost history; only Doctor may reconstruct these on existing state.
+export const STATE_MIGRATION_VERSIONS = [
+  5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+] as const;
 export const DOCTOR_OWNED_STATE_TABLES = ["agent_deletion_journal"] as const;
-// Privacy-sensitive feature tables remain absent even in fresh databases until
-// their feature-local first write. The canonical SQL still owns their shape.
 export const FIRST_USE_STATE_TABLES = [
+  "durable_background_processes",
   "sandbox_persistent_execs",
   "user_profile_identities",
   "user_background_images",
@@ -45,6 +49,7 @@ export const FIRST_USE_STATE_TABLES = [
   "operator_approval_standing_grants",
   "operator_approval_standing_grant_generations",
   "web_push_approval_deliveries",
+  "web_push_subscription_openclaw_id_grants",
   "execution_decision_facts",
   "execution_owner_lifecycle_bindings",
   "outbound_message_execution_bindings",
@@ -75,8 +80,6 @@ export const FIRST_USE_STATE_INDEXES = [
   "outbound_message_progress_occurred_idx",
   "outbound_message_progress_run_occurred_idx",
 ] as const;
-// These additive tables stay optional until their feature-local lazy ensures
-// run; fold them into the next natural schema-version bump.
 export const LAZY_ADDITIVE_STATE_TABLES = [
   ...FIRST_USE_STATE_TABLES,
   "agent_provenance",
@@ -89,7 +92,10 @@ export const LAZY_ADDITIVE_STATE_TABLES = [
   "device_pair_setup_completions",
   "github_publication_requests",
   "device_pairing_join_codes",
+  "device_pairing_browser_requests",
   "skill_workshop_changes",
+  "skill_workshop_activity",
+  "session_inbox",
   "worker_environment_ssh_fallback_ports",
   "worker_session_placement_moves",
 ] as const;
@@ -102,14 +108,12 @@ export const LAZY_ADDITIVE_STATE_INDEXES = [
   "secret_store_entries_live_idx",
   "skill_workshop_changes_cursor_id_idx",
   "idx_skill_workshop_changes_agent_time",
+  "idx_session_inbox_open",
 ] as const;
-/** Maximum time one synchronous SQLite call may wait for a lock. */
 export const OPENCLAW_SQLITE_BUSY_TIMEOUT_MS = 5_000;
-/** User-facing guide for schema refusals; lives here so error sites avoid import cycles. */
 export const OPENCLAW_DATABASE_SCHEMA_DOCS_URL =
   "https://docs.openclaw.ai/reference/database-schemas";
 
-/** Open shared SQLite database handle plus WAL maintenance lifecycle. */
 export type OpenClawStateDatabase = {
   db: EngineConnection;
   path: string;
@@ -128,13 +132,11 @@ export type OpenClawStateDatabaseLifecycleEvent =
   | { kind: "failure-cleared"; path: string; identity?: DatabasePathIdentity }
   | { kind: "terminal-failure"; path: string; identity?: DatabasePathIdentity; error: Error }
   | { kind: "open-error"; path: string; identity?: DatabasePathIdentity; error: unknown };
-/** Options for resolving or overriding the shared state database path. */
 export type OpenClawStateDatabaseOptions = {
   env?: NodeJS.ProcessEnv;
   path?: string;
   database?: OpenClawStateDatabase;
   readOnly?: boolean;
-  /** Additional known agent stores can only make first-use classification more conservative. */
   initializationAgentPaths?: readonly string[];
 };
 export const STATE_SCHEMA_MIGRATION_DESCRIPTIONS = {
@@ -170,6 +172,8 @@ export const STATE_SCHEMA_MIGRATION_DESCRIPTIONS = {
   "local-workspace-cas-v35":
     "local workspace baselines → shared immutable trees and compact scan fingerprints",
   "template-names-v36": "starter installs and provenance → canonical Template storage names",
+  "worker-resource-receipts-v37": "immutable provider resource identity retained through teardown",
+  "repository-disk-authority-v38": "repository authority and pending-result disk identity retained",
   "operator-approvals-system-agent": "operator approvals → OpenClaw system changes",
   "session-watch-cursor-provenance-v4": "session watch cursors → provenance column",
   "strict-tables-v3": "tables → SQLite STRICT typing",
@@ -179,3 +183,8 @@ export type OpenClawStateDatabaseSchemaMigration = {
   kind: keyof typeof STATE_SCHEMA_MIGRATION_DESCRIPTIONS;
   path: string;
 };
+
+export type StateWriteTransactionOptions = Pick<
+  SqliteTransactionOptions,
+  "beginLockFailureReporting" | "busyTimeoutMs" | "operationLabel" | "slowTransactionHoldMs"
+> & { singleStatement?: true };

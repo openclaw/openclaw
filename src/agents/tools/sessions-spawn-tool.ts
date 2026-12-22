@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { isAcpRuntimeSpawnAvailable } from "../../acp/runtime/availability.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -17,23 +17,19 @@ import {
   mergeAcceptedSessionSpawnsForRun,
   normalizeAcceptedSessionSpawnResult,
 } from "../accepted-session-spawn.js";
-import { captureAgentToolSourceExecutionGuard } from "../agent-tool-source-execution-guard.js";
+import { resolveAgentConfig } from "../agent-scope.js";
+import { canDelegateToolAllowlist } from "../delegated-tool-policy.js";
 import {
   findAcpUnsupportedInheritedToolAllow,
   findAcpUnsupportedInheritedToolDeny,
   formatAcpInheritedToolAllowError,
   formatAcpInheritedToolDenyError,
 } from "../inherited-tool-deny.js";
-import { createCachedToolSchema } from "../schema/cached-schema.js";
-import { optionalStringEnum, requesterProfileSchema } from "../schema/typebox.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { withParentExecutionIdentity } from "../subagents/spawn/execution-identity-spawn-context.js";
 import { resolveAcpSessionsSpawnImageAttachments } from "../subagents/spawn/subagent-attachments.js";
-import {
-  SUBAGENT_SPAWN_CONTEXT_MODES,
-  SUBAGENT_SPAWN_MODES,
-  spawnSubagentDirect,
-} from "../subagents/spawn/subagent-spawn.js";
+import type { SpawnSubagentParams } from "../subagents/spawn/subagent-spawn-contract.js";
+import { resolveParticipationSpawnError } from "../subagents/spawn/subagent-spawn-participation.js";
 import { normalizeSubagentTaskName } from "../subagents/spawn/subagent-task-name.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
@@ -41,13 +37,13 @@ import {
 } from "../subagents/swarm/swarm-code-mode.js";
 import {
   bindCollectorSpawnTool,
+  canSpawnCollectors,
   captureCollectorSpawnGuard,
   captureCollectorPluginContext,
 } from "../subagents/swarm/swarm-collector-capability.js";
 import { resolveSwarmConfig } from "../subagents/swarm/swarm-config.js";
 import {
   describeSessionsSpawnTool,
-  describeSubagentSpawnContext,
   SESSIONS_SPAWN_SUBAGENT_TOOL_DISPLAY_SUMMARY,
   SESSIONS_SPAWN_TOOL_DISPLAY_SUMMARY,
 } from "../tool-description-presets.js";
@@ -75,21 +71,14 @@ import {
   PlacedSessionsSpawnSchema,
   PLACED_SESSIONS_SPAWN_DESCRIPTION,
 } from "./sessions-placement-tool-contract.js";
-import {
-  readSessionsSpawnCyberAccessProgram,
-  SESSIONS_SPAWN_CYBER_ACCESS_PROGRAM_SCHEMA,
-} from "./sessions-spawn-access-program.js";
+import { readSessionsSpawnCyberAccessProgram } from "./sessions-spawn-access-program.js";
 import { resolveSessionsSpawnAcpUnavailableMessage } from "./sessions-spawn-acp-availability.js";
 import { describeSessionsSpawnAgentId } from "./sessions-spawn-agent-id.js";
+import { readInheritedChildPlacement } from "./sessions-spawn-cloud.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { resolveSessionsSpawnThreadAvailability } from "./sessions-spawn-thread-availability.js";
-import { maybeSpawnVisibleSession } from "./sessions-spawn-visible.js";
-import { SESSIONS_SPAWN_SESSION_SCHEMA } from "./sessions-spawn-visible.schema.js";
+import { createSessionsSpawnToolSchema } from "./sessions-spawn-tool.schema.js";
 
-const SESSIONS_SPAWN_RUNTIMES = ["subagent", "acp"] as const;
-const SESSIONS_SPAWN_SANDBOX_MODES = ["inherit", "require"] as const;
-// Keep the schema local to avoid a circular import through acp-spawn/openclaw-tools.
-const SESSIONS_SPAWN_ACP_STREAM_TARGETS = ["parent"] as const;
 const UNSUPPORTED_SESSIONS_SPAWN_PARAM_KEYS = [
   "target",
   "transport",
@@ -100,16 +89,28 @@ const UNSUPPORTED_SESSIONS_SPAWN_PARAM_KEYS = [
   "replyTo",
   "reply_to",
 ] as const;
+const ONE_SHOT_UNCOLLECTABLE_SPAWN_ERROR =
+  'sessions_spawn: this run ends when it answers, so it can only start runtime="subagent" children in mode="run" that report back to it. Thread, visible, session-mode, ACP and expectsCompletionMessage=false children need a later turn: start that work from a Gateway session (openclaw agent without --local) or a cron job.';
 const loadAcpSpawnModule = createLazyPromise(() => import("../subagents/spawn/acp-spawn.js"));
+const loadSubagentSpawnModule = createLazyPromise(
+  () => import("../subagents/spawn/subagent-spawn.js"),
+);
+const loadVisibleSpawnModule = createLazyPromise(() => import("./sessions-spawn-visible.js"));
+
+function assertSpawnSource(signal: AbortSignal | undefined, assertSource: () => void): void {
+  signal?.throwIfAborted();
+  assertSource();
+}
 
 function recordAcceptedSessionSpawn(
   result: Record<string, unknown>,
   context: "fork" | "isolated" | undefined,
+  collector = false,
 ): void {
   const instance = getGatewayToolCallerIdentity()?.operationalRunInstance;
   const accepted = normalizeAcceptedSessionSpawnResult({ details: result });
   if (instance && accepted) {
-    mergeAcceptedSessionSpawnsForRun(instance, [accepted]);
+    mergeAcceptedSessionSpawnsForRun(instance, [collector ? { ...accepted, collector } : accepted]);
   }
   const childSessionKey =
     typeof result.childSessionKey === "string" ? result.childSessionKey.trim() : "";
@@ -127,168 +128,6 @@ function recordAcceptedSessionSpawn(
   });
 }
 
-const createSessionsSpawnToolSchema = createCachedToolSchema({
-  build: buildSessionsSpawnToolSchema,
-  key: (params) =>
-    `${params.acpAvailable}:${params.threadAvailable}:${params.subagentThreadAvailable}:${params.swarmEnabled}`,
-});
-
-function buildSessionsSpawnToolSchema(params: {
-  acpAvailable: boolean;
-  threadAvailable: boolean;
-  subagentThreadAvailable: boolean;
-  swarmEnabled: boolean;
-}) {
-  const spawnModes = params.threadAvailable ? SUBAGENT_SPAWN_MODES : (["run"] as const);
-  const schema = {
-    task: Type.String(),
-    user: requesterProfileSchema({ defaultToTurnOwner: true }),
-    taskName: Type.Optional(
-      Type.String({
-        description:
-          "Stable later-target alias; starts lowercase letter; then lowercase/digit/_/-.",
-      }),
-    ),
-    label: Type.Optional(
-      Type.String({
-        description: "Short task title shown in UI lists; name the work, not the agent.",
-      }),
-    ),
-    runtime: optionalStringEnum(
-      params.acpAvailable ? SESSIONS_SPAWN_RUNTIMES : (["subagent"] as const),
-      { description: 'Runtime; visible=true and managed worktrees require "subagent".' },
-    ),
-    agentId: Type.Optional(Type.String()),
-    model: Type.Optional(Type.String()),
-    runTimeoutSeconds: Type.Optional(
-      Type.Integer({
-        minimum: 0,
-        description:
-          "Child run timeout in seconds; overrides the configured subagent default and is preserved on native continuations. Zero disables the timeout; requester wake turns use their own budget.",
-      }),
-    ),
-    thinking: Type.Optional(
-      Type.String({ description: "Thinking override; unavailable with visible=true." }),
-    ),
-    cyberAccessProgram: SESSIONS_SPAWN_CYBER_ACCESS_PROGRAM_SCHEMA,
-    cwd: Type.Optional(
-      Type.String({
-        description:
-          "Child working directory. Workspace-contained file tools (apply_patch/file writes) resolve and contain paths against cwd; set cwd for edits outside the agent workspace. Visible paths outside configured agent workspaces require operator.admin. Mutually exclusive with projectId/projectGitUrl. With no source selector and worktree=true: inherit the same-agent parent managed repository; otherwise use the target agent workspace.",
-      }),
-    ),
-    ...(params.threadAvailable
-      ? {
-          thread: Type.Optional(
-            Type.Boolean({
-              description:
-                'Bind to the current conversation or a new thread, as supported by the channel; true defaults mode="session"; unavailable with visible=true.',
-            }),
-          ),
-        }
-      : {}),
-    mode: optionalStringEnum(spawnModes, {
-      description: params.threadAvailable
-        ? '"run" one-shot; "session" persistent/thread-bound. Visible sessions accept only omitted/default "run" and remain persistent.'
-        : '"run" one-shot. Visible sessions accept omitted/default "run" and remain persistent.',
-    }),
-    cleanup: optionalStringEnum(["delete", "keep"] as const, {
-      description:
-        "Hidden session cleanup; delete snapshots and removes its managed worktree through session cleanup. visible=true always keeps the session.",
-    }),
-    expectsCompletionMessage: Type.Optional(
-      Type.Boolean({
-        description:
-          "false: fire-and-forget; requester gets no completion handoff when the child finishes.",
-      }),
-    ),
-    completionTarget: optionalStringEnum(["parent"] as const, {
-      description:
-        "parent: return substantive results in a private requester turn; no automatic channel delivery. After sessions_yield, the parent must receive the internal result even when no external reply is needed. For external replies only, exactly NO_REPLY as the entire final answer stays silent; a literal leading NO_REPLY newline suppresses that line only. NO_REPLY discards anything written this turn that was not sent, so send confirmations before ending silently. Native hidden run only; unavailable with ACP, collect, visible, thread, session mode, or expectsCompletionMessage=false.",
-    }),
-    sandbox: optionalStringEnum(SESSIONS_SPAWN_SANDBOX_MODES, {
-      description: '"inherit" parent sandbox policy; "require" fails unless child is sandboxed.',
-    }),
-    context: optionalStringEnum(SUBAGENT_SPAWN_CONTEXT_MODES, {
-      description: describeSubagentSpawnContext(params.subagentThreadAvailable),
-    }),
-    lightContext: Type.Optional(
-      Type.Boolean({
-        description: "Light bootstrap; subagent only; unavailable with visible=true.",
-      }),
-    ),
-    blind: Type.Optional(
-      Type.Boolean({
-        description:
-          'Blind trial: child prompt omits its model, session ids and workspace path. Hidden subagent, context="isolated".',
-      }),
-    ),
-    ...(params.swarmEnabled
-      ? {
-          collect: Type.Optional(
-            Type.Boolean({
-              description:
-                "Swarm collector child for large parallel fan-out or required in-turn result collection; collect with agents_wait, no completion notification.",
-            }),
-          ),
-          outputSchema: Type.Optional(
-            Type.Record(Type.String(), Type.Unknown(), {
-              description: "JSON Schema for the child's structured result; requires collect=true.",
-            }),
-          ),
-          fastMode: Type.Optional(
-            Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
-          ),
-          groupId: Type.Optional(
-            Type.String({
-              description: "Groups parallel collector children; requires collect=true.",
-            }),
-          ),
-        }
-      : {}),
-    ...SESSIONS_SPAWN_SESSION_SCHEMA,
-
-    attachments: Type.Optional(
-      Type.Array(
-        Type.Object({
-          name: Type.String(),
-          content: Type.String(),
-          encoding: optionalStringEnum(["utf8", "base64"] as const),
-          mimeType: Type.Optional(Type.String()),
-        }),
-        {
-          maxItems: 50,
-          description: "Inline snapshots; visible=true accepts only an empty array.",
-        },
-      ),
-    ),
-    attachAs: Type.Optional(
-      Type.Object(
-        {
-          mountPath: Type.Optional(Type.String()),
-        },
-        {
-          description:
-            "Attachment mount hint; visible=true accepts only an omitted or blank mountPath.",
-        },
-      ),
-    ),
-    ...(params.acpAvailable
-      ? {
-          resumeSessionId: Type.Optional(
-            Type.String({
-              description: "ACP resume id already recorded for requester; ignored by subagent.",
-            }),
-          ),
-          streamTo: optionalStringEnum(SESSIONS_SPAWN_ACP_STREAM_TARGETS, {
-            description: 'ACP only; "parent" streams turn to requester. Ignored by subagent.',
-          }),
-        }
-      : {}),
-  };
-  return Type.Object(schema);
-}
-
 export function createSessionsSpawnTool(
   opts?: SessionsSpawnToolOptions & { workerPlacement?: boolean },
 ): AnyAgentTool {
@@ -301,6 +140,13 @@ export function createSessionsSpawnTool(
     sessionId: opts?.expectedParentSessionId,
   });
   const effectiveConfig = opts?.config ?? getRuntimeConfig();
+  // A placed parent's children keep main's worker-tool contract: a visible child on the
+  // parent's exact profile, with only the placed spawn fields.
+  const readPlacedParent = () =>
+    opts?.workerPlacement || opts?.independent
+      ? undefined
+      : readInheritedChildPlacement(opts?.agentSessionKey?.trim());
+  const placedContract = opts?.workerPlacement === true || readPlacedParent() !== undefined;
   const acpAvailable = isAcpRuntimeSpawnAvailable({
     config: effectiveConfig,
     sandboxed: opts?.sandboxed,
@@ -331,7 +177,7 @@ export function createSessionsSpawnTool(
     collectDefaultAgentId: swarmConfig.enabled ? swarmConfig.defaultAgentId : undefined,
     spawnContext: opts,
   });
-  const parameters = opts?.workerPlacement
+  const parameters = placedContract
     ? PlacedSessionsSpawnSchema
     : createSessionsSpawnToolSchema({
         acpAvailable,
@@ -345,9 +191,15 @@ export function createSessionsSpawnTool(
     displaySummary: acpAvailable
       ? SESSIONS_SPAWN_TOOL_DISPLAY_SUMMARY
       : SESSIONS_SPAWN_SUBAGENT_TOOL_DISPLAY_SUMMARY,
-    description: opts?.workerPlacement
+    description: placedContract
       ? PLACED_SESSIONS_SPAWN_DESCRIPTION
       : describeSessionsSpawnTool({
+          independent: opts?.independent,
+          delegateToolAllowlist: canDelegateToolAllowlist(
+            requesterAgentId
+              ? resolveAgentConfig(effectiveConfig, requesterAgentId)?.subagents
+              : undefined,
+          ),
           acpAvailable,
           threadAvailable,
           subagentThreadAvailable: threadAvailability.subagent,
@@ -364,12 +216,21 @@ export function createSessionsSpawnTool(
           signal && opts?.signal
             ? AbortSignal.any([signal, opts.signal])
             : (signal ?? opts?.signal);
-        const assertSourceExecution = captureAgentToolSourceExecutionGuard(executionSignal);
-        const assertSourceActive = composeSessionSourceAssertion([
-          assertSourceExecution,
-          operatorSelection.assertCurrent,
-        ]);
-        const params = args as Record<PropertyKey, unknown>;
+        const senderIsOwner = opts?.senderIsOwner;
+        const assertSourceActive = composeSessionSourceAssertion(
+          [operatorSelection.assertCurrent, opts?.assertActive],
+          assertSpawnSource.bind(undefined, executionSignal),
+        );
+        const inheritedPlacement = readPlacedParent();
+        let params = args as Record<PropertyKey, unknown>;
+        if (inheritedPlacement) {
+          if (!Value.Check(PlacedSessionsSpawnSchema, args)) {
+            throw new ToolInputError(
+              "sessions_spawn from a placed session accepts only task, label, agentId, model, and runTimeoutSeconds.",
+            );
+          }
+          params = { ...args, visible: true, worktree: true };
+        }
         if (opts?.swarmCollector && params.collect !== true) {
           throw new ToolInputError(
             "sessions_spawn from a collector requires collect=true so approvals stay non-interactive.",
@@ -385,10 +246,24 @@ export function createSessionsSpawnTool(
         }
         const hasCollectParam = Object.hasOwn(params, "collect");
         const collect = params.collect === true;
+        if (
+          opts?.oneShotCliRun &&
+          (params.thread === true ||
+            (params.visible === true && params.task !== undefined) ||
+            params.mode === "session" ||
+            params.runtime === "acp" ||
+            (!collect && params.expectsCompletionMessage === false))
+        ) {
+          return jsonResult({ status: "forbidden", error: ONE_SHOT_UNCOLLECTABLE_SPAWN_ERROR });
+        }
         const assertActive = collect
           ? captureCollectorSpawnGuard(tool, _toolCallId, assertSourceActive)
           : assertSourceActive;
         assertActive();
+        const participationError = resolveParticipationSpawnError(params, opts, requesterAgentId);
+        if (participationError) {
+          return jsonResult({ status: "forbidden", error: participationError });
+        }
         if (params.outputSchema !== undefined && !collect) {
           throw new ToolInputError('sessions_spawn "outputSchema" requires collect=true.');
         }
@@ -417,7 +292,11 @@ export function createSessionsSpawnTool(
             `sessions_spawn does not support "${unsupportedTimeoutParam}". Use "runTimeoutSeconds" for a per-run timeout.`,
           );
         }
-        const task = readToolStringParam(params, "task", { required: true });
+        const task =
+          readToolStringParam(params, "task", {
+            required: !opts?.independent,
+            trim: !opts?.independent,
+          }) ?? "";
         const runTimeoutSeconds = readNonNegativeIntegerParam(params, "runTimeoutSeconds");
         const taskNameResult = normalizeSubagentTaskName(params.taskName);
         if (taskNameResult.error) {
@@ -482,9 +361,12 @@ export function createSessionsSpawnTool(
         if (opts?.expectedParentSessionId && !expectedParentSessionKey) {
           throw new Error("Exact parent session access requires a session key");
         }
-        const spawnVisible = () =>
-          maybeSpawnVisibleSession({
+        const spawnVisible = async () => {
+          const { maybeSpawnVisibleSession } = await loadVisibleSpawnModule();
+          assertActive();
+          return maybeSpawnVisibleSession({
             raw: params,
+            inheritedPlacement,
             task,
             taskName,
             label,
@@ -497,6 +379,7 @@ export function createSessionsSpawnTool(
             options: withExecRequestOwners(
               {
                 ...opts,
+                senderIsOwner,
                 onSpawnEffectsStart,
                 assertActive,
                 signal: executionSignal,
@@ -504,6 +387,7 @@ export function createSessionsSpawnTool(
               requestOwners,
             ),
           });
+        };
         const visibleResult =
           params.visible === true && opts?.expectedParentSessionId
             ? await runWithScopedSessionAccess({
@@ -555,7 +439,7 @@ export function createSessionsSpawnTool(
         }
         const thread = params.thread === true;
         const attachments = Array.isArray(params.attachments)
-          ? (params.attachments as Parameters<typeof spawnSubagentDirect>[0]["attachments"])
+          ? (params.attachments as SpawnSubagentParams["attachments"])
           : undefined;
         const parentExecutionIdentityToken = getGatewayToolCallerIdentity()?.executionIdentityToken;
         const spawnParams = {
@@ -577,7 +461,7 @@ export function createSessionsSpawnTool(
           assertActive,
           onSpawnEffectsStart,
           agentSessionKey: opts?.agentSessionKey,
-          senderIsOwner: opts?.senderIsOwner,
+          senderIsOwner,
           gitContributorProfileId: opts?.gitContributorProfileId,
           expectedParentSessionId: opts?.expectedParentSessionId,
           requesterTurnRunId: opts?.requesterTurnRunId,
@@ -640,6 +524,8 @@ export function createSessionsSpawnTool(
           return spawnResult(result);
         }
 
+        const { spawnSubagentDirect } = await loadSubagentSpawnModule();
+        assertActive();
         const checkoutParams = params.worktree === true ? params : {};
         const result = await spawnSubagentDirect(
           {
@@ -700,12 +586,24 @@ export function createSessionsSpawnTool(
           ),
         );
 
-        recordAcceptedSessionSpawn(result, result.context);
-        return spawnResult(result);
+        recordAcceptedSessionSpawn(result, result.context, collect);
+        // Point fan-out at Swarm only when this turn can actually spawn and collect collectors.
+        const suggestCollectors =
+          !collect &&
+          result.status === "forbidden" &&
+          result.error?.includes("subagents.maxChildrenPerAgent") === true &&
+          swarmConfig.enabled &&
+          canSpawnCollectors(tool);
+        return spawnResult(
+          suggestCollectors
+            ? {
+                ...result,
+                error: `${result.error} For parallel fan-out, spawn collector children with collect=true and a shared groupId, then read results with agents_wait; collectors use the separate tools.swarm group limits.`,
+              }
+            : result,
+        );
       }),
     ),
   };
-  return opts?.workerPlacement
-    ? tool
-    : bindCollectorSpawnTool(tool, parameters.properties, opts?.signal);
+  return placedContract ? tool : bindCollectorSpawnTool(tool, parameters.properties, opts?.signal);
 }

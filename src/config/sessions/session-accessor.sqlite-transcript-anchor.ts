@@ -1,13 +1,20 @@
-import { sql } from "kysely";
+import { sql, type InferResult, type RawBuilder } from "kysely";
 import {
+  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { getSqliteReadScopeRevision } from "../../infra/sqlite-schema-facts.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
+import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { canFilterTranscriptEventId } from "./session-accessor.sqlite-history-navigation.js";
+import { resolveVisibleHistoryMessageSequenceAt } from "./session-accessor.sqlite-history-projection.js";
 import {
+  readCurrentProjectionSnapshot,
+  readTranscriptIdentityByEventId,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
@@ -38,7 +45,6 @@ export type TranscriptSourceAuthority = Pick<
   "permissionMode" | "lifecycleRevision"
 >;
 
-/** Read one active identity using the caller's existing admitted snapshot. */
 export function readActiveTranscriptEntryIdentityInSnapshot(
   projection: CurrentTranscriptProjection,
   entryId: string,
@@ -53,17 +59,92 @@ export function readActiveTranscriptEntryIdentityInSnapshot(
   );
 }
 
-export function readActivePathEntryRelationFromProjection(
-  projection: CurrentTranscriptProjection,
-  entryId: string | null,
-): "exact" | "ancestor" | "off-path" {
-  if (projection.state.leafEventId === entryId || entryId === null) {
-    return projection.state.leafEventId === entryId ? "exact" : "off-path";
+function readTranscriptEntrySeqInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  resolved: ResolvedTranscriptScope,
+  entryId: string,
+): number | undefined {
+  if (isPostgresSqlConnection(database.db) && !canFilterTranscriptEventId(entryId)) {
+    return undefined;
   }
-  return readActiveTranscriptEntryIdentityInSnapshot(projection, entryId) ? "ancestor" : "off-path";
+  return readTranscriptIdentityByEventId(database, resolved.sessionId, entryId)?.seq;
 }
 
-/** The caller owns admission; anchor and source authority share the current statement snapshot. */
+type TranscriptWriterActiveCounts = Readonly<{
+  activeEventCount: number;
+  activeMessageCount: number;
+}>;
+
+type DisplaySeqSource =
+  | TranscriptWriterActiveCounts
+  | ((anchor: TranscriptEntryAnchor) => number | undefined)
+  | null;
+
+function readCommittedDisplaySeq(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  resolved: ResolvedTranscriptScope,
+  anchor: TranscriptEntryAnchor,
+  source: DisplaySeqSource | undefined,
+): number | undefined {
+  if (source === null) {
+    return undefined;
+  }
+  const entry = {
+    rawSeq: anchor.rawSeq,
+    entryId: anchor.entryId,
+    messagePosition: anchor.activeMessagePosition,
+  };
+  if (typeof source === "function") {
+    return source(anchor);
+  }
+  if (source && source.activeEventCount === source.activeMessageCount) {
+    return anchor.activeMessagePosition + 1;
+  }
+  const result = readCurrentProjectionSnapshot(database, resolved, (projection) =>
+    resolveVisibleHistoryMessageSequenceAt(projection, entry),
+  );
+  return result.kind === "value" ? result.value : undefined;
+}
+
+export function stampCommittedTranscriptEntryAnchor(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  resolved: ResolvedTranscriptScope,
+  anchor: TranscriptEntryAnchor | undefined,
+  committed: { timestamp?: string; message: unknown },
+  displaySeqSource?: DisplaySeqSource,
+): TranscriptEntryAnchor | undefined {
+  if (!anchor) {
+    return undefined;
+  }
+  const recordTimestampMs =
+    committed.timestamp === undefined ? Number.NaN : Date.parse(committed.timestamp);
+  const activity = readNestedToolActivity(committed.message)?.details;
+  const activityAfterRawSeq =
+    activity === undefined
+      ? undefined
+      : activity.afterEntryId === null
+        ? null
+        : readTranscriptEntrySeqInTransaction(database, resolved, activity.afterEntryId);
+  const displaySeq = readCommittedDisplaySeq(database, resolved, anchor, displaySeqSource);
+  return Object.freeze({
+    ...anchor,
+    ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
+    ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
+    ...(displaySeq !== undefined ? { displaySeq } : {}),
+  });
+}
+
+export function isOnActivePathInProjection(
+  projection: CurrentTranscriptProjection,
+  entryId: string | null,
+): boolean {
+  return (
+    projection.state.leafEventId === entryId ||
+    (entryId !== null &&
+      readActiveTranscriptEntryIdentityInSnapshot(projection, entryId) !== undefined)
+  );
+}
+
 export function assertSessionTranscriptContextAnchorInDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   resolved: ResolvedTranscriptReadScope,
@@ -129,7 +210,6 @@ type TranscriptEntryRead = {
   message?: unknown;
 };
 
-/** Borrow readiness only while the projection owner's synchronous snapshot remains open. */
 export function readActiveTranscriptEntryAnchorFromProjection(
   projection: CurrentTranscriptProjection,
   entryId: string,
@@ -195,21 +275,44 @@ function readActiveTranscriptEntryFacts(
     : undefined;
 }
 
+const appendReceiptQuery = createSqliteQueryCache((db) =>
+  prepareSqliteQuerySync<
+    TranscriptEntryRead,
+    InferResult<ReturnType<typeof selectActiveTranscriptEntryAnchor>>[number]
+  >(db, (parameter) =>
+    selectActiveTranscriptEntryAnchor(
+      {
+        database: { db },
+        resolved: { sessionId: parameter((input) => input.resolved.sessionId) },
+        entryId: parameter((input) => input.entryId),
+      },
+      undefined,
+      true,
+    ),
+  ),
+);
+
 function readActiveTranscriptEntryRows(
   params: TranscriptEntryRead,
   projection?: CurrentTranscriptProjection,
   includeVersion = false,
   entryIds?: readonly string[],
 ) {
+  if (includeVersion && !projection && !entryIds) {
+    return appendReceiptQuery(params.database.db)(params).rows;
+  }
   return executeSqliteQuerySync(
     params.database.db,
     selectActiveTranscriptEntryAnchor(params, projection, includeVersion, entryIds),
   ).rows;
 }
 
-/** Compose final authority predicates into the anchor's single-statement snapshot. */
 function selectActiveTranscriptEntryAnchor(
-  params: TranscriptEntryRead,
+  params: {
+    database: Pick<OpenClawAgentDatabase, "db">;
+    resolved: { sessionId: string | RawBuilder<string> };
+    entryId: string | RawBuilder<string>;
+  },
   projection?: CurrentTranscriptProjection,
   includeVersion = false,
   entryIds?: readonly string[],
@@ -247,7 +350,6 @@ function selectActiveTranscriptEntryAnchor(
             .as("transcriptUpdatedAt"),
         ),
       )
-      // Branch changes retain old rows; readiness and the anchor share this statement's snapshot.
       .where(
         "status.needs_reconcile",
         "is not",
@@ -256,14 +358,12 @@ function selectActiveTranscriptEntryAnchor(
   );
 }
 
-/** Reads one active message identity from the caller's current SQLite transaction. */
 export function readActiveTranscriptEntryAnchorInTransaction(
   params: TranscriptEntryRead,
 ): TranscriptEntryAnchor | undefined {
   return createTranscriptEntryAnchor({ ...params, row: readActiveTranscriptEntryFacts(params) });
 }
 
-/** The append receipt shares its anchor read with the subsequent visible-tail consumer. */
 export function readTranscriptMessageAppendMetadataInTransaction(params: TranscriptEntryRead) {
   const revision = getSqliteReadScopeRevision(params.database.db);
   return createTranscriptMessageAppendMetadata(
@@ -299,7 +399,6 @@ function createTranscriptMessageAppendMetadata(
   );
 }
 
-/** Fresh linear turns share one final projection read per bounded message chunk. */
 export function readTranscriptMessageAppendMetadataBatchInTransaction(
   database: TranscriptEntryRead["database"],
   resolved: ResolvedTranscriptScope,
@@ -346,7 +445,39 @@ export function readTranscriptMessageAppendMetadataBatchInTransaction(
   return result;
 }
 
-/** Projects anchor fields after the caller verifies readiness in the same snapshot. */
+export function createTranscriptMessageAppendMetadataFromWrites(
+  database: TranscriptEntryRead["database"],
+  resolved: ResolvedTranscriptScope,
+  messages: readonly {
+    messageId: string;
+    message: unknown;
+    parentId: string | null;
+    seq: number;
+    messagePosition: number;
+  }[],
+  version: { generation: string; rawSeq: number; updatedAt: number | null },
+) {
+  const revision = getSqliteReadScopeRevision(database.db);
+  return new Map(
+    messages.map((message) => [
+      message.messageId,
+      createTranscriptMessageAppendMetadata(
+        { database, resolved, entryId: message.messageId, message: message.message },
+        {
+          seq: message.seq,
+          parent_id: message.parentId,
+          message_idempotency_key: null,
+          message_position: message.messagePosition,
+          generation: version.generation,
+          latestSeq: version.rawSeq,
+          transcriptUpdatedAt: version.updatedAt,
+        },
+        revision,
+      ),
+    ]),
+  );
+}
+
 export function createTranscriptEntryAnchor(params: {
   database: Pick<OpenClawAgentDatabase, "path">;
   resolved: ResolvedTranscriptScope;

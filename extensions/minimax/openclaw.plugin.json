@@ -8,6 +8,10 @@
   "enabledByDefault": true,
   "legacyPluginIds": ["minimax-portal-auth"],
   "providers": ["minimax", "minimax-portal"],
+  "providerNames": {
+    "minimax": "MiniMax",
+    "minimax-portal": "MiniMax Coding Plan"
+  },
   "modelCatalog": {
     "discovery": {
       "minimax": "runtime",
@@ -108,6 +112,14 @@
     "webSearchProviders": ["minimax"],
     "usageProviders": ["minimax"]
   },
+  "videoGenerationProviderMetadata": {
+    "minimax": {
+      "referenceAudioInputs": true
+    },
+    "minimax-portal": {
+      "referenceAudioInputs": true
+    }
+  },
   "mediaUnderstandingProviderMetadata": {
     "minimax": {
       "capabilities": ["image"],
@@ -116,7 +128,7 @@
       },
       "documentModels": {
         "pdf": {
-          "textExtraction": "MiniMax-M2.7",
+          "textExtraction": "MiniMax-M3",
           "image": false
         }
       },
@@ -131,7 +143,7 @@
       },
       "documentModels": {
         "pdf": {
-          "textExtraction": "MiniMax-M2.7",
+          "textExtraction": "MiniMax-M3",
           "image": false
         }
       },

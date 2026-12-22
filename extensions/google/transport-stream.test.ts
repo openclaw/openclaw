@@ -1,4 +1,3 @@
-// Google tests cover transport stream plugin behavior.
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
@@ -6,9 +5,10 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { expectDefined } from "@openclaw/normalization-core";
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import type { Model, ProviderContext } from "openclaw/plugin-sdk/llm";
+import { PROVIDER_MODEL_INPUT, type Model, type ProviderContext } from "openclaw/plugin-sdk/llm";
 import { onLlmRequestActivity } from "openclaw/plugin-sdk/provider-stream-shared";
 import { withProviderAcceptanceObserver } from "openclaw/plugin-sdk/provider-transport-runtime";
+import { createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
@@ -39,6 +39,7 @@ vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal)
 
 vi.mock("google-auth-library", () => ({
   GoogleAuth: googleAuthMock,
+  gcpMetadata: { resetIsAvailableCache: () => {} },
 }));
 
 let buildGoogleGenerativeAiParams: typeof import("./transport-stream.js").buildGoogleGenerativeAiParams;
@@ -132,7 +133,9 @@ function withProviderContextHandoff(
 ): Record<string, unknown> {
   return new Proxy(options, {
     get: (target, property, receiver) =>
-      typeof property === "symbol" ? handoff : Reflect.get(target, property, receiver),
+      typeof property === "symbol" && property.description === "providerContextHandoff"
+        ? handoff
+        : Reflect.get(target, property, receiver),
   });
 }
 
@@ -415,20 +418,14 @@ function googleToolResultMessage(name: "screenshot" | "weather"): Record<string,
   };
 }
 
-function buildGoogleToolResultParams(
-  content: Array<Record<string, unknown>>,
-  options: {
-    model?: Partial<Model<"google-generative-ai">>;
-    toolName?: string;
-  } = {},
-) {
-  return buildGoogleGenerativeAiParams(buildGeminiModel(options.model), {
+function buildGoogleToolResultParams(content: Array<Record<string, unknown>>) {
+  return buildGoogleGenerativeAiParams(buildGeminiModel(), {
     messages: [
       googleToolCallAssistantTurn(),
       {
         role: "toolResult",
         toolCallId: "call_1",
-        toolName: options.toolName ?? "lookup",
+        toolName: "lookup",
         content,
         isError: false,
         timestamp: 1,
@@ -545,14 +542,14 @@ describe("google transport stream", () => {
       },
     },
     {
-      name: "Gemini 3 automatic thinking",
+      name: "Gemini 3 legacy adaptive degrades to MEDIUM",
       id: "gemini-3.1-pro-preview",
       reasoning: "adaptive",
       maxTokens: 64,
       cap: 8192,
       expected: {
         maxOutputTokens: 64,
-        thinkingConfig: { includeThoughts: true },
+        thinkingConfig: { includeThoughts: true, thinkingLevel: "MEDIUM" },
       },
     },
     {
@@ -604,6 +601,206 @@ describe("google transport stream", () => {
     },
   );
 
+  it.each([
+    {
+      name: "opted-in xhigh",
+      id: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      reasoning: "xhigh",
+      expected: "XHIGH",
+    },
+    {
+      name: "opted-in max clamps to xhigh",
+      id: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      reasoning: "max",
+      expected: "XHIGH",
+    },
+    {
+      name: "explicit null xhigh floor",
+      id: "gemini-4-carbon",
+      thinkingLevelMap: { minimal: null, xhigh: null },
+      reasoning: "xhigh",
+      expected: "HIGH",
+    },
+    {
+      name: "unmapped xhigh floor",
+      id: "gemini-4-argon",
+      thinkingLevelMap: undefined,
+      reasoning: "xhigh",
+      expected: "HIGH",
+    },
+  ] as const)(
+    "serializes $name through the managed transport",
+    async ({ id, thinkingLevelMap, reasoning, expected }) => {
+      for (const api of ["google-generative-ai", "google-vertex"] as const) {
+        mockGoogleTextResponse();
+        const streamFn =
+          api === "google-vertex"
+            ? createGoogleVertexTransportStreamFn()
+            : createGoogleGenerativeAiTransportStreamFn();
+        const model = {
+          ...buildGeminiModel({
+            id,
+            ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+          }),
+          api,
+          provider: api === "google-vertex" ? "google-vertex" : "google",
+        };
+        const stream = await streamFn(
+          model,
+          { messages: [{ role: "user", content: "Reply with ok.", timestamp: 0 }] },
+          {
+            apiKey: "test-key",
+            reasoning,
+            project: "test-project",
+            location: "us-central1",
+          } as Parameters<typeof streamFn>[2],
+        );
+        const result = await stream.result();
+        expect(result.stopReason).toBe("stop");
+        const call = requireMockCall(
+          guardedFetchMock,
+          guardedFetchMock.mock.calls.length - 1,
+          "Google request",
+        );
+        const payload = parseRequestJsonBody(requireRequestInit(call, "Google request"));
+        expect(
+          (payload.generationConfig as { thinkingConfig?: unknown } | undefined)?.thinkingConfig,
+        ).toEqual({ includeThoughts: true, thinkingLevel: expected });
+      }
+    },
+  );
+
+  it.each(["google-generative-ai", "google-vertex"] as const)(
+    "round-trips keyword parameters through the managed %s transport",
+    async (api) => {
+      const wireArgs = { from__: "source", from_: "literal", data: { from__: "opaque" } };
+      guardedFetchMock.mockResolvedValueOnce(
+        buildSseResponse([
+          {
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      functionCall: { id: "call_kw", name: "lookup", args: wireArgs },
+                      thoughtSignature: "c2lnXzE=",
+                    },
+                  ],
+                },
+                finishReason: "STOP",
+              },
+            ],
+          },
+        ]),
+      );
+      const model = {
+        ...buildGeminiModel(),
+        api,
+        provider: api === "google-vertex" ? "google-vertex" : "google",
+      };
+      const tools = [
+        {
+          name: "lookup",
+          description: "Lookup",
+          parameters: {
+            type: "object",
+            properties: {
+              from: { type: "string" },
+              from_: { type: "string" },
+              data: { type: "object" },
+            },
+            required: ["from"],
+          },
+        },
+      ];
+      const streamFn =
+        api === "google-vertex"
+          ? createGoogleVertexTransportStreamFn()
+          : createGoogleGenerativeAiTransportStreamFn();
+      const output = await (
+        await streamFn(
+          model,
+          {
+            messages: [{ role: "user", content: "Look it up", timestamp: 0 }],
+            tools,
+          },
+          { apiKey: "test-key", project: "test-project", location: "us-central1" } as Parameters<
+            typeof streamFn
+          >[2],
+        )
+      ).result();
+      expect(output.stopReason).toBe("toolUse");
+      expect(output.content).toEqual([
+        {
+          type: "toolCall",
+          id: "call_kw",
+          name: "lookup",
+          thoughtSignature: "c2lnXzE=",
+          arguments: { from: "source", from_: "literal", data: { from__: "opaque" } },
+        },
+      ]);
+      const request = parseRequestJsonBody(
+        requireRequestInit(
+          requireMockCall(guardedFetchMock, 0, "Google request"),
+          "Google request",
+        ),
+      );
+      expect(request.tools).toEqual([
+        {
+          functionDeclarations: [
+            {
+              name: "lookup",
+              description: "Lookup",
+              parametersJsonSchema: {
+                type: "object",
+                properties: {
+                  from__: { type: "string" },
+                  from_: { type: "string" },
+                  data: { type: "object" },
+                },
+                required: ["from__"],
+              },
+            },
+          ],
+        },
+      ]);
+      expect(
+        buildGoogleGenerativeAiParams(model, {
+          messages: [
+            output,
+            {
+              role: "toolResult",
+              toolCallId: "call_kw",
+              toolName: "lookup",
+              content: [{ type: "text", text: "ok" }],
+              isError: false,
+              timestamp: 0,
+            },
+          ],
+          tools,
+        }).contents,
+      ).toEqual([
+        {
+          role: "model",
+          parts: [
+            {
+              functionCall: { id: "call_kw", name: "lookup", args: wireArgs },
+              thoughtSignature: "c2lnXzE=",
+            },
+          ],
+        },
+        {
+          role: "user",
+          parts: [
+            { functionResponse: { id: "call_kw", name: "lookup", response: { output: "ok" } } },
+          ],
+        },
+      ]);
+    },
+  );
+
   it("reports every parsed Google SSE chunk as request activity", async () => {
     const chunks = [
       { usageMetadata: { totalTokenCount: 1 } },
@@ -622,6 +819,163 @@ describe("google transport stream", () => {
 
     expect(onActivity).toHaveBeenCalledTimes(chunks.length);
   });
+
+  it.each([true, false])(
+    "sends routed GenerateContent audio only when advertised (%s)",
+    async (supported) => {
+      mockGoogleTextResponse();
+      const handoff = vi.fn(async (): Promise<ProviderContext> => ({
+        messages: [
+          {
+            role: "user",
+            timestamp: 1,
+            content: [
+              { type: "text", text: "listen" },
+              { type: "audio", mimeType: "audio/wav", data: "UklGRg==" },
+              { type: "image", mimeType: "image/png", data: "private-image" },
+              { type: "audio", mimeType: "audio/mpeg", data: "SUQz" },
+              { type: "audio", mimeType: "audio/aac", data: "invalid" },
+            ],
+          },
+        ],
+      }));
+      const result = await runGeminiStreamResult({
+        model: buildGeminiModel({
+          provider: "clawrouter",
+          id: "fixture",
+          baseUrl: "https://fixture.invalid/v1/native/google-gemini/v1beta",
+        }),
+        options: withProviderContextHandoff(
+          { apiKey: "fixture", [PROVIDER_MODEL_INPUT]: supported ? ["text", "audio"] : ["text"] },
+          handoff,
+        ),
+      });
+      expect(result.errorMessage).toBeUndefined();
+      expect(handoff).toHaveBeenCalledTimes(supported ? 1 : 0);
+      expect(guardedFetchMock).toHaveBeenCalledOnce();
+      const call = requireMockCall(guardedFetchMock, 0, "guarded fetch");
+      const url =
+        "https://fixture.invalid/v1/native/google-gemini/v1beta/models/fixture:streamGenerateContent?alt=sse";
+      expect(call[0]).toBe(url);
+      const body: unknown = await new Request(
+        url,
+        requireRequestInit(call, "guarded fetch"),
+      ).json();
+      expect(body).toMatchObject({
+        contents: [
+          {
+            role: "user",
+            parts: supported
+              ? [
+                  { text: "listen" },
+                  { inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+                  { inlineData: { mimeType: "audio/mpeg", data: "SUQz" } },
+                  { text: "(audio omitted: expected WAV or MP3 audio)" },
+                ]
+              : [{ text: "hello" }],
+          },
+        ],
+      });
+    },
+  );
+
+  it.each(["history", "consecutive", "batch", "tool continuation"] as const)(
+    "budgets encoded audio without splitting the current Google turn (%s)",
+    async (scenario) => {
+      const history = scenario === "history" || scenario === "consecutive";
+      mockGoogleTextResponse();
+      const clip = (byte: number, mib: number) => ({
+        type: "audio" as const,
+        mimeType: "audio/wav",
+        data: Buffer.alloc(mib * 1024 * 1024, byte).toString("base64"),
+      });
+      const first = clip(1, history ? 4 : 8);
+      const current = clip(2, 8);
+      const recent = history ? clip(3, 4) : undefined;
+      const prompt = { type: "text" as const, text: "compare" };
+      const messages: ProviderContext["messages"] = history
+        ? [
+            { role: "user", timestamp: 0, content: [first, ...(recent ? [recent] : [])] },
+            {
+              role: "assistant",
+              timestamp: 1,
+              provider: "google",
+              model: "fixture",
+              api: "google-generative-ai",
+              content: [{ type: "text", text: "heard" }],
+              stopReason: "stop",
+              usage: createZeroUsageFixture(),
+            },
+            { role: "user", timestamp: 2, content: [prompt, current] },
+          ]
+        : [{ role: "user", timestamp: 0, content: [prompt, first, current] }];
+      if (scenario === "consecutive") {
+        messages.splice(1, 1);
+      }
+      if (scenario === "tool continuation") {
+        messages.push(
+          {
+            role: "assistant",
+            provider: "google",
+            model: "fixture",
+            api: "google-generative-ai",
+            timestamp: 3,
+            stopReason: "toolUse",
+            usage: createZeroUsageFixture(),
+            content: [{ type: "toolCall", id: "tool_1", name: "lookup", arguments: {} }],
+          },
+          {
+            role: "toolResult",
+            toolCallId: "tool_1",
+            toolName: "lookup",
+            timestamp: 4,
+            isError: false,
+            content: [{ type: "text", text: "ok" }],
+          },
+          { role: "user", timestamp: 5, runtimeContextCarrier: true, content: "runtime notice" },
+          {
+            role: "user",
+            timestamp: 6,
+            operatorMessage: { turnScoped: true },
+            content: "operator notice",
+          },
+        );
+      }
+      const result = await runGeminiStreamResult({
+        model: buildGeminiModel({
+          provider: "clawrouter",
+          id: "fixture",
+          baseUrl: "https://fixture.invalid/v1/native/google-gemini/v1beta",
+        }),
+        options: withProviderContextHandoff(
+          { apiKey: "fixture", [PROVIDER_MODEL_INPUT]: ["text", "audio"] },
+          async () => ({ messages }),
+        ),
+      });
+      if (!history) {
+        expect(guardedFetchMock).not.toHaveBeenCalled();
+        expect(result.errorMessage).toContain("Send fewer or shorter recordings");
+        return;
+      }
+      expect(result.errorMessage).toBeUndefined();
+      expect(guardedFetchMock).toHaveBeenCalledOnce();
+      const call = requireMockCall(guardedFetchMock, 0, "guarded fetch");
+      const wire = await new Request(
+        String(call[0]),
+        requireRequestInit(call, "guarded fetch"),
+      ).text();
+      expect(Buffer.byteLength(wire)).toBeLessThan(20_000_000);
+      const body: { contents: GoogleTestContentTurn[] } = JSON.parse(wire);
+      expect(body.contents[0]?.parts).toEqual([
+        { text: "(audio omitted: recording history limit reached)" },
+        { inlineData: { mimeType: "audio/wav", data: recent?.data } },
+      ]);
+      expect(body.contents.at(-1)?.parts).toEqual([
+        { text: "compare" },
+        { inlineData: { mimeType: "audio/wav", data: current.data } },
+      ]);
+    },
+  );
 
   it("resolves qualified AI Studio video after payload hooks and preserves part order", async () => {
     mockGoogleTextResponse();
@@ -874,7 +1228,7 @@ describe("google transport stream", () => {
     expect(payload.toolConfig).toBeUndefined();
     expect((payload.generationConfig as { thinkingConfig?: unknown }).thinkingConfig).toEqual({
       includeThoughts: true,
-      thinkingLevel: "HIGH",
+      thinkingLevel: "MEDIUM",
     });
     expect(result.api).toBe("google-generative-ai");
     expect(result.provider).toBe("google");
@@ -1091,6 +1445,37 @@ describe("google transport stream", () => {
     },
   );
 
+  it.each(["google", "google-vertex"])(
+    "does not report a cache miss when %s omits the measurement",
+    async (provider) => {
+      guardedFetchMock.mockResolvedValueOnce(
+        buildSseResponse([
+          {
+            candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 3 },
+          },
+        ]),
+      );
+      if (provider === "google-vertex") {
+        vi.stubEnv("GOOGLE_CLOUD_PROJECT", "vertex-project");
+        vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+        await useGoogleAuthLibraryCredentials("cache-report", "ya29.vertex-token");
+      }
+      const result =
+        provider === "google-vertex"
+          ? await runGoogleVertexStreamResult({ fetch: guardedFetchMock })
+          : await runGeminiStreamResult({ options: { apiKey: "gemini-api-key" } });
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage).toMatchObject({
+        input: 10,
+        output: 3,
+        cacheRead: 0,
+        cacheTelemetry: { state: "unavailable" },
+        contextUsage: { state: "available", promptTokens: 10, totalTokens: 13 },
+      });
+    },
+  );
+
   it.each([
     {
       name: "includes billed tool-result prompt tokens in input accounting",
@@ -1132,6 +1517,7 @@ describe("google transport stream", () => {
       input: expectedInput,
       output: 4,
       cacheRead: 2,
+      cacheTelemetry: { state: "available" },
       totalTokens: expectedTotal,
       cost: { input: expectedInput / 1_000_000 },
     });
@@ -1487,7 +1873,6 @@ describe("google transport stream", () => {
     guardedFetchMock.mockResolvedValueOnce(buildRawSseResponse(sse));
     const result = await runGeminiStreamResult({ options: { apiKey: "gemini-api-key" } });
     expect(result.stopReason).toBe("error");
-    // Agent retry classifies this exact text as a transient disconnect.
     expect(result.errorMessage).toBe("Google SSE stream ended with an incomplete frame");
   });
 
@@ -1736,7 +2121,6 @@ describe("google transport stream", () => {
       options: { reasoning: "high", onResponse },
     });
 
-    // Advance only after callback entry so host load cannot race recovery.
     await hookStarted;
     await vi.advanceTimersByTimeAsync(9);
     expect(guardedFetchMock).toHaveBeenCalledOnce();
@@ -1797,12 +2181,10 @@ describe("google transport stream", () => {
     const cancel = vi.fn();
     guardedFetchMock.mockResolvedValueOnce(
       new Response(
-        new ReadableStream<Uint8Array>({
-          pull() {
-            resolveBodyRead();
-          },
-          cancel,
-        }),
+        new ReadableStream<Uint8Array>(
+          { pull: () => resolveBodyRead(), cancel },
+          { highWaterMark: 0 },
+        ),
         { headers: { "content-type": "text/event-stream" } },
       ),
     );
@@ -2089,8 +2471,6 @@ describe("google transport stream", () => {
     });
 
     const pendingRefresh = resolveGoogleVertexAuthorizedUserHeaders(tokenFetchMock);
-    // Attach the rejection handler before advancing fake time so the expected
-    // timeout cannot surface as an unhandled rejection between timer ticks.
     const refreshError = pendingRefresh.catch((error: unknown) => error);
     await vi.waitFor(() => expect(tokenFetchMock).toHaveBeenCalledOnce());
     const signal = observedSignal;
@@ -2434,40 +2814,30 @@ describe("google transport stream", () => {
     },
   );
 
-  it("does not trust cross-provider tool-call thought signatures for non-Gemini-3 models", () => {
-    const model = buildGeminiModel({
-      id: "gemini-2.5-pro",
-      name: "Gemini 2.5 Pro",
-    });
-
-    const params = buildGoogleGenerativeAiParams(model, {
-      messages: [
-        {
-          role: "assistant",
-          provider: "anthropic",
-          api: "anthropic-messages",
-          model: "claude-opus-4-7",
-          stopReason: "toolUse",
-          timestamp: 0,
-          content: [
-            {
-              type: "toolCall",
-              id: "call_1",
-              name: "lookup",
-              arguments: { q: "hello" },
-              thoughtSignature: "Zm9yZWlnbl9zaWc=",
-            },
-          ],
-        },
-      ],
-    } as never);
-
+  it("replays unsigned tool calls with the skip sentinel for Gemini 2.5 ids", () => {
+    const params = buildGoogleGenerativeAiParams(
+      buildGeminiModel({ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }),
+      {
+        messages: [
+          googleToolCallAssistantTurn({
+            provider: "anthropic",
+            api: "anthropic-messages",
+            model: "claude-opus-4-7",
+            thoughtSignature: "Zm9yZWlnbl9zaWc=",
+          }),
+        ],
+      } as never,
+    );
     expect(params.contents[0]).toEqual({
       role: "model",
-      parts: [{ functionCall: { name: "lookup", args: { q: "hello" } } }],
+      parts: [
+        {
+          functionCall: { name: "lookup", args: { q: "hello" } },
+          thoughtSignature: "skip_thought_signature_validator",
+        },
+      ],
     });
     expect(JSON.stringify(params.contents)).not.toContain("Zm9yZWlnbl9zaWc=");
-    expect(JSON.stringify(params.contents)).not.toContain("skip_thought_signature_validator");
   });
 
   it.each([{ stop: [] }, { stop: ["</tool>", "\n\nObservation:"] }])(
@@ -2652,5 +3022,3 @@ describe("google transport stream", () => {
     },
   );
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

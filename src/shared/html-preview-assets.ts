@@ -91,16 +91,13 @@ const CSS_STRING = String.raw`"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'`;
 const CSS_URL =
   /^\((?:\s*"(?:\\[\s\S]|[^"\\])*"\s*|\s*'(?:\\[\s\S]|[^'\\])*'\s*|(?:\\[\s\S]|[^)"'\\])*)\)/;
 
+function decodeCssEscape(_escape: string, hex: string | undefined, char: string | undefined) {
+  const code = hex ? Number.parseInt(hex, 16) : 0;
+  return hex ? String.fromCodePoint(code > 0 && code <= 0x10ffff ? code : 0xfffd) : (char ?? "");
+}
+
 function decodeCss(value: string): string {
-  return value.replace(
-    /\\(?:([a-f\d]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n]))/gi,
-    (_escape, hex: string | undefined, char: string | undefined) => {
-      const code = hex ? Number.parseInt(hex, 16) : 0;
-      return hex
-        ? String.fromCodePoint(code > 0 && code <= 0x10ffff ? code : 0xfffd)
-        : (char ?? "");
-    },
-  );
+  return value.replace(/\\(?:([a-f\d]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n]))/gi, decodeCssEscape);
 }
 
 function hasUnescapedCssNewline(value: string): boolean {
@@ -113,7 +110,6 @@ export function htmlPreviewCssReferences(source: string, stylesheet = ""): HtmlP
   const refs: HtmlPreviewReference[] = [];
   const base = stylesheet.split(/[?#]/, 1)[0] ?? "";
   const directory = base.slice(0, base.lastIndexOf("/") + 1);
-  // Tokenize strings/comments before url() so their lookalikes remain literal.
   const tokens =
     /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|@import\b[^;{}]*;|@font-face\b|(?<![\w-])url\((?:\s*"(?:\\[\s\S]|[^"\\])*"\s*|\s*'(?:\\[\s\S]|[^'\\])*'\s*|(?:\\[\s\S]|[^)"'\\])*)\)|[{}]/gi;
   let depth = 0;
@@ -139,15 +135,7 @@ export function htmlPreviewCssReferences(source: string, stylesheet = ""): HtmlP
       if (value.startsWith('"') || value.startsWith("'")) {
         value = value.slice(1, -1);
       }
-      value = value.replace(
-        /\\(?:([a-f\d]{1,6})\s?|([^\r\n]))/gi,
-        (_escape, hex: string | undefined, char: string | undefined) => {
-          const code = hex ? Number.parseInt(hex, 16) : 0;
-          return hex
-            ? String.fromCodePoint(code > 0 && code <= 0x10ffff ? code : 0xfffd)
-            : (char ?? "");
-        },
-      );
+      value = value.replace(/\\(?:([a-f\d]{1,6})\s?|([^\r\n]))/gi, decodeCssEscape);
       const ref = relativeRef(value);
       if (ref && !FONT_PATH.test(ref)) {
         refs.push({ start: match.index, end: match.index + token.length, ref: directory + ref });
@@ -157,9 +145,7 @@ export function htmlPreviewCssReferences(source: string, stylesheet = ""): HtmlP
   return refs;
 }
 
-/** Admission only: ordinary inlining retains its original resource-selection semantics. */
 export function htmlPreviewCssUnsupportedReason(source: string): string | undefined {
-  // Consume strings/comments before decoding at-keywords and resource functions.
   const tokens = new RegExp(String.raw`\/\*[\s\S]*?\*\/|${CSS_STRING}|@?${CSS_NAME}|[\s\S]`, "gi");
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(source))) {
@@ -249,7 +235,6 @@ function htmlElements(document: DefaultTreeAdapterTypes.Document, allowScripts: 
   return elements;
 }
 
-/** The existing HTML asset graph is shared by legacy inlining and server admission. */
 export function collectHtmlPreviewAssets(
   source: string,
   allowScripts = true,

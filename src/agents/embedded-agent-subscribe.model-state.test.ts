@@ -9,10 +9,12 @@ import { Type } from "typebox";
 import { onTestFinished, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as agentEvents from "../infra/agent-events.js";
+import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
 import { runAgentLoop, type AgentEvent } from "../plugin-sdk/agent-core.js";
 import { createEmbeddedRunContextRecoveryState } from "./embedded-agent-runner/run/context-recovery-state.js";
 import { createEmbeddedRunFailoverRetryController } from "./embedded-agent-runner/run/failover-retry-controller.js";
 import { createSubscribedSessionHarness as subscribe } from "./embedded-agent-subscribe.e2e-harness.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { recordSessionModelUsage } from "./sessions/session-model-usage.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
@@ -72,7 +74,7 @@ async function runUsageCalls(
   { emit, subscription }: ReturnType<typeof createSubscribedSessionHarness>,
   calls: UsageCall[],
   onEvent?: (event: AgentEvent) => void,
-): Promise<AssistantMessage[]> {
+): Promise<AssistantHistoryMessage[]> {
   const model = makeProviderModelFixture({
     id: "usage-model",
     name: "Usage Model",
@@ -82,7 +84,7 @@ async function runUsageCalls(
     contextWindow: 100_000,
     maxTokens: 8_000,
   });
-  const completed: AssistantMessage[] = [];
+  const completed: AssistantHistoryMessage[] = [];
   let callIndex = 0;
   await runAgentLoop(
     [{ role: "user", content: "First request.", timestamp: 0 }],
@@ -112,7 +114,6 @@ async function runUsageCalls(
     },
     async (event) => {
       emit(event);
-      // AgentSession persists assistant messages after its listeners return.
       if (event.type === "message_end" && event.message.role === "assistant") {
         completed.push(structuredClone(event.message));
       }
@@ -180,8 +181,7 @@ async function runUsageCalls(
 
 it("does not count a provider refusal as recovered model progress", () => {
   const recovery = createEmbeddedRunContextRecoveryState();
-  recovery.overflowCompactionAttempts = 2;
-  recovery.toolResultTruncationAttempted = true;
+  recovery.overflowRecoveryAttempted = true;
   const { emit, subscription } = createSubscribedSessionHarness({
     runId: "run-progress",
     onContextAccountingEvent: (event) => recovery.observeContextAccounting(event),
@@ -202,12 +202,10 @@ it("does not count a provider refusal as recovered model progress", () => {
 
   emit({ type: "message_end", message });
   expect(subscription.hasSuccessfulModelResponse()).toBe(false);
-  expect(recovery.overflowCompactionAttempts).toBe(2);
-  expect(recovery.toolResultTruncationAttempted).toBe(true);
+  expect(recovery.overflowRecoveryAttempted).toBe(true);
   emit({ type: "turn_end", message, toolResults: [] });
   expect(subscription.hasSuccessfulModelResponse()).toBe(false);
-  expect(recovery.overflowCompactionAttempts).toBe(2);
-  expect(recovery.toolResultTruncationAttempted).toBe(true);
+  expect(recovery.overflowRecoveryAttempted).toBe(true);
 });
 
 it.each(["error", "stop"] as const)(
@@ -216,7 +214,7 @@ it.each(["error", "stop"] as const)(
     let nowMs = Date.now();
     const now = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
     const recovery = createEmbeddedRunContextRecoveryState();
-    recovery.overflowCompactionAttempts = 2;
+    recovery.overflowRecoveryAttempted = true;
     const harness = createSubscribedSessionHarness({
       runId: "async-progress",
       onContextAccountingEvent: (event) => recovery.observeContextAccounting(event),
@@ -262,12 +260,12 @@ it.each(["error", "stop"] as const)(
           if (event.type === "message_end" && event.message.role === "assistant") {
             messages.push(event.message.stopReason);
             expect(harness.subscription.hasSuccessfulModelResponse()).toBe(false);
-            expect(recovery.overflowCompactionAttempts).toBe(2);
+            expect(recovery.overflowRecoveryAttempted).toBe(true);
           }
         },
       );
       expect(messages).toEqual(["toolUse", stopReason]);
-      expect(recovery.overflowCompactionAttempts).toBe(stopReason === "stop" ? 0 : 2);
+      expect(recovery.overflowRecoveryAttempted).toBe(stopReason !== "stop");
       controller.observeAttempt({
         providerRetryMaxRetries: 1,
         hasSuccessfulModelResponse: harness.subscription.hasSuccessfulModelResponse(),
@@ -284,16 +282,14 @@ it.each(["error", "stop"] as const)(
 );
 
 it("accounts queued message_end delivery across a retry", async () => {
-  const deliveryStarted = createDeferred();
-  const releaseDelivery = createDeferred();
+  const deliveryGate = createEnteredGate();
   const secondCompleted = createDeferred();
-  const admittedUsage: StreamUsage[] = [];
+  const admittedUsage: HistoryUsage[] = [];
   const onAgentEvent = vi.fn();
   const onModelUsage = vi.fn();
   const onBlockReplyFlush = vi.fn();
   const onBlockReply = vi.fn().mockImplementationOnce(() => {
-    deliveryStarted.resolve();
-    return releaseDelivery.promise;
+    return deliveryGate.hold();
   });
   const harness = createSubscribedSessionHarness({
     runId: "queued-usage-message_end",
@@ -336,7 +332,7 @@ it("accounts queued message_end delivery across a retry", async () => {
     },
   );
   try {
-    await Promise.race([deliveryStarted.promise, running]);
+    await Promise.race([deliveryGate.entered, running]);
     await Promise.race([secondCompleted.promise, running]);
     expect(onBlockReply).toHaveBeenCalledOnce();
     expect(onBlockReplyFlush).not.toHaveBeenCalled();
@@ -358,7 +354,7 @@ it("accounts queued message_end delivery across a retry", async () => {
       { stream: "usage", data: { outputTokens: 20 } },
     ]);
   } finally {
-    releaseDelivery.resolve();
+    deliveryGate.release();
     await running.finally(() => subscription.unsubscribe());
   }
   expect(onBlockReply).toHaveBeenCalledTimes(2);
@@ -377,7 +373,7 @@ it.each([
       usage: makeUsage({ input: 11, output: 3, cost: 0.5 }),
     },
     expectedUsage(11, 3, 0, true),
-    11,
+    14,
   ],
   [
     "authoritative zero token report",
@@ -397,7 +393,39 @@ it.each([
       usage: makeUsage({ cost: 0, billed: true }),
     },
     expectedUsage(7, 5, 0, true),
-    7,
+    12,
+  ],
+  [
+    "an unmeasured streamed cache before an empty final result",
+    {
+      streamedUsage: makeUsage({ input: 7, output: 5, cacheTelemetry: { state: "unavailable" } }),
+      usage: makeUsage(),
+    },
+    { ...expectedUsage(7, 5), cacheTelemetry: { state: "unavailable" } },
+    12,
+  ],
+  [
+    "mixed streamed cache coverage before an empty final result",
+    {
+      streamedUsage: makeUsage({
+        input: 50,
+        output: 4,
+        cacheRead: 90,
+        cacheWrite: 60,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 100,
+      }),
+      usage: makeUsage(),
+    },
+    {
+      ...expectedUsage(50, 4),
+      total: 204,
+      cacheRead: 90,
+      cacheWrite: 60,
+      cacheTelemetry: { state: "unavailable" },
+      cacheUnmeasuredInput: 100,
+    },
+    204,
   ],
   [
     "streamed usage before a zero error result",
@@ -406,6 +434,7 @@ it.each([
         input: 7,
         output: 5,
         cacheWrite: 4,
+        cacheTelemetry: { state: "available" },
         cacheWrite1h: 3,
         cacheWrite5m: 1,
         reasoningTokens: 2,
@@ -418,12 +447,13 @@ it.each([
     {
       ...expectedUsage(7, 5, 0.125, true),
       cacheWrite: 4,
+      cacheTelemetry: { state: "available" },
       cacheWrite1h: 3,
       cacheWrite5m: 1,
       reasoningTokens: 2,
       total: 16,
     },
-    11,
+    16,
   ],
   [
     "explicitly unknown context",
@@ -443,7 +473,7 @@ it.each([
       onContextAccountingEvent,
     });
     const { subscription } = harness;
-    let terminal: AssistantMessage | undefined;
+    let terminal: AssistantHistoryMessage | undefined;
     const [completed] = await runUsageCalls(harness, [call], (event) => {
       if (event.type === "message_end" && event.message.role === "assistant") {
         terminal = event.message;
@@ -518,7 +548,6 @@ it("keeps both detached snapshots isolated from transcript and terminal mutation
     "Source receipt",
   );
   expect(agentEvents.readAgentAssistantSource(terminal)).toBe(sourceReceipt);
-  // Transcript projection and a caller changing the terminal must not rewrite the kept answer.
   final.content[0] = { type: "thinking", thinking: "projected" };
   final.usage.input = 999;
   expectDefined(final.openclawDelivery?.mediaUrls, "Source media URLs")[0] =

@@ -21,6 +21,7 @@ import * as stateLease from "../../state/openclaw-state-lease.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "./capacity-contract.js";
 import * as worktreeRunLease from "./run-lease.js";
 import { ManagedWorktreeService, WorktreeSnapshotError } from "./service.js";
@@ -76,7 +77,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     repo = await initializeRepository(root);
     service = new ManagedWorktreeService({
       env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
-      // Inject failures into the requested checkout rather than a source template.
       getConfig: () => ({ worktreeAcceleration: false }),
     });
   });
@@ -109,8 +109,6 @@ describe("ManagedWorktreeService diagnostics", () => {
         cleanupPath = args.at(-1);
         const removed = await realRunCommand(argv, options);
         expect(removed.code).toBe(0);
-        // A child can fail after applying its filesystem effects. Later branch
-        // deletion output must not mask this removal failure.
         return removeFails ? emptyFailure : { ...removed, stdout: "worktree removal complete" };
       }
       if (args[0] === "branch" && args[1] === "-D") {
@@ -159,7 +157,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     vi.spyOn(commandExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const args = gitCommandArgs(argv);
       if (args[0] === "worktree" && args[1] === "remove") {
-        // Hold Git unregistration after the checkout's files have been renamed away.
         const partial = await realRunCommand(
           [
             process.execPath,
@@ -191,7 +188,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     );
     let pid: number | undefined;
     try {
-      // Snapshot preparation and child startup share no fixed readiness deadline.
       pid = await Promise.race([
         childReady.promise,
         pending.then((message) => {
@@ -237,7 +233,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     vi.spyOn(commandExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const result = await realRunCommand(argv, options);
       const args = gitCommandArgs(argv);
-      // Target the requested branch after any acceleration-template setup.
       if (!checkoutFailed && args[0] === "worktree" && args[1] === "add" && args.includes(branch)) {
         checkoutFailed = true;
         allocatedPath = args.at(-2);
@@ -296,7 +291,6 @@ describe("ManagedWorktreeService diagnostics", () => {
         callbackEntered: true,
         omittedObservations: expect.any(Number),
         id: worktree.id,
-        path: worktree.path,
         deferred: false,
         ...attributes,
       });
@@ -306,6 +300,7 @@ describe("ManagedWorktreeService diagnostics", () => {
     beforeEach(() => {
       service = new ManagedWorktreeService({
         env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "private-state") },
+        getConfig: () => ({ worktreeAcceleration: false }),
       });
       diagnosticsWereEnabled = areDiagnosticsEnabledForProcess();
       setDiagnosticsEnabledForProcess(true);
@@ -331,20 +326,17 @@ describe("ManagedWorktreeService diagnostics", () => {
 
     it("attributes admission, body and finalization without completing early", async () => {
       const worktree = await materialize("private-removal");
-      const finalizeEntered = createDeferredCore();
-      const releaseFinalize = createDeferredCore();
+      const finalizeGate = createEnteredGate();
       let callbackResult: unknown;
       const acquire = stateLease.withOpenClawStateLeaseAsync;
       vi.spyOn(stateLease, "withOpenClawStateLeaseAsync").mockImplementation(async (...args) => {
-        // Nested reconciliation settles inside the removal body.
         if (args[0].scope !== WORKTREE_MUTATION_LEASE_SCOPE) {
           return await acquire(...args);
         }
         clock += 1_100;
         const result = await acquire(...args);
         callbackResult = result;
-        finalizeEntered.resolve();
-        await releaseFinalize.promise;
+        await finalizeGate.hold();
         return result;
       });
       vi.spyOn(commandExec, "runCommandWithTimeout")
@@ -375,12 +367,12 @@ describe("ManagedWorktreeService diagnostics", () => {
         return result;
       });
       try {
-        await Promise.race([finalizeEntered.promise, pending]);
+        await Promise.race([finalizeGate.entered, pending]);
         await waitForDiagnosticEventsDrained();
         expect(completed).toBe(false);
         expect(records()).toEqual([]);
         clock += 300;
-        releaseFinalize.resolve();
+        finalizeGate.release();
         const result = await pending;
         expect(result).toBe(callbackResult);
         expect(result.removed).toBe(true);
@@ -391,6 +383,7 @@ describe("ManagedWorktreeService diagnostics", () => {
           finalizeMs: 300,
           preparationMs: 200,
           snapshotMs: 400,
+          recovery: "head",
           checkoutRemovalMs: 500,
           bodyFinalizeMs: 600,
           outcome: "returned",
@@ -400,10 +393,48 @@ describe("ManagedWorktreeService diagnostics", () => {
         expect(records()[0]?.trace).toEqual(trace);
         expect({ subsystem: "agents/worktrees", ...fields }).toEqual(records()[0]!.attributes);
       } finally {
-        releaseFinalize.resolve();
+        finalizeGate.release();
         await Promise.allSettled([pending]);
       }
     });
+
+    it.each(["caller", "unattributed"] as const)(
+      "locates a workspace abort (%s)",
+      async (source) => {
+        const controller = new AbortController();
+        const worktree = await materialize("workspace-abort");
+        const workspace =
+          await import("../../gateway/worker-environments/local-workspace-projection.js");
+        const failure = new DOMException("Aborted", "AbortError");
+        vi.spyOn(workspace, "withSettledLocalWorkspace").mockImplementationOnce(async () => {
+          clock += 33_500;
+          if (source === "caller") {
+            controller.abort(new Error("private cancellation reason"));
+          }
+          throw failure;
+        });
+        const removal = service.remove({
+          id: worktree.id,
+          reason: "idle-gc",
+          signal: controller.signal,
+        });
+        if (source === "caller") {
+          await expect(removal).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
+        } else {
+          await expect(removal).rejects.toBe(failure);
+        }
+        await waitForDiagnosticEventsDrained();
+        expect(records()).toHaveLength(1);
+        expect(records()[0]?.attributes).toMatchObject({
+          outcome: "threw",
+          preparationMs: 33_500,
+          preparationStep: "workspace",
+          preparationStepMs: 33_500,
+          preparationAbort: source,
+        });
+        expect(await fs.readFile(readme(worktree.path), "utf8")).toBe("base\n");
+      },
+    );
 
     it("closes a failed snapshot stage and measures claim cleanup without deleting the checkout", async () => {
       const worktree = await materialize("snapshot-timing");
@@ -438,11 +469,55 @@ describe("ManagedWorktreeService diagnostics", () => {
         snapshotMs: 1_300,
         bodyFinalizeMs: 200,
         outcome: "threw",
+        errorType: "WorktreeSnapshotError",
+        error:
+          "worktree snapshot failed; removal aborted: private snapshot input could not be read",
       });
       expect(fields).toMatchObject({ tracked: null, untracked: null });
       await expect(service.remove({ id: worktree.id, reason: "retry" })).resolves.toMatchObject({
         removed: true,
       });
+    });
+
+    it("reports a bounded post-snapshot failure and reuses its recovery ref on retry", async () => {
+      const worktree = await materialize("post-snapshot-failure");
+      await fs.writeFile(readme(worktree.path), "recover this edit\n");
+      let failed = false;
+      const fault = vi
+        .spyOn(commandExec, "runCommandWithTimeout")
+        .mockImplementation(async (...args) => {
+          const command = gitCommandArgs(args[0]);
+          if (!failed && command[0] === "config" && command[1] === "--get-all") {
+            failed = true;
+            clock += 1_300;
+            throw new TypeError(
+              `cannot read 'customer records/HEAD': Permission denied\n${worktree.path}/private file: No space left on device ${"x".repeat(1_000)}`,
+            );
+          }
+          return await realRunCommand(...args);
+        });
+      await expect(service.remove({ id: worktree.id, reason: "test" })).rejects.toThrow(
+        "cannot read",
+      );
+      await waitForDiagnosticEventsDrained();
+      expect(records()[0]?.attributes).toMatchObject({
+        outcome: "threw",
+        errorType: "TypeError",
+        error: "Permission denied; No space left on device; [redacted-path]",
+      });
+      expect(records()[0]?.message).not.toContain(worktree.path);
+      expect(records()[0]?.message).not.toContain("customer");
+      const snapshotRef = `refs/openclaw/snapshots/${worktree.id}`;
+      expect((await findRecord(worktree.id))?.snapshotRef).toBe(snapshotRef);
+      expect(await git(repo, "show", `${snapshotRef}:README.md`)).toBe("recover this edit");
+      fault.mockRestore();
+      await fs.writeFile(readme(worktree.path), "latest edit\n");
+      await service.remove({ id: worktree.id, reason: "retry" });
+      expect(
+        await git(repo, "for-each-ref", "--format=%(refname)", "refs/openclaw/snapshots/"),
+      ).toBe(snapshotRef);
+      const restored = await service.restore({ id: worktree.id });
+      expect(await fs.readFile(readme(restored.path), "utf8")).toBe("latest edit\n");
     });
   });
 });

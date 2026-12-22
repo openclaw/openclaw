@@ -1,9 +1,8 @@
-// Bundled hosted OpenAI-compatible providers list models from the account, so a new
-// vendor model appears without an OpenClaw release (docs/plugins/sdk-provider-plugins/model-catalogs.md).
 import fs from "node:fs";
 import path from "node:path";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveProviderRequestPolicy } from "../../agents/provider-attribution.js";
 import { clearLiveCatalogCacheForTests } from "../../plugin-sdk/provider-catalog-live-runtime.js";
 import type { LiveModelCatalogFetchGuard } from "../../plugin-sdk/provider-catalog-live-runtime.js";
 import { registerProviderPlugins } from "../../test-utils/plugin-registration.js";
@@ -21,14 +20,17 @@ vi.mock("../../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 const PROBE_MODEL_ID = "contract-probe-chat-1";
 
-// Each entry names why the provider cannot list models live yet. Remove the entry
-// when the provider gains live listing.
 const STATIC_LISTING_REASONS: Record<string, string> = {
   abliteration:
     "Static manifest by design (#182248): each row carries its own reasoning-effort ladder; live listing needs the vendor /models shape checked with a real key.",
 };
 
-type HostedProvider = { pluginDir: string; providerId: string; baseUrl: string };
+type HostedProvider = {
+  pluginDir: string;
+  providerId: string;
+  baseUrl: string;
+  discovery: unknown;
+};
 
 function collectHostedOpenAICompatibleProviders(): HostedProvider[] {
   const files = listGitTrackedFiles({ repoRoot, pathspecs: "extensions" });
@@ -42,12 +44,14 @@ function collectHostedOpenAICompatibleProviders(): HostedProvider[] {
       unknown
     >;
     const pluginDir = path.dirname(file);
-    const providers = readRecord(readRecord(manifest.modelCatalog)?.providers) ?? {};
+    const modelCatalog = readRecord(manifest.modelCatalog);
+    const providers = readRecord(modelCatalog?.providers) ?? {};
     for (const [providerId, raw] of Object.entries(providers)) {
       const provider = readRecord(raw);
       const baseUrl = typeof provider?.baseUrl === "string" ? provider.baseUrl : "";
       if (provider?.api === "openai-completions" && baseUrl.startsWith("https://")) {
-        hosted.push({ pluginDir, providerId, baseUrl });
+        const discovery = readRecord(modelCatalog?.discovery)?.[providerId];
+        hosted.push({ pluginDir, providerId, baseUrl, discovery });
       }
     }
   }
@@ -58,8 +62,6 @@ async function requestsModelList({ pluginDir, providerId, baseUrl }: HostedProvi
   const { default: plugin } = (await import(path.join(repoRoot, pluginDir, "index.ts"))) as {
     default: Parameters<typeof registerProviderPlugins>[0];
   };
-  // Family plugins serve sibling providers (for example coding plans) through hook
-  // aliases or one family catalog that honors `providerIds`.
   const registered = await registerProviderPlugins(plugin);
   const provider =
     registered.find(
@@ -71,9 +73,6 @@ async function requestsModelList({ pluginDir, providerId, baseUrl }: HostedProvi
   if (!provider) {
     throw new Error(`${pluginDir} registers no provider ${providerId}`);
   }
-  // One body serves every inventory shape in use: OpenAI `data[]` (DeepInfra reads row
-  // `metadata.tags`), Cohere `models[].name`, and NVIDIA's `featured-models[]` overlay.
-  // DeepInfra's pricing list is a bare array.
   let requestedInventory = false;
   fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
     const { pathname } = new URL(url);
@@ -92,13 +91,11 @@ async function requestsModelList({ pluginDir, providerId, baseUrl }: HostedProvi
       release: async () => {},
     };
   });
-  // Live discovery runs only with a resolved secret, not a config marker.
   const credential = { apiKey: "contract-probe-key", discoveryApiKey: "contract-probe-key" };
   const outcomes: ProviderCatalogOutcome[] = [];
   const result = await runProviderCatalog({
     provider,
     providerIds: [providerId],
-    // Region-scoped plans list only after setup records the endpoint.
     config: { models: { providers: { [providerId]: { baseUrl, models: [] } } } },
     env: {} as NodeJS.ProcessEnv,
     resolveProviderApiKey: () => credential,
@@ -109,8 +106,6 @@ async function requestsModelList({ pluginDir, providerId, baseUrl }: HostedProvi
     ...(result && "provider" in result ? [result.provider] : []),
     ...(result && "providers" in result ? Object.values(result.providers ?? {}) : []),
   ].flatMap((entry) => entry?.models ?? []);
-  // Static rows surviving a successful listing mean the manifest, not the account,
-  // decided the models. Providers may drop the capability-free probe.
   return {
     ready: outcomes.some((outcome) => outcome.status === "ready"),
     requestedInventory,
@@ -134,6 +129,83 @@ describe("bundled hosted OpenAI-compatible providers list models live", () => {
       expect(lists, reason ? `${providerId} lists live now: remove its reason` : undefined).toBe(
         !reason,
       );
+      if (!reason) {
+        expect(
+          ["refreshable", "runtime"],
+          `${providerId}: set modelCatalog.discovery.${providerId} to "refreshable"`,
+        ).toContain(hosted.discovery);
+      }
     });
   }
+});
+
+function compareReleaseVersions(left: string, right: string): number {
+  const parts = (version: string) => version.split(/[-+]/u)[0]!.split(".").map(Number);
+  const [a, b] = [parts(left), parts(right)];
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+    if (difference !== 0) {
+      return difference;
+    }
+  }
+  return 0;
+}
+
+describe("OpenAI subscription models list and run without a release", () => {
+  afterEach(() => {
+    clearLiveCatalogCacheForTests();
+    fetchWithSsrFGuard.mockReset();
+    vi.unstubAllEnvs();
+  });
+
+  it("lists with the Responses version, and OpenClaw turns pass the model gate", async () => {
+    clearLiveCatalogCacheForTests();
+    vi.stubEnv("OPENCLAW_VERSION", "2026.11.5");
+    const minimumCodex = "0.999.0";
+    const listedAs: string[] = [];
+    fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
+      const target = new URL(url);
+      const clientVersion = target.searchParams.get("client_version") ?? "0.0.0";
+      listedAs.push(clientVersion);
+      const gated = {
+        slug: PROBE_MODEL_ID,
+        visibility: "list",
+        minimal_client_version: minimumCodex,
+      };
+      const body = {
+        models: compareReleaseVersions(clientVersion, minimumCodex) >= 0 ? [gated] : [],
+      };
+      return { response: Response.json(body), finalUrl: url, release: async () => {} };
+    });
+    const { default: plugin } = (await import(
+      path.join(repoRoot, "extensions/openai/index.ts")
+    )) as { default: Parameters<typeof registerProviderPlugins>[0] };
+    const provider = (await registerProviderPlugins(plugin)).find((entry) => entry.id === "openai");
+    if (!provider) {
+      throw new Error("extensions/openai registers no openai provider");
+    }
+    const credential = { apiKey: "contract-probe-oauth", discoveryApiKey: "contract-probe-oauth" };
+    const result = await runProviderCatalog({
+      provider,
+      providerIds: ["openai"],
+      config: {},
+      env: {} as NodeJS.ProcessEnv,
+      resolveProviderApiKey: () => credential,
+      resolveProviderAuth: () => ({ ...credential, mode: "oauth", source: "env" }),
+      reportCatalogOutcome: () => {},
+    });
+    const published = [
+      ...(result && "provider" in result ? [result.provider] : []),
+      ...(result && "providers" in result ? Object.values(result.providers ?? {}) : []),
+    ].flatMap((entry) => entry?.models ?? []);
+
+    expect(published.map((model) => model.id)).toContain(PROBE_MODEL_ID);
+    expect(listedAs).toEqual(["2026.11.5"]);
+    const turnVersion = resolveProviderRequestPolicy({
+      provider: "openai",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    }).attributionHeaders?.version;
+    expect(turnVersion).toBe(listedAs[0]);
+    expect(compareReleaseVersions(turnVersion!, minimumCodex)).toBeGreaterThanOrEqual(0);
+  });
 });

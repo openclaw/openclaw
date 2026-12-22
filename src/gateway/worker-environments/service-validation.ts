@@ -6,6 +6,7 @@ import {
   WorkerOperatingSystemSchema,
 } from "../../../packages/gateway-protocol/src/schema/environments.js";
 import { validateProviderSettings } from "../../config/provider-settings.js";
+import type { CloudWorkerProfileConfig } from "../../config/types.cloud-workers.js";
 import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
 import {
   WorkerProviderError,
@@ -18,10 +19,14 @@ import {
   type WorkerOperatingSystem,
   type WorkerSshEndpoint,
 } from "../../plugins/types.js";
+import { requireWorkerResourceReceipt } from "../../plugins/worker-resource-receipt.js";
+import { requireWorkerRetentionObservation } from "../../plugins/worker-retention.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import { normalizeWorkerDesktopEndpoint } from "./desktop-endpoint.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
+import { workerInferencePlacement } from "./inference-placement.js";
+import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import { normalizeWorkerSshEndpoint } from "./store-validation.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 
@@ -32,6 +37,54 @@ export function requireWorkerProfile(value: unknown): WorkerProfile {
   }
   // SAFETY: Validation accepts only bounded JSON objects and checks any secret references.
   return value as WorkerProfile;
+}
+
+export function snapshotWorkerAllocationProfile(profile: CloudWorkerProfileConfig): WorkerProfile {
+  return {
+    install: profile.install ?? "bundle",
+    settings: requireWorkerProfile(profile.settings ?? {}),
+    ...(profile.workspaceDurability ? { workspaceDurability: profile.workspaceDurability } : {}),
+  };
+}
+
+export function resolveWorkerRetryProfile(
+  environment: WorkerEnvironmentPlacementFacts,
+  options: {
+    configured?: CloudWorkerProfileConfig;
+    requiredProfile?: string;
+    sandboxExec?: boolean;
+  },
+): WorkerProfile {
+  const { profileId, providerId, profileSnapshot, nodeDeviceId } = environment;
+  const { configured, requiredProfile, sandboxExec } = options;
+  if (!sandboxExec || workerInferencePlacement(environment) !== "worker") {
+    return profileSnapshot;
+  }
+  const settings = profileSnapshot.settings;
+  const recordedDevice =
+    isRecord(settings) && typeof settings.device === "string" ? settings.device.trim() : undefined;
+  if (!recordedDevice || (nodeDeviceId !== null && nodeDeviceId !== recordedDevice)) {
+    throw new Error(
+      "This session's worker-local inference placement has a missing or inconsistent device binding. Ask an operator to repair the recorded device identity before retrying.",
+    );
+  }
+  const configuredDevice = configured?.settings?.device;
+  if (
+    configured &&
+    normalizeCapabilityProviderId(configured.provider) === providerId &&
+    typeof configuredDevice === "string" &&
+    configuredDevice.trim() === recordedDevice
+  ) {
+    const repaired = snapshotWorkerAllocationProfile(configured);
+    if (workerInferencePlacement({ providerId, profileSnapshot: repaired }) !== "worker") {
+      return structuredClone(repaired);
+    }
+  }
+  throw new Error(
+    requiredProfile === profileId
+      ? `This session was placed with worker-local inference, which OpenClaw sessions no longer support. Ask an operator to configure required profile "${profileId}" for Gateway inference on the original device, then retry.`
+      : `This session was placed with worker-local inference, which OpenClaw sessions no longer support. Dispatch it to another cloud device or run it on the Gateway; an operator can switch profile "${profileId}" to Gateway inference.`,
+  );
 }
 
 export function readWorkerProfileSelection(snapshot: WorkerProfile): {
@@ -153,16 +206,34 @@ export function requireWorkerLeaseStatus(value: unknown): WorkerLeaseStatus {
   ) {
     throw new Error("Worker provider returned an invalid inspection status");
   }
+  const receipt = {
+    ...(value.resourceReceipt === undefined
+      ? {}
+      : { resourceReceipt: requireWorkerResourceReceipt(value.resourceReceipt) }),
+    ...(value.retention === undefined
+      ? {}
+      : { retention: requireWorkerRetentionObservation(value.retention) }),
+  };
   if (status === "active") {
     if (value.sharedHost !== undefined && typeof value.sharedHost !== "boolean") {
       throw new Error("Worker provider returned an invalid inspection result");
     }
-    return { status, sharedHost: value.sharedHost === true };
+    return { status, sharedHost: value.sharedHost === true, ...receipt };
   }
   if (value.sharedHost !== undefined) {
     throw new Error("Worker provider returned an invalid inspection result");
   }
-  return { status };
+  return { status, ...receipt };
+}
+
+export function requiresWorkerNodeLease(
+  provider: WorkerProvider | undefined,
+  executionMode: unknown,
+): boolean {
+  return (
+    executionMode === "worker-turn" ||
+    provider?.supportedExecutionModes?.includes("remote-exec") === false
+  );
 }
 
 export function resolveWorkerLeaseTransportError(
@@ -178,10 +249,7 @@ export function resolveWorkerLeaseTransportError(
   ) {
     return new WorkerProviderError("Worker environment has an invalid placement execution mode");
   }
-  if (
-    transport === "ssh" &&
-    (executionMode === "worker-turn" || (modes !== undefined && !modes.includes("remote-exec")))
-  ) {
+  if (transport === "ssh" && requiresWorkerNodeLease(provider, executionMode)) {
     return new WorkerProviderError("worker-turn providers must return a node lease");
   }
   if (executionMode !== undefined && !modes?.includes(executionMode)) {
@@ -220,8 +288,16 @@ export function requireWorkerLease(value: unknown): WorkerLease {
   ) {
     throw new Error("Worker provider returned an invalid provision result");
   }
+  const receipt =
+    value.resourceReceipt === undefined
+      ? undefined
+      : requireWorkerResourceReceipt(value.resourceReceipt);
+  if (receipt && receipt.leaseId !== value.leaseId.trim()) {
+    throw new Error("Worker provider resource receipt names another lease");
+  }
   const common = {
     leaseId: value.leaseId.trim(),
+    ...(receipt ? { resourceReceipt: receipt } : {}),
     ...(value.sharedHost === undefined ? {} : { sharedHost: value.sharedHost }),
     ...(value.desktop === undefined
       ? {}
@@ -241,7 +317,7 @@ export function requireWorkerLease(value: unknown): WorkerLease {
 }
 
 export function requireInstall(
-  record: WorkerEnvironmentRecord,
+  record: Pick<WorkerEnvironmentRecord, "profileSnapshot">,
 ): WorkerInstallationArtifact["install"] {
   const install = record.profileSnapshot.install;
   if (install !== undefined && install !== "bundle" && install !== "npm") {

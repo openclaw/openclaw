@@ -391,7 +391,7 @@ describe("bundle LSP runtime", () => {
     }
 
     expect((await Promise.all(requests)).map((result) => result.content)).toEqual(
-      results.map((result) => [{ type: "text", text: JSON.stringify(result, null, 2) }]),
+      results.map((result) => [{ type: "text", text: JSON.stringify(result) }]),
     );
   });
 
@@ -518,7 +518,6 @@ describe("bundle LSP runtime", () => {
     const runtime = await startRuntime(child);
     const cleanupScope = createAgentCleanupScope();
 
-    // Global/manual cleanup can precede an automatic owner joining the same resources.
     await runtime.dispose();
     await cleanupScope.run(() => runtime.dispose());
 

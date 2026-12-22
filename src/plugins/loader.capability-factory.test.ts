@@ -22,7 +22,12 @@ import { isPluginRegistryLoadInFlight, resolvePluginRegistryLoadCacheKey } from 
 import { pluginFixtureConfig, writeFixtureJson } from "./loader-fixture-builders.test-support.js";
 import { createLazyPluginRuntime } from "./loader-module-runtime.js";
 import { loadOpenClawPluginsWithInternalOverrides } from "./loader-runtime-load.js";
-import { loadOpenClawPlugins, type PluginLoadOptions } from "./loader.js";
+import {
+  acquirePluginRegistryForInspection,
+  loadOpenClawPlugins,
+  loadOpenClawPluginsAsync,
+  type PluginLoadOptions,
+} from "./loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   makePluginLoaderTempDir,
@@ -36,9 +41,11 @@ import {
   retirePluginCache,
   withPluginCache,
 } from "./plugin-cache.js";
+import { PLUGIN_SOURCE_CAPTURE_PREFIX } from "./plugin-source-capture-path.js";
 import { getPluginLoaderCacheState } from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import { disposePluginRegistryInstances, setActivePluginRegistry } from "./runtime.js";
+import { withPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 import {
   getPluginRuntimeLoadContext,
   setPluginRuntimeLoadContext,
@@ -131,6 +138,75 @@ const registerFactories = `
   api.registerService({ id: "factory-lifecycle", start() {} });
 `;
 
+it("loads and reuses a reply-scoped catalog without synchronous host-link writes", async () => {
+  await withFactoryPlugin(
+    'throw new Error("catalog resolution must not load full runtime");',
+    async (options, root) => {
+      fs.writeFileSync(
+        path.join(root, "plugin", "catalog.cjs"),
+        `let resolutions = 0;
+        module.exports = () => ({ speechProviders: [{
+          id: "factory-owner", label: "Captured catalog " + ++resolutions,
+          isConfigured: () => true,
+          synthesize: async () => { throw new Error("unexpected synthesis"); },
+        }] });`,
+      );
+      const mkdir = vi.spyOn(fs, "mkdirSync");
+      const symlink = vi.spyOn(fs, "symlinkSync");
+      const unlink = vi.spyOn(fs, "unlinkSync");
+      const measureTurn = async (inspect: boolean, expectedResolution: number) => {
+        mkdir.mockClear();
+        symlink.mockClear();
+        unlink.mockClear();
+        const load = {
+          ...options,
+          cache: false,
+          capabilityCatalog: { family: "speechProviders" as const, context: createContext() },
+        };
+        await withPluginRuntimeGatewayRequestScope({ isWebchatConnect: () => false }, async () => {
+          const inspection = inspect ? await acquirePluginRegistryForInspection(load) : undefined;
+          try {
+            const registry = inspection?.registry ?? (await loadOpenClawPluginsAsync(load));
+            expect(registry.speechProviders[0]?.provider.label).toBe(
+              `Captured catalog ${expectedResolution}`,
+            );
+          } finally {
+            await inspection?.release();
+          }
+        });
+        const isHostLink = (filename: unknown) =>
+          typeof filename === "string" && filename.endsWith(path.join("node_modules", "openclaw"));
+        return [
+          mkdir.mock.calls.filter(
+            ([filename]) =>
+              typeof filename === "string" &&
+              path.basename(filename) === "node_modules" &&
+              path.basename(path.dirname(filename)).startsWith(PLUGIN_SOURCE_CAPTURE_PREFIX),
+          ).length,
+          symlink.mock.calls.filter(([, filename]) => isHostLink(filename)).length,
+          unlink.mock.calls.filter(([filename]) => isHostLink(filename)).length,
+        ];
+      };
+      const counts: number[][] = [];
+      for (let generation = 0; generation < 2; generation++) {
+        await using cache = createPluginCache();
+        for (let turn = 1; turn <= 6; turn++) {
+          counts.push(await withPluginCache(cache, () => measureTurn(false, turn)));
+        }
+      }
+      await using caller = createPluginCache();
+      for (let turn = 0; turn < 6; turn++) {
+        counts.push(await withPluginCache(caller, () => measureTurn(true, 1)));
+      }
+      expect(counts).toEqual(Array.from({ length: 18 }, () => [0, 0, 0]));
+    },
+    {
+      capabilityCatalogEntry: "./catalog.cjs",
+      contracts: { speechProviders: ["factory-owner"] },
+    },
+  );
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   clearRuntimeAuthProfileStoreSnapshots();
@@ -143,7 +219,8 @@ afterAll(cleanupPluginLoaderFixturesForTest);
 it("retains the creating cache generation when broad services initialize later", () => {
   const owner = createPluginCache();
   const replacement = createPluginCache();
-  const runtime = { events: {} } as PluginRuntime;
+  const onAgentEvent = vi.fn(() => () => {});
+  const runtime = { events: { onAgentEvent } } as unknown as PluginRuntime;
   const createPluginRuntime = vi.fn(() => {
     expect(getPluginCache()).toBe(owner);
     return runtime;
@@ -155,13 +232,40 @@ it("retains the creating cache generation when broad services initialize later",
       return { ok: true, moduleExport: { createPluginRuntime } };
     });
   const lazyRuntime = withPluginCache(owner, () => createLazyPluginRuntime({}));
+  const events = lazyRuntime.events;
   expect(loadRuntimeModule).not.toHaveBeenCalled();
   withPluginCache(replacement, () => {
-    expect(lazyRuntime.events).toBe(runtime.events);
-    expect(lazyRuntime.events).toBe(runtime.events);
+    const subscribe = events.onAgentEvent;
+    expect(events.onAgentEvent).toBe(subscribe);
+    expect(lazyRuntime.events).toBe(events);
+    subscribe(() => {});
   });
+  expect(onAgentEvent).toHaveBeenCalledTimes(1);
   expect(loadRuntimeModule).toHaveBeenCalledTimes(1);
   expect(createPluginRuntime).toHaveBeenCalledTimes(1);
+});
+
+it("keeps system reads cold and resolves synchronous event admission in its creating cache", () => {
+  const owner = createPluginCache();
+  const replacement = createPluginCache();
+  const receipt = { id: "event", cancel: () => false, accepted: Promise.resolve({ ok: true }) };
+  const enqueueSessionEventForHost = vi.fn(() => receipt);
+  const load = vi.spyOn(nativeModuleRequire, "tryNativeRequireModule").mockImplementation(() => {
+    expect(getPluginCache()).toBe(owner);
+    return { ok: true, moduleExport: { enqueueSessionEventForHost } };
+  });
+  const runtime = withPluginCache(owner, () => createLazyPluginRuntime({}));
+  const system = { ...runtime.system };
+  expect(load).not.toHaveBeenCalled();
+  withPluginCache(replacement, () => {
+    for (let i = 0; i < 2; i++) {
+      expect(system.enqueueSessionEvent("done", { agentId: "main", sessionKey: "main" })).toBe(
+        receipt,
+      );
+    }
+  });
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(enqueueSessionEventForHost).toHaveBeenCalledTimes(2);
 });
 
 describe("capability factory registration", () => {
@@ -398,7 +502,6 @@ describe("capability factory registration", () => {
         }
         expect(registry.modelCatalogProviders).toEqual([]);
         expect(registryContainsRuntimePluginIds(registry, ["factory-owner"])).toBe(false);
-        // Assimilated rejected promises/thenables must settle inside the host rejection handler.
         await Promise.resolve();
         await Promise.resolve();
       },
@@ -461,7 +564,6 @@ it.each([false, true])(
             expect(retained?.isConfigured(context)).toBe(true);
             expect(retried?.isConfigured(context)).toBe(true);
           } else {
-            // Failed initialization discards its loader; the next attempt starts fresh.
             expect(load).toThrow(/capabilityCatalogEntry failed.*catalog construction failed/);
           }
           await retirePluginCache(cache);

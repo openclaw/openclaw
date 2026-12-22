@@ -1,9 +1,8 @@
-// Gateway integration test module mocks.
-// Centralizes Vitest mock wiring for agent, channel, plugin, and runtime seams.
 import path from "node:path";
 import { vi } from "vitest";
 import { withReplyDispatcher } from "../auto-reply/dispatch-dispatcher.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
+import { captureEnv } from "../test-utils/env.js";
 import { getTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import {
   agentCommandMock,
@@ -14,7 +13,7 @@ import {
   agentDiscoveryMock,
   testTailnetIPv4,
   testTailscaleWhois,
-  type RunBtwSideQuestionFn,
+  type RunSessionSideForkFn,
 } from "./test-helpers.runtime-state.js";
 
 const gatewayTestHoisted = getGatewayTestHoistedState();
@@ -102,7 +101,6 @@ function createDispatchInboundMessageMockExports(
       const [params] = args;
       const { dispatcherOptions, ...dispatchParams } = params;
       const dispatcher = createReplyDispatcher(dispatcherOptions);
-      // The override bypasses dispatchInboundMessage's dispatcher lifecycle ownership.
       return withReplyDispatcher({
         dispatcher,
         run: () =>
@@ -123,25 +121,21 @@ vi.mock("../agents/agent-model-discovery.js", async () => {
     "../agents/sessions/index.js",
   );
 
+  type RegistryForkArgs = Parameters<typeof modelSessions.ModelRegistry.prototype.fork>;
+
+  type ActualRegistry = {
+    getAll: () => Array<{ provider?: string; id?: string }>;
+    getAvailable: () => Array<{ provider?: string; id?: string }>;
+    find: (provider: string, modelId: string) => unknown;
+    getProviderMetadataOwners: () => unknown;
+    fork: (...args: RegistryForkArgs) => ActualRegistry;
+  };
+
   const createActualRegistry = (...args: Parameters<typeof actual.discoverModelsAsync>) => {
     const modelsFile = path.join(args[1], "models.json");
     const Registry = modelSessions.ModelRegistry as unknown as {
-      create?: (
-        authStorage: unknown,
-        modelsFile: string,
-      ) => {
-        getAll: () => Array<{ provider?: string; id?: string }>;
-        getAvailable: () => Array<{ provider?: string; id?: string }>;
-        find: (provider: string, modelId: string) => unknown;
-      };
-      new (
-        authStorage: unknown,
-        modelsFile: string,
-      ): {
-        getAll: () => Array<{ provider?: string; id?: string }>;
-        getAvailable: () => Array<{ provider?: string; id?: string }>;
-        find: (provider: string, modelId: string) => unknown;
-      };
+      create?: (authStorage: unknown, modelsFile: string) => ActualRegistry;
+      new (authStorage: unknown, modelsFile: string): ActualRegistry;
     };
     if (typeof Registry.create === "function") {
       return Registry.create(args[0], modelsFile);
@@ -150,12 +144,50 @@ vi.mock("../agents/agent-model-discovery.js", async () => {
   };
 
   class MockModelRegistry {
-    private readonly actualRegistry?: ReturnType<typeof createActualRegistry>;
+    private readonly modelsFile: string;
+    private readonly actualRegistry?: ActualRegistry;
+    private readonly publishedModels?: RegistryForkArgs[1];
 
-    constructor(authStorage: unknown, modelsFile: string) {
+    constructor(
+      authStorage: unknown,
+      modelsFile: string,
+      forkedRegistry?: ActualRegistry,
+      publishedModels?: RegistryForkArgs[1],
+    ) {
+      this.modelsFile = modelsFile;
+      this.publishedModels = publishedModels;
+      if (forkedRegistry) {
+        this.actualRegistry = forkedRegistry;
+        return;
+      }
       if (!agentDiscoveryMock.enabled) {
         this.actualRegistry = createActualRegistry(authStorage as never, path.dirname(modelsFile));
       }
+    }
+
+    fork(...args: RegistryForkArgs) {
+      const published = args[1];
+      return new MockModelRegistry(
+        args[0],
+        this.modelsFile,
+        this.actualRegistry?.fork(...args),
+        published ? new Map([...(this.publishedModels ?? []), ...published]) : this.publishedModels,
+      );
+    }
+
+    private getMockModels() {
+      const models = agentDiscoveryMock.models as Array<{ provider?: string; id?: string }>;
+      const published = this.publishedModels;
+      return published
+        ? [
+            ...models.filter((model) => !published.has(model.provider ?? "")),
+            ...Array.from(published.values()).flat(),
+          ]
+        : models;
+    }
+
+    getProviderMetadataOwners() {
+      return this.actualRegistry?.getProviderMetadataOwners();
     }
 
     getAll() {
@@ -163,21 +195,21 @@ vi.mock("../agents/agent-model-discovery.js", async () => {
         return this.actualRegistry?.getAll() ?? [];
       }
       agentDiscoveryMock.discoverCalls += 1;
-      return agentDiscoveryMock.models as Array<{ provider?: string; id?: string }>;
+      return this.getMockModels();
     }
 
     getAvailable() {
       if (!agentDiscoveryMock.enabled) {
         return this.actualRegistry?.getAvailable() ?? [];
       }
-      return agentDiscoveryMock.models as Array<{ provider?: string; id?: string }>;
+      return this.getMockModels();
     }
 
     find(provider: string, modelId: string) {
       if (!agentDiscoveryMock.enabled) {
         return this.actualRegistry?.find(provider, modelId);
       }
-      return (agentDiscoveryMock.models as Array<{ provider?: string; id?: string }>).find(
+      return this.getMockModels().find(
         (model) => model.provider === provider && model.id === modelId,
       );
     }
@@ -230,7 +262,6 @@ vi.mock("../config/config.js", async () => {
 
 vi.mock("../config/io.js", async () => {
   const actual = await vi.importActual<typeof import("../config/io.js")>("../config/io.js");
-  // The config facade re-exports IO; waiting for it here can deadlock a fresh module graph.
   const { createGatewayConfigOverrides } = await import("./test-helpers.config-runtime.js");
   const configMock = createGatewayConfigOverrides(actual);
   const createConfigIO = vi.fn(() => ({
@@ -304,13 +335,17 @@ vi.mock("../commands/agent.js", () => ({
   agentCommandFromIngress: (...args: Parameters<typeof agentCommandMock>) =>
     agentCommandMock(...args),
 }));
-vi.mock("../agents/btw.js", () => ({
-  runBtwSideQuestion: (...args: Parameters<RunBtwSideQuestionFn>) =>
-    gatewayTestHoisted.runBtwSideQuestion(...args),
+// mock-isolation: Gateway tests assert the side fork request without running a model turn.
+vi.mock("../agents/session-side-fork.js", () => ({
+  SideQuestionUnavailableError: class SideQuestionUnavailableError extends Error {},
+  runSessionSideFork: (...args: Parameters<RunSessionSideForkFn>) =>
+    gatewayTestHoisted.runSessionSideFork(...args),
 }));
-vi.mock("/src/agents/btw.js", () => ({
-  runBtwSideQuestion: (...args: Parameters<RunBtwSideQuestionFn>) =>
-    gatewayTestHoisted.runBtwSideQuestion(...args),
+// mock-isolation: same boundary for the absolute module id.
+vi.mock("/src/agents/session-side-fork.js", () => ({
+  SideQuestionUnavailableError: class SideQuestionUnavailableError extends Error {},
+  runSessionSideFork: (...args: Parameters<RunSessionSideForkFn>) =>
+    gatewayTestHoisted.runSessionSideFork(...args),
 }));
 vi.mock("../auto-reply/dispatch.js", async () => {
   const actual = await vi.importActual<typeof import("../auto-reply/dispatch.js")>(
@@ -355,5 +390,9 @@ vi.mock("../plugins/loader.js", async () => {
     loadOpenClawPlugins: () => getTestPluginRegistry(),
   };
 });
+export const gatewayEnvBeforeHelperStubs = captureEnv([
+  "OPENCLAW_SKIP_CHANNELS",
+  "OPENCLAW_SKIP_CRON",
+]);
 vi.stubEnv("OPENCLAW_SKIP_CHANNELS", "1");
 vi.stubEnv("OPENCLAW_SKIP_CRON", "1");

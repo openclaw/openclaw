@@ -1,4 +1,3 @@
-// Register transport fixtures before the publication owners load.
 // oxfmt-ignore
 import {
   githubPublicationTestMocks,
@@ -28,7 +27,7 @@ vi.mock("./worker-environments/session-repository-checkpoints.js", async (import
   ...(await importOriginal<
     typeof import("./worker-environments/session-repository-checkpoints.js")
   >()),
-  withSessionRepositoryCheckpoint: (...args: unknown[]) => checkpoint(...args),
+  withSessionRepositoryPublicationCheckpoint: (...args: unknown[]) => checkpoint(...args),
 }));
 const creations = () =>
   mocks.runCommand.mock.calls.filter(
@@ -97,7 +96,6 @@ describe("publication draft choice", () => {
       f.guestSource.release();
       f.maintainerSource.release();
       await closeStateDatabaseForTest();
-      // Recreate an accepted pre-option row after schema migration: draft stays NULL.
       {
         using db = new DatabaseSync(f.database.path);
         addPreCutoverClientCredentialTablesForTest(db);

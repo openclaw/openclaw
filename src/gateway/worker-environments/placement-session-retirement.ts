@@ -48,11 +48,7 @@ export function createPlacementSessionRetirement(deps: PlacementSessionRetiremen
   ) => {
     const unsubscribeFacts = sessionChanges.subscribeFacts((change) => {
       if ("all" in change) {
-        if (
-          change.scope === "config" ||
-          change.scope === "worker-environments" ||
-          sessionChangeScopeAffectsStoredRows(change)
-        ) {
+        if (change.scope === "config" || sessionChangeScopeAffectsStoredRows(change)) {
           invalidateAll();
         }
       } else if (
@@ -60,14 +56,12 @@ export function createPlacementSessionRetirement(deps: PlacementSessionRetiremen
         change.scope !== "transcript" &&
         sessionChangeScopeAffectsStoredRows(change)
       ) {
-        // Unknown storage outcomes have no committed identity to enqueue.
         invalidateAll();
       }
     });
     const unregisterPreservation = registerSessionMaintenancePreserveKeysProvider(async () => {
       const prepared = await placements.prepareMaintenancePlacements();
       return {
-        // Session evidence survives until its remote owner is reclaimed or proven gone.
         *capture() {
           for (const placement of prepared.placements) {
             if (
@@ -104,7 +98,6 @@ export function createPlacementSessionRetirement(deps: PlacementSessionRetiremen
     ) {
       return false;
     }
-    // Dispatch binds environment intent before entering provisioning.
     if (placement.state === "provisioning") {
       return false;
     }
@@ -170,7 +163,6 @@ export function createPlacementSessionRetirement(deps: PlacementSessionRetiremen
     try {
       return await retireCurrent(current);
     } catch {
-      // A concurrent placement transition owns the next reconciliation pass.
       return false;
     }
   };
@@ -181,7 +173,6 @@ export function createPlacementSessionRetirement(deps: PlacementSessionRetiremen
     }
     const readAll = fullScanPending;
     const sessionIds = [...pending];
-    // Drain before yielding so receipts arriving during this pass remain queued.
     fullScanPending = false;
     pending.clear();
     if (!readAll && sessionIds.length === 0) {

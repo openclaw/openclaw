@@ -9,7 +9,7 @@ import type {
 import { RECORD_RESPONSE_MAX_BYTES } from "./limits.js";
 import type { Envelope, LoadedRecord } from "./model.js";
 import { eligible } from "./retrieval.js";
-import { splitsPair } from "./text-window.js";
+import { splitsPair, textWindow } from "./text-window.js";
 import type { SampleVault } from "./vault.js";
 
 const summary = ({
@@ -54,7 +54,9 @@ const compactMetadata = (m: Envelope): CompactMetadata => {
     "attribution",
     "assertion_origin",
     "claim_kind",
+    "subject_hint",
     "aliases",
+    "tags",
     "fields",
     "updated_at",
     "supersedes",
@@ -86,7 +88,6 @@ const compactMetadata = (m: Envelope): CompactMetadata => {
   };
 };
 
-/** Bound complete JSON, not serialized fragments. Every cut has a continuation or omission marker. */
 function boundRecord(result: RecordOutput, input: RecordInput, compact = false): RecordOutput {
   const size = () => Buffer.byteLength(JSON.stringify(result), "utf8");
   if (size() <= RECORD_RESPONSE_BYTES) {
@@ -98,7 +99,6 @@ function boundRecord(result: RecordOutput, input: RecordInput, compact = false):
       (result.omitted ??= []).push(key);
     }
   };
-  // These are supplemental navigation/provenance previews, not the record's paged evidence.
   for (const key of ["relatedStatements", "sourceFiles", "identityEvidence", "links"] as const) {
     if (size() <= RECORD_RESPONSE_BYTES) {
       break;
@@ -125,26 +125,29 @@ function boundRecord(result: RecordOutput, input: RecordInput, compact = false):
       result.issues.pop();
     }
   }
-  // Full metadata repeats every evidence descriptor; paged evidence remains available.
-  // Compact domain fields are a preview; full metadata keeps them for edits that replace fields.
   const metadata = result.record?.metadata;
   if (metadata?.evidence !== undefined && size() > RECORD_RESPONSE_BYTES) {
     delete metadata.evidence;
     (result.omitted ??= []).push("metadata.evidence");
   }
-  if (compact && metadata?.fields !== undefined && size() > RECORD_RESPONSE_BYTES) {
-    delete metadata.fields;
-    (result.omitted ??= []).push("metadata.fields");
-  }
   const r = result.record,
     key = result.view === "raw" ? "raw" : "body";
-  if (r && typeof r[key] === "string" && size() > RECORD_RESPONSE_BYTES) {
-    const original = r[key]!;
+  const original = r && typeof r[key] === "string" ? r[key] : undefined;
+  const originalNext = result.content.nextOffset;
+  const fit = () => {
+    if (original === undefined) {
+      return size() <= RECORD_RESPONSE_BYTES;
+    }
+    r![key] = original;
+    result.content.nextOffset = originalNext;
+    if (size() <= RECORD_RESPONSE_BYTES) {
+      return true;
+    }
     let low = 0,
       high = original.length;
     while (low < high) {
       const mid = Math.ceil((low + high) / 2);
-      r[key] = original.slice(0, mid);
+      r![key] = original.slice(0, mid);
       result.content.nextOffset = next(result.content.offset, mid, result.content.totalChars);
       if (size() <= RECORD_RESPONSE_BYTES) {
         low = mid;
@@ -155,13 +158,20 @@ function boundRecord(result: RecordOutput, input: RecordInput, compact = false):
     if (splitsPair(original, low)) {
       low--;
     }
-    r[key] = original.slice(0, low);
+    r![key] = original.slice(0, low);
     result.content.nextOffset = next(result.content.offset, low, result.content.totalChars);
-    if (!low && original.length) {
-      throw new Error(
-        "Record details exceed response budget. Use view=raw, metadataView=none and no evidence/references for paged original text.",
-      );
-    }
+    return low > 0 && size() <= RECORD_RESPONSE_BYTES;
+  };
+  let fits = fit();
+  if (!fits && compact && metadata?.fields !== undefined) {
+    delete metadata.fields;
+    (result.omitted ??= []).push("metadata.fields");
+    fits = fit();
+  }
+  if (!fits && original) {
+    throw new Error(
+      "Record details exceed response budget. Use view=raw, metadataView=none and no evidence/references for paged original text.",
+    );
   }
   if (size() > RECORD_RESPONSE_BYTES) {
     throw new Error(
@@ -171,7 +181,6 @@ function boundRecord(result: RecordOutput, input: RecordInput, compact = false):
   return result;
 }
 
-/** Presentation projections are shared by agents and UI; authority stays in the service. */
 export async function inspectRecord(vault: SampleVault, input: RecordInput): Promise<RecordOutput> {
   if (input.metadataView !== undefined && input.includeMetadata !== undefined) {
     throw new Error("Use metadataView or legacy includeMetadata, not both.");
@@ -212,7 +221,6 @@ export async function inspectRecord(vault: SampleVault, input: RecordInput): Pro
   }
   const chunk = value.slice(offset, end);
   const refs = detail.references.map(withoutConfidenceEvidence);
-  // Authored references to merged pages are shown as the pages they resolve to.
   const current = (id?: string) => id && (detail.redirects?.find((x) => x.from === id)?.to ?? id);
   const owner = refs.find((ref) => ref.id === current(metadata.owner)),
     source = refs.find((ref) => ref.id === current(metadata.source_page));
@@ -341,17 +349,20 @@ export async function inspectOntology(
     result.chain = o?.chain ?? [];
   } else if (view === "sources") {
     if (input.sourcePath !== undefined) {
-      // Only already-authorized, enumerated sources may be read; no path access from inputs.
       const source = data.sources.find((s) => s.path === input.sourcePath);
       if (!source) {
         throw new Error(
           "Ontology source unavailable. List view=sources to find an authorized sourcePath.",
         );
       }
-      const raw = source.raw.slice(offset, offset + (input.maxChars ?? 12000));
-      result.source = { path: source.path, raw, totalChars: source.raw.length };
+      const sourceWindow = textWindow(source.raw, offset, input.maxChars ?? 12000);
+      result.source = {
+        path: source.path,
+        raw: sourceWindow.text,
+        totalChars: source.raw.length,
+      };
       result.total = source.raw.length;
-      result.nextOffset = next(offset, raw.length, source.raw.length);
+      result.nextOffset = sourceWindow.content.nextOffset;
     } else {
       result.sources = page(data.sources).map((s) => ({
         path: s.path,

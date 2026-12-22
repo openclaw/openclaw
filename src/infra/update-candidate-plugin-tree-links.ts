@@ -20,7 +20,7 @@ import { prepareRuntimeRelocations, relocateRuntimePath } from "./update-runtime
 type MaterializablePlan = Omit<UpdateCandidatePluginTreePlan, "bytes" | "entries">;
 
 export function ignoreUnresolvedPluginLink(error: unknown): undefined {
-  if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ELOOP")) {
+  if (["ENOENT", "ENOTDIR", "ELOOP"].some((code) => hasNodeErrorCode(error, code))) {
     return undefined;
   }
   throw error;
@@ -69,7 +69,6 @@ export function assertUpdateCandidatePluginEntryStat(
   }
 }
 
-/** Rebase the admitted plan onto the caller's state directory and check its bindings still hold. */
 export function resolveUpdateCandidatePluginTreeTargets(
   plan: MaterializablePlan,
   params: { targetStateDir: string; candidateRoot: string },
@@ -141,7 +140,6 @@ export function resolveUpdateCandidatePluginTreeTargets(
   };
 }
 
-/** Publish host links and module aliases; both must stay inside the private tree. */
 export async function publishUpdateCandidatePluginTreeLinks(params: {
   privateRoot: string;
   candidateRoot: string;
@@ -150,8 +148,6 @@ export async function publishUpdateCandidatePluginTreeLinks(params: {
   assertBeforeMutation?: () => void;
 }): Promise<string[]> {
   const { privateRoot, candidateRoot } = params;
-  // Projection owns these private links; host edges and private aliases retain
-  // their distinct admission order and existing-target checks.
   const publish = async (file: string, target: string, kind: "host link" | "module alias") => {
     const host = kind === "host link";
     const parent = path.dirname(file);
@@ -190,7 +186,6 @@ export async function publishUpdateCandidatePluginTreeLinks(params: {
   return privateAliases;
 }
 
-/** Symbolic links in the private tree may only point back into it or at the update host. */
 export function assertUpdateCandidatePluginLinkTarget(
   file: string,
   target: string,
@@ -233,8 +228,6 @@ export async function verifyUpdateCandidatePluginTree(
     } else if (stat.isSymbolicLink()) {
       assertUpdateCandidatePluginLinkTarget(file, path.resolve(path.dirname(file), link!), params);
     }
-    // Inspect the entry before traversal, including standalone module aliases;
-    // following a copied root link can otherwise accept an entirely live tree.
     if (link !== undefined) {
       params.onCodeLink?.(captureUpdateCandidatePluginCodeLink(file, stat, link));
       return;

@@ -71,8 +71,6 @@ export const McpServerSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
-    // This schema is .catchall(z.unknown()) (open-world server options), so
-    // unknown keys survive into this refine; retired aliases are rejected here.
     for (const key of [
       "connectTimeout",
       "connect_timeout",
@@ -84,10 +82,7 @@ export const McpServerSchema = z
       "client_key",
     ] as const) {
       if (Object.hasOwn(data, key)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `Unrecognized key: "${key}"`,
-        });
+        ctx.addIssue({ code: "unrecognized_keys", keys: [key] });
       }
     }
     const codex = data.codex;
@@ -132,8 +127,6 @@ export const McpServerSchema = z
           path: ["oauth", "identity"],
         });
       }
-      // Command precedence would resolve stdio and strand the server: partitioned
-      // out of the static runtime with no requester sign-in path.
       if (data.command !== undefined || data.transport === "stdio") {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

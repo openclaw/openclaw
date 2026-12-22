@@ -2,7 +2,7 @@ import type { ThemeColor } from "../theme-color.ts";
 
 type Rgb = readonly [number, number, number];
 type LuminanceRange = readonly [darkest: number, lightest: number];
-export type Oklch = { l: number; c: number; h: number };
+type Oklch = { l: number; c: number; h: number };
 type ParticipantPalette = {
   mode: "light" | "dark";
   background: Oklch;
@@ -59,7 +59,6 @@ function isSrgb(color: Oklch): boolean {
   return oklchToLinearRgb(color).every((channel) => channel >= 0 && channel <= 1);
 }
 
-/** The browser receives an in-gamut OKLCH color; it never has to clip its channels. */
 function fitSrgb(color: Oklch): Oklch {
   if (isSrgb(color)) {
     return color;
@@ -77,7 +76,6 @@ function fitSrgb(color: Oklch): Oklch {
   return { ...color, c: low };
 }
 
-/** Avatar identity is HSL(h, 48%, 42%); HSL and OKLCH hue angles differ. */
 function identityOklchHue(hue: number): number {
   const lightness = 0.42;
   const amplitude = 0.48 * Math.min(lightness, 1 - lightness);
@@ -88,7 +86,7 @@ function identityOklchHue(hue: number): number {
   return rgbToOklch([channel(0), channel(8), channel(4)]).h;
 }
 
-export function participantColors(palette: ParticipantPalette, identityHue: number | null) {
+function participantColors(palette: ParticipantPalette, identityHue: number | null) {
   const tones = PARTICIPANT_TONES[palette.mode];
   const viewer = identityHue === null;
   const h = viewer ? palette.accent.h : identityOklchHue(identityHue);
@@ -121,7 +119,6 @@ function linkContrast(foreground: Oklch, [darkest, lightest]: LuminanceRange): n
   return 1;
 }
 
-/** Keep readable ink intact; otherwise move L only, fitting C at the gamut boundary. */
 function readableLinkColor(
   foreground: Oklch,
   backgrounds: LuminanceRange,
@@ -130,7 +127,6 @@ function readableLinkColor(
   if (linkContrast(foreground, backgrounds) >= minimumContrast) {
     return foreground;
   }
-  // CSS compositing and sRGB rasterization need a small margin at the AA boundary.
   const targetContrast = minimumContrast + 0.1;
   const ends = [0, 1].map((l) => fitSrgb({ ...foreground, l }));
   const candidates: Oklch[] = [];
@@ -150,7 +146,6 @@ function readableLinkColor(
     }
     candidates.push(fitSrgb({ ...foreground, l: far }));
   }
-  // A custom theme's combined surfaces may not admit one 4.5:1 ink.
   if (candidates.length === 0) {
     return ends.reduce((best, color) =>
       linkContrast(color, backgrounds) > linkContrast(best, backgrounds) ? color : best,
@@ -161,7 +156,6 @@ function readableLinkColor(
   );
 }
 
-/** Keep canvas and tinted-bubble inks separate while covering every supported identity hue. */
 export function prepareThemeLinks(
   palette: ParticipantPalette,
   surfaces: readonly ThemeColor[],
@@ -198,7 +192,6 @@ export function prepareThemeLinks(
     include(normal, composite(surface, canvas));
   }
   includeBody(tint, rgb(participantColors(palette, null).bubble));
-  // Identity hues are integer colorSeed % 360 values, independent of the active roster.
   for (let hue = 0; hue < 360; hue += 1) {
     includeBody(tint, rgb(participantColors(palette, hue).bubble));
   }
@@ -209,7 +202,6 @@ export function prepareThemeLinks(
 }
 
 export function prepareParticipantPalette(palette: ParticipantPalette) {
-  // One prepared string per identity in this palette; streamed tokens only read it.
   const identityStyles = new Map<number | null, string>();
   return {
     style(identityHue: number | null): string {

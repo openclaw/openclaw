@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { testApi } from "openclaw/plugin-sdk/tts-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTtsTool } from "../agents/tools/tts-tool.js";
 import { handleTtsCommands } from "../auto-reply/reply/commands-tts.js";
@@ -21,8 +22,6 @@ import {
 import { listSpeechProviders } from "./provider-registry.js";
 import { maybeApplyTtsToPayload, textToSpeech } from "./tts.js";
 
-// Constructed Ogg/Opus metadata fixture; no provider or decoder has been run.
-// One synthetic silence packet; use external decoder proof before claiming playable audio.
 const SYNTHETIC_OGG_OPUS = Buffer.from(
   "T2dnUwACAAAAAAAAAAAxU1RUAAAAAHiu4UMBE09wdXNIZWFkAQEAAIC7AAAAAABPZ2dTAAAAAAAAAAAAADFTVFQBAAAAB6hLcAE3T3B1c1RhZ3MnAAAAT3BlbkNsYXcgc3ludGhldGljIFRUUyBtZXRhZGF0YSBmaXh0dXJlAAAAAE9nZ1MABMADAAAAAAAAMVNUVAIAAADuHqTAAQP4//4=",
   "base64",
@@ -32,8 +31,8 @@ const SYNTHETIC_OGG_OPUS_SHA256 =
 
 const converter = vi.hoisted(() => ({ count: 0 }));
 
-vi.mock("../media/media-services.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../media/media-services.js")>();
+vi.mock("../media/audio-transcode.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../media/audio-transcode.js")>();
   return {
     ...actual,
     transcodeAudioBuffer: async (params: Parameters<typeof actual.transcodeAudioBuffer>[0]) => {
@@ -41,8 +40,6 @@ vi.mock("../media/media-services.js", async (importOriginal) => {
       if (params.sourceExtension !== "ogg" || params.targetExtension !== "caf") {
         throw new Error("Unexpected conversion in the TTS metadata fixture");
       }
-      // On macOS this is an explicit converter-failure fixture, not host capability proof.
-      // Other platforms execute the real early platform-unsupported path without a subprocess.
       return process.platform === "darwin"
         ? {
             ok: false as const,
@@ -106,7 +103,6 @@ async function assertStoredAudio(filePath: unknown): Promise<void> {
   const buffer = await fs.readFile(filePath);
   expect(crypto.createHash("sha256").update(buffer).digest("hex")).toBe(SYNTHETIC_OGG_OPUS_SHA256);
   expect(await detectMime({ buffer, filePath })).toBe("audio/ogg");
-  // The canonical media store preserves the supplied audio/ogg header extension.
   expect(path.extname(filePath)).toBe(".ogg");
 }
 
@@ -183,6 +179,10 @@ describe("TTS real synthesis owner to public output entries", () => {
         voice ? { synthesisTarget: "voice-note", transcodesAudio: true } : fileDelivery,
         !voice,
       );
+      expect(testApi.supportsNativeVoiceNoteTts(CHANNEL)).toBe(true);
+      expect(testApi.supportsNativeVoiceNoteTts(CHANNEL.toUpperCase())).toBe(true);
+      expect(testApi.supportsNativeVoiceNoteTts("slack")).toBe(false);
+      expect(testApi.supportsNativeVoiceNoteTts(undefined)).toBe(false);
       await observeEntries(voice);
       expect(requests).toEqual(Array(4).fill(voice ? "voice-note" : "audio-file"));
       expect(converter.count).toBe(voice ? 0 : 4);
@@ -190,7 +190,6 @@ describe("TTS real synthesis owner to public output entries", () => {
   );
 
   it("preserves a separate explicit automatic-payload voice request", async () => {
-    // The audio-file row above is the negative control for this explicit request.
     installFixture(fileDelivery);
     const automatic = await maybeApplyTtsToPayload({
       payload: { text: SPOKEN, audioAsVoice: true },

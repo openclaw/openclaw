@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { McpCatalogTool } from "../agents/agent-bundle-mcp-types.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import type { McpCatalogTool } from "../agents/agent-bundle-mcp-catalog.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { prepareMcpAppExtensionRuntime } from "./mcp-app-extension-runtime.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
@@ -34,8 +35,17 @@ vi.mock("../agents/agent-bundle-mcp-manager-cleanup.js", () => ({
 vi.mock("../agents/agent-bundle-mcp-materialize.js", () => ({
   buildBundleMcpToolsFromCatalog: mocks.project,
 }));
-vi.mock("../agents/agent-bundle-mcp-runtime-config.js", () => ({
-  loadSessionMcpConfig: () => ({ loaded: { mcpServers: {} } }),
+vi.mock("../agents/agent-bundle-mcp-runtime-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/agent-bundle-mcp-runtime-config.js")>()),
+  loadSessionMcpConfig: () => ({
+    loaded: {
+      mcpServers: {
+        issues: { type: "http", url: "https://issues.example/mcp", auth: "oauth" },
+        docs: { type: "http", url: "https://docs.example/mcp" },
+      },
+      pluginIdsByServer: { issues: "tracker", docs: "library" },
+    },
+  }),
 }));
 vi.mock("../agents/agent-scope.js", () => ({
   resolveAgentDir: () => "/agent",
@@ -62,10 +72,14 @@ vi.mock("../plugins/tool-metadata.js", () => ({ getPluginToolMeta: mocks.metadat
 vi.mock("./mcp-app-host-files.js", () => ({ resolveMcpAppRequesterId: () => "alice" }));
 // mock-isolation: Approval delivery is external to the runtime owner's authority checks.
 vi.mock("./mcp-app-tool-approval.js", () => ({ requestMcpAppToolApproval: mocks.approval }));
-vi.mock("./operator-run-authority.js", () => ({
-  captureGatewayOperatorRunAuthority: mocks.source,
+vi.mock("./operator-run-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./operator-run-authority.js")>()),
+  prepareGatewayOperatorRunAuthority: mocks.source,
 }));
-vi.mock("./session-resource-tool-policy.js", () => ({ resolveSessionResourceToolPolicy: vi.fn() }));
+vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
+  resolveSessionResourceToolPolicy: vi.fn(),
+}));
 vi.mock("./session-row-projection-access.js", () => ({
   getSessionRowProjection: () => ({ sharingTarget: () => ({ entry, storePath: "/store" }) }),
 }));
@@ -124,6 +138,91 @@ beforeEach(() => {
   });
 });
 describe("cold App request admission", () => {
+  it("joins an admitted late preparation before disposing setup, source, access and lease", async () => {
+    const started = createDeferred();
+    const finishSetup = createDeferred();
+    const joinLease = vi.fn(async () => {});
+    const lease = { runtime: { joinCleanup: joinLease }, releaseLease: vi.fn() };
+    mocks.prepare.mockImplementation(async () => {
+      started.resolve();
+      await finishSetup.promise;
+      return { preparation: { version: 1, purpose: "mcp-app" }, dispose: mocks.dispose };
+    });
+    mocks.native.mockImplementation(async ({ prepareSession }) => {
+      void prepareSession().catch(() => {});
+      await started.promise;
+      return lease;
+    });
+    let settled = false;
+    const pending = prepareMcpAppExtensionRuntime(options()).finally(() => {
+      settled = true;
+    });
+    const rejected = expect(pending).rejects.toThrow("session preparation is closed");
+    await started.promise;
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(mocks.dispose).not.toHaveBeenCalled();
+    expect(mocks.releaseSource).not.toHaveBeenCalled();
+    expect(mocks.releaseAccess).not.toHaveBeenCalled();
+    finishSetup.resolve();
+    await rejected;
+    expect(mocks.dispose).toHaveBeenCalledOnce();
+    expect(mocks.releaseSource).toHaveBeenCalledOnce();
+    expect(mocks.releaseAccess).toHaveBeenCalledOnce();
+    expect(mocks.release).toHaveBeenCalledWith(lease);
+    expect(joinLease).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "joins failed setup cleanup and releases every sibling owner (acquireFailed=%s)",
+    async (acquireFailed) => {
+      const original = new Error("App acquisition failed");
+      const cleanup = new Error("Reader cleanup uncertain");
+      const finishCleanup = createDeferred();
+      const startedCleanup = createDeferred();
+      const joinLease = vi.fn(async () => {});
+      const lease = { runtime: { joinCleanup: joinLease }, releaseLease: vi.fn() };
+      mocks.dispose.mockImplementation(async () => {
+        startedCleanup.resolve();
+        await finishCleanup.promise;
+        throw cleanup;
+      });
+      mocks.native.mockImplementation(async ({ prepareSession }) => {
+        await prepareSession();
+        if (acquireFailed) {
+          throw original;
+        }
+        return lease;
+      });
+      const pending = prepareMcpAppExtensionRuntime(options());
+      const rejected = acquireFailed
+        ? expect(pending).rejects.toMatchObject({ errors: [original, cleanup] })
+        : expect(pending).rejects.toBe(cleanup);
+      await startedCleanup.promise;
+      expect(mocks.releaseSource).not.toHaveBeenCalled();
+      expect(mocks.releaseAccess).not.toHaveBeenCalled();
+      finishCleanup.resolve();
+      await rejected;
+      expect(mocks.releaseSource).toHaveBeenCalledOnce();
+      expect(mocks.releaseAccess).toHaveBeenCalledOnce();
+      expect(mocks.release).toHaveBeenCalledTimes(acquireFailed ? 0 : 1);
+      expect(joinLease).toHaveBeenCalledTimes(acquireFailed ? 0 : 1);
+    },
+  );
+
+  it("refuses a retained preparation callback after acquisition has closed", async () => {
+    let retainedPrepare: (() => Promise<unknown>) | undefined;
+    mocks.native.mockImplementation(async ({ prepareSession }) => {
+      retainedPrepare = prepareSession;
+      await prepareSession();
+      return { runtime: { getCatalog: mocks.catalog }, releaseLease: vi.fn() };
+    });
+    const active = await prepareMcpAppExtensionRuntime(options());
+    expect(() => retainedPrepare!()).toThrow("session preparation is closed");
+    expect(mocks.prepare).toHaveBeenCalledOnce();
+    await active.dispose();
+  });
+
   it.each(["launch", "view"])("keeps live authority through %s tool approval", async (kind) => {
     const tool: McpCatalogTool = {
       serverName: "demo",
@@ -165,6 +264,21 @@ describe("cold App request admission", () => {
     view.release();
     await active.dispose();
   });
+  it("offers sign-in for missing plugin accounts on a retained App session", async () => {
+    mocks.native.mockResolvedValueOnce({
+      runtime: { getCatalog: mocks.catalog },
+      releaseLease: vi.fn(),
+    });
+    const active = await prepareMcpAppExtensionRuntime(options());
+    try {
+      expect(mocks.prepare).not.toHaveBeenCalled();
+      expect(await active.canSignInToPlugin("issues")).toBe(true);
+      expect(await active.canSignInToPlugin("docs")).toBe(false);
+      expect(await active.canSignInToPlugin("unknown")).toBe(false);
+    } finally {
+      await active.dispose();
+    }
+  });
   it("selects the current harness before any historical model turn and admits its native setup", async () => {
     const active = await prepareMcpAppExtensionRuntime(options());
     expect(mocks.prepare.mock.calls[0]?.[0]).toMatchObject({
@@ -197,7 +311,6 @@ describe("cold App request admission", () => {
   });
   it("keeps a retained App valid after ordinary turn observations", async () => {
     const active = await prepareMcpAppExtensionRuntime(options());
-    // Use a fresh view borrow, independent of the completed setup lifetime.
     accessController = new AbortController();
     const view = active.retainViewAuthority([]);
     entry = { ...entry, agentHarnessId: "previous-harness" };

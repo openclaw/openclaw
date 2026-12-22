@@ -1,9 +1,9 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { showConfirmDialog, type ConfirmDialogOptions } from "../../components/confirm-dialog.ts";
 import { showSecretRevealDialog } from "../../components/secret-reveal-dialog.tsx";
 import { t } from "../../i18n/index.ts";
 import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import type {
   DevicesPageDataState,
   InventoryRemovalRequest,
@@ -18,6 +18,7 @@ import {
   renameDevice,
   revokeDeviceToken,
 } from "../../lib/nodes/page-operations.ts";
+import { showToast } from "../../lib/toast.ts";
 
 registerDevicesEnglish();
 
@@ -35,15 +36,11 @@ export type DevicesDialogHost = {
   rotateDevice: (
     params: Parameters<typeof rotateDeviceToken>[1],
   ) => Promise<RotatedDeviceTokenOutcome | null>;
-  setDevicesError: (message: string) => void;
 };
 
 export function createDevicesDialogs(host: DevicesDialogHost) {
   let pending: AbortController | null = null;
 
-  // Every destructive Devices action confirms here, never through window.confirm: the
-  // awaited dialog lets the gateway reconnect or swap clients mid-prompt, so the captured
-  // identity and current authority are revalidated before the operation runs.
   async function confirmDestructiveAction(
     prompt: Omit<ConfirmDialogOptions, "danger" | "signal">,
     run: () => Promise<unknown>,
@@ -79,7 +76,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
       pending?.abort();
       pending = null;
     },
-    // Alias edits and destructive confirmations share one identity-scoped slot.
     async editAlias(device: { id: string; name: string; operatorLabel?: string }): Promise<void> {
       if (!host.canManagePairing() || pending) {
         return;
@@ -87,7 +83,9 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
       const controller = new AbortController();
       pending = controller;
       try {
-        const { showInputDialog } = await import("../../components/input-dialog.tsx");
+        const { showInputDialog } = await retryControlUiImport(
+          () => import("../../components/input-dialog.tsx"),
+        );
         await showInputDialog({
           signal: controller.signal,
           title: t("devices.inventory.renameTitle", { name: device.name }),
@@ -105,8 +103,14 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
             );
           },
         });
-      } catch (error) {
-        host.setDevicesError(formatUiError(error));
+      } catch {
+        if (!controller.signal.aborted) {
+          showToast({
+            message: t("devices.errors.editor.title"),
+            description: t("devices.errors.editor.description"),
+            severity: "error",
+          });
+        }
       } finally {
         if (pending === controller) {
           pending = null;
@@ -160,30 +164,28 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
           ),
       );
     },
-    confirmTokenRevoke(deviceId: string, role: string): Promise<void> {
+    confirmTokenRevoke(device: { id: string; name: string }, role: string): Promise<void> {
       return confirmDestructiveAction(
         {
-          title: t("devices.inventory.revokePromptTitle", { role }),
+          title:
+            device.name === device.id
+              ? t("devices.inventory.revokePromptTitle", { role })
+              : t("devices.inventory.revokeNamedPromptTitle", { name: device.name }),
           message: t("devices.inventory.revokePromptBody"),
-          details: t("devices.inventory.deviceId", { id: deviceId }),
+          details: t("devices.inventory.deviceId", { id: device.id }),
           confirmLabel: t("devices.inventory.revoke"),
         },
         () =>
           host.runInventoryTask((pageState) =>
             revokeDeviceToken(pageState, {
-              deviceId,
+              deviceId: device.id,
               gatewayUrl: host.gatewayUrl(),
               role,
             }),
           ),
       );
     },
-    // A returned credential must remain visible even after its connection resets.
-    async reportRotationOutcome(
-      device: { id: string; name: string },
-      role: string,
-      scopes?: string[],
-    ) {
+    async reportRotationOutcome(device: { id: string; name: string }, role: string) {
       if (!host.canManagePairing()) {
         return;
       }
@@ -191,7 +193,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
         deviceId: device.id,
         gatewayUrl: host.gatewayUrl(),
         role,
-        scopes,
       });
       if (outcome) {
         await (outcome.delivery === "in-band"
@@ -203,9 +204,7 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
               dismissHint: t("devices.inventory.rotateDismissHint"),
             })
           : showSecretRevealDialog({
-              // The title names the device; the body reassures about the outcome.
               title: t("devices.inventory.rotateWithheldTitle", { device: device.name }),
-              status: "success",
               message: t("devices.inventory.rotateWithheldNext"),
               callout: t("devices.inventory.rotateWithheldException"),
               acknowledgeLabel: t("common.close"),
@@ -213,13 +212,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
             }));
       }
     },
-    /**
-     * Switching the exec approvals target throws away an unsaved policy draft, so
-     * it confirms through the same single-dialog slot as the destructive actions:
-     * an identity change aborts it and it cannot stack on another prompt. There is no
-     * request to place, so the post-await revalidation is only that this dialog is
-     * still the page's current one — a false result must leave every field alone.
-     */
     async confirmExecApprovalsDiscard(): Promise<boolean> {
       if (pending) {
         return false;

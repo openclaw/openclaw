@@ -1,4 +1,3 @@
-/** A failure to admit remote Control UI transport through the host. */
 export type GatewayControlUiIngressErrorCode =
   | "unsupported-auth"
   | "invalid-options"
@@ -17,9 +16,11 @@ export class GatewayControlUiIngressError extends Error {
   }
 }
 
-export type GatewayIngressPrincipal = { kind: "owner" } | { kind: "person"; profileId: string };
+export type GatewayIngressPrincipal =
+  | { kind: "owner" }
+  | { kind: "person"; profileId: string }
+  | { kind: "delegated-person"; profileId: string; admission: string };
 
-/** The plugin owns consent, expiry, persistence, and revocation of this exact grant. */
 export type GatewayIngressPrincipalOptionsV1 = {
   audienceId: string;
   principal: GatewayIngressPrincipal;
@@ -39,7 +40,6 @@ export type GatewayControlUiIngressOpenOptionsV2 = GatewayIngressPrincipalOption
 
 export type GatewayIngressRequestOptionsV1 = { signal?: AbortSignal };
 
-/** One live principal resolution shared by RPC and any Control UI transport it opens. */
 export interface GatewayIngressPrincipalBindingV1 {
   request<T = unknown>(
     method: string,
@@ -52,9 +52,13 @@ export interface GatewayIngressPrincipalBindingV1 {
   close(): Promise<void>;
 }
 
-/** Versioned principal-bound ingress supplied by an admitted plugin service. */
+export type GatewayIngressPrincipalRecovery = (
+  audienceId: string,
+) => Promise<(GatewayIngressPrincipalOptionsV1 & { recoveryId: string }) | undefined>;
+
 export interface GatewayControlUiIngressFactoryV2 {
   readonly capabilityVersion: 2;
+  registerPrincipalRecovery?(resume: GatewayIngressPrincipalRecovery): Promise<void>;
   open(options: GatewayControlUiIngressOpenOptionsV2): Promise<GatewayControlUiIngressV2>;
   bindPrincipal(
     options: GatewayIngressPrincipalOptionsV1,
@@ -83,13 +87,11 @@ export type GatewayControlUiIngressRequestV1 = {
 
 export type GatewayControlUiIngressWebSocketRequestV1 = {
   pathAndQuery: string;
-  /** Actual browser Origin, matched exactly against this handle's public origin. */
   origin: string;
   protocols: readonly string[];
   signal: AbortSignal;
 };
 
-/** Only core-issued signed read grants may be published as plugin cookies. */
 export interface GatewayPluginReadCookieV1 {
   name: string;
   value: string;
@@ -114,6 +116,5 @@ export interface GatewayControlUiIngressV2 {
     socket: GatewayIngressSocketV1;
   }>;
   requestGateway: GatewayIngressPrincipalBindingV1["request"];
-  /** Fence admission and abort transport; effect and publication guards reject stale work. */
   close(): Promise<void>;
 }

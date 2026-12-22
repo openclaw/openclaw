@@ -8,7 +8,9 @@ import {
 } from "../../api/gateway-socket.test-support.ts";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
+import { isRetryableChatReadError } from "./chat-history-retry.ts";
 import { getChatHistoryLoadState, isChatHistoryRetrying } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -22,6 +24,7 @@ afterEach(async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -47,7 +50,6 @@ function readHistory(
 async function connectHistoryClient() {
   stubWindowGlobals();
   vi.stubGlobal("WebSocket", MockWebSocket);
-  // No RNG means no paired identity; this fixture exercises RPC ownership, not signing.
   vi.stubGlobal("crypto", { randomUUID: () => "history-read-fixture" });
   const timing = vi.fn();
   const client = new GatewayBrowserClient({ url: "ws://127.0.0.1:18789", onRequestTiming: timing });
@@ -58,7 +60,6 @@ async function connectHistoryClient() {
   vi.spyOn(socket, "send").mockImplementation((data) => {
     send(data);
     const frame = JSON.parse(data);
-    // A held history read still has a live server; answer its real liveness probe.
     if (frame.method === "health") {
       socket.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} });
     }
@@ -67,17 +68,14 @@ async function connectHistoryClient() {
   socket.emitConnectChallenge({ nonce: "fixture", ts: Date.now() });
   await vi.advanceTimersByTimeAsync(0);
   const connect = JSON.parse(socket.sent[0]!);
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: {
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, {
       type: "hello-ok",
       protocol: 4,
       auth: { role: "operator", scopes: [], recoveryScope: "fixture-owner" },
       policy: { tickIntervalMs: 60_000 },
-    },
-  });
+    }),
+  );
   expect(client.connected).toBe(true);
   const reads = () => socket.sent.map((frame) => JSON.parse(frame));
   const reply = (id: string, messages: unknown[]) =>
@@ -97,6 +95,7 @@ describe("shared chat history transient recovery", () => {
     ["older", "denied"],
     ["shared", "recover"],
     ["shared", "retire"],
+    ["shared", "clock"],
   ])("settles a %s read after %s without stale or denied replay", async (kind, outcome) => {
     const error =
       kind === "shared"
@@ -113,7 +112,7 @@ describe("shared chat history transient recovery", () => {
     const isCurrent = () => state.sessionKey !== "agent:main:replacement";
     const reads =
       kind === "older"
-        ? [loadOlderChatHistoryPage(state, { cursor: "older-80" })]
+        ? [loadOlderChatHistoryPage(state, { cursor: "older-80" }).then((read) => read?.result)]
         : [
             readHistory(state.client!, "shared", isCurrent),
             readHistory(state.client!, "shared", isCurrent),
@@ -123,15 +122,18 @@ describe("shared chat history transient recovery", () => {
     if (outcome === "retire") {
       state.sessionKey = "agent:main:replacement";
     }
+    if (outcome === "clock") {
+      vi.setSystemTime(Date.now() + 120_000);
+    }
     await vi.advanceTimersByTimeAsync(499);
     expect(request).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1);
-    if (outcome === "recover") {
+    if (outcome === "recover" || outcome === "clock") {
       expect(await outcomes).toEqual(reads.map(() => page));
     } else {
       expect(await outcomes).toBe(error);
     }
-    expect(request).toHaveBeenCalledTimes(outcome === "recover" ? 2 : 1);
+    expect(request).toHaveBeenCalledTimes(outcome === "retire" || outcome === "denied" ? 1 : 2);
   });
   it.each([false, true])(
     "keeps manual Retry after the recovery deadline (startup=%s)",
@@ -167,7 +169,7 @@ describe("shared chat history transient recovery", () => {
         phase: "failed",
         retryable: true,
         startup,
-        message: expect.stringContaining("timed out"),
+        message: expect.stringContaining("in time"),
       });
       expect(isChatHistoryRetrying(state)).toBe(false);
       expect(state).toMatchObject({
@@ -202,8 +204,11 @@ describe("shared chat history transient recovery", () => {
       const state = makeChatHost({
         requestHandlers: {
           "chat.history": () => {
-            // A suspended tab can observe an RPC timeout before its overdue reader timer runs.
             vi.setSystemTime(Date.now() + elapsedMs);
+            if (elapsedMs !== 0) {
+              const advanced = performance.now() + elapsedMs;
+              vi.spyOn(performance, "now").mockReturnValue(advanced);
+            }
             return Promise.reject(error);
           },
         },
@@ -268,7 +273,6 @@ describe("shared chat history transient recovery", () => {
     await vi.advanceTimersByTimeAsync(0);
     const obsolete = reads()[1]!;
     retired.abort();
-    // Rejoin synchronously: cleanup of the retired producer may still be queued.
     const replacement = second ?? readHistory(client, "retirement-wire");
     void replacement.catch(() => undefined);
     await vi.advanceTimersByTimeAsync(0);
@@ -293,6 +297,17 @@ describe("shared chat history transient recovery", () => {
     await expect(replacement).resolves.toEqual({ messages: [joined ? "current" : "fresh"] });
   });
 
+  it("keeps an older-page deadline retryable when it expires during backoff", async () => {
+    const request = vi.fn().mockRejectedValue(requestError("UNAVAILABLE", "Busy", true, 120_000));
+    const state = makeChatHost({ requestHandlers: { "chat.history": request } });
+    const read = loadOlderChatHistoryPage(state, { cursor: "older-80" }).catch(
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(isRetryableChatReadError(await read, "chat.history")).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it("expires staggered readers before a long server hint", async () => {
     const request = vi.fn().mockRejectedValue(requestError("UNAVAILABLE", "Busy", true, 120_000));
     const client = createTestGatewayClient(request);
@@ -303,9 +318,9 @@ describe("shared chat history transient recovery", () => {
       .catch((error: unknown) => error)
       .finally(secondSettled);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(await first).toMatchObject({ message: expect.stringContaining("timed out") });
+    expect(await first).toMatchObject({ message: expect.stringContaining("in time") });
     expect(request).toHaveBeenCalledTimes(1);
     expect(secondSettled).toHaveBeenCalledOnce();
-    expect(await second).toMatchObject({ message: expect.stringContaining("timed out") });
+    expect(await second).toMatchObject({ message: expect.stringContaining("in time") });
   });
 });

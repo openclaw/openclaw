@@ -8,6 +8,7 @@ import {
   readRuntimePlacementTimings,
   resolveRuntimePlacementSeconds,
 } from "./ci-test-timings.mts";
+import { groupBy } from "./group-by.mts";
 import { isStripeEligibleTestFile, listTrackedTestFiles } from "./list-test-files.mts";
 import type { VitestPretestBuildMode } from "./vitest-build-prerequisites.mts";
 import {
@@ -95,7 +96,6 @@ export function estimateSerialCommandSeconds(
           ) ?? 0) * scale;
     seconds += Math.max(fullSeconds * fraction, runtimeSeconds);
   }
-  // A file occupies one fork even when siblings share the two-worker budget.
   return Math.max(
     seconds / Math.max(1, Math.min(2, files.length)),
     commandFileSecondsFloor(files, runnerBackend),
@@ -115,8 +115,6 @@ export function estimateLegacyCommandStripeSeconds(
   );
 }
 
-// Admission uses the hosted/retry allocation. Reprice only the test portion
-// after placement; an indivisible file and a direct parallel sample remain floors.
 export function estimateCommandWorkerSeconds(
   group: CommandGroup & { timing_key?: string },
   fallbackSeconds: number,
@@ -141,8 +139,6 @@ export function estimateCommandWorkerSeconds(
   };
 }
 
-// Keep the split corpus with its measured parent; independent SQLite siblings
-// retain their existing sessions/cron timing owner.
 const doctorSessionSqliteCorpusFiles = new Set([
   "doctor-session-sqlite.test.ts",
   "doctor-session-sqlite.compaction.test.ts",
@@ -256,17 +252,13 @@ export function getCommandFilesByOwner(): Map<string, string[]> {
   }
   const excludedTests = new Set([...commandsLightTestFiles, ...databaseWorkerCoreTestFiles]);
   const unitFastFiles = new Set(getUnitFastTestFiles());
-  const groups = new Map<string, string[]>();
-  for (const file of listTrackedTestFiles("src/commands")) {
-    if (excludedTests.has(file) || !isStripeEligibleTestFile(file, unitFastFiles)) {
-      continue;
-    }
-    const shardName = resolveCommandShardName(file);
-    groups.set(shardName, [...(groups.get(shardName) ?? []), file]);
-  }
-
-  commandFilesByOwner = groups;
-  return groups;
+  commandFilesByOwner = groupBy(
+    listTrackedTestFiles("src/commands").filter(
+      (file) => !excludedTests.has(file) && isStripeEligibleTestFile(file, unitFastFiles),
+    ),
+    resolveCommandShardName,
+  );
+  return commandFilesByOwner;
 }
 
 export function createAgenticCommandSplitShards(

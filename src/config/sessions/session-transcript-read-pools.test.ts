@@ -4,8 +4,14 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../../infra/sqlite-database-admission-turn.js";
+import * as readAdmission from "../../state/agent-database-admission.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
+import {
+  invalidateOpenClawAgentDatabaseValidation,
+  setOpenClawAgentDatabaseValidation,
+} from "../../state/openclaw-agent-db-validation-cache.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
@@ -13,6 +19,8 @@ import {
   type OpenClawTestState,
   withOpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { replaceSessionEntrySync } from "./session-accessor.js";
+import { withTranscriptDatabase } from "./session-transcript-fixture.test-support.js";
 import { createSessionTranscriptReadPool } from "./session-transcript-read-worker-runtime.js";
 import type { SessionSqliteTargetWorkerInput } from "./session-transcript-worker-read.types.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -44,7 +52,6 @@ async function withReaders(
       const retained = new Set(workers());
       posts.mockRestore();
       await closeOpenClawStateDatabaseAsync();
-      // Also release workers on the regression's failing path.
       await Promise.all(
         [...retained]
           .filter((worker) => worker.threadId !== -1)
@@ -97,7 +104,6 @@ it.each(["exact", "family", "alias", "history-reuse", "history-first"] as const)
       await closeOpenClawAgentDatabaseByPathAsync(closingPath);
       expect(first!.threadId).toBe(-1);
 
-      // Closing an unrelated database must not retire this pool's replacement worker.
       await read(otherPath);
       const replacement = workers().at(-1)!;
       await closeOpenClawAgentDatabaseByPathAsync(closingPath);
@@ -112,27 +118,66 @@ it.each(["exact", "family", "alias", "history-reuse", "history-first"] as const)
 it("revokes a foreground read waiting for database admission before it can reopen the store", async () => {
   await withReaders(async (state, read) => {
     const storePath = path.join(state.stateDir, "pending.sqlite");
-    const started = createDeferred();
-    const release = createDeferred();
-    const preceding = runWithSqliteDatabaseAdmissionTurn([storePath], async () => {
-      started.resolve();
-      await release.promise;
-    });
+    const startedGate = createEnteredGate();
+    const preceding = runWithSqliteDatabaseAdmissionTurn([storePath], startedGate.wait);
     let pending: Promise<unknown> | undefined;
     try {
-      await started.promise;
+      await startedGate.entered;
       pending = read(storePath);
       const rejected = expect(pending).rejects.toThrow(
         "Session transcript database read was revoked",
       );
       await closeOpenClawAgentDatabaseByPathAsync(storePath);
-      release.resolve();
+      startedGate.release();
       await preceding;
       await rejected;
     } finally {
-      release.resolve();
+      startedGate.release();
       await preceding;
       await pending?.catch(() => undefined);
+    }
+  });
+});
+
+it("captures renewed physical validation after queued read admission", async () => {
+  await withTranscriptDatabase("renewed-reader", async ({ state, database, scope }) => {
+    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const read = () =>
+      withSessionHistoryWorkerDatabase(
+        { agentId: database.agentId, path: database.path, env: state.env },
+        (owner) => owner.readEntryPresence({ ...scope, databaseAgentId: database.agentId }),
+      );
+    await expect(read()).resolves.toBe(true);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const admit = readAdmission.runWithAgentDatabaseReadAdmissionTurn;
+    let waiting = false;
+    const held = vi
+      .spyOn(readAdmission, "runWithAgentDatabaseReadAdmissionTurn")
+      .mockImplementation(async (paths, operation, families, signal, options) => {
+        if (!waiting) {
+          waiting = true;
+          entered.resolve();
+          await release.promise;
+        }
+        return admit(paths, operation, families, signal, options);
+      });
+    const pending = read();
+    try {
+      await Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw new Error("Read admission was not held");
+        }),
+      ]);
+      invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
+      setOpenClawAgentDatabaseValidation(database);
+      release.resolve();
+      await expect(pending).resolves.toBe(true);
+    } finally {
+      release.resolve();
+      await pending.catch(() => {});
+      held.mockRestore();
     }
   });
 });

@@ -39,8 +39,6 @@ const allowCurrent = (assertCurrent: () => void) => () => {
   return true;
 };
 
-// A V1 translator built against v2026.8.2's closed request schemas. The real
-// transport/manager still commits and answers; only new receipt fields are absent.
 const legacyGateway: GatewayQuestionCall = (method, options, params, extra) => {
   const input = params as Record<string, unknown>;
   const forwarded =
@@ -52,7 +50,6 @@ const legacyGateway: GatewayQuestionCall = (method, options, params, extra) => {
   return callGatewayTool(method, options, forwarded, extra);
 };
 
-// Old wire schemas do not remove the modern host's final-dispatch obligation.
 const legacyDispatcher: AgentQuestionDispatcher = {
   version: 2,
   call: ({ method, options, params, signal, authority }) =>
@@ -116,6 +113,7 @@ it.each([
           { id, timeoutMs: 60_000, includeResolutionId: true },
         ) as Promise<QuestionWaitAnswerResult>;
         const answerOutcome = answer.catch(() => undefined);
+        const readback = vi.spyOn(answer, "catch");
         claim.setAnswer(answer);
         await fixture.waitStarted;
         const abandoned = vi.fn();
@@ -134,22 +132,20 @@ it.each([
         const nativeSteer = vi.fn(async () => {
           throw new Error("unexpected ordinary steering of an answered question");
         });
-        const subscribe = vi.fn(() => () => {});
-        const queue = async (
+        const queue = (
           message: string,
           options: QueueOptions,
           assertCurrent: () => void,
           kind: "run" | "source-bound",
-        ) => {
-          return await steerActiveSessionWithOptionalDeliveryWait(
-            { steer: nativeSteer, subscribe },
+        ) =>
+          steerActiveSessionWithOptionalDeliveryWait(
+            { steer: nativeSteer, subscribe: vi.fn(() => () => {}) },
             message,
             options,
             key,
             allowCurrent(assertCurrent),
             { kind, assertCurrent },
           );
-        };
         operation.attachBackend({
           kind: entrypoint === "reply" ? "cli" : "embedded",
           runId: "accepted-backing-work",
@@ -236,8 +232,6 @@ it.each([
               sourceSettled = true;
             };
             void captureSessionControllerSourceSettlement(input).then(markSettled, markSettled);
-            // The RPC has committed, but its exact receipt/readback still owns
-            // input custody. Dispatch teardown must not manufacture settlement.
             retireSessionControllerInput(input);
             await Promise.resolve();
             await Promise.resolve();
@@ -256,9 +250,9 @@ it.each([
           expect(operation).toMatchObject({ phase: "running", result: null });
           expect(cancel).not.toHaveBeenCalled();
           if (mode === "delayed-receipt") {
-            await new Promise<void>((resolve) => {
-              setTimeout(resolve, 1_200);
-            });
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            await vi.waitUntil(() => readback.mock.calls.length > 0);
+            await vi.advanceTimersByTimeAsync(1_200);
             expect(done).toBe(false);
             await expectPendingQuestionAnswerClaimable(key, false);
             expect(followup).not.toHaveBeenCalled();
@@ -271,7 +265,6 @@ it.each([
           }
           const result = await adoption;
           await answerOutcome;
-          // Observe drainage without waiting for the replay a correct owner forbids.
           await vi.waitFor(() => expect(getExistingFollowupQueue(key)).toBeUndefined());
           expect.soft(followup).not.toHaveBeenCalled();
           expect.soft(cancel).not.toHaveBeenCalled();
@@ -287,7 +280,9 @@ it.each([
           } else {
             expect.soft(result).toMatchObject({
               isError: true,
-              text: expect.stringContaining("confirmation was lost"),
+              text: expect.stringContaining(
+                "It was not sent again; check the conversation before retrying.",
+              ),
             });
             expect
               .soft(state.admission)
@@ -309,8 +304,9 @@ it.each([
           }
           await answerOutcome;
           await adoption.catch(() => undefined);
+          vi.useRealTimers();
           claim.dispose();
-          clearSessionQueues([key]);
+          clearSessionQueues([key], "reset");
           if (hidden) {
             clearAgentRunContext("accepted-backing-work");
           }

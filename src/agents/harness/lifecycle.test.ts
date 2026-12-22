@@ -1,10 +1,10 @@
-// Verifies harness lifecycle capability checks, diagnostics, and trace scoping.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
 import {
   resetDiagnosticEventsForTest,
+  waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import {
@@ -33,7 +33,6 @@ import {
   createFinalAssistant,
   createFinalizationParams,
   createLifecycleHarness,
-  flushDiagnosticEvents,
 } from "./lifecycle.test-support.js";
 import { EmptySettledTurnFinalizationError } from "./settled-turn-finalization-outcome.js";
 import type { AgentHarness, AgentHarnessAttemptResult } from "./types.js";
@@ -63,7 +62,6 @@ describe("AgentHarness lifecycle runner", () => {
         label: id,
         supports: () => ({ supported: true, priority: 100 }),
         runAttempt: async () => {
-          // Native transports can notify from an unrelated async scope.
           runWithDiagnosticTraceContext(undefined, () => {
             emit({ ...preamble, phase: "update" });
             emit({ ...preamble, phase: "end" }, "another-run");
@@ -78,7 +76,7 @@ describe("AgentHarness lifecycle runner", () => {
           runAgentHarnessLifecycleAttempt(harness, params),
         );
         emit({ ...preamble, itemId: "after-completion", phase: "end" });
-        await flushDiagnosticEvents();
+        await waitForDiagnosticEventsDrained();
         expect(diagnostics.events).toHaveLength(1);
         const captured = diagnostics.events[0];
         expect(captured?.event).toMatchObject({
@@ -136,7 +134,7 @@ describe("AgentHarness lifecycle runner", () => {
           ),
         ).rejects.toThrow("failed turn");
         emit("after-error");
-        await flushDiagnosticEvents();
+        await waitForDiagnosticEventsDrained();
         expect(diagnostics.events).toHaveLength(1);
       } finally {
         diagnostics.unsubscribe();
@@ -224,7 +222,7 @@ describe("AgentHarness lifecycle runner", () => {
     const result = await runAgentHarnessLifecycleFinalization(harness, params, async () => ({
       assistant: createFinalAssistant(),
     }));
-    await flushDiagnosticEvents();
+    await waitForDiagnosticEventsDrained();
     diagnostics.unsubscribe();
 
     expect(result.outcome).toBe("answered");
@@ -247,7 +245,7 @@ describe("AgentHarness lifecycle runner", () => {
       assistant: emptyAssistant,
       usage: { input: 1, output: 0, total: 1 },
     }));
-    await flushDiagnosticEvents();
+    await waitForDiagnosticEventsDrained();
     diagnostics.unsubscribe();
 
     expect(result).toMatchObject({
@@ -275,7 +273,7 @@ describe("AgentHarness lifecycle runner", () => {
         throw new EmptySettledTurnFinalizationError(result);
       }),
     ).resolves.toMatchObject({ outcome: "empty", result });
-    await flushDiagnosticEvents();
+    await waitForDiagnosticEventsDrained();
     diagnostics.unsubscribe();
 
     expect(diagnostics.events.map(({ event }) => event.type)).toEqual([
@@ -294,7 +292,7 @@ describe("AgentHarness lifecycle runner", () => {
         toolMetas: [],
       })),
     ).rejects.toThrow("unsupported result field: toolMetas");
-    await flushDiagnosticEvents();
+    await waitForDiagnosticEventsDrained();
     diagnostics.unsubscribe();
 
     const error = diagnostics.events[1]?.event as
@@ -344,13 +342,11 @@ describe("AgentHarness lifecycle runner", () => {
     const diagnostics = captureDiagnosticEvents();
     try {
       await runAgentHarnessLifecycleAttempt(harness, params);
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
 
-    // Harness diagnostics are internal lifecycle facts, so metadata must stay
-    // trusted while the payload preserves enough fields for downstream traces.
     expect(diagnostics.events.map(({ event }) => event.type)).toEqual([
       "harness.run.started",
       "harness.run.completed",
@@ -370,6 +366,7 @@ describe("AgentHarness lifecycle runner", () => {
     expect(completedEvent?.harnessId).toBe("codex");
     expect(completedEvent?.pluginId).toBe("codex-plugin");
     expect(completedEvent?.outcome).toBe("completed");
+    expect(completedEvent).not.toHaveProperty("errorCategory");
     expect(completedEvent?.resultClassification).toBe("reasoning-only");
     expect(completedEvent?.yieldDetected).toBe(true);
     expect(completedEvent?.itemLifecycle).toEqual({
@@ -396,7 +393,7 @@ describe("AgentHarness lifecycle runner", () => {
     const diagnostics = captureDiagnosticEvents();
     try {
       await runAgentHarnessLifecycleAttempt(harness, params);
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -405,6 +402,7 @@ describe("AgentHarness lifecycle runner", () => {
       type: "harness.run.completed",
       outcome: "timed_out",
     });
+    expect(diagnostics.events[1]?.event).not.toHaveProperty("errorCategory");
   });
 
   it("reports failed terminals with falsy errors as errors", async () => {
@@ -418,7 +416,7 @@ describe("AgentHarness lifecycle runner", () => {
     const diagnostics = captureDiagnosticEvents();
     try {
       await runAgentHarnessLifecycleAttempt(harness, params);
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -426,6 +424,7 @@ describe("AgentHarness lifecycle runner", () => {
     expect(diagnostics.events[1]?.event).toMatchObject({
       type: "harness.run.completed",
       outcome: "error",
+      errorCategory: "string",
     });
   });
 
@@ -464,7 +463,7 @@ describe("AgentHarness lifecycle runner", () => {
       attemptResult = await runWithDiagnosticTraceContext(harnessTrace, () =>
         runAgentHarnessLifecycleAttempt(harness, params),
       );
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -517,7 +516,7 @@ describe("AgentHarness lifecycle runner", () => {
       await runWithDiagnosticTraceContext(harnessTrace, () =>
         runAgentHarnessLifecycleAttempt(harness, params),
       );
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -527,7 +526,9 @@ describe("AgentHarness lifecycle runner", () => {
       "harness.run.completed",
     ]);
     for (const { event, privateData } of diagnostics.events) {
+      expect(event).toMatchObject({ errorCategory: "Error" });
       expect(event).not.toHaveProperty("error");
+      expect(event).not.toHaveProperty("errorMessage");
       expect(privateData.errorMessage).toBe("provider stream failed");
     }
   });
@@ -545,12 +546,14 @@ describe("AgentHarness lifecycle runner", () => {
       },
     } as EmbeddedRunAttemptResult;
     const harness = createLifecycleHarness({ runAttempt: async () => result });
-    const diagnostics = captureDiagnosticEvents((event) => event.type === "run.completed");
+    const diagnostics = captureDiagnosticEvents(
+      (event) => event.type === "run.completed" || event.type === "harness.run.completed",
+    );
     try {
       await runWithDiagnosticTraceContext(harnessTrace, () =>
         runAgentHarnessLifecycleAttempt(harness, params),
       );
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }
@@ -565,6 +568,11 @@ describe("AgentHarness lifecycle runner", () => {
     expect(completed?.outcome).toBe("blocked");
     expect(completed?.blockedBy).toBe("before_agent_run");
     expect(completed?.errorCategory).toBeUndefined();
+    expect(diagnostics.events[1]?.event).toMatchObject({
+      type: "harness.run.completed",
+      outcome: "error",
+      errorCategory: "hook_block",
+    });
   });
 
   it("classifies the shipped legacy result before normalizing its terminal", async () => {

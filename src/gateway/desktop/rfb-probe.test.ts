@@ -236,20 +236,18 @@ describe("retained RFB connection", () => {
     const callbacks: Array<Error | null> = [];
     stream.write(first, (error) => callbacks.push(error ?? null));
     stream.write(last, (error) => callbacks.push(error ?? null));
-    // Keep the first native write pending and the second queued in the wrapper
-    // when FIN arrives. The same owner must drain both before ending TCP writes.
     expect(stream.writableLength).toBe(first.length + last.length);
     if (ending === "owner-abort") {
-      controller.abort(new Error("desktop owner stopped"));
-      await expect(settled).rejects.toThrow("desktop owner stopped");
-      await vi.waitFor(() => expect(callbacks).toEqual([expect.any(Error), expect.any(Error)]));
+      const cause = new Error("desktop owner stopped");
+      controller.abort(cause);
+      await expect(settled).rejects.toBe(cause);
+      expect(callbacks).toEqual([expect.any(Error), expect.any(Error)]);
       expect(stream.destroyed).toBe(true);
       return;
     }
     peer.end(response);
     await vi.waitFor(() => expect(stream.writableEnded).toBe(true));
     peer.resume();
-    // Even after the peer closes, its terminal response survives until the paused reader drains.
     await peerClosed.promise;
     expect(stream).toMatchObject({ destroyed: false, writableEnded: true });
     const output: Buffer[] = [];
@@ -261,7 +259,7 @@ describe("retained RFB connection", () => {
     expect(Buffer.concat(output)).toEqual(response);
     expect(callbacks).toEqual([null, null]);
     await vi.waitFor(() => expect(receivedBytes).toBe(first.length + last.length));
-    expect(Buffer.concat(received)).toEqual(Buffer.concat([first, last]));
+    expect(Buffer.concat(received).equals(Buffer.concat([first, last])), "queued bytes").toBe(true);
   });
 
   it.each(["", "final-pre-attach-response"])(

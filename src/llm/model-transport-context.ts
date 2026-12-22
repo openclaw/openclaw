@@ -6,10 +6,12 @@ type ModelTransportContext = {
   requestId: string;
   priority?: "interactive" | "background";
   onRateLimitWait?: (retryAt: number) => () => void;
+  maxRetryDelayMs?: number;
+  timeoutMs?: number;
 };
 
 const modelTransportContext = new AsyncContext<ModelTransportContext>(
-  Symbol("modelTransportContext"),
+  Symbol.for("openclaw.modelTransportContext"),
 );
 
 export function withModelTransportContext<T>(context: ModelTransportContext, run: () => T): T {

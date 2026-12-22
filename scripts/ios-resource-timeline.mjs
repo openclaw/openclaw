@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import childProcess from "node:child_process";
 import {
   appendFileSync,
   mkdirSync,
@@ -182,15 +182,12 @@ const roles = new Set([
   "OpenClawUITests-Runner",
 ]);
 
-/** Callers supply fixed phase labels, never test names, paths, or application content. */
 export function markIosResourcePhase(label) {
   const file = process.env.OPENCLAW_IOS_RESOURCE_PHASE_PATH;
   if (file) {
     try {
       writeFileSync(file, phases.has(label) ? label : "other");
-    } catch {
-      /* Optional diagnostics. */
-    }
+    } catch {}
   }
 }
 
@@ -209,11 +206,14 @@ function delta(current, previous) {
 
 function processRows(output, previous, elapsedMs) {
   const rows = output.split("\n").flatMap((line) => {
-    const match = /^\s*(\d+)\s+(\d+)\s+([\d:.-]+)\s+(\d+)\s+([A-Za-z+<>=-]+)\s+(.+)$/u.exec(line);
+    const match =
+      /^\s*(\d+)\s+(\d+)\s+([\d:.-]+)\s+(\d+)\s+([A-Za-z+<>=-]+)\s+(\d+(?:\.\d+)?)\s+(.+)$/u.exec(
+        line,
+      );
     if (!match) {
       return [];
     }
-    const [, pid, ppid, time, rss, state, command] = match;
+    const [, pid, ppid, time, rss, state, recent, command] = match;
     const [day, clock] = time.includes("-") ? time.split("-") : ["0", time];
     const cpuMs =
       (Number(day) * 86_400 + clock.split(":").reduce((s, n) => s * 60 + Number(n), 0)) * 1_000;
@@ -235,8 +235,6 @@ function processRows(output, previous, elapsedMs) {
           : /^\/(?:System\/Library|usr\/(?:bin|sbin|libexec)|bin|sbin)\//u.test(executable)
             ? "host-system"
             : "other";
-    // Only installed Apple runtime system paths may contribute an otherwise unknown name.
-    // Device data, apps, and container paths retain the fixed-role privacy boundary.
     const runtimeSystemPath =
       /^(?:\/Library\/Developer\/CoreSimulator\/Volumes\/[^/]+|\/private\/var\/run\/com\.apple\.security\.cryptexd\/mnt\/com\.apple\.(?:iPhoneOS|watchOS)\.SimulatorRuntime-[^/]+)\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/[^/]+\.simruntime\/Contents\/Resources\/RuntimeRoot\/(?:System\/Library|usr\/(?:bin|sbin|libexec))\//u.test(
         executable,
@@ -254,6 +252,7 @@ function processRows(output, previous, elapsedMs) {
         rssBytes: Number(rss) * 1024,
         cpuMs,
         cpuDeltaMs,
+        cpuRecentPercent: Number(recent),
         cpuPercent:
           cpuDeltaMs === null ? null : Math.round((cpuDeltaMs / elapsedMs) * 10_000) / 100,
       },
@@ -276,8 +275,10 @@ function processSummary(rows) {
       count: 0,
       cpuObservedCount: 0,
       cpuDeltaMs: 0,
+      cpuRecentPercent: 0,
     };
     group.count += 1;
+    group.cpuRecentPercent += row.cpuRecentPercent;
     if (row.cpuDeltaMs !== null) {
       group.cpuObservedCount += 1;
       group.cpuDeltaMs += row.cpuDeltaMs;
@@ -288,8 +289,7 @@ function processSummary(rows) {
     count: rows.length,
     runnableCount: rows.filter((row) => row.state.startsWith("R")).length,
     uninterruptibleCount: rows.filter((row) => row.state.startsWith("U")).length,
-    // All observed rows contribute, including those outside the top-process display.
-    groups: [...groups.values()].toSorted((a, b) => b.cpuDeltaMs - a.cpuDeltaMs),
+    groups: [...groups.values()].toSorted((a, b) => b.cpuRecentPercent - a.cpuRecentPercent),
   };
 }
 
@@ -356,7 +356,8 @@ function startTimeline(output) {
     unavailableProbes = 0,
     outputLimitReached = false;
   let probeStatus = {};
-  let timer, pending;
+  let timer;
+  const pending = new Map();
   const started = performance.now();
   const cpuStart = process.cpuUsage();
   let previousCpu = cpuTimes(),
@@ -366,7 +367,6 @@ function startTimeline(output) {
   let previousAt = started;
   let previousProcessAt = started;
   let nextProcessAt = started;
-  let processSamplingStopped = false;
   const phase = () => {
     try {
       const value = readFileSync(phaseFile, "utf8").trim();
@@ -386,7 +386,6 @@ function startTimeline(output) {
   });
   const emit = (record) => {
     const line = `${JSON.stringify(record)}\n`;
-    // Keep room for the final workload outcome if a long run fills the sample budget.
     const budget = record.type === "end" ? maxOutputBytes : maxOutputBytes - 4096;
     if (bytes + Buffer.byteLength(line) > budget) {
       active = false;
@@ -406,37 +405,56 @@ function startTimeline(output) {
         resolve("");
         return;
       }
+      const name = path.basename(command);
+      if (pending.has(name)) {
+        probeStatus[name] = { wallMs: 0, outcome: "pending-after-timeout" };
+        resolve("");
+        return;
+      }
       const at = performance.now();
-      // Only observation subprocesses are deprioritized; the wrapped workload is unchanged.
-      pending = execFile(
+      let settled = false;
+      const observation = { child: undefined, deadline: undefined };
+      const finish = (outcome, stdout = "") => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(observation.deadline);
+        const wallMs = performance.now() - at;
+        commandWallMs += wallMs;
+        probeStatus[name] = { wallMs: Math.round(wallMs), outcome };
+        if (outcome !== "ok") {
+          unavailableProbes += 1;
+        }
+        resolve(outcome === "ok" ? stdout : "");
+      };
+      pending.set(name, observation);
+      observation.child = childProcess.execFile(
         "/usr/bin/nice",
         ["-n", "10", command, ...args],
         {
-          timeout: 2_000,
           killSignal: "SIGKILL",
           maxBuffer: 256 * 1024,
           env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" },
         },
         (error, stdout) => {
-          pending = undefined;
-          const wallMs = performance.now() - at;
-          commandWallMs += wallMs;
-          probeStatus[path.basename(command)] = {
-            wallMs: Math.round(wallMs),
-            outcome: !error
+          pending.delete(name);
+          finish(
+            !error
               ? "ok"
               : error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
                 ? "output-limit"
                 : error.killed
                   ? "timeout"
                   : "unavailable",
-          };
-          if (error) {
-            unavailableProbes += 1;
-          }
-          resolve(error ? "" : stdout);
+            stdout,
+          );
         },
       );
+      observation.deadline = setTimeout(() => {
+        finish("timeout");
+        observation.child.kill("SIGKILL");
+      }, 2_000);
     });
   async function sample() {
     const at = performance.now();
@@ -448,21 +466,19 @@ function startTimeline(output) {
     const diskRows = disks(await probe("/usr/sbin/iostat", ["-Id"]));
     let rows = [];
     let processIntervalMs = null;
-    if (processSamplingStopped) {
-      probeStatus.ps = { wallMs: 0, outcome: "disabled-after-timeout" };
-    } else if (performance.now() < nextProcessAt) {
+    if (performance.now() < nextProcessAt) {
       probeStatus.ps = { wallMs: 0, outcome: "not-due" };
     } else {
-      const processOutput = await probe("/bin/ps", ["-axo", "pid=,ppid=,time=,rss=,state=,comm="]);
-      // Intentional skips retain the CPU baseline; earlier probes may delay the next observation.
+      const processOutput = await probe("/bin/ps", [
+        "-axo",
+        "pid=,ppid=,time=,rss=,state=,%cpu=,comm=",
+      ]);
       const processAt = performance.now();
       processIntervalMs = previousProcesses.size ? Math.round(processAt - previousProcessAt) : null;
       rows = processRows(processOutput, previousProcesses, processAt - previousProcessAt);
       previousProcessAt = processAt;
       previousProcesses = new Map(rows.map((row) => [row.pid, row.cpuMs]));
       nextProcessAt = processAt + processSampleIntervalMs;
-      // Under contention, ps termination can itself stall. Do not keep adding process scans.
-      processSamplingStopped = probeStatus.ps?.outcome === "timeout";
     }
     if (!active) {
       return;
@@ -472,7 +488,7 @@ function startTimeline(output) {
       Object.keys(cpu).map((key) => [key, delta(cpu[key], previousCpu[key])]),
     );
     const total = Object.values(cpuDeltas).reduce((sum, n) => sum + n, 0);
-    const topCpu = rows.toSorted((a, b) => (b.cpuDeltaMs ?? 0) - (a.cpuDeltaMs ?? 0)).slice(0, 6);
+    const topCpu = rows.toSorted((a, b) => b.cpuRecentPercent - a.cpuRecentPercent).slice(0, 6);
     const topMemory = rows.toSorted((a, b) => b.rssBytes - a.rssBytes).slice(0, 6);
     const selected = [...new Map([...topCpu, ...topMemory].map((row) => [row.pid, row])).values()];
     samples += 1;
@@ -526,7 +542,6 @@ function startTimeline(output) {
     previousCpu = cpu;
     previousMemory = vm;
     previousDisks = new Map(diskRows.map((disk) => [disk.device, disk]));
-    // Delayed collection skips missed slots; there is never a catch-up queue.
     if (active) {
       timer = setTimeout(collect, intervalMs);
     }
@@ -556,8 +571,10 @@ function startTimeline(output) {
     stop(code, signal) {
       active = false;
       clearTimeout(timer);
-      pending?.kill("SIGKILL");
-      // Do not await native probes at workload completion, even if the host is overloaded.
+      for (const observation of pending.values()) {
+        clearTimeout(observation.deadline);
+        observation.child.kill("SIGKILL");
+      }
       emit({
         type: "end",
         at: new Date().toISOString(),
@@ -569,9 +586,7 @@ function startTimeline(output) {
       });
       try {
         rmSync(phaseDir, { recursive: true, force: true });
-      } catch {
-        /* Optional diagnostics. */
-      }
+      } catch {}
     },
   };
 }
@@ -589,9 +604,7 @@ function main() {
   if (process.env.OPENCLAW_IOS_RESOURCE_DIAGNOSTICS !== "0") {
     try {
       timeline = startTimeline(output);
-    } catch {
-      /* Diagnostics must not prevent a workload. */
-    }
+    } catch {}
     if (!timeline) {
       process.stderr.write(
         "[ios-resource-timeline] Diagnostics unavailable; continuing workload.\n",
@@ -603,7 +616,7 @@ function main() {
   if (timeline) {
     env.OPENCLAW_IOS_RESOURCE_PHASE_PATH = timeline.phaseFile;
   }
-  const child = spawn(command, args, {
+  const child = childProcess.spawn(command, args, {
     stdio: "inherit",
     env,
     detached: process.platform !== "win32",
@@ -616,9 +629,7 @@ function main() {
         }
         try {
           process.kill(process.platform === "win32" ? child.pid : -child.pid, signal);
-        } catch {
-          /* Child already exited. */
-        }
+        } catch {}
       };
       process.on(signal, handler);
       return [signal, handler];

@@ -8,16 +8,15 @@ title: "Users"
 
 # `openclaw users`
 
-Manage durable Gateway profiles through the Gateway RPC API. These profiles
-identify people; they are separate from the CLI's `--profile` option, which
-selects an isolated OpenClaw configuration and state directory.
+Manage the people known to a Gateway. These profiles are not the CLI's `--profile`
+option, which selects a separate OpenClaw configuration.
 
-## Common options
-
-- `--url <url>`: Gateway WebSocket URL; defaults to `gateway.remote.url` when configured.
-- `--token <token>`: Gateway token, if required.
-- `--timeout <ms>`: RPC timeout in milliseconds; defaults to `10000`.
-- `--json`: Print the Gateway result as JSON.
+| Flag              | Default                              | Description                       |
+| ----------------- | ------------------------------------ | --------------------------------- |
+| `--url <url>`     | `gateway.remote.url` when configured | Gateway WebSocket URL.            |
+| `--token <token>` | none                                 | Gateway token, if required.       |
+| `--timeout <ms>`  | `10000`                              | RPC timeout.                      |
+| `--json`          | off                                  | Print the Gateway result as JSON. |
 
 Place these options after the subcommand.
 
@@ -25,11 +24,9 @@ Place these options after the subcommand.
 
 ```bash
 openclaw users list
-openclaw users list --json
 ```
 
-Requires `operator.read`. Human output lists each profile's ID, display name, and
-email aliases. Use the durable IDs when linking or merging profiles.
+Requires `operator.read`. Shows each profile's ID, display name, and email aliases.
 
 ## Link an email alias
 
@@ -37,33 +34,32 @@ email aliases. Use the durable IDs when linking or merging profiles.
 openclaw users link-email person@example.com --to <profile-id>
 ```
 
-Requires `operator.admin`. Calls `users.linkEmail` to move one email alias to the
-target profile. If the previous profile loses its last email, it merges into the
-target. Otherwise, it remains a separate profile with its other aliases.
+Requires `operator.admin`. Moves the email to the target profile. If the previous
+profile has no other email, it is merged into the target.
 
 ## Merge duplicate profiles
 
 ```bash
 openclaw users merge <source-profile-id> --into <target-profile-id>
-openclaw users merge <source-profile-id> --into <target-profile-id> --json
 ```
 
-Requires `operator.admin`. Calls `users.merge` with `sourceProfileId` and
-`targetProfileId`. Use this when both profiles belong to the same person and the
-whole source profile should retire, including when it has no email aliases.
+Requires `operator.admin`. Use this when both profiles belong to the same person.
+The source profile is retired. The target keeps its own role, name, and conflicting
+settings, and receives the source's logins, channel links, and personal accounts.
 
-The target must be an existing, unmerged profile distinct from the source.
-The shared **Owner** profile cannot be merged in either direction. Repeating an
-already completed merge into the same target succeeds. If the source points to
-another survivor, the command fails and names that current profile.
+JSON returns the surviving `profile` and `movedAliasKinds` (`email`, `provider`,
+`channel`).
 
-Human output names the survivor and retired ID. JSON returns `profile`, the
-surviving profile, and `movedAliasKinds`, the alias categories actually moved:
-`email`, `provider`, or `channel`. An unchanged repeat returns an empty list.
+- If the source was already merged into another profile, the command fails and names
+  that profile.
+- The shared **Owner** profile cannot be merged. On a single-user Gateway, signing in
+  with a personal identity such as Tailscale Serve creates a separate profile next to
+  **Owner**. It cannot be deleted or merged into **Owner**.
 
-The survivor keeps its role, display name, primary identity, and conflicting
-preferences and account choices. Logins, channel links, and personal accounts
-follow the survivor under the existing merge rules. History keeps its original
-attribution; previously captured authority for the retired profile does not
-transfer. See [Merging duplicate profiles](/concepts/user-model#merging-duplicate-profiles)
-for transfer rules and personal `USER.md` handling.
+See [Merging duplicate profiles](/concepts/user-model#merging-duplicate-profiles) for
+what moves, including personal `USER.md` files.
+
+## Related
+
+- [CLI reference](/cli)
+- [User model](/concepts/user-model)

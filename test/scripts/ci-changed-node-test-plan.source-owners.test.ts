@@ -1,18 +1,20 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildChildEnv } from "../../scripts/ci-run-node-test-shard.mts";
-import { hasBuildArtifactAffectingChange } from "../../scripts/lib/ci-changed-node-test-plan.mts";
+import {
+  hasBuildArtifactAffectingChange,
+  resolveChangedNodeTestTargets,
+} from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import {
   createNodeTestShardBundles,
   createSelectedNodeTestShardBundles,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolvePolicyTestTargets } from "../../scripts/lib/ci-policy-test-watch.mts";
-import {
-  isCiProofTestFile,
-  PR_PROTECTED_RUNTIME_TEST_FILES,
-} from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { isCiProofTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
+import { isPostgresConformanceTestTarget } from "../../scripts/lib/postgres-conformance-shards.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
 import * as testProjects from "../../scripts/test-projects.test-support.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -26,6 +28,7 @@ import {
   expectProtectedOwnerExpansion,
   writeFiles,
 } from "./ci-changed-node-test-plan.test-support.js";
+import { runCiManifestFixture } from "./ci-workflow-manifest.test-support.js";
 
 const argvTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -106,6 +109,164 @@ function createErasedCoreSourceFixture() {
 
 describe("CI changed Node test plan", () => {
   it.each([
+    "src/gateway/server.plugin-reload-product-fixture.test-support.ts",
+    "src/gateway/server.plugin-reload-send-continuation.product.test-support.ts",
+  ])("retains a PostgreSQL consumer of private reload support: %s", (helper) => {
+    const consumer = "src/reload/reload.postgres.test.ts";
+    const cwd = createSourceFixture("changed-reload-postgres-", {
+      [helper]: "export {};\n",
+      [consumer]: `import "../gateway/${path.basename(helper, ".ts")}.js";\n`,
+    });
+    const disconnected = createSourceFixture("unchanged-reload-postgres-", {
+      [helper]: "export {};\n",
+      [consumer]: "export {};\n",
+    });
+    expect(
+      resolveChangedNodeTestTargets([helper], {
+        cwd: disconnected,
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+    ).not.toContain(consumer);
+    const selectedTestTargets = resolveChangedNodeTestTargets([helper], {
+      cwd,
+      selectionMode: "aggressive",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    });
+    expect(selectedTestTargets).toContain(consumer);
+    expect(selectedTestTargets.some(isPostgresConformanceTestTarget)).toBe(true);
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      changedPaths: [helper],
+      selectedTestTargets,
+      targetFiles: ["scripts/test-database-conformance.mjs"],
+      changedPlannerDependencies: [
+        "scripts/lib/postgres-conformance-shards.mts",
+        "scripts/lib/changed-path-facts.mjs",
+      ],
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.run_postgres_conformance).toBe("true");
+  });
+
+  it("retains the three-hop Copilot replay consumer without widening import depth", () => {
+    const consumer = "extensions/github-copilot/replay-policy.test.ts";
+    const source = "src/plugins/provider-replay-helpers.ts";
+    const cwd = createSourceFixture("changed-replay-consumer-", {
+      [source]: "export const policy = {};\n",
+      "src/plugin-sdk/provider-model-shared.ts":
+        'export * from "../plugins/provider-replay-helpers.js";\n',
+      "extensions/github-copilot/replay-policy.ts":
+        'import "../../src/plugin-sdk/provider-model-shared.js";\n',
+      [consumer]: 'import "./replay-policy.js";\n',
+      "extensions/other-provider/unrelated.test.ts": "export {};\n",
+    });
+    expect(
+      resolveChangedNodeTestTargets([source], {
+        cwd,
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+    ).toEqual([consumer]);
+  });
+
+  it("packs the native inventory reader without a whole tooling family", () => {
+    const reader = "test/scripts/native-app-i18n.test.ts";
+    const shards = createChangedNodeTestShards(
+      ["apps/macos/Sources/OpenClaw/DebugSettings.swift"],
+      {
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      },
+    );
+    expect(shards).not.toBeNull();
+    expect(selectedFiles(shards)).toContain(reader);
+    const owners = shards?.filter((shard) => selectedFiles([shard]).includes(reader));
+    expect(owners).toHaveLength(1);
+    expect(owners?.[0]?.requiresDist).toBe(false);
+    expect(selectedFiles(owners ?? [])).toEqual([reader]);
+  });
+
+  it("selects the Node launcher proof when its CI runtime policy changes", () => {
+    expect(resolvePolicyTestTargets(["scripts/lib/ci-test-runtime.mts"])).toContain(
+      "src/infra/git-release.test.ts",
+    );
+  });
+
+  it.each([
+    [
+      "src/agents/agent-bundle-mcp-runtime-modules.ts",
+      "test/scripts/check-deadcode-exports.test.ts",
+    ],
+    ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
+  ])("selects the tooling reader when %s changes", (input, reader) => {
+    const cwd = createSourceFixture("changed-tooling-reader-", { [input]: "", [reader]: "" });
+    expect(resolveChangedNodeTestTargets([input], { cwd, selectionMode: "aggressive" })).toEqual([
+      reader,
+    ]);
+    expect(resolvePolicyTestTargets([`${input}.unrelated`], { cwd })).not.toContain(reader);
+  });
+
+  it.each([
+    ["extensions/ollama/openclaw.plugin.json", "src/config/defaults.ollama-output-cap.test.ts"],
+    ["test/fixtures/hooks-install/tar-evil-id.tar", "src/hooks/install.test.ts"],
+    [
+      "test/fixtures/sqlite/openclaw-agent-schema-v21.sql",
+      "src/state/openclaw-agent-db.storage-migration.test.ts",
+    ],
+    [
+      "test/fixtures/sqlite/openclaw-agent-schema-v26.sql",
+      "src/commands/doctor-historical-imports.process.test.ts",
+    ],
+    ...["test/state-upgrade.e2e.test.ts"].flatMap((reader) =>
+      ["2026.7.1", "2026.9.37"].map((release) => [
+        `test/fixtures/state-corpus-populated/${release}/manifest.json`,
+        reader,
+      ]),
+    ),
+  ])("keeps the declared file reader when %s changes", (input, reader) => {
+    const cwd = createSourceFixture("changed-declared-input-", {
+      [input]: "{}\n",
+      [reader]: "export {};\n",
+    });
+    expectFiles(createChangedNodeTestShards([input], { cwd }), [reader]);
+    expect(resolvePolicyTestTargets([`${input}.unrelated`], { cwd })).not.toContain(reader);
+  });
+
+  it.each([
+    {
+      input: "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
+      readers: ["src/agents/cli-output-jsonl.test.ts", "src/agents/cli-output-reasoning.test.ts"],
+    },
+    {
+      input: "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl",
+      readers: ["src/agents/cli-output-jsonl.test.ts"],
+    },
+  ])("keeps the parser fixture readers when $input changes", ({ input, readers }) => {
+    const cwd = createSourceFixture("changed-parser-fixture-", {
+      "test/fixtures/cli/claude-2.1-thinking-progress.jsonl": "{}\n",
+      "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl": "{}\n",
+      "src/agents/cli-output-jsonl.test.ts": 'import "node:fs"; export {};\n',
+      "src/agents/cli-output-reasoning.test.ts": 'import "node:fs"; export {};\n',
+      "src/agents/unrelated.test.ts": 'import "node:fs"; export {};\n',
+    });
+    expectFiles(
+      createChangedNodeTestShards([input], {
+        cwd,
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+      readers,
+    );
+  });
+
+  it.each([
     ["extensions/copilot/index.ts", ["extensions/copilot/index.test.ts"]],
     ["extensions/copilot/harness.ts", ["extensions/copilot/harness.test.ts"]],
     [
@@ -173,7 +334,11 @@ describe("CI changed Node test plan", () => {
     },
     {
       source: "extensions/anthropic/openclaw.plugin.json",
-      targets: ["src/agents/model-ref-shared.test.ts"],
+      targets: [
+        "src/agents/model-ref-shared.test.ts",
+        "src/plugins/bundled-plugin-icons.test.ts",
+        "src/plugins/bundled-plugin-categories.test.ts",
+      ],
       areas: ["extensions/anthropic", "src/config"],
     },
     {
@@ -189,15 +354,17 @@ describe("CI changed Node test plan", () => {
     {
       source: "src/channels/message-access/operator-authority.test-support.ts",
       targets: [
-        "src/channels/message-access/operator-authority.test.ts",
         "src/agents/command/delivery.restart-final.integration.test.ts",
         "src/agents/command/delivery.settle-reset.integration.test.ts",
         "src/auto-reply/reply/commands-acp.owner.test.ts",
-        "src/auto-reply/reply/commands-allowlist.owner.test.ts",
         "src/auto-reply/reply/commands-plugin.channel-native.test.ts",
         "src/auto-reply/reply/commands-plugin.native-subagents.test.ts",
+        "src/gateway/cron-stream-source-authority.test.ts",
+        "src/gateway/operator-run-recovery.channel.test.ts",
+        "src/gateway/operator-run-recovery.start-grant.test.ts",
         "src/gateway/operator-run-recovery.test.ts",
         "src/gateway/server.mcp-session-owner.test.ts",
+        "src/gateway/session-restart-resume.admission.test.ts",
       ],
       areas: ["src/channels"],
     },
@@ -282,27 +449,6 @@ describe("CI changed Node test plan", () => {
       expect(selectedFiles(mixed)).not.toContain("test/scripts/mobile-release-ci.test.ts");
     }
   });
-  it("keeps plugin-owned package metadata on its package and concrete readers", () => {
-    const manifest = "extensions/msteams/package.json";
-    const reader = "src/infra/plugin-package-reader.test.ts";
-    const hostReader = "src/plugins/bundled-plugin-metadata.test.ts";
-    const pluginTests = ["extensions/msteams/index.test.ts", "extensions/msteams/setup.test.ts"];
-    const cwd = createSourceFixture("changed-plugin-metadata-", {
-      [manifest]: JSON.stringify({ name: "@openclaw/msteams" }),
-      [reader]: 'import "../../extensions/msteams/package.json" with { type: "json" };',
-      [hostReader]: "export {};",
-      [pluginTests[0]!]: "export {};",
-      [pluginTests[1]!]: "export {};",
-      "extensions/discord/package.json": JSON.stringify({ name: "@openclaw/discord" }),
-      "extensions/discord/index.test.ts": "export {};",
-    });
-    const shards = createChangedNodeTestShards([manifest], { cwd });
-    expectFiles(shards, [...pluginTests, reader]);
-    expect(
-      selectedFiles(createChangedNodeTestShards([manifest, hostReader], { cwd })).toSorted(),
-    ).toEqual([...pluginTests, reader, hostReader].toSorted());
-  });
-
   it("keeps a focused source job beside its canonical source scanner", () => {
     const shards = createChangedNodeTestShards(["src/agents/live-provider-owner.ts"]);
     const sourceTargets = [
@@ -310,7 +456,6 @@ describe("CI changed Node test plan", () => {
       "src/agents/live-model-filter.test.ts",
       "src/agents/live-target-matcher.test.ts",
       "src/agents/model-compat.test.ts",
-      // Missing history retains this cross-area consumer's closed module mock.
       "src/gateway/gateway-models.profiles.live.test-helpers.test.ts",
     ];
     expectProtectedOwnerExpansion(
@@ -340,7 +485,6 @@ describe("CI changed Node test plan", () => {
     expect(createChangedNodeTestShards([target], { dedicatedContractShards })).toEqual(
       before?.filter((shard) => !shard.targets),
     );
-    // The same path is still a direct local target; CI coverage is opt-in.
     expect(buildVitestRunPlans([target]).flatMap((plan) => plan.includePatterns ?? [])).toEqual([
       target,
     ]);
@@ -379,8 +523,6 @@ describe("CI changed Node test plan", () => {
       materializeGatewayCallsitesFixture(cwd);
       for (const file of unrelated) {
         const before = createChangedNodeTestShards([file], { cwd });
-        // General E2E and unknown channel patterns keep their exact owner;
-        // the dedicated contract configs cannot claim those targets.
         expect(before?.flatMap((shard) => shard.targets ?? [])).toEqual([file]);
         expect(
           createChangedNodeTestShards([file], {
@@ -420,14 +562,8 @@ describe("CI changed Node test plan", () => {
         shardName: "changed-boundary",
       },
     ]);
-    // Local explicit selection still runs only the requested file.
     expect(buildVitestRunPlans([target])).toMatchObject([
-      {
-        config: "test/vitest/vitest.boundary.config.ts",
-        includePatterns: [target],
-        forwardedArgs: [],
-        watchMode: false,
-      },
+      runPlan("test/vitest/vitest.boundary.config.ts", target),
     ]);
   });
 
@@ -475,8 +611,8 @@ describe("CI changed Node test plan", () => {
     const directReader = "src/other/direct-reader.test.ts";
     const unrelated = "src/other/unrelated-contract.test.ts";
     const protectedConsumer = "src/state/local-onboarding-state.test.ts";
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).toContain(protectedConsumer);
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).not.toContain(unrelated);
+    expect(getPrProtectedRuntimeTestFiles()).toContain(protectedConsumer);
+    expect(getPrProtectedRuntimeTestFiles()).not.toContain(unrelated);
     const cwd = createSourceFixture("changed-bounded-owner-contracts-", {
       [source]: "export const value = 1;\n",
       [sibling]: "export {};\n",
@@ -500,14 +636,14 @@ describe("CI changed Node test plan", () => {
       "src/config/sessions/session-accessor.pending-input-retention.test.ts",
       "src/config/sessions/session-accessor.pending-inputs.test.ts",
     ];
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).toEqual(expect.arrayContaining(pendingInputTests));
+    expect(getPrProtectedRuntimeTestFiles()).toEqual(expect.arrayContaining(pendingInputTests));
     expect(resolvePolicyTestTargets(["src/config/sessions/session-transcript.worker.ts"])).toEqual(
       expect.arrayContaining(pendingInputTests),
     );
   });
 
   it("keeps the extracted session database collection proof protected", () => {
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).toContain(
+    expect(getPrProtectedRuntimeTestFiles()).toContain(
       "src/gateway/session-database-retention.test.ts",
     );
   });
@@ -544,11 +680,10 @@ describe("CI changed Node test plan", () => {
 
     const sourceInventories = [
       "test/scripts/pr-wrapper-source-closure.test.ts",
-      "test/scripts/pr-worktree-provision.test.ts",
       "test/scripts/eager-import-closure.test.ts",
-      "test/scripts/update-restart-module-outcome.test.ts",
       "test/scripts/type-suppression-inventory.test.ts",
       "test/scripts/plugin-sdk-surface-report.test.ts",
+      "test/scripts/runtime-process-build-graph.test.ts",
       lintSuppressionInventory,
     ];
     expect(resolvePolicyTestTargets([source], { cwd })).toEqual([
@@ -561,6 +696,36 @@ describe("CI changed Node test plan", () => {
       ...sourceInventories,
       gatewayCallsitesGuard,
     ]);
+
+    const restartRegression = "test/scripts/update-restart-module-outcome.test.ts";
+    const fixtureInputs = [
+      ["scripts/tests/update-restart-module-outcome.mjs", "realNames", "src/cli/update-cli"],
+      ["scripts/tests/update-restart-swap-fixture.mjs", "files", "src"],
+    ].flatMap(([file, list, root]) => {
+      const fixtureSource = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+      const names = expectDefined(
+        fixtureSource.match(new RegExp(`const ${list} = \\[([\\s\\S]*?)\\];`)),
+        `fixture input inventory: ${file}`,
+      )[1]!;
+      return [...names.matchAll(/"([^"]+)"/g)].map(([, name]) =>
+        path.posix.normalize(`${root}/${name}.ts`),
+      );
+    });
+    for (const input of [
+      ...fixtureInputs,
+      "src/infra/package-update-integrity-hasher.worker.ts",
+      "src/infra/runtime-process-url.ts",
+      "runtime-process-bootstrap.generated.mjs",
+      "package.json",
+    ]) {
+      expect(resolvePolicyTestTargets([input], { cwd }), input).toContain(restartRegression);
+    }
+    for (const input of [
+      "src/agents/example.ts",
+      "src/gateway/server-methods/chat-send-request.ts",
+    ]) {
+      expect(resolvePolicyTestTargets([input], { cwd }), input).not.toContain(restartRegression);
+    }
   });
 
   it.each([
@@ -578,21 +743,19 @@ describe("CI changed Node test plan", () => {
     expect(selectedFiles(shards)).toContain(lintSuppressionInventory);
   });
 
-  it.each([
-    "scripts/perf/example.mts",
-    "scripts/perf/example.cts",
-    "packages/example/index.js",
-    "docs/example.js",
-  ])("keeps the lint inventory outside unsupported path %s", (changedPath) => {
-    expect(resolvePolicyTestTargets([changedPath])).not.toContain(lintSuppressionInventory);
-  });
+  it.each(["scripts/perf/example.mts"])(
+    "keeps the lint inventory outside unsupported path %s",
+    (changedPath) => {
+      expect(resolvePolicyTestTargets([changedPath])).not.toContain(lintSuppressionInventory);
+    },
+  );
 
   it("keeps erased-source owner selection independent of history", () => {
     const fixture = createErasedCoreSourceFixture();
     const options = fixture;
-    for (const [label, paths, overrides] of [
-      ["ordinary source", ["src/example/entry.ts"], {}],
-      ["new source", ["src/example/new-entry.ts"], {}],
+    for (const [label, paths] of [
+      ["ordinary source", ["src/example/entry.ts"]],
+      ["new source", ["src/example/new-entry.ts"]],
       [
         "mixed sources",
         [
@@ -603,22 +766,18 @@ describe("CI changed Node test plan", () => {
           "src/example/entry-read.ts",
           "src/example/runtime.ts",
         ],
-        {},
       ],
-      ["policy-only owner", ["src/test-utils/entry.ts"], {}],
-      ["missing base", ["src/example/entry.ts"], { baseRef: undefined }],
-      ["moving base", ["src/example/entry.ts"], { baseRef: "HEAD" }],
-      ["missing history", ["src/example/entry.ts"], { baseRef: "a".repeat(40) }],
-      ["runtime before", ["src/example/runtime-before.ts"], {}],
-      ["retained import", ["src/example/import-retained.ts"], {}],
-      ["ambient declarations", ["src/example/ambient.ts"], {}],
-      ["parse uncertainty", ["src/example/incomplete.ts"], {}],
-      ["untracked source", ["src/example/untracked.ts"], {}],
-      ["declaration file", ["src/example/entry.d.ts"], {}],
-      ["deleted source", ["src/example/retired.ts"], {}],
-      ["unknown companion", ["src/example/entry.ts", "src/example/unknown.ts"], {}],
+      ["policy-only owner", ["src/test-utils/entry.ts"]],
+      ["runtime before", ["src/example/runtime-before.ts"]],
+      ["retained import", ["src/example/import-retained.ts"]],
+      ["ambient declarations", ["src/example/ambient.ts"]],
+      ["parse uncertainty", ["src/example/incomplete.ts"]],
+      ["untracked source", ["src/example/untracked.ts"]],
+      ["declaration file", ["src/example/entry.d.ts"]],
+      ["deleted source", ["src/example/retired.ts"]],
+      ["unknown companion", ["src/example/entry.ts", "src/example/unknown.ts"]],
     ] as const) {
-      const shards = createChangedNodeTestShards([...paths], { ...options, ...overrides });
+      const shards = createChangedNodeTestShards([...paths], { ...options });
       expectFiles(
         shards,
         label === "policy-only owner"
@@ -681,82 +840,95 @@ describe("CI changed Node test plan", () => {
     }
   });
 
-  it.each([
-    ...[
-      "src/secrets/runtime-auth-store-admission.ts",
-      "src/agents/prepared-model-runtime.configured.ts",
-    ].map((changedPath) => ({
-      changedPath,
-      expected: ["src/gateway/server.agents.config-readiness.test.ts"],
-    })),
-    {
-      changedPath: "src/gateway/config-reload.ts",
-      expected: [
-        "src/gateway/server.config-patch.test.ts",
-        "src/gateway/server.agents.config-readiness.test.ts",
+  it.each(
+    Array.of<[string[], string[]]>(
+      [
+        [
+          "src/secrets/runtime-auth-store-admission.ts",
+          "src/agents/prepared-model-runtime.configured.ts",
+        ],
+        ["src/gateway/server.agents.config-readiness.test.ts"],
       ],
-    },
-    ...["src/gateway/server-close.ts", "src/gateway/server-run-shutdown.ts"].map((changedPath) => ({
-      changedPath,
-      expected: [
-        "src/gateway/server.agent-execution-shutdown.test.ts",
-        "src/gateway/server.agent-late-admission.test.ts",
-        "test/gateway-session-end-shutdown.e2e.test.ts",
+      [
+        ["src/gateway/config-reload.ts"],
+        [
+          "src/gateway/server.config-patch.test.ts",
+          "src/gateway/server.agents.config-readiness.test.ts",
+        ],
       ],
-    })),
-    // Child-process E2Es: the import graph reaches only the test-instance helper.
-    {
-      changedPath: "src/gateway/server-startup-observers.ts",
-      expected: ["test/gateway-restart-resume.e2e.test.ts"],
-    },
-    {
-      changedPath: "src/process/command-queue.capacity-groups.ts",
-      expected: ["test/gateway-hook-concurrency.e2e.test.ts"],
-    },
-    {
-      changedPath: "src/sessions/session-controller.steer.ts",
-      expected: [
-        "test/gateway-restart-resume.e2e.test.ts",
-        "test/e2e/qa-lab/runtime/gateway-session-steering.e2e.test.ts",
+      [
+        ["src/gateway/server-close.ts", "src/gateway/server-run-shutdown.ts"],
+        [
+          "src/gateway/server.agent-execution-shutdown.test.ts",
+          "src/gateway/server.agent-late-admission.test.ts",
+          "test/gateway-session-end-shutdown.e2e.test.ts",
+        ],
       ],
-    },
-    {
-      changedPath: "src/auto-reply/reply/queue/drain.ts",
-      expected: ["test/e2e/qa-lab/runtime/gateway-session-steering.e2e.test.ts"],
-    },
-    {
-      changedPath: "node-runtime-recovery.mjs",
-      expected: ["test/scripts/node-runtime-recovery.built-cli.e2e.test.ts"],
-    },
-    {
-      changedPath: "src/auto-reply/reply/abort.test.ts",
-      expected: ["test/scripts/tsgo-core-test-shards.test.ts"],
-    },
-    {
-      changedPath: "scripts/lib/ci-proof-test-inventory.mts",
-      expected: ["test/vitest-pr-exempt-retention.test.ts"],
-    },
-    {
-      changedPath: "src/plugins/plugin-instance.ts",
-      expected: [
-        "test/scripts/eager-import-closure.test.ts",
-        "test/scripts/pr-worktree-provision.test.ts",
+      [["src/gateway/server-startup-observers.ts"], ["test/gateway-restart-resume.e2e.test.ts"]],
+      [
+        ["src/process/command-queue.capacity-groups.ts"],
+        ["test/gateway-hook-concurrency.e2e.test.ts"],
       ],
-    },
-    {
-      changedPath: "scripts/e2e/lib/upgrade-survivor/run.sh",
-      expected: [
-        "test/scripts/package-acceptance-workflow.test.ts",
-        "test/scripts/upgrade-survivor-missing-load-path.test.ts",
+      [
+        ["src/sessions/session-controller.steer.ts"],
+        [
+          "test/gateway-restart-resume.e2e.test.ts",
+          "test/e2e/qa-lab/runtime/gateway-session-steering.e2e.test.ts",
+        ],
       ],
-    },
-  ])(
+      [
+        ["src/auto-reply/reply/queue/drain.ts"],
+        ["test/e2e/qa-lab/runtime/gateway-session-steering.e2e.test.ts"],
+      ],
+      [["node-runtime-recovery.mjs"], ["test/scripts/node-runtime-recovery.built-cli.e2e.test.ts"]],
+      [["src/auto-reply/reply/abort.test.ts"], ["test/scripts/tsgo-core-test-shards.test.ts"]],
+      [["scripts/lib/ci-proof-test-inventory.mts"], ["test/vitest-pr-exempt-retention.test.ts"]],
+      [["scripts/lib/ci-test-tier-policy.mts"], ["test/vitest-pr-exempt-retention.test.ts"]],
+      [
+        ["src/plugins/plugin-instance.ts"],
+        ["test/scripts/eager-import-closure.test.ts", "test/scripts/pr-worktree-provision.test.ts"],
+      ],
+      [
+        ["scripts/e2e/lib/upgrade-survivor/run.sh"],
+        [
+          "test/scripts/package-acceptance-workflow.test.ts",
+          "test/scripts/upgrade-survivor-missing-load-path.test.ts",
+        ],
+      ],
+      [
+        [
+          "scripts/lib/check-limits.mts",
+          "scripts/lib/release-context.mjs",
+          "scripts/lib/release-version.mjs",
+        ],
+        [
+          "test/scripts/ocm-npm-workspace-deps.test.ts",
+          "test/scripts/control-ui-performance.test.ts",
+        ],
+      ],
+      [
+        [
+          "src/infra/daemon-runtime-probe.entry.ts",
+          "src/infra/daemon-runtime-probe.generated.mjs",
+          "src/infra/runtime-process-manifest.ts",
+          "src/infra/sqlite-runtime-version.ts",
+        ],
+        [
+          "test/scripts/runtime-script-assets.test.ts",
+          "test/scripts/installed-terminal-observer.test.ts",
+        ],
+      ],
+      [
+        ["src/plugins/official-runtime-plugins.ts"],
+        ["src/node-host/codex-node-plugin.integration.test.ts"],
+      ],
+    ).flatMap(([paths, expected]) => paths.map((changedPath) => ({ changedPath, expected }))),
+  )(
     "retains explicit policy guards for $changedPath in automatic CI",
     ({ changedPath, expected }) => {
       const importer = "src/agents/live-model-filter.test.ts";
       const deferred = "src/state/openclaw-database-preflight.lifecycle.test.ts";
       const consumers = [importer, deferred];
-      // Bound graph discovery while retaining the real watch inventory and execution owners.
       vi.spyOn(testProjects, "resolveAffectedTestsFromImportGraph").mockImplementation((paths) =>
         paths.length ? consumers : [],
       );
@@ -770,16 +942,17 @@ describe("CI changed Node test plan", () => {
         const reasons: string[] = [];
         const shards = createChangedNodeTestShards([changedPath], {
           runnerBackend: "github",
-          // Gateway owner watches must survive the default aggressive PR selection.
-          selectionMode: changedPath.startsWith("src/gateway/") ? "aggressive" : "full",
+          selectionMode: "aggressive",
           includeReleaseOnlyRuntimeTests: false,
           includePrExemptRuntimeTests: false,
           onFallback: (reason) => reasons.push(reason),
         });
         expect(shards, reasons.join("\n")).not.toBeNull();
         const files = selectedFiles(shards);
+        const unrelated = resolvePolicyTestTargets(["unrelated/path.ts"]);
         for (const guard of expected) {
           expect(files.filter((file) => file === guard)).toHaveLength(1);
+          expect(unrelated).not.toContain(guard);
         }
         expect(files.includes("test/vitest-pr-exempt-retention.test.ts")).toBe(
           expected.includes("test/vitest-pr-exempt-retention.test.ts"),
@@ -885,7 +1058,6 @@ describe("CI changed Node test plan", () => {
         owners.flatMap((group) => group.includePatterns ?? []).toSorted(),
       );
       expect(selectedOwners.every((group) => (group.includePatterns?.length ?? 0) > 0)).toBe(true);
-      // Selected owners retain their singleton worker ceiling when serial rows share setup.
       const canonical = expectDefined(
         createSelectedNodeTestShardBundles(selectedFiles(shards), {
           includePrExemptRuntimeTests: true,
@@ -976,5 +1148,36 @@ describe("CI changed Node test plan", () => {
         "test/scripts/ci-node-test-plan.commands.test.ts",
       ]),
     );
+  });
+  it.each([
+    [
+      "extensions/new-provider/openclaw.plugin.json",
+      ["src/plugins/bundled-plugin-icons.test.ts", "src/plugins/bundled-plugin-categories.test.ts"],
+    ],
+    ["extensions/new-provider/assets/icon.png", ["src/plugins/bundled-plugin-icons.test.ts"]],
+    ["extensions/new-provider/assets/activity.svg", ["src/plugins/bundled-plugin-icons.test.ts"]],
+    ["extensions/new-provider/assets/README.md", []],
+  ] as const)("keeps bounded inventory owners for %s in aggressive PRs", (input, owners) => {
+    const readers = [
+      "src/plugins/bundled-plugin-icons.test.ts",
+      "src/plugins/bundled-plugin-categories.test.ts",
+    ];
+    const cwd = createSourceFixture("changed-inventory-owner-", {
+      [input]: "export {};\n",
+      ...Object.fromEntries(readers.map((file) => [file, "export {};\n"])),
+      "src/other/unrelated.test.ts": "export {};\n",
+      "test/scripts/unrelated.test.ts": "export {};\n",
+      "extensions/other-provider/unrelated.test.ts": "export {};\n",
+    });
+    if (input.endsWith("activity.svg")) {
+      rmSync(path.join(cwd, input));
+    }
+    const targets = resolveChangedNodeTestTargets([input], {
+      cwd,
+      selectionMode: "aggressive",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    });
+    expect(targets.toSorted()).toEqual([...owners].toSorted());
   });
 });

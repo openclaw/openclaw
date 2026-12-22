@@ -1,16 +1,3 @@
-/**
- * Offline native-update crossing on synthetic state; never point this at operator state.
- * node --import ./scripts/tsx.mjs scripts/perf/schema-crossing-measure.ts seed .local/crossing-fixture [agents=16] [archiveMiBPerAgent=128] [sessionsPerAgent=625]
- * Copy that fixture before each run, then:
- * node --import ./scripts/tsx.mjs scripts/perf/schema-crossing-measure.ts run .local/crossing-base [allocation|timing|memory]
- * For post-cleanup memory diagnostics, add --expose-gc to Node and select memory mode.
- * Memory mode disables allocation sampling; forced GC runs outside the measured crossing.
- * Compare summary.json and stderr startup-trace phase timings on base/candidate.
- * Summaries include native migrate/cleanup time and nested phase spans; do not add
- * parent and child durations when accounting for the whole crossing.
- * Seed uses the frozen schema-35 fixture and current agent schemas. Each archive is
- * synthetic JSONL; current session rows have one synthetic transcript event each.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -20,8 +7,9 @@ import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { getHeapSpaceStatistics } from "node:v8";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
-const [mode, directory, agentArg = "16", archiveArg = "128", sessionsArg = "625"] =
+const [mode, directory, agentArg = "16", archiveArg = "128", sessionsArg = "625", shape] =
   process.argv.slice(2);
 assert.ok(directory && (mode === "seed" || mode === "run"));
 const root = path.resolve(directory);
@@ -35,7 +23,7 @@ assert.ok(
   "Fixture parent must remain inside this checkout",
 );
 if (mode === "seed") {
-  fs.mkdirSync(root); // Refuse every existing destination before touching its state.
+  fs.mkdirSync(root);
 } else {
   assert.ok(fs.existsSync(path.join(root, "fixture.json")), "Missing synthetic fixture marker");
 }
@@ -47,7 +35,8 @@ Object.assign(process.env, {
   OPENCLAW_HOME: path.join(root, "home"),
   OPENCLAW_STATE_DIR: stateDir,
   OPENCLAW_CONFIG_PATH: configPath,
-  TMPDIR: path.join(root, "tmp"),
+  TMPDIR: process.env.SCHEMA_CROSSING_TEMP_ROOT ?? path.join(root, "tmp"),
+  XDG_CACHE_HOME: process.env.SCHEMA_CROSSING_TEMP_ROOT ?? path.join(root, "cache"),
   OPENCLAW_SUPERVISOR_MODE: "external",
   OPENCLAW_SERVICE_REPAIR_POLICY: "external",
   OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
@@ -84,9 +73,12 @@ if (mode === "seed") {
   );
   const { openOpenClawAgentDatabase, closeOpenClawAgentDatabasesAsync } =
     await import("../../src/state/openclaw-agent-db.js");
-  const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
+  const { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } =
+    await import("../../src/state/openclaw-state-db.js");
   const { resolveSqliteTranscriptArchiveDirectory } =
     await import("../../src/config/sessions/session-accessor.sqlite-scope.js");
+  const { normalizeLegacySessionEntryDelivery } =
+    await import("../../src/infra/state-migrations.legacy-session-store.js");
   const line =
     JSON.stringify({
       type: "message",
@@ -117,7 +109,11 @@ if (mode === "seed") {
       node.run(
         sessionKey,
         sessionId,
-        JSON.stringify({ sessionId, updatedAt: now, status: "done" }),
+        JSON.stringify(
+          shape === "team"
+            ? normalizeLegacySessionEntryDelivery({ sessionId, updatedAt: now, status: "done" })
+            : { sessionId, updatedAt: now, status: "done" },
+        ),
         now,
       );
       window.run(sessionId, sessionKey, now, now);
@@ -145,7 +141,86 @@ if (mode === "seed") {
     databaseBytes += fs.statSync(agent.path).size;
   }
   await closeOpenClawStateDatabaseAsync();
-  // Construct the exact released state shape; agent database contents remain untouched.
+  if (shape === "team") {
+    const databaseScale = Number(process.env.SCHEMA_CROSSING_TEAM_SCALE ?? 1);
+    assert.ok(databaseScale > 0 && databaseScale <= 1);
+    const shared = openOpenClawStateDatabase({ env: process.env });
+    const sharedPath = shared.path;
+    await closeOpenClawStateDatabaseAsync();
+    const paths = [
+      sharedPath,
+      ...ids.map((id) => path.join(stateDir, "agents", id, "agent", "openclaw-agent.sqlite")),
+    ];
+    for (const [index, pathname] of paths.entries()) {
+      using db = new DatabaseSync(pathname);
+      db.exec(
+        "PRAGMA auto_vacuum=INCREMENTAL; VACUUM; CREATE TABLE synthetic_payload (payload BLOB NOT NULL)",
+      );
+      const insert = db.prepare("INSERT INTO synthetic_payload VALUES(zeroblob(1048576))");
+      const targetMiB = Math.ceil(
+        index === 0 && process.env.SCHEMA_CROSSING_SHARED_MIB
+          ? Number(process.env.SCHEMA_CROSSING_SHARED_MIB)
+          : (index === 0 ? 11776 : index === 1 ? 35840 : 256) * databaseScale,
+      );
+      assert.ok(Number.isSafeInteger(targetMiB) && targetMiB > 0);
+      db.exec("BEGIN IMMEDIATE");
+      for (let row = 0; row < targetMiB; row++) {
+        insert.run();
+      }
+      if (index > 0) {
+        db.exec(
+          "DROP TABLE agent_tool_usage; PRAGMA user_version=41; UPDATE schema_meta SET schema_version=41 WHERE meta_key='primary'",
+        );
+      }
+      db.exec("COMMIT; PRAGMA wal_checkpoint(TRUNCATE)");
+    }
+    const walMiB = Number(process.env.SCHEMA_CROSSING_WAL_MIB ?? 0);
+    assert.ok(Number.isSafeInteger(walMiB) && walMiB >= 0);
+    if (walMiB) {
+      const agentPath = paths[1]!;
+      {
+        using db = new DatabaseSync(agentPath);
+        db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; BEGIN IMMEDIATE");
+        db.prepare("UPDATE synthetic_payload SET payload=randomblob(1048576) WHERE rowid <= ?").run(
+          walMiB,
+        );
+        db.exec(
+          "UPDATE session_nodes SET updated_at=updated_at+1 WHERE rowid=(SELECT min(rowid) FROM session_nodes); COMMIT",
+        );
+        for (const suffix of ["", "-wal", "-shm"]) {
+          fs.copyFileSync(
+            agentPath + suffix,
+            agentPath + suffix + ".frozen",
+            fs.constants.COPYFILE_FICLONE,
+          );
+        }
+      }
+      for (const suffix of ["", "-wal", "-shm"]) {
+        fs.renameSync(agentPath + suffix + ".frozen", agentPath + suffix);
+      }
+    }
+    const workspace = path.join(stateDir, "workspace");
+    fs.mkdirSync(workspace);
+    const content = Buffer.alloc(19050, "synthetic workspace\n");
+    for (let index = 0; index < 62000; index++) {
+      fs.writeFileSync(path.join(workspace, `file-${index}.txt`), content);
+    }
+    const fixture = {
+      agents,
+      sessions: agents * sessions,
+      archiveMiBPerAgent: archiveMiB,
+      databaseBytes: paths.map((pathname) => fs.statSync(pathname).size),
+      databaseScale,
+      sourceAgentSchema: 41,
+      walBytes: fs.statSync(paths[1] + "-wal", { throwIfNoEntry: false })?.size ?? 0,
+      canonicalSessionDelivery: true,
+      workspaceFiles: 62000,
+      workspaceBytes: 62000 * content.length,
+    };
+    fs.writeFileSync(path.join(root, "fixture.json"), JSON.stringify(fixture, null, 2));
+    console.log(JSON.stringify(fixture));
+    process.exit(0);
+  }
   const sharedPath = path.join(stateDir, "state", "openclaw.sqlite");
   fs.mkdirSync(path.dirname(sharedPath), { recursive: true });
   for (const suffix of ["", "-wal", "-shm"]) {
@@ -174,9 +249,10 @@ if (mode === "seed") {
   fs.writeFileSync(path.join(root, "fixture.json"), JSON.stringify(fixture, null, 2));
   console.log(JSON.stringify(fixture));
 } else {
+  const { observeSchemaCrossing } = await import("./schema-crossing-observer.ts");
+  const attribution = observeSchemaCrossing();
   const forceGc = agentArg === "memory" ? globalThis.gc : undefined;
   assert.ok(agentArg !== "memory" || forceGc, "Memory mode requires node --expose-gc");
-  // A copied fixture needs its own pristine binding; it contains no operator credentials.
   const { bindFreshClientCredentialStore } =
     await import("../../src/infra/client-credential-migration.js");
   const { runSqliteImmediateTransactionSync } =
@@ -203,12 +279,7 @@ if (mode === "seed") {
   const sampling = agentArg !== "timing" && !forceGc;
   const inspector = new Session();
   if (sampling) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   let gcMs = 0;
   let gcCount = 0;
@@ -226,6 +297,7 @@ if (mode === "seed") {
   let cleanupMs = 0;
   const { consumeGatewayBootstrapSteps } = await import("../../src/cli/startup-trace.js");
   const started = performance.now();
+  const startedAtMs = Date.now();
   await withCliProcessScope(() =>
     withCliCommandCleanup(false, async (cleanup) => {
       const pluginResources = cleanup?.pluginResources;
@@ -233,7 +305,9 @@ if (mode === "seed") {
       const migrationStarted = performance.now();
       try {
         await pluginResources.run(() =>
-          updateMigrateCommand(path.join(root, "recovery", "native")),
+          updateMigrateCommand(
+            path.join(process.env.SCHEMA_CROSSING_TEMP_ROOT ?? root, "recovery", "native"),
+          ),
         );
       } finally {
         migrationMs = performance.now() - migrationStarted;
@@ -252,8 +326,7 @@ if (mode === "seed") {
   const immediateMemory = forceGc ? sampleMemory() : undefined;
   let allocatedBytes: number | undefined;
   if (sampling) {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   await new Promise<void>((resolve) => {
@@ -277,9 +350,14 @@ if (mode === "seed") {
     contentBefore,
     "Migration changed retained transcript content",
   );
+  attribution.close();
   const summary = {
+    hostIo: attribution.events,
+    integrityRequests: attribution.integrityRequests,
+    snapshotRequests: attribution.snapshotRequests,
     mode: forceGc ? "memory" : sampling ? "allocation" : "timing",
     elapsedMs,
+    startedAtMs,
     migrationMs,
     cleanupMs,
     phases: consumeGatewayBootstrapSteps(),

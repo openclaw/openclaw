@@ -258,7 +258,11 @@ describe("Twilio SMS helpers", () => {
 
   it.each([
     ["+1 (555) 123-4567", "+15551234567"],
+    ["4520123456", "+4520123456"],
     ["RcS:+1 (555) 123-4567", "+15551234567"],
+    ["A4520123456", "A4520123456"],
+    ["Mallory", "Mallory"],
+    ["12345", null],
     ["whatsapp:+15551234567", null],
     ["signal:+15551234567", null],
   ] as const)("accepts only supported Twilio inbound From address %s", (from, expected) => {
@@ -267,8 +271,6 @@ describe("Twilio SMS helpers", () => {
   });
 
   it("verifies Twilio signatures over sorted form fields", () => {
-    // Twilio's published vector independently checks the shared signer and verifier.
-    // https://www.twilio.com/docs/usage/security#explore-the-algorithm-yourself
     const account = createAccount({
       publicWebhookUrl: "https://example.com/myapp.php?foo=1&bar=2",
       authToken: "12345",
@@ -342,7 +344,6 @@ describe("Twilio SMS helpers", () => {
     const overrides = new URLSearchParams(callbackUrl.split("#")[1]);
 
     expect(overrides.get("rp")?.split(",")).toEqual(["ct", "rt", "5xx"]);
-    expect(overrides.get("rp")?.split(",")).not.toContain("4xx");
     expect(overrides.get("rt")).toBe("5000");
     expect(overrides.get("rc")).toBe("1");
   });
@@ -423,7 +424,6 @@ describe("Twilio SMS helpers", () => {
     await sendSmsViaTwilio({ ...createTwilioSendInput(), onPlatformSendDispatch });
 
     expect(events).toEqual(["dispatch", "post"]);
-    expect(onPlatformSendDispatch).toHaveBeenCalledOnce();
   });
 
   it("does not mark dispatch for an invalid Twilio send", async () => {

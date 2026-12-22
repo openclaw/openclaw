@@ -1,4 +1,3 @@
-// Misc utility tests cover small shared helper behavior.
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { asBoolean, parseBooleanValue } from "./boolean.js";
@@ -42,6 +41,17 @@ describe("splitShellArgs", () => {
   it("supports backslash escapes inside double quotes", () => {
     expect(splitShellArgs(String.raw`echo "a\"b"`)).toEqual(["echo", `a"b`]);
     expect(splitShellArgs(String.raw`echo "\$HOME"`)).toEqual(["echo", "$HOME"]);
+  });
+
+  it("removes backslash-newline line continuations without breaking the word", () => {
+    expect(splitShellArgs("ba\\\nsh")).toEqual(["bash"]);
+    expect(splitShellArgs("echo a\\\nb")).toEqual(["echo", "ab"]);
+    expect(splitShellArgs('echo "ba\\\nsh"')).toEqual(["echo", "bash"]);
+    expect(splitShellArgs("echo a\\\n")).toEqual(["echo", "a"]);
+  });
+
+  it("keeps backslash-newline literal inside single quotes", () => {
+    expect(splitShellArgs("echo 'ba\\\nsh'")).toEqual(["echo", "ba\\\nsh"]);
   });
 
   it("returns null for unterminated quotes", () => {

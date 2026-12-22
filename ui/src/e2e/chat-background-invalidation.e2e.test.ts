@@ -19,11 +19,7 @@ const baseTime = 1_900_000_000_000;
 type MeasuredPane = HTMLElement & {
   state: Pick<
     ChatPageHost,
-    | "sessionKey"
-    | "chatMessages"
-    | "chatAvatarStatus"
-    | "modelAuthStatusResult"
-    | "chatBranchesSessionKey"
+    "sessionKey" | "chatMessages" | "chatAvatarStatus" | "modelAuthStatusResult"
   >;
   presence: { readonly snapshot: PresencePayload | undefined };
   render: () => unknown;
@@ -82,35 +78,12 @@ async function observePaneRenders(page: Page) {
 suite.define(() => {
   it("updates the shared roster and viewers without repeatedly redrawing an unchanged conversation", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      // Startup timers must belong to the clock before the app schedules them.
       await page.clock.install();
-      const idleModules = [
-        "chat-header-panel-menu-content",
-        "chat-interaction-runtime",
-        "chat-composer-plus-menu-content",
-      ];
-      const evaluatedModules = new Set<string>();
-      page.on("console", (message) => {
-        if (message.type() === "debug" && idleModules.includes(message.text())) {
-          evaluatedModules.add(message.text());
-        }
-      });
-      await page.route(new RegExp(`/(${idleModules.join("|")})-[^/]+\\.js$`), async (route) => {
-        const response = await route.fetch();
-        const name = idleModules.find((module) => route.request().url().includes(`/${module}-`));
-        const headers = response.headers();
-        delete headers["content-length"];
-        delete headers["content-encoding"];
-        await route.fulfill({
-          response,
-          headers,
-          body: `${await response.text()}\nconsole.debug(${JSON.stringify(name)});`,
-        });
-      });
       let selected = createControlUiSessionRow(selectedKey, "Foreground conversation", baseTime);
       let foreign = createControlUiSessionRow(foreignKey, "Background conversation", baseTime);
       const gateway = await installMockGateway(page, {
-        deferredMethods: ["agent.identity.get", "models.authStatus", "sessions.branches.list"],
+        assistantAvatar: "",
+        deferredMethods: ["agent.identity.get", "models.authStatus"],
         sessionKey: selectedKey,
         sessions: [selected, foreign],
         historyMessages: [
@@ -133,7 +106,6 @@ suite.define(() => {
       const mountedPane = await page.evaluateHandle(() =>
         document.querySelector<MeasuredPane>("openclaw-chat-pane.chat-pane-cache__pane--active"),
       );
-      // Await both accepted results; virtual time cannot settle their outstanding requests.
       await gateway.waitForRequest("agent.identity.get");
       expect(await mountedPane.evaluate((pane) => pane?.state.chatAvatarStatus)).toBeNull();
       await gateway.resolveDeferred("agent.identity.get");
@@ -146,39 +118,8 @@ suite.define(() => {
         mountedPane,
       );
       await pauseVirtualClock(page);
-      // Advance delayed swarm scheduling and queued render frames before measuring events.
       await page.clock.runFor(1_000);
-      await gateway.waitForRequest("sessions.branches.list");
-      expect(
-        await page.evaluate(
-          () =>
-            document.querySelector<MeasuredPane>("openclaw-chat-pane.chat-pane-cache__pane--active")
-              ?.state.chatBranchesSessionKey,
-        ),
-      ).toBeNull();
-      await gateway.resolveDeferred("sessions.branches.list");
-      // Branch discovery starts after transcript paint and publishes pane state.
-      // Join its accepted result before attributing renders to foreign events.
-      await page.waitForFunction(
-        (key) =>
-          document.querySelector<MeasuredPane>("openclaw-chat-pane.chat-pane-cache__pane--active")
-            ?.state.chatBranchesSessionKey === key,
-        selectedKey,
-      );
-      // Observe evaluation, not preloaded bytes or an earlier network-idle event.
-      await expect.poll(() => evaluatedModules.size).toBe(idleModules.length);
-      // The shared interaction chunk initializes its catalog in the import continuation.
-      // A browser task drains that promise chain before the existing pane commit fence.
-      await page.evaluate(async () => {
-        const { port1, port2 } = new MessageChannel();
-        await new Promise<void>((resolve) => {
-          port1.addEventListener("message", () => resolve(), { once: true });
-          port1.start();
-          port2.postMessage(null);
-        });
-        port1.close();
-        port2.close();
-      });
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
       const probe = await observePaneRenders(page);
       const counts = { foreign: [] as number[], presence: 0, selected: 0, viewer: 0 };
       try {
@@ -194,7 +135,6 @@ suite.define(() => {
             session,
             ancestorSessions: [],
           });
-          // Advance the real frame/debounce owners without wall-clock sleeps.
           await page.clock.runFor(1_000);
         };
         for (let revision = 1; revision <= 3; revision++) {
@@ -206,8 +146,6 @@ suite.define(() => {
           expect(observation).toMatchObject({ sharedLabel: label, selectedKey, messages: 2 });
           expect(await backgroundRow.textContent()).toContain(label);
         }
-        // The first publication can replace an empty-startup presentation memo.
-        // Later unrelated publications must not pay for the transcript again.
         expect.soft(counts.foreign[0]).toBeLessThanOrEqual(1);
         expect.soft(counts.foreign.slice(1)).toEqual([0, 0]);
 
@@ -253,6 +191,7 @@ suite.define(() => {
         );
         expect(await paneViewer.count()).toBe(1);
         await expect.poll(() => sidebarViewer.count()).toBe(1);
+        expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
         console.info(JSON.stringify({ proof: "idle-conversation-event-renders", ...counts }));
       } finally {
         await probe.evaluate((owner) => owner.restore());

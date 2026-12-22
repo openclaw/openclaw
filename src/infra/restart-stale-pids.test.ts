@@ -4,6 +4,7 @@ import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as pidAlive from "../shared/pid-alive.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import * as sleep from "../utils/sleep.js";
 import { readGatewayLockProcessCmdline } from "./gateway-lock-process.js";
@@ -12,6 +13,7 @@ import {
   signalVerifiedGatewayPidSync,
 } from "./gateway-processes.js";
 import {
+  cleanStaleGatewayProcesses,
   cleanStaleGatewayProcessesSync,
   findGatewayPidsOnPortSync,
   terminateStaleGatewayPids,
@@ -32,6 +34,9 @@ const mockResolveGatewayPort = vi.hoisted(() => vi.fn(() => 18789));
 const mockRestartWarn = vi.hoisted(() => vi.fn());
 const mockReadGatewayOwnerLease = vi.hoisted(() =>
   vi.fn<typeof import("./gateway-owner-lease.js").readGatewayOwnerLease>(),
+);
+const mockReadGatewayOwnerLeaseAsync = vi.hoisted(() =>
+  vi.fn<typeof import("./gateway-owner-lease.js").readGatewayOwnerLeaseAsync>(),
 );
 const mockReadWindowsListeningPids = vi.hoisted(() =>
   vi.fn((_port: number, _timeoutMs?: number): number[] => []),
@@ -99,8 +104,10 @@ vi.mock("../process/supervisor/darwin-process-command.js", async (importOriginal
   readDarwinProcessCommand: mockDarwinCommand,
 }));
 
+// mock-isolation: The fixture owns process identities and signals without native process discovery.
 vi.mock("./gateway-owner-lease.js", () => ({
   readGatewayOwnerLease: mockReadGatewayOwnerLease,
+  readGatewayOwnerLeaseAsync: mockReadGatewayOwnerLeaseAsync,
 }));
 
 vi.mock("./windows-port-pids.js", () => ({
@@ -217,8 +224,8 @@ function recordedOwner(pid: number, state: "live" | "dead" = "live", expired = t
 }
 
 beforeEach(() => {
+  vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockImplementation((pid) => pid);
   readProcessAncestry.mockReset().mockReturnValue(null);
-  // These liveness fixtures drive process.kill independently of a native process table.
   readProcessIdentity.mockReset().mockImplementation(() => {
     throw new ProcSafeError("helper-unavailable", "fixture uses signal probes");
   });
@@ -230,6 +237,9 @@ beforeEach(() => {
     return argv ? { argv } : undefined;
   });
   mockReadGatewayOwnerLease.mockReset().mockReturnValue(undefined);
+  mockReadGatewayOwnerLeaseAsync
+    .mockReset()
+    .mockImplementation(async (...args) => mockReadGatewayOwnerLease(...args));
   mockResolveGatewayPort.mockReset().mockReturnValue(18789);
   mockRestartWarn.mockReset();
   mockReadWindowsListeningPids.mockReset().mockReturnValue([]);
@@ -242,12 +252,49 @@ beforeEach(() => {
   vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe.skipIf(process.platform === "win32")("restart-stale-pids", () => {
+  it.each(["none", "owner", "PID", "unknown PID"] as const)(
+    "awaits source ownership before cleanup effects (replacement=%s)",
+    async (replacement) => {
+      const stalePid = process.pid + 501;
+      let startedAt: number | null = replacement === "unknown PID" ? null : 1000;
+      vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockImplementation(() => startedAt);
+      const censusCalls = installInitialBusyPoll(stalePid);
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+      vi.spyOn(sleep, "sleep").mockResolvedValue(undefined);
+      mockReadGatewayOwnerLease.mockImplementation(() => {
+        throw new Error("Async cleanup must not block on lease snapshot preparation");
+      });
+      mockReadGatewayOwnerLeaseAsync.mockImplementation(async () => {
+        await Promise.resolve();
+        if (censusCalls() > 0) {
+          if (replacement === "PID") {
+            startedAt = 2000;
+          }
+          if (replacement === "owner") {
+            return recordedOwner(stalePid);
+          }
+        }
+        return undefined;
+      });
+
+      expect(await cleanStaleGatewayProcesses(19999)).toEqual(
+        replacement === "none" ? [stalePid] : [],
+      );
+      if (replacement !== "none") {
+        expect(kill).not.toHaveBeenCalledWith(stalePid, "SIGTERM");
+        if (replacement !== "owner") {
+          expectWarningContaining("identity changed or unavailable; process preserved");
+        }
+      } else {
+        expect(kill).toHaveBeenCalledWith(stalePid, "SIGTERM");
+      }
+      expect(mockReadGatewayOwnerLease).not.toHaveBeenCalled();
+    },
+  );
+
   function withStubbedPpid<T>(ppid: number, fn: () => T): T {
     const descriptor = Object.getOwnPropertyDescriptor(process, "ppid");
     Object.defineProperty(process, "ppid", { configurable: true, value: ppid });
@@ -310,27 +357,6 @@ describe.skipIf(process.platform === "win32")("restart-stale-pids", () => {
       expect(readProcessAncestry).toHaveBeenCalledWith(process.pid, { maxDepth: 34 });
     },
   );
-
-  it("protects an unreadable transitive parent without treating its identity as verified", async () => {
-    const { inspectSelfAndAncestorPidsSync } = await import("./restart-stale-pids.js");
-    const parentPid = process.pid + 2003;
-    const unknownPid = process.pid + 2004;
-    readProcessAncestry.mockReturnValue({
-      chain: [processIdentity(process.pid, parentPid), processIdentity(parentPid, unknownPid)],
-      complete: false,
-      stoppedBy: "unreadable-parent",
-    });
-    withStubbedPpid(parentPid, () => {
-      expect(inspectSelfAndAncestorPidsSync()).toEqual({
-        pids: new Set([process.pid, parentPid, unknownPid]),
-        complete: false,
-      });
-      expect(inspectSelfAndAncestorPidsSync(undefined, { requireVerifiedParent: true })).toEqual({
-        pids: new Set([process.pid, parentPid]),
-        complete: false,
-      });
-    });
-  });
 
   it("excludes ancestor pids on Windows too — #68451 regression mirror for the win32 path", () => {
     const parentGatewayPid = process.pid + 2101;
@@ -913,7 +939,6 @@ describe("stale Gateway process-group escalation", () => {
     });
     kill.mockReset().mockImplementation((pid, signal) => {
       if (pid === -leader && signal === "SIGTERM") {
-        // The child ignores TERM, and becomes reparented when the leader exits.
         starts.delete(leader);
       } else if (signal === "SIGKILL") {
         starts.delete(pid);

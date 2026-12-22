@@ -61,7 +61,7 @@ export async function reviewRetainedFileDrafts(target?: {
     );
   } catch (error) {
     if (!target || target.isCurrent()) {
-      showToast({ message: formatUiError(error) });
+      showToast({ severity: "error", message: formatUiError(error) });
     }
   } finally {
     reviewingDrafts = false;
@@ -80,7 +80,6 @@ export function captureFileEditorDraft(
   content: FileSidebarContent,
   edit: { editing: boolean; content: string; dirty: boolean; expectedHash: string },
 ): { dirty: boolean; expectedHash: string } | null {
-  // Read-only rendering may normalize line endings; only edits own drafts.
   if (!edit.editing) {
     return null;
   }
@@ -105,12 +104,13 @@ export function setFileDraft(content: FileSidebarContent, draft: RetainedFileDra
 }
 
 function syncReloadGuard() {
-  // Closed previews still own drafts; protection lasts until the last draft settles.
   if (retainedFileDrafts.size > 0) {
     stopReloadGuard ??= registerControlUiReloadGuard(
       () => retainedFileDrafts.size === 0,
       () =>
         showToast({
+          severity: "error",
+          actionPrimary: true,
           message: t("chat.detailPanel.reloadBlocked"),
           actionLabel: t("chat.detailPanel.draftRecovery.review"),
           onAction: () => void reviewRetainedFileDrafts(),

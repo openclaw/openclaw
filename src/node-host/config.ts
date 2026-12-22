@@ -1,4 +1,3 @@
-/** Canonical shared-SQLite configuration for the node-host runner. */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +13,7 @@ import {
   type NodeHostGatewayConfig,
 } from "./config-shared.js";
 import { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
+import type { SavedNodeHostOpenClawIdTarget } from "./openclaw-id-target.js";
 
 export type { NodeHostConfig, NodeHostGatewayConfig } from "./config-shared.js";
 
@@ -35,7 +35,6 @@ function legacyPathMayExist(filePath: string): boolean {
   }
 }
 
-/** Runtime must not choose between canonical SQLite state and a retired file store. */
 function assertNodeHostLegacyStateMigrated(env: NodeJS.ProcessEnv = process.env): void {
   const sourcePath = path.join(resolveStateDir(env), LEGACY_NODE_HOST_CONFIG_FILE);
   const claimPath = `${sourcePath}${LEGACY_NODE_HOST_CONFIG_CLAIM_SUFFIX}`;
@@ -47,7 +46,6 @@ function assertNodeHostLegacyStateMigrated(env: NodeJS.ProcessEnv = process.env)
   );
 }
 
-/** Read canonical node-host state without creating a store or joining its writable lifecycle. */
 export async function loadNodeHostConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<NodeHostConfig | null> {
@@ -73,10 +71,6 @@ export async function loadNodeHostConfig(
   return normalizeStoredNodeHostConfig(value);
 }
 
-/**
- * Atomically create or replace the complete node-host snapshot.
- * Candidate facts are prepared before BEGIN; the transaction rereads the authoritative row.
- */
 export async function configureNodeHost(params: {
   nodeId?: string;
   displayName?: string;
@@ -122,4 +116,30 @@ export async function configureNodeHost(params: {
     );
   }
   return config;
+}
+
+export async function refreshNodeHostOpenClawIdTarget(params: {
+  nodeId: string;
+  expected: SavedNodeHostOpenClawIdTarget;
+  target: SavedNodeHostOpenClawIdTarget;
+  env?: NodeJS.ProcessEnv;
+}): Promise<SavedNodeHostOpenClawIdTarget> {
+  const env = params.env ?? process.env;
+  assertNodeHostLegacyStateMigrated(env);
+  const worker = new NodeWorkerJournalWorker({ env });
+  const result = await worker.execute({
+    type: "nodeWorker.refreshOpenClawIdTarget",
+    input: [
+      {
+        nodeId: params.nodeId,
+        expected: params.expected,
+        target: params.target,
+        updatedAtMs: Date.now(),
+      },
+    ],
+  });
+  if (result.superseded) {
+    throw new Error("OpenClaw ID target advanced during refresh; resolve current authority again");
+  }
+  return result.target;
 }

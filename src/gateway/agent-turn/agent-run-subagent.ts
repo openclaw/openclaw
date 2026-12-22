@@ -1,4 +1,3 @@
-/** Native subagent registration and paused-run adoption precede Gateway acceptance. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveExactSubagentCompletionEvent } from "../../agents/subagents/announce/subagent-announce-handoff.js";
@@ -12,6 +11,7 @@ import type {
   FollowupSuccessor,
 } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
 import type {
   SubagentRunRecord,
@@ -43,8 +43,6 @@ import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
 import type { AgentTurnContext, AgentTurnPrincipal } from "./types.js";
 
 export function resolveGatewayPluginSubagentToolPolicy(client: AgentTurnPrincipal | null) {
-  // Plugin-owned additive grants stay internal to the authenticated in-process run.
-  // Public agent params cannot supply them, and normal tool policy still filters them.
   const runtimePluginToolGrant =
     client?.internal?.agentRunTracking === "plugin_subagent" &&
     client.internal.pluginRuntimeOwnerId === client.internal.runtimePluginToolGrant?.pluginId
@@ -63,6 +61,8 @@ export async function prepareGatewaySubagentRun(params: {
   client: AgentTurnPrincipal | null;
   resolvedSessionKey?: string;
   activeSessionAgentId: string;
+  agentDir: string;
+  workspaceDir: string;
   inputProvenance?: InputProvenance;
   request: Pick<AgentRunRequest, "message">;
   isOneShotModelRun: boolean;
@@ -78,7 +78,7 @@ export async function prepareGatewaySubagentRun(params: {
 }): Promise<{
   pluginSubagent: boolean;
   reactivateSubagent: boolean;
-  adoptParentResume?: () => Promise<string>;
+  adoptParentResume?: () => Promise<SubagentRunRecord>;
   registerPluginSubagent?: () => Promise<void>;
   followupCompletion?: FollowupCompletionOwner;
   followupSuccessor?: FollowupSuccessor;
@@ -148,13 +148,13 @@ export async function prepareGatewaySubagentRun(params: {
   const registerPluginSubagent =
     pluginSubagent && sessionKey
       ? async () => {
-          // Persist the actual execution owner before acknowledging a plugin dispatch.
           try {
             await registerPluginSubagentRunFromGateway({
-              cfg: params.cfg,
               runId: params.runId,
               childSessionKey: sessionKey,
               childAgentId: params.activeSessionAgentId,
+              agentDir: params.agentDir,
+              workspaceDir: params.workspaceDir,
               task: params.request.message.trim(),
               requester: params.client?.internal?.pluginSubagentRequester,
               pluginId: normalizeOptionalString(params.client?.internal?.pluginRuntimeOwnerId),
@@ -178,7 +178,6 @@ export async function prepareGatewaySubagentRun(params: {
           }
         }
       : undefined;
-  // Operator follow-ups may continue a child; inter-session delivery retains its own owner.
   const reactivateSubagent = Boolean(
     sessionKey &&
     !params.isOneShotModelRun &&
@@ -196,15 +195,7 @@ export function settleUnstartedGatewayParentResume(
 ): Promise<void> {
   return runWithGatewayDetachedWorkContinuation(async () => {
     const runtime = await import("../../agents/subagents/registry/subagent-registry.js");
-    const ownsAdoption = () =>
-      isSameSubagentRunOwner(
-        getLatestLiveSubagentRunByChildSessionKey(
-          adopted.childSessionKey,
-          undefined,
-          adopted.childAgentId,
-        ),
-        adopted,
-      );
+    const ownsAdoption = () => isSameSubagentRunOwner(subagentRuns.get(adopted.runId), adopted);
     if (!ownsAdoption()) {
       return;
     }
@@ -227,7 +218,6 @@ export function settleUnstartedGatewayParentResume(
   }, "subagents:unstarted-resume");
 }
 
-/** Rejection may settle only the exact physical execution already adopted by this admission. */
 export async function settleUnstartedGatewayFollowup(params: {
   completion: FollowupCompletionOwner | undefined;
   runId: string;
@@ -288,7 +278,6 @@ export async function settleUnstartedGatewayFollowup(params: {
   }
 }
 
-/** A registered subagent run passes its timeout only to the turn admitted for its own session. */
 export function resolveRegisteredSubagentTimeoutSeconds(params: {
   sessionKey?: string;
   agentId?: string;
@@ -301,7 +290,6 @@ export function resolveRegisteredSubagentTimeoutSeconds(params: {
   const authority = registeredRun
     ? resolveSubagentChildAuthority(registeredRun, params.admittedSessionEntry)
     : undefined;
-  // Admission may adopt a replacement; retained rows must match its final identity.
   const inherits =
     registeredRun &&
     (!registeredRun.execution.suppressSessionEffects ||
@@ -321,22 +309,17 @@ export function consumeGatewaySubagentCompletionToolHandoff(
     | "client"
     | "providerOverride"
     | "modelOverride"
-    | "restoredCronContinuation"
     | "resolvedSessionKey"
     | "getAdmittedSessionId"
   >,
   inputProvenance: InputProvenance | undefined,
   resolvedRuntime: { provider: string; model: string },
 ) {
-  // Replay may retain another scheduling source from the same frozen cohort.
-  // Bind the one-use grant only after transcript admission selects that source.
   const completionEvent = resolveExactSubagentCompletionEvent({
     inputProvenance,
     internalEvents: params.request.internalEvents,
   });
-  return params.providerOverride === undefined &&
-    params.modelOverride === undefined &&
-    params.restoredCronContinuation === undefined
+  return params.providerOverride === undefined && params.modelOverride === undefined
     ? consumeSubagentCompletionToolHandoff({
         handoffId: params.client?.internal?.delegatedToolPolicyHandoffId,
         sourceTool: inputProvenance?.sourceTool,

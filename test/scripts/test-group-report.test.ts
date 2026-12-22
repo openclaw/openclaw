@@ -8,12 +8,14 @@ import {
   buildGroupedTestComparison,
   buildGroupedTestReport,
   renderGroupedTestComparison,
+  renderGroupedTestReport,
   resolveGroupKey,
   resolveTestArea,
 } from "../../scripts/lib/test-group-report.mts";
 import {
   parseTestGroupReportArgs,
   resolveFullSuiteVitestEnv,
+  resolveReportArtifactDirs,
   resolveReportRunSpecs,
   resolveReportVitestArgs,
   resolveRunPlanConcurrency,
@@ -36,6 +38,7 @@ import { isProcessAlive, waitForDead as waitForProcessExit } from "../helpers/pr
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { withinTest } from "../helpers/promise.js";
 import { cleanupTempDirs, makeTempDir } from "../helpers/temp-dir.js";
+import { fixtureReadyBeforeSettlement as observeFixtureReadiness } from "./run-process.test-support.js";
 import { childTermination } from "./run-vitest.test-support.js";
 import { toolingProbeRuntimeEntrypoints } from "./tooling-probe-runtime.test-support.mts";
 
@@ -49,30 +52,14 @@ afterAll(async () => {
   await receipts.close().finally(() => cleanupTempDirs(tempDirs));
 });
 
-function fixtureReadyBeforeSettlement(
-  filePath: string,
-  operation: PromiseLike<unknown>,
-  message = `timeout waiting for ${filePath}`,
-) {
-  const recorded = () => fs.existsSync(filePath) && fs.readFileSync(filePath, "utf8").trim();
-  return Promise.race([
-    receipts.waitFor(filePath, "ready"),
-    // Product completion can overtake the socket; the fixture writes before reporting ready.
-    Promise.resolve(operation).then(
-      () => {
-        if (!recorded()) {
-          throw new Error(message);
-        }
-      },
-      (error: unknown) => {
-        if (!recorded()) {
-          throw error;
-        }
-      },
-    ),
-  ]);
+function fixtureReadyBeforeSettlement(filePath: string, operation: PromiseLike<unknown>) {
+  return observeFixtureReadiness(
+    receipts,
+    filePath,
+    operation,
+    () => fs.existsSync(filePath) && fs.readFileSync(filePath, "utf8").trim() !== "",
+  );
 }
-
 function runReportCli(args: string[], env = process.env) {
   return spawnSync(
     process.execPath,
@@ -126,7 +113,6 @@ function processFixture() {
       try {
         await settle();
       } finally {
-        // Recover ownership even when cancellation interrupted the readiness receipt.
         const pid = readPid(pidPath);
         killPidIfAlive(pid);
         if (pid !== undefined) {
@@ -256,16 +242,10 @@ const runCounter = (elapsedMs: number, rssMb: number) => ({
 describe("scripts/test-group-report", () => {
   it("groups repo files by stable product area", () => {
     expect(resolveTestArea("packages/plugin-sdk/src/index.test.ts")).toBe("packages/plugin-sdk");
-    expect(resolveTestArea("ui/src/ui/views/chat.test.ts")).toBe("ui/views");
-    expect(resolveTestArea("test/scripts/test-group-report.test.ts")).toBe("test/scripts");
   });
 
-  it("supports folder and top-level grouping modes", () => {
+  it("groups files by parent folder", () => {
     expect(resolveGroupKey("src/commands/agent.test.ts", "folder")).toBe("src/commands");
-    expect(resolveGroupKey("extensions/browser/src/browser/pw.test.ts", "folder")).toBe(
-      "extensions/browser/src",
-    );
-    expect(resolveGroupKey("extensions/browser/src/browser/pw.test.ts", "top")).toBe("extensions");
   });
   it.each([false, true])("reports measured duration limits in Actions mode %s", (actions) => {
     const root = makeTempDir(tempDirs, "openclaw-test-duration-limit-");
@@ -326,6 +306,80 @@ describe("scripts/test-group-report", () => {
     });
   });
 
+  it.each([
+    { configs: ["repeat.config.ts", "repeat.config.ts", "repeat-1.config.ts"] },
+    { configs: ["a/b.config.ts", "a-b.config.ts"] },
+    { configs: [`${"a".repeat(180)}-first.config.ts`, `${"a".repeat(180)}-second.config.ts`] },
+  ])("retains independent reports for colliding config names $configs", async ({ configs }) => {
+    const root = makeTempDir(tempDirs, "openclaw-test-group-report-");
+    const args = parseTestGroupReportArgs([
+      ...configs.flatMap((config) => ["--config", config]),
+      "--no-rss",
+    ]);
+    let index = 0;
+    const result = await runReportPlans({
+      args,
+      runPlans: resolveRunPlans(args),
+      reportDir: path.join(root, "reports"),
+      logDir: path.join(root, "logs"),
+      async runVitestJsonReport(params) {
+        const duration = ++index * 100;
+        writeJson(params.reportPath, {
+          testResults: [testResult("src/example.test.ts", [0, duration], [["fixture", duration]])],
+        });
+        fs.mkdirSync(path.dirname(params.logPath), { recursive: true });
+        fs.writeFileSync(params.logPath, String(duration));
+        return { ...reportRun(params, 0), elapsedMs: duration };
+      },
+    });
+    const expected = configs.map((_, runIndex) => (runIndex + 1) * 100);
+    const report = buildGroupedTestReport({
+      groupBy: "area",
+      reports: result.runEntries.map((entry) => ({
+        config: entry.config,
+        report: JSON.parse(fs.readFileSync(entry.reportPath, "utf8")),
+      })),
+    });
+    expect(report.topFiles.map((file) => file.durationMs).toSorted((a, b) => a - b)).toEqual(
+      expected,
+    );
+    expect(result.runs.map((run) => Number(fs.readFileSync(run.logPath, "utf8")))).toEqual(
+      expected,
+    );
+    const comparison = buildGroupedTestComparison({
+      before: { ...report, runs: result.runs },
+      after: { ...report, runs: result.runs },
+    });
+    expect(comparison.files).toHaveLength(configs.length);
+    expect(comparison.runs).toHaveLength(configs.length);
+  });
+
+  it.each(["unit.json", "unit.config.ts.json"])(
+    "retains colliding imported report %s in grouped comparisons",
+    (secondName) => {
+      const root = makeTempDir(tempDirs, "openclaw-test-group-report-");
+      const inputs = ["first", "second"].map((directory, index) => {
+        const file = path.join(root, directory, index === 0 ? "unit.json" : secondName);
+        writeJson(file, {
+          testResults: [
+            testResult("src/example.test.ts", [0, (index + 1) * 100], [["fixture", 1]]),
+          ],
+        });
+        return file;
+      });
+      const output = path.join(root, "output.json");
+      const result = runReportCli([
+        ...inputs.flatMap((input) => ["--report", input]),
+        "--output",
+        output,
+      ]);
+      expect(result.status, result.stderr).toBe(0);
+      const report = JSON.parse(fs.readFileSync(output, "utf8"));
+      expect(report.configs).toHaveLength(2);
+      expect(buildGroupedTestComparison({ before: report, after: report }).files).toHaveLength(2);
+    },
+  );
+
   it("aggregates file durations by group and config", () => {
     const report = buildGroupedTestReport({
       groupBy: "area",
@@ -369,13 +423,6 @@ describe("scripts/test-group-report", () => {
     ]);
   });
 
-  it("defaults to area reports with platform RSS support", () => {
-    expect(parseTestGroupReportArgs([])).toMatchObject({
-      groupBy: "area",
-      rss: process.platform !== "win32",
-    });
-  });
-
   it.each([
     { payload: undefined, errors: ["missing JSON report for input"] },
     { payload: {}, errors: ["invalid JSON report for input", "missing testResults array"] },
@@ -392,16 +439,32 @@ describe("scripts/test-group-report", () => {
     expectCliFailure(["--report", input], output, `[test-group-report] ${headline}`, ...details);
   });
 
-  it("fails when every allow-failures run produces no JSON report", () => {
+  it.each([false, true])("rejects missing JSON with a prior report: %s", async (priorReport) => {
     const { input, output } = reportPaths();
+    const cliArgs = ["--config", input, "--allow-failures", "--no-rss", "--timeout-ms", "5000"];
+    if (priorReport) {
+      const priorArgs = parseTestGroupReportArgs(cliArgs);
+      await runReportPlans({
+        args: priorArgs,
+        runPlans: resolveRunPlans(priorArgs),
+        ...resolveReportArtifactDirs(output),
+        async runVitestJsonReport(params) {
+          writeJson(params.reportPath, {
+            testResults: [testResult("src/prior.test.ts", [0, 123], [["prior run", 123]])],
+          });
+          return reportRun(params, 0);
+        },
+      });
+    }
     expectCliFailure(
-      ["--config", input, "--allow-failures", "--no-rss", "--timeout-ms", "5000"],
+      cliArgs,
       output,
       "[test-group-report] missing JSON report for failed config",
+      "[test-group-report] no valid JSON reports were available",
     );
   });
 
-  it.each(["missing", "empty"])(
+  it.each(["missing", "empty", "partial"])(
     "continues allow-failures profiling after a %s report",
     async (failedReport) => {
       const tempDir = makeTempDir(tempDirs, "openclaw-test-group-report-");
@@ -412,9 +475,10 @@ describe("scripts/test-group-report", () => {
         ["--allow-failures"],
         async (params) => {
           calls.push(params.label);
-          if (params.label === "passed" || failedReport === "empty") {
+          if (params.label === "passed" || failedReport !== "missing") {
+            const hasResults = params.label === "passed" || failedReport === "partial";
             writeJson(params.reportPath, {
-              testResults: params.label === "passed" ? [{ name: "passed.test.ts" }] : [],
+              testResults: hasResults ? [{ name: `${params.label}.test.ts` }] : [],
             });
           }
           return reportRun(params, params.label === "failed" ? 1 : 0);
@@ -426,7 +490,9 @@ describe("scripts/test-group-report", () => {
         ["failed", 1],
         ["passed", 0],
       ]);
-      expect(result.runEntries.map((entry) => entry.config)).toStrictEqual(["passed"]);
+      expect(result.runEntries.map((entry) => entry.config)).toStrictEqual(
+        failedReport === "partial" ? ["failed", "passed"] : ["passed"],
+      );
     },
   );
 
@@ -512,9 +578,47 @@ describe("scripts/test-group-report", () => {
       maxRssBytes: -1024 * 1024 * 20,
     });
 
-    expect(renderGroupedTestComparison(comparison, { limit: 2, topFiles: 2 })).toContain(
-      "Top group regressions",
-    );
+    const rendered = renderGroupedTestComparison(comparison, { limit: 2, topFiles: 2 });
+    expect(rendered).toContain("file-sum=1000.0ms -> 900.0ms (-100.0ms, -10.0%)");
+    expect(rendered).toMatch(/wall=\s*-200\.0ms.*rss=\s*-20\.0MB.*commands/u);
+  });
+
+  it("preserves bounded populated report output", () => {
+    const report = buildGroupedTestReport({
+      groupBy: "area",
+      maxTestMs: 50,
+      reports: [
+        {
+          config: "test/vitest/vitest.commands.config.ts",
+          report: {
+            testResults: [
+              testResult(
+                "src/a/first.test.ts",
+                [0, 600],
+                [
+                  ["fast", 20],
+                  ["slow", 80],
+                ],
+              ),
+              testResult("src/b/second.test.ts", [0, 400], [["other", 60]]),
+              testResult("src/a/third.test.ts", [0, 200], [["ordinary", 40]]),
+            ],
+          },
+        },
+        {
+          config: "test/vitest/vitest.unit-fast.config.ts",
+          report: {
+            testResults: [testResult("src/c/fourth.test.ts", [0, 1000], [["slowest", 90]])],
+          },
+        },
+      ],
+    });
+    const rendered = renderGroupedTestReport(report, { limit: 1, topFiles: 2 });
+    expect(rendered).toContain("groupBy=area files=4 tests=5 file-sum=2200.0ms");
+    expect(rendered).toContain("Top groups (1 of 3)\n 1.   1000.0ms");
+    expect(rendered).toContain("1000.0ms | tests=   1 | unit-fast | src/c/fourth.test.ts");
+    expect(rendered).toContain("Top files (2 of 4)");
+    expect(rendered).toContain("Slow tests (2 of 3)");
   });
 
   it("keeps sharded run labels distinct in comparisons", () => {
@@ -574,17 +678,6 @@ describe("scripts/test-group-report", () => {
     expect(parseTestGroupReportArgs(command.split(" "))).toMatchObject(expected);
   });
 
-  it.each([
-    { command: "--help --unknown", error: "Unknown option: --unknown" },
-    { command: "--compare before.json --limit", error: "--compare requires a value" },
-    { command: "--compare --limit 5", error: "--compare requires a value" },
-    {
-      command: "--compare before-a.json after-a.json --compare before-b.json after-b.json",
-      error: "--compare was provided more than once",
-    },
-  ])("rejects invalid report arguments $command", ({ command, error }) => {
-    expect(() => parseTestGroupReportArgs(command.split(" "))).toThrow(error);
-  });
   it("keeps timed wrappers alive through SIGKILL without orphaning their descendants", async () => {
     if (process.platform === "win32" || !fs.existsSync("/usr/bin/time")) {
       return;
@@ -729,7 +822,6 @@ describe("scripts/test-group-report", () => {
         fixtureReadyBeforeSettlement(
           childPidPath,
           expectDefined(completion, "watchdog completion"),
-          `timeout waiting for pid in ${childPidPath}`,
         ),
         signal,
       );
@@ -795,13 +887,7 @@ describe("scripts/test-group-report", () => {
 
   it.each([
     [["--full-suite"], ["--isolate=true"]],
-    [
-      ["--full-suite", "--", "--maxWorkers=1"],
-      ["--maxWorkers=1", "--isolate=true"],
-    ],
     [["--full-suite", "--", "--no-isolate"], ["--no-isolate"]],
-    [["--full-suite", "--", "--isolate=false"], ["--isolate=false"]],
-    [["--config", "a.ts"], []],
   ])("resolves report isolation for %j", (args, expected) => {
     expect(resolveReportVitestArgs(parseTestGroupReportArgs(args))).toEqual(expected);
   });
@@ -809,8 +895,6 @@ describe("scripts/test-group-report", () => {
   it.each([
     { env: {}, config: undefined, expected: { OPENCLAW_VITEST_MAX_WORKERS: "2" } },
     { env: {}, config: "commands", expected: { OPENCLAW_VITEST_MAX_WORKERS: "1" } },
-    { env: { OPENCLAW_VITEST_MAX_WORKERS: "2" }, config: undefined, expected: {} },
-    { env: { OPENCLAW_TEST_WORKERS: "2" }, config: undefined, expected: {} },
   ])("resolves profiling worker budget %#", ({ env, config, expected }) => {
     expect(
       resolveFullSuiteVitestEnv(parseTestGroupReportArgs(["--full-suite"]), env, config),

@@ -1,40 +1,43 @@
-// Control UI config module wires control ui chunking behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin, type ResolvedConfig } from "vite";
+import { MARKDOWN_MATH_CHUNK } from "../../scripts/lib/control-ui-optional-assets.ts";
 import {
+  controlUiLocaleErrorNamespaces,
   resolvedLocaleConfigHintsModulePrefix,
   resolvedLocaleNamespaceModulePrefix,
 } from "./control-ui-locales.ts";
 
 const configDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(configDir, "../..");
-// Fresh /new and /chat captures separate shared boot work from route-only work.
-// The generator disables these groups so stale entries cannot feed back into it.
 const controlUiBootModules = JSON.parse(
   fs.readFileSync(path.join(configDir, "control-ui-boot-modules.json"), "utf8"),
 ) as Record<"shared" | "new" | "chat", string[]> & {
   entries: Record<"shared" | "new" | "chat", string[]>;
 };
 
-const chatVisibleModules = new Set([
+const chatPresentationModules = new Set([
+  "ui/src/pages/chat/components/chat-thread-view.tsx",
+  "ui/src/pages/chat/components/chat-transcript-layout-solid.tsx",
+  "ui/src/pages/chat/components/chat-message-group-view.tsx",
+  "ui/src/pages/chat/components/chat-divider.tsx",
+  "ui/src/pages/chat/components/chat-composer-dom.ts",
+  "ui/src/components/markdown-blocks-owner.ts",
+  "ui/src/components/markdown.ts",
+  "ui/src/components/markdown-live.ts",
+  "ui/src/components/solid/markdown-html.tsx",
+  "ui/src/pages/chat/components/chat-message-images-solid.tsx",
+  "src/shared/assistant-display-content.ts",
+  "ui/src/lib/chat/message-visibility.ts",
   "ui/src/pages/chat/components/chat-tool-card-chrome.tsx",
-  "ui/src/pages/chat/components/chat-tool-outcome-summary.solid.tsx",
   "ui/src/pages/chat/components/chat-tool-render-model.ts",
   "ui/src/pages/chat/components/chat-message-bubble-tools.tsx",
-  "ui/src/pages/chat/components/chat-permission-card.tsx",
-  "ui/src/pages/chat/components/chat-tool-content.solid.tsx",
-  "ui/src/pages/chat/components/chat-tool-cards.solid.tsx",
-  "ui/src/pages/chat/components/chat-message-activity-operation.tsx",
-  "ui/src/pages/chat/components/chat-diff-stat.solid.tsx",
-  "ui/src/pages/chat/components/chat-tool-row-presentation.ts",
   "ui/src/lib/chat/tool-display-identity.ts",
   "ui/src/lib/chat/tool-call-input.ts",
   "src/agents/tool-display-name.ts",
   "ui/src/i18n/locales/en-chat-details.ts",
-  "ui/src/i18n/locales/en-chat-permissions.ts",
-  "ui/src/pages/chat/components/chat-details-process-row.tsx",
+  "ui/src/i18n/locales/en-file-preview.ts",
   "ui/src/pages/chat/components/chat-environment-content.tsx",
 ]);
 
@@ -53,9 +56,6 @@ function normalizeModuleId(id: string): string {
 }
 
 export function controlUiBootManifestKey(id: string): string {
-  // Canonical manifest key: vendor modules key from their innermost
-  // node_modules entry so pnpm virtual-store paths match; first-party modules
-  // key repo-relative.
   const stripped = id.replace(/[?#].*$/u, "");
   const normalized = normalizeModuleId(stripped);
   const vendorIndex = normalized.lastIndexOf("/node_modules/");
@@ -78,23 +78,54 @@ export const controlUiLocaleConfigHintsChunkPrefix = "locale-config-hints-";
 export function controlUiStableChunkName(id: string): string | undefined {
   const normalized = normalizeModuleId(id);
 
+  if (
+    normalized.endsWith("/ui/src/styles/settings.css") ||
+    normalized.endsWith("/ui/src/styles/hub-tabs.css") ||
+    normalized.endsWith("/ui/src/components/solid/model-settings-rows.css")
+  ) {
+    return "route-chrome-styles";
+  }
+
   switch (controlUiBootManifestKey(id)) {
+    case "node_modules/katex/src/symbols.ts":
+      return "markdown-math-symbols";
+    case "ui/src/components/markdown-math.runtime.ts":
+    case "ui/src/components/markdown-math-sanitizer.ts":
+      return MARKDOWN_MATH_CHUNK;
+    case "ui/src/components/solid/registry-category-icon.tsx":
+    case "ui/src/pages/plugins/catalog-grid.tsx":
+    case "ui/src/pages/plugins/plugin-card.tsx":
+    case "ui/src/pages/plugins/catalog-skeleton.tsx":
+    case "ui/src/components/solid/middle-truncated.tsx":
+    case "ui/src/pages/plugins/plugin-icon-owner.ts":
+      return "plugin-catalog-runtime";
+    case "ui/src/components/sandbox-host.ts":
+    case "ui/src/components/mcp-app-security.ts":
+    case "ui/src/lib/widget-sandbox-host.ts":
+    case "ui/src/lib/reactive/window-message.ts":
+      return "widget-sandbox-runtime";
     case "ui/src/components/modal-dialog.tsx":
     case "ui/src/components/solid/modal-dialog.tsx":
     case "ui/src/components/solid/modal-dialog.css":
     case "ui/src/components/solid/modal-scroll-lock.css":
-      // Dialogs share the existing creation controls without loading the New Session route.
       return "route-controls-runtime";
+    case "ui/src/app/control-ui-environment-presentation.runtime.ts":
+      return "control-ui-environment-presentation";
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
     case "ui/src/pages/chat/chatgpt-usage-limit.tsx":
       return "chat-notices-runtime";
-    case "ui/src/pages/chat/components/chat-selection-annotation-rows.tsx":
-      return "chat-saved-annotations-runtime";
     case "ui/src/pages/chat/components/chat-transcript-search-content.tsx":
       return "chat-search-runtime";
-    case "ui/src/pages/chat/chat-composer-capability-host.tsx":
     case "ui/src/pages/chat/composer-library-session.ts":
-      // Opened composer controls share the preloaded interaction runtime.
+    case "ui/src/pages/chat/components/chat-composer-plus-menu-content.tsx":
+    case "ui/src/pages/chat/components/chat-composer-plus-menu-body.tsx":
+    case "ui/src/pages/chat/components/chat-composer-plus-menu-frame.tsx":
+    case "ui/src/pages/chat/components/chat-composer-menu-rows.tsx":
+    case "ui/src/pages/chat/components/chat-camera-capture.tsx":
+    case "ui/src/pages/chat/components/chat-attachment-picker-policy.ts":
+    case "ui/src/i18n/locales/en-chat-camera.ts":
+      return "chat-composer-plus-menu-content";
+    case "ui/src/pages/chat/chat-composer-capability-host.tsx":
       return "chat-interaction-runtime";
     case "ui/src/pages/chat/components/chat-ci-automation-control.tsx":
     case "ui/src/pages/chat/components/chat-ci-automation.tsx":
@@ -104,170 +135,203 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/i18n/locales/en-chat-ci.ts":
     case "ui/src/lib/session-pr-automation.ts":
     case "ui/src/lib/session-pr-automation-spec.ts":
-      // Shared readers load with the first CI panel; row copy controls remain independent.
       return "chat-ci-automation-control";
     case "ui/src/styles/agents.css":
     case "ui/src/styles/agent-emoji-picker.css":
     case "ui/src/styles/multi-select.css":
-      // Overview always uses these controls; share styles without loading route renderers.
       return "agents-styles";
     case "ui/src/pages/chat/components/chat-details-people.css":
     case "ui/src/pages/chat/components/chat-outputs.css":
     case "ui/src/pages/chat/components/chat-details-environment-desktop.css":
-      // Share styles without making Outputs import the Details renderer.
       return "chat-details-styles";
     case "node_modules/@tanstack/virtual-core/dist/esm/index.js":
     case "node_modules/@tanstack/virtual-core/dist/esm/lazy-measurements.js":
     case "node_modules/@tanstack/virtual-core/dist/esm/utils.js":
       return "virtual-core-runtime";
     case "ui/src/pages/templates/creator-flow.ts":
+    case "ui/src/pages/templates/creator-sign-in.ts":
     case "ui/src/i18n/locales/en-template-creator.ts":
       return "template-creator-runtime";
     case "ui/src/pages/templates/draft-navigation.ts":
     case "ui/src/i18n/locales/en-agents-home.ts":
-      // Keep shared admission and roster labels independent of optional creator work.
-      return "virtual-core-runtime";
+      return "template-draft-runtime";
     case "src/shared/dedupe-by-key.ts":
-      // Config search shares this helper without loading optional session UI.
       return "control-ui-boot-shared";
-    case "ui/src/components/session-git-diff.tsx":
-    case "ui/src/lib/sessions/usage.ts":
+    case "ui/src/lib/text-diff.ts":
+    case "ui/src/pages/chat/components/chat-message-media.ts":
+    case "ui/src/pages/chat/components/chat-message-deferred.tsx":
+    case "ui/src/pages/chat/components/widget-preview-layout.ts":
+    case "ui/src/lib/chat/youtube-video.ts":
+    case "ui/src/lib/gateway-client-kind.ts":
     case "src/shared/weak-owner-map.ts":
-    case "src/shared/assistant-display-content.ts":
     case "src/shared/agent-run-status.ts":
     case "ui/src/app/assistant-media.ts":
     case "ui/src/lib/image-download.ts":
     case "ui/src/lib/download.ts":
-    case "src/shared/markdown-code.ts":
     case "src/shared/html-escape.ts":
-    case "src/shared/shell-quote.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
+    // Shared path helpers must stay neutral or settings pull in the chat bundle.
     case "ui/src/components/file-kind.ts":
+    case "ui/src/lib/shortest-suffix-labels.ts":
     case "ui/src/lib/reactive/application-native.ts":
-    case "ui/src/lib/reactive/visible-poll.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
-    case "ui/src/lib/sessions/context-budget.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":
     case "packages/gateway-client/src/session-subscriptions.ts":
-    case "ui/src/pages/labs/labs-feature-state.ts":
-    case "ui/src/pages/labs/templates-lab-feature.ts":
-    case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/pages/plugins/detail-tabs.ts":
     case "ui/src/components/confirm-dialog.ts":
     case "ui/src/components/confirm-dialog-loading.tsx":
     case "ui/src/components/menu-surface.ts":
-    case "ui/src/components/session-menu-access.ts":
     case "ui/src/components/session-menu-data.ts":
     case "ui/src/components/session-placement-action.ts":
-    case "ui/src/lib/editor-links.ts":
-    case "ui/src/lib/sessions/session-menu-navigation.ts":
     case "src/config/required-worker-profile.ts":
     case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
-    case "ui/src/pages/plugins/plugin-icon-owner.ts":
     case "ui/src/components/desktop/desktop-source.ts":
     case "ui/src/components/solid/panel-loading-skeleton.tsx":
+    case "ui/src/components/solid/sanitized-html.tsx":
+    case "ui/src/components/solid/checkbox.tsx":
     case "ui/src/lib/session-progress-cards.ts":
-      // These shared helpers load together in Chat without retaining its renderers.
+    case "ui/src/pages/templates/creator-publication.ts":
+    case "src/shared/plugin-inline-view.ts":
+    case "ui/src/components/terminal/terminal-controller-lifecycle.ts":
+    case "ui/src/components/terminal/terminal-pending-actions.ts":
+    case "ui/src/components/terminal/terminal-session-storage.ts":
+    case "ui/src/components/terminal/terminal-tab-readiness.ts":
       return "deferred-ui-support";
+    case "src/agents/core-tool-facts.ts":
+    case "ui/src/pages/chat/chat-tool-icon-artwork.ts":
+      return "plugin-tool-artwork";
     case "ui/src/styles/panel-loading-skeleton.css":
-      // Keep the inline string with its renderer so recursive Chat grouping cannot capture it.
       return "deferred-ui-support";
+    case "ui/src/lib/mcp-app-confirm-text.ts":
+    case "ui/src/lib/mcp-app-message.ts":
+    case "ui/src/lib/mcp-app-new-conversation.ts":
+    case "ui/src/lib/mcp-app-message-content.ts":
+      return "mcp-app-preview";
     case "ui/src/components/mcp-app-catalog.tsx":
     case "ui/src/lib/mcp-app-catalog.ts":
+      return "mcp-app-catalog";
+    case "ui/src/components/mcp-app-pane-events.ts":
+    case "ui/src/lib/protocol-validators.generated/board.js":
+    case "ui/src/lib/board/provider.ts":
+    case "ui/src/lib/board/gateway-provider.ts":
+    case "ui/src/lib/board/provider-helpers.ts":
+    case "ui/src/lib/board/provider-signals.ts":
+    case "ui/src/lib/board/mcp-app-view-cache.ts":
+    case "ui/src/lib/board/widget-names.ts":
+    case "ui/src/lib/board/widget-ticket-lifetime.ts":
     case "ui/src/i18n/locales/en-mcp-app.ts":
+    case "ui/src/lib/reactive/format.ts":
+    case "ui/src/lib/permission-error.ts":
+    case "ui/src/i18n/locales/en-permission-errors.ts":
     case "ui/src/components/mcp-app-launch.ts":
-    case "ui/src/components/mcp-app-view-lazy.ts":
     case "ui/src/lib/sessions/session-create-params.ts":
-    case "packages/gateway-protocol/src/question-media.ts":
-      // Shared catalogs and session parameters must not pull Chat into other routes.
       return "deferred-ui-support";
     case "ui/src/lib/page-request.ts":
+    case "ui/src/lib/checkout-snapshot.ts":
     case "ui/src/lib/worktrees/create-worktree.ts":
     case "ui/src/pages/new-session/rejected-initial-turn.ts":
     case "ui/src/lib/model-catalog-reader.ts":
     case "ui/src/components/lobster-pet-contract.ts":
     case "ui/src/lib/mac-form-factor.ts":
+    case "ui/src/pages/new-session/draft-preference-state.ts":
+    case "ui/src/pages/new-session/preferences.ts":
     case "ui/src/pages/new-session/model-location.ts":
+    case "ui/src/components/select-picker-view.tsx":
+    case "ui/src/components/select-picker-presentation.tsx":
+    case "ui/src/components/select-picker-search.ts":
+    case "ui/src/components/select-picker-phone-sheet.tsx":
+    case "ui/src/components/solid/header-search.tsx":
+    case "ui/src/components/solid/phone-sheet-layout.ts":
     case "ui/src/components/agent-select.tsx":
     case "ui/src/components/agent-select-registration.ts":
     case "ui/src/lib/sessions/session-placement-recovery.ts":
-    case "ui/src/components/solid/connect-command.tsx":
-      // Creation fetches these together; keep their compression without a whole route.
+    case "ui/src/components/cloud-profile-icon-data.ts":
+    case "ui/src/components/solid/cloud-profile-icon.tsx":
       return "route-controls-runtime";
     case "ui/src/components/solid/hub-page-header.tsx":
     case "ui/src/components/solid/settings-workspace.tsx":
     case "ui/src/components/solid/settings-select.tsx":
-      // Only page chrome belongs here; shared controls also serve lazy Chat panels.
+    case "ui/src/lib/timezone-suggestions.ts":
       return "route-chrome";
+    case "ui/src/lib/phone-layout.ts":
+    case "ui/src/lib/reactive/pending-focus.ts":
+    case "ui/src/components/solid/menu-trigger.tsx":
+    case "ui/src/components/menu-shortcut-activation.ts":
+    case "ui/src/components/solid/refresh-button.tsx":
+    case "ui/src/components/solid/radio-navigation.ts":
+      return "navigation-helpers";
+    case "packages/gateway-protocol/src/theme-builtins.ts":
+    case "ui/src/pages/config/config-page.tsx":
+      return "config-page";
+    case "ui/src/components/config-form.analyze.ts":
+    case "ui/src/components/config-form.shared.ts":
+    case "src/config/sensitive-paths.ts":
+      return "config-form-analysis-runtime";
+    case "ui/src/lib/config-form-utils.ts":
+    case "ui/src/i18n/lib/config-hint-translation.ts":
+    case "ui/src/components/config-form.array-items.ts":
+      return "config-form-utils-runtime";
+    case "ui/src/components/solid/catalog-discovery.tsx":
+    case "ui/src/components/solid/settings-ui.tsx":
+    case "ui/src/components/solid/switch.tsx":
+    case "ui/src/pages/config/settings-section-header.tsx":
+    case "ui/src/lib/reactive/live-checked.ts":
+    case "ui/src/lib/reactive/observe-state.ts":
+      return "settings-controls-runtime";
+    case "ui/src/lib/gateway-page-binding.ts":
+    case "ui/src/lib/reactive/gateway-page.ts":
+    case "ui/src/lib/sessions/transcript-search.ts":
+      return "gateway-page-runtime";
     case "node_modules/typebox/build/guard/guard.mjs":
     case "node_modules/typebox/build/guard/globals.mjs":
     case "node_modules/typebox/build/guard/index.mjs":
     case "node_modules/typebox/build/guard/unicode/unicode.mjs":
     case "node_modules/typebox/build/guard/unicode/unicode_segment.mjs":
-      // Protocol consumers share guards without evaluating the Chat route.
-      return "deferred-ui-support";
+      return "protocol-guards";
     case "packages/markdown-core/src/assistant-transcript.ts":
     case "packages/markdown-core/src/assistant-transcript-headers.ts":
     case "packages/markdown-core/src/html-tags.ts":
     case "packages/markdown-core/src/ir-metadata.ts":
-      // Text annotations also serve plain-text consumers without loading the parser.
       return "deferred-ui-support";
-    case "ui/src/pages/chat/components/chat-image-preview-size.ts":
-    case "ui/src/pages/chat/components/chat-image-rendition.ts":
-    case "ui/src/pages/chat/components/chat-message-image-open.ts":
-    case "ui/src/pages/chat/components/chat-message-images-solid.tsx":
-    case "ui/src/pages/chat/components/chat-image-actions.tsx":
-    case "ui/src/pages/chat/components/chat-message-local-media.ts":
-    case "ui/src/pages/chat/components/chat-message-attachment-availability.ts":
-    case "ui/src/pages/chat/components/chat-media-playback.ts":
-    case "ui/src/pages/chat/components/chat-message-image-loading.ts":
-      return "chat-message-media-runtime";
     case "ui/src/pages/chat/chat-provider-review-controller.tsx":
       return "chat-provider-review";
-    // Keep optional compression groups separate from code evaluated by text-only Chat.
-    case "ui/src/pages/chat/chat-send-delivery.runtime.ts":
-    case "ui/src/pages/chat/chat-send-queue-runtime.ts":
-    case "ui/src/pages/chat/chat-model-recovery.runtime.ts":
     case "ui/src/pages/chat/chat-command-dispatch.runtime.ts":
-    case "ui/src/pages/chat/chat-pane-session-operations.ts":
-    case "ui/src/pages/chat/chat-pane-session-operations.runtime.ts":
-      return "chat-interaction-runtime";
+    case "ui/src/i18n/locales/en-chat-command-results.ts":
+      return "chat-command-dispatch";
     case "ui/src/pages/chat/components/chat-context-breakdown.tsx":
-    case "ui/src/pages/chat/components/chat-context-breakdown-model.ts":
+    case "src/shared/context-budget-categories.ts":
     case "ui/src/pages/chat/components/chat-context-report.tsx":
-    case "ui/src/pages/chat/components/chat-details-environment-body.tsx":
     case "ui/src/lib/session-context-report.ts":
-      return "chat-interaction-runtime";
+      return "chat-context-breakdown";
     case "node_modules/@solidjs/signals/dist/prod/deferred.js":
-      // Route readers share this hook below without adding it to eager Solid code.
       return undefined;
     case "ui/src/pages/chat/components/chat-outputs.tsx":
       return "chat-outputs";
+    case "ui/src/pages/chat/components/chat-attachment-file.tsx":
+    case "ui/src/pages/chat/components/chat-attachment-preview-chip.tsx":
+    case "ui/src/pages/chat/components/chat-attachment-preview-strip.tsx":
+    case "ui/src/pages/chat/components/chat-comment-preview.tsx":
+    case "ui/src/pages/chat/components/chat-composer-pasted-text.tsx":
+    case "ui/src/pages/chat/components/chat-pasted-text.tsx":
+    case "ui/src/pages/chat/components/chat-selection-annotation-rows.tsx":
+      return "chat-attachment-previews";
     case "ui/src/pages/chat/components/chat-details-people-list.tsx":
       return "chat-details-people-list";
+    case "ui/src/lib/nodes/device-signing.noble.ts":
     case "ui/src/lib/nodes/device-signing.runtime.ts":
       return "device-signing-runtime";
-    case "ui/src/pages/chat/chat-live-events.runtime.ts":
-    case "ui/src/pages/chat/chat-gateway.ts":
-    case "ui/src/pages/chat/tool-stream.ts":
-    case "ui/src/pages/chat/tool-stream-status.ts":
-    case "ui/src/pages/chat/tool-stream-preamble.ts":
-      return "chat-live-events-runtime";
     case "ui/src/pages/chat/chat-mobile-host.runtime.tsx":
     case "ui/src/pages/chat/chat-mobile-scroll-fades.runtime.ts":
     case "ui/src/pages/chat/components/chat-mobile-people-grid.tsx":
     case "ui/src/pages/chat/components/chat-mobile-people-grid.css":
-      // Keep gesture and People implementations separate from retained header chrome.
       return "chat-mobile-runtime";
     case "ui/src/lib/device-pair-setup.ts":
-      // Pairing loads on interaction; the earlier boot capture must not pull it into either route.
       return "device-pair-setup-runtime";
     case "ui/src/lib/channels/index.ts":
-      // Channel owners load on their first consumer, outside earlier shared boot captures.
       return "channels-runtime";
     case "ui/src/pages/chat/talk/conversation.ts":
       return "talk-conversation-runtime";
@@ -281,15 +345,12 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/sessions/session-patch-row-facts.ts":
     case "src/shared/session-unread.ts":
     case "ui/src/lib/sessions/session-delete-operation.ts":
-      // Session actions must not import whole route chunks through earlier boot captures.
       return "session-mutation-runtime";
     case "ui/src/lib/chat/emoji.ts":
-      // Typed shortcodes need Markdown context parsing; a visual picker does not.
       return "emoji-runtime";
     case "node_modules/markdown-it-emoji/lib/data/full.mjs":
       return "emoji-catalog-runtime";
     case "ui/src/components/mascot-animator.ts":
-      // Only visible mascots request motion; stale boot captures must not keep it eager.
       return "mascot-motion-runtime";
     case "ui/src/components/emoji-search-panel.tsx":
     case "ui/src/styles/emoji-search-panel.css":
@@ -306,48 +367,81 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/components/chat-composer-skill-menu.tsx":
     case "ui/src/pages/chat/components/chat-composer-slash-menu-options.tsx":
     case "ui/src/pages/chat/components/chat-composer-slash-menu-dom.tsx":
+    case "ui/src/pages/chat/components/chat-composer-slash-menu-values.ts":
     case "ui/src/pages/chat/components/chat-composer-slash-menu.tsx":
-      // Share interaction-only rows without four separate preload-map entries.
       return "composer-invocation-menus";
     case "ui/src/app/app-root-focus.ts":
     case "ui/src/app/app-root-focus-view.tsx":
       return "focus-dashboard-runtime";
     case "ui/src/components/solid/gateway-url-confirmation.tsx":
-      // A pending target owns this dialog; ordinary boot never requests it.
       return "gateway-confirmation-runtime";
     case "ui/src/pages/chat/route-entry.ts":
-      // Pending New Session previews must render while the Chat route entry waits.
       return "chat-route-entry";
-    case "ui/src/i18n/locales/en-session-organization-shared.ts":
-      // Settings, New Session, and Chat share this English copy.
-      return "chat-english";
+    case "ui/src/i18n/locales/en-command-palette.ts":
+      return "command-discovery-english";
+    case "ui/src/i18n/locales/en-model-accounts.ts":
+      return "model-account-settings-english";
+    case "ui/src/i18n/locales/en-session-organization.ts":
+      return "session-management-english";
     case "ui/src/pages/devices/devices-page.tsx":
       return "devices-page";
     case "ui/src/pages/plugins/plugins-page.tsx":
       return "plugins-page";
+    case "ui/src/lib/skills-shared.ts":
+    case "ui/src/lib/skills-grouping.ts":
+    case "ui/src/lib/skills/index.ts":
+    case "ui/src/i18n/locales/en-skill-library.ts":
+    case "ui/src/i18n/locales/en-session-skill-library.ts":
+    case "ui/src/i18n/locales/en-skills-browser.ts":
+    case "ui/src/pages/skills/skill-status.tsx":
+      return "skills-shared";
+    case "ui/src/pages/skills/skills-page.tsx":
+    case "ui/src/pages/skills/view.tsx":
+    case "ui/src/pages/skills/discovery-view.tsx":
+    case "ui/src/pages/skills/skill-page-boundary.tsx":
+      return "skills-page";
+    case "ui/src/lib/cron/human-owner.ts":
+    case "ui/src/lib/cron/job-definition.ts":
+    case "ui/src/lib/cron/jobs.ts":
+    case "ui/src/lib/cron/list-params.ts":
+    case "ui/src/lib/cron/state.ts":
+      return "cron-jobs";
+    case "src/config/cron-limits.ts":
+    case "src/cron/store/delivery-codec.ts":
+    case "src/cron/stagger.ts":
+    case "src/shared/iso-time.ts":
+    case "src/infra/format-time/parse-offsetless-zoned-datetime.ts":
+    case "ui/src/lib/cron/decimal.ts":
+    case "ui/src/lib/cron/form.ts":
+    case "ui/src/lib/cron/form-schedule.ts":
+    case "ui/src/lib/cron/index.ts":
+    case "ui/src/lib/cron/jobs-full.ts":
+    case "ui/src/lib/cron/payload.ts":
+    case "ui/src/lib/cron/run-feedback.ts":
+    case "ui/src/lib/cron/runs.ts":
+    case "ui/src/lib/cron/scope.ts":
+    case "ui/src/lib/cron/webhook-url.ts":
+      return "cron-domain";
+    case "ui/src/styles/cron.css":
     case "ui/src/pages/cron/cron-page.tsx":
     case "ui/src/pages/cron/cron-page-state.ts":
     case "ui/src/pages/cron/cron-page-presentation.ts":
     case "ui/src/pages/cron/delivery-conversations.ts":
     case "ui/src/pages/cron/event-editor.ts":
     case "ui/src/pages/cron/event-source.ts":
+    case "ui/src/pages/cron/human-owner.ts":
     case "ui/src/pages/cron/route-model.ts":
-    case "ui/src/pages/cron/run-transcript.tsx":
-    case "ui/src/pages/cron/suggestions.ts":
     case "ui/src/pages/cron/view-props.ts":
     case "ui/src/pages/cron/view-controls.tsx":
     case "ui/src/pages/cron/view-job-status.tsx":
-    case "ui/src/pages/cron/view-jobs-filter.tsx":
-    case "ui/src/pages/cron/view-list.tsx":
     case "ui/src/pages/cron/view-runs.tsx":
     case "ui/src/pages/cron/view.tsx":
     case "src/cron/run-link.ts":
-      // These modules already load on first visit; detail/editor views stay lazy.
       return "cron-page";
+    case "packages/gateway-protocol/src/clawhub-trust-error-details.ts":
     case "packages/gateway-protocol/src/capability-consent-error-details.ts":
     case "packages/gateway-protocol/src/install-policy-warning-error-details.ts":
     case "packages/gateway-protocol/src/schema/plugin-declared-surface-groups.ts":
-      // Shared protocol readers must not pull the lazy Plugins page into chat.
       return "plugin-contracts-runtime";
     case "ui/src/components/login-gate-solid.tsx":
     case "ui/src/components/login-gate-feedback.ts":
@@ -357,43 +451,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/sidebar-update-card.tsx":
     case "ui/src/styles/sidebar-update-card.css":
       return "sidebar-update-runtime";
-    case "ui/src/components/markdown-parser.ts":
-    case "ui/src/components/markdown.ts":
-    case "ui/src/components/github-link-target.ts":
-    case "ui/src/components/markdown-assistant-transcript.ts":
-    case "ui/src/components/markdown-code-blocks.ts":
-    case "ui/src/components/markdown-copy.ts":
-    case "ui/src/components/markdown-details.ts":
-    case "ui/src/components/markdown-file-links.ts":
-    case "ui/src/components/markdown-github-refs.ts":
-    case "ui/src/components/markdown-human-mentions.ts":
-    case "ui/src/components/markdown-icon.ts":
-    case "ui/src/components/markdown-json.ts":
-    case "ui/src/components/markdown-link-boundary.ts":
-    case "ui/src/components/markdown-raw-content.ts":
-    case "ui/src/components/markdown-render-options.ts":
-    case "ui/src/components/markdown-sanitizer.ts":
-    case "ui/src/components/markdown-session-links.ts":
-    case "ui/src/components/markdown-streaming-state.ts":
-    case "ui/src/components/markdown-tables.ts":
-    case "ui/src/components/markdown-text-replacements.ts":
-    case "ui/src/components/markdown-text.ts":
-    case "ui/src/lib/markdown-content.ts":
-    case "ui/src/i18n/locales/en-chat-media.ts":
-    case "ui/src/i18n/locales/en-code-blocks.ts":
-    case "ui/src/i18n/locales/en-file-preview.ts":
-    case "src/shared/text/citation-control-markers.ts":
-      // Parser extensions and sanitization are shared by non-Chat documents.
-      return "markdown-runtime";
-    case "ui/src/components/markdown-live.ts":
-    case "ui/src/components/markdown-streaming.ts":
-    case "ui/src/components/markdown-tokens.ts":
-      return "markdown-streaming-runtime";
     case "ui/src/styles/session-panel-rail.css":
-      // Keep normal rail CSS in Chat; other panels import its neutral inline text.
-      return /[?&]inline(?:[=&]|$)/u.test(id) ? "deferred-ui-support" : undefined;
+      return /[?&]inline(?:[=&]|$)/u.test(id) ? "session-panel-rail-inline" : undefined;
     case "ui/src/pages/chat/session-snapshot-database.ts":
-      // Warm boot reads while the Gateway connects; the chat boot group made it wait for the whole route.
       return "session-snapshot-database";
   }
 
@@ -402,7 +462,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     moduleIdIncludesPackage(id, "@solidjs/signals") ||
     moduleIdIncludesPackage(id, "@solidjs/web")
   ) {
-    // Keep Solid's eager initializers out of route groups, with one compression dictionary.
     return "solid-runtime";
   }
 
@@ -410,38 +469,25 @@ export function controlUiStableChunkName(id: string): string | undefined {
     return `${controlUiLocaleConfigHintsChunkPrefix}${normalized.slice(resolvedLocaleConfigHintsModulePrefix.length)}`;
   }
   if (normalized.startsWith(resolvedLocaleNamespaceModulePrefix)) {
+    const [locale, namespace] = normalized
+      .slice(resolvedLocaleNamespaceModulePrefix.length)
+      .split("/");
+    if (controlUiLocaleErrorNamespaces.includes(namespace!)) {
+      return `locale-errors-${locale}`;
+    }
     return `locale-namespace-${normalized.slice(resolvedLocaleNamespaceModulePrefix.length).replace("/", "-")}`;
   }
 
-  // Code highlighting is requested by the first completed code block; it must
-  // not share the parser/sanitizer chunk used by ordinary transcript prose.
   if (moduleIdIncludesPackage(id, "highlight.js")) {
     return "markdown-highlight-runtime";
   }
-  if (moduleIdIncludesPackage(id, "remend")) {
-    return "markdown-streaming-runtime";
+  if (moduleIdIncludesPackage(id, "katex")) {
+    return MARKDOWN_MATH_CHUNK;
   }
-  if (
-    moduleIdIncludesPackage(id, "dompurify") ||
-    moduleIdIncludesPackage(id, "markdown-it") ||
-    moduleIdIncludesPackage(id, "markdown-it-cjk-friendly") ||
-    moduleIdIncludesPackage(id, "get-east-asian-width") ||
-    moduleIdIncludesPackage(id, "jsonc-parser") ||
-    moduleIdIncludesPackage(id, "entities") ||
-    moduleIdIncludesPackage(id, "linkify-it") ||
-    moduleIdIncludesPackage(id, "mdurl") ||
-    moduleIdIncludesPackage(id, "punycode.js") ||
-    moduleIdIncludesPackage(id, "uc.micro")
-  ) {
-    // Keep the parser closure with its lazy consumers, outside stale shared boot captures.
-    return "markdown-runtime";
-  }
-
   if (moduleIdIncludesPackage(id, "zod")) {
     return "config-runtime";
   }
   if (moduleIdIncludesPackage(id, "json5")) {
-    // Config parsing loads only when a config consumer warms it.
     return "json5-runtime";
   }
 
@@ -449,7 +495,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     return "phone-runtime";
   }
 
-  // Keep fallback digests separate so secure contexts only download the signer.
   if (moduleIdIncludesPackage(id, "@noble/ed25519")) {
     return "device-signing-runtime";
   }
@@ -465,8 +510,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
         name: "control-ui-connection",
         test: (id: string) => controlUiBootManifestKey(id) === "ui/src/main.ts",
         priority: 21,
-        // The connection must evaluate before the application. Do not let a
-        // shared dependency pull a later rendering group back into this entry.
         includeDependenciesRecursively: true,
       },
       {
@@ -479,7 +522,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
         test: () => true,
         tags: ["$initial"] as ["$initial"],
         priority: 10,
-        // The initial graph is already eager; one dictionary avoids serial h1 requests.
         maxSize: 4096 * 1024,
       },
       ...(options.includeBootGroups === false
@@ -487,24 +529,29 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
         : [
             ...(["shared", "new", "chat"] as const).map((route, index) => {
               const modules = new Set(controlUiBootModules[route]);
+              if (route === "chat") {
+                modules.add("ui/src/pages/chat/chat-live-events.runtime.ts");
+                modules.add("ui/src/pages/chat/chat-send-delivery.runtime.ts");
+                modules.add("ui/src/pages/chat/chat-send-queue-runtime.ts");
+                modules.add("ui/src/pages/chat/chat-model-recovery.runtime.ts");
+              }
               if (route === "shared") {
-                // Plugin activation validates versions on every route without
-                // evaluating Chat or adding a separate contract request.
-                modules.add("src/shared/plugin-inline-view.ts");
-                // Plugin contributions can initialize after the New Session boot capture.
                 modules.add("ui/src/plugins/control-ui-actions.ts");
-                // Both routes read deferred resources; share their existing boot partition.
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
-                // Callback-backed leaf owners already share the boot projection runtime.
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
-                // Chat and creation share the same identity-scoped preference owner.
-                modules.add("ui/src/pages/new-session/draft-preference-state.ts");
-                modules.add("ui/src/pages/new-session/preferences.ts");
-                // Opened person cards share labels with New Session, not its composer chunk.
+                modules.add("ui/src/lib/reactive/visible-poll.ts");
                 modules.add("ui/src/lib/platform-label.ts");
-                // Placement and delivery share retries without importing either route's bundle.
+                modules.add("ui/src/lib/config/config-mutation-runner.ts");
+                modules.add("ui/src/lib/plugins/index.ts");
+                modules.add("ui/src/lib/scroll-behavior.ts");
+                modules.add("ui/src/lib/clipboard.ts");
+                modules.add("ui/src/components/copy-button-state.ts");
+                modules.add("ui/src/components/solid/copy-button.tsx");
+                modules.add("ui/src/i18n/locales/en-chat-welcome.ts");
+                modules.add("ui/src/i18n/locales/en-session-people.ts");
+                modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
                 modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
-                // Creation still uses the catalog; Chat constructs its capability owner on demand.
+                modules.add("ui/src/lib/chat/chat-selection-quote.ts");
                 modules.add("ui/src/pages/chat/composer-capability-catalog.ts");
                 modules.add("ui/src/lib/config/mcp-servers.ts");
                 modules.add("src/config/patch-replace-paths.ts");
@@ -514,13 +561,8 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
               return {
                 name: `control-ui-boot-${route}`,
                 test: (id: string) => modules.has(controlUiBootManifestKey(id)),
-                // Shared dependencies must be assigned first, or a route group pulls
-                // them (and therefore other routes) into its eagerly imported chunk.
-                priority: 8 - index,
+                priority: route === "chat" ? 5 : 8 - index,
                 includeDependenciesRecursively: true,
-                // Keep each measured boot partition together instead of queueing
-                // several fragments over HTTP/1.1. Shared and route-only code
-                // retain separate groups and their existing lazy boundaries.
                 minSize: (route === "chat" ? 384 : 128) * 1024,
                 maxSize: (route === "shared" || route === "chat" ? 5120 : 1408) * 1024,
               };
@@ -531,19 +573,28 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
               );
               if (route === "shared") {
                 styles.add("ui/src/components/solid/text-overflow.css");
-                // Document styles also serve Agents without loading Chat's visible renderers.
+                styles.add("ui/src/styles/select-picker.css");
+                styles.add("ui/src/styles/copy-button.css");
                 styles.add("ui/src/styles/sidebar-markdown.css");
                 styles.add("ui/src/styles/mcp-app-extensions.css");
+                styles.add("ui/src/styles/session-panel-rail.css");
+              }
+              if (route === "new") {
+                styles.delete("ui/src/styles/select-picker.css");
               }
               if (route === "chat") {
                 styles.delete("ui/src/components/solid/text-overflow.css");
+                styles.delete("ui/src/styles/copy-button.css");
                 styles.delete("ui/src/styles/sidebar-markdown.css");
                 styles.delete("ui/src/styles/mcp-app-extensions.css");
-                // These optional views share the route's preloaded stylesheet.
+                styles.delete("ui/src/styles/session-panel-rail.css");
                 styles.add("ui/src/pages/chat/components/chat-pane-mobile-header.css");
                 styles.add("ui/src/pages/chat/components/chat-pane-mobile-composition.css");
                 styles.add("ui/src/styles/chat/context-breakdown.css");
                 styles.add("ui/src/pages/chat/components/chat-session-activity.css");
+                styles.add("ui/src/pages/chat/components/chat-subagents-mobile.css");
+                styles.add("ui/src/pages/chat/components/chat-subagents-panel-desktop.css");
+                styles.add("ui/src/pages/chat/components/chat-subagents-working.css");
                 styles.add("ui/src/pages/chat/components/chat-details-processes.css");
               }
               return {
@@ -551,12 +602,12 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 test: (id: string) =>
                   !/[?&]inline(?:[=&]|$)/u.test(id) &&
                   (styles.has(controlUiBootManifestKey(id)) ||
-                    (route === "chat" && chatVisibleModules.has(controlUiBootManifestKey(id))) ||
+                    (route === "chat" &&
+                      chatPresentationModules.has(controlUiBootManifestKey(id))) ||
                     (route === "shared" &&
                       controlUiBootManifestKey(id) === "ui/src/components/solid/text-overflow.ts")),
-                // One stylesheet per measured route set, without per-page JS facades.
-                // Keep it separate from core CSS to preserve its existing size ceiling.
-                priority: 9,
+                priority: route === "chat" ? 6 : 9,
+                includeDependenciesRecursively: route === "chat",
               };
             }),
           ]),
@@ -583,9 +634,6 @@ export function controlUiIsolatedDesktopRuntimePlugin(): Plugin {
       if (source !== "@novnc/novnc") {
         return null;
       }
-      // noVNC awaits browser codec detection at module scope. In the main graph,
-      // that disables Rolldown's facade optimization even for unrelated boot entries.
-      // Bundle it unchanged and retain the desktop owner's dynamic import/await.
       runtime ??= (async () => {
         const resolved = await this.resolve(source, importer);
         if (!resolved) {
@@ -633,7 +681,6 @@ export function controlUiIsolatedDesktopRuntimePlugin(): Plugin {
               : { type: "asset", fileName: output.fileName, source: output.source },
           );
         }
-        // Vite emits the desktop importer and this runtime in the same assets directory.
         return `./${path.posix.basename(entry.fileName)}`;
       })();
       return { id: await runtime, external: true };

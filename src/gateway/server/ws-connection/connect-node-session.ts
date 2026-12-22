@@ -51,24 +51,17 @@ export async function prepareGatewayNodeConnect(
   const nodePairingSnapshot = await beginNodePairingConnect(nodeId);
   const pairedNode = nodePairingSnapshot.pairedNode;
   pendingNodePairingCleanup.value = nodePairingSnapshot.cleanupClaim;
-  // Re-read the device record: how device pairing was approved decides
-  // whether the first capability surface may be marked silent.
   const pairedDeviceForSurface =
     device && devicePublicKey ? await getPairedDevice(device.id) : null;
   const deviceApprovedVia =
     pairedDeviceForSurface?.publicKey === devicePublicKey
       ? pairedDeviceForSurface?.approvedVia
       : undefined;
-  // Only device approvals that carry a proof stronger than network
-  // origin may hint silent capability approval: "silent" (same-host
-  // local), "ssh-verified" (device-key match over SSH), "bootstrap"
-  // (owner setup code). "trusted-cidr" proves only that the device came
-  // from an allowed network, which must not silently approve its
-  // command/capability surface.
   const deviceApprovedNonInteractively =
-    deviceApprovedVia === "silent" ||
-    deviceApprovedVia === "ssh-verified" ||
-    deviceApprovedVia === "bootstrap";
+    !state.authResult.openclawId &&
+    (deviceApprovedVia === "silent" ||
+      deviceApprovedVia === "ssh-verified" ||
+      deviceApprovedVia === "bootstrap");
   let reconciliation: Awaited<ReturnType<typeof reconcileNodePairingOnConnect>>;
   try {
     reconciliation = await reconcileNodePairingOnConnect({
@@ -123,9 +116,6 @@ export async function prepareGatewayNodeConnect(
     }
     throw error;
   }
-  // Same-host silent pairing trusts the local user; SSH proves machine ownership,
-  // and an admin-minted setup code records consent. Stored local provenance alone
-  // cannot authorize a later remote/browser connection or override the local opt-out.
   const isLocalApprovalCurrent = () =>
     !context.handler.isClosed() &&
     getRuntimeConfig().gateway?.nodes?.pairing?.autoApproveLocal !== false;
@@ -138,8 +128,8 @@ export async function prepareGatewayNodeConnect(
     !context.hasBrowserOriginHeader &&
     !state.isControlUi &&
     !state.isWebchat;
-  // Only the initial surface inherits device approval; manifest upgrades still prompt.
   if (
+    !state.authResult.openclawId &&
     (approveLocalSurface ||
       deviceApprovedVia === "ssh-verified" ||
       deviceApprovedVia === "bootstrap") &&
@@ -189,8 +179,6 @@ export async function prepareGatewayNodeConnect(
   nodeConnectParams.declaredComputerUse = reconciliation.declaredComputerUse;
   nodeConnectParams.declaredPermissions = reconciliation.declaredPermissions;
   const pluginSurfaces = pluginNodeCapabilities.map((surface) => surface.surface);
-  // Policy may later restore an approved command, but neither config nor an
-  // approval can exceed the declaration or this connection's protocol ceiling.
   const declaredFeatures = {
     caps: normalizeNodeApprovalSurfaceList(connectParams.caps),
     commands: normalizeNodeApprovalSurfaceList(connectParams.commands),

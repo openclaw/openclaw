@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it } from "vitest";
 import {
   formatCliImageTurnContext,
@@ -7,8 +8,8 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
-import type { SessionEntry } from "../config/sessions.js";
-import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
+import { latestRunCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
+import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import { mergeCliHistoryWithLookupStats } from "./cli-session-history-lookup.test-support.js";
@@ -16,7 +17,6 @@ import {
   readClaudeCliSessionMessagesAsync,
   mergeImportedChatHistoryMessages,
   answer,
-  boundEntry,
   buildLegacyReseedPrompt,
   claudeUser,
   cliMeta,
@@ -25,19 +25,6 @@ import {
   withClaudeProjectsDir,
 } from "./cli-session-history.test-support.js";
 import { requireGatewayRecord } from "./test-helpers.assertions.js";
-
-async function readChatHistory(homeDir: string, entry: SessionEntry, localMessages: unknown[]) {
-  const binding = getCliSessionBinding(entry, "claude-cli");
-  const importedMessages = binding?.sessionId
-    ? await readClaudeCliSessionMessagesAsync({
-        cliSessionId: binding.sessionId,
-        homeDir,
-        localSessionId: entry.sessionId,
-        reseedReceipt: binding.reseedReceipt,
-      })
-    : [];
-  return merge(localMessages, importedMessages);
-}
 
 const CLAUDE_RESUME_DRIFT_NOTES = [
   "OpenClaw resumed this CLI session after prompt content changed. Follow the current turn's instructions; changed=system-prompt.",
@@ -51,11 +38,10 @@ function readBoundHistory(
   localMessages: unknown[],
   reseedReceipt?: ReturnType<typeof receipt>,
 ) {
-  return withClaudeProjectsDir(async ({ filePath, homeDir, sessionId }) => {
+  return withClaudeProjectsDir(async ({ filePath, readMessages, sessionId }) => {
     await writeClaudeEntries(filePath, entries);
-    const entry = boundEntry(sessionId);
-    entry.cliSessionBindings = { "claude-cli": { sessionId, reseedReceipt } };
-    return { messages: await readChatHistory(homeDir, entry, localMessages), sessionId };
+    const imported = await readMessages({ localSessionId: "openclaw-session", reseedReceipt });
+    return { messages: merge(localMessages, imported), sessionId };
   });
 }
 
@@ -96,7 +82,7 @@ function readImportedHistory(
   entries: readonly Record<string, unknown>[],
   options?: Omit<
     Parameters<typeof readClaudeCliSessionMessagesAsync>[0],
-    "cliSessionId" | "homeDir"
+    "cliSessionId" | "projectsDir"
   >,
 ) {
   return withClaudeProjectsDir(async ({ filePath, readMessages, sessionId }) => {
@@ -128,6 +114,31 @@ const caption = { type: "text", text: "real caption" };
 const document = { type: "document", source: { type: "text", data: "notes" } };
 
 describe("cli session history", () => {
+  it.each([
+    { read: undefined, rate: null },
+    { read: null, rate: null },
+    { read: -1, rate: null },
+    { read: 0, rate: 0 },
+    { read: 900, rate: 0.9 },
+  ])(
+    "preserves cache measurement on Claude history replay (read $read)",
+    async ({ read, rate }) => {
+      const usage = { input_tokens: 100, cache_read_input_tokens: read };
+      const { messages } = await readImportedHistory([
+        { ...nativeReply, message: { ...nativeReply.message, usage } },
+      ]);
+      const projected = projectChatDisplayMessages(messages);
+      expect(projected).toHaveLength(1);
+      expect(projected[0]).toMatchObject({
+        usage:
+          rate === null
+            ? { input: 100, cacheTelemetry: { state: "unavailable" } }
+            : { input: 100, cacheRead: read },
+      });
+      expect(latestRunCacheHitRate(projected)).toBe(rate);
+    },
+  );
+
   it("omits isMeta rows and records internal Claude context provenance", async () => {
     const notification =
       "<task-notification>\n<task-id>task-1</task-id>\n<status>completed</status>\n<summary>Background review finished.</summary>\n</task-notification>";
@@ -229,6 +240,18 @@ describe("cli session history", () => {
     });
   });
 
+  it("merges a path-referenced image turn whose local row has no media facts", () => {
+    const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
+    const localEntryId = "local-image-path";
+    const localMessage = user("look at /tmp/shot.png", timestamp, { id: localEntryId });
+    const importedMessage = user(
+      `look at /tmp/shot.png\n\n${imagePrompt(localEntryId)}`,
+      timestamp + 1_500,
+      cliMeta("image-path"),
+    );
+    expectDeduped(localMessage, importedMessage);
+  });
+
   it.each([
     {
       name: "recovers the current user text from legacy reseed envelopes",
@@ -313,7 +336,7 @@ describe("cli session history", () => {
   });
 
   it("rejects path-like Claude CLI session ids", async () => {
-    await withClaudeProjectsDir(async ({ homeDir, filePath }) => {
+    await withClaudeProjectsDir(async ({ filePath }) => {
       const projectDir = path.dirname(filePath);
       const projectsDir = path.dirname(projectDir);
       const sentinel = `${JSON.stringify(claudeUser("must not import", { uuid: "path-traversal-sentinel" }))}\n`;
@@ -325,7 +348,7 @@ describe("cli session history", () => {
       }
 
       for (const cliSessionId of ["../outside", "nested/session", "nested\\session"]) {
-        expect(await readClaudeCliSessionMessagesAsync({ cliSessionId, homeDir })).toEqual([]);
+        expect(await readClaudeCliSessionMessagesAsync({ cliSessionId, projectsDir })).toEqual([]);
       }
     });
   });
@@ -337,9 +360,7 @@ describe("cli session history", () => {
       content: secretText,
     } as AgentMessage);
     const redactedContent = readRecord(localMessage).content;
-    if (typeof redactedContent !== "string") {
-      throw new Error("expected redacted local text content");
-    }
+    expect(typeof redactedContent).toBe("string");
     const { messages, sessionId } = await readBoundHistory(
       [
         claudeUser(`${CLAUDE_RESUME_DRIFT_NOTES[0]}\n\n${secretText}`, {
@@ -442,7 +463,10 @@ describe("cli session history", () => {
     expect(messages.map(readRecord).map(({ role, content }) => ({ role, content }))).toEqual([
       { role: "user", content: "current recovered ask" },
       { role: "user", content: "summary" },
-      { role: "user", content: [{ type: "tool_result", tool_use_id: "tool-1", content: "done" }] },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "tool-1", content: "done", is_error: false }],
+      },
       { role: "assistant", content: "response" },
       { role: "user", content: syntheticPrompt },
     ]);
@@ -462,16 +486,12 @@ describe("cli session history", () => {
       name: "does not assign identities backward across nonchronological rows",
       localMessages: [answer(window * 2), answer(0)],
       importedMessages: [answer(0, "first"), answer(window * 2, "second")],
-      // Expanded history keeps local transcript order. The earlier import still
-      // binds to the timestamp-0 local, not the local row written first.
       expected: [answer(window * 2), answer(0, "first"), answer(window * 2, "second")],
     },
     {
       name: "shares order across identity-specific indexes",
       localMessages: [answer(window * 2), answer(0)],
       importedMessages: [answer(0), answer(window * 2, "later", null)],
-      // Local transcript order wins once history expands. The other cli
-      // identity stays a separate row.
       expected: [answer(window * 2), answer(0), answer(window * 2, "later", null)],
     },
     {
@@ -529,7 +549,6 @@ describe("cli session history", () => {
     expect(merge(localMessages, importedMessages)).toEqual(expected);
   });
 
-  // 257 crosses both the 65-row insert batches and the 256-row ordinal batches.
   it.each([2, 257])(
     "preserves metadata-only local order with bounded lookups (%i rows)",
     (count) => {
@@ -561,21 +580,45 @@ describe("cli session history", () => {
     },
   );
 
-  it("does not reuse a text-consumed local row for image deduplication", () => {
+  it("does not claim a native media turn with only a positional placeholder", () => {
+    const id = "text-row";
+    const local = user("text only", 1, { id, media: [null] });
+    const imported = user(imagePrompt(id), 2, cliMeta("actual-image"));
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      expect(
+        mergeImportedChatHistoryMessages(
+          { localMessages: [local], importedMessages: [imported] },
+          new Index(),
+        ),
+      ).toEqual([local, imported]);
+    }
+  });
+
+  it("keeps the earlier native caption separate from the image turn that owns the upload", () => {
     const localEntryId = "local-image-row";
     const timestamp = Date.parse("2026-09-01T10:00:00Z");
     const localMessage = imageTurn(localEntryId, "look at this", timestamp, "a");
-    const textImport = user("look at this", timestamp, cliMeta("text-import"));
+    const textImport = user("look at this", timestamp - 15_000, cliMeta("text-import"));
     const imageImport = user(
       `look at this\n\n${imagePrompt(localEntryId)}`,
       timestamp + 1,
       cliMeta("image-import"),
     );
 
-    expect(merge([localMessage], [textImport, imageImport])).toMatchObject([
-      { __openclaw: { externalId: "text-import" } },
-      { __openclaw: { externalId: "image-import" } },
-    ]);
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      expect(
+        mergeImportedChatHistoryMessages(
+          { localMessages: [localMessage], importedMessages: [textImport, imageImport] },
+          new Index(),
+        ),
+      ).toEqual([
+        textImport,
+        {
+          ...localMessage,
+          __openclaw: { ...localMessage["__openclaw"], ...imageImport["__openclaw"] },
+        },
+      ]);
+    }
   });
 
   it.each([
@@ -620,10 +663,212 @@ describe("cli session history", () => {
       }
     },
   );
+
+  it("keeps command activity on an anchored page when only the canonical run records delivery", () => {
+    const local = [
+      user("Check status", 1, { idempotencyKey: "run-1:user" }),
+      {
+        role: "assistant",
+        timestamp: 4,
+        content: "Delivered answer",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        __openclaw: { id: "delivery", runId: "run-1" },
+      },
+    ];
+    const native = [
+      user("Check status", 1, cliMeta("prompt")),
+      {
+        role: "assistant",
+        timestamp: 2,
+        stopReason: "toolUse",
+        content: [
+          { type: "toolcall", id: "cmd", name: "exec", arguments: { command: "git status" } },
+        ],
+        __openclaw: { ...cliMeta("cmd"), turnExternalId: "prompt" },
+      },
+      {
+        role: "assistant",
+        timestamp: 3,
+        stopReason: "end_turn",
+        content: "NO_REPLY",
+        __openclaw: { ...cliMeta("end"), turnExternalId: "prompt" },
+      },
+    ];
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      const merged = mergeImportedChatHistoryMessages(
+        { localMessages: local, importedMessages: native },
+        new Index(),
+      );
+      const command = merged.find(
+        (row) => asOptionalRecord(readRecord(row)["__openclaw"])?.externalId === "cmd",
+      );
+      expect(command).not.toHaveProperty("__openclaw.silentTurnActivity");
+      for (const page of [[command], merged]) {
+        expect(projectChatDisplayMessages(page)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              __openclaw: expect.objectContaining({ externalId: "cmd", runId: "run-1" }),
+            }),
+          ]),
+        );
+      }
+    }
+  });
+
+  it("gives native rows the run of the local turn whose prompt they answer", async () => {
+    const toolTurn = (id: string) => [
+      {
+        type: "assistant",
+        uuid: `${id}-call`,
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id, name: "mcp__openclaw__sessions_yield", input: {} }],
+        },
+      },
+      {
+        type: "user",
+        uuid: `${id}-result`,
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: id, content: "{}" }],
+        },
+      },
+    ];
+    const { messages } = await readBoundHistory(
+      [
+        { type: "user", uuid: "prompt", message: { role: "user", content: "Spawn and yield" } },
+        claudeUser("Base directory for this skill", {
+          isMeta: true,
+          sourceToolUseID: "toolu_skill",
+        }),
+        ...toolTurn("asked"),
+        { type: "user", uuid: "wake", isMeta: true, message: { role: "user", content: "Woke" } },
+        ...toolTurn("woken"),
+      ],
+      [user("Spawn and yield", undefined, { idempotencyKey: "run-1:user" })],
+    );
+    expect(messages.map((message) => readRecord(message)["__openclaw"])).toEqual([
+      expect.objectContaining({ idempotencyKey: "run-1:user", externalId: "prompt" }),
+      expect.objectContaining({ externalId: "asked-call", runId: "run-1" }),
+      expect.not.objectContaining({ runId: expect.anything() }),
+    ]);
+    expect(JSON.stringify(messages)).not.toContain("turnExternalId");
+  });
 });
 
 it("keeps lone surrogates distinct from replacement characters in SQLite match keys", () => {
   const local = { role: "assistant", content: "\ud800" };
   const imported = { role: "assistant", content: "\ufffd" };
   expect(merge([local], [imported])).toEqual([local, imported]);
+});
+
+it.each([
+  ["covered", [], 1],
+  ["identity", [], 1],
+  ["uuidless", [], 1],
+  ["undated", [], 1],
+  ["partial", ["covered"], 1],
+  ["audio", ["covered"], 1],
+  ["ambiguous", ["earlier", "covered"], 2],
+  ["identified", ["earlier"], 2],
+  ["separate-window", ["earlier"], 2],
+  ["resume", [], 1],
+  ["image", [], 1],
+  ["retry", ["retry"], 1],
+  ["tool-result", [], 2],
+  ["thinking", [], 1],
+  ["other-backend", ["covered"], 1],
+] as const)("reconciles native aggregate coverage: %s", (mode, retained, userCount) => {
+  const at = mode === "undated" ? undefined : mode === "separate-window" ? 600_001 : 1_000;
+  const timestamp = (offset: number) => (at === undefined ? undefined : at + offset);
+  const meta = (externalId: string) => ({
+    importedFrom: mode === "other-backend" ? "codex" : "claude-cli",
+    cliSessionId: "session-1",
+    ...(mode === "uuidless" ? {} : { externalId }),
+  });
+  const prompt =
+    mode === "image"
+      ? imageTurn("coverage-image", "question", 1_000, "coverage")
+      : user(
+          "question",
+          mode === "identified" ? undefined : at,
+          mode === "identity" ? meta("native-user") : undefined,
+        );
+  const aggregate: Record<string, unknown> = {
+    ...answer(timestamp(3)),
+    content: "Checking. Done.",
+    idempotencyKey: "cli-assistant:covered",
+  };
+  if (mode === "identity") {
+    aggregate["__openclaw"] = { idempotencyKey: aggregate.idempotencyKey };
+    delete aggregate.idempotencyKey;
+  }
+  if (mode === "audio") {
+    aggregate.openclawDisplayContent = [{ type: "audio", url: "/managed-audio" }];
+  }
+  if (mode === "thinking") {
+    aggregate.content = [
+      { type: "text", text: "Checking. Done." },
+      { type: "thinking", thinking: "Internal reasoning." },
+    ];
+  }
+  const localMessages: unknown[] = [prompt, aggregate];
+  if (mode === "ambiguous" || mode === "identified" || mode === "separate-window") {
+    localMessages.unshift(
+      user("question", 1_000, mode === "identified" ? cliMeta("earlier-user") : undefined),
+      { ...aggregate, idempotencyKey: "cli-assistant:earlier" },
+    );
+  }
+  if (mode === "retry") {
+    localMessages.push({ ...aggregate, idempotencyKey: "cli-assistant:retry" });
+  }
+  const nativePrompt =
+    mode === "image"
+      ? `Different caption\n\n${imagePrompt("coverage-image")}`
+      : mode === "resume"
+        ? `${CLAUDE_RESUME_DRIFT_NOTES[0]}\n\nquestion`
+        : mode === "identity"
+          ? "rewritten question"
+          : "question";
+  const imported: unknown[] = [
+    user(nativePrompt, at, meta("native-user")),
+    ...["Checking.", "Done."].map((content, index) => ({
+      role: "assistant",
+      timestamp: timestamp(index + 1),
+      content:
+        mode === "tool-result" && index === 0
+          ? [
+              { type: "text", text: content },
+              { type: "toolcall", id: "calc", name: "calc", arguments: {} },
+            ]
+          : content,
+      __openclaw: meta(`segment-${index}`),
+    })),
+  ];
+  if (mode === "partial") {
+    imported.pop();
+  }
+  if (mode === "tool-result") {
+    imported.splice(
+      2,
+      0,
+      user(
+        [{ type: "tool_result", tool_use_id: "calc", content: "4" }],
+        timestamp(2),
+        meta("tool-result"),
+      ),
+    );
+  }
+  const merged = merge(localMessages, imported);
+  const keys = merged
+    .map(readRecord)
+    .map(
+      (message) =>
+        message.idempotencyKey ?? asOptionalRecord(message["__openclaw"])?.idempotencyKey,
+    )
+    .filter((key) => typeof key === "string" && key.startsWith("cli-assistant:"));
+  expect(keys).toEqual(retained.map((key) => `cli-assistant:${key}`));
+  expect(merged).toEqual(expect.arrayContaining(imported.slice(1)));
+  expect(merged.filter((message) => readRecord(message).role === "user")).toHaveLength(userCount);
 });

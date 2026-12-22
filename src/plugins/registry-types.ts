@@ -1,4 +1,7 @@
-import type { AgentHarness, AgentHarnessNativeCompaction } from "../agents/harness/types.js";
+import type {
+  AgentHarnessImplementation,
+  AgentHarnessNativeCompaction,
+} from "../agents/harness/types.js";
 import type { GatewayMethodDescriptor } from "../gateway/methods/descriptor.js";
 import type { GatewayRequestHandlers } from "../gateway/server-methods/types.js";
 import type { InternalHookHandler } from "../hooks/internal-hook-types.js";
@@ -47,11 +50,12 @@ import type {
 import type { PluginProviderRegistration } from "./provider-plugin.types.js";
 import type {
   ContextEngineRegistration,
+  LearnContributionRegistration,
+  MemoryBackendRegistration,
   MemoryCorpusSupplementRegistration,
   MemoryPluginCapabilityRegistration,
   MemoryPromptPreparationRegistration,
   MemoryPromptSupplementRegistration,
-  RegisteredCompactionProvider,
   ResolvedPluginRuntimeArtifact,
   SessionDiscussionProvider,
 } from "./registry-contribution-types.js";
@@ -61,7 +65,6 @@ import type { PluginDependencyStatus } from "./status-dependencies.types.js";
 import type { PluginMcpServerConnectionResolverRegistration } from "./types.mcp-connection.js";
 type AnyChannelPlugin = import("../channels/plugins/types.plugin.js").AnyChannelPlugin;
 type PluginOrigin = import("./types.js").PluginOrigin;
-/** Registration provenance; this shape carries no execution or resource authority. */
 type PluginRegistrationOwner = {
   pluginId: string;
   pluginName?: string;
@@ -69,34 +72,25 @@ type PluginRegistrationOwner = {
   rootDir?: string;
 };
 
-/** Agent tool factory registered by one plugin runtime. */
 export type PluginToolRegistration = PluginRegistrationOwner & {
   factory: import("./types.js").OpenClawPluginToolFactory;
-  /** Explicitly registered required-authority context, never inferred from plugin identity. */
+  verifyRead?: import("./tool-types.js").OpenClawPluginToolOptions["verifyRead"];
   contextVersion?: 2;
   names: string[];
   declaredNames?: ReadonlySet<string>;
   optional: boolean;
   workspaceAccess?: boolean | "execute";
-  /** Shown only while one of `names` is callable; see listToolPromptGuidance. */
   promptGuidance?: string;
-  /** Loader-owned provenance. Missing values are conservative legacy registrations. */
   origin?: PluginOrigin;
 };
-/** Gateway HTTP route registered by a plugin runtime. */
 export type PluginHttpRouteRegistration = {
-  /** Retired ingress awaiting a lifecycle replacement; responds with Retry-After. */
   handoff?: true;
-  /** Compatibility endpoints retained by live holders or route handoffs. */
   legacyListeners?: readonly {
     port: number;
     host?: string;
-    /** Shipped listener-liveness response: exact raw path, status 200, body "ok". */
     health?: { path: string; contentType?: string };
-    /** Shipped Node HTTP deadlines in milliseconds; omission keeps Node defaults. */
     timeouts?: { headers: number; request: number; socket: number };
   }[];
-  /** Endpoints retained only by a handoff, without a live holder. */
   legacyListenerHandoffs?: PluginHttpRouteRegistration["legacyListeners"];
   pluginId?: string;
   path: string;
@@ -115,13 +109,9 @@ export type PluginHttpRouteRegistration = {
 
 export type PluginChannelRegistration = PluginRegistrationOwner & {
   plugin: AnyChannelPlugin;
-  /** Prepared views retain the exact transport donor in addition to their local admission. */
   borrowedRuntimeRecord?: PluginRecord;
-  /** Exact record-bound runtime resolver captured when the active plugin registered the channel. */
   resolveChannelRuntime?: () => PluginRuntime["channel"];
-  /** Loader-owned provenance. Missing values are conservative legacy registrations. */
   origin?: PluginOrigin;
-  /** Host-owned capture of the exact verified official channel registration. */
   captureReadAuthority?: () => (() => boolean) | undefined;
 };
 
@@ -147,16 +137,12 @@ export type PluginAgentToolResultMiddlewareRegistration = PluginRegistrationOwne
   runtimes: AgentToolResultMiddlewareRuntime[];
   scopes?: AgentToolResultMiddlewareScope[];
 };
-export type PluginAgentToolResultMiddlewareOwner = {
-  pluginId: string;
-  runtimes: AgentToolResultMiddlewareRuntime[];
-  manifest: PluginManifestRecord;
-};
 export type PluginServiceRegistration = PluginRegistrationOwner & {
   readonly id: string;
   service:
     | import("./types.js").OpenClawPluginService
-    | import("./types.js").OpenClawPluginServiceV2;
+    | import("./types.js").OpenClawPluginServiceV2
+    | import("./types.js").OpenClawPluginServiceV3;
   origin: PluginOrigin;
   trustedOfficialInstall?: boolean;
 };
@@ -191,7 +177,10 @@ export type PluginSessionActionRegistryRegistration = PluginRegistrationOwner & 
 
 export type PluginRecord = {
   id: string;
+  generationOverlap?: boolean;
   nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup;
+  manifestModelDefaults?: PluginManifestRecord["manifestModelDefaults"];
+  agentSkillsDir?: string;
   name: string;
   packageVersion?: string;
   version?: string;
@@ -212,7 +201,6 @@ export type PluginRecord = {
   explicitlyEnabled?: boolean;
   activated?: boolean;
   imported?: boolean;
-  /** Families authoritatively supplied by a descriptor entry, including empty collections. */
   capabilityCatalog?: Array<keyof import("./capability-catalog.types.js").PluginCapabilityCatalog>;
   compat?: readonly PluginCompatCode[];
   activationSource?: PluginActivationSource;
@@ -241,7 +229,6 @@ export type PluginRecord = {
   migrationProviderIds: string[];
   contextEngineIds?: string[];
   declaredContextEngineIds?: readonly string[];
-  /** Manifest `reload.turnHandover`: a reload hands this generation's running turns to the next one. */
   turnHandover?: boolean;
   agentHarnessIds: string[];
   cliCommands: string[];
@@ -260,12 +247,11 @@ export type PluginRecord = {
   uiCapabilities?: PluginManifestRecord["uiCapabilities"];
   mcpServers?: Record<string, PluginManifestMcpServer>;
   memorySlotSelected?: boolean;
+  memoryBackend?: boolean;
   dependencyStatus?: PluginDependencyStatus;
 };
 
-/** The Gateway registry owner that admitted work in a registry generation. */
 export type PluginRegistryGatewayOwner = {
-  /** The owner's published registry while it stays open; closing owners return undefined. */
   readonly current: () => PluginRegistry | undefined;
 };
 
@@ -277,7 +263,6 @@ export type PluginRegistry = {
   channels: PluginChannelRegistration[];
   channelSetups: (PluginRegistrationOwner & {
     plugin: AnyChannelPlugin;
-    /** Loader-owned provenance. Missing values are conservative legacy registrations. */
     origin?: PluginOrigin;
     enabled: boolean;
   })[];
@@ -328,14 +313,12 @@ export type PluginRegistry = {
   migrationProviders: PluginOwnedProviderRegistration<
     import("./types.js").MigrationProviderPlugin
   >[];
-  agentToolResultMiddlewareOwners: PluginAgentToolResultMiddlewareOwner[];
   agentToolResultMiddlewares: PluginAgentToolResultMiddlewareRegistration[];
   agentHarnesses: (PluginRegistrationOwner & {
-    harness: AgentHarness;
+    harness: AgentHarnessImplementation;
     nativeCompaction?: AgentHarnessNativeCompaction;
   })[];
   pluginRuntimeArtifacts: Map<string, ResolvedPluginRuntimeArtifact>;
-  compactionProviders: RegisteredCompactionProvider[];
   decisionProviders: Array<{
     pluginId: string;
     host: import("../decisions/provider-host.js").DecisionProviderHost;
@@ -347,9 +330,11 @@ export type PluginRegistry = {
     handler: InternalHookHandler;
   }[];
   memoryCapabilities: MemoryPluginCapabilityRegistration[];
+  memoryBackends: MemoryBackendRegistration[];
   memoryCorpusSupplements: MemoryCorpusSupplementRegistration[];
   memoryPromptPreparations: MemoryPromptPreparationRegistration[];
   memoryPromptSupplements: MemoryPromptSupplementRegistration[];
+  learnContributions: LearnContributionRegistration[];
   sessionDiscussionProviders: Map<
     string,
     {
@@ -383,6 +368,12 @@ export type PluginRegistry = {
     pluginConfig?: Record<string, unknown>;
   })[];
   gatewayAccessPolicies: Array<PluginRegistrationOwner & { policy: PluginGatewayAccessPolicy }>;
+  repositoryIntegrations: Array<
+    PluginRegistrationOwner & {
+      assertCurrent: () => void;
+      integration: import("./repository-integration.types.js").RepositoryIntegration;
+    }
+  >;
   securityAuditCollectors: Array<
     PluginRegistrationOwner & {
       collector: import("./types.js").OpenClawPluginSecurityAuditCollector;
@@ -432,12 +423,9 @@ export type PluginRegistryParams = {
   coreGatewayHandlers?: GatewayRequestHandlers;
   coreGatewayMethodNames?: readonly string[];
   runtime: PluginRuntime;
-  /** Synchronous factory binding supplied by loaders or direct registry composition roots. */
   resolveCapabilityCatalogContext?: () => import("./capability-catalog-context.types.js").PluginCapabilityCatalogHostContext;
-  /** Process-owner policy for registering catalogs that may fall back to HOME. */
   allowProcessHomeSessionCatalogs?: boolean;
   hostServices?: {
-    /** May be a live accessor; plugin APIs must read it at call time. */
     cron?: import("../cron/service-contract.js").CronServiceContract;
   };
   activateGlobalSideEffects?: boolean;

@@ -17,6 +17,7 @@ const directories = useAutoCleanupTempDirTracker(afterEach);
 
 function exitProbe() {
   const previousExitCode = process.exitCode;
+  process.exitCode = undefined;
   const exit = vi.spyOn(process, "exit").mockImplementation(() => {
     throw new Error("Process exited");
   });
@@ -33,7 +34,11 @@ function ownExit(owner: Parameters<typeof registerSignalExitOwner>[0]) {
   return release;
 }
 
-it("retains an exclusive process exit owner until its exact release", async () => {
+it("retains an exclusive process exit owner without native disposal", async () => {
+  vi.stubGlobal("DisposableStack", undefined);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
   const exit = exitProbe();
   const owner = vi.fn();
   const other = vi.fn();
@@ -117,12 +122,48 @@ it.each([
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "aborts opted-in work on SIGHUP and exits after it settles",
+  () => {
+    const root = directories.make("cli-signal-hangup-");
+    const result = spawnSync(
+      process.execPath,
+      createNodeEvalArgs(
+        `import { once } from 'node:events';
+         import { installCliSignalExitHandlers, runWithSignalExitAbort } from ${JSON.stringify(new URL("./signal-exit-barrier.ts", import.meta.url).href)};
+         installCliSignalExitHandlers();
+         const backstop = setTimeout(() => process.exit(99), 5000);
+         await runWithSignalExitAbort({ hangup: true }, async (signal) => {
+           process.kill(process.pid, 'SIGHUP');
+           await once(signal, 'abort');
+           process.stdout.write('aborted');
+         });
+         clearTimeout(backstop);
+         process.stdout.write('|listeners=' + process.listenerCount('SIGHUP'));`,
+        { imports: [import.meta.resolve("tsx")], evalFlag: "-e" },
+      ),
+      {
+        encoding: "utf8",
+        timeout: 30_000,
+        env: { ...process.env, HOME: root, OPENCLAW_STATE_DIR: root, XDG_CACHE_HOME: root },
+      },
+    );
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result, result.stderr).toMatchObject({
+      status: 129,
+      signal: null,
+      stdout: "aborted|listeners=0",
+    });
+  },
+);
+
 it.skipIf(process.platform === "win32").each([
   { kind: "owner", signal: "SIGTERM" },
   { kind: "once-owner", signal: "SIGTERM" },
   { kind: "execa", signal: "SIGTERM" },
   { kind: "fallback", signal: "SIGINT" },
   { kind: "fallback", signal: "SIGTERM" },
+  { kind: "observer", signal: "SIGTERM" },
   { kind: "doctor", signal: "SIGTERM" },
 ])("preserves the $kind signal lifecycle ($signal)", ({ kind, signal }) => {
   const root = directories.make("cli-signal-owner-");
@@ -130,17 +171,14 @@ it.skipIf(process.platform === "win32").each([
     process.execPath,
     createNodeEvalArgs(
       `import { once } from 'node:events';
-         import { installCliSignalExitHandlers, installCliDoctorSignalExitHandlers, registerSignalExitBarrier } from ${JSON.stringify(new URL("./signal-exit-barrier.ts", import.meta.url).href)};
+         import { installCliSignalExitHandlers, installCliDoctorSignalExitHandlers, registerSignalExitBarrier, startSignalObserver } from ${JSON.stringify(new URL("./signal-exit-barrier.ts", import.meta.url).href)};
+         delete globalThis.DisposableStack;
          const releaseSignals = installCliSignalExitHandlers();
-         if (${JSON.stringify(kind)} === 'fallback') {
-           installCliSignalExitHandlers();
-           releaseSignals();
-           releaseSignals();
-         }
+         if (${JSON.stringify(kind)} === 'fallback') { installCliSignalExitHandlers(); releaseSignals(); releaseSignals(); }
          const backstop = setTimeout(() => process.exit(99), 5000);
          registerSignalExitBarrier(async () => { clearTimeout(backstop); });
          process.once("beforeExit", () => {
-           if (${JSON.stringify(kind)} === "fallback" || ${JSON.stringify(kind)} === "doctor") process.stdout.write("|natural");
+           if (${JSON.stringify(["fallback", "observer", "doctor"].includes(kind))}) process.stdout.write("|natural");
          });
          if (${JSON.stringify(kind)} === 'doctor') {
            installCliDoctorSignalExitHandlers();
@@ -153,7 +191,8 @@ it.skipIf(process.platform === "win32").each([
            const { execa } = await import('execa');
            const child = execa(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
            await once(child.nodeChildProcess, 'spawn');
-         } else if (${JSON.stringify(kind)} === 'fallback') {
+         } else if (${JSON.stringify(["fallback", "observer"].includes(kind))}) {
+           if (${JSON.stringify(kind)} === 'observer') startSignalObserver(() => process.on('SIGTERM', () => {}));
            registerSignalExitBarrier(async () => {
              await Promise.resolve();
              process.stderr.write('fallback cleanup');
@@ -183,7 +222,7 @@ it.skipIf(process.platform === "win32").each([
   } else if (kind === "execa") {
     expect(result.signal, result.stderr).toBe("SIGTERM");
     expect(result.stderr).toBe("");
-  } else if (kind === "fallback") {
+  } else if (kind === "fallback" || kind === "observer") {
     expect(result, result.stderr).toMatchObject({
       status: signal === "SIGINT" ? 130 : 143,
       stdout: "fallback drained|natural",

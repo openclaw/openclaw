@@ -38,8 +38,6 @@ type ProjectGroup = {
   originUrl?: string;
 };
 
-// This buffer must cover the largest possible response/checkouts while remaining independent of
-// session history. Identity resolution has its own lower subprocess ceiling within this bound.
 const PROJECTS_LIST_MAX_RAW_CANDIDATES = Math.max(
   PROJECTS_LIST_DEFAULT_LIMIT,
   PROJECTS_LIST_MAX_CHECKOUTS_PER_PROJECT,
@@ -63,6 +61,17 @@ function retainNewestRawProjectCandidate(
   candidates: RawProjectCandidate[],
   candidate: RawProjectCandidate,
 ) {
+  if (candidate.kind === "session") {
+    const previous = candidates.findIndex(
+      (existing) => existing.kind === "session" && existing.checkoutPath === candidate.checkoutPath,
+    );
+    if (previous >= 0) {
+      if (candidates[previous]!.lastUsedAt >= candidate.lastUsedAt) {
+        return;
+      }
+      candidates.splice(previous, 1);
+    }
+  }
   const insertionIndex = candidates.findIndex(
     (existing) => compareRawProjectCandidates(candidate, existing) < 0,
   );
@@ -183,8 +192,14 @@ export async function listObservedProjects(
     if (visibilityFilter && !isVisible(sessionKey)) {
       continue;
     }
-    const checkoutPath = entry.execCwd?.trim();
-    if (checkoutPath && !entry.execNode?.trim()) {
+    const checkoutPath = entry.spawnedCwd?.trim();
+    if (
+      checkoutPath &&
+      !entry.execNode?.trim() &&
+      entry.execHost !== "node" &&
+      !entry.deviceFolder &&
+      !entry.repositoryWorkspaceId
+    ) {
       retainNewestRawProjectCandidate(rawCandidates, {
         kind: "session",
         checkoutPath,
@@ -199,8 +214,6 @@ export async function listObservedProjects(
       continue;
     }
     if (!canSeeAll) {
-      // Session-owned worktrees use their canonical session key as ownerId, so the same
-      // visibility policy that admitted the session also owns its managed checkout.
       const ownerId = worktree.ownerKind === "session" ? worktree.ownerId?.trim() : undefined;
       const ownerEntry = ownerId ? store[ownerId] : undefined;
       if (!ownerId || !ownerEntry || !isVisible(ownerId)) {
@@ -217,7 +230,6 @@ export async function listObservedProjects(
     });
   }
 
-  // Admit newest-first paths before canonicalizing the shared discovery pass's key.
   diagnostics?.mark("identityProbes");
   const probePaths = [
     ...new Set(
@@ -248,7 +260,6 @@ export async function listObservedProjects(
     if (raw.kind === "session" || !canSeeAll) {
       usedSessions.add(raw.sessionKey!);
     }
-    // Registry facts survive a missing source checkout or exhausted probe budget.
     candidates.push({
       ...checkout,
       lastUsedAt: raw.lastUsedAt,
@@ -256,7 +267,6 @@ export async function listObservedProjects(
     });
   }
 
-  // M5: merge operator-enabled device checkout advertisements at this seam.
   return {
     projects: projectCandidatesToSummaries(candidates),
     usedSessions,

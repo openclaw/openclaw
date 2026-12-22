@@ -1,4 +1,5 @@
 import { createMemo, onSettled, Show } from "solid-js";
+import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { localEditorFilePath } from "../../../app/native-editor-locality.runtime.ts";
 import { createMarkdownRef } from "../../../components/markdown-dom-ref.ts";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
@@ -8,6 +9,7 @@ import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-sk
 import { registerCodeBlocksEnglish } from "../../../i18n/locales/en-code-blocks.ts";
 import "../../../components/tooltip.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { getSafeLocalStorage } from "../../../local-storage.ts";
@@ -44,20 +46,20 @@ export function loadFileWrapPreference(): boolean {
 export function saveFileWrapPreference(wrap: boolean): void {
   try {
     getSafeLocalStorage()?.setItem(FILE_WRAP_PREFERENCE_KEY, String(wrap));
-  } catch {
-    // Preference persistence is best effort.
-  }
+  } catch {}
 }
 
 export function computeFileMatches(content: string, query: string): number[] {
-  const normalizedQuery = query.toLocaleLowerCase();
+  const normalizedQuery = foldSearchCase(query.toLocaleLowerCase()).normalize("NFC");
   if (!normalizedQuery) {
     return [];
   }
   return content
     .split(/\r\n?|\n/)
     .flatMap((line, index) =>
-      line.toLocaleLowerCase().includes(normalizedQuery) ? [index + 1] : [],
+      foldSearchCase(line.toLocaleLowerCase()).normalize("NFC").includes(normalizedQuery)
+        ? [index + 1]
+        : [],
     );
 }
 
@@ -127,7 +129,6 @@ export function SidebarFile(props: {
     }
   };
   const mountKey = createMemo(() => props.controls?.mountKey ?? props.content);
-  // Wrap the key so the initial zero key also mounts; only an identity change replaces the editor host.
   const mountIdentity = createMemo(() => ({ key: mountKey() }));
   return (
     <section
@@ -141,7 +142,7 @@ export function SidebarFile(props: {
         },
       ]}
     >
-      {/* Folder navigation hides the chrome; its retiring children still need valid controls. */}
+      {}
       <Show when={props.controls}>
         {(controls) => (
           <Show when={desktop() && !controls().workspace?.showingFolder}>
@@ -213,6 +214,9 @@ export function SidebarFile(props: {
               aria-label={t("chat.detailPanel.searchInFile")}
               placeholder={t("common.search")}
               value={controls().query}
+              onBlur={clearCompositionEnd}
+              onCompositionEnd={recordCompositionEnd}
+              onKeyUp={clearCompositionEnd}
               onInput={(event) => controls().onSearchInput(event.currentTarget.value)}
             />
             <span class="file-view__search-counter" role="status">
@@ -305,10 +309,7 @@ export function SidebarFile(props: {
                 {(fallback) => <HtmlPreviewSourceFallback {...fallback()} />}
               </Show>
               <Show when={mountIdentity()} keyed>
-                {(_identity) => (
-                  // The editor mount retains its callback through control replacement.
-                  <div class="file-view__mount" ref={props.controls?.editorRef} />
-                )}
+                {(_identity) => <div class="file-view__mount" ref={props.controls?.editorRef} />}
               </Show>
               <Show when={props.controls?.loadingEditor}>
                 <PanelLoadingSkeleton

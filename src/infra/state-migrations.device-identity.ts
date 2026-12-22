@@ -13,7 +13,10 @@ import {
   type ClientCredentialReceipt,
 } from "./client-credential-receipt.js";
 import type { ClientCredentialDatabase } from "./client-credential-schema.js";
-import { openClientCredentialCustody } from "./client-credential-store.js";
+import {
+  openClientCredentialCustodyAsync,
+  runClientCredentialTransactionAsync,
+} from "./client-credential-store.js";
 import { normalizeLegacyDeviceIdentity } from "./device-identity-legacy.js";
 import { storedDeviceIdentityFromRow } from "./device-identity-material.js";
 import { validateStoredDeviceIdentity, type DeviceIdentity } from "./device-identity-store.js";
@@ -38,6 +41,8 @@ import type { MigrationMessages } from "./state-migrations.types.js";
 
 export { detectLegacyDeviceIdentity };
 const MAX_BYTES = 128 * 1024;
+const CONSUMED_NOTICE =
+  "Retained legacy identity JSON is already consumed; local credentials remain authoritative.";
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 function readCanonicalIdentity(db: DatabaseSync, identityKey: string) {
@@ -104,7 +109,6 @@ async function readLegacyIdentitySource(stateDir: string, detected: LegacyDevice
   return snapshot;
 }
 
-/** Validate only inputs that automatic startup would import, without acquiring write custody. */
 export async function prepareLegacyDeviceIdentity(params: {
   stateDir: string;
   identities: readonly ClientCredentialDatabase["device_identities"][];
@@ -114,7 +118,6 @@ export async function prepareLegacyDeviceIdentity(params: {
   for (const source of detected.sources) {
     const canonical = params.identities.find((row) => row.identity_key === source.identityKey);
     if (canonical) {
-      // Automatic migration cannot rotate or repair a corrupt canonical identity.
       storedDeviceIdentityFromRow(canonical, source.identityKey);
     }
     source.hasLegacy =
@@ -129,7 +132,6 @@ export async function prepareLegacyDeviceIdentity(params: {
   return detected;
 }
 
-/** Copy-only import: retained JSON never becomes authoritative after its durable claim. */
 export async function migrateLegacyDeviceIdentity(params: {
   detected: LegacyDeviceIdentityDetection;
   stateDir: string;
@@ -157,11 +159,13 @@ async function migrateLegacyDeviceIdentitySource(params: {
 }): Promise<MigrationMessages> {
   const identityKey = params.detected.identityKey;
   const claimKey = `identity:${identityKey}` as const;
-  if (
-    (!params.detected.hasLegacy && !params.detected.hasInvalidCanonical) ||
-    params.doctorOnlyStateMigrations !== true
-  ) {
+  if (params.doctorOnlyStateMigrations !== true) {
     return { changes: [], warnings: [] };
+  }
+  if (!params.detected.hasLegacy && !params.detected.hasInvalidCanonical) {
+    return params.detected.consumed
+      ? { changes: [], warnings: [], notices: [CONSUMED_NOTICE] }
+      : { changes: [], warnings: [] };
   }
   return await withLegacyMigrationStateLock({
     stateDir: params.stateDir,
@@ -175,14 +179,19 @@ async function migrateLegacyDeviceIdentitySource(params: {
           ? repairInvalidCanonicalIdentity(env, identityKey)
           : { changes: [], warnings: [] };
       }
-      const owner = openClientCredentialCustody(env, { createIfMissing: true, migration: true });
+      const owner = await openClientCredentialCustodyAsync(env, {
+        createIfMissing: true,
+        migration: true,
+      });
       if (!owner) {
         throw new Error("Local client credentials are unavailable.");
       }
       try {
         const stored = readClientCredentialReceipt(owner.database);
         if (stored) {
-          owner.transaction(() => assertClientCredentialStoreReady(owner.database, env, false));
+          await runClientCredentialTransactionAsync(owner, () =>
+            assertClientCredentialStoreReady(owner.database, env, false),
+          );
           if (stored.receipt.legacyImports[claimKey]) {
             if (params.detected.hasInvalidCanonical) {
               owner.close();
@@ -191,9 +200,7 @@ async function migrateLegacyDeviceIdentitySource(params: {
             return {
               changes: [],
               warnings: [],
-              notices: [
-                "Retained legacy identity JSON is already consumed; local credentials remain authoritative.",
-              ],
+              notices: [CONSUMED_NOTICE],
             };
           }
         } else if (readClientCredentialFileIdentity(resolveOpenClawStateSqlitePath(env))) {
@@ -206,7 +213,7 @@ async function migrateLegacyDeviceIdentitySource(params: {
           return { changes: [], warnings: [] };
         }
         let imported = false;
-        owner.transaction(() => {
+        await runClientCredentialTransactionAsync(owner, () => {
           if (!stored) {
             writeClientCredentialReceipt(
               owner.database,
@@ -227,9 +234,7 @@ async function migrateLegacyDeviceIdentitySource(params: {
                 },
                 identityKey,
               );
-            } catch {
-              /* Explicit Doctor repair below. */
-            }
+            } catch {}
             if (!Number.isSafeInteger(existing.updated_at_ms) || existing.updated_at_ms < 0) {
               valid = undefined;
             }

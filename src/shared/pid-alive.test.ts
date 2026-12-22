@@ -10,9 +10,17 @@ import {
   getProcessStartTime,
   isPidAlive,
   isPidDefinitelyDead,
+  isPidDefinitelyDeadAsync,
 } from "./pid-alive.js";
 
 const nativeIdentity = vi.hoisted(() => vi.fn());
+const census = vi.hoisted(() =>
+  vi.fn<typeof import("@openclaw/proc-safe/inspect").listProcesses>(),
+);
+vi.mock("@openclaw/proc-safe/inspect", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/proc-safe/inspect")>()),
+  listProcesses: census,
+}));
 vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@openclaw/proc-safe/identity")>()),
   readProcessIdentity: nativeIdentity,
@@ -34,7 +42,6 @@ vi.mock("../infra/windows-process-start.js", async (importOriginal) => ({
   readWindowsProcessStartTimeSync: readWindowsProcessStartTimeSyncMock,
 }));
 
-// Portable cases disable native inspection; the native suite opts back in.
 beforeEach(() => {
   vi.stubGlobal("SEALED_RUNTIME_BUILD", true);
   nativeIdentity.mockReset().mockImplementation(() => {
@@ -50,6 +57,14 @@ afterEach(() => {
 });
 
 function mockProcReads(entries: Record<string, string | (() => string)>) {
+  const originalReadFile = fsSync.promises.readFile;
+  vi.spyOn(fsSync.promises, "readFile").mockImplementation(async (filePath, options) => {
+    if (typeof filePath === "string" && Object.hasOwn(entries, filePath)) {
+      const value = entries[filePath];
+      return (typeof value === "function" ? value() : value) as never;
+    }
+    return await originalReadFile(filePath, options);
+  });
   const originalReadFileSync = fsSync.readFileSync;
   vi.spyOn(fsSync, "readFileSync").mockImplementation((filePath, encoding) => {
     const key = String(filePath);
@@ -76,9 +91,12 @@ const procStatus = (state: string, threads: string, tgid?: number) =>
 const procStat = (pid: number, start: number, name = "node") =>
   `${pid} (${name}) S ${"0 ".repeat(18)}${start}`;
 
-it("rejects invalid PIDs without probing", () => {
+it("rejects invalid PIDs without probing", async () => {
   const kill = mockKill();
   expect(invalidPids.map(liveness)).toEqual(invalidPids.map(() => [false, true]));
+  expect(await Promise.all(invalidPids.map(isPidDefinitelyDeadAsync))).toEqual(
+    invalidPids.map(() => true),
+  );
   expect(kill).not.toHaveBeenCalled();
 });
 
@@ -89,7 +107,7 @@ it.each([
   ["recycled TID", "success", procStatus("S", "2", 41), false, true],
   ["last exited thread", "success", procStatus("X", "1"), false, true],
   ["live sibling threads", "EPERM", procStatus("X", "2"), true, false],
-] as const)("Linux liveness: %s", (_name, probe, status, alive, dead) => {
+] as const)("Linux liveness: %s", async (_name, probe, status, alive, dead) => {
   mockKill(probe);
   mockProcReads({
     "/proc/42/status":
@@ -98,12 +116,13 @@ it.each([
         throw new Error("no proc status");
       }),
   });
-  withMockedPlatform("linux", () => {
+  await withMockedPlatform("linux", async () => {
     expect(liveness(42)).toEqual([alive, dead]);
+    expect(await isPidDefinitelyDeadAsync(42)).toBe(dead);
   });
 });
 
-it("confirms exit when procfs disappears after the initial existence probe", () => {
+it("confirms exit when procfs disappears after the initial existence probe", async () => {
   let statusRead = false;
   mockProcReads({
     "/proc/42/status": () => {
@@ -117,18 +136,22 @@ it("confirms exit when procfs disappears after the initial existence probe", () 
     }
     throw Object.assign(new Error("process probe failed"), { code: "ESRCH" });
   });
-  withMockedPlatform("linux", () => {
+  await withMockedPlatform("linux", async () => {
     expect(isPidAlive(42)).toBe(false);
+    statusRead = false;
+    expect(await isPidDefinitelyDeadAsync(42)).toBe(true);
   });
 });
 
 it.each(["ESRCH", "EPERM", "success"])(
   "revalidates a zero-thread Linux snapshot (fresh probe=%s)",
-  (result) => {
+  async (result) => {
     mockProcReads({ "/proc/42/status": procStatus("Z", "0") });
-    mockKill(result).mockImplementationOnce(() => true);
-    withMockedPlatform("linux", () => {
+    const kill = mockKill(result).mockImplementationOnce(() => true);
+    await withMockedPlatform("linux", async () => {
       expect(isPidDefinitelyDead(42)).toBe(result === "ESRCH");
+      kill.mockImplementationOnce(() => true);
+      expect(await isPidDefinitelyDeadAsync(42)).toBe(result === "ESRCH");
     });
   },
 );
@@ -190,7 +213,6 @@ describe("process start times", () => {
       });
 
       await withMockedPlatform(platform, async () => {
-        // Each simulated platform needs a fresh module's process-lifetime state.
         vi.resetModules();
         const { getFileLockProcessStartTime: readIdentity } = await import("./pid-alive.js");
         expect(readIdentity(process.pid)).toBeNull();
@@ -220,6 +242,7 @@ describe("native process identity policy", () => {
     vi.stubGlobal("SEALED_RUNTIME_BUILD", undefined);
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     nativeIdentity.mockReset().mockReturnValue(identity());
+    census.mockReset();
   });
 
   it("keeps legacy seconds and fresh custody precision", () => {
@@ -236,7 +259,9 @@ describe("native process identity policy", () => {
     const { settleCommandProcessGroups } = await import("../process/command-process-custody.js");
     const groups = await import("../process/child-process-tree.js");
     const termination = await import("../process/kill-tree.js");
-    vi.spyOn(groups, "isChildProcessTreeAlive").mockReturnValueOnce(true).mockReturnValue(false);
+    vi.spyOn(groups, "isChildProcessTreeAliveAsync")
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
     const kill = vi.spyOn(termination, "killProcessTree").mockReturnValue(undefined);
     const pid = process.pid + 1;
     const startedAt = getProcessInstanceStartTime(pid);
@@ -257,7 +282,6 @@ describe("native process identity policy", () => {
     "does not recover a dead native owner through ps ($probe)",
     ({ value, probe, definitelyDead }) => {
       nativeIdentity.mockReturnValue(value);
-      // The synthetic PID must not inherit the host's signal permissions.
       mockKill(probe);
       const shell = vi.spyOn(childProcess, "execFileSync");
       expect(getFileLockProcessStartTime(42)).toBeNull();
@@ -278,8 +302,76 @@ describe("native process identity policy", () => {
       });
       mockKill("ESRCH");
       expect(liveness(42)).toEqual([true, false]);
+      expect(census).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { owner: "absent", value: null, rows: undefined, stale: true },
+    { owner: "exited", value: { ...identity(), exited: true }, rows: undefined, stale: true },
+    { owner: "live", value: identity(), rows: undefined, stale: false },
+    {
+      owner: "protected",
+      value: new ProcSafeError("access-denied", "hidden"),
+      rows: [{ pid: 42, owner: "unknown" as const }],
+      stale: false,
+    },
+    {
+      owner: "denied but absent",
+      value: new ProcSafeError("access-denied", "hidden"),
+      rows: [],
+      stale: true,
+    },
+    {
+      owner: "incomplete census",
+      value: new ProcSafeError("access-denied", "hidden"),
+      rows: undefined,
+      stale: false,
+    },
+    {
+      owner: "unavailable",
+      value: new ProcSafeError("helper-unavailable", "missing"),
+      rows: undefined,
+      stale: false,
+    },
+  ])(
+    "recovers only a proven dead Windows EPERM lock owner ($owner)",
+    async ({ value, rows, stale }) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      mockKill("EPERM");
+      nativeIdentity.mockImplementation(() => {
+        if (value instanceof Error) {
+          throw value;
+        }
+        return value;
+      });
+      census.mockImplementation(() => {
+        if (!rows) {
+          throw new ProcSafeError("incomplete", "partial enumeration");
+        }
+        return rows;
+      });
+      const { isLockOwnerDefinitelyStale } = await import("../infra/stale-lock-file.js");
+      expect(liveness(42)).toEqual([!stale, stale]);
+      expect(await isPidDefinitelyDeadAsync(42)).toBe(stale);
+      expect(isLockOwnerDefinitelyStale({ payload: { pid: 42 } })).toBe(stale);
+      if (value instanceof ProcSafeError && value.code === "access-denied") {
+        expect(census).toHaveBeenCalledWith({ pids: [42], timeoutMs: 1000 });
+      } else {
+        expect(census).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("skips the Windows census when the signal probe succeeds", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    mockKill();
+    nativeIdentity.mockImplementation(() => {
+      throw new ProcSafeError("access-denied", "hidden");
+    });
+    expect(liveness(42)).toEqual([true, false]);
+    expect(census).not.toHaveBeenCalled();
+  });
 
   it("keeps sealed helpers on the bounded shell path", () => {
     vi.stubGlobal("SEALED_RUNTIME_BUILD", true);

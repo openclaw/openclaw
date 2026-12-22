@@ -7,7 +7,7 @@ read_when:
 title: "Configuration — community chat channels"
 ---
 
-`channels.*` keys for the community chat channels: Discord, Matrix, and IRC.
+Settings for Discord, Matrix, and IRC under `channels.*`. For behavior every channel shares, see [Shared channel policies](/gateway/config-channels/shared-policies).
 
 ## Discord
 
@@ -63,7 +63,7 @@ title: "Configuration — community chat channels"
       textChunkLimit: 2000,
       suppressEmbeds: true,
       streaming: {
-        mode: "progress", // explicit opt-in; Discord defaults to off
+        mode: "progress", // default for Discord
         chunkMode: "length", // length | newline
         progress: {
           label: "auto",
@@ -111,53 +111,75 @@ title: "Configuration — community chat channels"
 }
 ```
 
-- Token: `channels.discord.token`, with `DISCORD_BOT_TOKEN` as fallback for the default account.
-- `channels.discord.joinIntro` defaults to `true`. When the bot joins an allowed server, it posts one introduction in the system channel when permitted, or the first text channel where it can view and send messages. Recent messages are included only when the bot can read message history. Set this option to `false` to disable introductions, or use `channels.discord.accounts.<accountId>.joinIntro` for an account-specific override. Up to 100 recent messages are read when permitted, once per server; see [group join introductions](/channels#group-join-introductions). Introductions never run in direct messages.
-- Direct outbound calls that provide an explicit Discord `token` use that token for the call; account policy settings still come from the selected account in the active runtime snapshot.
-- Optional `channels.discord.defaultAccount` overrides default account selection when it matches a configured account id.
-- Use `user:<id>` (DM) or `channel:<id>` (guild channel) for delivery targets; bare numeric IDs are rejected.
-- `actions.reactions` controls `react`, `reactions`, and `emoji-list`; emoji discovery defaults to the current server unless `guildId` is provided.
-- Guild slugs are lowercase with spaces replaced by `-`; channel keys use the slugged name (no `#`). Prefer guild IDs.
-- Bot-authored messages are accepted by default under the normal mention and access rules. Set `allowBots: false` to disable bot-triggered turns, or `allowBots: "mentions"` to require an active bot mention (own messages are still filtered). This setting does not hide accessible bot messages from history or a human-selected reply target; `contextVisibility` controls supplemental context.
-- Channels that support bot-authored inbound messages can use shared [bot loop protection](/channels/bot-loop-protection). Set `channels.defaults.botLoopProtection` for baseline pair budgets, then override the channel or account only when one surface needs different limits.
-- `channels.discord.guilds.<id>.ignoreOtherMentions` (and channel overrides) drops messages addressed to another identity but not the bot. This covers explicit user/role mentions (excluding @everyone/@here) and replies to another non-webhook bot; an explicit mention of the current bot still wins.
-- `channels.discord.mentionAliases` maps stable outbound `@handle` text to Discord user IDs before sending, so known teammates can be mentioned by their configured IDs even when the transient directory cache is empty. Per-account overrides live under `channels.discord.accounts.<accountId>.mentionAliases`.
-- `maxLinesPerMessage` (default `17`) splits tall messages even when under 2000 chars.
-- `channels.discord.suppressEmbeds` defaults to `true`, so outbound URLs do not expand into Discord link previews unless disabled. Explicit `embeds` payloads still send normally; per-message tool calls can override with `suppressEmbeds`.
-- `channels.discord.threadBindings` controls Discord thread-bound routing:
-  - `enabled`: Discord override for thread-bound session spawning, delivery, and routing; manage bindings with `/session unbind`, `/agents`, `/session idle`, and `/session max-age`
-  - `idleHours`: Discord override for inactivity auto-unbind in hours (`0` disables)
-  - `maxAgeHours`: Discord override for hard max age in hours (`0` disables)
-  - `spawnSessions`: switch for `sessions_spawn({ thread: true })` and ACP thread-spawn auto thread creation/binding (default: `true`)
-  - `defaultSpawnContext`: native subagent context for thread-bound spawns (`"fork"` by default)
-- Top-level `bindings[]` entries with `type: "acp"` configure persistent ACP bindings for channels and threads (use channel/thread id in `match.peer.id`). Field semantics are shared in [ACP Agents](/tools/acp-agents#persistent-channel-bindings).
-- `channels.discord.agentComponents.ttlMs` controls how long sent Discord component callbacks remain registered. Default `1800000` (30 minutes), maximum `86400000` (24 hours). Per-account overrides live under `channels.discord.accounts.<accountId>.agentComponents.ttlMs`. Prefer the shortest TTL that fits the workflow.
-- `channels.discord.voice` enables Discord voice channel conversations and optional auto-join + LLM + TTS overrides. Text-only Discord configs leave voice off by default; set `channels.discord.voice.enabled=true` to opt in.
-- `channels.discord.voice.autoJoin[].whenOccupied` keeps an auto-managed voice channel disconnected until a human is present, then leaves when the last human departs. It defaults to `false`; bots do not count as occupants, and manual or ad-hoc voice sessions are not managed by this policy.
-- `channels.discord.voice.model` optionally overrides the LLM model used for Discord voice channel responses.
-- `channels.discord.voice.daveEncryption` (default `true`) and `channels.discord.voice.decryptionFailureTolerance` (default `24`) pass through to `@discordjs/voice` DAVE options.
-- `channels.discord.voice.connectTimeoutMs` controls the initial `@discordjs/voice` Ready wait for `/vc join` and auto-join attempts (default `30000`).
-- `channels.discord.voice.reconnectGraceMs` controls how long a disconnected voice session may take to enter reconnect signalling before OpenClaw destroys it (default `15000`).
-- Discord voice playback is not interrupted by another user's speaking-start event. To avoid feedback loops, OpenClaw ignores new voice capture while TTS is playing.
-- OpenClaw additionally attempts voice receive recovery by leaving/rejoining a voice session after repeated decrypt failures.
-- `channels.discord.streaming` is the current stream mode key. Discord preview streaming defaults to `off`; set `streaming.mode: "progress"` to opt into one edited tool/work progress message, or choose `partial` or `block` for answer previews. Legacy flat keys (`streamMode`, `chunkMode`, `blockStreaming`, `draftChunk`, `blockStreamingCoalesce`) are no longer read at runtime; run `openclaw doctor --fix` to migrate persisted config.
-- `channels.discord.autoPresence` maps runtime availability to bot presence (healthy => online, degraded => idle, exhausted => dnd) and allows optional status text overrides.
-- `channels.discord.guilds.<id>.presenceEvents` routes human availability arrivals into one configured Discord channel as agent system events. Eligible members must be able to view `channelId`; public threads inherit parent visibility, while private threads additionally require membership or Manage Threads. `users` can further narrow that audience. It seeds current online members from complete `GUILD_CREATE` snapshots, routes observed offline-to-online transitions, and treats a first later online signal for an unseen member as newly available without asserting whether they came online or joined after the snapshot. Guilds above Discord's 75,000-member snapshot limit require an explicit offline update first. Throttling knobs: `reconnectSuppressSeconds` (quiet window after a new Gateway session while guild presence state is rebuilt, default 300, `0` disables) and `burstLimit`/`burstWindowSeconds` (per-guild successfully queued event rate limit, default 8 events per 60s sliding window). Resumed sessions do not start the reconnect suppression window. The existing per-user re-greet cooldown remains eight hours. It requires `channels.discord.intents.presence=true`, the privileged Presence Intent in Discord's Developer Portal, and an enabled agent heartbeat.
-- `channels.discord.intents.messageContent` defaults to `true`. Set it to `false` only for mention-only operation when Discord cannot grant the privileged Message Content intent; DMs and explicit bot mentions still carry message content, while other guild messages do not. Keep `requireMention: true` on every configured guild channel in this mode.
-- `channels.discord.dangerouslyAllowNameMatching` re-enables mutable name/tag matching (break-glass compatibility mode).
-- `channels.discord.execApprovals`: Discord-native exec approval delivery and approver authorization.
-  - `enabled`: `true`, `false`, or `"auto"`. Unset or `false` disables native delivery. Set `true` or `"auto"` to activate it when approvers resolve from `approvers` or `commands.ownerAllowFrom`.
-  - `approvers`: Discord user IDs allowed to approve exec requests. Falls back to `commands.ownerAllowFrom` when omitted.
-  - `agentFilter`: optional agent ID allowlist. Omit to forward approvals for all agents.
-  - `sessionFilter`: optional session key patterns (substring or regex).
-  - `target`: where to send approval prompts. `"dm"` (default) sends to approver DMs, `"channel"` sends to the originating channel, `"both"` sends to both. When target includes `"channel"`, buttons are only usable by resolved approvers.
-  - `cleanupAfterResolve`: when `true`, deletes approval DMs after approval, denial, or timeout.
+Keys are under `channels.discord`. Most also work under `channels.discord.accounts.<accountId>`.
 
-**Reaction notification modes:** `off` (none), `own` (bot's messages, default), `all` (all messages), `allowlist` (from `guilds.<id>.users` on all messages).
+| Key                            | Default                                                                                 | Description                                                                                                                                                                      |
+| ------------------------------ | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `token`                        | `DISCORD_BOT_TOKEN`                                                                     | Bot token. The environment variable applies to the default account only.                                                                                                         |
+| `defaultAccount`               | see [shared rules](/gateway/config-channels/shared-policies#multi-account-all-channels) | Account to use when none is named.                                                                                                                                               |
+| `joinIntro`                    | `true`                                                                                  | Post one introduction when the bot joins an allowed server. It may read up to 100 recent messages. See [group join introductions](/channels#group-join-introductions).           |
+| `allowBots`                    | `true`                                                                                  | Let other bots trigger turns. `false` blocks them. `"mentions"` requires a mention. To limit bot loops, see [bot loop protection](/channels/bot-loop-protection).                |
+| `actions.reactions`            | `true`                                                                                  | Allow `react`, `reactions`, and `emoji-list`.                                                                                                                                    |
+| `mentionAliases`               | unset                                                                                   | Map `@handle` text to a Discord user ID in outgoing messages.                                                                                                                    |
+| `textChunkLimit`               | `2000`                                                                                  | Maximum characters per message. Higher values are capped at 2,000.                                                                                                               |
+| `maxLinesPerMessage`           | `17`                                                                                    | Split messages taller than this.                                                                                                                                                 |
+| `suppressEmbeds`               | `true`                                                                                  | Hide link previews in outgoing messages.                                                                                                                                         |
+| `streaming.mode`               | `progress`                                                                              | `progress` shows one editable work message. `partial` and `block` preview the answer. `off` disables streaming.                                                                  |
+| `agentComponents.ttlMs`        | `1800000`                                                                               | How long buttons and other components stay usable. Maximum: `86400000` (24 hours).                                                                                               |
+| `autoPresence`                 | unset                                                                                   | Show runtime health as the bot's status: online, idle, or do not disturb.                                                                                                        |
+| `intents.messageContent`       | `true`                                                                                  | Set `false` only if Discord does not grant the Message Content intent. The bot then reads DMs and messages that mention it. Keep `requireMention: true` on every server channel. |
+| `dangerouslyAllowNameMatching` | off                                                                                     | Match users by name or tag. Names can change, so use IDs instead.                                                                                                                |
+
+- Address deliveries to `user:<id>` (DM) or `channel:<id>`. Bare numeric IDs are rejected.
+- Prefer server IDs over slugs. A slug is lowercase with `-` for spaces. Channel names have no `#`.
+- `openclaw doctor --fix` converts the old flat streaming keys: `streamMode`, `chunkMode`, `blockStreaming`, `draftChunk`, and `blockStreamingCoalesce`.
+- To bind a channel or thread to an ACP agent, see [ACP Agents](/tools/acp-agents#persistent-channel-bindings).
+
+**Servers** (`guilds.<id>`, also per channel):
+
+| Key                     | Default | Description                                                              |
+| ----------------------- | ------- | ------------------------------------------------------------------------ |
+| `ignoreOtherMentions`   | off     | Ignore messages that mention or reply to someone else and not the bot.   |
+| `reactionNotifications` | `own`   | `off`, `own` (the bot's messages), `all`, or `allowlist` (from `users`). |
+| `presenceEvents`        | unset   | Tell the agent when a member comes online. See below.                    |
+
+`presenceEvents` posts arrivals to the agent for one `channelId`. Members must be
+able to view that channel and pass the `users`/`roles` allowlist.
+`presenceEvents.users` narrows it further. It requires
+`intents.presence: true`, the Presence Intent in Discord's Developer Portal, and
+an enabled agent heartbeat.
+
+- The same person is greeted at most once every eight hours.
+- `burstLimit` and `burstWindowSeconds` limit events per server. Default: 8 per 60 seconds.
+- `reconnectSuppressSeconds` sets a quiet period after a new Discord connection. Default: `300`. `0` disables it.
+
+**Thread bindings** (`threadBindings`) override [`session.threadBindings`](/gateway/config-agents/sessions#thread-bindings) for Discord. Manage them in chat with `/session unbind`, `/session idle`, `/session max-age`, and `/agents`.
+
+**Voice** (`voice`):
+
+| Key                          | Default                   | Description                                         |
+| ---------------------------- | ------------------------- | --------------------------------------------------- |
+| `enabled`                    | off for text-only configs | Turn on voice channel conversations.                |
+| `autoJoin[].whenOccupied`    | `false`                   | Join only while a person is in the channel.         |
+| `model`                      | agent model               | Model for voice replies.                            |
+| `daveEncryption`             | `true`                    | Discord end-to-end voice encryption.                |
+| `decryptionFailureTolerance` | `24`                      | Failures allowed before the voice library recovers. |
+| `connectTimeoutMs`           | `30000`                   | Time to wait when joining.                          |
+| `reconnectGraceMs`           | `15000`                   | Time a dropped session has to start reconnecting.   |
+
+The bot does not listen while it is speaking, so you cannot interrupt it by voice.
+
+**Exec approvals** (`execApprovals`):
+
+| Key                            | Default                   | Description                                                                  |
+| ------------------------------ | ------------------------- | ---------------------------------------------------------------------------- |
+| `enabled`                      | off                       | `true` or `"auto"` sends approval prompts to Discord when approvers are set. |
+| `approvers`                    | `commands.ownerAllowFrom` | Discord user IDs who can approve.                                            |
+| `agentFilter`, `sessionFilter` | all                       | Limit prompts to agent IDs or session key patterns (substring or regex).     |
+| `target`                       | `"dm"`                    | `"dm"`, `"channel"`, or `"both"`. Only approvers can use the buttons.        |
+| `cleanupAfterResolve`          | `false`                   | Delete approval DMs once decided or timed out.                               |
 
 ## Matrix
-
-Matrix is plugin-backed and configured under `channels.matrix`.
 
 ```json5
 {
@@ -187,26 +209,25 @@ Matrix is plugin-backed and configured under `channels.matrix`.
 }
 ```
 
-- Token auth uses `accessToken`; password auth uses `userId` + `password`.
-- `channels.matrix.proxy` routes Matrix HTTP traffic through an explicit HTTP(S) proxy. Named accounts can override it with `channels.matrix.accounts.<id>.proxy`.
-- `channels.matrix.network.dangerouslyAllowPrivateNetwork` allows private/internal homeservers. `proxy` and this network opt-in are independent controls.
-- `channels.matrix.defaultAccount` selects the preferred account in multi-account setups.
-- `channels.matrix.autoJoin` defaults to `"off"`, so invited rooms and fresh DM-style invites are ignored until you set `autoJoin: "allowlist"` with `autoJoinAllowlist` or `autoJoin: "always"`.
-- `channels.matrix.joinIntro` defaults to `true`. When the bot actually joins an allowed group room, it posts one introduction using the room name, topic, and up to 100 readable recent messages. A failed history read leaves a metadata-only introduction. Set this option to `false` to disable introductions, or use `channels.matrix.accounts.<accountId>.joinIntro` for an account-specific override. Introductions happen once per room; unaccepted invites, startup room snapshots, membership updates that leave the bot joined, and direct rooms do not trigger them. See [group join introductions](/channels#group-join-introductions).
-- `channels.matrix.execApprovals`: Matrix-native exec approval delivery and approver authorization.
-  - `enabled`: `true`, `false`, or `"auto"` (default). In auto mode, exec approvals activate when approvers can be resolved from `approvers` or `commands.ownerAllowFrom`.
-  - `approvers`: Matrix user IDs (e.g. `@owner:example.org`) allowed to approve exec requests.
-  - `agentFilter`: optional agent ID allowlist. Omit to forward approvals for all agents.
-  - `sessionFilter`: optional session key patterns (substring or regex).
-  - `target`: where to send approval prompts. `"dm"` (default), `"channel"` (originating room), or `"both"`.
-  - Per-account overrides: `channels.matrix.accounts.<id>.execApprovals`.
-- `channels.matrix.dm.sessionScope` controls how Matrix DMs group into sessions: `per-user` (default) shares by routed peer, while `per-room` isolates each DM room.
-- Matrix status checks and live directory lookups use the same proxy policy as runtime traffic.
-- Full Matrix configuration, targeting rules, and setup examples are documented in [Matrix](/channels/matrix).
+| Key                                                        | Default                   | Description                                                                                                                                                          |
+| ---------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accessToken`                                              | unset                     | Token sign-in. For password sign-in, set `userId` and `password` instead.                                                                                            |
+| `proxy`                                                    | unset                     | HTTP(S) proxy for all Matrix traffic.                                                                                                                                |
+| `network.dangerouslyAllowPrivateNetwork`                   | off                       | Allow a homeserver on a private network.                                                                                                                             |
+| `defaultAccount`                                           | unset                     | Preferred account in a multi-account setup.                                                                                                                          |
+| `autoJoin`                                                 | `"off"`                   | Accept invites: `"off"`, `"allowlist"` (with `autoJoinAllowlist`), or `"always"`. When off, rooms and new DM invites are ignored.                                    |
+| `joinIntro`                                                | `true`                    | Post one introduction when the bot joins an allowed room. It may read up to 100 recent messages. See [group join introductions](/channels#group-join-introductions). |
+| `dm.sessionScope`                                          | `per-user`                | `per-room` gives each DM room its own session.                                                                                                                       |
+| `execApprovals.enabled`                                    | `"auto"`                  | Send approval prompts to Matrix when approvers are set.                                                                                                              |
+| `execApprovals.approvers`                                  | `commands.ownerAllowFrom` | Matrix user IDs who can approve, such as `@owner:example.org`.                                                                                                       |
+| `execApprovals.agentFilter`, `execApprovals.sessionFilter` | all                       | Limit prompts to agent IDs or session key patterns.                                                                                                                  |
+| `execApprovals.target`                                     | `"dm"`                    | `"dm"`, `"channel"`, or `"both"`.                                                                                                                                    |
+
+`proxy`, `joinIntro`, and `execApprovals` also work under `channels.matrix.accounts.<id>`.
+
+See [Matrix](/channels/matrix) for full setup and targeting rules.
 
 ## IRC
-
-IRC is plugin-backed and configured under `channels.irc`.
 
 ```json5
 {
@@ -227,6 +248,4 @@ IRC is plugin-backed and configured under `channels.irc`.
 }
 ```
 
-- Core key paths covered here: `channels.irc`, `channels.irc.dmPolicy`, `channels.irc.configWrites`, `channels.irc.nickserv.*`.
-- Optional `channels.irc.defaultAccount` overrides default account selection when it matches a configured account id.
-- Full IRC channel configuration (host/port/TLS/channels/allowlists/mention gating) is documented in [IRC](/channels/irc).
+`channels.irc.defaultAccount` selects the account to use when none is named. See [IRC](/channels/irc) for host, port, TLS, channels, and access settings.

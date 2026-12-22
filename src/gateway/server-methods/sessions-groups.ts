@@ -4,6 +4,7 @@ import {
   ErrorCodes,
   errorShape,
   missingScopeErrorShape,
+  validateSessionsGroupsCreateParams,
   validateSessionsGroupsDefaultsParams,
   validateSessionsGroupsDeleteParams,
   validateSessionsGroupsListParams,
@@ -17,6 +18,7 @@ import { ensureSessionGroupCatalog, readSessionGroupCatalog } from "../session-g
 import { filterMutableSessionGroupRecords } from "../session-group-defaults-access.js";
 import {
   deleteSessionGroup,
+  ensureSessionGroupRegistered,
   putSessionGroups,
   renameSessionGroup,
   SessionGroupNotEmptyError,
@@ -68,6 +70,21 @@ export const sessionGroupHandlers: GatewayRequestHandlers = {
       respond(true, { defaults }, undefined);
     },
   ),
+  "sessions.groups.create": defineValidatedGatewayHandler(
+    "sessions.groups.create",
+    validateSessionsGroupsCreateParams,
+    async ({ params, respond, context, sessionMutationAuthorization }) => {
+      await ensureSessionGroupRegistered(
+        params.name,
+        process.env,
+        sessionMutationAuthorization?.assertCurrent,
+      );
+      const { groups, sectionOrder } = readSessionGroupCatalog();
+      respond(true, { ok: true, groups, sectionOrder }, undefined);
+      emitSessionsChanged(context, { reason: "groups" }, { catalogOnly: true });
+    },
+    (error) => sessionGroupMutationError(error),
+  ),
   "sessions.groups.put": defineValidatedGatewayHandler(
     "sessions.groups.put",
     validateSessionsGroupsPutParams,
@@ -84,7 +101,6 @@ export const sessionGroupHandlers: GatewayRequestHandlers = {
         { ok: true, groups, sectionOrder: readSessionGroupCatalog().sectionOrder },
         undefined,
       );
-      // Catalog-only changes still need to reach other open clients.
       emitSessionsChanged(context, { reason: "groups" }, { catalogOnly: true });
     },
     (error) => sessionGroupMutationError(error, SessionGroupNotEmptyError),
@@ -105,7 +121,6 @@ export const sessionGroupHandlers: GatewayRequestHandlers = {
       } catch (error) {
         respond(false, undefined, sessionGroupMutationError(error, SessionGroupNotFoundError));
       } finally {
-        // Interrupted sweeps can retain catalog entries and committed member moves.
         emitSessionsChanged(context, { reason: "groups" });
       }
     },

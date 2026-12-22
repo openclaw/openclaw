@@ -28,6 +28,8 @@ import {
   leaseQueries,
 } from "../../infra/update-managed-service-handoff-database.js";
 import { parseManagedHandoffLeasePayload } from "../../infra/update-managed-service-handoff-schema.js";
+import { createRetainedUpdateRecovery } from "../../infra/update-retained-recovery.test-support.js";
+import { createUpdateRun } from "../../infra/update-run-ledger.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
@@ -38,6 +40,7 @@ import { hasCommandProcessCleanupError, type SpawnResult } from "../../process/e
 import * as processRunner from "../../process/exec.js";
 import * as processDeadline from "../../process/process-deadline.js";
 import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
+import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { waitForPidToExit } from "../../test-utils/process-tree.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { createUpdateProgress, printResult } from "./progress.js";
@@ -172,6 +175,27 @@ it("shows activation Doctor progress before child completion while JSON and ledg
   );
   const work = withUpdateCommandExecutor(runId, async (executor) => {
     const fence = await executor.enter(root, { serviceRoot });
+    createUpdateRun({ trigger: "cli", runId }, { env });
+    const runtime = { root, nodePath: process.execPath, version: "2026.10.9", buildId: "fixture" };
+    const reservation = createRetainedUpdateRecovery(
+      { runId, from: runtime, to: runtime },
+      { env },
+    );
+    writeConfigMachineState(
+      "update.pluginCohort." + runId,
+      {
+        runId,
+        transactionId: reservation.transactionId,
+        revision: 0,
+        disposition: "pending",
+        installKey: root,
+        priorArtifacts: [],
+        artifacts: [],
+        publications: [],
+        settledPublications: 0,
+      },
+      { env },
+    );
     const guards = createUpdateCommandExecutionGuards(
       { run: { runId, env, executorFence: fence } },
       root,
@@ -570,7 +594,6 @@ it.skipIf(process.platform === "win32").for([true, false])(
               const reporting = Promise.resolve().then(() => {
                 throw reportingError;
               });
-              // Observe the expected rejection without changing the Promise returned to its owner.
               void reporting.catch(() => {});
               return reporting;
             },
@@ -774,7 +797,6 @@ it.skipIf(process.platform === "win32").for([
   },
 );
 
-/** Hold fixture startup outside the deadline without freezing native cleanup or lease clocks. */
 function controlDoctorDeadline() {
   const nativeTimeout = processDeadline.setProcessTimeout;
   let timer: ReturnType<typeof nativeTimeout> | undefined;
@@ -833,7 +855,6 @@ async function settleBusyDoctorWriter(input: CommandProcessIdentity | undefined)
 }
 
 function busyDoctorWriterArgv(identityAvailable: boolean): string[] {
-  // Use the prepared child graph; readiness gates its per-process evaluation cost.
   const custodyModule = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.doctorCustody);
   const spawnModule = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.processSpawn);
   const executorModule = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.executor);
@@ -845,7 +866,7 @@ function busyDoctorWriterArgv(identityAvailable: boolean): string[] {
                 import { once } from 'node:events';
                 import { writeFileSync, writeSync } from 'node:fs';
                 import { retainUpdateDoctorProcesses } from ${JSON.stringify(custodyModule.href)};
-                import { withCommandProcessScope, spawnCommand } from ${JSON.stringify(spawnModule.href)};
+                import { withCommandProcessScope, spawnCommand, waitForCommandSpawn } from ${JSON.stringify(spawnModule.href)};
                 process.on('SIGTERM', () => {});
                   let input = '';
                   process.stdin.setEncoding('utf8');
@@ -870,6 +891,7 @@ function busyDoctorWriterArgv(identityAvailable: boolean): string[] {
                       "process.on('SIGTERM', () => {}); require('node:fs').writeSync(1, 'ready'); for (;;) {}"
                     ], { stdio: ['ignore', 'pipe', 'ignore'], buffer: false, reject: false });
                     await once(child.stdout, 'data');
+                    await waitForCommandSpawn(child);
                     writeSync(1, 'Doctor busy ' + child.pid + '\\n');
                     for (;;) {}
                     }, undefined, custody);

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { readPresenceEntries, resolveCurrentSelfUser } from "../app/user-profile.ts";
 import {
   presenceViewerActivity,
@@ -7,11 +7,14 @@ import {
   projectPresenceViewers,
 } from "../lib/presence-users.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { sidebarPinnedSessionRows } from "./app-sidebar-personal-navigation.ts";
+import { createIntersectionObserver } from "../lib/reactive/observers.ts";
+import { createTimeout } from "../lib/reactive/timers.ts";
+import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
+import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
 import {
   renderPersonalSessionEmpty,
-  renderSessionMutationError,
+  renderSessionListError,
 } from "./app-sidebar-session-filter-summary.tsx";
 import type {
   RenderableSessionSection,
@@ -19,34 +22,75 @@ import type {
   PersonHeaders,
   SessionCatalogRenderSnapshot,
 } from "./app-sidebar-session-render-types.ts";
-import {
-  renderChildSessionLoadError,
-  renderPendingSessionCreateRow,
-} from "./app-sidebar-session-row-render.tsx";
+import { renderChildSessionLoadError } from "./app-sidebar-session-row-render.tsx";
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
-import { PersonalSessionGroups } from "./personal-session-groups.tsx";
+import { sidebarPinnedSessionRows } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
 
 function RosterLoadMore(props: {
   host: SidebarSessionListHost;
   hasMore: boolean;
   loading: boolean;
+  focusList: () => void;
 }) {
+  const [button, setButton] = createSignal<HTMLButtonElement>();
+  const label = () =>
+    t(
+      props.loading
+        ? "common.loading"
+        : props.host.effectiveSessionsGrouping() === "none"
+          ? "chat.selectors.loadMoreSessions"
+          : "chat.selectors.loadMoreRosterSessions",
+    );
+  createIntersectionObserver(
+    () => {
+      const target = button();
+      return target ? [target] : [];
+    },
+    (entries) => {
+      const host = props.host;
+      if (
+        host.effectiveSessionsGrouping() === "none" &&
+        host.effectiveSessionSortMode() !== "people" &&
+        entries.some((entry) => entry.isIntersecting)
+      ) {
+        void host.loadMoreSidebarSessions();
+      }
+    },
+  );
   return (
     <Show when={props.hasMore}>
       <div class="sidebar-session-pagination sidebar-session-pagination--roster">
         <button
+          ref={setButton}
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={
-            props.loading ? t("common.loading") : t("chat.selectors.loadMoreRosterSessions")
-          }
+          aria-label={label()}
           disabled={props.loading}
           aria-busy={props.loading ? "true" : "false"}
-          onClick={() => void props.host.loadMoreSidebarSessions()}
+          onClick={(event) => {
+            const trigger = event.currentTarget;
+            const document = trigger.ownerDocument;
+            const hadFocus = document.activeElement === trigger;
+            const focusList = props.focusList;
+            void props.host.loadMoreSidebarSessions().then(() => {
+              if (!hadFocus) {
+                return;
+              }
+              document.defaultView?.requestAnimationFrame(() => {
+                if (document.activeElement === document.body) {
+                  if (trigger.isConnected) {
+                    trigger.focus({ preventScroll: true });
+                  } else {
+                    focusList();
+                  }
+                }
+              });
+            });
+          }}
         >
           {props.loading ? <span class="session-run-spinner" aria-hidden="true" /> : undefined}
-          {props.loading ? t("common.loading") : t("chat.selectors.loadMoreRosterSessions")}
+          {label()}
         </button>
       </div>
     </Show>
@@ -88,22 +132,7 @@ function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) 
         <Show
           when={section().id.startsWith("catalog:")}
           fallback={
-            // Empty personal sections are omitted by the projection. Other empty sections retain their drag destinations.
-            <Show
-              when={
-                !(section().id === "work" && section().totalRowCount === 0) &&
-                !(
-                  section().id === "ungrouped" &&
-                  section().totalRowCount === 0 &&
-                  !params.nativeSessionsHaveMore &&
-                  !host().sessionOwnershipVisibility.filters &&
-                  host().sessionsStatusFilter === "active" &&
-                  host().sessionOrganizer.draggingSessionKey === null
-                )
-              }
-            >
-              <SessionSection host={host()} section={section()} personHeaders={personHeaders()} />
-            </Show>
+            <SessionSection host={host()} section={section()} personHeaders={personHeaders()} />
           }
         >
           <Show when={catalogsBySectionId().get(section().id)}>
@@ -130,23 +159,16 @@ export function renderSessionList(params: {
   catalogRenderer: SessionCatalogGroupsRenderer;
 }) {
   const host = createMemo(() => params.host);
-  // A create for a rendered custom group is placed by that section instead.
-  const unplacedCreate = createMemo(() => {
-    const pending = host().sessionCreateDisplay();
-    const category = pending?.category;
-    return category && params.sections.some((section) => section.category === category)
-      ? undefined
-      : pending;
-  });
+  let list: HTMLDivElement;
   return renderSessionListFrame(
     host,
-    <div class="sidebar-recent-sessions">
-      {renderPendingSessionCreateRow(unplacedCreate)}
+    <div ref={(element) => (list = element)} class="sidebar-recent-sessions" tabindex={-1}>
       {renderSessionListBody(params)}
       <RosterLoadMore
         host={host()}
         hasMore={params.nativeSessionsHaveMore}
         loading={params.nativeSessionsLoading}
+        focusList={() => list.focus({ preventScroll: true })}
       />
       {renderPersonalSessionEmpty(
         host(),
@@ -154,7 +176,7 @@ export function renderSessionList(params: {
         host().connected &&
           host().sessionData.sessionsResult !== null &&
           !host().sessionData.sessionsLoading &&
-          !host().sessionData.sessionMutationError &&
+          !host().sessionData.sessionListError &&
           !params.nativeSessionsHaveMore &&
           params.catalogs.catalogs.length === 0 &&
           areSessionCatalogsSettled(host().sessionData),
@@ -165,13 +187,49 @@ export function renderSessionList(params: {
     </div>,
   );
 }
-/** Personal pins keep their saved order in one section above every list section. */
 function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
+  const pinWindow = createMemo(() => params.host.gatewayPinWindow);
+  const sampled = createMemo(() => ({ result: pinWindow(), at: performance.now() }));
+  createTimeout(
+    () => params.host.sessionData.wakeSidebarSessions(),
+    () => {
+      const { result, at } = sampled();
+      if (!result) {
+        return undefined;
+      }
+      const zone = params.host.sidebarZone();
+      const listed = new Set(result.sessions.map((row) => row.key));
+      const outside = zone.entries.flatMap((entry) => {
+        const row =
+          entry.type === "session" &&
+          !entry.rail &&
+          !listed.has(entry.key) &&
+          zone.sessionRows.get(entry.key);
+        return row && !row.archived ? [row] : [];
+      });
+      const wake = nextSessionSnoozeWakeAt(outside, result.ts);
+      if (
+        wake === null ||
+        (result.activityExpiresAt !== undefined && result.activityExpiresAt + 1 <= wake)
+      ) {
+        return undefined;
+      }
+      return Math.min(2_147_483_647, Math.max(0, wake - result.ts - (performance.now() - at)));
+    },
+  );
   const section = createMemo((): RenderableSessionSection | undefined => {
     const host = params.host;
-    const zone = host.reconciledSidebarZone();
+    const zone = host.sidebarZone();
     const sessions = host.sessionDataContext?.sessions;
-    const rows = sidebarPinnedSessionRows(zone, (key) => sessions?.archiveVisibility(key));
+    const gatewayTime = host.gatewayPinTime;
+    const now = gatewayTime ?? Date.now();
+    const hasSnoozedPins =
+      gatewayTime === undefined && nextSessionSnoozeWakeAt(zone.sessionRows.values(), now) !== null;
+    const rows = sidebarPinnedSessionRows(
+      zone,
+      (key) => sessions?.archiveVisibility(key),
+      hasSnoozedPins ? readVisibleTime(1_000) : now,
+    );
     if (rows.length === 0) {
       return undefined;
     }
@@ -189,7 +247,6 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   return (
     <Show when={section()}>
       {(pinned) => (
-        // The list container owns row insets; chip and roster bodies share this section.
         <div class="sidebar-recent-sessions sidebar-recent-sessions--pinned">
           <SessionSection host={params.host} section={pinned()} personHeaders={undefined} />
         </div>
@@ -238,9 +295,8 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
           {t("sessionsView.moveToTopLevel")}
         </div>
       ) : undefined}
-      {renderSessionMutationError(host())}
+      {renderSessionListError(host())}
       <PinnedSessionSection host={host()} />
-      <PersonalSessionGroups host={host()} />
       {body}
     </section>
   );

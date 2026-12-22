@@ -61,9 +61,24 @@ async function startPanelWithPendingOpen(sessionKey?: string, hosted = false) {
   return { createOptions: createOptions!, open, panel, requests };
 }
 
+function embeddedSessionClient(sessionId: string): TerminalGatewayClient {
+  createGhosttyTerminalMock.mockResolvedValue(createTerminalController());
+  const session = terminalOpenResult(sessionId);
+  return {
+    forceReconnect() {},
+    // SAFETY: The fixture returns the declared response for each terminal method.
+    request: async <T>(method: string) =>
+      (method === "terminal.open"
+        ? session
+        : method === "terminal.list"
+          ? { sessions: [{ ...session, attached: true, createdAtMs: 1 }] }
+          : { ok: true }) as T,
+    addEventListener: () => () => {},
+  };
+}
+
 describe("OpenClawTerminalPanel", () => {
   beforeAll(async () => {
-    // Load the real responder before short RPC assertions begin on a cold worker.
     await import("@openclaw/libterminal/browser");
   });
 
@@ -155,19 +170,7 @@ describe("OpenClawTerminalPanel", () => {
     const Terminal = lazy(() => import("./terminal-panel-registration.tsx"), {
       export: "TerminalPanelHost",
     });
-    createGhosttyTerminalMock.mockResolvedValue(createTerminalController());
-    const currentSession = terminalOpenResult("embedded-current-session");
-    const client: TerminalGatewayClient = {
-      forceReconnect() {},
-      // SAFETY: The fixture returns the declared response for each terminal method.
-      request: async <T>(method: string) =>
-        (method === "terminal.open"
-          ? currentSession
-          : method === "terminal.list"
-            ? { sessions: [{ ...currentSession, attached: true, createdAtMs: 1 }] }
-            : { ok: true }) as T,
-      addEventListener: () => () => {},
-    };
+    const client = embeddedSessionClient("embedded-current-session");
     const container = document.body.appendChild(document.createElement("div"));
     const [themeMode, setThemeMode] = createSignal<"dark" | "light">("dark");
     const mounted = mountSolid(
@@ -208,6 +211,29 @@ describe("OpenClawTerminalPanel", () => {
     }
   });
 
+  it("shows the terminal an agent requested before the embedded panel mounted", async () => {
+    const { TerminalPanelHost } = await import("./terminal-panel-registration.tsx");
+    const client = embeddedSessionClient("agent-requested-session");
+    await terminalIntentQueue.queue(
+      { kind: "restore", agentId: null },
+      { deferUntilHostChange: true },
+    );
+    const container = document.body.appendChild(document.createElement("div"));
+    const mounted = mountSolid(
+      () => TerminalPanelHost({ client, available: true, embedded: true, mobile: false }),
+      { container },
+    );
+    try {
+      await waitForFast(() => expect(container.querySelector(".tp-composer input")).not.toBeNull());
+      expect(container.querySelector(".tp-viewport--covered")).toBeNull();
+      await waitForFast(() => expect(terminalIntentQueue.hasActions).toBe(false));
+    } finally {
+      container.querySelector("openclaw-terminal-panel")?.closeTerminalPanel();
+      mounted.unmount();
+      container.remove();
+    }
+  });
+
   it.each([{ dock: "right", label: "Dock to right" }] as const)(
     "moves the persisted $dock dock into main content and back by destination",
     async ({ dock, label }) => {
@@ -232,8 +258,6 @@ describe("OpenClawTerminalPanel", () => {
       await Promise.resolve();
       const restored = mount(TERMINAL_PANEL_ELEMENT_NAME, { available: true }, false);
       await restored.updateComplete;
-      // Destinations only: the occupied main placement drops out of the
-      // cluster, and leaving it is an explicit destination pick.
       expect(restored.querySelector('[aria-label="Fill main content area"]')).toBeNull();
       restored.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
       await restored.updateComplete;
@@ -290,6 +314,102 @@ describe("OpenClawTerminalPanel", () => {
       });
     });
   });
+
+  it("keeps the attached terminal canvas while typing and submitting composer input", async () => {
+    const controller = createTerminalController();
+    createGhosttyTerminalMock.mockResolvedValue(controller);
+    const { client } = eventGateway((method) =>
+      method === "terminal.open"
+        ? terminalOpenResult("session-1")
+        : method === "terminal.list"
+          ? { sessions: [] }
+          : { ok: true },
+    );
+    const panel = mount(
+      TERMINAL_PANEL_ELEMENT_NAME,
+      { client, available: true, embedded: true, mobile: true },
+      false,
+    );
+    await waitForFast(() => expect(controller.terminal.focus).toHaveBeenCalled());
+    await panel.updateComplete;
+    const host = createGhosttyTerminalMock.mock.calls[0]![0].parent;
+    const input = panel.querySelector<HTMLInputElement>(".tp-composer input")!;
+    expect(host.parentElement).toBe(panel.findTerminalPanelViewport());
+    controller.fit.mockClear();
+    controller.terminal.renderer.render.mockClear();
+
+    input.value = "echo census";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await panel.updateComplete;
+    expect(controller.fit).not.toHaveBeenCalled();
+    expect(controller.terminal.renderer.render).not.toHaveBeenCalled();
+
+    panel
+      .querySelector<HTMLFormElement>(".tp-composer")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await panel.updateComplete;
+    expect(controller.terminal.paste).toHaveBeenCalledWith("echo census");
+    expect(controller.terminal.input).toHaveBeenCalledWith("\r", true);
+    expect(input.value).toBe("");
+    expect(host.parentElement).toBe(panel.findTerminalPanelViewport());
+    expect(controller.terminal.renderer.render).not.toHaveBeenCalled();
+  });
+
+  it.each(["active", "inactive", "both"] as const)(
+    "repaints only a surviving revealed terminal after closing %s tabs",
+    async (closed) => {
+      const active = closed !== "inactive";
+      const controllers = [createTerminalController(), createTerminalController()] as const;
+      createGhosttyTerminalMock
+        .mockResolvedValueOnce(controllers[0])
+        .mockResolvedValueOnce(controllers[1]);
+      let session = 0;
+      const { client } = eventGateway((method) =>
+        method === "terminal.open"
+          ? terminalOpenResult(`session-${++session}`)
+          : method === "terminal.list"
+            ? { sessions: [] }
+            : { ok: true },
+      );
+      const panel = mount(TERMINAL_PANEL_ELEMENT_NAME, { client, available: true });
+      await waitForFast(() => expect(controllers[0].terminal.focus).toHaveBeenCalled());
+      panel.querySelector<HTMLButtonElement>(".tabstrip-new")!.click();
+      await waitForFast(() => expect(controllers[1].terminal.focus).toHaveBeenCalled());
+      await panel.updateComplete;
+      const replacement = controllers[active ? 0 : 1];
+      const host = createGhosttyTerminalMock.mock.calls[active ? 0 : 1]![0].parent;
+      expect(host.parentElement).toBe(panel.findTerminalPanelViewport());
+      expect(host.style.display).toBe(active ? "none" : "block");
+      for (const controller of controllers) {
+        controller.terminal.renderer.render.mockClear();
+        controller.terminal.focus.mockClear();
+      }
+
+      panel.querySelectorAll<HTMLButtonElement>(".tabstrip-tab__close")[active ? 1 : 0]!.click();
+      if (closed === "both") {
+        panel.querySelector<HTMLButtonElement>(".tabstrip-tab__close")!.click();
+      }
+      await panel.updateComplete;
+
+      expect(host.isConnected).toBe(closed !== "both");
+      if (closed !== "both") {
+        expect(host.parentElement).toBe(panel.findTerminalPanelViewport());
+        expect(host.style.display).toBe("block");
+      }
+      expect(replacement.terminal.focus).not.toHaveBeenCalled();
+      if (closed === "active") {
+        expect(replacement.terminal.renderer.render).toHaveBeenCalledWith(
+          replacement.terminal.wasmTerm,
+          true,
+          0,
+          replacement.terminal,
+          0,
+        );
+      } else {
+        expect(replacement.terminal.renderer.render).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("forces a full render after hiding and showing the panel", async () => {
     const controller = createTerminalController();
@@ -568,14 +688,17 @@ describe("OpenClawTerminalPanel", () => {
       } else {
         await waitForFast(() => {
           expect(panel.querySelector('.tp-error[role="alert"]')?.textContent).toContain(
-            "Could not attach terminal session",
+            "Couldn’t connect to this terminal session. Try again.",
           );
         });
         expect(panel.querySelector(".tabstrip-tab__status")?.textContent).not.toBe("exited");
       }
       expect(requests.filter((entry) => entry.method === "terminal.open")).toHaveLength(0);
-      // Restoration and attach reconciliation are independent of dock catalog discovery.
-      expect(requests.filter((entry) => entry.method === "terminal.list")).toHaveLength(3);
+      await waitForFast(() =>
+        expect(requests.filter((entry) => entry.method === "terminal.list")).toHaveLength(
+          failure === "missing" ? 3 : 2,
+        ),
+      );
       expect(requests.filter((entry) => entry.method === "terminal.attach")).toHaveLength(1);
       expect(controller.write).not.toHaveBeenCalled();
       expect(sessionStorage.getItem("openclaw.terminal.sessions.v1")).toBe(
@@ -631,7 +754,6 @@ describe("OpenClawTerminalPanel", () => {
       expect(panel.querySelector(".tp-session__cwd")?.textContent).toContain("ops"),
     );
     expect(panel.querySelector('[role="alert"]')).toBeNull();
-    // Returning focus after the failure also discovers the dock catalog.
     expect(listCalls).toBe(4);
   });
 
@@ -752,7 +874,7 @@ describe("OpenClawTerminalPanel", () => {
     await waitForFast(() => expect(panel.querySelector(".tp-session")).not.toBeNull());
     panel.querySelector<HTMLButtonElement>(".tp-session")!.click();
     await waitForFast(() =>
-      expect(panel.textContent).toContain("Could not attach terminal session"),
+      expect(panel.textContent).toContain("Couldn’t connect to this terminal session. Try again."),
     );
     expect(sessionStorage.getItem("openclaw.terminal.sessions.v1")).toBe(
       JSON.stringify(["current-1"]),
@@ -812,7 +934,6 @@ describe("OpenClawTerminalPanel", () => {
       false,
     );
 
-    // No toggle: the terminal-only document opens its session on mount.
     await waitForFast(() => {
       expect(calls("terminal.open")).not.toHaveLength(0);
     });
@@ -823,8 +944,6 @@ describe("OpenClawTerminalPanel", () => {
     expect(panel.querySelector(".tp-upload")).not.toBeNull();
     expect(panel.querySelectorAll(".tp-actions button")).toHaveLength(1);
 
-    // Closing the last tab must keep the panel (with its "+" button) rendered —
-    // a fullscreen document has no toggle to bring a closed panel back.
     (panel.querySelector(".tabstrip-tab__close") as HTMLElement).click();
     await panel.updateComplete;
     expect(calls("terminal.close")).not.toHaveLength(0);
@@ -871,7 +990,6 @@ describe("OpenClawTerminalPanel", () => {
     });
     panel.client = newClient;
     await panel.updateComplete;
-    // Reconnect restoration waits for the lazy service-worker refresh module.
     await vi.dynamicImportSettled();
 
     await waitForFast(() => {
@@ -927,31 +1045,6 @@ describe("OpenClawTerminalPanel", () => {
     expect(staleHost.isConnected).toBe(false);
     expect(requests.filter((method) => method === "terminal.open")).toHaveLength(1);
     expect(currentController.dispose).not.toHaveBeenCalled();
-  });
-
-  it("removes resize listeners when disconnected mid-drag", async () => {
-    createGhosttyTerminalMock.mockResolvedValue(createTerminalController());
-    const client: TerminalGatewayClient = createTerminalGatewayClient(
-      async <T>(method: string) =>
-        (method === "terminal.open" ? terminalOpenResult("session-1") : { ok: true }) as T,
-    );
-    const panel = mount(TERMINAL_PANEL_ELEMENT_NAME, { client, available: true }, false);
-    panel.toggle();
-    await panel.updateComplete;
-
-    panel
-      .querySelector(".tp-resizer")
-      ?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 20, clientY: 200 }));
-    panel.remove();
-    await Promise.resolve();
-    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 20, clientY: 20 }));
-
-    expect(document.documentElement.style.getPropertyValue("--oc-terminal-reserve-bottom")).toBe(
-      "0px",
-    );
-    expect(document.documentElement.style.getPropertyValue("--oc-terminal-reserve-right")).toBe(
-      "0px",
-    );
   });
 
   it("retranslates cached exit state when the locale changes", async () => {

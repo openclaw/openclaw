@@ -7,6 +7,7 @@ import {
 } from "../../packages/terminal-core/src/prompt-style.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { resolveHomeDir } from "../utils.js";
 import { resolveCleanupPlanForDryRun, resolveCleanupPlanForRemoval } from "./cleanup-plan.js";
@@ -94,7 +95,7 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
     return;
   }
 
-  if (interactive && !opts.yes) {
+  if (interactive && !opts.yes && !opts.dryRun) {
     const ok = await confirm({
       message: stylePromptMessage("Proceed with uninstall?"),
     });
@@ -105,7 +106,17 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
     }
   }
 
-  const dryRun = Boolean(opts.dryRun);
+  const remove = () => uninstallSelected(runtime, scopes, Boolean(opts.dryRun));
+  return process.platform === "darwin" && scopes.size === 1 && scopes.has("service")
+    ? withoutFileLogging(remove)
+    : remove();
+}
+
+async function uninstallSelected(
+  runtime: RuntimeEnv,
+  scopes: ReadonlySet<UninstallScope>,
+  dryRun: boolean,
+) {
   let stateRemoved = false;
   let workspaceBlocked = false;
   let failed = false;
@@ -129,11 +140,10 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
   }
 
   if (scopes.has("service")) {
+    const operation = removesLocalData ? "uninstall-with-data" : "uninstall";
     if (dryRun) {
       runtime.log("[dry-run] remove gateway service");
-    } else if (!(await stopGatewayForCleanup(runtime, "uninstall"))) {
-      // Service removal may prevent relaunch even when runtime termination is
-      // uncertain; preserve mutable user data until teardown can be verified.
+    } else if (!(await stopGatewayForCleanup(runtime, operation))) {
       serviceSafe = false;
       failed = true;
     }
@@ -142,7 +152,7 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
   let cleanupPlan;
   if (removesLocalData && serviceSafe) {
     cleanupPlan = await attemptCleanup("Failed to prepare local data cleanup", () =>
-      dryRun ? resolveCleanupPlanForDryRun() : resolveCleanupPlanForRemoval(runtime),
+      dryRun ? resolveCleanupPlanForDryRun(runtime) : resolveCleanupPlanForRemoval(runtime),
     );
     if (!cleanupPlan) {
       failed = true;
@@ -153,20 +163,13 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
 
   if (scopes.has("state") && cleanupPlan) {
     const { workspaceDirs } = cleanupPlan;
-    if (!scopes.has("workspace")) {
-      const retiredWorkspace = await attemptCleanup("Retired workspace state cleanup failed", () =>
-        removeWorkspaceDirs(workspaceDirs, runtime, { dryRun, preserveWorkspace: true }),
-      );
-      if (retiredWorkspace && retiredWorkspace.length > 0) {
-        runtime.error(`Retired workspace state cleanup incomplete: ${retiredWorkspace.join(", ")}`);
-        failed = true;
-      }
-    }
-    // Preserve workspaces when state-only uninstall is requested; workspace scope removes them explicitly.
     const state = await attemptCleanup("State cleanup failed", () =>
       removeStateAndLinkedPaths(cleanupPlan, runtime, {
         dryRun,
+        preserveInstallation: scopes.has("service") ? undefined : "service",
         preservePaths: scopes.has("workspace") ? [] : workspaceDirs,
+        preserveDefaultWorkspaces: !scopes.has("workspace"),
+        removeCompletionHooks: true,
       }),
     );
     stateRemoved = state ?? false;
@@ -180,7 +183,9 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
     const workspace = await attemptCleanup("Workspace cleanup failed", () =>
       removeWorkspaceDirs(cleanupPlan.workspaceDirs, runtime, {
         dryRun,
-        removeStateRows: !scopes.has("state") || !stateRemoved,
+        removeStateRows: !stateRemoved,
+        retainedState: stateRemoved ? undefined : cleanupPlan,
+        env: cleanupPlan.env,
       }),
     );
     if (workspace && workspace.length > 0) {

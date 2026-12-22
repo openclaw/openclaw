@@ -67,8 +67,7 @@ function isProgressCardStaleForRun(card: ProgressCard, startedAt?: number): bool
   return runStart !== undefined && cardUpdate !== undefined && cardUpdate < runStart;
 }
 
-/** A session outcome only describes a plan written during that same run. */
-export function progressCardRunOutcome(
+function progressCardRunOutcome(
   card: ProgressCard | null | undefined,
   sessionStatus?: SessionRunStatus,
   startedAt?: number,
@@ -126,7 +125,6 @@ function parseProgressMarkup(sanitizedHtml: string) {
   return { template, bars: template.content.querySelectorAll("progress") };
 }
 
-/** Compact previews share the full note parser but omit progress-bar fallback text. */
 export function progressCardNoteSummary(sanitizedHtml: string): string {
   const { template, bars } = parseProgressMarkup(sanitizedHtml);
   for (const bar of bars) {
@@ -135,37 +133,15 @@ export function progressCardNoteSummary(sanitizedHtml: string): string {
   return template.content.textContent?.replace(/\s+/gu, " ").trim() ?? "";
 }
 
-export function promoteFirstProgressBar(sanitizedHtml: string): string {
+export function removeProgressBars(sanitizedHtml: string): string {
   const { template, bars } = parseProgressMarkup(sanitizedHtml);
-  const progress = bars[0];
-  if (!progress) {
-    return sanitizedHtml;
+  for (const bar of bars) {
+    const parent = bar.parentElement;
+    bar.remove();
+    if (parent?.tagName === "P" && parent.children.length === 0 && !parent.textContent?.trim()) {
+      parent.remove();
+    }
   }
-  const value = progress.getAttribute("value")?.trim();
-  const max = progress.getAttribute("max")?.trim();
-  const label =
-    progress.getAttribute("aria-label")?.trim() ||
-    (value && max
-      ? `${t("sessionProgressCard.title")} · ${value}/${max}`
-      : t("sessionProgressCard.title"));
-  progress.setAttribute("aria-label", label);
-  const originalParent = progress.parentElement;
-  const wrapper = document.createElement("div");
-  wrapper.className = "session-progress-card__progress";
-  const visibleLabel = document.createElement("span");
-  visibleLabel.className = "session-progress-card__progress-label";
-  visibleLabel.textContent = label;
-  wrapper.append(visibleLabel, progress);
-  if (
-    originalParent?.tagName === "P" &&
-    originalParent.children.length === 0 &&
-    !originalParent.textContent?.trim()
-  ) {
-    originalParent.remove();
-  }
-  // Reorder only the already-sanitized tree; generated copy uses textContent so
-  // promoting a bar cannot reintroduce authored markup or event handlers.
-  template.content.prepend(wrapper);
   return template.innerHTML;
 }
 
@@ -188,10 +164,6 @@ export function progressCardPresentation(
   const validEndedAt = asDateTimestampMs(endedAt);
   const validUpdatedAt = asDateTimestampMs(card.updatedAt);
   const runOutcome = progressCardRunOutcome(card, sessionStatus, startedAt, endedAt);
-  // A refreshed snapshot written after a run ended belongs to the new status
-  // check, not that run’s old completion time or outcome.
-  // A later run does not own durable progress last updated before it starts.
-  // Queued runs can retain the previous run's timestamps, but do not own its progress.
   const hasCurrentRunActivity =
     runtime?.connected !== false &&
     runtime?.known !== false &&

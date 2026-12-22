@@ -1,46 +1,48 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, lazy, onSettled, Show } from "solid-js";
+import { createMemo, lazy, Match, onSettled, Show, Switch } from "solid-js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isSessionRouteId } from "../app-route-paths.ts";
+import { finishBootFrame } from "../app/boot-composer.ts";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
+import { listSelectableAgents } from "../lib/agents/display.ts";
+import { t } from "../lib/reactive/i18n.ts";
 import {
   buildCatalogSessionKey,
   catalogSessionKeyFromSearch,
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
+import { showToast } from "../lib/toast.ts";
+import { createSidebarNarrationLoader } from "./app-sidebar-narration-loader.ts";
+import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
+import { SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
 import "./sidebar-attention.tsx";
 import "./tooltip.ts";
-import { hidePersonalSidebarCatalog } from "./app-sidebar-personal-navigation.ts";
 import { renderSidebarRail } from "./app-sidebar-rail.tsx";
+import { loadSidebarSessionCatalog } from "./app-sidebar-session-catalog-loader.ts";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
 import "../styles/sidebar-reorder.css";
 import "../styles/app-sidebar.css";
 import "../styles/sidebar-rail.css";
 import "../styles/sidebar-pinned-agents.css";
 import "../styles/sidebar-agent-roster.css";
-import type { CatalogSessionMenuRequest } from "./app-sidebar-session-catalogs.ts";
 import { renderSessionListToolbar } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionList as SessionList } from "./app-sidebar-session-list-render.tsx";
-import type {
-  SidebarNarrationSyncInput,
-  SidebarNarration,
-} from "./app-sidebar-session-narration.ts";
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
 import {
   loadStoredSidebarCatalogGrouping,
-  SIDEBAR_SESSION_PAGE_SIZE,
   sidebarSessionPagination,
   storeSidebarCatalogGrouping,
   type SidebarRecentSession,
   type SidebarToolActivity,
 } from "./app-sidebar-session-types.ts";
+import { loadSidebarPagination } from "./session-data-events.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 import { SidebarScrollContext, type createSidebarScroll } from "./sidebar-context-controller.ts";
 import { createSidebarMenus } from "./sidebar-menus.tsx";
-import type { SidebarNavigationCatalog } from "./sidebar-navigation-catalog.ts";
 import { sidebarOnlineOrder } from "./sidebar-online-state.ts";
 import { createSidebarPeople, SidebarPeoplePreferences } from "./sidebar-people.ts";
 import { createSidebarRendererLoader } from "./sidebar-renderer-loader.tsx";
@@ -51,6 +53,7 @@ import {
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { createSidebarSnapshot } from "./sidebar-snapshot.ts";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
+import { GatewaySidebarSkeleton } from "./solid/gateway-connection-view.tsx";
 import { GatewayStatus } from "./solid/gateway-status.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { PanelRefreshStatus } from "./solid/panel-refresh-status.tsx";
@@ -59,16 +62,24 @@ import { SidebarCommunityInvite } from "./solid/sidebar-community-invite.tsx";
 const SidebarAgentRoster = lazy(() => import("./sidebar-agent-roster.tsx"), {
   export: "SidebarAgentRoster",
 });
-const SidebarPinnedSession = lazy(() => import("./sidebar-agent-roster.tsx"), {
-  export: "SidebarPinnedSession",
+const SidebarAutomations = lazy(() => import("./app-sidebar-automations.tsx"), {
+  export: "SidebarAutomations",
 });
-const SidebarPages = lazy(() => import("./app-sidebar-pages.tsx"), {
-  export: "SidebarPages",
+const SidebarPortals = lazy(() => import("./app-sidebar-portals.tsx"), {
+  export: "SidebarPortals",
+});
+const SidebarCustomize = lazy(() => import("./app-sidebar-customize.tsx"), {
+  export: "SidebarCustomize",
 });
 
 const SidebarOnline = lazy(() => import("./app-sidebar-online.tsx"), {
   export: "AppSidebarOnline",
 });
+
+function SidebarReady() {
+  onSettled(() => finishBootFrame("sidebar"));
+  return null;
+}
 
 export class AppSidebarOwner extends AppSidebarSessionNavigationElement implements SessionListHost {
   private readonly emptyNarrationLines = new Map<string, string>();
@@ -84,8 +95,16 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     return this.narration?.read().observerDigests ?? this.emptyObserverDigests;
   }
 
+  isOrdinaryPinRoot(pin: SidebarRecentSession): boolean {
+    if (pin.offPageRoot && !this.sessionInvolvingMeFilterActive) {
+      return !this.catalogOnlySessionKeys()?.has(pin.key);
+    }
+    return this.selectedAgentSessionRows(this.getSessionNavigationState()).some(
+      (row) => row.key === pin.key,
+    );
+  }
+
   override readonly sessionOrganizer = new SessionOrganizer(this, () => this.invalidate());
-  // Native sidebar custody outlives provider/view roots.
   override readonly sidebarMenus = createSidebarMenus({
     host: this,
     element: this.hostElement,
@@ -97,8 +116,8 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   readonly disposeMenus = this.sidebarMenus.dispose;
   readonly people = new SidebarPeoplePreferences(() => this.invalidate());
   peopleView?: ReturnType<typeof createSidebarPeople>;
-  // A connected host retains its pending boot read when Solid recreates the view.
   readonly snapshot = createSidebarSnapshot(this);
+  scroll?: ReturnType<typeof createSidebarScroll>;
 
   override shouldPublishSessionData(): boolean {
     this.snapshot.synchronize();
@@ -110,7 +129,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
             .sections,
         tree: () => this.visibleSessionTreeInOrder(),
         catalogs: () => this.sidebarSessionCatalogs(),
-        catalogRows: this.catalogLiveRows,
         ownerOptions: () => this.ownerOptions,
       })
     );
@@ -119,7 +137,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
     this.sidebarSnapshot = model;
     this.navigationView = model.navigationView;
-    this.sessionOrganizer.collapsedSessionSections = new Set(model.collapsedSections);
+    this.sessionOrganizer.collapsedSessionSections = new Set([
+      ...model.collapsedSections,
+      ...[...this.collapsedSessionSections].filter((id) => id.startsWith("project-category:")),
+    ]);
     const rows = [...model.pinnedSessions, ...model.sections.flatMap((section) => section.rows)];
     for (const row of rows) {
       rows.push(...row.children);
@@ -136,6 +157,17 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     if (!snapshot) {
       return;
     }
+    const savedGrouping = snapshot.grouping;
+    const requestedSections = new Set(
+      snapshot.mode === "chip" && savedGrouping
+        ? snapshot.sections
+            .filter(({ id, visibleRowCount }) => {
+              const key = sidebarSessionPagination(savedGrouping, id).key;
+              return (this.sessionData.visibleSessionLimits.get(key) ?? 0) > visibleRowCount;
+            })
+            .map(({ id }) => id)
+        : [],
+    );
     const rows = this.reconciledSidebarZone().sessionRows;
     this.pinnedSessions.seed(
       snapshot.pinnedSessions.flatMap(({ key }) => {
@@ -143,7 +175,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         return row ? [row] : [];
       }),
     );
-    // Newer pagination choices override the saved view, independently per mode.
     if (snapshot.mode === "roster") {
       const limits = snapshot.sections.map(
         ({ id, visibleLimit }) =>
@@ -169,6 +200,9 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         ? { entries: snapshot.entries, plugins: snapshot.plugins }
         : null;
     this.sidebarSnapshot = null;
+    if (requestedSections.size > 0 && this.sessionData.sessionsResult?.hasMore) {
+      void this.loadMoreSidebarSessions(requestedSections);
+    }
   }
 
   clearSidebarSnapshot(): void {
@@ -198,27 +232,14 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     return this.activeChipAgent().agent?.workspace;
   }
 
-  // Token suppression and schema validation stay behind the live-activity boundary.
-  narration: SidebarNarration | null = null;
-  private narrationLoad: Promise<SidebarNarration | null> | null = null;
-  loadNarration(): SidebarNarration | Promise<SidebarNarration | null> {
-    return (
-      this.narration ??
-      (this.narrationLoad ??= import("./app-sidebar-session-narration.ts")
-        .then((module) => (this.narration = module.createSidebarNarration()))
-        .catch(() => {
-          // Optional row decoration degrades until the next live-activity activation.
-          this.narrationLoad = null;
-          return null;
-        }))
-    );
+  readonly narrationLoader = createSidebarNarrationLoader(() =>
+    this.isConnected ? this.narrationSyncInput() : null,
+  );
+
+  get narration() {
+    return this.narrationLoader.read();
   }
-  constructor(
-    public override navigationCatalog: SidebarNavigationCatalog,
-    ...args: ConstructorParameters<typeof AppSidebarSessionNavigationElement>
-  ) {
-    super(...args);
-  }
+
   get nativeGatewaySnapshot(): NativeGatewaysSnapshot | null {
     // SAFETY: The macOS dashboard injects its encoded gateway snapshot at this key; browsers leave it unset.
     const snapshot = (window as Window & { __OPENCLAW_NATIVE_GATEWAYS__?: NativeGatewaysSnapshot })[
@@ -227,10 +248,19 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     return snapshot && Array.isArray(snapshot.gateways) ? snapshot : null;
   }
 
-  // Catalog rows load when their keyed section needs them.
-  private readonly Catalog = lazy(() => import("./app-sidebar-session-catalog-render.tsx"), {
-    export: "renderSessionCatalogGroups",
-  });
+  private readonly Catalog = lazy(
+    async () => {
+      const {
+        memoizedSidebarCatalogRows,
+        revealSidebarCatalogSelection,
+        renderSessionCatalogGroups,
+      } = await loadSidebarSessionCatalog();
+      this.catalogRenderer = { memoizedSidebarCatalogRows, revealSidebarCatalogSelection };
+      this.invalidate();
+      return { renderSessionCatalogGroups };
+    },
+    { export: "renderSessionCatalogGroups" },
+  );
   readonly catalogRendererImport = createSidebarRendererLoader(this.Catalog.preload);
   catalogProjectGrouping: CatalogProjectGrouping = loadStoredSidebarCatalogGrouping();
 
@@ -243,7 +273,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.sidebarMenus.disconnect();
     this.sessionData.disconnect();
     this.peopleView?.dismiss();
-    this.narration?.disconnect();
+    this.narrationLoader.disconnect();
     super.disconnectedCallback();
     this.snapshot.disconnect();
   }
@@ -253,16 +283,40 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     if (this.context.plugins.registryStatus === "complete") {
       this.sidebarPluginSnapshot = null;
     }
-    // An open switcher tracks roster/reconnect updates; otherwise only hydrate
-    // the active card and avoid background RPCs for every configured agent.
-    const identityIds =
-      this.sidebarMenus.agentMenuPosition === null
-        ? [this.expandedAgentId()]
-        : this.activeChipAgent().agents.map((agent) => agent.id);
-    this.ensureAgentIdentities(identityIds);
+    if (this.sidebarMenus.agentMenuPosition !== null) {
+      this.ensureAgentMenuIdentities();
+      return;
+    }
+    const context = this.context;
+    const client = context.gateway.snapshot.client;
+    if (client && pendingReconnectReply(client)) {
+      void context.connectionBootstrap.run(
+        this,
+        async () => {
+          if (
+            this.isConnected &&
+            this.context === context &&
+            context.gateway.snapshot.client === client
+          ) {
+            this.ensureAgentIdentities([this.expandedAgentId()]);
+          }
+        },
+        { background: true },
+      );
+      return;
+    }
+    this.ensureAgentIdentities([this.expandedAgentId()]);
   }
 
-  ensureAgentIdentities(agentIds: readonly string[]): void {
+  selectableAgents() {
+    return listSelectableAgents(this.context.agents.state.agentsList?.agents ?? []);
+  }
+
+  ensureAgentMenuIdentities(): void {
+    this.ensureAgentIdentities(this.selectableAgents().map((agent) => agent.id));
+  }
+
+  private ensureAgentIdentities(agentIds: readonly string[]): void {
     if (this.connected) {
       void this.context.agentIdentity.ensure(agentIds);
     }
@@ -279,7 +333,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  narrationSyncInput(): SidebarNarrationSyncInput {
+  narrationSyncInput() {
     const gateway = this.context.gateway.snapshot;
     const enabled = this.narrationEnabled();
     return {
@@ -300,27 +354,37 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     super.connectedCallback();
   }
 
-  toggleSessionPin(session: SidebarRecentSession): void {
-    this.sessionOrganizer.setPersonalSessionPin(
-      session.key,
-      !this.sessionOrganizer.isPersonalSessionPin(session.key),
-    );
-  }
-
-  toggleSessionMenu(
-    session: SidebarRecentSession,
-    trigger: HTMLElement,
-    catalogMenu?: CatalogSessionMenuRequest,
-  ): void {
-    if (catalogMenu) {
-      if (this.sidebarMenus.catalogMenu.isOpenFor(catalogMenu.key)) {
-        this.sidebarMenus.catalogMenu.close();
+  override updated() {
+    super.updated();
+    const sections = this.zonedVisibleSections(
+      this.selectedAgentSessionRows(this.getSessionNavigationState()),
+    ).sections;
+    const disclosure = this.sessionProjection.children;
+    const { highlightedKey } = this.sidebarRouteSelection();
+    for (const section of sections) {
+      for (const row of section.rows) {
+        if (row.key !== disclosure.selectedRootKey || row.key === highlightedKey) {
+          continue;
+        }
+        if (
+          disclosure.revealOnce("section:" + section.id) &&
+          this.sessionOrganizer.collapsedSessionSections.has(section.id)
+        ) {
+          this.sessionOrganizer.toggleSection(section.id);
+        }
+        if (this.sessionsNestProjectGroups && section.project && row.category?.trim()) {
+          const id = projectSessionGroupId(section.project.path, row.category.trim());
+          if (disclosure.revealOnce("section:" + id) && this.collapsedSessionSections.has(id)) {
+            this.sessionOrganizer.toggleSection(id);
+          }
+        }
         return;
       }
-      const rect = trigger.getBoundingClientRect();
-      this.sidebarMenus.catalogMenu.open(catalogMenu, rect.right, rect.bottom + 4, trigger);
-      return;
     }
+    this.catalogRenderer?.revealSidebarCatalogSelection(this, this.sidebarSessionCatalogs());
+  }
+
+  toggleSessionMenu(session: SidebarRecentSession, trigger: HTMLElement): void {
     if (this.sidebarMenus.sessionMenu?.session.key === session.key) {
       this.sidebarMenus.closeSessionMenu();
       return;
@@ -346,6 +410,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       ) ?? initialLimit;
     if (limit < previousLimit) {
       this.sessionProjection.resetMembership(sectionId);
+    } else if (
+      !grouped &&
+      this.sessionData.sessionsResult?.hasMore &&
+      !loadSidebarPagination.peek()
+    ) {
+      void loadSidebarPagination().catch(() => undefined);
     }
     if (grouped) {
       this.rosterVisibleSessionLimits = new Map(this.rosterVisibleSessionLimits).set(key, limit);
@@ -362,48 +432,37 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  async loadMoreSidebarSessions(): Promise<void> {
-    if (this.sessionData.sessionsLoading) {
-      return;
-    }
+  async loadMoreSidebarSessions(requestedSections?: ReadonlySet<string>): Promise<void> {
     const sessions = this.context.sessions;
     const scope = sessions.captureConnectionScope();
-    if (!scope) {
+    if (!scope || this.sessionData.sessionsLoading) {
       return;
     }
-    const query = () => JSON.stringify(this.sessionData.sessionListQuery(this.expandedAgentId()));
-    const initialQuery = query();
-    const mode = this.sidebarAgentsMode;
-    const grouping = this.effectiveSessionsGrouping();
-    const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
-    const previousKeys = new Set(readRows().map((row) => row.key));
-    // Server pages include workers and scheduled/system sessions hidden by the
-    // sidebar projection. One activation must get past a hidden-only page.
-    for (;;) {
-      const previous = this.sessionData.sessionsResult;
-      const offset = previous?.nextOffset ?? previous?.sessions.length;
-      await this.sessionData.loadMoreSidebarSessions();
-      if (
-        this.context.sessions !== sessions ||
-        this.sidebarAgentsMode !== mode ||
-        this.effectiveSessionsGrouping() !== grouping ||
-        !sessions.isConnectionScopeCurrent(scope) ||
-        query() !== initialQuery
-      ) {
-        return;
-      }
-      const result = this.sessionData.sessionsResult;
-      if (
-        !result?.hasMore ||
-        (result.nextOffset ?? result.sessions.length) === offset ||
-        readRows().some((row) => !previousKeys.has(row.key))
-      ) {
-        break;
-      }
-    }
-    // Fresh rows must not land behind the section's local Show more cap.
-    for (const section of this.zonedVisibleSections(readRows()).sections) {
-      this.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    const selection = () =>
+      JSON.stringify([
+        this.sessionData.sessionListQuery(this.expandedAgentId()),
+        this.sidebarAgentsMode,
+        this.effectiveSessionsGrouping(),
+        this.sessionsShowCron,
+      ]);
+    const initial = selection();
+    const isCurrent = () =>
+      this.isConnected &&
+      this.context.sessions === sessions &&
+      sessions.isConnectionScopeCurrent(scope) &&
+      selection() === initial;
+    const paging =
+      loadSidebarPagination.peek() ??
+      (await loadSidebarPagination().catch(() => {
+        if (isCurrent()) {
+          showToast({
+            message: `${t("lazyView.errorTitle")} ${t("lazyView.genericSubtitle")}`,
+            severity: "error",
+          });
+        }
+      }));
+    if (paging && isCurrent() && !this.sessionData.sessionsLoading) {
+      return paging.loadMoreSidebarSessions(this, isCurrent, requestedSections);
     }
   }
 
@@ -413,26 +472,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.invalidate();
   }
 
-  hideSessionCatalog(catalogId: string): void {
-    hidePersonalSidebarCatalog(this, catalogId);
-  }
-
-  renderPinnedSidebarSession(session: () => SidebarRecentSession): JSX.Element {
-    const row = <SessionTree host={this} session={session()} listItem={false} />;
-    return (
-      <Show when={this.sidebarAgentsMode === "roster"} fallback={row}>
-        <SidebarViewBoundary fallback={row}>
-          <SidebarPinnedSession host={this} session={session()} />
-        </SidebarViewBoundary>
-      </Show>
-    );
-  }
-
   renderSessionsBody() {
     const host = () => this;
     const navigationState = createMemo(() => host().getSessionNavigationState());
     const visibleSessions = createMemo(() => host().selectedAgentSessionRows(navigationState()));
-    const sections = createMemo(() => host().zonedVisibleSections(visibleSessions()).sections);
+    const groups = createMemo(() => host().zonedVisibleSections(visibleSessions()));
     const expandedAgentId = createMemo(() => host().expandedAgentId());
     const catalogs = createMemo(() => host().sidebarSessionCatalogs());
     const catalogRouteSessionKey = createMemo(() => {
@@ -461,28 +505,34 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         <LazyCatalog {...props} />
       </Boundary>
     );
-    const nativeList = (
-      <SessionList
-        host={host()}
-        empty={visibleSessions().length === 0}
-        sections={sections()}
-        nativeSessionsHaveMore={host().sessionData.sessionsResult?.hasMore === true}
-        nativeSessionsLoading={host().sessionData.sessionsLoading}
-        catalogRenderer={Catalog}
-        catalogs={{
-          catalogs: catalogs(),
-          basePath: host().basePath,
-          routeSessionKey: catalogRouteSessionKey(),
-          newSessionAgentId: expandedAgentId(),
-          mainKey: host().sessionMainKey(),
-          loadingMoreCatalogIds: host().sessionData.loadingMoreSessionCatalogIds,
-          projectGrouping: host().catalogProjectGrouping,
-          liveRows: host().catalogLiveRows(),
-          toSidebarSession: navigationState().toSidebarSession,
-          catalogOpenTarget: host().catalogOpenTarget,
-          terminalAvailable: host().terminalAvailable,
-        }}
-      />
+    const NativeList = () => (
+      <>
+        <SidebarReady />
+        <SessionList
+          host={host()}
+          empty={
+            visibleSessions().length === 0 &&
+            (host().sessionsStatusFilter !== "active" ||
+              !host().sessionData.sessionsResult?.hasMore)
+          }
+          sections={groups().sections}
+          nativeSessionsHaveMore={groups().needsListButton === true}
+          nativeSessionsLoading={host().sessionData.sessionsLoading}
+          catalogRenderer={Catalog}
+          catalogs={{
+            catalogs: catalogs(),
+            basePath: host().basePath,
+            routeSessionKey: catalogRouteSessionKey(),
+            newSessionAgentId: expandedAgentId(),
+            mainKey: host().sessionMainKey(),
+            loadingMoreCatalogIds: host().sessionData.loadingMoreSessionCatalogIds,
+            projectGrouping: host().catalogProjectGrouping,
+            projectedRows: host().catalogSessionRows(),
+            catalogOpenTarget: host().catalogOpenTarget,
+            terminalAvailable: host().terminalAvailable,
+          }}
+        />
+      </>
     );
     return (
       <>
@@ -493,8 +543,9 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         >
           <LoadCatalogRenderer />
         </Show>
-        <Show when={host().sidebarAgentsMode === "roster"} fallback={nativeList}>
+        <Show when={host().sidebarAgentsMode === "roster"} fallback={<NativeList />}>
           <SidebarViewBoundary>
+            <SidebarReady />
             <SidebarAgentRoster
               host={host()}
               active={
@@ -502,7 +553,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                 host().navigationView === "sessions" &&
                 !host().contextualSidebar
               }
-              sections={sections()}
+              sections={groups().sections}
             />
           </SidebarViewBoundary>
         </Show>
@@ -514,15 +565,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     Sessions: () => JSX.Element,
     scroll: ReturnType<typeof createSidebarScroll>,
     snapshot: { pending(): boolean; saved(): boolean },
+    notifications: JSX.Element,
   ): JSX.Element {
     const SidebarFrame = () => {
       const scrollRef = scroll.createRef();
       const rail = renderSidebarRail(this);
-      const Pages = () => (
-        <SidebarViewBoundary>
-          <SidebarPages host={this} />
-        </SidebarViewBoundary>
-      );
       const toolbar = renderSessionListToolbar(this);
       const menus = this.sidebarMenus.render(this);
       return (
@@ -541,28 +588,34 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         >
           {rail}
           <div class="sidebar-shell" onMouseDown={beginNativeWindowDragFromTopInset}>
-            <div class="sidebar-shell__content">
-              <div
-                ref={scrollRef}
-                class={["sidebar-shell__body", `sidebar-shell__body--scroll-${scroll.state()}`]}
-                onScroll={scroll.onScroll}
-              >
-                <Show
-                  when={this.navigationView === "pages"}
-                  fallback={
-                    <Show
-                      when={this.navigationView === "online"}
+            <div
+              class="sidebar-shell__content"
+              aria-busy={this.connectionPending ? "true" : undefined}
+            >
+              <Show when={!this.connectionPending} fallback={<GatewaySidebarSkeleton />}>
+                {}
+                <SidebarPanelHeader host={this} toolbar={toolbar} />
+                <div
+                  ref={scrollRef}
+                  class={["sidebar-shell__body", `sidebar-shell__body--scroll-${scroll.state()}`]}
+                  onScroll={scroll.onScroll}
+                >
+                  <SidebarScrollContext value={scroll}>
+                    <Switch
                       fallback={
                         <>
-                          {toolbar}
                           <div
                             ref={scroll.createContentRef()}
                             class="sidebar-session-content"
                             hidden={Boolean(this.contextualSidebar)}
+                            aria-busy={this.sessionOwnerFilterPending ? "true" : undefined}
                           >
-                            <SidebarScrollContext value={scroll}>
+                            <Show
+                              when={!this.sessionOwnerFilterPending}
+                              fallback={<SidebarReady />}
+                            >
                               <Sessions />
-                            </SidebarScrollContext>
+                            </Show>
                           </div>
                           {this.contextualSidebar?.render(
                             this.contextualSidebar.data,
@@ -572,27 +625,53 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                         </>
                       }
                     >
-                      <SidebarViewBoundary>
-                        <SidebarOnline host={this} />
-                      </SidebarViewBoundary>
-                    </Show>
-                  }
-                >
-                  <Pages />
-                </Show>
-              </div>
-              <Show when={!this.contextualSidebar && this.sessionsStatusFilter !== "archived"}>
-                <PanelRefreshStatus
-                  status={this.sessionData.sessionCatalogRefreshStatus}
-                  {...{ className: "sidebar-session-error sidebar-session-catalog-error" }}
-                />
-              </Show>
-              <Show when={this.gatewayStatus?.kind === "reconnecting"}>
-                <div class="sidebar-shell__connection">
-                  <GatewayStatus {...this.gatewayStatus!} row />
+                      <Match when={this.navigationView === "automations"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarAutomations host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                      <Match when={this.navigationView === "portals"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarPortals host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                      <Match when={this.navigationView === "customize"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarCustomize host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                      <Match when={this.navigationView === "online"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarOnline host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                      <Match when={this.navigationView === "plugin"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarPluginSection host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                    </Switch>
+                  </SidebarScrollContext>
                 </div>
+                <Show when={!this.contextualSidebar && this.sessionsStatusFilter !== "archived"}>
+                  <PanelRefreshStatus
+                    status={this.sessionData.sessionCatalogRefreshStatus}
+                    {...{ className: "sidebar-session-error sidebar-session-catalog-error" }}
+                  />
+                </Show>
+                <Show when={this.gatewayStatus?.kind === "reconnecting"}>
+                  <div class="sidebar-shell__connection">
+                    <GatewayStatus {...this.gatewayStatus!} row />
+                  </div>
+                </Show>
               </Show>
             </div>
+            {notifications}
             <Show when={this.devGitBranch}>
               <div class="sidebar-shell__footer">
                 <openclaw-tooltip prop:content={this.devGitBranch ?? undefined}>
@@ -608,7 +687,8 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
             <Show
               when={
                 this.context.theme.branding.communityLinks &&
-                this.context.config.current.communityInvite
+                this.context.config.current.communityInvite &&
+                this.communityInviteAllowed
               }
             >
               <SidebarCommunityInvite

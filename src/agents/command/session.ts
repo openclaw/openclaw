@@ -52,6 +52,7 @@ import {
 } from "../../routing/session-key.js";
 import { isModelSelectionLocked } from "../../sessions/model-overrides.js";
 import { resolveSessionIdMatchSelection } from "../../sessions/session-id-resolution.js";
+import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   AgentSelectionRequiredError,
@@ -136,7 +137,6 @@ async function loadCommandSessionIdMatches(params: {
   return withSessionStoreReaderInWorker(
     params,
     async ({ reader, database, continuation }) => {
-      // Identity selection must not hydrate every saved prompt and diff in the store.
       const result = await reader.readExactEntries({
         selection: { kind: "session-id-or-key", sessionIdOrKey: params.sessionId },
         projection: "list",
@@ -198,7 +198,6 @@ async function collectSessionIdMatchesForRequest(opts: {
     candidateAgentId: string | undefined,
     options?: { primary?: boolean },
   ): void => {
-    // The worker selection already validated a partition's scoped owner.
     const candidateStoreTarget =
       resolveUnsuffixedSqliteTargetFromSessionStorePath(candidateStorePath);
     for (const { sessionKey: candidateKey, entry: candidateEntry } of candidateEntries) {
@@ -218,8 +217,6 @@ async function collectSessionIdMatchesForRequest(opts: {
         continue;
       }
       const isLegacyUnscopedKey = classifySessionKeyShape(candidateKey) === "legacy_or_alias";
-      // A persisted fixed-store owner is authoritative even after retirement: retired rows stay
-      // unavailable instead of being reassigned by path cardinality or scan order.
       const legacyUnscopedOwner = isLegacyUnscopedKey
         ? persistedStoreOwner.kind === "configured"
           ? persistedStoreOwner.agentId
@@ -285,11 +282,6 @@ async function collectSessionIdMatchesForRequest(opts: {
   return { candidates, ownerConflict };
 }
 
-/**
- * Resolve an existing stored session key for a session id from a specific agent store.
- * This scopes the lookup to the target store without implicitly converting `agentId`
- * into that agent's main session key.
- */
 export async function resolveStoredSessionKeyForSessionId(opts: {
   cfg: OpenClawConfig;
   sessionId: string;
@@ -379,7 +371,11 @@ export async function resolveStoredSessionKeyForSessionId(opts: {
 }
 
 async function resolveSessionKeyForRequestInternal(
-  opts: SessionRequest & { createMissingSessionId: boolean; prepareBoundEntry?: boolean },
+  opts: SessionRequest & {
+    createMissingSessionId: boolean;
+    prepareBoundEntry?: boolean;
+    signal?: AbortSignal;
+  },
 ): Promise<SessionKeyResolution> {
   const sessionCfg = opts.cfg.session;
   const scope = sessionCfg?.scope ?? "per-sender";
@@ -432,8 +428,6 @@ async function resolveSessionKeyForRequestInternal(
     classifySessionKeyShape(explicitSessionKey) === "legacy_or_alias" &&
     !knownAgentId,
   );
-  // A session id is already an explicit target: seed only its store scan from a live roster owner.
-  // The anchor is not resolved ownership and must never escape through the returned resolution.
   const sessionIdScanAnchor = requestedSessionId
     ? (knownAgentId ?? listAgentIds(opts.cfg)[0])
     : undefined;
@@ -462,32 +456,36 @@ async function resolveSessionKeyForRequestInternal(
     agentId: storeAgentId,
   });
   const ctx: MsgContext | undefined = opts.to?.trim() ? { From: opts.to } : undefined;
-  let sessionKey: string | undefined =
+  const requestSessionKey =
     (!unownedBareSessionKey && explicitSessionKey
       ? canonicalizeMainSessionAlias({
           cfg: opts.cfg,
           agentId: storeAgentId,
-          sessionKey: explicitSessionKey,
+          sessionKey: normalizeStoreSessionKey(explicitSessionKey),
         })
       : undefined) ??
     (!unownedBareSessionKey && ctx
       ? resolveSessionKey(scope, ctx, mainKey, storeAgentId)
       : undefined);
-
-  // Command preparation needs one owned entry. Exact reads preserve the SQLite target and
-  // Doctor guards without enumerating the agent store or exposing hidden run-owned rows.
-  // Exclusion and lookup share the persisted locator; routing keeps the request key.
-  const storeSessionKey = sessionKey ? normalizeStoreSessionKey(sessionKey) : undefined;
+  let sessionKey = requestSessionKey ? normalizeStoreSessionKey(requestSessionKey) : undefined;
+  if (opts.prepareBoundEntry && sessionKey) {
+    await waitForAgentInputAdmission(storeAgentId, {
+      cfg: opts.cfg,
+      storePath,
+      sessionKey,
+      signal: opts.signal,
+    });
+  }
   const sessionEntry =
-    storeSessionKey &&
-    !isInternalSessionEffectsKey(storeSessionKey) &&
+    sessionKey &&
+    !isInternalSessionEffectsKey(sessionKey) &&
     !(
       opts.prepareBoundEntry &&
       captureSessionActorStorageOwner(
         {
           agentId: storeAgentId,
           storePath,
-          sessionKey: storeSessionKey,
+          sessionKey,
         },
         { assertCurrent() {}, authorize() {} },
       )
@@ -495,14 +493,10 @@ async function resolveSessionKeyForRequestInternal(
       ? await readSessionEntryReadOnlyInWorker({
           agentId: storeAgentId,
           storePath,
-          sessionKey: storeSessionKey,
+          sessionKey,
         })
       : undefined;
 
-  // If a session id was provided, prefer to re-use its existing entry (by id) even when no key was
-  // derived. When duplicates exist across agent stores, pick the same deterministic best match used
-  // by the shared gateway/session resolver helpers instead of whichever store happens to be scanned
-  // first.
   if (
     requestedSessionId &&
     (!explicitSessionKey || unownedBareSessionKey) &&
@@ -525,6 +519,13 @@ async function resolveSessionKeyForRequestInternal(
       requestedSessionId,
     );
     if (selectedMatch) {
+      if (opts.prepareBoundEntry) {
+        await waitForAgentInputAdmission(selectedMatch.resolution.agentId ?? storeAgentId, {
+          cfg: opts.cfg,
+          ...selectedMatch.resolution,
+          signal: opts.signal,
+        });
+      }
       return {
         ...selectedMatch.resolution,
         sessionEntry: await readCommandSessionIdMatch(selectedMatch.resolution, requestedSessionId),
@@ -552,17 +553,20 @@ async function resolveSessionKeyForRequestInternal(
       sessionId: requestedSessionId,
       agentId: explicitSessionAgentId,
     });
-    return {
-      agentId: explicitSessionAgentId,
-      sessionKey,
-      storePath,
-    };
+    if (opts.prepareBoundEntry) {
+      await waitForAgentInputAdmission(explicitSessionAgentId, {
+        cfg: opts.cfg,
+        storePath,
+        sessionKey,
+        signal: opts.signal,
+      });
+    }
+    return { agentId: explicitSessionAgentId, sessionKey, storePath };
   }
 
   return { agentId: storeAgentId, sessionKey, sessionEntry, storePath };
 }
 
-/** Resolves an existing session-id row across agent stores without creating a fallback key. */
 export function resolveExistingSessionKeyForRequest(opts: {
   cfg: OpenClawConfig;
   sessionId: string;
@@ -603,9 +607,7 @@ export async function resolveSession(
         })
       : undefined;
   const sessionEntry =
-    memory && sessionKey
-      ? readCapturedSessionActorEntry(memory, normalizeStoreSessionKey(sessionKey))
-      : routedEntry;
+    memory && sessionKey ? readCapturedSessionActorEntry(memory, sessionKey) : routedEntry;
   const now = Date.now();
 
   const sessionAgentId =
@@ -686,8 +688,6 @@ export async function resolveSession(
   const resolvedSessionEntry =
     isNewSession && sessionEntry ? clearRotatedSessionMetadata(sessionEntry) : sessionEntry;
 
-  // Behavior overrides belong to the logical session, not one transcript id.
-  // Carry them across every rollover; explicit `default` directives clear them.
   const persistedThinking = sessionEntry?.thinkingLevel
     ? normalizeThinkLevel(sessionEntry.thinkingLevel)
     : undefined;
@@ -700,7 +700,7 @@ export async function resolveSession(
     sessionId,
     sessionKey,
     sessionEntry: resolvedSessionEntry,
-    storePath,
+    storePath: memory?.path ?? storePath,
     isNewSession,
     previousSessionId: isNewSession ? sessionEntry?.sessionId : undefined,
     automaticReset,

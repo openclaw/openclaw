@@ -2,6 +2,7 @@ import { normalizeCsvOrLooseStringList } from "@openclaw/normalization-core/stri
 import { For, Show, createMemo, createSignal, merge, onSettled } from "solid-js";
 import { acquireNativeOverlaySurface } from "../lib/native-overlay-occlusion.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { ModelProviderIcon } from "../lib/reactive/provider-presentation.tsx";
 import type { ModelPickerOption } from "./model-picker-options.ts";
 import { createOverlayAnchor } from "./overlay-anchor.ts";
 import { createOverlay, findOverlayParent } from "./overlay-lifecycle.ts";
@@ -9,16 +10,14 @@ import { Icon } from "./solid/icon.tsx";
 import { useMenuMachine } from "./solid/menu-machine.ts";
 import { MenuNavigationError } from "./solid/menu-navigation-error.tsx";
 import { useOverlayControl } from "./solid/overlay-control.ts";
-import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
 import "./solid/overlay.css";
+import "../styles/select-picker.css";
 import "../styles/multi-select.css";
 
 type MultiSelectProps = {
   options: readonly ModelPickerOption[];
-  /** Current values in display order. Controlled: the host owns them. */
   value: readonly string[];
   isExcluded: (value: string) => boolean;
-  /** The caller owns value identity; search remains case-insensitive. */
   getValueKey: (value: string) => string;
   placeholder: string;
   accessibleLabel: string;
@@ -195,7 +194,6 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
       event.preventDefault();
       openMenu();
     } else {
-      // The shared menu machine owns navigation while the text input keeps focus.
       menu.keydown(event);
     }
   };
@@ -224,7 +222,7 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
               <span class="chip multi-select__chip" data-value={value} title={value}>
                 <Show when={provider()}>
                   {(name) => (
-                    <ProviderBrandIcon provider={name()} class="multi-select__chip-icon" />
+                    <ModelProviderIcon provider={name()} class="multi-select__chip-icon" />
                   )}
                 </Show>
                 <span class="multi-select__chip-label">{chipLabel()}</span>
@@ -233,6 +231,11 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
                   class="chip-remove"
                   aria-label={t("common.multiSelect.remove", { value: chipLabel() })}
                   disabled={props.disabled}
+                  onPointerDown={(event) => {
+                    if (event.button === 0) {
+                      event.preventDefault();
+                    }
+                  }}
                   onClick={() => removeAt(index())}
                 >
                   <Icon name="x" />
@@ -297,7 +300,7 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
               >
                 <Show when={row.provider}>
                   {(provider) => (
-                    <ProviderBrandIcon provider={provider()} class="multi-select__option-icon" />
+                    <ModelProviderIcon provider={provider()} class="multi-select__option-icon" />
                   )}
                 </Show>
                 <span class="picker-select__copy">

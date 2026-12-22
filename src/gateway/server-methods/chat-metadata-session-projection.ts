@@ -8,9 +8,19 @@ import {
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import {
+  createModelVisibilityPolicy,
+  needsSelectionCatalog,
+} from "../../agents/model-visibility-policy.js";
+import { createModelCatalogIdentityKeyResolver } from "../../agents/openai-model-routes.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
-import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import {
+  resolveSessionModelRef,
+  resolveSessionConfiguredDefault,
+} from "../../agents/session-model-ref.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import { resolveStoredSelection } from "../../agents/stored-model-decision.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
@@ -34,6 +44,7 @@ import type {
   ChatMetadataSessionEntry,
 } from "./chat-metadata-contract.js";
 import type { GatewayModelCatalogContext } from "./models-list-context.js";
+import { hasModelChoiceAccountPin } from "./models-list-public-projection.js";
 
 export type ChatMetadataProjectionFacts = {
   agentId: string;
@@ -125,12 +136,8 @@ export async function prepareChatMetadataModelProjection(params: {
     import("./models-list-result.js"),
     import("../../agents/model-catalog-decisions.js"),
   ]);
-  // A draft has no persisted session grant: recheck its live human before hydrating private auth.
   await withCurrentReadAuthority(params, () => {});
-  // Chat metadata must stay on process-published facts. Live discovery belongs to explicit
-  // models.list refresh requests so a slow provider cannot delay chat startup.
   const snapshot = params.facts.modelCatalog;
-  // Capture before creating the shared projector; models.list cannot replace its retained config.
   const config = captureRuntimeConfig(params.facts.owner.config);
   const projectorParams: Parameters<typeof prepareModelCatalogDecisions>[0] = {
     cfg: config,
@@ -140,7 +147,6 @@ export async function prepareChatMetadataModelProjection(params: {
     preparedAuthStore: params.facts.authStore,
     accountCatalog: params.facts.owner.accountCatalog,
     requesterProfileId: params.requesterProfileId,
-    // The owner records usable auth at discovery; metadata must share that exact generation fact.
     preparedRuntimeAuthModes: params.facts.authModes,
     preparedRuntimeAuthMaterializations: getPreparedModelRuntimeAuthMaterializations(
       params.facts.owner,
@@ -179,6 +185,78 @@ export async function prepareChatMetadataModelProjection(params: {
   };
 }
 
+export function resolveSessionCatalogRuntime(
+  entry: ChatMetadataSessionEntry | undefined,
+  replacement?: { cfg: OpenClawConfig; provider: string },
+) {
+  if (replacement) {
+    return resolveSessionRuntimeOverrideForProvider({
+      cfg: replacement.cfg,
+      provider: replacement.provider,
+      entry,
+    });
+  }
+  const pinned = resolveSessionPinnedHarnessId(entry);
+  return isDefaultAgentRuntimeId(pinned)
+    ? normalizeOptionalAgentRuntimeId(entry?.agentRuntimeOverride)
+    : pinned;
+}
+
+export function previewSessionCatalogEntry(
+  entry: ChatMetadataSessionEntry | undefined,
+  cfg: OpenClawConfig,
+  agentId: string,
+  catalog: ModelCatalogSnapshot,
+  scope?: Pick<ChatMetadataReadParams, "sessionKey" | "turnModel">,
+) {
+  if (
+    !entry?.authProfileOverride ||
+    !entry.modelOverride ||
+    entry.modelSelectionLocked ||
+    entry.modelOverrideSource === "default"
+  ) {
+    return entry;
+  }
+  const stored = resolveSessionModelRef(cfg, entry, agentId, { allowPluginNormalization: false });
+  if (!stored) {
+    return entry;
+  }
+  const primary = resolveSessionConfiguredDefault(cfg, agentId, {
+    allowPluginNormalization: false,
+  });
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    agentId,
+    catalog: [],
+    defaultProvider: primary?.provider ?? stored.provider,
+    defaultModel: primary,
+    allowManifestNormalization: true,
+    allowPluginNormalization: false,
+  });
+  const incoming = scope?.turnModel?.channelSelection ?? primary;
+  const decision = resolveStoredSelection({
+    cfg,
+    sessionKey: scope?.sessionKey,
+    agentId,
+    entry,
+    model: stored,
+    primary: incoming,
+    incoming,
+    catalog: catalog.entries,
+    visibility,
+    authoritative: catalog.authoritative !== false || !needsSelectionCatalog(visibility, primary),
+    normalization: { allowPluginNormalization: false, allowManifestNormalization: true },
+  });
+  if (!decision.clearAccount) {
+    return entry;
+  }
+  const preview = { ...entry };
+  delete preview.authProfileOverride;
+  delete preview.authProfileOverrideSource;
+  delete preview.authProfileOverrideCompactionCount;
+  return preview;
+}
+
 export function resolveSessionCatalogProfiles(
   sessionEntry: ChatMetadataSessionEntry | undefined,
   config: OpenClawConfig,
@@ -190,14 +268,20 @@ export function resolveSessionCatalogProfiles(
   runtimeOverride?: string;
 } {
   const profileId = sessionEntry?.authProfileOverride?.trim();
-  const runtime = sessionEntry?.agentRuntimeOverride?.trim();
+  const requestedRuntime = sessionEntry?.agentRuntimeOverride?.trim();
   const provider =
-    sessionEntry?.providerOverride ??
-    (runtime
+    (sessionEntry?.modelOverrideSource === "default"
+      ? undefined
+      : sessionEntry?.providerOverride) ??
+    (requestedRuntime
       ? resolveSessionModelRef(config, sessionEntry, agentId, {
           allowPluginNormalization: false,
-        }).provider
+        })?.provider
       : undefined);
+  const runtime =
+    requestedRuntime && provider
+      ? resolveSessionCatalogRuntime(sessionEntry, { cfg: config, provider })
+      : undefined;
   const context = {
     ...(provider ? { profileProvider: provider } : {}),
     ...(runtime ? { runtimeOverride: runtime } : {}),
@@ -243,22 +327,14 @@ export function resolveRequiredWorkerInferenceProfileId(
 ): string | undefined {
   const required = config.cloudWorkers?.requiredProfile;
   const profile = required ? config.cloudWorkers?.profiles?.[required] : undefined;
-  const runtime =
-    resolveSessionPinnedHarnessId(readParams.sessionEntry) ??
-    normalizeOptionalAgentRuntimeId(readParams.sessionEntry?.agentRuntimeOverride);
-  // A required worker owns the next session turn even before its placement exists.
-  // This is send metadata, not admission or a claim that the node is ready: dispatch
-  // still validates the actual placement, runtime, build, workspace and model grant.
-  // Agent-wide/explicit-account picker reads keep their Gateway availability facts.
-  return readParams.sessionKey &&
-    (isDefaultAgentRuntimeId(runtime) || runtime === "openclaw") &&
+  const runtime = resolveSessionCatalogRuntime(readParams.sessionEntry);
+  return (isDefaultAgentRuntimeId(runtime) || runtime === "openclaw") &&
     profile &&
     workerInferenceMetadata({ providerId: profile.provider, profileSnapshot: profile }).inference
     ? required
     : undefined;
 }
 
-// Native ownership is prepared for this read after profile projection, never cached by agent.
 export function projectSessionModelCatalog(
   readParams: ChatMetadataReadParams,
   models: ModelChoice[],
@@ -272,21 +348,42 @@ export function projectSessionModelCatalog(
   const authProfileSource = resolveCollapsedSessionAuthPinSource(entry);
   const workerAuth =
     (readParams.workerInference === "worker" || requiredWorker !== undefined) &&
-    !entry?.modelOverride?.trim() &&
-    !entry?.agentRuntimeOverride?.trim() &&
+    !readParams.draftAccountSelection &&
+    (!entry?.agentRuntimeOverride?.trim() ||
+      normalizeOptionalAgentRuntimeId(entry.agentRuntimeOverride) === "openclaw") &&
     !(entry?.authProfileOverride?.trim() && authProfileSource === "user");
   if (!nativeAuth && !workerAuth) {
     return models;
   }
-  // Pending native branches have no tuple. Worker inference uses the configured ambient model;
-  // explicit model, runtime, and personal-account choices retain Gateway availability checks.
+  const identityKey = createModelCatalogIdentityKeyResolver();
+  const configuredWorkerModels = new Set(
+    workerAuth && requiredWorker !== undefined
+      ? Object.entries(config.models?.providers ?? {}).flatMap(([provider, definition]) =>
+          definition.models.map((model) => identityKey({ provider, id: model.id })),
+        )
+      : [],
+  );
+  const ambientWorkerModel =
+    workerAuth &&
+    (entry?.modelOverrideSource === "default" || !entry?.modelOverride?.trim()) &&
+    !entry?.agentRuntimeOverride?.trim() &&
+    (readParams.sessionKey !== undefined || readParams.workerInference === "worker");
   const renderedModel =
     ownership?.modelRef ??
     resolveSessionModelRef(config, readParams.sessionEntry, readParams.agentId, {
       allowPluginNormalization: false,
     });
   return models.map((model) => {
-    if (model.provider !== renderedModel.provider || model.id !== renderedModel.model) {
+    if (workerAuth && hasModelChoiceAccountPin(model)) {
+      return model;
+    }
+    const configuredWorkerModel =
+      workerAuth &&
+      (!model.agentRuntime || model.agentRuntime.id === "openclaw") &&
+      configuredWorkerModels.has(identityKey(model));
+    const renderedSelection =
+      model.provider === renderedModel?.provider && model.id === renderedModel.model;
+    if (!configuredWorkerModel && ((!nativeAuth && !ambientWorkerModel) || !renderedSelection)) {
       return model;
     }
     if (
@@ -302,7 +399,8 @@ export function projectSessionModelCatalog(
       unavailableUntil: _until,
       ...available
     } = model;
-    // Gateway hides host-auth status; requester catalogs need explicit admission evidence.
-    return availability === "admitted" ? { ...available, available: true } : available;
+    return availability === "admitted" && renderedSelection
+      ? { ...available, available: true }
+      : available;
   });
 }

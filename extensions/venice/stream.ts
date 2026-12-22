@@ -120,8 +120,6 @@ export function createVeniceStreamWrapper(
         continue;
       }
 
-      // Tool-call ids are provider-local and can be reused on later turns. Match
-      // signature metadata and result rewriting to this assistant occurrence.
       const historicalBatch = historicalToolCallBatches[historicalBatchIndex++];
       let shouldDowngradeBatch = false;
       const describedCalls: Array<{ id?: string; name: string; text: string }> = [];
@@ -145,6 +143,7 @@ export function createVeniceStreamWrapper(
           historicalCall.name === describedCall.name
             ? historicalCall.thoughtSignature
             : undefined;
+        delete toolCallRecord.provider_specific_fields;
         if (signature) {
           toolCallRecord.thought_signature = signature;
         } else if (requiresUnsignedCallFallback) {

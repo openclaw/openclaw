@@ -7,7 +7,11 @@ import {
   resolveAnthropicVertexDynamicModel,
 } from "./provider-catalog.js";
 import { anthropicVertexProviderDiscovery } from "./provider-discovery.js";
-import { resolveThinkingProfile } from "./provider-policy-api.js";
+import {
+  resolveFastModeSupport,
+  resolveThinkingProfile,
+  supportsVertexFastMode,
+} from "./provider-policy-api.js";
 
 const PROVIDER_ID = "anthropic-vertex";
 
@@ -28,7 +32,32 @@ export default definePluginEntry({
       ...buildProviderReplayFamilyHooks({ family: "native-anthropic-by-model" }),
       normalizeResolvedModel: ({ modelId, model }) =>
         normalizeAnthropicVertexResolvedModel(modelId, model),
+      async resolveRequestOutputTokens(model, options) {
+        const { resolveAnthropicVertexOptions } = await import("./stream-runtime.js");
+        return resolveAnthropicVertexOptions(model, options).opts.maxTokens;
+      },
       resolveThinkingProfile,
+      resolveFastModeSupport,
+      wrapStreamFn: ({ streamFn, extraParams }) => {
+        if (
+          !streamFn ||
+          (extraParams?.fastMode === undefined && extraParams?.fast_mode === undefined)
+        ) {
+          return streamFn;
+        }
+        return async (model, context, options) => {
+          if (!supportsVertexFastMode(model)) {
+            return streamFn(model, context, options);
+          }
+          const { resolveAnthropicFastMode, streamWithPayloadPatch } =
+            await import("openclaw/plugin-sdk/provider-stream-shared");
+          return resolveAnthropicFastMode(extraParams)
+            ? streamWithPayloadPatch(streamFn, model, context, options, (payload) => {
+                payload.speed = "fast";
+              })
+            : streamFn(model, context, options);
+        };
+      },
       augmentModelCatalog: ({ config }) =>
         readConfiguredProviderCatalogEntries({
           config,

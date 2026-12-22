@@ -11,6 +11,7 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { whatsappChannelOutbound as outbound, whatsappMessageAdapter } from "./channel-outbound.js";
@@ -45,6 +46,7 @@ vi.mock("./connection-controller-runtime-context.js", () => ({
 const cfg = { channels: { whatsapp: {} } } as OpenClawConfig;
 const accountId = "default";
 const chunkConfig = { channels: { whatsapp: { textChunkLimit: 160 } } };
+const oggOpus = `OggS${"\0".repeat(22)}\x01\x13OpusHead`.padEnd(64, "\0");
 const mediaFixture = (
   kind: "document" | "image" | "audio",
   fileName: string,
@@ -133,7 +135,9 @@ it.each(["batch", "payload"] as const)(
         const result = await sendBatch({
           ...common,
           channel: "whatsapp",
-          payloads: [{ text }],
+          payloads: [
+            setReplyPayloadMetadata({ text, replyToId: "quoted" }, { replyToIdExplicit: false }),
+          ],
           durability: "required",
         });
         expect(result.status).toBe("sent");
@@ -201,7 +205,7 @@ it("preserves accepted receipts and callback order after caption failure", async
   const mediaReadFile = vi.fn(async () => Buffer.from("legacy-read"));
   const media = {
     "fixture://forced.png": mediaFixture("image", "forced.png", "image/png", "png"),
-    "fixture://voice.ogg": mediaFixture("audio", "voice.ogg", "audio/ogg", "ogg"),
+    "fixture://voice.ogg": mediaFixture("audio", "voice.ogg", "audio/ogg", oggOpus),
   } as const;
   mocks.loadOutboundMediaFromUrl.mockImplementation(async (url: string) => {
     const fixture = media[url as keyof typeof media];
@@ -231,8 +235,6 @@ it("preserves accepted receipts and callback order after caption failure", async
       },
       ...extra,
     });
-  // Native payload variants live in send.test.ts and inbound/send-api.test.ts;
-  // this boundary retains the adapter's receipts, media authority and callback order.
   expect(
     await sendPayload(
       { text: "document", mediaUrl: "fixture://forced.png" },
@@ -333,34 +335,20 @@ it("keeps pre-connect recovery replayable, then sends exactly once after connect
       },
     });
 
-    const preConnectLog = await drainDefaultWhatsAppDeliveries(stateDir);
-    expect(preConnectLog.warn).toHaveBeenCalledWith(
-      expect.stringContaining("No active WhatsApp Web listener"),
-    );
+    for (let scan = 0; scan < 5; scan++) {
+      const log = await drainDefaultWhatsAppDeliveries(stateDir);
+      expect(log.info).toHaveBeenCalledWith(
+        expect.stringContaining("deferred until the channel connects"),
+      );
+    }
 
-    const sendMessage = vi.fn(async () => acceptedSend("text", "recovered-message"));
-    const listener: ActiveWebListener = {
-      sendComposingTo: vi.fn(async () => {}),
-      sendMessage,
-      sendPoll: vi.fn(async () => acceptedSend("poll", "poll")),
-      sendReaction: vi.fn(async () => acceptedSend("reaction", "reaction")),
-    };
-    const controller = {
-      getActiveListener: () => listener,
-      getCurrentSock: () => null,
-      getSelfIdentity: () => null,
-    };
-    mocks.controllers.set(accountId, controller);
+    const sendMessage = installChunkSender("recovered");
 
     await drainDefaultWhatsAppDeliveries(stateDir);
     await drainDefaultWhatsAppDeliveries(stateDir);
 
-    expect(sendMessage).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenCalledWith(
-      "+1555",
-      "queued before listener startup",
-      undefined,
-      undefined,
-    );
+    expect(sendMessage.mock.calls).toEqual([
+      ["+1555", "queued before listener startup", undefined, undefined, { accountId }],
+    ]);
   });
 });

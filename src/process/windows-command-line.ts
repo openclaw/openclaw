@@ -1,5 +1,4 @@
-/** Parse an Arguments field; it does not contain the executable's special first token. */
-function parseWindowsNativeArguments(value: string): string[] {
+export function parseWindowsNativeArguments(value: string): string[] {
   const args: string[] = [];
   let index = 0;
   while (index < value.length) {
@@ -42,7 +41,6 @@ function parseWindowsNativeArguments(value: string): string[] {
   return args;
 }
 
-/** Parse a native process command line; argv[0] preserves backslashes before quotes. */
 export function parseWindowsNativeCommandLine(value: string): string[] | null {
   if (value.includes("\0")) {
     return null;

@@ -1,35 +1,56 @@
-import { PROVIDER_MODEL_INPUT } from "@openclaw/ai/provider-types";
 import {
-  isAnthropicServerToolClearingEnabled,
-  isCompactionReplayCheckpoint,
-  resolveCompactionReplayEligibility,
-  stripCompactionReplayCheckpoint,
-} from "@openclaw/ai/transports";
-import type { ModelCompatConfig } from "../../../config/types.models.js";
-import type { ContextEngineInfo } from "../../../context-engine/types.js";
+  PROVIDER_DEFERRED_TOOL_NAMES,
+  type ProviderStreamOptions,
+  PROVIDER_MODEL_INPUT,
+  PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
+} from "@openclaw/ai/provider-types";
+import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
+import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
-import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
+import { promptAudioInput } from "../../../media/prompt-image-input.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
+import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
+import {
+  toolGrantNames,
+  readToolGrant,
+  createExactToolMatcher,
+} from "../../../shared/tool-grant.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
+import { projectAudioUploads, transcribeAudioUploads } from "../../audio-upload-fallback.js";
+import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
+import { AgentHarnessPreflightError } from "../../harness/errors.js";
+import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
-import { configuredModelSupportsNativeVideo } from "../../model-input.js";
+import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
+import { recordModelFallbackStop } from "../../model-fallback-stop.js";
+import { resolveUltrafastFallback } from "../../model-fast-mode.js";
+import { recordingMatchesAttempt, resolveAttemptProviderInput } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { SandboxContext } from "../../sandbox/types.js";
+import { agentSessionDeferredToolNames } from "../../sessions/agent-session-types.js";
 import type { AgentSession, SessionManager, SettingsManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withPreparedSessionCapabilityRead } from "../../subagents/spawn/subagent-session-store.js";
 import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../usage.js";
 import { isRunnerAbortError } from "../abort.js";
-import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
+import {
+  isCacheTtlEligibleProvider,
+  readLastCacheTtlTimestamp,
+  resolvePromptCacheLifetimeMs,
+} from "../cache-ttl.js";
 import {
   applyExtraParamsToAgent,
   resolveAgentTransportOverride,
@@ -37,12 +58,15 @@ import {
   resolvePreparedExtraParams,
 } from "../extra-params.js";
 import { log } from "../logger.js";
+import { createAttemptModelRequestTransformer } from "../model-request-hook.js";
 import type { PromptCacheRequestObservation } from "../prompt-cache-request-observer.js";
 import { resolveCacheRetention } from "../prompt-cache-retention.js";
 import {
   type ProviderPromptState,
+  readSettledTurnRequest,
   wrapStreamFnWithProviderPromptState,
 } from "../provider-prompt-state.js";
+import { applySessionForkRequest, applySettledTurnRequest } from "../session-fork-request.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import {
   resolveEmbeddedAgentApiKey,
@@ -52,10 +76,6 @@ import {
 import type { ProviderThinkLevel } from "../utils.js";
 import { joinWithRunLivenessDeadline, RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./abortable.js";
 import { prepareEmbeddedAccessProgramGuard } from "./access-program.js";
-import {
-  shouldWaitForCompletionRequiredAsyncTasks,
-  waitForCompletionRequiredAsyncTasks,
-} from "./attempt-async-tasks.js";
 import {
   buildContextEnginePromptCacheInfo,
   findCurrentAttemptAssistantMessage,
@@ -112,54 +132,12 @@ export async function settleEmbeddedAttemptStream(input: {
   cache: {
     getObservation?: () => PromptCacheRequestObservation | undefined;
     retention: PromptCacheRetention;
+    promptCacheTtl: unknown;
   };
   shouldFlushForContextEngine: boolean;
 }) {
   const { attempt, activeSession, sessionManager, subscription, state } = input;
 
-  try {
-    if (
-      shouldWaitForCompletionRequiredAsyncTasks({
-        sessionKey: attempt.sessionKey,
-        toolMetas: subscription.toolMetas,
-        yieldDetected: state.yieldAborted,
-        abortSignal: input.runAbortSignal,
-      })
-    ) {
-      const asyncTaskWait = await waitForCompletionRequiredAsyncTasks({
-        getToolMetas: () =>
-          subscription.toolMetas.filter(
-            (entry) => typeof entry.toolName === "string" && entry.toolName.trim().length > 0,
-          ),
-        sessionKey: attempt.sessionKey,
-        getDeadlineAtMs: () => {
-          const deadlineAtMs = input.getRunAbortDeadlineAtMs();
-          return deadlineAtMs === undefined ? undefined : Math.max(Date.now(), deadlineAtMs - 500);
-        },
-        onDeadlineChanged: input.onRunAbortDeadlineChanged,
-        abortSignal: input.runAbortSignal,
-      });
-      // An aborted run legitimately leaves async tasks unfinished; stamping a
-      // timeout failure here would reclassify the abort as an errored completion.
-      if (asyncTaskWait.timedOutRunIds.length > 0 && !input.readLifecycleState().aborted) {
-        state.promptError = new Error(
-          `Timed out waiting for async task completion: ${asyncTaskWait.timedOutRunIds.join(", ")}`,
-        );
-        state.promptErrorSource = "prompt";
-      }
-    }
-  } catch (err) {
-    // Cancelled task observation must still reach after-turn settlement. The
-    // lifecycle owner already records timeout versus user abort; another read
-    // here could wait indefinitely behind the same database coordinator.
-    const lifecycle = input.readLifecycleState();
-    if ((!lifecycle.timedOut && !lifecycle.aborted) || !isRunnerAbortError(err)) {
-      throw err;
-    }
-  }
-
-  // Snapshot only outside compaction. Compaction rewrites history in place and
-  // cannot be allowed to leave the timeout result with a half-written view.
   const wasCompacting = activeSession.isCompacting;
   const snapshot = activeSession.messages.slice();
   const preCompactionSnapshot = wasCompacting ? null : snapshot;
@@ -178,9 +156,6 @@ export async function settleEmbeddedAttemptStream(input: {
         !input.readLifecycleState().timedOut &&
         !state.yieldAborted &&
         currentAssistant?.stopReason === "stop";
-      // The flush rides the same delivery chain the finalize-phase join just
-      // bounded; a wedged lane (including the supported blockReplyTimeoutMs: 0
-      // path) must not park settlement until the 48h run budget either.
       await joinWithRunLivenessDeadline({
         joinWork: () => input.onBlockReplyFlush?.({ reason: "pre_compaction", attemptAccepted }),
         runAbortSignal: input.runAbortSignal,
@@ -262,24 +237,38 @@ export async function settleEmbeddedAttemptStream(input: {
       (hasNonzeroUsage(completedAssistantUsage)
         ? completedAssistantUsage
         : transcriptUsageSnapshot?.usage);
-    // Keep cache timing bound to the assistant that supplied the exact usage.
-    // A terminal zero-usage abort must not advance TTL for the previous call.
     const usageAssistant = hasNonzeroUsage(completedAssistantUsage)
       ? currentAttemptCompletedAssistant
       : transcriptUsageSnapshot?.assistant;
-    const fallbackLastCacheTouchAt = readLastCacheTtlTimestamp(sessionManager, {
-      provider: attempt.provider,
-      modelId: attempt.modelId,
+    const fallbackLastCacheTouchAt = readLastCacheTtlTimestamp(
+      sessionManager,
+      { provider: attempt.provider, modelId: attempt.modelId },
+      attempt.promptCacheKeepWarm,
+    );
+    const lastCacheTouchAt = resolvePromptCacheTouchTimestamp({
+      lastCallUsage,
+      assistantTimestamp: usageAssistant?.timestamp,
+      fallbackLastCacheTouchAt,
     });
+    const cacheLifetimeMs =
+      lastCacheTouchAt === null || compactionOccurredThisAttempt
+        ? undefined
+        : resolvePromptCacheLifetimeMs({
+            model: attempt.model,
+            route: { provider: attempt.provider, model: attempt.modelId },
+            readBranch: () => sessionManager[sessionManagerReadTranscriptBranch](),
+            retention: input.cache.retention,
+            promptCacheTtl: input.cache.promptCacheTtl,
+          });
     const promptCache = buildContextEnginePromptCacheInfo({
       retention: input.cache.retention,
       lastCallUsage,
       observation: input.cache.getObservation?.(),
-      lastCacheTouchAt: resolvePromptCacheTouchTimestamp({
-        lastCallUsage,
-        assistantTimestamp: usageAssistant?.timestamp,
-        fallbackLastCacheTouchAt,
-      }),
+      lastCacheTouchAt,
+      expiresAt:
+        lastCacheTouchAt !== null && cacheLifetimeMs !== undefined
+          ? lastCacheTouchAt + cacheLifetimeMs
+          : undefined,
     });
     return {
       compactionOccurredThisAttempt,
@@ -301,21 +290,23 @@ export async function settleEmbeddedAttemptStream(input: {
         const { timedOutDuringCompaction } = input.readLifecycleState();
         const compactionOccurredThisAttempt = subscription.getCompactionCount() > 0;
         const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
-        await appendAttemptCacheTtlIfNeeded({
-          sessionManager,
-          timedOutDuringCompaction,
-          compactionOccurredThisAttempt,
-          config: attempt.config,
-          provider: attempt.provider,
-          modelId: attempt.modelId,
-          modelApi: attempt.model.api,
-          modelRoute: {
-            baseUrl: attempt.model.baseUrl,
-            supportsPromptCacheKey: cacheTtlCompat?.supportsPromptCacheKey,
-          },
-          isCacheTtlEligibleProvider,
-          toolResultPromptProjectionState: input.toolResultPromptProjectionState,
-        });
+        if (!attempt.inputAlreadyDelivered) {
+          await appendAttemptCacheTtlIfNeeded({
+            sessionManager,
+            timedOutDuringCompaction,
+            compactionOccurredThisAttempt,
+            config: attempt.config,
+            provider: attempt.provider,
+            modelId: attempt.modelId,
+            modelApi: attempt.model.api,
+            modelRoute: {
+              baseUrl: attempt.model.baseUrl,
+              supportsPromptCacheKey: cacheTtlCompat?.supportsPromptCacheKey,
+            },
+            isCacheTtlEligibleProvider,
+            toolResultPromptProjectionState: input.toolResultPromptProjectionState,
+          });
+        }
 
         if (timedOutDuringCompaction) {
           const removedEntries = await normalizeCompactionRecoveryTranscriptTail({
@@ -349,7 +340,6 @@ export async function settleEmbeddedAttemptStream(input: {
               error: formatErrorMessage(state.promptError),
             });
           } catch (entryErr) {
-            // Worker errors lose object identity; use the live owner's cancellation reason.
             attempt.abortSignal?.throwIfAborted();
             input.runAbortSignal.throwIfAborted();
             log.warn(`failed to persist prompt error entry: ${String(entryErr)}`);
@@ -368,7 +358,6 @@ export async function settleEmbeddedAttemptStream(input: {
     if (!abortedByAttempt && !abortedByRun) {
       throw error;
     }
-    // Cancellation fences writes, but after-turn still needs the settled messages and usage.
     captured = captureStreamSnapshot();
   }
 
@@ -384,7 +373,6 @@ export async function settleEmbeddedAttemptStream(input: {
 export async function prepareEmbeddedAttemptTransport(input: {
   assertCronRootCurrent?: () => void;
   attempt: EmbeddedRunAttemptParams;
-  contextEngineInfo?: ContextEngineInfo;
   session: AgentSession;
   settingsManager: SettingsManager;
   providerThinkingLevel: ProviderThinkLevel | undefined;
@@ -398,6 +386,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
   sandboxSessionKey: string;
   sandbox?: SandboxContext | null;
   codeModeControlsEnabled: boolean;
+  preparedRequesterPolicy: NativeWebSearchToolPolicyParams["preparedRequesterPolicy"];
+  getDeferredToolEntries?: () => readonly { name: string }[] | undefined;
   providerPromptState: {
     state: ProviderPromptState;
     effectiveContextTokenBudget: number;
@@ -420,7 +410,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
       profileId,
       mode: credential?.type ?? attempt.runtimePlan?.auth.selectedAuthMode,
     });
-  // Observation initializes the account entry; capture Access authority only after it exists.
   const recordServiceTier =
     runtime?.accountCatalog &&
     selectedCredential &&
@@ -430,8 +419,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     attempt.model.api === "openai-responses"
       ? runtime.accountCatalog.prepareServiceTierObserver({ selectedCredential, credential })
       : undefined;
-  // Rebuild each turn from the session's original stream base so prior-turn
-  // wrappers do not pin us to stale provider/API transport behavior.
   const defaultSessionStreamFn = resolveEmbeddedAgentBaseStreamFn({
     session,
   });
@@ -448,15 +435,19 @@ export async function prepareEmbeddedAttemptTransport(input: {
       "Daybreak access is unsupported by this provider. Select Standard or an OpenAI model.",
     );
   }
+  const policyModel = await applyAccountModelServiceTiers({
+    model: attempt.model,
+    runtime,
+    profileId,
+    credential,
+    route: attempt.runtimePlan?.auth.modelRoute,
+  });
   const streamExtraParamsOverride = {
     ...attempt.streamParams,
+    ...(attempt.sessionForkRequest?.recentHistory ? { cacheRetention: "none" } : {}),
     fastMode: attempt.fastMode,
     ...(attempt.provider === "openai" && attempt.cyberAccessProgram !== undefined
       ? { accessPrograms: { cyber: attempt.cyberAccessProgram } }
-      : {}),
-    // Memory extraction must see the original history, not a provider summary.
-    ...(attempt.trigger === "memory"
-      ? { anthropicServerCompaction: false, responsesServerCompaction: false }
       : {}),
   };
   const selectedAuth = attempt.runtimePlan?.auth;
@@ -483,13 +474,21 @@ export async function prepareEmbeddedAttemptTransport(input: {
       agentDir: input.agentDir,
       auth,
     });
-  const ownsCompaction = input.contextEngineInfo?.ownsCompaction === true;
-  const suppressResponsesCompaction =
-    attempt.model.api === "openai-responses" &&
-    (attempt.trigger === "memory" ||
-      (ownsCompaction && resolvedExtraParams.responsesServerCompaction !== true));
-  const effectiveExtraParams = suppressResponsesCompaction
-    ? { ...resolvedExtraParams, responsesServerCompaction: false, responsesCompactEndpoint: false }
+  const ultrafastFallback =
+    attempt.fastMode === "ultrafast"
+      ? resolveUltrafastFallback({
+          config: attempt.config,
+          model: policyModel,
+          runtimeId: OPENCLAW_AGENT_RUNTIME_ID,
+          params: resolvedExtraParams,
+          authMode: selectedAuth?.selectedAuthMode,
+        })
+      : undefined;
+  if (ultrafastFallback) {
+    streamExtraParamsOverride.fastMode = ultrafastFallback === "fast";
+  }
+  const effectiveExtraParams = ultrafastFallback
+    ? { ...resolvedExtraParams, fastMode: ultrafastFallback === "fast" }
     : resolvedExtraParams;
   const assertAccessCurrent = await prepareEmbeddedAccessProgramGuard(
     attempt,
@@ -500,6 +499,22 @@ export async function prepareEmbeddedAttemptTransport(input: {
     input.assertCronRootCurrent?.();
     assertAccessCurrent?.();
   };
+  for (const recording of readUnsentTurnRecordings(
+    attempt.replyOperation,
+    attempt.userTurnTranscriptRecorder,
+  )) {
+    if (await recordingMatchesAttempt(recording, attempt, input.sessionAgentId)) {
+      continue;
+    }
+    const { excludeUnsentRecording } =
+      await import("../../../sessions/user-turn-transcript-updates.js");
+    await excludeUnsentRecording(recording.recorder, recording.revision, assertRunCurrent);
+    const message =
+      "The recording destination changed. Your clip was not sent. Restore the original selection or record again.";
+    const error = new AgentHarnessPreflightError(message, { userMessage: message });
+    recordModelFallbackStop(error);
+    throw error;
+  }
   const providerStreamFn = registerProviderStreamForModel({
     model: attempt.model,
     cfg: attempt.transportConfig ?? attempt.config,
@@ -515,10 +530,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const {
     streamFn,
     strategy: streamStrategy,
+    resolveOutputTokens: transportOutputTokens,
     wrapApiKey,
   } = selectEmbeddedAgentStream({
     currentStreamFn: defaultSessionStreamFn,
     providerStreamFn,
+    providerOutputTokens: input.getProviderRuntimeHandle().plugin?.resolveRequestOutputTokens,
     sessionId: attempt.sessionId,
     promptCacheKey: attempt.promptCacheKey,
     signal: input.abortSignal,
@@ -529,21 +546,73 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
+  const providerInput = resolveAttemptProviderInput(
+    attempt.model,
+    attempt.config,
+    runtime?.capturedModelCatalog?.admitted ?? runtime?.modelCatalog,
+  );
+  const supportsNativeAudio = providerInput?.includes("audio") ?? false;
+  const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
+  if (audio === "recording") {
+    const message = "Choose a model that accepts audio input to send this recording.";
+    throw new AgentHarnessPreflightError(message, { userMessage: message });
+  }
+  const audioUploadTranscripts = audio
+    ? await transcribeAudioUploads(audio, {
+        userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
+        config: attempt.config,
+        modelSelectionLocked: attempt.modelSelectionLocked,
+        agentId: input.sessionAgentId,
+        agentDir: input.agentDir,
+        workspaceDir: input.workspaceDir,
+        sessionKey: attempt.sessionKey,
+        messageProvider: attempt.messageProvider ?? attempt.messageChannel,
+        chatType: attempt.chatType,
+        provider: attempt.provider,
+        modelId: attempt.modelId,
+        api: attempt.model.api,
+        signal: input.abortSignal,
+        assertCurrent: assertRunCurrent,
+      })
+    : undefined;
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
-    (messages) => messages,
+    (messages) => {
+      const projected = supportsNativeAudio
+        ? messages
+        : projectAudioUploads(messages, audioUploadTranscripts);
+      if (!attempt.sessionForkRequest?.cachedReply) {
+        return projected;
+      }
+      const historyEnd = projected.findLastIndex((message) => message.role === "assistant");
+      const fork = projected.slice();
+      for (let index = historyEnd + 1; index < fork.length; index++) {
+        const message = fork[index];
+        if (message?.role === "user") {
+          fork[index] = { ...message, cacheCheckpoint: false };
+        }
+      }
+      return fork;
+    },
     async ({ context, ...provider }) => {
       assertRunCurrent?.();
       const prepared = await materializeProviderContext({
         ...provider,
         context,
+        supportsNativeAudio,
+        supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,
         workspaceOnly: input.workspaceOnly,
+        maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
         localRoots: input.workspaceOnly
           ? undefined
-          : getAgentScopedMediaLocalRoots(attempt.config ?? {}, input.sessionAgentId),
+          : sessionMediaLocalRoots({
+              cfg: attempt.config,
+              agentId: input.sessionAgentId,
+              sessionWorkspaceDir: input.workspaceDir,
+            }),
         onCurrentTurnImageFailure: input.onCurrentTurnImageFailure,
         sandbox:
           input.sandbox?.enabled && input.sandbox.fsBridge
@@ -554,32 +623,59 @@ export async function prepareEmbeddedAttemptTransport(input: {
       return prepared;
     },
   );
-  const providerInput = configuredModelSupportsNativeVideo({
-    cfg: attempt.config,
-    provider: attempt.model.provider,
-    modelId: attempt.model.id,
-    api: attempt.model.api,
-  })
-    ? [...attempt.model.input, "video" as const]
-    : undefined;
-  // A direct provider transport replaces the session SDK stream, so attach
-  // turn-owned thinking provenance to the selected transport as well.
+  let deferredToolEntries: readonly { name: string }[] | undefined;
+  let deferredToolNames: ReadonlySet<string> | undefined;
+  const readDeferredToolNames = () => {
+    const entries = input.getDeferredToolEntries?.();
+    if (entries !== deferredToolEntries) {
+      deferredToolEntries = entries;
+      deferredToolNames = entries && new Set(entries.map((entry) => entry.name));
+    }
+    return deferredToolNames;
+  };
+  session[agentSessionDeferredToolNames] = readDeferredToolNames;
   session.agent.streamFn = (model, context, options) => {
+    const names =
+      // SAFETY: Only the optional provider-owned symbol is read; ordinary stream options fall back to the session catalog.
+      (options as ProviderStreamOptions | undefined)?.[PROVIDER_DEFERRED_TOOL_NAMES] ??
+      readDeferredToolNames();
     const providerOptions = {
       ...options,
-      openclawThinkingExplicit: attempt.thinkingExplicit,
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
+      ...(names ? { [PROVIDER_DEFERRED_TOOL_NAMES]: names } : {}),
+      ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
+      ...(attempt.sessionForkRequest?.pin?.sessionId
+        ? { [PROVIDER_STATE_SOURCE]: attempt.sessionForkRequest.pin.sessionId }
+        : {}),
+      ...(attempt.sessionForkRequest?.cachePrewarm ? { cachePrewarm: true as const } : {}),
     };
-    // Async payload preparation outlives stream admission; managed fetch rechecks Access at egress.
     return withGuardedFetchBeforeRequest(assertAccessCurrent, () =>
       boundaryStreamFn(model, context, providerOptions),
     );
   };
-  // Install inside provider/config wrappers so their full onPayload chain runs
-  // before admission hashes the request body that the built-in transport sends.
+  const sessionFork = attempt.sessionForkRequest;
+  const settledRequest =
+    attempt.operation === "settled-tool-finalization" ? readSettledTurnRequest(attempt) : undefined;
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
     streamFn: session.agent.streamFn,
     ...input.providerPromptState,
+    persistent: attempt.thinkLevel === "persistent",
+    readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),
+    transformPayload: createAttemptModelRequestTransformer(attempt, input.sessionAgentId),
+    ...(sessionFork
+      ? {
+          finalizePayload: (payload: Record<string, unknown>) =>
+            applySessionForkRequest(payload, sessionFork, {
+              api: attempt.model.api,
+              allowedTools: attempt.toolExecutionAllow ?? [],
+            }),
+        }
+      : settledRequest
+        ? {
+            finalizePayload: (payload: Record<string, unknown>) =>
+              applySettledTurnRequest(payload, settledRequest, attempt.model.api),
+          }
+        : {}),
   });
   session.agent.streamFn = wrapStreamFnWithProviderReviewContinuation({
     streamFn: session.agent.streamFn,
@@ -604,19 +700,21 @@ export async function prepareEmbeddedAttemptTransport(input: {
     });
   }
   const nativeWebSearchPolicyContext = {
-    // Provider-hosted search bypasses local execute hooks, so its request must
-    // honor the same execution cap without changing foreground function schemas.
     webSearchEnabled:
       attempt.disableTools !== true &&
       attempt.toolOverrides?.webSearch !== false &&
       (!attempt.toolExecutionAllow ||
+        attempt.sessionForkRequest !== undefined ||
         isToolExecutionAllowed(attempt.toolExecutionAllow, "web_search")),
-    runtimeToolAllowlist: attempt.toolsAllow,
+    runtimeToolAllowlist:
+      attempt.exactToolGrant && !createExactToolMatcher(attempt.exactToolGrant)("web_search")
+        ? []
+        : toolGrantNames(readToolGrant(attempt)),
     sessionKey: input.sandboxSessionKey,
     sandboxToolPolicy: input.sandbox?.tools,
     messageProvider: attempt.messageProvider ?? attempt.messageChannel,
     agentAccountId: attempt.agentAccountId,
-    groupId: attempt.groupId,
+    preparedRequesterPolicy: input.preparedRequesterPolicy,
     groupChannel: attempt.groupChannel,
     groupSpace: attempt.groupSpace,
     spawnedBy: attempt.spawnedBy,
@@ -626,79 +724,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     senderE164: attempt.senderE164,
   };
 
-  const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
-    applyExtraParamsToAgent(
-      session.agent,
-      attempt.config,
-      attempt.provider,
-      attempt.modelId,
-      streamExtraParamsOverride,
-      input.providerThinkingLevel,
-      input.sessionAgentId,
-      input.workspaceDir,
-      attempt.model,
-      input.agentDir,
-      resolvedTransport,
-      {
-        preparedExtraParams: effectiveExtraParams,
-        transportConfig: attempt.transportConfig,
-        modelCallUrgency: resolveModelCallUrgency(attempt),
-        auth,
-        nativeWebSearchPolicyContext,
-      },
-    ),
-  );
-  if (input.codeModeControlsEnabled) {
-    session.agent.streamFn = createCodexNativeWebSearchWrapper(session.agent.streamFn, {
-      config: attempt.config,
-      agentDir: input.agentDir,
-      agentId: input.sessionAgentId,
-      ...nativeWebSearchPolicyContext,
-      nativeWebSearchAllowedByToolPolicy,
-      codeModeToolSurfaceEnabled: true,
-    });
-  }
-  const effectivePromptCacheRetention = resolveCacheRetention(
-    effectiveExtraParams,
-    attempt.provider,
-    attempt.model.api,
-    attempt.modelId,
-  );
-  const agentTransportOverride = resolveAgentTransportOverride({
-    settingsManager: input.settingsManager,
-    effectiveExtraParams,
-  });
-  const effectiveAgentTransport = agentTransportOverride ?? session.agent.transport;
-  session.agent.transport = effectiveAgentTransport;
-  const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
-  const serverToolClearingEnabled =
-    contextPruning?.mode === "cache-ttl" &&
-    isAnthropicServerToolClearingEnabled(attempt.model, transportApiKey);
-  if (serverToolClearingEnabled) {
-    // One owner: the decision that suspends client-side pruning also hands the
-    // clearing request to the transport, so neither can happen without the other.
-    const baseStreamFn = session.agent.streamFn;
-    session.agent.streamFn = (model, context, options) => {
-      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning?.tools } };
-      return baseStreamFn(model, context, requestOptions);
-    };
-  }
-  // Agent turns carry no credential, and provider wrappers classify auth from
-  // options.apiKey (for example Anthropic OAuth identity), so attach it outermost.
-  session.agent.streamFn = wrapApiKey(session.agent.streamFn);
-  if (suppressResponsesCompaction) {
-    // Checkpoints already stored by older builds must not replace the engine's selection.
-    session.agent.streamFn = wrapStreamFnWithMessageTransform(session.agent.streamFn, (messages) =>
-      messages.some(
-        (message) =>
-          message.role === "assistant" && isCompactionReplayCheckpoint(message.providerReplay),
-      )
-        ? messages.map((message) =>
-            message.role === "assistant" ? stripCompactionReplayCheckpoint(message) : message,
-          )
-        : messages,
-    );
-  }
   if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
     session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
       session.agent.streamFn,
@@ -714,22 +739,107 @@ export async function prepareEmbeddedAttemptTransport(input: {
       {
         runId: attempt.runId,
         sessionId: attempt.sessionId,
+        authScope: input.agentDir,
         accountRoute: selectedCredential.identityKey,
       },
+      policyModel.compat && "supportedServiceTiers" in policyModel.compat
+        ? policyModel.compat.supportedServiceTiers
+        : undefined,
     );
   }
+  const applied = await withPreparedSessionCapabilityRead(() =>
+    applyExtraParamsToAgent(
+      session.agent,
+      attempt.config,
+      attempt.provider,
+      attempt.modelId,
+      streamExtraParamsOverride,
+      input.providerThinkingLevel,
+      input.sessionAgentId,
+      input.workspaceDir,
+      policyModel,
+      input.agentDir,
+      resolvedTransport,
+      {
+        resolveOutputTokens: transportOutputTokens,
+        preparedExtraParams: effectiveExtraParams,
+        cachePreference: attempt.runtimePlan?.transport?.resolveCachePreference?.({
+          provider: attempt.provider,
+          modelId: attempt.modelId,
+          model: policyModel,
+        }),
+        transportConfig: attempt.transportConfig,
+        modelCallUrgency: resolveModelCallUrgency(attempt),
+        fallbackActive: attempt.fallbackActive,
+        auth,
+        nativeWebSearchPolicyContext,
+      },
+    ),
+  );
+  const { nativeWebSearchAllowedByToolPolicy, resolveOutputTokens } = applied;
+  if (input.codeModeControlsEnabled) {
+    session.agent.streamFn = createCodexNativeWebSearchWrapper(session.agent.streamFn, {
+      config: attempt.config,
+      agentDir: input.agentDir,
+      agentId: input.sessionAgentId,
+      ...nativeWebSearchPolicyContext,
+      nativeWebSearchAllowedByToolPolicy,
+      codeModeToolSurfaceEnabled: true,
+    });
+  }
+  const modelCompat = attempt.model.compat;
+  const promptCacheCompat =
+    modelCompat && ("supportsPromptCacheKey" in modelCompat || "cacheControlFormat" in modelCompat)
+      ? {
+          ...("supportsPromptCacheKey" in modelCompat
+            ? { supportsPromptCacheKey: modelCompat.supportsPromptCacheKey }
+            : {}),
+          ...("cacheControlFormat" in modelCompat
+            ? { cacheControlFormat: modelCompat.cacheControlFormat }
+            : {}),
+        }
+      : undefined;
+  const effectivePromptCacheRetention = resolveCacheRetention(
+    effectiveExtraParams,
+    attempt.provider,
+    attempt.model.api,
+    attempt.modelId,
+    promptCacheCompat,
+    attempt.model.baseUrl,
+  );
+  const agentTransportOverride = resolveAgentTransportOverride({
+    settingsManager: input.settingsManager,
+    effectiveExtraParams,
+  });
+  const effectiveAgentTransport = agentTransportOverride ?? session.agent.transport;
+  session.agent.transport = effectiveAgentTransport;
+  const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
+  const serverToolClearingEnabled =
+    contextPruning?.mode === "cache-ttl" &&
+    isAnthropicServerToolClearingEnabled(attempt.model, transportApiKey);
+  if (serverToolClearingEnabled) {
+    const baseStreamFn = session.agent.streamFn;
+    session.agent.streamFn = (model, context, options) => {
+      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning?.tools } };
+      return baseStreamFn(model, context, requestOptions);
+    };
+  }
+  // Wrappers must distinguish a default effort from the same level selected
+  // explicitly before turning the level into provider-specific request fields.
+  const configuredStream = session.agent.streamFn;
+  session.agent.streamFn = wrapApiKey((model, context, options) => {
+    const providerOptions = { ...options, openclawThinkingExplicit: attempt.thinkingExplicit };
+    return configuredStream(model, context, providerOptions);
+  });
   return {
+    supportsNativeAudio,
     serverToolClearingEnabled,
-    compactionReplayEnabled:
-      !suppressResponsesCompaction &&
-      resolveCompactionReplayEligibility(attempt.model, {
-        extraParams: effectiveExtraParams,
-        apiKey: transportApiKey,
-      }),
     effectiveAgentTransport,
     effectiveExtraParams,
     effectivePromptCacheRetention,
     providerTextTransforms,
     streamStrategy,
+    ...(resolveOutputTokens ? { resolveOutputTokens } : {}),
+    ultrafastFallback,
   };
 }

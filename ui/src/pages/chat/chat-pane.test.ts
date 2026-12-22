@@ -29,6 +29,7 @@ import {
 } from "./chat-application-context.test-support.ts";
 import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { makeRequestMock } from "./chat-host.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { subscribeChatPaneSnapshotInvalidation } from "./chat-pane-startup-subscriptions.ts";
@@ -84,10 +85,12 @@ describe("chat pane retained presentation", () => {
   it.each(["hidden", "frame", "no-frame"] as const)(
     "keeps session publications current during %s presentation",
     async (presentation) => {
-      const { pane, state } = createTestChatPane({ sessions: createSessionCapabilityFixture() });
+      const { pane, state } = createPaneWithRequest(makeRequestMock());
       pane.presented = presentation !== "hidden";
       if (presentation === "no-frame") {
-        vi.stubGlobal("requestAnimationFrame", undefined);
+        // Frames never fire, as in a background tab. Id 0 keeps the shared
+        // layout frame free to request a real frame after this test.
+        vi.stubGlobal("requestAnimationFrame", () => 0);
       }
       const rendered: Array<ChatPageHost["sessionsResult"]> = [];
       pane.render = () => {
@@ -151,11 +154,11 @@ describe("chat pane retained presentation", () => {
 });
 
 describe("chat pane header state", () => {
-  const workspaceSession = {
-    key: "agent:main:current",
-    kind: "direct",
-    updatedAt: 0,
-  } satisfies GatewaySessionRow;
+  const sessionRow = (
+    key = "agent:main:current",
+    extra: Partial<GatewaySessionRow> = {},
+  ): GatewaySessionRow => ({ key, kind: "direct", updatedAt: 0, ...extra });
+  const workspaceSession = sessionRow();
 
   it("aborts a stale header delete confirm and shows a retry notice when the connection is replaced while it is open", async () => {
     const restoreDialogPolyfill = installDialogPolyfill();
@@ -166,17 +169,10 @@ describe("chat pane header state", () => {
         refreshReplacement: vi.fn(async () => null),
       });
       const { pane } = createTestChatPane({ sessions });
-      const session = {
-        ...workspaceSession,
-        key: "agent:main:current",
-        label: "Current session",
-      } satisfies GatewaySessionRow;
+      const session = sessionRow("agent:main:current", { label: "Current session" });
 
       const pending = runPaneHeaderAction(pane, { kind: "delete" }, session);
       await waitForConfirmDialogActions();
-      // Mirrors a reconnect landing while the header's own confirm dialog is
-      // open: the chat header builds this scope independently of
-      // SessionDataController, so it needs its own signal retired here too.
       pane.applyGatewaySnapshot({
         ...pane.context.gateway.snapshot,
         phase: "reconnecting",
@@ -185,12 +181,9 @@ describe("chat pane header state", () => {
       await pending;
 
       expect(deleteOne).not.toHaveBeenCalled();
-      // The stale dialog must dismiss itself, not merely stop sending its request.
       expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
-      // The abort resolves the dialog to `false`, same as a user cancel, so the
-      // operator needs a distinct, visible outcome or their lost intent reads
-      // as a click that simply did nothing.
       expect(showToast).toHaveBeenCalledWith({
+        severity: "error",
         message: t("sessionsView.deleteSessionStale", { session: "Current session" }),
       });
     } finally {
@@ -199,44 +192,89 @@ describe("chat pane header state", () => {
     }
   });
 
-  it("skips a no-ID header group move when the session leaves during the catalog write", async () => {
-    const restoreDialogPolyfill = installDialogPolyfill();
-    try {
-      const catalogWrite = createDeferred<"completed">();
+  it.each(["leaves", "becomes nested"])(
+    "skips a header group move when the session %s during the catalog write",
+    async (change) => {
+      const restoreDialogPolyfill = installDialogPolyfill();
+      try {
+        const catalogWrite = createDeferred<"completed">();
+        const patch = vi.fn(async () => ({}));
+        const session =
+          change === "leaves"
+            ? { ...workspaceSession }
+            : { ...workspaceSession, sessionId: "same-chat" };
+        const result = { ...sessionsResult([session]), path: "sessions.json" };
+        const groupsCreate = vi.fn(() => catalogWrite.promise);
+        const sessions = createSessionCapabilityFixture({
+          groupsCreate,
+          patch,
+          state: { error: null, groups: [], result },
+        });
+        const { pane } = createTestChatPane({ sessions });
+
+        const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
+        await waitForInputDialog();
+        await submitInputDialog("Projects");
+        await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
+
+        result.sessions =
+          change === "leaves" ? [] : [{ ...session, sidebarParentKey: "agent:main:parent" }];
+        catalogWrite.resolve("completed");
+        await vi.waitFor(() =>
+          expect(document.body.querySelector("openclaw-modal-dialog [role=alert]")).not.toBeNull(),
+        );
+        expect((await waitForInputDialog()).value).toBe("Projects");
+        document.body
+          .querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="button"]')
+          ?.click();
+        await pending;
+
+        expect(patch).not.toHaveBeenCalled();
+        expect(showToast).toHaveBeenCalledWith({
+          severity: "error",
+          message: t("sessionsView.newGroupMoveSkipped"),
+        });
+      } finally {
+        document.body.replaceChildren();
+        restoreDialogPolyfill();
+      }
+    },
+  );
+
+  it.each(["sidebarParentKey", "parentSessionKey"] as const)(
+    "files an archived child with %s independently without restoring it",
+    async (field) => {
       const patch = vi.fn(async () => ({}));
-      const session = { ...workspaceSession };
-      const result = { ...sessionsResult([session]), path: "sessions.json" };
-      const groupsPut = vi.fn(() => catalogWrite.promise);
+      const parent = "agent:main:dashboard:parent";
+      const session = sessionRow("agent:main:dashboard:child", {
+        sessionId: "archived-child",
+        archived: true,
+        [field]: parent,
+      });
       const sessions = createSessionCapabilityFixture({
-        groupsPut,
         patch,
-        state: { error: null, groups: [], result },
+        state: {
+          error: null,
+          groups: ["Projects"],
+          result: { ...sessionsResult([session]), path: "sessions.json" },
+        },
       });
       const { pane } = createTestChatPane({ sessions });
-
-      const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
-      await waitForInputDialog();
-      await submitInputDialog("Projects");
-      await vi.waitFor(() => expect(groupsPut).toHaveBeenCalledOnce());
-
-      result.sessions = [];
-      catalogWrite.resolve("completed");
-      await vi.waitFor(() =>
-        expect(document.body.querySelector("openclaw-modal-dialog [role=alert]")).not.toBeNull(),
+      await runPaneHeaderAction(pane, { kind: "move-to-group", category: "Projects" }, session);
+      expect(patch).toHaveBeenCalledWith(
+        session.key,
+        {
+          category: "Projects",
+          sidebarRoot: true,
+          expectedArchived: true,
+          expectedSidebarParentKey: field === "sidebarParentKey" ? parent : null,
+          expectedCategory: null,
+          expectedSidebarRoot: false,
+        },
+        expect.anything(),
       );
-      expect((await waitForInputDialog()).value).toBe("Projects");
-      document.body
-        .querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="button"]')
-        ?.click();
-      await pending;
-
-      expect(patch).not.toHaveBeenCalled();
-      expect(showToast).toHaveBeenCalledWith({ message: t("sessionsView.newGroupMoveSkipped") });
-    } finally {
-      document.body.replaceChildren();
-      restoreDialogPolyfill();
-    }
-  });
+    },
+  );
 
   it("skips a no-ID group move after its row was removed", async () => {
     const patch = vi.fn(async () => ({}));
@@ -252,7 +290,7 @@ describe("chat pane header state", () => {
     await runPaneHeaderAction(pane, { kind: "move-to-group", category: "Projects" }, session);
 
     expect(patch).not.toHaveBeenCalled();
-    expect(showToast).toHaveBeenCalledWith({ message: t("common.refresh") });
+    expect(showToast).toHaveBeenCalledWith({ severity: undefined, message: t("common.refresh") });
   });
 
   it("copies the resolved workspace path and branch", async () => {
@@ -275,22 +313,22 @@ describe("chat pane header state", () => {
 
     pane.handleHeaderMenuAction("copy-path", workspaceSession, "/src/openclaw", "feature/header");
 
-    await vi.waitFor(() => expect(state.chatError).toBe("Copy failed"));
+    await vi.waitFor(() => expect(state.chatError).toBe("Couldn’t copy. Try again."));
     flush();
-    expect(errors()).toEqual({ lastError: "Copy failed", chatError: "Copy failed" });
+    expect(errors()).toEqual({
+      lastError: "Couldn’t copy. Try again.",
+      chatError: "Couldn’t copy. Try again.",
+    });
   });
 
   it("does not query gateway-local branches for exec-node sessions", async () => {
     const request = vi.fn();
     const { pane } = createPaneWithRequest(request);
     await pane.loadHeaderMenuData(
-      {
-        key: "agent:main:remote",
-        kind: "direct",
-        updatedAt: 0,
+      sessionRow("agent:main:remote", {
         execNode: "build-mac",
         execCwd: "/remote/repo",
-      },
+      }),
       "/local/default",
       true,
     );
@@ -305,11 +343,9 @@ describe("chat pane header state", () => {
         worktrees: [{ id: "wt-1", path: "/src/worktree" }],
       });
     const { pane } = createPaneWithRequest(request);
-    const session = {
-      ...workspaceSession,
-      key: "agent:main:worktree",
+    const session = sessionRow("agent:main:worktree", {
       worktree: { id: "wt-1", branch: "feature", repoRoot: "/src/openclaw" },
-    } satisfies GatewaySessionRow;
+    });
     await pane.loadHeaderMenuData(session, "/src/default", true);
     await pane.loadHeaderMenuData(session, "/src/default", true);
     expect(request).toHaveBeenCalledTimes(2);
@@ -321,10 +357,7 @@ describe("chat pane header state", () => {
       .mockRejectedValueOnce(new Error("temporary failure"))
       .mockResolvedValueOnce({ headBranch: "feature/header" });
     const { pane } = createPaneWithRequest(request);
-    const session = {
-      ...workspaceSession,
-      key: "agent:main:plain",
-    } satisfies GatewaySessionRow;
+    const session = sessionRow("agent:main:plain");
     await pane.loadHeaderMenuData(session, "/src/openclaw", true);
     await pane.loadHeaderMenuData(session, "/src/openclaw", true);
     expect(request).toHaveBeenCalledTimes(2);
@@ -333,20 +366,16 @@ describe("chat pane header state", () => {
   it("probes session-specific roots for a branch even when the agent workspace is not Git", async () => {
     const request = vi.fn().mockResolvedValue({ headBranch: "spawned/topic" });
     const { pane } = createPaneWithRequest(request);
-    const session = {
-      ...workspaceSession,
-      key: "agent:main:spawned",
-      spawnedWorkspaceDir: "/src/spawned-repo",
-    } satisfies GatewaySessionRow;
+    const session = sessionRow("agent:main:spawned", { spawnedWorkspaceDir: "/src/spawned-repo" });
     await pane.loadHeaderMenuData(session, "/plain/agent-workspace", false);
-    expect(request).toHaveBeenCalledWith("worktrees.branches", { repoRoot: "/src/spawned-repo" });
+    expect(request).toHaveBeenCalledWith(
+      "worktrees.branches",
+      { repoRoot: "/src/spawned-repo" },
+      { signal: expect.any(AbortSignal) },
+    );
 
-    // The agent-workspace root keeps honoring the agent's workspaceGit flag.
     request.mockClear();
-    const plain = {
-      ...workspaceSession,
-      key: "agent:main:plain2",
-    } satisfies GatewaySessionRow;
+    const plain = sessionRow("agent:main:plain2");
     await pane.loadHeaderMenuData(plain, "/plain/agent-workspace", false);
     expect(request).not.toHaveBeenCalled();
   });
@@ -359,33 +388,26 @@ describe("chat pane header state", () => {
       return { headBranch: "main" };
     });
     const { pane } = createPaneWithRequest(request);
-    const worktreeRow = {
-      ...workspaceSession,
-      key: "agent:main:reused",
+    const worktreeRow = sessionRow("agent:main:reused", {
       worktree: { id: "wt-1", branch: "feature", repoRoot: "/src/openclaw" },
-    } satisfies GatewaySessionRow;
+    });
     await pane.loadHeaderMenuData(worktreeRow, "/src/agent-workspace", true);
 
-    // New Chat resets the same key in place and detaches the worktree; the
-    // branch probe must target the agent workspace, not the stale checkout.
-    const resetRow = {
-      ...workspaceSession,
-      key: "agent:main:reused",
-    } satisfies GatewaySessionRow;
+    const resetRow = sessionRow("agent:main:reused");
     await pane.loadHeaderMenuData(resetRow, "/src/agent-workspace", true);
-    expect(request).toHaveBeenLastCalledWith("worktrees.branches", {
-      repoRoot: "/src/agent-workspace",
-    });
+    expect(request).toHaveBeenLastCalledWith(
+      "worktrees.branches",
+      { repoRoot: "/src/agent-workspace" },
+      { signal: expect.any(AbortSignal) },
+    );
   });
 
   it("skips branch lookups while the session runs remotely", async () => {
     const request = vi.fn().mockResolvedValue({ headBranch: "main" });
     const { pane } = createPaneWithRequest(request);
-    const dispatched = {
-      ...workspaceSession,
-      key: "agent:main:moves",
+    const dispatched = sessionRow("agent:main:moves", {
       placement: { state: "active" } as GatewaySessionRow["placement"],
-    } satisfies GatewaySessionRow;
+    });
     await pane.loadHeaderMenuData(dispatched, "/src/openclaw", true);
     expect(request).not.toHaveBeenCalled();
   });
@@ -396,10 +418,7 @@ describe("chat pane header state", () => {
       .mockResolvedValueOnce({ headBranch: "main" })
       .mockResolvedValueOnce({ headBranch: "feature/next" });
     const { pane } = createPaneWithRequest(request);
-    const session = {
-      ...workspaceSession,
-      key: "agent:main:plain",
-    } satisfies GatewaySessionRow;
+    const session = sessionRow("agent:main:plain");
     await pane.loadHeaderMenuData(session, "/src/openclaw", true);
     await pane.loadHeaderMenuData(session, "/src/openclaw", true);
     expect(request).toHaveBeenCalledTimes(2);
@@ -430,7 +449,9 @@ describe("chat pane header state", () => {
   ])("does not resurrect a reveal failure after $name", async ({ retire }) => {
     const revealed = createDeferred<{ ok: false; error: string }>();
     const request = vi.fn(() => revealed.promise);
-    const { pane, state } = createPaneWithRequest(request);
+    const { pane, state } = createPaneWithRequest(
+      makeRequestMock({ "sessions.files.reveal": request }),
+    );
     pane.handleHeaderMenuAction("reveal", workspaceSession, "/src/openclaw", null);
     await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
     retire(pane);
@@ -808,7 +829,11 @@ describe("chat pane session creation lifecycle", () => {
     const client = createGatewayBrowserClientFixture({ request });
     const { pane, state } = createTestChatPane({ client });
     const sessions = pane.context.sessions;
-    vi.spyOn(sessions, "create").mockImplementation(() => created.promise);
+    const createRequested = createDeferred();
+    vi.spyOn(sessions, "create").mockImplementation(() => {
+      createRequested.resolve();
+      return created.promise;
+    });
     state.sessionKey = "agent:main:dashboard:incognito-expired";
     state.chatMessage = "Unsent private draft";
     state.chatAttachments = [
@@ -831,11 +856,10 @@ describe("chat pane session creation lifecycle", () => {
 
     const pending = pane.createSession();
     await expect(pane.createSession()).resolves.toBe(false);
-    await vi.waitFor(() =>
-      expect(sessions.create).toHaveBeenCalledExactlyOnceWith(
-        { agentId: "main", incognito: true },
-        { signal: expect.any(AbortSignal) },
-      ),
+    await createRequested.promise;
+    expect(sessions.create).toHaveBeenCalledExactlyOnceWith(
+      { agentId: "main", incognito: true },
+      { signal: expect.any(AbortSignal) },
     );
     const nextKey = "agent:main:dashboard:incognito-fresh";
     created.resolve(nextKey);
@@ -902,7 +926,6 @@ describe("chat pane history pagination intent", () => {
     const { pane, state } = fixture;
     state.handleChatScroll = vi.fn();
     pane.transcriptScrollTop = 100;
-    pane.syncHistoryObserver = vi.fn();
     const thread = document.createElement("div");
     Object.defineProperties(thread, {
       scrollHeight: { value: 1000 },
@@ -920,9 +943,6 @@ describe("chat pane history pagination intent", () => {
     pane.hasOlderMessages = vi.fn(() => true);
     pane.loadOlderMessages = vi.fn(async () => true);
     const thread = document.createElement("div");
-    const sentinel = thread.appendChild(document.createElement("div"));
-    sentinel.className = "chat-history-sentinel";
-    pane.historySentinel = sentinel;
     pane.append(thread);
     vi.spyOn(pane.transcript, "scrollElement", "get").mockReturnValue(thread);
     return { pane, thread };
@@ -937,7 +957,7 @@ describe("chat pane history pagination intent", () => {
     pane.handleTranscriptScroll(event);
 
     expect(pane.historyAutoLoadBlocked).toBe(false);
-    expect(pane.syncHistoryObserver).toHaveBeenCalledOnce();
+    expect(pane.historyReaderIntent).toBe(true);
     expect(state.handleChatScroll).toHaveBeenCalledWith(event);
   });
 
@@ -950,7 +970,7 @@ describe("chat pane history pagination intent", () => {
     thread.scrollTop = 80;
     pane.handleTranscriptScroll(event);
 
-    expect(pane.syncHistoryObserver).not.toHaveBeenCalled();
+    expect(pane.historyReaderIntent).toBe(false);
     expect(state.handleChatScroll).toHaveBeenCalledTimes(2);
   });
 

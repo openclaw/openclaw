@@ -123,7 +123,6 @@ it("starts config-backed accounts manually while breaker suppression remains act
     },
     { startAccount },
   );
-  // Authored SecretRefs belong in the source fixture, before runtime config resolution.
   await writeJsonAtomic(
     (await readConfigFileSnapshot()).path,
     {

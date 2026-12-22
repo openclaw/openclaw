@@ -35,7 +35,7 @@ function selectReadiness(options: InstalledPluginIndexStoreOptions) {
   };
   const receipt =
     !artifactPreservingReadOnly && !context.maintenanceScope && !context.existingSchemaPath
-      ? readDeferredPluginMigrationReceipt(path)
+      ? (readDeferredPluginMigrationReceipt(path) ?? context.admission)
       : undefined;
   return {
     database,
@@ -43,7 +43,6 @@ function selectReadiness(options: InstalledPluginIndexStoreOptions) {
     publish(pending: readonly DeferredPluginMigration[]) {
       const held = pending.filter((entry) => entry.requiresStateMigration);
       if (receipt) {
-        // A committed migration write retires this receipt, including an overtaken read.
         const stores = readiness.get(receipt) ?? new Map();
         stores.set(context.databaseEngineSelection, held);
         readiness.set(receipt, stores);
@@ -53,7 +52,6 @@ function selectReadiness(options: InstalledPluginIndexStoreOptions) {
   };
 }
 
-/** Cold runtime admission only; ordinary config/metadata reads never inspect this ledger. */
 export async function readPluginStateMigrationReadinessAsync(
   options: InstalledPluginIndexStoreOptions,
 ): Promise<readonly DeferredPluginMigration[]> {
@@ -63,7 +61,6 @@ export async function readPluginStateMigrationReadinessAsync(
   );
 }
 
-/** Synchronous CLI and compute-worker loading retains its existing inline admission path. */
 export function readPluginStateMigrationReadiness(
   options: InstalledPluginIndexStoreOptions,
 ): readonly DeferredPluginMigration[] {
@@ -71,21 +68,21 @@ export function readPluginStateMigrationReadiness(
   return selected.pending ?? selected.publish(readDeferredPluginMigrations(selected.database));
 }
 
-/** Certify already-finished upgrades without executing the offline repair path. */
 export async function confirmPluginStateMigrationReadiness(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
   warn: (message: string) => void;
 }): Promise<void> {
-  const expectedPending = await readDeferredPluginMigrationsAsync({ env: params.env });
+  const database = { env: params.env, artifactPreservingReadOnly: false };
   const obligations = await readDeferredPluginMigrationsAsync({
-    env: params.env,
+    ...database,
     includeDeferred: true,
   });
   if (obligations.length === 0) {
     return;
   }
+  const expectedPending = await readDeferredPluginMigrationsAsync(database);
   const [{ runPostSessionPluginDoctorStateRepairs }, { withPluginLifecycleLeaseAsync }] =
     await Promise.all([
       import("../infra/state-migrations.plugin-doctor.js"),

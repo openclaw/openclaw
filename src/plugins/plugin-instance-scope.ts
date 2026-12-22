@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
 import { createPluginValueInstances } from "./plugin-instance-owned-values.js";
 import type {
@@ -17,7 +18,20 @@ import type {
 import type { PluginReplacementOperation } from "./plugin-replacement-operation.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 
-/** Runtime consumers retain capabilities, never the concrete loader implementation. */
+export type PluginInstanceCall = {
+  registry?: PluginRegistry;
+  cleanup: boolean;
+  ownerJoined: boolean;
+  ownerLifetime?: true;
+  joinedByServiceStop?: true;
+};
+
+export type PluginInstanceConsumerState = {
+  active: boolean;
+  registry?: PluginRegistry;
+  kind: "work" | "custody";
+};
+
 export interface PluginInstanceHandle extends PluginInvocationInstance, PluginInstanceExecution {
   readonly disposing: boolean;
   readonly acceptingCalls: boolean;
@@ -25,7 +39,10 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   readonly hasRetainedConsumers: boolean;
   readonly owner?: PluginInstanceOwner;
   toolRegistrationComplete: boolean;
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T;
   runConsumer<T>(consume: () => T): T;
+  retainOwnerWork(): { run<T>(run: () => T): T; release(this: void): void };
+  markServiceSchedulerCall(): void;
   adopt<T>(value: T): T;
   admitFactory(
     factory: (...args: never[]) => unknown,
@@ -35,6 +52,8 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   retentionSnapshot(options?: { limit?: number; includeOwners?: boolean }): PluginRetentionSnapshot;
   readonly retainedWorkCount: number;
   readonly ordinaryCallCount: number;
+  readonly admittedWorkCount: number;
+  waitForAdmittedWork(signal: AbortSignal): Promise<void>;
   waitForRetainedWork(
     signal: AbortSignal,
     options?: { includeConsumers?: boolean; includeCalls?: boolean },
@@ -58,6 +77,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
     signal?: AbortSignal;
   }): Promise<PluginInstanceDisposalResult>;
   resume(): void;
+  onResume(wake: () => void): () => void;
 }
 
 export type PluginInvocationBinding = {
@@ -66,9 +86,11 @@ export type PluginInvocationBinding = {
 };
 
 export type PluginInvocationContext = {
+  readonly retainedInstances?: readonly PluginInstanceHandle[];
   readonly holdsPendingReplacement?: boolean;
   readonly pendingReplacementInstances?: readonly PluginInstanceHandle[];
   lookup: (instance: PluginInstanceHandle) => PluginInvocationBinding | undefined;
+  retainInvocation?: (instance: PluginInstanceHandle) => void;
 };
 
 export type PluginInstanceOwner = {
@@ -79,7 +101,6 @@ export type PluginInstanceOwner = {
   | { revoked: false; registry: PluginRegistry }
   | { revoked: true; registry: PluginRegistry | undefined }
 );
-// SDK source transforms and native core chunks must observe the same exact owner.
 export const pluginInstanceState = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginInstanceState"),
   () => ({
@@ -93,7 +114,25 @@ export const pluginInvocationContext = resolveGlobalSingleton(
   () => new AsyncLocalStorage<PluginInvocationContext>(),
 );
 
-/** Compatibility query for callers holding a published plugin invocation context. */
+export function runOutsidePluginInvocationScope<T>(run: () => T): T {
+  return pluginInvocationContext.exit(() => pluginInstanceInvocation.exit(run));
+}
+
+export function createPluginInstanceCallRefusal(
+  pluginId: string,
+  accepting: boolean,
+  settled: Promise<void> | undefined,
+): PluginInstanceUnavailableError {
+  const replacement =
+    settled &&
+    !accepting &&
+    !pluginInstanceInvocation.getStore() &&
+    !currentPluginWorkHoldsPendingReplacement()
+      ? settled
+      : undefined;
+  return new PluginInstanceUnavailableError(pluginId, replacement);
+}
+
 export function currentPluginWorkHoldsPendingReplacement(): boolean {
   return (
     currentPluginWorkPendingReplacements().length > 0 ||
@@ -101,7 +140,6 @@ export function currentPluginWorkHoldsPendingReplacement(): boolean {
   );
 }
 
-/** Enumerate only live invocation/consumer holds, never a plugin-id match. */
 export function currentPluginWorkPendingReplacements(): readonly Pick<
   PluginInvocationInstance,
   "pluginId"
@@ -125,20 +163,12 @@ export function resolvePluginInstanceOwner(record: PluginRecord, registry: Plugi
   return owner;
 }
 
-/** Record and resource keys resolve the same owner through adoption and failed registration. */
 export function getPluginInstanceOwner(
   instance: PluginInstanceResource,
 ): PluginInstanceOwner | undefined {
   return pluginInstanceState.records.get(instance);
 }
 
-/**
- * Checks the exact invocation authority currently carrying plugin runtime scope.
- *
- * A plugin ID is stable across replacement, so it cannot fence delayed work by
- * itself. The invocation token and instance lifecycle together identify the
- * still-admitted instance that may read prepared capability inputs.
- */
 export function hasCurrentPluginInstanceAuthority(pluginId: string): boolean {
   const current = pluginInstanceInvocation.getStore();
   // SAFETY: PluginInstance is the only producer of this private invocation scope.
@@ -146,25 +176,45 @@ export function hasCurrentPluginInstanceAuthority(pluginId: string): boolean {
   return (
     instance?.pluginId === pluginId &&
     instance.hasActiveCall &&
-    instance.acceptingCalls &&
     !instance.owner?.revoked &&
     !instance.lifecycle.signal.aborted
   );
 }
 
-/** Direct SDK registrars retain the same owner as registrations made through api. */
+export function captureCurrentPluginInstanceAuthority():
+  | { record: PluginRecord; assertCurrent: () => void }
+  | undefined {
+  // SAFETY: PluginInstance is the only producer of this private invocation scope.
+  const instance = pluginInstanceInvocation.getStore()?.instance as
+    | PluginInstanceHandle
+    | undefined;
+  const record = instance?.owner?.record;
+  if (!instance || !record) {
+    return undefined;
+  }
+  return {
+    record,
+    assertCurrent: () => {
+      if (
+        pluginInstanceInvocation.getStore()?.instance !== instance ||
+        !hasCurrentPluginInstanceAuthority(instance.pluginId)
+      ) {
+        throw new PluginInstanceUnavailableError(instance.pluginId);
+      }
+    },
+  };
+}
+
 export function wrapCurrentPluginInstance<T>(value: T, host?: (value: T) => T): T {
   const owner = pluginInstanceInvocation.getStore()?.instance;
   return owner ? owner.wrap(value) : host ? host(value) : value;
 }
 
-/** Teardown admission comes from the host owner, never a plugin method name. */
 export function runPluginCleanup<T>(value: object, run: () => T): T {
   const instance = pluginInstanceState.values.get(value);
   return instance ? instance.runCleanup(run) : run();
 }
 
-/** Named SDK slots share only within the exact managed plugin instance. */
 export function getPluginInstanceRuntimeSlot(
   key: string | symbol,
 ): { runtime: unknown } | undefined {
@@ -183,17 +233,12 @@ export function getPluginInstance(record: PluginRecord): PluginInstanceHandle | 
   return pluginInstanceState.records.get(record)?.instance;
 }
 
-/**
- * Digest of a live instance's captured plugin generation source. Core-bundled plugins load
- * host-owned modules and have none; `getPluginInstanceCodeIdentity` covers both.
- */
 export function getPluginInstanceSourceDigest(record: PluginRecord): string | undefined {
   return getPluginInstanceIncarnation(record)
     ? pluginInstanceState.records.get(record)?.instance?.sourceDigest
     : undefined;
 }
 
-/** Process-local exact-instance identity, preserved by adoption, never reconstructed on reload. */
 export function getPluginInstanceIncarnation(record: PluginRecord): string | undefined {
   const owner = pluginInstanceState.records.get(record);
   if (
@@ -207,12 +252,10 @@ export function getPluginInstanceIncarnation(record: PluginRecord): string | und
   return (owner.incarnationId ??= randomUUID());
 }
 
-/** Exact owner of a callable public view; never inferred from a plugin id or path. */
 export function getPluginValueInstance(value: object): PluginInstanceHandle | undefined {
   return pluginInstanceState.values.get(value);
 }
 
-/** Only a view's creating instance may restore the original passed back to it. */
 export function getPluginOriginalValue(
   value: object,
   instance: PluginInstanceHandle,
@@ -220,7 +263,6 @@ export function getPluginOriginalValue(
   return pluginInstanceState.values.getOriginal(value, instance);
 }
 
-/** The caller must have created this object; foreign plugin objects remain unmodified. */
 export function setPluginOriginalValue(
   value: object,
   original: object,
@@ -229,7 +271,6 @@ export function setPluginOriginalValue(
   pluginInstanceState.values.setOriginal(value, original, instance);
 }
 
-/** Host consumers retain the exact stream owner until their terminal work settles. */
 export function runPluginStreamConsumer<T>(stream: object, consume: () => T): T {
   const instance = getPluginValueInstance(stream);
   return instance ? instance.runConsumer(consume) : consume();

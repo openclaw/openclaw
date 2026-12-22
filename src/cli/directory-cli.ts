@@ -23,7 +23,9 @@ import { resolveMessageChannelSelection } from "../infra/outbound/channel-select
 import { commitConfigWithPendingPluginInstalls } from "../plugins/install-record-commit.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveCommandConfigWithSecrets } from "./command-config-resolution.js";
+import { formatCliCommand } from "./command-format.js";
 import { getScopedChannelsCommandSecretTargets } from "./command-secret-targets.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
 
@@ -56,7 +58,6 @@ function formatDirectoryScope(channelId: string, accountId: string): string {
   return `channel ${channel}, account ${account}`;
 }
 
-/** Register directory lookup commands and shared channel/account resolution. */
 export function registerDirectoryCli(program: Command) {
   const directory = program
     .command("directory")
@@ -113,15 +114,12 @@ export function registerDirectoryCli(program: Command) {
         })
       : null;
     if (resolvedExplicit?.configChanged || autoEnabled.changes.length > 0) {
-      // Commit install records and enablement before directory calls consume the new runtime.
       await commitConfigWithPendingPluginInstalls({
         sourceConfig: resolvedExplicit?.cfg ?? sourceConfig,
         baseHash: writeSnapshot.snapshot.hash,
         writeOptions: writeSnapshot.writeOptions,
       });
     }
-    // Config writes refresh the active runtime snapshot. Directory execution must use that
-    // prepared view, never the authored config that was just persisted.
     const runtimeConfig = await captureRuntimeConfigAsyncReader()();
     const selection = explicitChannel
       ? {
@@ -136,7 +134,13 @@ export function registerDirectoryCli(program: Command) {
     const selectedChannelId = selection.channel;
     const plugin = selection.plugin;
     if (!plugin) {
-      throw new Error(`Unsupported channel: ${String(selectedChannelId)}`);
+      if (explicitChannel && !selectedChannelId) {
+        const list = formatCliCommand("openclaw channels list --all --json");
+        throwExpectedCliError(
+          `Unknown channel "${sanitizeTerminalText(explicitChannel)}". Run \`${list}\` and use a key under "chat" as the --channel ID.`,
+        );
+      }
+      throwExpectedCliError(`Unsupported channel: ${String(selectedChannelId)}`);
     }
     const channelId = selectedChannelId ?? plugin.id;
     const accountId =
@@ -173,7 +177,7 @@ export function registerDirectoryCli(program: Command) {
     const limit = parseOptionalPositiveInteger(opts.limit ?? undefined, "--limit", ".") ?? null;
     const groupId = normalizeStringifiedOptionalString(opts.groupId) ?? "";
     if (action === "listGroupMembers" && !groupId) {
-      throw new Error("Missing --group-id");
+      throwExpectedCliError("Missing --group-id");
     }
     const resolved = await resolve(opts);
     if (!resolved) {
@@ -189,7 +193,7 @@ export function registerDirectoryCli(program: Command) {
             : (plugin.directory?.listGroupsLive ?? plugin.directory?.listGroups)
           )?.bind(undefined, { ...lookupOptions, query: opts.query ?? null });
     if (!lookup) {
-      throw new Error(`Channel ${channelId} does not support ${unsupported}`);
+      throwExpectedCliError(`Channel ${channelId} does not support ${unsupported}`);
     }
     const result = await lookup();
     if (opts.json) {
@@ -235,7 +239,7 @@ export function registerDirectoryCli(program: Command) {
         const { cfg, channelId, accountId, plugin } = resolved;
         const fn = plugin.directory?.self;
         if (!fn) {
-          throw new Error(`Channel ${channelId} does not support directory self`);
+          throwExpectedCliError(`Channel ${channelId} does not support directory self`);
         }
         const result = await fn({ cfg, accountId, runtime: defaultRuntime });
         if (!result) {

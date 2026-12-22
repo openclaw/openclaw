@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { getComposerTextarea, renderChatInto } from "./chat-view.test-helpers.ts";
+import {
+  resetTranscriptSession,
+  toggleTranscriptSearch,
+} from "./components/chat-thread-interactions.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -21,9 +25,13 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
+function waitForSearchFocus(container: HTMLElement) {
+  const selector = '.agent-chat__search-bar input[type="text"]';
+  return waitForSolid(() => expect(document.activeElement).toBe(container.querySelector(selector)));
+}
+
 function createPane() {
-  const container = createComposerContainer();
-  document.body.append(container);
+  const container = document.body.appendChild(createComposerContainer());
   const onClearReply = vi.fn();
   const onAbort = vi.fn();
   renderChatInto(container, {
@@ -43,7 +51,9 @@ function createPane() {
     );
   async function openSearch(query?: string, origin: HTMLElement = composer) {
     origin.focus();
-    origin.dispatchEvent(key("f", true));
+    origin.dispatchEvent(key("f", { ctrlKey: true }));
+    flush();
+    await vi.dynamicImportSettled();
     await waitForSolid(() => expect(document.activeElement).toBe(search()));
     if (query !== undefined) {
       search().value = query;
@@ -53,8 +63,8 @@ function createPane() {
   return { container, composer, search, openSearch, onClearReply, onAbort };
 }
 
-const key = (value: string, ctrlKey = false) =>
-  new KeyboardEvent("keydown", { key: value, ctrlKey, bubbles: true, cancelable: true });
+const key = (value: string, init: KeyboardEventInit = {}) =>
+  new KeyboardEvent("keydown", { key: value, ...init, bubbles: true, cancelable: true });
 const escape = () => key("Escape");
 
 it("returns to the composer when the shortcut origin has been removed", async () => {
@@ -80,7 +90,6 @@ it("closes from the search button after its tooltip and restores focus without c
   const tooltip = expectDefined(target.closest("openclaw-tooltip"), "search tooltip");
   await tooltip.updateComplete;
   expect(tooltip.hasAttribute("open")).toBe(true);
-  // Its focused tooltip owns the first Escape, before search receives it.
   target.dispatchEvent(escape());
   await Promise.resolve();
   expect(pane.search().value).toBe("unmatched query");
@@ -96,4 +105,93 @@ it("closes from the search button after its tooltip and restores focus without c
   expect(pane.onAbort).not.toHaveBeenCalled();
   await pane.openSearch();
   expect(pane.search().value).toBe("");
+});
+
+describe("per-pane chat presentation state", () => {
+  it("uses the platform search shortcut on MacIntel without consuming text navigation", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const container = document.body.appendChild(createComposerContainer());
+    try {
+      renderChatInto(container);
+      const composer = getComposerTextarea(container);
+      composer.focus();
+      for (const character of ["f", "а"]) {
+        const navigationEvent = key(character, { code: "KeyF", ctrlKey: true });
+        composer.dispatchEvent(navigationEvent);
+        expect(navigationEvent.defaultPrevented).toBe(false);
+        expect(container.querySelector(".agent-chat__search-bar")).toBeNull();
+        expect(document.activeElement).toBe(composer);
+        const event = key(character, { code: "KeyF", metaKey: true });
+
+        composer.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+        flush();
+        await vi.dynamicImportSettled();
+        await waitForSearchFocus(container);
+
+        const closeEvent = key(character, { code: "KeyF", metaKey: true });
+        document.activeElement?.dispatchEvent(closeEvent);
+        expect(closeEvent.defaultPrevented).toBe(true);
+        await waitForSolid(() => {
+          expect(document.activeElement).toBe(composer);
+          expect(container.querySelector(".agent-chat__search-bar")).toBeNull();
+        });
+        expect(getComposerTextarea(container)).toBe(composer);
+      }
+    } finally {
+      container.remove();
+    }
+  });
+
+  it("returns focus to the composer when the original target disappears", async () => {
+    const container = document.body.appendChild(createComposerContainer());
+    try {
+      renderChatInto(container);
+      const composer = getComposerTextarea(container);
+      const transientTarget = document.createElement("button");
+      const chat = container.querySelector<HTMLElement>(".chat");
+      if (!chat) {
+        throw new Error("expected chat section");
+      }
+      chat.append(transientTarget);
+      transientTarget.focus();
+
+      transientTarget.dispatchEvent(key("f", { code: "KeyF", ctrlKey: true }));
+      flush();
+      await vi.dynamicImportSettled();
+      await waitForSearchFocus(container);
+
+      transientTarget.remove();
+      document.activeElement?.dispatchEvent(key("f", { code: "KeyF", ctrlKey: true }));
+      await waitForSolid(() => expect(document.activeElement).toBe(composer));
+      expect(container.querySelector(".agent-chat__search-bar")).toBeNull();
+      expect(getComposerTextarea(container)).toBe(composer);
+    } finally {
+      container.remove();
+    }
+  });
+
+  it("keeps search state and resets scoped to its pane", async () => {
+    const paneA = createComposerContainer();
+    const paneB = createComposerContainer();
+    const selector = ".agent-chat__search-bar";
+    const renderPane = (container: HTMLElement, paneId: string) =>
+      renderChatInto(container, { paneId, draft: "", getDraft: () => "" });
+    const open = async (container: HTMLElement, paneId: string) => {
+      toggleTranscriptSearch(paneId);
+      renderPane(container, paneId);
+      await vi.dynamicImportSettled();
+    };
+    renderPane(paneA, "pane-a");
+    renderPane(paneB, "pane-b");
+    await open(paneA, "pane-a");
+    expect(paneA.querySelector(selector)).not.toBeNull();
+    expect(paneB.querySelector(selector)).toBeNull();
+    await open(paneB, "pane-b");
+    resetTranscriptSession("pane-a");
+    renderPane(paneA, "pane-a");
+    renderPane(paneB, "pane-b");
+    expect(paneA.querySelector(selector)).toBeNull();
+    expect(paneB.querySelector(selector)).not.toBeNull();
+  });
 });

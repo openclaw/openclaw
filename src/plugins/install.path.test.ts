@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, expect, it } from "vitest";
 import {
   requestDeferredPluginInstall,
-  resolvePluginInstallTransaction,
+  takePluginInstallTransaction,
 } from "./install-transaction.js";
 import type { PluginInstallArtifactConsentRequest } from "./install-types.js";
 import { installPluginFromPath, PLUGIN_INSTALL_ERROR_CODE } from "./install.js";
@@ -74,7 +74,7 @@ it.each(["directory", "archive"] as const)(
 
     expect(result.ok).toBe(true);
     expect(reviewed).toBe(true);
-    const transaction = resolvePluginInstallTransaction(result);
+    const transaction = takePluginInstallTransaction(result);
     expect(transaction).toBeDefined();
     expect(exists(extensionsDir, "symlink-plugin", "package.json")).toBe(true);
     await transaction!.rollback();
@@ -113,6 +113,26 @@ it.each(["native plugin", "bundle"] as const)(
     expect(exists(extensionsDir, pluginId)).toBe(false);
   },
 );
+
+it("keeps a local archive stored inside the plugin it updates", async () => {
+  const { pluginDir, extensionsDir } = setupNativePluginInstallFixture();
+  const targetDir = path.join(extensionsDir, "symlink-plugin");
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.writeFileSync(path.join(targetDir, "marker.txt"), "old");
+  const archivePath = await packToArchive({
+    pkgDir: pluginDir,
+    outDir: targetDir,
+    outName: "plugin.tgz",
+  });
+
+  const result = await installPluginFromPath({ path: archivePath, extensionsDir, mode: "update" });
+  expect(result).toMatchObject({
+    ok: false,
+    error: expect.stringContaining(`source ${archivePath} is inside the install directory`),
+  });
+  expect(exists(targetDir, "plugin.tgz")).toBe(true);
+  expect(fs.readFileSync(path.join(targetDir, "marker.txt"), "utf8")).toBe("old");
+});
 
 it("rejects managed plain file plugin installs through path install", async () => {
   const baseDir = suiteTempRootTracker.makeTempDir();

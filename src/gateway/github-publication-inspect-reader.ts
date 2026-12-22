@@ -1,5 +1,6 @@
 import type { GitHubPublicationExecutionRow } from "../state/github-publication-read.types.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 
 type RecordedPublication = {
   url: string;
@@ -13,40 +14,44 @@ type RecordedPublication = {
   >;
 };
 
-/** Inspection verifies recorded publications are public; other readers require linked identity. */
 export function captureOwnGitHubPullRequestReader(
-  profileId: string,
+  profileId: string | undefined,
   getHost: () => string,
   publication?: RecordedPublication,
+  assertOperatorWrite?: () => void,
 ) {
   const host = getHost();
-  const profile = captureResidentUserProfileAccess(profileId);
+  assertOperatorWrite?.();
+  if (!profileId && !assertOperatorWrite) {
+    throw new OperatorRefusalError("channel-unverified", { action: "inspect this PR" });
+  }
+  const profile = profileId ? captureResidentUserProfileAccess(profileId) : undefined;
   const accountIds = () => {
-    const facts = profile.readCurrentFacts();
-    // Enterprise identity comes from the catalog's proof-validated binding; a principal-shaped alias alone never qualifies.
+    const facts = profile?.readCurrentFacts();
     return host === "github.com"
-      ? [...(facts.githubAccountIds ?? [])]
-      : (facts.enterpriseGitHubAccounts ?? []).flatMap((account) =>
+      ? [...(facts?.githubAccountIds ?? [])]
+      : (facts?.enterpriseGitHubAccounts ?? []).flatMap((account) =>
           account.host === host ? [account.accountId] : [],
         );
   };
   const admittedIds = accountIds();
-  if (!admittedIds.length && !publication) {
-    throw new Error(
-      "Link a verified GitHub account on the configured host before inspecting your PR.",
-    );
+  if (!admittedIds.length && !publication && !assertOperatorWrite) {
+    throw new OperatorRefusalError("github-not-linked", { action: "inspect this PR" });
   }
   return {
     host,
     accountIds: admittedIds,
     publication,
+    operatorWrite: Boolean(assertOperatorWrite),
     identity: JSON.stringify([
+      Boolean(assertOperatorWrite),
       profileId,
       host,
       admittedIds.toSorted((a, b) => a - b),
       ...(publication ? [publication] : []),
     ]),
     assertCurrent: () => {
+      assertOperatorWrite?.();
       const currentIds = accountIds();
       if (getHost() !== host || !admittedIds.every((id) => currentIds.includes(id))) {
         throw new Error(

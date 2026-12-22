@@ -29,7 +29,6 @@ export async function openChatSidePanelType(page: Page | Locator, label: string)
     browser: { slot: "browser", action: "Toggle browser panel" },
     Desktop: { slot: "desktop", action: /^(Toggle desktop panel|Desktop)$/ },
     Files: { slot: "workspace", action: /^(Show session files|Collapse session workspace)$/ },
-    "Side chat": { slot: "companion", action: /^(Show side chat|Collapse side chat)$/ },
     Subagents: { slot: "subagents", action: "Subagents" },
     Terminal: { slot: "terminal", action: "Toggle terminal" },
   };
@@ -62,6 +61,19 @@ export async function dockChatSidePanel(
 ): Promise<void> {
   await selectChatLayoutAction(page, `Move side panel ${dock === "bottom" ? "below" : dock}`);
   await page.locator(`.sidebar-region--${dock}`).waitFor();
+}
+
+export async function waitForPanelGeometry(page: Page): Promise<void> {
+  await page.locator(".sidebar-region").evaluate(async (element) => {
+    const animations = element
+      .getAnimations({ subtree: true })
+      .filter(
+        (animation) =>
+          animation.playState === "running" &&
+          Number.isFinite(animation.effect?.getComputedTiming().endTime),
+      );
+    await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
+  });
 }
 
 export async function activateChatHeaderPanelAction(page: Page, label: string): Promise<void> {

@@ -2,6 +2,7 @@
 
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { describe, expect, it, vi } from "vitest";
+import { publishTranscriptScroll } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import {
   observeTranscript,
   cardPart,
@@ -27,7 +28,6 @@ function renderTranscriptCard(
   );
 }
 
-// Identify the approved CircleDashed glyph independently of the production icon registry.
 const pendingMarkerSelector = 'path[d="M10.1 2.182a10 10 0 0 1 3.8 0"]';
 
 const runWindow = { startedAt: RUN_STARTED_MS, endedAt: RUN_ENDED_MS };
@@ -130,7 +130,7 @@ describe("renderSessionProgressCard", () => {
             known: true,
             connected: true,
             children: { running: 1, queued: 1, waiting: 0, failed: 1 },
-            childError: "Review: Access denied",
+            childError: "Review: Access denied".padEnd(237, "x") + "🦞🦞",
           },
         },
         container,
@@ -138,14 +138,16 @@ describe("renderSessionProgressCard", () => {
       expect(container.querySelector('[role="status"]')?.textContent).toContain(
         "1 running · 1 queued · 1 failed",
       );
-      expect(container.querySelector('[role="status"]')?.textContent).toContain(
-        "Review: Access denied",
+      expect(query(container, ".session-progress-card__runtime-detail")?.textContent).toBe(
+        "Review: Access denied".padEnd(237, "x") + "🦞",
       );
       expect(container.querySelector('[data-error="true"]')).not.toBeNull();
       expect(container.querySelector("details")).toBe(details);
       expect(container.querySelectorAll(".session-progress-card__step")).toHaveLength(3);
       render({ ...input, runtime: { connected: false, hasActiveSubagentRun: true } }, container);
-      expect(container.querySelector('[role="status"]')?.textContent).toContain("Connection lost");
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        "Not connected to the Gateway. Activity may be out of date.",
+      );
       expect(container.querySelector(".session-run-spinner")).toBeNull();
       render({ ...input, runtime: { known: false } }, container);
       expect(container.querySelector('[role="status"]')?.textContent).toBe("Activity unavailable");
@@ -170,7 +172,6 @@ describe("renderSessionProgressCard", () => {
     expect(card?.getAttribute("aria-label")).toBe("1 of 3 completed");
     expect(query(card, "strong")?.textContent).toBe("Focused change");
     expect(query(card, "progress")?.getAttribute("value")).toBe("1");
-    expect(card?.querySelectorAll(".session-progress-card__count")).toHaveLength(0);
     const steps = card?.querySelectorAll(".session-progress-card__step") ?? [];
     expect(steps).toHaveLength(3);
     const expected = [
@@ -447,6 +448,20 @@ describe("renderSessionProgressCard", () => {
     previousTouches = [];
     expectOpen(card, true, 300);
     drag(0, 25);
+    expectOpen(card, false, 300);
+    replaceCard();
+    touch("touchstart", 0);
+    publishTranscriptScroll(transcript.thread, {
+      type: "offset",
+      delta: 0,
+      scrolling: false,
+      touching: true,
+      programmatic: true,
+    });
+    touch("touchmove", 160);
+    touch("touchend", 160);
+    expectOpen(card, true, 300);
+    drag(0, 160);
     expectOpen(card, false, 300);
     replaceCard();
     drag(0, 200);

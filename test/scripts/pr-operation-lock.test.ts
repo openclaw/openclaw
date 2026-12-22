@@ -25,11 +25,13 @@ import { delimiter, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { createVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
 import {
   collectUnusedDependencyCaches,
   withDependencyCacheLock,
 } from "../../scripts/pr-lib/cache-lifetime.mjs";
+import { bindGitInvocation } from "../../scripts/pr-lib/git-invocation.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import {
@@ -43,7 +45,7 @@ import { assertFixtureProcessGroupStopped } from "./exited-descendant-reaper.tes
 import { createMainRefreshFixture } from "./pr-main-refresh.test-support.js";
 import { createProcessGroupTimingPreload } from "./pr-operation-lock.test-support.js";
 import {
-  copyPrWrapperSources,
+  copyPrRoutingWrapperSources,
   createSettledPrCacheEntry,
   readPrCacheState,
   createIndependentPrFixtureEnv,
@@ -67,6 +69,7 @@ afterEach(async () => {
   }
 });
 const repoRoot = process.cwd();
+const fixtureBash = process.platform === "darwin" ? "/bin/bash" : "bash";
 const commonScript = join(repoRoot, "scripts/pr-lib/common.sh");
 const lockScript = join(repoRoot, "scripts/pr-lib/operation-lock.sh");
 const processGroupRunner = join(repoRoot, "scripts/pr-lib/process-group-runner.mjs");
@@ -105,8 +108,6 @@ function fixtureReceiptCommand(repoDir: string, record: string) {
   return `${shellQuote(process.execPath)} ${shellQuote(script)} ${shellQuote(record)}`;
 }
 
-// Receipts and process completion travel independently. The fixture writes its
-// record before reporting, so a late receipt must not make a completed event fail.
 function fixtureEventBeforeSettlement(record: string, operation: PromiseLike<unknown>) {
   const settled = Promise.resolve(operation).then(
     () => {
@@ -127,8 +128,6 @@ function waitForFixtureEvent(record: string, child: ChildProcess, signal: AbortS
   return withinTest(fixtureEventBeforeSettlement(record, childCompletion(child)), signal);
 }
 
-// Foreign groups have no ChildProcess owner after the launcher exits. Keep this
-// one observation loop under the test signal, never a competing wall-clock budget.
 async function waitForProcessGroupExit(pgid: number, signal: AbortSignal) {
   try {
     while (processGroupExists(pgid)) {
@@ -188,13 +187,11 @@ function createPrFixtureEnv(homeDir: string, path: string): NodeJS.ProcessEnv {
 
 function createTemplateRepo() {
   const dir = mkdtempSync(join(tmpdir(), "openclaw-pr-operation-lock-template-"));
-  // This shared template must not inherit the operator's Git hooks or identity.
   const options = { cwd: dir, env: createPrFixtureEnv(dir, process.env.PATH ?? "") };
   execFileSync("git", ["init", "-q", "-b", "main"], options);
   writeFileSync(join(dir, ".git/info/exclude"), ".local/\n");
   execFileSync("git", ["config", "user.name", "OpenClaw Test"], options);
   execFileSync("git", ["config", "user.email", "test@openclaw.invalid"], options);
-  // Copies retain these settings for later commands, not just template creation.
   for (const [key, value] of [
     ["core.hooksPath", "/dev/null"],
     ["commit.gpgSign", "false"],
@@ -224,7 +221,6 @@ function createRepo(nestedName?: string, tempRoot = tempDirs.make("openclaw-pr-o
   if (nestedName) {
     mkdirSync(dir);
   }
-  // Preserve per-test Git isolation without paying five setup processes per fixture.
   cpSync(templateRepo, dir, { recursive: true });
   return dir;
 }
@@ -248,12 +244,9 @@ function setSparseCheckout(repoDir: string) {
 function enterPrWorktree(repoDir: string, pr: number) {
   const result = runLockShell(repoDir, [
     "ensure_gh_api_auth() { return 0; }",
-    // The provisioner suite owns allocation/config/template proof. Keep these
-    // shell registration, branch-reset, and sparse checks on a real Git checkout.
     "provision_pr_worktree() {",
     '  command git -C "$1" worktree add -- "$1/.worktrees/pr-$2" "temp/pr-$2"',
     "}",
-    // Entry and cleanup still run under the real per-PR lock.
     `acquire_pr_operation_lock ${pr}`,
     "trap release_pr_operation_lock EXIT",
     `enter_worktree ${pr}`,
@@ -297,7 +290,11 @@ function writeOperationFixture(repoDir: string, name: string, commands: string[]
   const fixture = writeFixtureFile(
     repoDir,
     name,
-    ["#!/usr/bin/env bash", ...bashSource(repoDir), ...commands].join("\n"),
+    [
+      `#!${fixtureBash === "bash" ? "/usr/bin/env bash" : fixtureBash}`,
+      ...bashSource(repoDir),
+      ...commands,
+    ].join("\n"),
   );
   chmodSync(fixture, 0o755);
   return fixture;
@@ -342,14 +339,23 @@ function writeEscapedPipeHolderLauncher(repoDir: string, pidFile: string) {
   ]);
 }
 
-function installPrCliFixture(repoDir: string, env?: NodeJS.ProcessEnv) {
-  const wrapperSources = copyPrWrapperSources(repoDir);
+function fixtureGit(env: NodeJS.ProcessEnv = process.env) {
+  const selected = execFileSync("which", ["git"], { encoding: "utf8", env }).trim();
+  return bindGitInvocation(tempDirs.make("openclaw-pr-git-"), selected, env).executable;
+}
+
+function installPrCliFixture(repoDir: string, env: NodeJS.ProcessEnv = process.env) {
+  const wrapperSources = copyPrRoutingWrapperSources(repoDir);
+  expect(existsSync(join(repoDir, "src"))).toBe(false);
   const cli = join(repoDir, "scripts/pr");
   chmodSync(cli, 0o755);
   const binDir = join(repoDir, "isolated-bin");
   mkdirSync(binDir);
   for (const command of ["bash", "basename", "dirname", "git"]) {
-    const resolved = execFileSync("which", [command], { encoding: "utf8", env }).trim();
+    const resolved =
+      command === "git"
+        ? fixtureGit(env)
+        : execFileSync("which", [command], { encoding: "utf8", env }).trim();
     symlinkSync(resolved, join(binDir, command));
   }
   return { binDir, cli, wrapperSources };
@@ -366,6 +372,19 @@ function installRequiredPrCommandStubs(binDir: string) {
     );
     chmodSync(stub, 0o755);
   }
+}
+
+function installGcRgFixture(binDir: string) {
+  const rg = writeFixtureFile(binDir, "rg", [
+    "#!/usr/bin/env bash",
+    "set -euo pipefail",
+    'if [ "$#" -ne 4 ] || [ "$1" != "-n" ] || [ "$2" != "-i" ]; then',
+    '  echo "unexpected fixture rg call: $*" >&2',
+    "  exit 99",
+    "fi",
+    'exec grep -n -i -E -- "$3" "$4"',
+  ]);
+  chmodSync(rg, 0o755);
 }
 
 function commitPrCliFixture(repoDir: string, sources: string[]) {
@@ -390,13 +409,13 @@ async function runSupervisedFixture(
   fixture: string,
   options: SupervisedFixtureOptions,
 ) {
-  // Entry bookkeeping is fixture-owned, not an untracked checkout transition input.
   const entryDir = tempDirs.make("openclaw-pr-supervised-entry-");
   const anchorDir = options.materializedAnchor
     ? realpathSync(tempDirs.make("openclaw-pr-anchor-v3."))
     : undefined;
   if (anchorDir) {
-    copyPrWrapperSources(anchorDir);
+    copyPrRoutingWrapperSources(anchorDir);
+    expect(existsSync(join(anchorDir, "src"))).toBe(false);
   }
   const cacheBootstrap =
     options.dependencyEntry && anchorDir
@@ -468,7 +487,6 @@ async function runSupervisedFixture(
     await withinTest(childCompletion(controller, "close"), options.signal);
   } catch (error) {
     const failures: unknown[] = [error];
-    // The runner forwards termination even when its child has not acquired a lock.
     controller.kill("SIGTERM");
     try {
       const pgid = readProcessIdFile(groupFile);
@@ -506,7 +524,7 @@ function runLockShell(
   commands: string[],
   parentEnv: NodeJS.ProcessEnv = process.env,
 ) {
-  return spawnSync("bash", ["-c", [...bashSource(repoDir), ...commands].join("\n")], {
+  return spawnSync(fixtureBash, ["-c", [...bashSource(repoDir), ...commands].join("\n")], {
     cwd: repoDir,
     env: createIndependentPrFixtureEnv(parentEnv),
     detached: true,
@@ -578,8 +596,6 @@ function spawnHolder(repoDir: string, statusFile: string, pr = 42, trapTerm = tr
   return child;
 }
 
-// Cleanup may run after test abort; these orphan groups have no retained reaper.
-// Keep the existing bound until an independent owner can join their exact exits.
 async function waitForCleanup(predicate: () => boolean, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -751,8 +767,6 @@ function processGroupExists(pgid: number) {
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    // Fixtures never change identity. EPERM therefore means the original
-    // group exited and its numeric PGID now belongs to another user.
     if (code === "ESRCH" || code === "EPERM") {
       goneProcessGroups.add(pgid);
       return false;
@@ -804,6 +818,101 @@ describe("scripts/pr process-group platform guard", () => {
 
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 describePosix("scripts/pr per-PR operation lock", () => {
+  it.each([
+    { lookup: "canonical", status: 0 },
+    { lookup: "canonical", status: 1 },
+    { lookup: "git-common", status: 0 },
+    { lookup: "git-common", status: 1 },
+  ])(
+    "releases the real owner after $lookup lookup in an EXIT trap with status $status",
+    async ({ lookup, status }) => {
+      const repoDir = createRepo();
+      // Bash 5.1/5.2 bare return inside EXIT uses the pre-trap status, even
+      // in a nested root lookup. Use the real helpers rather than bashSource's override.
+      const child = spawnDetached(
+        fixtureBash,
+        [
+          "-c",
+          [
+            "set -eu",
+            'source "$1"',
+            'source "$2"',
+            'source "$3"',
+            "unset canonical_repo_root",
+            'script_parent_dir="$4"',
+            'if [ "$5" = canonical ]; then canonical_repo_root="$4"; fi',
+            "acquire_pr_operation_lock 42",
+            'trap \'operation_status=$?; actual_root=$(repo_root); actual_common=$(common_repo_root); printf "%s\\n%s\\n" "$actual_root" "$actual_common"; release_pr_operation_lock; exit "$operation_status"\' EXIT',
+            'exit "$6"',
+          ].join("\n"),
+          "root-exit-fixture",
+          worktreeScript,
+          lockScript,
+          commonScript,
+          repoDir,
+          lookup,
+          String(status),
+        ],
+        {
+          cwd: repoDir,
+          env: withNodeRuntimePath(createIndependentPrFixtureEnv(), resolveTestNodeExecPath()),
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout!.setEncoding("utf8");
+      child.stderr!.setEncoding("utf8");
+      child.stdout!.on("data", (chunk) => (stdout += chunk));
+      child.stderr!.on("data", (chunk) => (stderr += chunk));
+      try {
+        await childCompletion(child, "close");
+        expect(child.exitCode, stdout + stderr).toBe(status);
+        expect(child.signalCode).toBeNull();
+        expect(stderr).toBe("");
+        expect(stdout).toBe(`${repoDir}\n${repoDir}\n`);
+        expect(refExists(repoDir)).toBe(false);
+      } finally {
+        await cleanupChildren(child);
+      }
+    },
+  );
+
+  it.each(["repo_root", "common_repo_root"])(
+    "preserves %s output errors inside an EXIT trap",
+    (lookup) => {
+      const repoDir = createRepo();
+      const result = spawnSync(
+        fixtureBash,
+        [
+          "-c",
+          [
+            "set -eu",
+            'source "$1"',
+            'source "$2"',
+            'canonical_repo_root="$3"',
+            "trap 'exec 1>&-; if \"$4\"; then exit 97; fi' EXIT",
+            "exit 0",
+          ].join("\n"),
+          "root-output-fixture",
+          worktreeScript,
+          commonScript,
+          repoDir,
+          lookup,
+        ],
+        {
+          cwd: repoDir,
+          env: createIndependentPrFixtureEnv(),
+          encoding: "utf8",
+        },
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.signal).toBeNull();
+      expect(result.stdout).toBe("");
+      expect(result.stderr).not.toBe("");
+    },
+  );
+
   it("isolates independent fixtures from inherited maintainer bindings", () => {
     const repoDir = createRepo();
     const result = runLockShell(
@@ -848,7 +957,7 @@ describePosix("scripts/pr per-PR operation lock", () => {
     const target = refOid(repoDir, "HEAD");
     execFileSync("git", ["checkout", "--detach", head], { cwd: repoDir });
     const binDir = tempDirs.make("openclaw-pr-query-failure-");
-    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const realGit = fixtureGit();
     const proxy = writeFixtureFile(binDir, "git", [
       "#!/usr/bin/env bash",
       'args=("$@")',
@@ -980,35 +1089,49 @@ describePosix("scripts/pr per-PR operation lock", () => {
     expect(result.stdout.trim()).toBe(`1\t${successorOid}`);
     expect(result.stderr).toContain("owner changed during recovery");
   });
-  it("runs lock recovery without the normal PR toolchain", () => {
-    const repoDir = createRepo();
-    const inheritedAnchor = createRepo();
-    const { binDir, cli } = installPrCliFixture(repoDir);
-    const ownerOid = gitOutput(repoDir, ["rev-parse", "HEAD"]).trim();
-    execFileSync("git", ["update-ref", lockRef, ownerOid], { cwd: repoDir });
-    execFileSync("git", ["update-ref", lockRef, ownerOid], { cwd: inheritedAnchor });
-    const anchorRefs = gitOutput(inheritedAnchor, ["show-ref"]);
-    const result = spawnSync(
-      cli,
-      ["lock-recover", "42", ownerOid, "--confirmed-no-running-tools"],
-      {
-        cwd: repoDir,
-        encoding: "utf8",
-        env: {
-          ...createIndependentPrFixtureEnv({
-            ...process.env,
-            OPENCLAW_PR_ANCHOR_REPO_ROOT: inheritedAnchor,
-            OPENCLAW_PR_TOOLING_ROOT: inheritedAnchor,
-          }),
-          PATH: binDir,
+  it.each([false, true])(
+    "runs lock recovery without the normal PR toolchain (policy PATH: %s)",
+    (pathDependent) => {
+      const repoDir = createRepo();
+      const inheritedAnchor = createRepo();
+      const env = createIndependentPrFixtureEnv();
+      if (pathDependent) {
+        const policyDir = tempDirs.make("openclaw-pr-policy-discovery-");
+        symlinkSync(fixtureGit(env), join(policyDir, "fixture-git-backend"));
+        const policy = writeFixtureFile(policyDir, "git", [
+          "#!/bin/sh",
+          'exec fixture-git-backend "$@"',
+        ]);
+        chmodSync(policy, 0o755);
+        env.PATH = policyDir + delimiter + (env.PATH ?? "");
+      }
+      const { binDir, cli } = installPrCliFixture(repoDir, env);
+      const ownerOid = gitOutput(repoDir, ["rev-parse", "HEAD"]).trim();
+      execFileSync("git", ["update-ref", lockRef, ownerOid], { cwd: repoDir });
+      execFileSync("git", ["update-ref", lockRef, ownerOid], { cwd: inheritedAnchor });
+      const anchorRefs = gitOutput(inheritedAnchor, ["show-ref"]);
+      const result = spawnSync(
+        cli,
+        ["lock-recover", "42", ownerOid, "--confirmed-no-running-tools"],
+        {
+          cwd: repoDir,
+          encoding: "utf8",
+          env: {
+            ...createIndependentPrFixtureEnv({
+              ...env,
+              OPENCLAW_PR_ANCHOR_REPO_ROOT: inheritedAnchor,
+              OPENCLAW_PR_TOOLING_ROOT: inheritedAnchor,
+            }),
+            PATH: binDir,
+          },
         },
-      },
-    );
-    expect(gitOutput(inheritedAnchor, ["show-ref"])).toBe(anchorRefs);
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout.trim()).toBe("Recovered the stale operation lock for PR #42.");
-    expect(refExists(repoDir)).toBe(false);
-  });
+      );
+      expect(gitOutput(inheritedAnchor, ["show-ref"])).toBe(anchorRefs);
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(result.stdout.trim()).toBe("Recovered the stale operation lock for PR #42.");
+      expect(refExists(repoDir)).toBe(false);
+    },
+  );
   it("keeps selected policy Git for minimal recovery reads and exact-OID deletion", () => {
     const repoDir = createRepo();
     const { binDir, cli } = installPrCliFixture(repoDir);
@@ -1037,6 +1160,40 @@ describePosix("scripts/pr per-PR operation lock", () => {
     );
     expect(readFileSync(calls, "utf8")).toContain(`rev-parse --verify ${lockRef}`);
   });
+  it.each(["worktree-recovery-plan", "worktree-recover"])(
+    "rejects unsupported Git before locking for %s",
+    (command) => {
+      const repoDir = createRepo();
+      const { binDir, cli, wrapperSources } = installPrCliFixture(repoDir);
+      installRequiredPrCommandStubs(binDir);
+      commitPrCliFixture(repoDir, wrapperSources);
+      const selected = writeFixtureFile(repoDir, "old-git", [
+        "#!/bin/sh",
+        'if [ "$1" = "--no-lazy-fetch" ]; then echo "unknown option: --no-lazy-fetch" >&2; exit 129; fi',
+        `exec ${shellQuote(realpathSync(join(binDir, "git")))} "$@"`,
+      ]);
+      chmodSync(selected, 0o755);
+      const args = [command, "42", join(repoDir, "recovery-plan.json")];
+      if (command === "worktree-recover") {
+        args.push("--plan-sha256", "a".repeat(64), "--confirmed-operator-recovery");
+      }
+      const result = spawnSync(cli, args, {
+        cwd: repoDir,
+        encoding: "utf8",
+        env: {
+          ...createIndependentPrFixtureEnv(),
+          PATH: binDir + delimiter + (process.env.PATH ?? ""),
+          OPENCLAW_PR_GIT: selected,
+        },
+      });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toContain(
+        "Worktree recovery requires Git with --no-lazy-fetch support",
+      );
+      expect(refExists(repoDir), result.stderr).toBe(false);
+      expect(result.stderr).not.toContain("Retaining the operation lock");
+    },
+  );
   it("does not trust an ambient dedicated-process-group marker", () => {
     const repoDir = createRepo();
     const { binDir, cli, wrapperSources } = installPrCliFixture(repoDir);
@@ -1194,21 +1351,79 @@ exec ${shellQuote(mktemp)} "$@"
       expect(result.stderr).not.toContain("Retaining the operation lock");
     }
   });
+  it("reports removed GC worktrees when local branch cleanup is incomplete", () => {
+    const repoDir = createRepo();
+    const { binDir, cli, wrapperSources } = installPrCliFixture(repoDir);
+    installGcRgFixture(binDir);
+    commitPrCliFixture(repoDir, wrapperSources);
+    const git = (...args: string[]) => gitOutput(repoDir, args).trim();
+    const canonicalHead = git("rev-parse", "HEAD");
+    const origin = tempDirs.make("openclaw-pr-partial-cleanup-origin-");
+    git("init", "--bare", "-q", origin);
+    git("remote", "set-url", "origin", origin);
+    git("push", "-q", "origin", "HEAD:refs/heads/main");
+    const worktree = join(repoDir, ".worktrees", "pr-42");
+    git("worktree", "add", "-q", "-b", "temp/pr-42", worktree);
+    writeFileSync(join(worktree, "retained.txt"), "retained branch content\n");
+    git("-C", worktree, "add", "retained.txt");
+    git("-C", worktree, "commit", "-qm", "advance main");
+    const branchHead = git("-C", worktree, "rev-parse", "HEAD");
+    const admin = git("-C", worktree, "rev-parse", "--absolute-git-dir");
+    git("push", "-q", "origin", branchHead + ":refs/heads/main");
+    git("fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main");
+    for (const branch of ["pr-42", "pr-42-prep"]) {
+      git("branch", branch, branchHead);
+    }
+    const gh = writeFixtureFile(binDir, "gh", [
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      'case "$*" in',
+      '  "auth token") exit 1 ;;',
+      '  "browse") printf "https://github.com/fixture/repo\\n" ;;',
+      '  "api --hostname github.com repos/fixture/repo/pulls/42 -H Cache-Control: max-age=0")',
+      `    jq -cn --arg head '${branchHead}' '{number:42,html_url:"https://github.com/fixture/repo/pull/42",state:"closed",draft:false,merged_at:"2026-09-18T00:00:00Z",base:{ref:"main",sha:$head,repo:{id:123,node_id:"fixture-repo",full_name:"fixture/repo",html_url:"https://github.com/fixture/repo"}},head:{ref:"",sha:$head,repo:{id:123,node_id:"fixture-repo",name:"repo",full_name:"fixture/repo",html_url:"https://github.com/fixture/repo",owner:{login:"fixture"}}}}' ;;`,
+      '  *) echo "unexpected fixture gh call: $*" >&2; exit 99 ;;',
+      "esac",
+    ]);
+    chmodSync(gh, 0o755);
+    const result = spawnSync(cli, ["gc", "--pr", "42"], {
+      cwd: repoDir,
+      encoding: "utf8",
+      timeout: 120_000,
+      env: {
+        ...createIndependentPrFixtureEnv(),
+        HOME: repoDir,
+        OPENCLAW_GH_BIN: gh,
+        GH_REPO: "fixture/repo",
+        PATH: binDir + delimiter + (process.env.PATH ?? ""),
+        TMPDIR: tempDirs.make("openclaw-pr-partial-cleanup-tmp-"),
+      },
+    });
+    const output = result.stdout + "\n" + result.stderr;
+    expect(result.error, output).toBeUndefined();
+    expect(result.status, output).toBe(1);
+    expect(existsSync(worktree), output).toBe(false);
+    expect(existsSync(admin), output).toBe(false);
+    expect(git("worktree", "list", "--porcelain")).not.toContain(worktree);
+    expect(git("rev-parse", "HEAD")).toBe(canonicalHead);
+    expect(git("rev-parse", "origin/main")).toBe(branchHead);
+    for (const branch of ["temp/pr-42", "pr-42", "pr-42-prep"]) {
+      expect(git("rev-parse", branch)).toBe(branchHead);
+    }
+    expect(refExists(repoDir)).toBe(false);
+    expect(result.stdout).toContain(
+      "removed .worktrees/pr-42 (PR #42 state=MERGED); local branch cleanup incomplete",
+    );
+    expect(result.stdout).not.toContain("No merged/closed PR worktrees removed.");
+    expect(result.stdout).not.toContain("skipping .worktrees/pr-42");
+  });
+
   it.each([false, true])(
     "cleans linked GC worktrees before exact-owner release (failure=%s)",
     (failure) => {
       const repoDir = createRepo();
       const { binDir, wrapperSources } = installPrCliFixture(repoDir);
-      const rg = writeFixtureFile(binDir, "rg", [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        'if [ "$#" -ne 4 ] || [ "$1" != "-n" ] || [ "$2" != "-i" ]; then',
-        '  echo "unexpected fixture rg call: $*" >&2',
-        "  exit 99",
-        "fi",
-        'exec grep -n -i -E -- "$3" "$4"',
-      ]);
-      chmodSync(rg, 0o755);
+      installGcRgFixture(binDir);
       linkPrWrapperDependencies(repoDir);
       const git = (...args: string[]) => gitOutput(repoDir, args).trim();
       const lifecycle = join(repoDir, "lifecycle.log");
@@ -1232,7 +1447,6 @@ exec ${shellQuote(mktemp)} "$@"
         }
         return { pr, path, admin: git("-C", path, "rev-parse", "--absolute-git-dir") };
       });
-      // The linked wrapper must remain selected after its own source directory is removed.
       const fixtureWorktreeScript = join(repoDir, "scripts/pr-lib/worktree.sh");
       writeFileSync(
         fixtureWorktreeScript,
@@ -1413,7 +1627,7 @@ exec ${shellQuote(mktemp)} "$@"
     const queryExited = join(binDir, "query-exited");
     const validatorStarted = join(binDir, "validator-started");
     const validatorExited = join(binDir, "validator-exited");
-    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const realGit = fixtureGit();
     const proxy = writeFixtureFile(binDir, "git", [
       "#!/usr/bin/env bash",
       'args=("$@")',
@@ -1632,7 +1846,6 @@ exec ${shellQuote(mktemp)} "$@"
           "acquire_pr_operation_lock 42",
           "begin_pr_operation_validation_phase",
           "mark_pr_operation_side_effects_started",
-          // A forged phase notification cannot reopen the validation release window.
           "notify_pr_operation_phase validation-started",
           `node '${launcherScript}'`,
           "exit 1",
@@ -1837,7 +2050,6 @@ exec ${shellQuote(mktemp)} "$@"
         .split("\n")
         .filter((line) => line === currentHeader || line === historicalHeader);
       expect(headers).toHaveLength(1);
-      // Drain completion does not promise that the OS has reaped its zombie row.
       expect(result.stderr.includes("process group appears empty at report time")).toBe(
         headers[0] === historicalHeader,
       );
@@ -2006,7 +2218,6 @@ exec ${shellQuote(mktemp)} "$@"
         /operation lifetime did not drain|after drain deadline|process-group state became indeterminate|Unable to signal scripts\/pr process group/u,
       );
       assertFixtureProcessGroupStopped(pgid!);
-      // The joined fixture is stopped; retire its PGID before cleanup can signal a reused ID.
       goneProcessGroups.add(pgid!);
       expect(refOid(repoDir)).toBe(ownerOid);
       recoverOperationLock(repoDir, ownerOid);
@@ -2048,8 +2259,6 @@ exec ${shellQuote(mktemp)} "$@"
       const controller = observeChild(
         spawn(process.execPath, [processGroupRunner, repoDir, fixture], {
           cwd: repoDir,
-          // The test deliberately kills the relay before its managed claim can release.
-          // Only this fixture's independent group census may dispose its retained inputs.
           env: { ...createIndependentPrFixtureEnv(), TMPDIR: repoDir, TMP: repoDir, TEMP: repoDir },
           stdio: "ignore",
         }),
@@ -2081,8 +2290,6 @@ exec ${shellQuote(mktemp)} "$@"
           try {
             await cleanupController(repoDir, controller);
           } finally {
-            // Fence the PID producer before rereading after a failed observation.
-            // A pending claim without a recorded child remains unverified.
             const recordedPgid = nestedPgid ?? readProcessIdFile(nestedPidFile);
             if (recordedPgid) {
               await cleanupProcessGroup(recordedPgid);
@@ -2135,8 +2342,6 @@ exec ${shellQuote(mktemp)} "$@"
     const worktreeDir = join(repoDir, ".worktrees", "pr-42");
     mkdirSync(dirname(worktreeDir), { recursive: true });
     gitOutput(repoDir, ["worktree", "add", "-q", "-b", "pr-42", worktreeDir]);
-    // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun newline-path fix ships.
-    // TODO(bun): realpathSync reports ENOENT for an existing path containing a newline.
     const canonicalWorktreeDir = process.versions.bun
       ? realpathSpecialFixtureWithNode(worktreeDir)
       : realpathSync(worktreeDir);
@@ -2149,8 +2354,6 @@ exec ${shellQuote(mktemp)} "$@"
     ]);
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("removed .worktrees/pr-42");
-    // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun newline-path fix ships.
-    // TODO(bun): existsSync can throw ENOENT for a missing path containing a newline.
     let worktreeExists = false;
     try {
       worktreeExists = existsSync(worktreeDir);
@@ -2244,7 +2447,6 @@ exec ${shellQuote(mktemp)} "$@"
         '  if [ "${1:-} ${2:-}" = "worktree list" ]; then',
         '    case " ${FUNCNAME[*]} " in',
         '      *" worktree_path_for_branch "*)',
-        // A successful but stale listing must still face Git's checked-out guard.
         ...(code === 0
           ? ["        printf 'worktree %s\\0branch refs/heads/main\\0\\0' \"$PWD\""]
           : []),
@@ -2361,7 +2563,7 @@ exec ${shellQuote(mktemp)} "$@"
     expect(readFileSync(join(sibling, "marker"), "utf8")).toBe("preserve sibling\n");
     expect(readFileSync(join(siblingAdmin, "gitdir"))).toEqual(siblingBacklink);
   });
-  it("preserves native remove failure after partial deletion", () => {
+  it("preserves branches when completed native removal reports failure", () => {
     const repoDir = createRepo();
     const worktreeDir = join(repoDir, ".worktrees", "pr-42");
     mkdirSync(dirname(worktreeDir), { recursive: true });

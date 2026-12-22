@@ -35,6 +35,8 @@ import type {
   RepositoryWorkspaceBase,
   RepositoryWorkspaceCheckpoint,
   RepositoryWorkspaceCreate,
+  RepositoryWorkspaceDiskBinding,
+  RepositoryWorkspaceDiskRetirement,
   RepositoryWorkspaceMutationResult,
   RepositoryWorkspaceOwner,
   SessionRepositoryWorkspaceRecord,
@@ -66,7 +68,6 @@ function isMutationResult(value: unknown): value is RepositoryWorkspaceMutationR
   );
 }
 
-/** Deletion preparation must not reopen the shared database on the caller thread. */
 export async function findSessionRepositoryWorkspaces(
   owners: readonly RepositoryWorkspaceOwner[],
   options: { path: string; env?: NodeJS.ProcessEnv },
@@ -140,7 +141,6 @@ export function createSessionRepositoryWorkspaceStore(
             ) {
               throw new Error("Repository workspace cleanup has no committed source");
             }
-            // The committed delete owns this retained tail; closing fresh reads must join it.
             assertExistingDatabaseIdentity(databasePath, cleanupSourceIdentity);
             await afterCommit();
             finalized = true;
@@ -205,7 +205,6 @@ export function createSessionRepositoryWorkspaceStore(
                 try {
                   captured.admission.assertCurrent();
                 } catch {
-                  // A retired source cannot publish into its replacement, or erase a committed result.
                   return;
                 }
                 sessionChanges.emit(prepared.owner);
@@ -217,7 +216,6 @@ export function createSessionRepositoryWorkspaceStore(
         },
       );
     } catch (error) {
-      // A settled native commit owns its result even if the ordinary reply was lost.
       if (
         finalized &&
         prepared &&
@@ -268,8 +266,8 @@ export function createSessionRepositoryWorkspaceStore(
           ? withArtifactPreservingStateReads(async () => {
               const reply = await executeExistingOpenClawStateRead(
                 { path: databasePath, env },
-                { type: "sessionRepositoryWorkspaces.find", owners: [read.owner] },
-                { current: true, context: captured },
+                { type: "sessionRepositoryWorkspaces.find", owners: [{ ...read.owner }] },
+                { current: true, context: captured, preferIndependentWarmRead: true },
               );
               return reply?.workspaces.find((workspace) => workspace.workspaceId === workspaceId);
             })
@@ -290,6 +288,7 @@ export function createSessionRepositoryWorkspaceStore(
               url: input.url,
               requestedRef: input.requestedRef,
               runSetupScript: input.runSetupScript,
+              branchPrefix: input.branchPrefix,
               branch: input.branch,
             },
           },
@@ -311,6 +310,27 @@ export function createSessionRepositoryWorkspaceStore(
           },
           input.assertCurrent,
         ),
+      );
+    },
+    async bindDisk(input: Guarded<RepositoryWorkspaceDiskBinding>) {
+      return requireWorkspace(
+        await mutate(
+          {
+            type: "repositoryWorkspaces.bindDisk",
+            input: {
+              workspaceId: input.workspaceId,
+              expectedRevision: input.expectedRevision,
+              diskAuthority: input.diskAuthority,
+            },
+          },
+          input.assertCurrent,
+        ),
+      );
+    },
+    async retireDisk(input: Guarded<RepositoryWorkspaceDiskRetirement>) {
+      const { assertCurrent, ...request } = input;
+      return requireWorkspace(
+        await mutate({ type: "repositoryWorkspaces.retireDisk", input: request }, assertCurrent),
       );
     },
     async acceptCheckpoint(input: Guarded<RepositoryWorkspaceCheckpoint>) {
@@ -344,7 +364,6 @@ export function createSessionRepositoryWorkspaceStore(
         input.assertCurrent,
         {
           sessionEntryCurrent: input.sessionEntryCurrent,
-          // The row disappears first: an interrupted cleanup leaves only unowned artifacts.
           afterCommit: () => fs.rm(root, { recursive: true, force: true }),
         },
       );
@@ -356,7 +375,6 @@ export type SessionRepositoryWorkspaceStore = ReturnType<
   typeof createSessionRepositoryWorkspaceStore
 >;
 
-/** Resolve on use so loading admission code does not open shared state. */
 export function getSessionRepositoryWorkspaceStore(): SessionRepositoryWorkspaceStore {
   return createSessionRepositoryWorkspaceStore();
 }

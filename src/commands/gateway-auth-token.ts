@@ -1,25 +1,26 @@
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import { readConfigFileSnapshot } from "../config/config.js";
+import { createConfigReadError, isConfigReadFailure } from "../config/io.invalid-config.js";
 import { assertExplicitGatewayAuthModeWhenBothConfigured } from "../gateway/auth-mode-policy.js";
 import { resolveGatewayAuth } from "../gateway/auth.js";
 import { assertGatewayAuthNotKnownWeak } from "../gateway/known-weak-gateway-secrets.js";
 import { defaultRuntime, type OutputRuntimeEnv } from "../runtime.js";
 
-/** Reveal the configured shared Gateway token only to an explicitly interactive operator. */
 export async function gatewayAuthTokenCommand(
   runtime: OutputRuntimeEnv = defaultRuntime,
 ): Promise<void> {
-  // Keep bearer credentials out of pipes and captured command logs. Operators must
-  // explicitly own both sides of the terminal before the token reaches stdout.
   if (!isTerminalInteractive()) {
     throw new Error(
       "Refusing to print the Gateway token outside an interactive terminal. Run `openclaw gateway auth-token --show` directly in a terminal on the Gateway host.",
     );
   }
 
-  const snapshot = await readConfigFileSnapshot();
+  const snapshot = await readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
   if (!snapshot.valid) {
+    if (isConfigReadFailure(snapshot)) {
+      throw createConfigReadError(snapshot);
+    }
     throw new Error("Gateway config is invalid. Run `openclaw doctor --fix`, then try again.");
   }
 

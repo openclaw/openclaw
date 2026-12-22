@@ -1,4 +1,4 @@
-// Config publication stages candidates before consuming recovery history.
+import { randomUUID } from "node:crypto";
 import type fs from "node:fs";
 import path from "node:path";
 import { tempFile } from "@openclaw/fs-safe/advanced";
@@ -9,7 +9,6 @@ import { createConfigWriteAuthorityGuard } from "./write-authority.js";
 
 export const CONFIG_BACKUP_COUNT = 5;
 
-/** Prepare backup bytes without blocking unrelated Gateway requests. */
 export async function prepareConfigFileWrite(
   params: {
     configPath: string;
@@ -20,8 +19,7 @@ export async function prepareConfigFileWrite(
     assertCurrent?: () => void;
     destinationHardlinks?: "reject";
     durable?: boolean;
-    dirMode?: number;
-  } & Pick<ReplaceFileAtomicSyncOptions, "assertBeforeMutation" | "onDestinationState">,
+  } & Pick<ReplaceFileAtomicSyncOptions, "assertBeforeMutation" | "onDestinationState" | "dirMode">,
 ) {
   const { configPath, fsModule } = params;
   const assertCurrent = createConfigWriteAuthorityGuard(params.assertCurrent);
@@ -38,11 +36,10 @@ export async function prepareConfigFileWrite(
       params.warn?.(
         "Config backup rotation failed; the config write is continuing without a guaranteed current backup. Before making further config changes, create and verify a backup with `openclaw backup create --verify`.",
       );
-    } catch {
-      // Logging must not turn best-effort backup maintenance into a failed config write.
-    }
+    } catch {}
   };
   assertCurrent?.();
+  assertBeforeMutation();
   let backup: Awaited<ReturnType<typeof tempFile>> | undefined;
   try {
     if (params.previousRaw !== null) {
@@ -72,7 +69,6 @@ export async function prepareConfigFileWrite(
       );
     }
     backup = undefined;
-    // Backup creation remains best effort; failed preparation never consumes history.
     assertCurrent?.();
     warnBackupRotationFailure();
   }
@@ -81,6 +77,7 @@ export async function prepareConfigFileWrite(
       return replaceFileAtomicSync({
         filePath: configPath,
         content: params.content,
+        allowDrvfsRenameRecovery: true,
         dirMode: params.dirMode ?? 0o700,
         mode: 0o600,
         copyFallbackOnPermissionError: true,
@@ -206,20 +203,16 @@ interface PreUpdateSnapshotFs {
   writeFile: (
     path: string,
     content: string,
-    options: { encoding: "utf-8"; mode: number; flag: "w" },
+    options: { encoding: "utf-8"; mode: number; flag: "wx" },
   ) => Promise<void>;
+  rename: (from: string, to: string) => Promise<void>;
+  rm: (path: string) => Promise<void>;
   readFile: (path: string, encoding: "utf-8") => Promise<string>;
   existsSync: (path: string) => boolean;
 }
 
 const preUpdateConfigSnapshotsWritten = new Set<string>();
 
-/**
- * Captures the first on-disk config state for an update attempt.
- *
- * The snapshot is outside the rotating `.bak` ring so repeated writes during
- * one process keep an operator-visible rollback point for the original file.
- */
 export async function createPreUpdateConfigSnapshot(params: {
   configPath: string;
   fs: PreUpdateSnapshotFs;
@@ -231,18 +224,21 @@ export async function createPreUpdateConfigSnapshot(params: {
   if (preUpdateConfigSnapshotsWritten.has(snapshotKey)) {
     return;
   }
-  // Mark before I/O so concurrent callers coalesce onto the in-flight snapshot attempt.
   preUpdateConfigSnapshotsWritten.add(snapshotKey);
   const snapshotPath = `${params.configPath}.pre-update`;
+  const tempPath = `${snapshotPath}.${randomUUID()}.tmp`;
   try {
     const content = await params.fs.readFile(params.configPath, "utf-8");
-    await params.fs.writeFile(snapshotPath, content, {
+    await params.fs.writeFile(tempPath, content, {
       encoding: "utf-8",
       mode: 0o600,
-      flag: "w",
+      flag: "wx",
     });
+    await params.fs.rename(tempPath, snapshotPath);
   } catch {
-    // Best-effort: let the update continue, but allow its later snapshot pass to retry.
+    try {
+      await params.fs.rm(tempPath);
+    } catch {}
     preUpdateConfigSnapshotsWritten.delete(snapshotKey);
   }
 }

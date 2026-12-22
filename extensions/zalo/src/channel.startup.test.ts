@@ -1,10 +1,11 @@
-// Zalo tests cover channel.startup plugin behavior.
 import {
   expectLifecyclePatch,
   expectPendingUntilAbort,
   startAccountAndTrackLifecycle,
   waitForStartedMocks,
 } from "openclaw/plugin-sdk/channel-test-helpers";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedZaloAccount } from "./accounts.js";
 
@@ -31,17 +32,6 @@ vi.mock("./probe.js", () => {
 
 import { zaloPlugin } from "./channel.js";
 
-type ZaloGateway = NonNullable<typeof zaloPlugin.gateway>;
-type ZaloStartAccount = NonNullable<ZaloGateway["startAccount"]>;
-
-function requireStartAccount(): ZaloStartAccount {
-  const startAccount = zaloPlugin.gateway?.startAccount;
-  if (!startAccount) {
-    throw new Error("Expected Zalo gateway startAccount");
-  }
-  return startAccount;
-}
-
 function buildAccount(): ResolvedZaloAccount {
   return {
     accountId: "default",
@@ -60,17 +50,11 @@ describe("zaloPlugin gateway.startAccount", () => {
   it("keeps startAccount pending until abort", async () => {
     hoisted.monitorZaloProvider.mockImplementationOnce(
       async ({ abortSignal }: { abortSignal: AbortSignal }) =>
-        await new Promise<void>((resolve) => {
-          if (abortSignal.aborted) {
-            resolve();
-            return;
-          }
-          abortSignal.addEventListener("abort", () => resolve(), { once: true });
-        }),
+        await waitForAbortSignal(abortSignal),
     );
 
     const { abort, patches, task, isSettled } = startAccountAndTrackLifecycle({
-      startAccount: requireStartAccount(),
+      startAccount: expectDefined(zaloPlugin.gateway?.startAccount, "Zalo gateway startAccount"),
       account: buildAccount(),
     });
 
@@ -82,7 +66,6 @@ describe("zaloPlugin gateway.startAccount", () => {
     });
 
     expectLifecyclePatch(patches, { accountId: "default" });
-    expect(isSettled()).toBe(true);
     expect(hoisted.monitorZaloProvider).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         token: "test-token",

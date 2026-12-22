@@ -20,6 +20,23 @@ const PAUSED: &str = "The Gateway is paused. Start it before choosing Use bundle
 const UPGRADE: &str = "Update the installed OpenClaw CLI before selecting the bundled runtime; this CLI cannot verify the current runtime pin and service definition.";
 const UNHEALTHY: &str = "The Gateway did not become healthy on the bundled runtime.";
 
+enum ActivationError {
+    ContainerRefused(String),
+    Failed(String),
+}
+
+impl From<String> for ActivationError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&'static str> for ActivationError {
+    fn from(error: &'static str) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct BundledRuntime {
     // Existing managed launcher markers persist this key; keep them readable on upgrade.
@@ -338,9 +355,31 @@ pub(crate) fn fresh(
     is_current: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let launcher = read_launcher(cli)?;
+    let terminal_cli = cli;
     let selected_cli = select_cli(cli, runtime)?;
     let cli = &selected_cli;
     validate_runtime(runtime)?;
+    // Expose only a qualified app-owned Gateway CLI, before any baseline or service mutation.
+    if let Some(launcher) = launcher.as_ref().filter(|file| {
+        file.selection
+            .as_ref()
+            .is_some_and(|selection| selection.purpose == Purpose::Gateway)
+    }) {
+        check_current(is_current)?;
+        // Qualify the current launcher, not a pending runtime switch.
+        let mut command = terminal_cli
+            .command(["setup", "--terminal-path"])
+            .map_err(|error| error.to_string())?;
+        command.arg(&launcher.path);
+        // command() prepends the managed bin for app use. Terminal selection must see the
+        // original parent PATH instead, including Windows case-insensitive key handling.
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        } else {
+            command.env_remove("PATH");
+        }
+        checked_output(command, "CLI installed, but terminal PATH setup")?;
+    }
     let observed = inspect(cli)?;
     if !observed.absent() {
         return Err(CHANGED.into());
@@ -434,16 +473,21 @@ fn perform(
             thread::sleep(Duration::from_secs(2));
         }
     });
-    result.map_err(|error| {
-        let recovery = if fresh {
-            "To install with Node manually"
-        } else {
-            "To select the previous runtime manually"
-        };
-        format!(
-            "Bundled runtime activation failed: {error}\nNo automatic rollback was performed. {recovery}, run:\n{}",
-            confirmed.previous_runtime_command()
-        )
+    result.map_err(|error| match error {
+        ActivationError::ContainerRefused(guidance) => {
+            format!("Bundled runtime activation failed: {guidance}")
+        }
+        ActivationError::Failed(error) => {
+            let recovery = if fresh {
+                "To install with Node manually"
+            } else {
+                "To select the previous runtime manually"
+            };
+            format!(
+                "Bundled runtime activation failed: {error}\nNo automatic rollback was performed. {recovery}, run:\n{}",
+                confirmed.previous_runtime_command()
+            )
+        }
     })
 }
 
@@ -521,7 +565,7 @@ fn install(
     cli: &OpenClawCli,
     runtime: &BundledRuntime,
     confirmed: &Observation,
-) -> Result<(), String> {
+) -> Result<(), ActivationError> {
     let mut command = cli
         .command([
             "gateway",
@@ -555,13 +599,36 @@ fn install(
     }) {
         command.arg("--allow-unconfigured");
     }
-    let output = checked_output(command, "Gateway runtime installation")?;
+    let output = run_output(command, "Gateway runtime installation")?;
+    if let Some(guidance) = container_refusal(&output.stdout) {
+        return Err(ActivationError::ContainerRefused(guidance));
+    }
+    let output = require_success(output, "Gateway runtime installation")?;
     let result: Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| "Gateway install returned invalid JSON.")?;
     if result.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err("Gateway runtime installation did not succeed.".into());
     }
     Ok(())
+}
+
+fn container_refusal(stdout: &[u8]) -> Option<String> {
+    let result: Value = serde_json::from_slice(stdout).ok()?;
+    if result.get("ok").and_then(Value::as_bool) == Some(true)
+        || result.get("result").and_then(Value::as_str) != Some("container-shares-host-manager")
+    {
+        return None;
+    }
+    let mut lines = vec![result.get("error")?.as_str()?];
+    lines.extend(
+        result
+            .get("hints")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    Some(lines.join("\n"))
 }
 
 fn capture(cli: &OpenClawCli, probe: bool) -> Result<Observation, String> {
@@ -580,11 +647,18 @@ fn capture(cli: &OpenClawCli, probe: bool) -> Result<Observation, String> {
     Ok(Observation(state))
 }
 
-fn checked_output(mut command: Command, label: &str) -> Result<Output, String> {
+fn checked_output(command: Command, label: &str) -> Result<Output, String> {
+    require_success(run_output(command, label)?, label)
+}
+
+fn run_output(mut command: Command, label: &str) -> Result<Output, String> {
     command.stdin(std::process::Stdio::null());
-    let output = command
+    command
         .output()
-        .map_err(|error| format!("{label} could not start: {error}"))?;
+        .map_err(|error| format!("{label} could not start: {error}"))
+}
+
+fn require_success(output: Output, label: &str) -> Result<Output, String> {
     if output.status.success() {
         return Ok(output);
     }

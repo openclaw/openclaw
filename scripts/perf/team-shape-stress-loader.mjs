@@ -1,17 +1,30 @@
-// Load erasable TypeScript instrumentation without transforming built Gateway code.
-// This must be the first loader; package imports use the measured build's exports.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isMainThread } from "node:worker_threads";
+import { transformSync } from "esbuild";
 
-// Node strips types; only source instrumentation needs .js-to-.ts resolution.
 const sourceRoots = [
   new URL("../../src/", import.meta.url).href,
   new URL("../", import.meta.url).href,
 ];
 registerHooks({
+  load(url, context, nextLoad) {
+    if (!url.endsWith(".ts") || !sourceRoots.some((root) => url.startsWith(root))) {
+      return nextLoad(url, context);
+    }
+    return {
+      format: "module",
+      source: transformSync(readFileSync(new URL(url), "utf8"), {
+        loader: "ts",
+        format: "esm",
+        target: "esnext",
+        sourcefile: url,
+      }).code,
+      shortCircuit: true,
+    };
+  },
   resolve(specifier, context, nextResolve) {
     try {
       return nextResolve(specifier, context);
@@ -30,7 +43,6 @@ registerHooks({
 });
 
 if (isMainThread) {
-  // Diagnostic allocation passes only: count owner work without changing production exports.
   if (process.env.OPENCLAW_BENCH_OPERATOR_MODEL_POLICY_COUNTS === "1") {
     const key = "openclaw.benchmark.operator-model-policy";
     const names = [
@@ -56,7 +68,7 @@ if (isMainThread) {
             ? result.source
             : new TextDecoder().decode(result.source);
         for (const name of names) {
-          const declaration = new RegExp(`function ${name}\\([^)]*\\) \\{`);
+          const declaration = new RegExp(`function ${name}\\([^)]*\\)\\s*\\{`);
           if (declaration.test(source)) {
             installed.add(name);
             source = source.replace(
@@ -105,8 +117,6 @@ if (isMainThread) {
       if (!context.parentURL?.startsWith(instrumentationSource) || !packages.has(packageName)) {
         return nextResolve(specifier, context);
       }
-      // Worker telemetry imports source instrumentation. Its internal workspace
-      // dependencies still use the measured build's compiled package exports.
       const buildRoot = path.dirname(path.dirname(path.resolve(process.argv[1])));
       const resolve = createRequire(
         path.join(buildRoot, "packages", packageName.slice("@openclaw/".length), "package.json"),

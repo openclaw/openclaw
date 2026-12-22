@@ -9,16 +9,24 @@ read_when:
 # SubQ
 
 The `subq` plugin connects the optional [decision model role](/concepts/decision-models)
-to **SubQ Snap**, a hosted model for Boolean judgments, choices, and rubric scores.
-It appears in the **Decision** picker, not the conversational model picker. It does
-not replace your chat model or provide text generation or agent tool calling.
+to the SubQ Decisions API, which hosts **SubQ Snap** models for Boolean judgments,
+choices, and rubric scores. It does not provide chat, text generation, or agent
+tool calling.
+
+<Warning>
+OpenClaw currently lists no SubQ Decision model. SubQ models will appear in the
+**Decision** picker once the hosted model catalog publishes them. SubQ retired
+`subq-snap-preview` on November 11, 2026
+([SubQ Models page](https://docs.subq.ai/using-the-api/models/)). A saved
+`subq/subq-snap-preview` selection shows as unavailable, and its evaluations return
+`unsupported-input` without contacting SubQ. `openclaw doctor --fix` removes it.
+</Warning>
 
 ## Install and configure
 
-This is an external plugin candidate; package publication is pending. Until a
-supporting release publishes it, use a source checkout containing
-`extensions/subq`, install its dependencies, and build OpenClaw. The packaged
-plugin declares OpenClaw and Plugin API `2026.10.3` or newer.
+This external plugin is not published yet. Until it is, use a source checkout
+containing `extensions/subq`, install its dependencies, and build OpenClaw. The
+packaged plugin needs OpenClaw `2026.10.3` or newer.
 
 After publication, install it with `openclaw plugins install @openclaw/subq`.
 Create a SubQ API key at [console.subq.ai](https://console.subq.ai/) and store it
@@ -38,22 +46,17 @@ preserve other entries in `plugins.allow`:
       },
     },
   },
-  agents: {
-    defaults: { decisionModel: "subq/subq-snap-preview" },
-  },
 }
 ```
 
-The plugin is disabled by default. Enabling it does not select a model, schedule
-work, or change your primary model. Select **SubQ Snap (preview)** in the Decision
-picker, or set `agents.defaults.decisionModel` as above. An individual agent can
-set its own `decisionModel`; an empty override disables that role for the agent.
+The plugin is disabled by default. Enabling it does not select a model or change
+your primary model. Select a SubQ model in the Decision picker when the catalog
+lists one. An individual agent can set its own `decisionModel`; an empty override
+disables that role for the agent.
 
 Credentials must be SecretRefs, not plaintext. Environment, file, and exec
-SecretRefs are also supported through the host's [secrets system](/gateway/secrets).
-The plugin reads the prepared credential for each request; it does not read
-ambient `SUBQ_API_KEY` itself or retain a previous key after a secret refresh.
-Do not paste API keys in chat.
+SecretRefs are also supported; see [Secret management](/gateway/secrets). The
+plugin does not read an ambient `SUBQ_API_KEY`. Do not paste API keys in chat.
 
 ## Use
 
@@ -76,59 +79,49 @@ and questions to SubQ. For example:
 }
 ```
 
-The Boolean result preserves the vendor's probability of yes, rather than
-thresholding it. Choice results preserve every alternative's probability;
-Score results preserve fractional zero-based rubric positions and their
-index-aligned probabilities. Optional confidence is vendor-specific, not a
+Boolean results return the probability of yes. Choice results return every
+alternative's probability. Score results return fractional zero-based rubric
+positions with their probabilities. Optional confidence is vendor-specific, not a
 probability that the model is correct. Results never authorize external actions.
 Automatic experimental consumers still require the separate
 [Decision assistance opt-in](/concepts/experimental-features#decision-assistance).
 
 ## API and limits
 
-The adapter targets `POST https://api.subq.ai/v1/systemone` with Bearer auth and
-model ID `subq-snap-preview`. It translates OpenClaw's `boolean` questions to
-the API's `noul` type. It does not route Snap through OpenAI chat completions;
-the separate `subq-preview` chat model is not part of this integration.
+The plugin calls `POST https://api.subq.ai/v1/systemone` with Bearer auth.
 
-According to SubQ's public documentation, checked October 13, 2026:
+| Limit                 | Value                              |
+| --------------------- | ---------------------------------- |
+| Questions per request | 1–128                              |
+| Question ID length    | 100 characters                     |
+| Choice alternatives   | 2–255                              |
+| Score levels          | 2–10                               |
+| Input size            | 1 MiB, 20,000 JSON nodes, depth 32 |
+| Request deadline      | At most 30 seconds                 |
 
-- Snap is in public preview with a 393,216-token (384K) context window.
-- Requests support 1–16 questions; question IDs are at most 100 characters.
-- Choice questions support 2–255 alternatives; Score questions support 2–10 levels.
-- Input costs $0.05 per million tokens; output tokens are free and reported as zero.
-- The vendor API supports up to four PNG, JPEG, or WebP images, each up to 4 MiB
-  decoded and 8 MiB decoded total, within a 13 MiB request body. It does not accept
-  video.
+Input is **text or JSON only**. The plugin does not send images or fetch URLs. Use
+text, an object, or an array for state, not null. Oversized or unsupported requests
+are rejected, not split or truncated. SubQ also enforces its own token limit. For
+prices and context windows, see the
+[Models page](https://docs.subq.ai/using-the-api/models/).
 
-**This V1 adapter is text/JSON only.** It does not expose the vendor API's image
-input, fetch URLs, or reinterpret base64 in state as an image. Its host's
-one-MiB input limit, 20,000 JSON-node limit, depth 32, and at-most-30-second deadline
-still apply. Do not assume the entire advertised context window fits these bounds.
-Use text, an object, or an array for state; null state is not part of the vendor's
-documented request contract. Oversized/unsupported requests are rejected, not
-split or truncated. The server enforces its token limit, including requests near
-that limit; JSON bytes are not a token estimate.
+Evaluations send your input to SubQ and may incur charges. The plugin never
+retries a paid call automatically.
 
-Hosted evaluations send evidence to SubQ and may incur charges. The plugin never
-retries a paid call automatically. Invalid credentials/access return
-`authentication`; input rejection returns `unsupported-input`; rate limits return
-`rate-limited`. Insufficient credit (HTTP 402) and service/network failures return
-`transport`. Check credits and model access in the console. Error response bodies
-are not exposed because they may contain supplied evidence or credentials.
+| Error               | Cause                                                           |
+| ------------------- | --------------------------------------------------------------- |
+| `authentication`    | Invalid credentials or access                                   |
+| `unsupported-input` | Input rejected                                                  |
+| `rate-limited`      | Rate limit reached                                              |
+| `transport`         | Insufficient credit (HTTP 402), or a service or network failure |
 
-## Sources and verification
+Check credits and model access in the console.
 
+<a id="sources-and-verification" />
+
+## Related
+
+- [Decision models](/concepts/decision-models)
 - [SubQ Decisions API](https://docs.subq.ai/endpoints/decisions-api/)
-- [Authentication](https://docs.subq.ai/using-the-api/authentication/)
-- [Models and pricing](https://docs.subq.ai/using-the-api/models/)
-- [Data retention](https://docs.subq.ai/using-the-api/data-retention/)
-
-The adapter has synthetic HTTP-boundary tests for the documented wire format,
-limits, errors, cancellation, and secret refresh. Authenticated live inference
-has not been verified; a SubQ account with model access and credits is required.
-Developers can run `pnpm test:live -- extensions/subq/src/runtime.live.test.ts`
-with a protected `SUBQ_API_KEY` environment variable. The live runner opts in
-with `OPENCLAW_LIVE_TEST=1`; the test sends only its fixed synthetic example
-and makes one paid request.
-Vendor benchmark and latency claims are not OpenClaw validation results.
+- [SubQ authentication](https://docs.subq.ai/using-the-api/authentication/)
+- [SubQ data retention](https://docs.subq.ai/using-the-api/data-retention/)

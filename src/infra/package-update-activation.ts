@@ -7,12 +7,13 @@ import {
   captureUpdateCommandExecutorAuthority,
   withUpdateCommandExecutor,
 } from "../cli/update-cli/update-command-executor.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
-import { hasErrnoCode } from "./errno.js";
 import { resolveExecutablePath } from "./executable-path.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import { compareOpenClawReleaseVersions } from "./npm-registry-spec.js";
 import { readPackageVersion } from "./package-json.js";
+import { resolvePackageReleaseSlotForRootSync } from "./package-release-slot-path.js";
 import {
   archivePackageActivationCustody,
   settlePackageActivationCustody,
@@ -29,15 +30,24 @@ import {
   packageActivationIdentity,
   type PackageActivationRecord,
 } from "./package-update-activation-journal.js";
+import { assertPackageActivationSelectedLaunchers } from "./package-update-activation-launcher.js";
 import { LEGACY_PACKAGE_RECOVERY_HELPER } from "./package-update-activation-paths.js";
 import {
+  explainLostPublicationLease,
+  inspectResumablePackagePublication,
+  noteResumedPackagePublication,
   preparePackageActivationJournal,
+  previewResumedPackagePublication,
+  refusePackagePublicationResume,
   PackageActivationArchiveError,
   resolvePackageActivationRecoveryCommand as recoveryCommand,
   type PackageActivationPreparation,
 } from "./package-update-activation-prepare.js";
 import {
+  inspectPackageActivationLease,
   inspectRemountedPackagePublication,
+  isForeignLeaseDirectory,
+  isUnpublishedPreparation,
   verifyPackagePublicationSettlement,
 } from "./package-update-activation-settlement.js";
 import {
@@ -49,7 +59,6 @@ import { createPublicationOwner } from "./package-update-publication-owner.js";
 import type { ResolvedGlobalInstallTarget } from "./update-global.js";
 import {
   assertManagedUpdateLeaseDatabaseIdentity,
-  captureManagedUpdateLeaseDatabaseIdentity,
   prepareManagedHandoffLeaseDatabaseIdentity,
 } from "./update-managed-service-handoff-database.js";
 import { resolveManagedUpdateLeaseDatabasePath } from "./update-managed-service-handoff-lease.js";
@@ -57,41 +66,8 @@ import { supportsPostCoreExecutor } from "./update-post-core-capability.js";
 import type { UpdateRecoveryFence } from "./update-run-recovery.js";
 
 export type { PackageActivationStatus } from "./package-update-activation-status.js";
+const log = createSubsystemLogger("update/package-recovery");
 
-function isForeignLeaseDirectory(databasePath: string): boolean {
-  const uid = process.getuid?.();
-  if (uid === undefined) {
-    return false;
-  }
-  const directory = fs.lstatSync(path.dirname(databasePath), { throwIfNoEntry: false });
-  return directory?.isDirectory() === true && directory.uid !== uid;
-}
-
-function inspectPackageActivationLease({
-  databasePath,
-  databaseIdentity,
-  parentIdentity,
-}: PackageActivationRecord["descriptor"]["authority"]) {
-  let current: ReturnType<typeof captureManagedUpdateLeaseDatabaseIdentity> | undefined;
-  // Historical receipts do not grant access to another user's replacement directory.
-  if (isForeignLeaseDirectory(databasePath)) {
-    return { current, changed: true, foreignDirectory: true };
-  }
-  try {
-    current = captureManagedUpdateLeaseDatabaseIdentity(databasePath);
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT") || fs.lstatSync(databasePath, { throwIfNoEntry: false })) {
-      throw error;
-    }
-  }
-  return {
-    current,
-    changed: !isDeepStrictEqual(current, { databasePath, databaseIdentity, parentIdentity }),
-    foreignDirectory: false,
-  };
-}
-
-/** Reconcile completed receipts; unfinished operations still require a live fence. */
 function readPackageActivationContinuation(installKey: string, dryRun?: boolean) {
   const anchor = resolvePackageActivationAnchor(installKey);
   const released = readReleasedPackageActivationReceipt(installKey);
@@ -117,7 +93,9 @@ function readPackageActivationContinuation(installKey: string, dryRun?: boolean)
   const record = journal.readForAdmission(installKey, dryRun);
   if (
     isPackageActivationComplete(anchor, record) ||
-    (dryRun && journal.isInstallationReplaced(record))
+    (dryRun &&
+      (inspectResumablePackagePublication(journal, record) ||
+        journal.isInstallationReplaced(record)))
   ) {
     return undefined;
   }
@@ -139,7 +117,11 @@ function readPackageActivationContinuation(installKey: string, dryRun?: boolean)
   ) {
     return undefined;
   }
-  assertManagedUpdateLeaseDatabaseIdentity(record.descriptor.authority);
+  try {
+    assertManagedUpdateLeaseDatabaseIdentity(record.descriptor.authority);
+  } catch (error) {
+    throw explainLostPublicationLease(error);
+  }
   if (record.phase === "superseded") {
     throw new Error("Package recovery settlement is incomplete; run openclaw update repair.");
   }
@@ -187,6 +169,12 @@ export async function preparePackageActivation(
   ) {
     return undefined;
   }
+  if (resolvePackageReleaseSlotForRootSync(params.liveRoot)) {
+    options.onUnavailable?.(
+      "Standalone package publication repair is unavailable for a release replaced in place behind its package link; the package backup and rollback path is used.",
+    );
+    return undefined;
+  }
   const nodeRunner = resolveExecutablePath(options.runtime.path, { useCache: false });
   assertOriginal();
   if (!nodeRunner) {
@@ -198,8 +186,6 @@ export async function preparePackageActivation(
   const capable = await supportsPostCoreExecutor(params.stageRoot, nodeRunner);
   assertOriginal();
   if (!capable) {
-    // Older targets keep their shipped update path, without a
-    // journal whose post-core receiver cannot prove original ownership.
     options.onUnavailable?.(
       "Standalone package publication repair is unavailable for this target: its update worker does not support delegated post-core execution.",
     );
@@ -212,7 +198,6 @@ export async function preparePackageActivation(
     if (!(error instanceof PackageActivationArchiveError)) {
       throw error;
     }
-    // Closed evidence cannot regain rollback authority; use ordinary package swap.
     options.onUnavailable?.(error.message);
     return undefined;
   }
@@ -242,11 +227,8 @@ export function readPackageActivationReceipt(installKey: string):
     readPackageActivationContinuation(installKey);
     return undefined;
   }
-  const record = openPackageActivationJournal(anchor).read();
+  const record = openPackageActivationJournal(anchor, { readOnly: true }).read();
   const receipt = status(record);
-  if (receipt.phase !== "complete") {
-    assertManagedUpdateLeaseDatabaseIdentity(record.descriptor.authority);
-  }
   return receipt.phase === "complete" || record.phase === "superseded"
     ? receipt
     : { ...receipt, recoveryCommand: `${recoveryCommand(record)} status` };
@@ -258,34 +240,85 @@ type PackageActivationSettlement = {
   retained: string | undefined;
   detail: string | undefined;
   warning?: string;
+  resumed?: string;
 };
 
-/** Explicit repair settles untouched preparation or obsolete custody, never pending restoration. */
+async function readPackageActivationSettlement(anchor: string, dryRun?: boolean) {
+  const linkedCompleted = fs.lstatSync(resolvePackageActivationJournalPath(anchor)).nlink > 1;
+  const journal = openPackageActivationSettlementJournal(anchor);
+  const admission = dryRun || linkedCompleted ? undefined : await journal.readForRecovery();
+  return { linkedCompleted, journal, admission, initial: admission?.record ?? journal.read() };
+}
+
+export async function readPackageActivationRepairLease(installKey: string) {
+  const anchor = resolvePackageActivationAnchor(installKey);
+  if (!fs.existsSync(resolvePackageActivationJournalPath(anchor))) {
+    return undefined;
+  }
+  const { initial } = await readPackageActivationSettlement(anchor);
+  return inspectPackageActivationLease(initial.descriptor.authority).current;
+}
+
 export async function settlePendingPackageActivation(
   installKey: string,
   onSettled?: (settlement: PackageActivationSettlement) => void,
   expectedCompleted?: PackageActivationRecord,
-  options?: { automatic?: boolean; dryRun?: boolean; operationId?: string },
-) {
+  options?: {
+    automatic?: boolean;
+    dryRun?: boolean;
+    operationId?: string;
+    owner?: () => void;
+  },
+): Promise<PackageActivationSettlement | undefined> {
   const anchor = resolvePackageActivationAnchor(installKey);
   if (!expectedCompleted && !fs.existsSync(resolvePackageActivationJournalPath(anchor))) {
     assertNoPendingPackageActivation(installKey);
     return undefined;
   }
-  const linkedCompleted = fs.lstatSync(resolvePackageActivationJournalPath(anchor)).nlink > 1;
-  const journal = openPackageActivationSettlementJournal(anchor);
-  const admission =
-    options?.dryRun || linkedCompleted ? undefined : await journal.readForRecovery();
-  const initial = admission?.record ?? journal.read();
+  const { linkedCompleted, journal, admission, initial } = await readPackageActivationSettlement(
+    anchor,
+    options?.dryRun,
+  );
   if (options?.operationId) {
     assertPackageActivationOperation(initial, options.operationId);
   }
   const complete = isPackageActivationComplete(anchor, initial);
+  const resumable =
+    complete || expectedCompleted || options?.operationId || options?.owner
+      ? undefined
+      : inspectResumablePackagePublication(journal, initial);
+  if (resumable) {
+    if (options?.dryRun) {
+      return previewResumedPackagePublication(initial, resumable);
+    }
+    return withUpdateCommandExecutor(
+      randomUUID(),
+      async (executor) => {
+        const claim = (await executor.enter(installKey)).assertCurrent;
+        const assertCurrent = retainMutationAuthority(claim);
+        assertManagedUpdateLeaseDatabaseIdentity(initial.descriptor.authority);
+        admission?.admit(assertCurrent);
+        journal.assertCurrent(initial);
+        const { phase } = await createPublicationOwner(anchor, journal, assertCurrent, initial)
+          .publish(true)
+          .catch((cause: unknown) => {
+            throw refusePackagePublicationResume(initial, cause);
+          });
+        const note = (settled: PackageActivationSettlement) =>
+          noteResumedPackagePublication(settled, phase === "aborted" ? "abort" : "publish");
+        const settled = await settlePendingPackageActivation(
+          installKey,
+          (receipt) => onSettled?.(note(receipt)),
+          undefined,
+          { ...options, owner: claim },
+        );
+        return settled && note(settled);
+      },
+      { existingAuthority: initial.descriptor.authority },
+    );
+  }
   const replacedInstallation = !complete && journal.isInstallationReplaced(initial);
   const identities = journal.inspectRemount(initial);
-  if (options?.operationId && !identities && !complete && !replacedInstallation) {
-    throw new Error("Separate-helper settlement requires a verified device remount.");
-  }
   if (expectedCompleted && (!complete || !isDeepStrictEqual(initial, expectedCompleted))) {
     throw new Error("Completed package receipt changed; inspect recovery status before retrying.");
   }
@@ -318,27 +351,38 @@ export async function settlePendingPackageActivation(
   }
   const originalAuthority = initial.descriptor.authority;
   const replacementIdentity = packageActivationIdentity(installKey, true);
+  const lease = inspectPackageActivationLease(originalAuthority);
+  const missingPreparationLease =
+    !lease.current &&
+    !lease.foreignDirectory &&
+    isUnpublishedPreparation(initial, replacementIdentity);
   if (
-    options?.automatic &&
+    options?.operationId &&
+    !identities &&
     !complete &&
     !replacedInstallation &&
-    ![initial.descriptor.previous.identity, initial.descriptor.candidate.identity].includes(
-      replacementIdentity,
-    )
+    !missingPreparationLease
   ) {
-    return undefined;
+    throw new Error("Separate-helper settlement requires a verified device remount.");
   }
-  const lease = inspectPackageActivationLease(originalAuthority);
-  const leaseWasMissing =
-    !lease.current ||
-    (initial.phase === "superseded" && initial.intent?.kind === "recovery-lease-missing");
-  const leaseIdentityChanged = leaseWasMissing || lease.changed;
   const previousIdentity =
     identities?.currentIdentity(initial.descriptor.previous.identity) ??
     initial.descriptor.previous.identity;
   const candidateIdentity =
     identities?.currentIdentity(initial.descriptor.candidate.identity) ??
     initial.descriptor.candidate.identity;
+  if (
+    options?.automatic &&
+    !complete &&
+    !replacedInstallation &&
+    ![previousIdentity, candidateIdentity].includes(replacementIdentity)
+  ) {
+    return undefined;
+  }
+  const leaseWasMissing =
+    !lease.current ||
+    (initial.phase === "superseded" && initial.intent?.kind === "recovery-lease-missing");
+  const leaseIdentityChanged = leaseWasMissing || lease.changed;
   const manualReplacement = ![previousIdentity, candidateIdentity].includes(replacementIdentity);
   const reason = manualReplacement
     ? "superseded-by-manual-install"
@@ -361,8 +405,19 @@ export async function settlePendingPackageActivation(
       initial.publications.length === 0) ||
       initial.phase === "aborted");
   const publicationNotStarted = !leaseIdentityChanged && unusedPreparation;
-  // Repair can verify an installed candidate or untouched preparation without
-  // republishing files beneath a running Gateway, even when the lease is intact.
+  const assertUnpublishedInstallation = () => {
+    if (
+      packageActivationIdentity(installKey, true) !== initial.descriptor.previous.identity ||
+      packageActivationIdentity(initial.descriptor.binDir, "parent") !==
+        initial.descriptor.binIdentity
+    ) {
+      throw new Error("Unpublished package recovery requires the recorded previous installation.");
+    }
+    assertPackageActivationSelectedLaunchers(initial, "previous");
+  };
+  if (missingPreparationLease) {
+    assertUnpublishedInstallation();
+  }
   if (
     options?.automatic &&
     !complete &&
@@ -422,16 +477,28 @@ export async function settlePendingPackageActivation(
         ? resolveManagedUpdateLeaseDatabasePath()
         : originalAuthority.databasePath,
     ));
-  return withUpdateCommandExecutor(
-    randomUUID(),
-    async (executor) => {
-      const fence = await executor.enter(installKey);
-      const assertCurrent = retainMutationAuthority(fence.assertCurrent);
+  const withSettlementOwner = <T>(
+    settle: (assertOwner: () => void) => Promise<T>,
+    executorOptions: Parameters<typeof withUpdateCommandExecutor>[2],
+  ) =>
+    options?.owner
+      ? settle(options.owner)
+      : withUpdateCommandExecutor(
+          randomUUID(),
+          async (executor) => await settle((await executor.enter(installKey)).assertCurrent),
+          executorOptions,
+        );
+  return withSettlementOwner(
+    async (assertOwner) => {
+      const assertCurrent = retainMutationAuthority(assertOwner);
       assertManagedUpdateLeaseDatabaseIdentity(currentDatabase);
       admission?.admit(assertCurrent);
       journal.assertCurrent(initial);
       let assertReplacement = () => {
         assertCurrent();
+        if (missingPreparationLease) {
+          assertUnpublishedInstallation();
+        }
         if (packageActivationIdentity(installKey, true) !== replacementIdentity) {
           throw new Error("The installed package changed during recovery settlement.");
         }
@@ -443,8 +510,6 @@ export async function settlePendingPackageActivation(
       };
       assertReplacement();
       const finish = (settled: PackageActivationSettlement, archive = true) => {
-        // Keep the active receipt replayable until the caller has recorded the
-        // outcome. Archival then removes history from old readers' admission path.
         onSettled?.(settled);
         if (archive && settled.retained) {
           settled.warning =
@@ -461,11 +526,7 @@ export async function settlePendingPackageActivation(
         if (initial.phase === "prepared") {
           try {
             await owner.disarmRollback();
-          } catch {
-            // A damaged unused candidate is not restoration input. Verified
-            // retirement rechecks the live previous package, launchers, journal
-            // and sticky authority before preserving that candidate as evidence.
-          }
+          } catch {}
         }
         const settled: PackageActivationSettlement = {
           operationId: initial.descriptor.operationId,
@@ -478,8 +539,6 @@ export async function settlePendingPackageActivation(
           settled.detail = detail;
           onSettled?.(settled);
         });
-        // Preserved custody reported before archival; ordinary retirement keeps
-        // its bounded active receipt, so either reporting failure is replayable.
         return warning ? { ...settled, warning } : finish(settled, false);
       }
       let assertArchiveCurrent: (() => void) | undefined;
@@ -495,7 +554,6 @@ export async function settlePendingPackageActivation(
           assertCurrent,
           identities ? inspectRemountedPackagePublication(anchor, initial, identities) : undefined,
         );
-        // Persist a lost launcher rename acknowledgement before disarming recovery.
         const outcome = await syncDirectory(initial.descriptor.binDir);
         verified.assertUnchanged();
         journal.assertCurrent(initial);
@@ -536,8 +594,6 @@ export async function settlePendingPackageActivation(
           settlement.detail = verified.detail;
         }
       }
-      // Legacy half-transfers retain their original replacement fact. Today's
-      // live identity guards this closure; old artifact identities do not.
       const settled = {
         operationId: initial.descriptor.operationId,
         retained: `${anchor}.superseded-${initial.descriptor.operationId}`,
@@ -553,11 +609,19 @@ export async function settlePendingPackageActivation(
         assertArchiveCurrent,
         onSettled: () => onSettled?.(settled),
       });
+      const preparationWarning = missingPreparationLease
+        ? `Retired unpublished prepared package update after its lease database disappeared; the previous installation and launchers are unchanged. Recovery evidence retained at ${settled.retained}.${result.archiveWarning ? ` ${result.archiveWarning}` : ""}`
+        : undefined;
+      if (preparationWarning) {
+        log.warn(preparationWarning);
+      }
       return {
         ...settled,
-        warning: replacedInstallation
-          ? `Stale package publication journal retired after an external installation replaced its package and launchers; recovery evidence retained at ${settled.retained}.${result.archiveWarning ? ` ${result.archiveWarning}` : ""}`
-          : result.archiveWarning,
+        warning: missingPreparationLease
+          ? preparationWarning
+          : replacedInstallation
+            ? `Stale package publication journal retired after an external installation replaced its package and launchers; recovery evidence retained at ${settled.retained}.${result.archiveWarning ? ` ${result.archiveWarning}` : ""}`
+            : result.archiveWarning,
       };
     },
     { existingAuthority: { ...originalAuthority, ...currentDatabase } },
@@ -567,12 +631,9 @@ export async function readPackageActivationStatus(
   anchor: string,
   operationId: string,
 ): Promise<PackageActivationStatus> {
-  const record = openPackageActivationJournal(anchor).read();
+  const record = openPackageActivationJournal(anchor, { readOnly: true }).read();
   assertPackageActivationOperation(record, operationId);
   const receipt = status(record);
-  if (receipt.phase !== "complete") {
-    assertManagedUpdateLeaseDatabaseIdentity(record.descriptor.authority);
-  }
   return receipt;
 }
 
@@ -585,6 +646,24 @@ export async function runPackageActivationRecovery(
   const admission = await journal.readForRecovery();
   const initial = admission.record;
   assertPackageActivationOperation(initial, operationId);
+  if (
+    initial.phase === "prepared" &&
+    !inspectPackageActivationLease(initial.descriptor.authority).current &&
+    isUnpublishedPreparation(
+      initial,
+      packageActivationIdentity(initial.descriptor.authority.installKey, true),
+    )
+  ) {
+    const settled = await settlePendingPackageActivation(
+      initial.descriptor.authority.installKey,
+      undefined,
+      undefined,
+      { operationId },
+    );
+    if (settled) {
+      return { ...status(initial), phase: "complete" };
+    }
+  }
   const recoveryAction =
     action === "repair" &&
     initial.phase === "aborted" &&
@@ -610,8 +689,6 @@ export async function runPackageActivationRecovery(
       admission.admit(fence.assertCurrent);
       journal.assertCurrent(initial);
       if (complete) {
-        // Finish a lost directory-sync acknowledgement under today's authority,
-        // without granting any effect from the historical package identities.
         const outcome = await syncDirectory(
           path.dirname(resolvePackageActivationJournalPath(anchor)),
         );

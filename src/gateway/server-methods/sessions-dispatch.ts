@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -7,12 +8,15 @@ import {
   validateSessionsMoveParams,
   validateSessionsReclaimParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { ADMIN_SCOPE } from "../method-scopes.js";
 import { assertOperatorCloudProfileDispatchAllowed } from "../operator-role-policy.js";
+import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
 import {
   loadWorkerPlacementSessionRuntimeModule,
   resolveWorkerPlacementSessionTarget,
@@ -24,8 +28,11 @@ import { resolveDevicePlacementEligibility } from "../worker-environments/device
 import { selectDevicePlacementCandidates } from "../worker-environments/device-placement-selector.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "../worker-environments/device-provider-identity.js";
 import { deviceUnavailableText } from "../worker-environments/device-provider.js";
+import { workerInferenceProfileError } from "../worker-environments/inference-placement.js";
 import { composePlacementAuthorization } from "../worker-environments/placement-authorization.js";
 import {
+  isPairedDeviceDestination,
+  requiredSandboxDevicePlacementError,
   resolveProjectProfileDestination,
   resolveWorkerPlacementDestination,
 } from "../worker-environments/placement-destination.js";
@@ -178,8 +185,6 @@ function respondWorkerPlacement(params: {
       placement: projectWorkerSessionPlacement(
         params.placement,
         params.context.workerPlacementDiskSpaceReader?.read(params.placement),
-        // Canonical fenced runner reader; a node lost after durable provision
-        // must project offline here exactly as sessions.list would.
         params.context.workerPlacementRunnerAvailabilityReader?.read(params.placement),
         readWorkerPlacementIdentity(params.placement, params.context.workerEnvironmentService),
       ),
@@ -209,6 +214,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     context,
     client,
     signal,
+    hasCurrentClientAuthority,
     sessionMutationAuthorization,
   }) => {
     if (
@@ -244,6 +250,15 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         });
       assertCloudProfileAllowed();
       let { dispatchTarget } = resolved;
+      const sandboxError = requiredSandboxDevicePlacementError(
+        entry.sandbox,
+        params.autoDevice === true || isPairedDeviceDestination(cfg, dispatchTarget),
+        cfg.cloudWorkers?.requiredProfile,
+      );
+      if (sandboxError) {
+        respondInvalidWorkerSession(respond, sandboxError);
+        return;
+      }
       if (
         entry.deviceFolder &&
         (params.autoDevice === true ||
@@ -275,7 +290,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         assertCurrent: sessionMutationAuthorization?.assertCurrent,
       });
       const { executionMode, devicePlacement } = resolveWorkerPlacementCapabilities(sessionRuntime);
-      if (entry.deviceFolder && executionMode !== "worker-turn") {
+      if (entry.deviceFolder && sessionRuntime !== OPENCLAW_AGENT_RUNTIME_ID) {
         respondInvalidWorkerSession(
           respond,
           "Existing device folders currently require the OpenClaw harness; choose an OpenClaw model instead of remote execution.",
@@ -289,13 +304,30 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const validateExecutionMode = async (target: { profileId: string; deviceId?: string }) => {
+      const validateExecutionMode = async (target: {
+        profileId: string;
+        deviceId?: string;
+        machineClass?: string;
+        os?: string;
+      }) => {
+        const inferenceError =
+          devicePlacement?.sandboxExec && target.deviceId === undefined
+            ? (workerInferenceProfileError(cfg, target.profileId) ??
+              context.workerEnvironmentService?.sandboxExecTargetError?.(
+                target.profileId,
+                target.machineClass,
+                target.os,
+              ))
+            : undefined;
+        if (inferenceError) {
+          respondInvalidWorkerSession(respond, inferenceError);
+          return false;
+        }
         if (target.deviceId !== undefined) {
           const eligibility = await resolveDevicePlacementEligibility({
             environmentService: context.workerEnvironmentService,
             deviceId: target.deviceId,
             runtimeId: sessionRuntime,
-            executionMode,
             requirement: devicePlacement,
             config: context.getRuntimeConfig(),
             currentNode: context.nodeRegistry?.get?.(target.deviceId),
@@ -324,7 +356,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           environmentService: context.workerEnvironmentService,
           requirement: devicePlacement,
           runtimeId: sessionRuntime,
-          executionMode,
           config: cfg,
           getPendingDispatchCount: (deviceId) =>
             dispatchService.getPendingDeviceDispatchCount?.(deviceId, sessionId) ?? 0,
@@ -372,9 +403,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
             context.workerEnvironmentService,
           );
           providerId = identity?.providerId;
-        } catch {
-          // Missing inventory proof must retain the refusal even when its label is unknown.
-        }
+        } catch {}
         respondInvalidWorkerSession(
           respond,
           providerId === DEVICE_WORKER_PROVIDER_ID
@@ -411,6 +440,15 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           dispatchTarget = await resolveProjectProfileDestination({ cfg, workspace });
         } catch (error) {
           respondWorkerDispatchError(error, respond);
+          return;
+        }
+        const projectSandboxError = requiredSandboxDevicePlacementError(
+          entry.sandbox,
+          isPairedDeviceDestination(cfg, dispatchTarget),
+          cfg.cloudWorkers?.requiredProfile,
+        );
+        if (projectSandboxError) {
+          respondInvalidWorkerSession(respond, projectSandboxError);
           return;
         }
       }
@@ -453,7 +491,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
                 environmentService: context.workerEnvironmentService,
                 deviceId: candidates[attempt]!,
                 runtimeId: sessionRuntime,
-                executionMode,
                 requirement: devicePlacement,
                 config: cfg,
                 currentNode: context.nodeRegistry.get(candidates[attempt]!),
@@ -462,7 +499,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
                 lastEligibilityError = eligibility.error;
                 continue;
               }
-              // Keep the final capacity check and pending-owner registration in one synchronous turn.
               if (
                 devicePlacement?.consumesWorkerSlot &&
                 eligibility.availableSlots <=
@@ -487,9 +523,21 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
                 ...candidateTarget,
                 ...(devicePlacement ? { devicePlacement } : {}),
               };
+              if (workspace.kind === "repository") {
+                request.readNativeCredential = repositoryDispatchCredentialReader({
+                  ...session,
+                  client,
+                  hasCurrentClientAuthority,
+                  requestDigest: sha256Hex(JSON.stringify(request)),
+                  assertCurrent: authorizeDispatch,
+                });
+              }
               const placement = await dispatchService.dispatch(
                 request,
                 (observed) => {
+                  if (request.readNativeCredential && observed.state === "requested") {
+                    acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+                  }
                   attemptedPlacement = { ...observed };
                   emitSessionsChanged(context, {
                     reason: "dispatch",
@@ -546,8 +594,17 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       return;
     }
     return withWorkerSessionTarget("move", params, context, respond, async (resolved) => {
-      const { entry, session, service: placementService } = resolved;
+      const { cfg, entry, session, service: placementService } = resolved;
       const { sessionId, sessionKey } = session;
+      const sandboxError = requiredSandboxDevicePlacementError(
+        entry.sandbox,
+        params.target.kind !== "gateway" && isPairedDeviceDestination(cfg, params.target),
+        cfg.cloudWorkers?.requiredProfile,
+      );
+      if (sandboxError) {
+        respondInvalidWorkerSession(respond, sandboxError);
+        return;
+      }
       if (entry.deviceFolder) {
         respondInvalidWorkerSession(
           respond,
@@ -621,9 +678,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         }
         try {
           emitSessionsChanged(context, { reason: "move", sessionKey });
-        } catch {
-          // Reporting cannot replace the placement owner's failure response.
-        }
+        } catch {}
         respondWorkerDispatchError(error, respond);
       }
     });
@@ -656,9 +711,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         }
         try {
           emitSessionsChanged(context, { reason: "reclaim", sessionKey });
-        } catch {
-          // Reporting cannot replace a committed reclaim outcome.
-        }
+        } catch {}
       };
       if (
         existingPlacement?.state !== "failed" &&

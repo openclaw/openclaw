@@ -1,6 +1,7 @@
-import type { Result } from "@openclaw/normalization-core/result";
+import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { ConfigSnapshot } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
@@ -17,6 +18,7 @@ import {
   invalidateConfigConnection,
   setConfigSnapshot,
   type RuntimeConfigGateway,
+  type ConfigReadResult,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
 import type { RuntimeConfigEditor } from "./runtime-config-editor.ts";
@@ -24,19 +26,20 @@ import type { RuntimeConfigEditor } from "./runtime-config-editor.ts";
 type OptionalRuntimeConfigCapabilityKey = "canSet" | "canApply" | "canPatch" | "canOpenFile";
 export type RuntimeConfigCapability = Omit<
   RuntimeConfigEditor,
-  OptionalRuntimeConfigCapabilityKey | "snapshotOwner"
+  OptionalRuntimeConfigCapabilityKey | "snapshotOwner" | "ensureSchemaLoaded"
 > &
   Partial<Pick<RuntimeConfigEditor, OptionalRuntimeConfigCapabilityKey>> & {
-    ensureDisplayLoaded: () => Promise<void>;
+    ensureDisplayLoaded: (options?: { background?: boolean }) => Promise<void>;
     refreshDisplay: (options?: { background?: boolean }) => Promise<void>;
+    ensureSchemaLoaded: () => Promise<void>;
   };
 
-/** Bootstrap display facts stay eager; editing is activated by the first config operation. */
 export function createRuntimeConfigCapability(
   gateway: RuntimeConfigGateway,
   bootstrap?: {
     current: () => Record<string, unknown> | null;
     subscribe: (listener: () => void) => () => void;
+    scheduleBackground?: (task: () => Promise<void>) => Promise<void>;
   },
 ): RuntimeConfigCapability {
   const state = createInitialConfigState(gateway.snapshot, bootstrap?.current);
@@ -44,11 +47,19 @@ export function createRuntimeConfigCapability(
   let editor: RuntimeConfigEditor | null = null;
   let activation: Promise<RuntimeConfigEditor | null> | null = null;
   let disposed = false;
-  let pendingSchema: Promise<Result<void, string>> | null = null;
+  let pendingSchema: Promise<ConfigReadResult> | null = null;
   let suspension: Parameters<RuntimeConfigEditor["setWritesSuspended"]> = [false];
   let stopEditor: (() => void) | undefined;
   let updateEditorConnection: ((snapshot: RuntimeConfigGateway["snapshot"]) => void) | undefined;
   let displayRead: Promise<boolean> | null = null;
+  let queuedDisplayRead: {
+    client: RuntimeConfigState["client"];
+    epoch: number;
+    force: boolean;
+    invalidatedAt?: { read: ReturnType<typeof currentConfigRead> };
+    isCurrent?: () => boolean;
+    promise: Promise<void>;
+  } | null = null;
   const publish = () => {
     if (!disposed) {
       for (const listener of listeners) {
@@ -78,7 +89,8 @@ export function createRuntimeConfigCapability(
       state.connected &&
       state.configNeedsApply &&
       state.configSnapshot?.appliedConfigHash !== undefined,
-    refresh: (isCurrent) => displayRead ?? runDisplayRead({ background: true }, isCurrent),
+    refresh: (isCurrent) =>
+      displayRead ?? scheduleDisplayRead({ force: true, background: true, isCurrent }),
   });
   async function runDisplayRead(
     options: { background?: boolean } = {},
@@ -89,7 +101,6 @@ export function createRuntimeConfigCapability(
       { ...options, snapshotOwner: displaySnapshotOwner },
       isCurrent,
     );
-    // Claim the read before observers can ask for the missing snapshot again.
     displayRead = result;
     try {
       publish();
@@ -104,7 +115,142 @@ export function createRuntimeConfigCapability(
       }
     }
   }
-  async function ensureDisplayLoaded(): Promise<void> {
+  function scheduleDisplayRead(options: {
+    force?: boolean;
+    background?: boolean;
+    invalidated?: boolean;
+    isCurrent?: () => boolean;
+  }): Promise<void> {
+    const client = state.client;
+    const epoch = currentConfigConnectionEpoch(state);
+    if (queuedDisplayRead?.client === client && queuedDisplayRead.epoch === epoch) {
+      queuedDisplayRead.force ||= options.force === true;
+      if (options.invalidated) {
+        queuedDisplayRead.invalidatedAt = { read: currentConfigRead(state) };
+      }
+      const previous = queuedDisplayRead.isCurrent;
+      const current = options.isCurrent;
+      queuedDisplayRead.isCurrent = previous && current ? () => previous() || current() : undefined;
+      return queuedDisplayRead.promise;
+    }
+    const completion = createDeferredCore();
+    const initialRead = currentConfigRead(state);
+    const queued = {
+      client,
+      epoch,
+      force: options.force === true,
+      invalidatedAt: options.invalidated ? { read: initialRead } : undefined,
+      isCurrent: options.isCurrent,
+      promise: completion.promise,
+    };
+    queuedDisplayRead = queued;
+    const isCurrent = () =>
+      !disposed &&
+      client !== null &&
+      state.connected &&
+      state.client === client &&
+      currentConfigConnectionEpoch(state) === epoch &&
+      canRead &&
+      hasOperatorReadAccess(client.auth) &&
+      queued.isCurrent?.() !== false;
+    const run = async () => {
+      if (queuedDisplayRead === queued) {
+        queuedDisplayRead = null;
+      }
+      const activating = !editor && activation;
+      if (activating) {
+        await activating;
+      }
+      if (!isCurrent()) {
+        return;
+      }
+      const currentRead = currentConfigRead(state);
+      const supersededRead = queued.invalidatedAt ? queued.invalidatedAt.read : initialRead;
+      if (currentRead !== supersededRead) {
+        if (currentRead) {
+          void currentRead.settled.then((result) => {
+            if (
+              !result.ok &&
+              !result.denied &&
+              isCurrent() &&
+              currentConfigRead(state) === currentRead &&
+              (queued.force || (!state.configSnapshot && !state.bootstrapConfig))
+            ) {
+              void scheduleDisplayRead({
+                force: true,
+                background: true,
+                isCurrent: queued.isCurrent,
+              }).catch((error: unknown) => {
+                if (isCurrent()) {
+                  state.lastError = formatUiError(error);
+                  publish();
+                }
+              });
+            }
+          });
+        }
+        return;
+      }
+      if (queued.invalidatedAt) {
+        const result = await currentRead?.settled;
+        if (
+          !isCurrent() ||
+          currentConfigRead(state) !== currentRead ||
+          (result && !result.ok && result.denied)
+        ) {
+          return;
+        }
+      }
+      if ((activating || queued.invalidatedAt) && client && pendingReconnectReply(client)) {
+        completion.resolve(
+          scheduleDisplayRead({
+            force: queued.force,
+            background: options.background,
+            isCurrent: queued.isCurrent,
+          }),
+        );
+        return;
+      }
+      if (!queued.force && (state.configSnapshot || state.bootstrapConfig)) {
+        return;
+      }
+      if (editor) {
+        if (queued.force) {
+          await editor.refresh({ background: options.background });
+        } else {
+          await editor.ensureLoaded();
+        }
+      } else if (queued.force || canEnsureConfigRead(state)) {
+        await runDisplayRead({ background: options.background }, queued.isCurrent);
+      }
+    };
+    try {
+      const scheduled = bootstrap?.scheduleBackground?.(run) ?? run();
+      void scheduled.then(completion.resolve, completion.reject).finally(() => {
+        if (queuedDisplayRead === queued) {
+          queuedDisplayRead = null;
+        }
+      });
+    } catch (error) {
+      if (queuedDisplayRead === queued) {
+        queuedDisplayRead = null;
+      }
+      completion.reject(error);
+    }
+    return completion.promise;
+  }
+  async function ensureDisplayLoaded(options?: { background?: boolean }): Promise<void> {
+    if (options?.background) {
+      if (
+        !state.configSnapshot &&
+        !state.bootstrapConfig &&
+        (displayRead || canEnsureConfigRead(state))
+      ) {
+        await (displayRead ?? scheduleDisplayRead({}));
+      }
+      displayRefresh.reconcile();
+      return;
+    }
     if (editor) {
       return editor.ensureLoaded();
     }
@@ -114,6 +260,15 @@ export function createRuntimeConfigCapability(
     displayRefresh.reconcile();
   }
   async function refreshDisplay(options?: { background?: boolean }): Promise<void> {
+    if (options?.background) {
+      displayRefresh.cancel();
+      try {
+        await scheduleDisplayRead({ force: true, background: true, invalidated: true });
+      } finally {
+        displayRefresh.reconcile();
+      }
+      return;
+    }
     if (editor) {
       return editor.refresh(options);
     }
@@ -127,8 +282,10 @@ export function createRuntimeConfigCapability(
   const stopBootstrap = bootstrap?.subscribe(publish);
   let canRead = hasOperatorReadAccess(gateway.snapshot.hello?.auth ?? null);
   let pluginGeneration = gateway.snapshot.pluginCapabilities?.generation;
-  // The same state holds display snapshots before the editor takes custody.
   const stopGateway = gateway.subscribe((snapshot) => {
+    if (state.client !== snapshot.client || (state.connected && snapshot.phase !== "connected")) {
+      pendingSchema = null;
+    }
     if (updateEditorConnection) {
       updateEditorConnection(snapshot);
       return;
@@ -146,11 +303,9 @@ export function createRuntimeConfigCapability(
     pluginGeneration = nextPluginGeneration;
     if (connectionChanged) {
       invalidateConfigConnection(state);
-      // There is no draft yet; do not promote an old connection's display data to an editor base.
       state.configSnapshot = null;
       displayRead = null;
       displayRefresh.cancel();
-      pendingSchema = null;
       state.configLoading = false;
       state.configSchemaLoading = false;
     }
@@ -165,9 +320,27 @@ export function createRuntimeConfigCapability(
       state.client &&
       !accessLost &&
       ((connectionChanged && (hadDisplaySnapshot || !state.bootstrapConfig)) ||
-        (pluginsChanged && state.configSnapshot))
+        (pluginsChanged && (state.configSnapshot || queuedDisplayRead || displayRead)))
     ) {
-      void refreshDisplay();
+      displayRefresh.cancel();
+      const client = state.client;
+      const epoch = currentConfigConnectionEpoch(state);
+      void scheduleDisplayRead({
+        force: hadDisplaySnapshot || pluginsChanged,
+        invalidated: pluginsChanged,
+      })
+        .catch((error: unknown) => {
+          if (
+            !disposed &&
+            state.client === client &&
+            state.connected &&
+            currentConfigConnectionEpoch(state) === epoch
+          ) {
+            state.lastError = formatUiError(error);
+            publish();
+          }
+        })
+        .finally(() => displayRefresh.reconcile());
     }
     publish();
   });
@@ -205,7 +378,6 @@ export function createRuntimeConfigCapability(
                 return gateway.snapshot;
               },
               subscribe(listener) {
-                // Keep connection updates ahead of consumers registered after this capability.
                 updateEditorConnection = listener;
                 return () => {
                   updateEditorConnection = undefined;
@@ -216,7 +388,6 @@ export function createRuntimeConfigCapability(
             bootstrap,
             displayRead ? currentConfigRead(state)?.settled : undefined,
           );
-          // Hand schema admission to the editor before a load publication can reenter it.
           if (pendingSchema) {
             state.configSchemaLoading = false;
           }
@@ -281,14 +452,11 @@ export function createRuntimeConfigCapability(
       return task(editor);
     }
     const result = invoke((loaded) => {
-      // Hand the module-loading flag to the read before its coalesced publication.
       const inheritedRead = currentConfigRead(state);
       if (!inheritedRead) {
         state.configLoading = false;
         return task(loaded);
       }
-      // Read receipts remain current after settlement. Retire only this module-loading
-      // flag once its task joins the receipt, unless a successor read replaced it.
       return task(loaded).finally(() => {
         if (state.configLoading && currentConfigRead(state) === inheritedRead) {
           state.configLoading = false;
@@ -315,37 +483,27 @@ export function createRuntimeConfigCapability(
     }
     return editor;
   };
-  const loadSchema = (refresh: boolean): Promise<Result<void, string>> => {
+  const loadSchema = (refresh: boolean): Promise<ConfigReadResult> => {
     if (editor) {
-      const loaded = editor;
-      if (refresh) {
-        return loaded.refreshSchema();
-      }
-      const loading = loaded.ensureSchemaLoaded();
-      // A reconnect can replace schemaRead before this caller's read settles.
-      const receipt = loaded.schemaRead;
-      return loading.then(() => receipt ?? { ok: true, value: undefined });
+      pendingSchema = null;
+      return refresh ? editor.refreshSchema() : editor.ensureSchemaLoaded();
     }
     if (pendingSchema) {
       return pendingSchema;
     }
-    pendingSchema = invoke<Result<void, string>>(
-      async (loaded) => {
-        if (refresh) {
-          return loaded.refreshSchema();
-        }
-        const loading = loaded.ensureSchemaLoaded();
-        const receipt = loaded.schemaRead;
-        await loading;
-        return receipt ?? { ok: true as const, value: undefined };
-      },
-      { ok: true as const, value: undefined },
+    const requested: Promise<ConfigReadResult> = activate().then(
+      (loaded) =>
+        loaded?.schemaRead ??
+        (loaded && pendingSchema === requested
+          ? loadSchema(refresh)
+          : { ok: true, value: undefined }),
     );
+    pendingSchema = requested;
     if (state.client && state.connected && canRead && !disposed) {
       state.configSchemaLoading = true;
       publish();
     }
-    return pendingSchema;
+    return requested;
   };
   return {
     get state() {
@@ -370,7 +528,7 @@ export function createRuntimeConfigCapability(
     refreshDisplay,
     ensureLoaded: () =>
       !editor && !state.configSnapshot && !displayRead && !canEnsureConfigRead(state)
-        ? Promise.resolve()
+        ? activate().then(() => undefined)
         : read((loaded) => loaded.ensureLoaded()),
     ensureSchemaLoaded: () => loadSchema(false).then(() => undefined),
     refresh: (options) => read((loaded) => loaded.refresh(options), options?.background),
@@ -379,7 +537,8 @@ export function createRuntimeConfigCapability(
     removeFormValue: (path) => requireEditor().removeFormValue(path),
     setRaw: (value) => requireEditor().setRaw(value),
     discardDraft: (options) => invoke((loaded) => loaded.discardDraft(options), undefined),
-    discardFormValue: (path) => invoke((loaded) => loaded.discardFormValue(path), false),
+    discardFormValue: (path, reportFailure) =>
+      invoke((loaded) => loaded.discardFormValue(path, reportFailure), false),
     setWritesSuspended: (...args) => {
       if (editor) {
         editor.setWritesSuspended(...args);
@@ -388,9 +547,13 @@ export function createRuntimeConfigCapability(
       }
     },
     waitForPendingWrites: () => editor?.waitForPendingWrites() ?? Promise.resolve(),
-    flushFormChanges: () => editor?.flushFormChanges() ?? Promise.resolve(false),
+    flushFormChanges: (reportFailure) =>
+      editor?.flushFormChanges(reportFailure) ?? Promise.resolve(false),
     save: (options) =>
       invokeWrite("config.set", (loaded) => loaded.save(options), options?.canDispatch),
+    get retryBlockedByGateway() {
+      return editor?.retryBlockedByGateway ?? false;
+    },
     retry: () => invoke((loaded) => loaded.retry(), false),
     apply: () => invokeWrite("config.apply", (loaded) => loaded.apply()),
     openFile: () =>
@@ -399,8 +562,12 @@ export function createRuntimeConfigCapability(
         : Promise.resolve(),
     agentEntry: (agentId, options) => agentConfigEntry(state, agentId, options),
     stageDefaultAgent: (agentId) => editor?.stageDefaultAgent(agentId) ?? false,
-    patch: (options) =>
-      invokeWrite("config.patch", (loaded) => loaded.patch(options), options.canDispatch),
+    patch: (options, onFailureReported) =>
+      invokeWrite(
+        "config.patch",
+        (loaded) => loaded.patch(options, onFailureReported),
+        options.canDispatch,
+      ),
     patchFromSnapshot: (build) =>
       invokeWrite("config.patch", (loaded) => loaded.patchFromSnapshot(build)),
     runExternalMutation: (task, options) =>

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildControlUiFocusPath,
   inferControlUiFocusBasePath,
+  isControlUiFocusPath,
   parseControlUiFocusLocation,
   type ControlUiFocusBuildTarget,
   type ControlUiFocusTarget,
@@ -21,6 +22,19 @@ const desktopTarget = (
 ) => ({ kind: "desktop", control, selector }) as const;
 
 describe("Control UI focus locations", () => {
+  it("handles long interior slash runs without delaying route matching", () => {
+    const run = "/".repeat(100_000);
+    const started = performance.now();
+    expect(isControlUiFocusPath(`/a${run}b`)).toBe(false);
+    expect(isControlUiFocusPath(`/focus${run}terminal${run}`)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(parseControlUiFocusLocation("/focus/terminal///", "")).toEqual({
+      status: "valid",
+      basePath: "",
+      target: { kind: "terminal" },
+    });
+  });
+
   it.each<RoundTripCase>([
     [
       browserTarget({ target: "host", profile: "a.b", targetId: "t/1" }),

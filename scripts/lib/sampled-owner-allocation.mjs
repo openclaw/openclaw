@@ -1,5 +1,3 @@
-// Attribute descendants once an owner URL is reached, including native child frames.
-// Count matching sample records independently of their recorded allocation size.
 export function sampledOwnerBytes(profile, url) {
   const ids = new Set();
   function visit(node, inherited = false) {

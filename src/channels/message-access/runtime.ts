@@ -2,13 +2,10 @@ import {
   normalizeStringEntries,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
-import {
-  isConfiguredCommandOwner,
-  prepareCommandOwnerAuthority,
-} from "../../auto-reply/command-auth.js";
+import { resolveLinkedRoleDmAccess } from "../../gateway/channel-operator-authority.js";
+import { prepareChannelSenderAdmission } from "../../gateway/operator-admission.js";
 import { wrapCurrentPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
-import { prepareUserChannelIdentityAuthority } from "../../state/user-channel-identity-operations.js";
 import { recordChannelIngressResolution } from "./admission-evidence.js";
 import { decideChannelIngress } from "./decision.js";
 import { resolveChannelIngressEffectiveAllowFromLists } from "./effective-allow-from.js";
@@ -130,14 +127,12 @@ function createChannelIngressResolverForOwner(
   };
 }
 
-/** Evaluate policy without admitting a host participant. */
 export function createChannelIngressPolicyResolver(
   base: CreateChannelIngressResolverParams,
 ): ChannelIngressResolver {
   return createChannelIngressResolverForOwner(base);
 }
 
-/** One trusted registry generation supplies the private owner to all ingress operations. */
 export function createHostChannelIngressRuntime(owner: ChannelIngressHostOwner) {
   return Object.freeze({
     createResolver: (base: CreateChannelIngressResolverParams) =>
@@ -267,6 +262,29 @@ async function resolveChannelMessageIngressForOwner(
     ...params.policy,
     ...(params.command !== undefined ? { command: params.command } : {}),
   };
+  const primary = subject.identifiers[0];
+  const verifiedPrincipal =
+    primary?.authentication === "verified" && primary.kind === "stable-id" && primary.value
+      ? { channelId, accountId: params.accountId ?? DEFAULT_ACCOUNT_ID, senderId: primary.value }
+      : undefined;
+  const roleConfig =
+    channelId === "discord" &&
+    !isGroup &&
+    params.event.kind === "message" &&
+    params.event.authMode === "inbound" &&
+    (policy.dmPolicy === "pairing" || policy.dmPolicy === "allowlist") &&
+    params.subject.aliases?.participantKind === "user" &&
+    ownerIsCurrent()
+      ? participantGatewayContext?.getRuntimeConfig()
+      : undefined;
+  const roleSender =
+    verifiedPrincipal &&
+    roleConfig &&
+    (await resolveLinkedRoleDmAccess(roleConfig, verifiedPrincipal)) &&
+    ownerIsCurrent() &&
+    participantGatewayContext?.getRuntimeConfig() === roleConfig
+      ? verifiedPrincipal.senderId
+      : undefined;
   const state = await resolveChannelIngressState({
     channelId,
     accountId: params.accountId,
@@ -279,7 +297,7 @@ async function resolveChannelMessageIngressForOwner(
     mentionFacts: params.mentionFacts,
     event: params.event,
     allowlists: {
-      dm: rawAllowFrom,
+      dm: roleSender ? [...rawAllowFrom, roleSender] : rawAllowFrom,
       group: rawEffective.effectiveGroupAllowFrom,
       pairingStore: rawStoreAllowFrom,
       commandOwner: commandOwnerAllowFrom({
@@ -376,41 +394,22 @@ async function resolveChannelMessageIngressForOwner(
     ownerIsCurrent() &&
     ingress.admission === "dispatch"
   ) {
-    const verifiedPrincipal =
-      subject.identifiers[0]?.authentication === "verified" &&
-      subject.identifiers[0]?.kind === "stable-id" &&
-      subject.identifiers[0]?.value
-        ? {
+    const gateway = participantGatewayContext;
+    const sender = verifiedPrincipal
+      ? ({ ...verifiedPrincipal, authentication: "verified" } as const)
+      : subject.identifiers[0]?.authentication === "asserted" && senderId
+        ? ({
             channelId,
             accountId: params.accountId ?? DEFAULT_ACCOUNT_ID,
-            senderId: subject.identifiers[0].value,
-          }
+            senderId,
+            authentication: "asserted",
+          } as const)
         : undefined;
-    const requester =
-      verifiedPrincipal && participantGatewayContext
-        ? await prepareUserChannelIdentityAuthority(verifiedPrincipal)
+    const admitted =
+      sender && gateway
+        ? await prepareChannelSenderAdmission(sender, () => gateway.getRuntimeConfig())
         : undefined;
-    // An admitted sender can match an explicit configured owner without
-    // upgrading its asserted channel identifier into an attested personal link.
-    const commandOwnerPrincipal =
-      verifiedPrincipal ??
-      (subject.identifiers[0]?.authentication === "asserted" &&
-      senderId &&
-      participantGatewayContext &&
-      isConfiguredCommandOwner(participantGatewayContext.getRuntimeConfig(), {
-        channel: channelId,
-        accountId: params.accountId,
-        senderId,
-      })
-        ? { channelId, accountId: params.accountId ?? DEFAULT_ACCOUNT_ID, senderId }
-        : undefined);
-    const commandOwnerAuthority =
-      commandOwnerPrincipal && participantGatewayContext
-        ? await prepareCommandOwnerAuthority(participantGatewayContext.getRuntimeConfig(), {
-            identity: commandOwnerPrincipal,
-            prepared: requester,
-          })
-        : undefined;
+    const requester = admitted?.requester;
     participantInput = {
       identity: participant
         ? {
@@ -428,8 +427,6 @@ async function resolveChannelMessageIngressForOwner(
             id: senderId!,
           },
       binding: participantBinding,
-      // Tools run later, often inside the provider plugin's stream consumer.
-      // Retained channel callbacks must re-enter their own plugin instance.
       childSessionPublication: wrapCurrentPluginInstance(params.childSessionPublication),
       verifiedPrincipal,
       requesterProfile: requester
@@ -439,8 +436,9 @@ async function resolveChannelMessageIngressForOwner(
             isCurrent: requester.isCurrent,
           }
         : undefined,
-      commandOwnerAuthority,
-      commandOwnerPrincipal,
+      operatorAuthority: admitted?.operatorAuthority,
+      commandOwnerAuthority: admitted?.commandOwnerAuthority,
+      commandOwnerPrincipal: admitted?.commandOwnerPrincipal,
       promptedAt,
       owner: participantOwner,
       gatewayContext: participantGatewayContext,

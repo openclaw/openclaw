@@ -1,0 +1,415 @@
+name: Full Release State Watcher
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      source_admitted:
+        type: boolean
+        required: true
+      # Retained for callers pinned to the existing reusable-workflow interface.
+      runner_label:
+        type: string
+        required: true
+      fail_fast:
+        type: boolean
+        required: true
+      release_profile:
+        type: string
+        required: true
+      rerun_group:
+        type: string
+        required: true
+      target_sha:
+        type: string
+        required: true
+      qualification_workflow_sha:
+        type: string
+        required: true
+      npm_preparation_result:
+        type: string
+        required: true
+      npm_qualification_result:
+        type: string
+        required: true
+      plugin_npm_preparation_result:
+        type: string
+        required: true
+      docker_preparation_result:
+        type: string
+        required: true
+    secrets:
+      BOAT_API_KEY:
+        required: true
+      BOAT_RUNNER_APP_PRIVATE_KEY:
+        required: true
+    outputs:
+      state:
+        value: ${{ jobs.watch.outputs.state }}
+      normal_ci_conclusion:
+        value: ${{ jobs.watch.outputs.normal_ci_conclusion }}
+      plugin_prerelease_independent_conclusion:
+        value: ${{ jobs.watch.outputs.plugin_prerelease_independent_conclusion }}
+      plugin_prerelease_candidate_conclusion:
+        value: ${{ jobs.watch.outputs.plugin_prerelease_candidate_conclusion }}
+      release_checks_independent_conclusion:
+        value: ${{ jobs.watch.outputs.release_checks_independent_conclusion }}
+      release_checks_candidate_conclusion:
+        value: ${{ jobs.watch.outputs.release_checks_candidate_conclusion }}
+      npm_telegram_conclusion:
+        value: ${{ jobs.watch.outputs.npm_telegram_conclusion }}
+      performance_conclusion:
+        value: ${{ jobs.watch.outputs.performance_conclusion }}
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  GH_REPO: ${{ github.repository }}
+  NODE_VERSION: "24.24.0"
+  FULL_RELEASE_PUBLICATION_ADMISSION_CONTRACT: "1"
+  FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "1"
+
+jobs:
+  provision:
+    name: Provision Boat ${{ inputs.mode }} watcher
+    if: >-
+      !cancelled() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
+      startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
+      (inputs.mode == 'decision' || inputs.mode == 'drain')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      vm: ${{ steps.runner.outputs.vm }}
+      runner: ${{ steps.runner.outputs.runner }}
+      label: ${{ steps.runner.outputs.label }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Checkout Boat runner tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the release execution plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: full-release-execution-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/full-release-execution-plan
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+          install-deps: "false"
+      - name: Install runner tooling
+        env:
+          CI: "true"
+        run: pnpm install --filter openclaw... --frozen-lockfile --prefer-offline --ignore-scripts
+      - name: Setup Boat
+        uses: ./.github/actions/setup-boat
+      - name: Setup Crabbox
+        run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Recover earlier Boat allocations
+        id: recovery
+        timeout-minutes: 10
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: recover
+          role: ${{ inputs.mode }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+      - name: Provision Boat watcher
+        id: runner
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: provision
+          runner-token: ${{ steps.recovery.outputs.token }}
+          role: ${{ inputs.mode }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+
+  watch:
+    name: Watch
+    if: >-
+      !cancelled() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
+      startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
+      (inputs.mode == 'decision' || inputs.mode == 'drain') &&
+      needs.provision.result == 'success'
+    needs: [provision]
+    runs-on: >-
+      ${{ needs.provision.outputs.attempt != format('{0}', github.run_attempt) && 'ubuntu-24.04' ||
+      fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.BOAT_RELEASE_RUNNER_GROUP),
+      toJSON(needs.provision.outputs.label))) }}
+    timeout-minutes: 720
+    env:
+      OPENCLAW_RELEASE_WAIVERS_PATH: ${{ github.workspace }}/scripts/lib/release-validation-waivers.json
+      RELEASE_STATE_SCRIPT: ${{ inputs.qualification_workflow_sha != '' && format('{0}/qualification-verifier/scripts/full-release-validation-state.mjs', github.workspace) || format('{0}/scripts/full-release-validation-state.mjs', github.workspace) }}
+    outputs:
+      state: ${{ steps.state.outputs.state }}
+      normal_ci_conclusion: ${{ steps.state.outputs.normalCi_conclusion }}
+      plugin_prerelease_independent_conclusion: ${{ steps.state.outputs.pluginPrereleaseIndependent_conclusion }}
+      plugin_prerelease_candidate_conclusion: ${{ steps.state.outputs.pluginPrereleaseCandidate_conclusion }}
+      release_checks_independent_conclusion: ${{ steps.state.outputs.releaseChecksIndependent_conclusion }}
+      release_checks_candidate_conclusion: ${{ steps.state.outputs.releaseChecksCandidate_conclusion }}
+      npm_telegram_conclusion: ${{ steps.state.outputs.npmTelegram_conclusion }}
+      performance_conclusion: ${{ steps.state.outputs.productPerformance_conclusion }}
+    steps:
+      - name: Require a current-attempt Boat runner
+        if: needs.provision.outputs.attempt != format('{0}', github.run_attempt)
+        run: |
+          echo "::error::The previous attempt's Boat runner has been removed or is awaiting cleanup. Re-run this watcher's Provision Boat decision watcher or Provision Boat drain watcher job; recovery reconciles earlier allocations before replacement."
+          exit 1
+
+      - name: Checkout release state tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Checkout admitted qualification verifier
+        if: ${{ inputs.qualification_workflow_sha != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.qualification_workflow_sha }}
+          path: qualification-verifier
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Download immutable release execution plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: full-release-execution-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/full-release-execution-plan
+
+      - name: Setup supported Node runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Setup qualification verifier dependencies
+        if: inputs.qualification_workflow_sha == ''
+        uses: ./.github/actions/setup-pnpm-store-cache
+        with:
+          cache-mode: off
+          package-manager-file: ./package.json
+          lockfile-path: ./pnpm-lock.yaml
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install qualification verifier dependencies
+        if: inputs.qualification_workflow_sha == ''
+        working-directory: .
+        env:
+          CI: "true"
+        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+
+      - name: Setup qualification verifier dependencies
+        if: inputs.qualification_workflow_sha != ''
+        uses: ./qualification-verifier/.github/actions/setup-pnpm-store-cache
+        with:
+          cache-mode: off
+          package-manager-file: qualification-verifier/package.json
+          lockfile-path: qualification-verifier/pnpm-lock.yaml
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install qualification verifier dependencies
+        if: inputs.qualification_workflow_sha != ''
+        working-directory: qualification-verifier
+        env:
+          CI: "true"
+        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+
+      - name: Evaluate release state
+        id: state
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR: ${{ inputs.qualification_workflow_sha != '' && format('{0}/qualification-verifier/scripts/release-ci-summary.mjs', github.workspace) || format('{0}/scripts/release-ci-summary.mjs', github.workspace) }}
+          FAIL_FAST: ${{ inputs.mode == 'decision' && inputs.fail_fast || false }}
+          RELEASE_PROFILE: ${{ inputs.release_profile }}
+          RERUN_GROUP: ${{ inputs.rerun_group }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          NPM_PREPARATION_RESULT: ${{ inputs.npm_preparation_result }}
+          NPM_QUALIFICATION_RESULT: ${{ inputs.npm_qualification_result }}
+          PLUGIN_NPM_PREPARATION_RESULT: ${{ inputs.plugin_npm_preparation_result }}
+          DOCKER_PREPARATION_RESULT: ${{ inputs.docker_preparation_result }}
+          FULL_RELEASE_STATE_MODE: ${{ inputs.mode }}
+          FULL_RELEASE_EXECUTION_PLAN_PATH: ${{ runner.temp }}/full-release-execution-plan/full-release-execution-plan.json
+          FULL_RELEASE_STATE_PATH: ${{ runner.temp }}/full-release-${{ inputs.mode == 'decision' && 'decision/full-release-decision.json' || 'diagnostics/full-release-diagnostic-manifest.json' }}
+        run: |
+          set -euo pipefail
+          node "$RELEASE_STATE_SCRIPT" "$FULL_RELEASE_STATE_MODE"
+
+      - name: Summarize locale validation
+        if: always() && inputs.mode == 'drain' && steps.state.outputs.state != ''
+        env:
+          DIAGNOSTIC_DRAIN_PATH: ${{ runner.temp }}/full-release-diagnostics/full-release-diagnostic-manifest.json
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const diagnostics = JSON.parse(fs.readFileSync(process.env.DIAGNOSTIC_DRAIN_PATH, "utf8"));
+          const jobs = diagnostics.children.normalCi?.timing.jobs ?? [];
+          const lines = ["## Generated locale validation", "", "| Job | Result |", "| --- | --- |"];
+          const warnings = [];
+          for (const name of ["control-ui-i18n", "native-i18n"]) {
+            const result = jobs.find((job) => job.name === name)?.conclusion || "not recorded";
+            lines.push(`| ${name} | ${result} |`);
+            if (!["success", "skipped", "not recorded"].includes(result)) {
+              console.log(`::warning::${name}: ${result}. Inspect the strict locale job; generated-locale drift must not prevent FRV dispatch.`);
+              warnings.push("", "> [!WARNING]", `> ${name}: ${result}. Generated-locale drift does not block dispatch; the strict job still fails validation.`);
+            }
+          }
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [...lines, ...warnings].join("\n") + "\n");
+          NODE
+
+      - name: Upload release state
+        if: always() && steps.state.outputs.state != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-release-${{ inputs.mode == 'decision' && 'decision' || 'diagnostics' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/full-release-${{ inputs.mode == 'decision' && 'decision' || 'diagnostics' }}
+          if-no-files-found: error
+
+      - name: Enforce release state
+        if: always()
+        env:
+          RELEASE_STATE_MODE: ${{ inputs.mode }}
+          RELEASE_STATE: ${{ steps.state.outputs.state }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_STATE" == "passed" ]] || [[ "$RELEASE_STATE_MODE" == "drain" && "$RELEASE_STATE" == "blocked_complete" ]]; then
+            exit 0
+          fi
+          echo "::error::Release ${RELEASE_STATE_MODE} ended in ${RELEASE_STATE:-orchestration_error}."
+          exit 1
+
+  startup:
+    name: Await Boat watcher startup
+    needs: [provision]
+    if: >-
+      !cancelled() && inputs.source_admitted && needs.provision.result == 'success' &&
+      needs.provision.outputs.attempt == format('{0}', github.run_attempt)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      actions: write
+    steps:
+      # A queued self-hosted job has no execution timeout. Stop the parent if the
+      # runner stays offline; cleanup still waits for Watch to actually finish.
+      - name: Bound the Boat watcher queue
+        timeout-minutes: 47
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          WATCHER_LABEL: ${{ needs.provision.outputs.label }}
+        with:
+          script: |
+            const startupDeadline = Date.now() + 5 * 60_000;
+            const settlementDeadline = Date.now() + 45 * 60_000;
+            while (Date.now() < settlementDeadline) {
+              try {
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                  ...context.repo, run_id: context.runId, filter: "all", per_page: 100,
+                  request: { timeout: 10_000 },
+                });
+                const matches = jobs.filter((job) => job.labels.includes(process.env.WATCHER_LABEL));
+                if (matches.length > 1) throw new Error("Ambiguous Boat watcher job.");
+                const job = matches[0];
+                if (job) {
+                  if (job.head_sha !== context.sha || !(job.name === "Watch" || job.name.endsWith(" / Watch"))) {
+                    throw new Error("Boat watcher does not match this workflow.");
+                  }
+                  if (job.status === "completed" || (job.status === "in_progress" &&
+                      job.runner_id > 0 && job.runner_name === process.env.WATCHER_LABEL)) return;
+                  // A selective retry omits unchanged jobs from the latest attempt.
+                  // Use the newest attempt for each role so an old completion
+                  // cannot hide a provisioner that is still running.
+                  const settled = ["decision", "drain"].every((role) => {
+                    const provisions = jobs.filter((provision) => provision.name === `Provision Boat ${role} watcher` ||
+                      provision.name.endsWith(` / Provision Boat ${role} watcher`));
+                    const attempt = Math.max(0, ...provisions.map((provision) => provision.run_attempt));
+                    const newest = provisions.filter((provision) => provision.run_attempt === attempt);
+                    return newest.length === 1 && newest[0].head_sha === context.sha && newest[0].status === "completed";
+                  });
+                  if (Date.now() >= startupDeadline && job.status === "queued" && settled) {
+                    await github.rest.actions.cancelWorkflowRun({
+                      ...context.repo, run_id: context.runId, request: { timeout: 10_000 },
+                    });
+                    core.setFailed("Boat watcher stayed queued after provisioning settled. Cancelled this run; wait for cleanup, then re-provision every interrupted watcher whose result is missing.");
+                    return;
+                  }
+                }
+              } catch (error) {
+                core.warning(`Could not verify Boat watcher startup: ${error.message}`);
+              }
+              await new Promise((resolve) => setTimeout(resolve, 5_000));
+            }
+            core.setFailed(`Boat watcher state is unconfirmed. Settle both provisioning jobs or reconcile their VMs before cancelling run ${context.runId} with pnpm frv cancel --run ${context.runId}.`);
+
+  cleanup:
+    name: Remove Boat watcher
+    needs: [provision, watch]
+    if: >-
+      always() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
+      startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
+      (inputs.mode == 'decision' || inputs.mode == 'drain') &&
+      (needs.provision.outputs.vm != '' || needs.provision.outputs.runner != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Boat runner tooling
+        if: always()
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Node environment
+        if: always()
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+          install-deps: "false"
+      - name: Install runner tooling
+        if: always()
+        env:
+          CI: "true"
+        run: pnpm install --filter openclaw... --frozen-lockfile --prefer-offline --ignore-scripts
+      - name: Setup Boat
+        if: always()
+        uses: ./.github/actions/setup-boat
+      - name: Setup Crabbox
+        if: always()
+        run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Remove Boat watcher
+        if: always()
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: cleanup
+          role: ${{ inputs.mode }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+          vm: ${{ needs.provision.outputs.vm }}
+          runner: ${{ needs.provision.outputs.runner }}
+          runner-attempt: ${{ needs.provision.outputs.attempt }}

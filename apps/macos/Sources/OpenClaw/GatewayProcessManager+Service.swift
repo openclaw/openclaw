@@ -160,16 +160,24 @@ extension GatewayProcessManager {
             homeDirectory: LaunchAgentPlist.homeDirectoryURL)
     }
 
+    private var cachedResumeCLI: GatewayLaunchAgentManager.InstalledServiceCLI? {
+        self.retainedServiceCLI?.selectsRelease == true ? nil : self.retainedServiceCLI
+    }
+
     func retainedServiceIntent() throws -> GatewayLaunchAgentManager.InstalledServiceCLI? {
-        if let retainedServiceCLI { return retainedServiceCLI }
+        if let cachedResumeCLI { return cachedResumeCLI }
         guard let stored = AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) else {
             return nil
         }
         guard let data = stored as? Data else {
             throw GatewayHostingError(message: "The retained Gateway command could not be read.")
         }
-        return try GatewayLaunchAgentManager.retainedServiceIntent(
+        var cli = try GatewayLaunchAgentManager.retainedServiceIntent(
             from: data, stateDirectory: AppProfile.current.stateDirectoryURL())
+        if let retainedServiceCLI, retainedServiceCLI.sourcePrefix == cli.sourcePrefix {
+            cli.environment = retainedServiceCLI.environment.merging(cli.environment) { _, current in current }
+        }
+        return cli
     }
 
     func nodeMigrationRetainedCLI() throws -> GatewayLaunchAgentManager.InstalledServiceCLI? {
@@ -178,13 +186,11 @@ extension GatewayProcessManager {
         if GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty == true {
             return try self.serviceCLIForResume()
         }
+        if GatewayLaunchAgentManager.installedServiceCLI()?.selectsRelease == true { return nil }
         return try self.retainedServiceIntent()
     }
 
     func serviceCLIForResume() throws -> GatewayLaunchAgentManager.InstalledServiceCLI? {
-        if let retainedServiceCLI {
-            return try GatewayLaunchAgentManager.resumedServiceCLI(retainedServiceCLI)
-        }
         guard let cli = try self.retainedServiceIntent() else {
             guard !AppDefaults.standard.bool(forKey: pauseDefaultsKey),
                   try self.hasUnrecordedLegacyManagedService() else { return nil }
@@ -195,7 +201,7 @@ extension GatewayProcessManager {
     }
 
     func loadRetainedServiceForResume() throws {
-        guard self.retainedServiceCLI == nil else { return }
+        guard self.cachedResumeCLI == nil else { return }
         try self.initializeGatewayHosting()
         // An installed service has its own current command; a saved pause record does not supersede it.
         guard GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty == true else { return }
@@ -265,7 +271,18 @@ extension GatewayProcessManager {
             throw GatewayHostingError(message: "Gateway service or runtime selection changed while updating; retry.")
         }
         guard let cli = update.cli else { return }
-        self.retainedServiceCLI = try GatewayLaunchAgentManager.updatedBundledResumeCLI(
-            cli, runtime: runtime, stateDirectory: AppProfile.current.stateDirectoryURL())
+        let state = AppProfile.current.stateDirectoryURL()
+        let resume = try GatewayLaunchAgentManager.updatedBundledResumeCLI(
+            cli, runtime: runtime, stateDirectory: state)
+        if resume.selectsRelease {
+            guard !resume.matchesBundledRuntime(runtime) else { return }
+            let previous = try GatewayLaunchAgentManager.resumedServiceCLI(resume)
+            guard previous.usesBundledPackage(stateDirectory: state),
+                  let replacement = StaleGatewayServiceReplacement.replacing(previous, with: runtime)
+            else { throw GatewayHostingError(message: Installation.ownershipFailure) }
+            _ = try await replacement.publish()
+            return
+        }
+        self.retainedServiceCLI = resume
     }
 }

@@ -8,24 +8,30 @@ title: "WhatsApp group messages"
 sidebarTitle: "WhatsApp groups"
 ---
 
-For the cross-channel groups model (Discord, iMessage, Matrix, Microsoft Teams, QQBot, Signal, Slack, Telegram, WhatsApp, Zalo), see [Groups](/channels/groups). This page covers the WhatsApp-specific behavior on top of that model: activation, group allowlists, per-group session keys, and pending-message context injection.
-
-Goal: let OpenClaw sit in WhatsApp groups, wake up only when pinged, and keep that thread separate from the personal DM session.
-
-<Note>
-`agents.entries.*.groupChat.mentionPatterns` is shared with the other channels' mention gating. For multi-agent setups, set it per agent, or use `messages.groupChat.mentionPatterns` as a global fallback. With neither set, patterns are derived from the agent identity name/emoji.
-</Note>
+OpenClaw can sit in WhatsApp groups, answer only when mentioned, and keep each group separate from your DMs. This page covers WhatsApp specifics. For rules shared by all channels, see [Groups](/channels/groups).
 
 ## Behavior
 
-- Activation modes: `mention` (default) or `always`. `mention` requires a ping: a real WhatsApp @-mention (`mentionedJids`), a configured regex pattern, the bot's E.164 digits anywhere in the text, or a quoted reply to one of the bot's messages (except shared-number self-chat setups). `always` wakes the agent on every admitted message and requires a reply by default. To permit selective silence for unaddressed messages, explicitly set `surfaces.whatsapp.silentReply.group: "allow"`. An entire final that trims to uppercase `NO_REPLY` requests silence; lowercase and wrapped forms remain visible. See [Silent replies](/concepts/messages#silent-replies) for the global setting and precedence. Activation defaults come from config (`channels.whatsapp.groups` `requireMention`) and can be overridden per group via `/activation`.
-- Group allowlist: when `channels.whatsapp.groups` is set, only listed group JIDs are admitted (include `"*"` to allow all); messages from unlisted groups are dropped with a log hint.
-- Group policy: `channels.whatsapp.groupPolicy` controls whether group messages are accepted (`open|disabled|allowlist`). `allowlist` uses `channels.whatsapp.groupAllowFrom` (fallback: explicit `channels.whatsapp.allowFrom`). Default is `allowlist` (blocked until you add senders).
-- Per-group sessions: session keys look like `agent:<agentId>:whatsapp:group:<jid>` (non-default accounts append `:thread:whatsapp-account-<accountId>`), so directives such as `/verbose on`, `/trace on`, or `/think high` (sent as standalone messages) are scoped to that group; personal DM state is untouched.
-- Context injection: **pending-only** group messages (default 50) that _did not_ trigger a run are prefixed under `[Chat messages since your last reply - for context]`, with the triggering line under `[Current message - respond to this]`. The pending window is cleared after the run; messages already in the session are not re-injected.
-- Sender attribution: each group line carries the sender label inside the message envelope, e.g. `[WhatsApp <groupJid> <timestamp>] Alice (+447700900123): text`, and sender identity plus group subject/members ride along in the untrusted conversation-metadata block.
-- Ephemeral/view-once: wrappers are unwrapped before extracting text/mentions, so pings inside them still trigger.
-- Group system prompt: the first turn of a group session (and any turn after `/activation` changes the mode) injects activation guidance into the system prompt (`Activation: trigger-only ...` or `Activation: always-on ...`, plus "address the specific sender"). Persistent group-chat delivery guidance ("You are in a WhatsApp group chat...") is always included.
+**Activation.** The mode is `mention` (default) or `always`. Set it with `requireMention` under `channels.whatsapp.groups`, or per group with [`/activation`](#activation-command-owner-only).
+
+In `mention` mode, any of these wakes the agent:
+
+- a WhatsApp @-mention
+- a configured mention pattern
+- `@<number>` or `@+<number>` with the bot's full phone number
+- a quoted reply to one of the bot's messages (not in self-chat setups that share your number)
+
+In `always` mode, the agent handles every allowed message and replies by default. To let it stay silent, set `surfaces.whatsapp.silentReply.group: "allow"`; see [Silent replies](/concepts/messages#silent-replies). A [Decision Model](/concepts/decision-models#group-participation) can also decide whether an unmentioned message gets a reply.
+
+**Group allowlist.** When `channels.whatsapp.groups` is set, only listed group JIDs are allowed. Add `"*"` to allow all groups. Dropped messages leave a log hint.
+
+**Sender policy.** `channels.whatsapp.groupPolicy` is `allowlist` (default), `open`, or `disabled`. `allowlist` uses `channels.whatsapp.groupAllowFrom`, or `channels.whatsapp.allowFrom` when that is unset. No sender can trigger the bot until you add one.
+
+**Sessions.** Each group has its own session, `agent:<agentId>:whatsapp:group:<jid>`. Non-default accounts append `:thread:whatsapp-account-<accountId>`. Directives such as `/verbose on` or `/think high` affect only that group.
+
+**Context.** Messages that did not wake the agent (default 50) are included with the next mention. Each line shows the sender, for example `[WhatsApp <groupJid> <timestamp>] Alice (+447700900123): text`. The agent also receives the group subject and members as untrusted metadata.
+
+Mentions inside disappearing and view-once messages work too.
 
 ## Config example (WhatsApp)
 
@@ -55,8 +61,7 @@ Make display-name pings work even when WhatsApp strips the visual `@` from the t
 
 Notes:
 
-- The regexes are case-insensitive and use the same safe-regex guardrails as other config regex surfaces; invalid patterns and unsafe nested repetition are ignored.
-- WhatsApp still sends explicit mentions via `mentionedJids` when someone taps the contact, so the number fallback is rarely needed but is a useful safety net.
+- `mentionPatterns` follow the shared [mention gating](/channels/groups#mention-gating-default) rules.
 - The pending-context window resolves as `channels.whatsapp.accounts.<id>.historyLimit` → `channels.whatsapp.historyLimit` → `messages.groupChat.historyLimit` → 50.
 
 ### Activation command (owner-only)
@@ -66,28 +71,24 @@ Use the group chat command:
 - `/activation mention`
 - `/activation always`
 
-Only owner numbers (from `channels.whatsapp.allowFrom`, or the bot's own E.164 when unset) can change this; `/activation` from anyone else is ignored and stored as context only. Send `/status` as a standalone message in the group to see the current activation mode.
+Your number must be in the account's `allowFrom` (or be the bot's own number when `allowFrom` is unset) and you must be a command owner, for example through `commands.ownerAllowFrom`. Send `/status` as a standalone message in the group to see the current mode.
 
 ## How to use
 
 1. Add your WhatsApp account (the one running OpenClaw) to the group.
-2. Say `@openclaw ...` (or include the number). Only allowlisted senders can trigger it unless you set `groupPolicy: "open"`.
-3. The agent prompt includes the pending group context plus sender-labeled lines so it can address the right person.
-4. Session directives (`/verbose on`, `/trace on`, `/think high`, `/new` or `/reset`, `/compact`) apply only to that group's session; send them as standalone messages so they register. Your personal DM session stays independent.
+2. Mention the bot through WhatsApp, say `@openclaw ...` when configured, or use `@15555550123` with the bot's number. Only allowlisted senders can trigger it unless you set `groupPolicy: "open"`.
+3. Send session commands (`/verbose on`, `/trace on`, `/think high`, `/new` or `/reset`, `/compact`) as standalone messages. They apply only to that group.
 
-## Testing / verification
+If the bot does not answer, run the Gateway with `--verbose` and look for `inbound web message` entries with `from: <groupJid>`.
 
-- Manual smoke:
-  - Send an `@openclaw` ping in the group and confirm a reply that references the sender name.
-  - Send a second ping and verify the history block is included, then cleared on the next turn.
-- Check gateway logs (run with `--verbose`) for `inbound web message` entries showing `from: <groupJid>` and the sender-labeled body.
+<a id="known-considerations" />
+<a id="testing-verification" />
 
-## Known considerations
+## Limits
 
-- Heartbeats run in the agent's main session; group sessions never get heartbeat runs.
-- Echo suppression remembers the combined prompt (history + current message) per session so the bot's own delivered messages do not retrigger it; an identical repeated batch can be skipped as an echo.
-- Session store entries appear as `agent:<agentId>:whatsapp:group:<jid>` in the per-agent SQLite session store; a missing entry just means the group has not triggered a run yet.
-- Typing indicators follow `agents.entries.*.typingMode` / `agents.defaults.typingMode`. When visible replies are opted into message-tool-only mode, typing starts immediately by default so group members can see the agent working even if no automatic final reply is posted. Explicit typing-mode config still wins.
+- Heartbeats run in the agent's main session, never in group sessions.
+- An identical repeated batch of messages can be skipped as an echo.
+- Typing indicators follow `agents.entries.*.typingMode` and `agents.defaults.typingMode`.
 
 ## Related
 

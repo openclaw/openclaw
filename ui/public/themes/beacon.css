@@ -1,41 +1,25 @@
-/* Beacon palette; selected by index.html and app/theme.ts. */
-
-/*
- * Beacon targets WCAG AAA (7:1), not the AA 4.5:1 floor the other themes hold,
- * for low vision, direct sunlight, projectors, and poor panels.
- *
- * That forces one deliberate break from the status-token convention in :root:
- * elsewhere each --x-subtle is --x at 8%, but a label sitting on a tint of its
- * own hue caps the achievable contrast, because the tint pulls the background
- * toward the text. Beacon tints neutrally instead and lets the label carry the
- * contrast, which is what buys AAA on the status pairs.
- */
 :root[data-theme="beacon"],
 :root[data-theme="beacon-light"] {
-  /* Focus is 3px and fully opaque: a translucent ring is the first thing to
-     disappear on a poor panel, which is exactly this theme's audience. */
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 5px var(--ring);
   --focus-glow: 0 0 0 2px var(--bg), 0 0 0 5px var(--ring);
+  --field-focus-border: var(--accent);
   --github-item-bg: color-mix(in srgb, var(--text) 4%, var(--bg));
   --github-item-hover-bg: color-mix(in srgb, var(--text) 7%, var(--bg));
   --overlay-border: var(--border-strong);
-  /* Auxiliary controls retain this palette's deliberately stronger ink. */
+  --menu-shadow: 0 0 0 1px var(--overlay-border), 0 8px 16px -4px rgb(0 0 0 / 12.16%);
   --text-tertiary: var(--muted);
   --icon-interactive: var(--muted);
   --rail-header-action-color: var(--muted);
+  --chat-composer-control-text: var(--muted);
+  --chat-composer-control-icon: var(--muted);
   --navigation-selected-border: var(--border-strong);
 
-  /* Atkinson Hyperlegible Next everywhere, prose included: the face is part of
-     the accessibility contract, not an accent (see styles fonts/atkinson-hyperlegible.css). */
   --font-body:
     "Atkinson Hyperlegible Next", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-chat: var(--font-body);
 }
 
 :root[data-theme="beacon"] {
-  /*
-   * Accent — high-visibility amber on pure black
-   */
   --ring: #ffc233;
   --accent: #ffc233;
   --accent-hover: #ffd45e;
@@ -62,7 +46,6 @@
   --muted-strong: #dcdcdc;
   --muted-foreground: #c9c9c9;
 
-  /* Borders are structure here, not decoration: hairlines vanish first. */
   --border: #4a4a4a;
   --border-strong: #6e6e6e;
   --border-hover: #9a9a9a;
@@ -72,9 +55,7 @@
   --accent-2-muted: rgba(142, 205, 255, 0.85);
   --accent-2-subtle: rgba(255, 255, 255, 0.1);
 
-  /* Neutral status tints — see the block comment above. */
   --ok: #5ee88a;
-  --ok-muted: rgba(94, 232, 138, 0.85);
   --ok-subtle: rgba(255, 255, 255, 0.1);
   --destructive: #ffabab;
   --destructive-hover: #ffc4c4;
@@ -85,9 +66,9 @@
   --danger-muted: rgba(255, 171, 171, 0.85);
   --danger-subtle: rgba(255, 255, 255, 0.1);
   --info: #8ecdff;
+  --status-running: var(--info);
   --info-subtle: rgba(255, 255, 255, 0.1);
 
-  /* Diff ink is a status pair too: it sits on the same neutral tints. */
   --hljs-deletion: #ffaba3;
   --hljs-addition: #7ee787;
 
@@ -102,9 +83,6 @@
 }
 
 :root[data-theme="beacon-light"] {
-  /*
-   * Accent — dark amber on neutral daylight
-   */
   --ring: #6e4a00;
   --accent: #6e4a00;
   --accent-hover: #573a00;
@@ -123,10 +101,14 @@
   --card-foreground: #000000;
   --card-highlight: rgba(0, 0, 0, 0.04);
   --popover-foreground: #000000;
-  --session-hovercard-surface: var(--card);
 
   --text: #000000;
   --text-strong: #000000;
+  --chat-composer-placeholder: color-mix(
+    in srgb,
+    var(--text-strong) 67%,
+    var(--chat-composer-surface)
+  );
   --chat-text: #000000;
   --muted: #3a3a3a;
   --muted-strong: #262626;
@@ -141,9 +123,7 @@
   --accent-2-muted: rgba(9, 66, 141, 0.85);
   --accent-2-subtle: rgba(0, 0, 0, 0.07);
 
-  /* Neutral status tints — see the block comment above. */
   --ok: #0c5024;
-  --ok-muted: rgba(12, 80, 36, 0.85);
   --ok-subtle: rgba(0, 0, 0, 0.07);
   --destructive: #8c0f0f;
   --destructive-foreground: #ffffff;
@@ -153,9 +133,9 @@
   --danger-muted: rgba(140, 15, 15, 0.85);
   --danger-subtle: rgba(0, 0, 0, 0.07);
   --info: #09428d;
+  --status-running: var(--info);
   --info-subtle: rgba(0, 0, 0, 0.07);
 
-  /* Diff ink is a status pair too: it sits on the same neutral tints. */
   --hljs-deletion: #8b0c20;
   --hljs-addition: #0e5021;
 

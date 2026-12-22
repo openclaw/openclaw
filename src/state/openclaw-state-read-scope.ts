@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   SqliteCoordinatorError,
@@ -21,15 +20,12 @@ import type {
   RetainedReadScope,
 } from "./openclaw-state-read.types.js";
 
-/** The report owns immutable bytes and their page cache until its readers drain. */
 export function readRetainedStateSnapshot<T>(
   scope: RetainedReadScope & { reader?: ReturnType<typeof openOpenClawStateReadOnlyLocation> },
-  source: { location: string; cleanClose?: boolean },
+  source: { location: string },
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
 ): T {
-  const location = source.cleanClose
-    ? resolveImmutableSqliteFileUri(source.location)
-    : source.location;
+  const { location } = source;
   if (isStatePostgres()) {
     return withOpenClawStateReadOnlyLocation(operation, scope.path, location);
   }
@@ -57,7 +53,6 @@ export function readRetainedStateSnapshot<T>(
   });
 }
 
-/** Normal drainage and explicit abort retain the selected callback's context. */
 export function bindRetainedReadScope(scope: RetainedReadScope) {
   const context = scope.work.run(() => AsyncLocalStorage.snapshot());
   return {
@@ -67,7 +62,6 @@ export function bindRetainedReadScope(scope: RetainedReadScope) {
   };
 }
 
-/** Closing retains custody for accepted readers, but never admits a new reader. */
 export function assertRetainedReadScopeAdmission(
   pathname: string,
   scopes: readonly (RetainedReadScope | undefined)[],
@@ -95,7 +89,6 @@ export function createRetainedReadScope(
       if (!scope.active) {
         return Promise.resolve();
       }
-      // The callback owns its private copy until settlement, even if live writers close.
       const ownedIdentity = typeof identity === "function" ? identity() : identity;
       if (ownedIdentity) {
         unregister ??= registerOpenClawStateDatabaseAsyncResource({
@@ -150,7 +143,6 @@ export async function runRetainedReadScope<T>(
   return result;
 }
 
-/** Leave synchronous admission before native cleanup can reenter a reader. */
 export function runSynchronousReadScope<T>(
   scope: { readers: Map<string, { close: () => boolean }>; leave: () => void },
   operation: () => T,

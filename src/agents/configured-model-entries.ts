@@ -1,15 +1,18 @@
-/** Projects effective configured model refs, aliases, and role tags for one agent. */
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
-import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import {
+  buildModelCatalogRef,
+  parseModelCatalogRef,
+} from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
+import { parseModelPolicyWildcardRef } from "../config/model-policy-ref.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listAgentEntriesWithSource, resolveAgentConfig } from "./agent-scope-config.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
-import { type ModelManifestNormalizationContext, modelKey } from "./model-ref-shared.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
+import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
 import {
   buildModelAliasIndex,
@@ -28,13 +31,12 @@ type ConfiguredModelEntry = {
   pickerRuntimes?: string[];
 };
 
-/** Resolve authored refs once at discovery; providers own server membership and aliases. */
 export function collectConfiguredCatalogModels(cfg: OpenClawConfig) {
   const models = new Map<string, { provider: string; modelId: string; baseUrl?: string }>();
   for (const [providerId, providerConfig] of Object.entries(cfg.models?.providers ?? {})) {
     const provider = normalizeProviderId(providerId);
     for (const model of providerConfig.models ?? []) {
-      models.set(modelKey(provider, model.id), {
+      models.set(buildModelCatalogRef(provider, model.id), {
         provider,
         modelId: model.id,
         baseUrl: model.baseUrl ?? providerConfig.baseUrl,
@@ -48,7 +50,7 @@ export function collectConfiguredCatalogModels(cfg: OpenClawConfig) {
   }));
   const aliases = new Map<string | undefined, ModelAliasIndex>();
   for (const { path, value, kind } of collectConfiguredModelRefs(cfg)) {
-    if (value.endsWith("/*")) {
+    if (parseModelPolicyWildcardRef(value)) {
       continue;
     }
     const agentId = agents.find(({ prefix }) => path.startsWith(prefix))?.agentId;
@@ -75,8 +77,12 @@ export function collectConfiguredCatalogModels(cfg: OpenClawConfig) {
             DEFAULT_PROVIDER,
           ...(kind === "selector" ? { aliasIndex } : {}),
         })?.ref;
-    if (ref && !models.has(modelKey(ref.provider, ref.model))) {
-      models.set(modelKey(ref.provider, ref.model), {
+    if (!ref) {
+      continue;
+    }
+    const key = buildModelCatalogRef(ref.provider, ref.model);
+    if (!models.has(key)) {
+      models.set(key, {
         provider: ref.provider,
         modelId: ref.model,
         baseUrl: cfg.models?.providers?.[ref.provider]?.baseUrl,
@@ -100,15 +106,12 @@ export function resolveConfiguredModelEntries(
 ): {
   entries: ConfiguredModelEntry[];
   byKey: Map<string, ConfiguredModelEntry>;
-  defaultRef: { provider: string; model: string };
+  defaultRef?: { provider: string; model: string };
 } {
   const defaultProvider = params.defaultProvider ?? DEFAULT_PROVIDER;
-  const defaultModel = params.defaultModel ?? DEFAULT_MODEL;
-  const resolvedDefault = resolveConfiguredModelRef({
-    ...params,
-    defaultProvider,
-    defaultModel,
-  });
+  const resolvedDefault =
+    resolveConfiguredModelRef({ ...params, defaultProvider }) ??
+    (params.defaultModel ? { provider: defaultProvider, model: params.defaultModel } : undefined);
   const aliasIndex =
     params.aliasIndex ??
     buildModelAliasIndex({
@@ -119,8 +122,8 @@ export function resolveConfiguredModelEntries(
 
   const addEntry = (ref: { provider: string; model: string }, tag: string) => {
     const canonicalRef = params.canonicalizeRef?.(ref) ?? ref;
-    const key = modelKey(canonicalRef.provider, canonicalRef.model);
-    const originalKey = modelKey(ref.provider, ref.model);
+    const key = buildModelCatalogRef(canonicalRef.provider, canonicalRef.model);
+    const originalKey = buildModelCatalogRef(ref.provider, ref.model);
     const entry: ConfiguredModelEntry = entriesByKey.get(key) ?? {
       key,
       ref: canonicalRef,
@@ -164,13 +167,13 @@ export function resolveConfiguredModelEntries(
     return resolved ? addEntry(resolved.ref, tag) : undefined;
   };
 
-  addEntry(resolvedDefault, "default");
+  if (resolvedDefault) {
+    addEntry(resolvedDefault, "default");
+  }
   resolveConfiguredModelFallbacks({ cfg: params.cfg, agentId: params.agentId }).forEach(
     (raw, index) => addRaw(raw, `fallback#${index + 1}`),
   );
 
-  // Image-model configuration remains global; per-agent image inheritance is
-  // outside this projection's model-metadata contract.
   const imageModel = params.cfg.agents?.defaults?.imageModel;
   const imagePrimary = resolveAgentModelPrimaryValue(imageModel);
   if (imagePrimary) {
@@ -186,7 +189,7 @@ export function resolveConfiguredModelEntries(
   const configuredRefs = new Map<string, string[] | undefined>();
   for (const models of [params.cfg.agents?.defaults?.models, agentModels]) {
     for (const [raw, settings] of Object.entries(models ?? {})) {
-      if (!raw.trim().endsWith("/*")) {
+      if (!parseModelPolicyWildcardRef(raw)) {
         configuredRefs.set(raw, settings.pickerRuntimes ?? configuredRefs.get(raw));
       }
     }

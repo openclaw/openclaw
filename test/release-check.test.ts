@@ -2,11 +2,14 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bundledDistPluginFile } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectBundledExtensionManifestErrors } from "../scripts/lib/bundled-extension-manifest.ts";
 import { listBundledPluginPackArtifacts } from "../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolveNpmJsonEntries } from "../scripts/lib/npm-json-output.mts";
-import { createWorkspaceBootstrapSmokeEnv } from "../scripts/lib/workspace-bootstrap-smoke.mts";
+import {
+  createWorkspaceBootstrapSmokeEnv,
+  runInstalledWorkspaceBootstrapSmoke,
+} from "../scripts/lib/workspace-bootstrap-smoke.mts";
 import {
   collectAppcastSparkleVersionErrors,
   collectForbiddenPackContentPaths,
@@ -63,7 +66,6 @@ const isolatedEnv = (home: string) => ({
   AWS_CONFIG_FILE: join(home, ".aws", "config"),
 });
 
-// Prepare the public SDK graph through the test runner before the consumer test deadline.
 await import("openclaw/plugin-sdk/channel-outbound");
 
 it("requires lane-floor appcast builds on and after lane-floor cutover", () => {
@@ -176,6 +178,22 @@ describe("runReleaseCheckCommand", () => {
   });
 });
 
+it("reports the workspace child exit separately from clean-close output and cleanup", () => {
+  const packageRoot = fixture({
+    "openclaw.mjs": 'console.error("clean-close receipt: clean"); process.exitCode = 23;',
+  });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(() => runInstalledWorkspaceBootstrapSmoke({ packageRoot })).toThrow(
+      /clean-close receipt/,
+    );
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/childMs=\d+ status=23 signal=none/));
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/cleanupMs=\d+/));
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it("runs workspace bootstrap with a sterile env instead of maintainer credentials", () => {
   expect(
     createWorkspaceBootstrapSmokeEnv(
@@ -207,7 +225,6 @@ it.each([
   ).toStrictEqual(errors);
 });
 
-// Windows does not support Unix executable permission bits.
 it.skipIf(process.platform === "win32")("flags non-executable skill shell scripts", () => {
   const script = "skills/openai-whisper-api/scripts/transcribe.sh";
   const root = fixture({ [script]: "#!/usr/bin/env bash\necho test\n" });
@@ -218,23 +235,29 @@ it.skipIf(process.platform === "win32")("flags non-executable skill shell script
 });
 
 describe("collectForbiddenPackPaths", () => {
-  it("blocks root dist chunks that still reference private qa lab sources", () => {
-    const tempRoot = fixture({
-      "dist/entry.js": "//#region extensions/qa-lab/src/runtime-api.ts\n",
-      "CHANGELOG.md": "local QA notes mention extensions/qa-lab/\n",
-    });
+  it.each(["//#region ", "// ", "//!"])(
+    "blocks root dist chunks that still reference private qa lab sources (%s)",
+    (label) => {
+      const tempRoot = fixture({
+        "dist/entry.js": `${label}extensions/qa-lab/src/runtime-api.ts\n`,
+        "CHANGELOG.md": "local QA notes mention extensions/qa-lab/\n",
+      });
 
-    expect(collectForbiddenPackContentPaths(["dist/entry.js", "CHANGELOG.md"], tempRoot)).toEqual([
-      "dist/entry.js",
-    ]);
-  });
+      expect(collectForbiddenPackContentPaths(["dist/entry.js", "CHANGELOG.md"], tempRoot)).toEqual(
+        ["dist/entry.js"],
+      );
+    },
+  );
 
-  it("blocks root plugin SDK declarations that still reference private test helpers", () => {
-    const file = "dist/plugin-sdk/channel-test-helpers.d.ts";
-    const tempRoot = fixture({ [file]: "//#region src/plugin-sdk/test-helpers/session.ts\n" });
+  it.each(["//#region ", "// ", "//!"])(
+    "blocks root plugin SDK declarations that still reference private test helpers (%s)",
+    (label) => {
+      const file = "dist/plugin-sdk/channel-test-helpers.d.ts";
+      const tempRoot = fixture({ [file]: `${label}src/plugin-sdk/test-helpers/session.ts\n` });
 
-    expect(collectForbiddenPackContentPaths([file], tempRoot)).toEqual([file]);
-  });
+      expect(collectForbiddenPackContentPaths([file], tempRoot)).toEqual([file]);
+    },
+  );
 });
 
 it("packs bundled plugin runtime sidecars only for dynamic boundaries", () => {

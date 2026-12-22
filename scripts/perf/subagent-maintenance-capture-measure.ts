@@ -1,4 +1,3 @@
-// Run only on an approved benchmark host with --expose-gc --trace-gc-nvp.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import {
@@ -13,20 +12,19 @@ import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  constants,
-  monitorEventLoopDelay,
-  PerformanceObserver,
-  type PerformanceEntry,
-} from "node:perf_hooks";
+import { constants, monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
 import { mock } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { ControlledSubagentRunsReadContext } from "../../src/agents/subagents/registry/subagent-control-scope.js";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
-import { GATEWAY_GC_TRACE_MARKER, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
+import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { summarizeDurationDistribution } from "../lib/perf-duration-distribution.ts";
+import {
+  summarizeDurationDistribution,
+  summarizeEventLoopDelay,
+} from "../lib/perf-duration-distribution.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { generateTeamShapeFixture, parseTeamShapeOptions } from "./team-shape-fixture.ts";
 
@@ -81,15 +79,9 @@ const stateDir = values["state-dir"]
   ? path.resolve(values["state-dir"])
   : mkdtempSync(path.join(os.tmpdir(), "subagent-capture-"));
 const profilePath = path.join(stateDir, "allocation.heapprofile");
-const marker = (phase: string) =>
-  writeSync(
-    1,
-    `${GATEWAY_GC_TRACE_MARKER}${JSON.stringify({ phase, pid: process.pid, profilePath })}\n`,
-  );
-// Identify the main isolate before any source import can start a worker.
-marker("identify-start");
+writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
-marker("identify-stop");
+writeGatewayGcTraceMarker("identify-stop", profilePath);
 const teamShape = values["team-shape"]
   ? await generateTeamShapeFixture(
       parseTeamShapeOptions([
@@ -192,21 +184,13 @@ function allocation(profile: HeapProfiler.SamplingHeapProfile) {
 let prepared: Awaited<ReturnType<typeof prepareSessionMaintenancePreservation>> | undefined;
 const claims = new Map<string, string>();
 const inspector = new Session();
-const observer = new PerformanceObserver((list) => recordGc(list.getEntries()));
+const observer = new PerformanceObserver((list) =>
+  recordGcCollections(list.getEntries(), collections, measuredStart, measuredEnd),
+);
 const loop = monitorEventLoopDelay({ resolution: 1 });
 const collections: { kind: number; ms: number }[] = [];
 let measuredStart = Infinity;
 let measuredEnd = Infinity;
-function recordGc(entries: PerformanceEntry[]) {
-  for (const entry of entries) {
-    if (entry.startTime >= measuredStart && entry.startTime < measuredEnd) {
-      collections.push({
-        kind: (entry as PerformanceEntry & { detail: { kind: number } }).detail.kind,
-        ms: entry.duration,
-      });
-    }
-  }
-}
 
 try {
   const rows = teamShape
@@ -270,7 +254,6 @@ try {
       assert.ok(claim);
       claims.set(entry.runId, claim);
     }
-    // Persist the same canonical rows used by resident reads before worker snapshots load.
     fixture.saveSubagentRegistryToSqlite(rows);
     for (const entry of rows.values()) {
       subagentRuns.set(
@@ -289,11 +272,9 @@ try {
   assert.deepEqual(prepared.capture().providerKeys, expected);
 
   if (!teamShape) {
-    // Current live rows override durable facts in both directions; live-only rows also count.
     subagentRuns.set(runId(0), run(0, false));
     subagentRuns.set(runId(60), run(60, true));
     subagentRuns.set(runId(runCount), run(runCount, true));
-    // Real worker commit receipts must update this already-prepared preservation owner.
     const changed = [1, 2, 61];
     await persistence.mutateSubagentRuns(
       changed.map(runId),
@@ -354,7 +335,6 @@ try {
   const read = async (ordinal: number): Promise<ReadOutput> => {
     const controllerSessionKey = parents[ordinal % parents.length]!;
     const actualNow = Date.now;
-    // Only logical read time is fixed; pacing, mutation and performance clocks stay real.
     Date.now = () => logicalNow!;
     try {
       return flow === "prompt"
@@ -375,7 +355,6 @@ try {
     sha256: hash(
       "sha256",
       JSON.stringify(output, (key, value: unknown) => {
-        // Mutations intentionally change this counter without changing read semantics.
         if (key === "attemptCount") {
           return undefined;
         }
@@ -424,7 +403,6 @@ try {
     }
   }
 
-  // Count registry row writes separately; instrumentation is absent during profiling.
   const ids = new Set([...rows.keys(), runId(runCount)]);
   // oxlint-disable-next-line typescript/unbound-method -- The probe forwards the original receiver.
   const originalSet = Map.prototype.set;
@@ -478,7 +456,7 @@ try {
   const cpu = process.cpuUsage();
   const threadCpu = process.threadCpuUsage();
   loop.reset();
-  marker("heap-start");
+  writeGatewayGcTraceMarker("heap-start", profilePath);
   measuredStart = performance.now();
   let checksum = 0;
   let expectedChecksum = 0;
@@ -502,10 +480,10 @@ try {
   const usedCpu = process.cpuUsage(cpu);
   const usedThreadCpu = process.threadCpuUsage(threadCpu);
   const after = process.memoryUsage();
-  marker("heap-stop");
+  writeGatewayGcTraceMarker("heap-stop", profilePath);
   loop.disable();
   await nextTurn();
-  recordGc(observer.takeRecords());
+  recordGcCollections(observer.takeRecords(), collections, measuredStart, measuredEnd);
   observer.disconnect();
   const profile = values.allocations
     ? (await inspector.post("HeapProfiler.stopSampling")).profile
@@ -518,12 +496,7 @@ try {
   if (profile) {
     writeFileSync(profilePath, JSON.stringify(profile));
   }
-  const gc = (kind?: number) =>
-    summarizeDurationDistribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, summarizeDurationDistribution);
   const totalGc = gc();
   const allocations = profile ? allocation(profile) : undefined;
   const promotion = values["gc-log"]
@@ -581,12 +554,7 @@ try {
     promotion: promotion
       ? { ...promotion, bytesPerOperation: promotion.promotedBytes / operations }
       : null,
-    eventLoop: {
-      samples: loop.count,
-      maxMs: loop.max / 1e6,
-      p95: { samples: loop.count, ms: loop.percentile(95) / 1e6 },
-      p99: { samples: loop.count, ms: loop.percentile(99) / 1e6 },
-    },
+    eventLoop: summarizeEventLoopDelay(loop),
     memory: { before, after, peakRssBytesIncludingSetup: process.resourceUsage().maxRSS * 1024 },
   };
   const output = `${JSON.stringify(result, null, 2)}\n`;

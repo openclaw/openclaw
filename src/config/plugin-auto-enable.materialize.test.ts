@@ -44,14 +44,9 @@ it("keeps a non-channel plugin independent of a same-named disabled channel", ()
 });
 
 it("retains runtime catalog aliases when no manifest owner is available", () => {
-  vi.spyOn(channelCatalog, "listBundledChannelCatalogEntries").mockReturnValue([
-    {
-      id: "runtime-channel",
-      aliases: ["runtime-alias"],
-      channel: { id: "runtime-channel" },
-      order: 0,
-    },
-  ]);
+  vi.spyOn(channelCatalog, "findBundledChannelCatalogMetadata").mockImplementation((id) =>
+    id === "runtime-channel" || id === "runtime-alias" ? { id: "runtime-channel" } : undefined,
+  );
   const result = materializePluginAutoEnableCandidates({
     config: {},
     candidates: [
@@ -62,4 +57,26 @@ it("retains runtime catalog aliases when no manifest owner is available", () => 
   });
   expect(result.config.channels?.["runtime-channel"]).toEqual({ enabled: true });
   expect(result.config.plugins).toBeUndefined();
+});
+
+it("reads mixed-case plugin policy under the canonical lowercase key", () => {
+  const ids = ["MyProv", "OtherProv", "OnProv"];
+  const config = {
+    plugins: {
+      deny: ["otherprov"],
+      entries: { myprov: { enabled: false }, onprov: { enabled: true } },
+    },
+  };
+  const result = materializePluginAutoEnableCandidates({
+    config,
+    candidates: ids.map((pluginId) => ({
+      pluginId,
+      kind: "provider-auth-configured" as const,
+      providerId: pluginId.toLowerCase(),
+    })),
+    env: {},
+    manifestRegistry: makeRegistry(ids.map((id) => ({ id, channels: [], origin: "global" }))),
+  });
+  expect(result.config).toEqual(config);
+  expect(result.changes).toEqual([]);
 });

@@ -121,10 +121,6 @@ export class FaceTimeHelperSupervisor {
       return;
     }
     const wasStale = state.stale;
-    // A stale helper reconnects every five seconds until its host app exits.
-    // Treat the whole stale episode as one operator action so reconnects from
-    // the app or its services cannot flood logs. An identical callback also
-    // keeps the existing process-exit monitor's original deadline.
     if (state.stale && state.staleProcessId === processId) {
       return;
     }
@@ -168,8 +164,7 @@ export class FaceTimeHelperSupervisor {
     const timer = setTimeout(() => {
       this.#timers.delete(target);
       this.#enqueueInjection(target);
-    }, delayMs);
-    timer.unref?.();
+    }, delayMs).unref();
     this.#timers.set(target, timer);
   }
 
@@ -204,8 +199,7 @@ export class FaceTimeHelperSupervisor {
       state.attempts = 0;
       state.lastError = undefined;
       this.#schedule(target, 0);
-    }, 2_000);
-    timer.unref?.();
+    }, 2_000).unref();
     this.#timers.set(target, timer);
   }
 

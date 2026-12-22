@@ -1,27 +1,6 @@
-/**
- * Measure refresh notifications through the real cron host and SQLite worker actor.
- * Forty synthetic interval jobs share one store; three have active run markers.
- * Each burst sends 20 notifications before the current operation releases. Compare
- * request counts and CPU/allocation per notification with identical durable jobs.
- * This is an owner workload, not Gateway load or production-frequency evidence.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-refresh-measure.ts \
- *   --mode timing --iterations 100 --output .local/cron-refresh/base.json
- * Repeat with --mode allocation separately; sampled CPU is not timing evidence.
- * --owner accepts a baseline scheduler-actor.ts whose relative imports resolve in
- * this checkout. Counterbalance baseline/candidate launches. State is created next
- * to --output and removed after all actor/worker resources close.
- * --workload runs instead executes four concurrent mock job executions per iteration
- * through the service's real request, queue, finalization, and refresh owners.
- * Add --count-commands for a separate producer census; its instrumentation distorts
- * CPU/allocation and those fields must not be used as performance evidence.
- * Counts/min use 20 synthetic completed runs/min,
- * not an estimate of the production request mix.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -33,6 +12,7 @@ import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CronJob } from "../../src/cron/types.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -175,7 +155,6 @@ async function burst() {
     const results = await Promise.all(jobs.slice(0, 4).map((job) => run(state, job.id, "force")));
     assert(results.every((result) => result.ok && "ran" in result && result.ran));
     await waitForCronRunQueue(state);
-    // Join post-completion scheduler refreshes before the next measurement unit.
     await nextTurn();
     if (completed < queued) {
       await new Promise<void>((resolve, reject) => {
@@ -200,8 +179,6 @@ async function burst() {
   for (let index = 0; index < burstSize; index++) {
     owner.refreshCronScheduler(state);
   }
-  // All notifications share the settled operation. Their host callbacks capture
-  // configuration before the next event-loop turn; worker replies may arrive later.
   await nextTurn();
   assert(preparations > 0);
   if (completed < preparations) {
@@ -250,12 +227,7 @@ try {
   commands.clear();
   global.gc();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   const memoryBefore = process.memoryUsage();
@@ -283,8 +255,6 @@ try {
   } else {
     assert(after.jobs.slice(0, 4).every((job) => job.state.lastRunStatus === "ok"));
   }
-  const sampledBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + sampledBytes(child), 0);
   const notifications = values.workload === "refresh" ? iterations * burstSize : undefined;
   const report = {
     scope:
@@ -315,7 +285,7 @@ try {
     elapsedMs,
     processCpuMs: (cpuUsed.user + cpuUsed.system) / 1000,
     mainThreadCpuMs: (threadUsed.user + threadUsed.system) / 1000,
-    sampledMainThreadBytes: profile ? sampledBytes(profile.head) : null,
+    sampledMainThreadBytes: profile ? sumSampledHeapBytes(profile.head) : null,
     unchangedJobs: values.workload === "refresh",
     scheduleDigest: createHash("sha256")
       .update(

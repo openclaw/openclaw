@@ -64,9 +64,8 @@ function createSecretChild(options: WritableOptions = { write() {} }) {
   spawnMock.mockResolvedValue(child.child);
   return {
     ...child,
-    secret,
     transient,
-    startSecret: (input: Input = {}) =>
+    startSecret: (input: Input) =>
       start({
         argv: ["node", "worker"],
         secretInput: { fd: 3, createData: () => transient },
@@ -120,6 +119,37 @@ describe("createChildAdapter", () => {
     decoderMock.mockReset().mockImplementation(() => ({ decode, flush: () => "" }));
     vi.stubEnv("OPENCLAW_SERVICE_MARKER", "");
   });
+
+  it.each([false, true])(
+    "waits for target preparation before a direct spawn (refused=%s)",
+    async (refused) => {
+      setPlatform("darwin");
+      const gate = createDeferred();
+      const preparing = createDeferred();
+      const failure = new Error("saved credential removed");
+      const stub = createStubChild();
+      spawnMock.mockResolvedValue(stub.child);
+      const starting = start({
+        argv: ["synthetic-command"],
+        prepareTargetSpawn: async () => {
+          preparing.resolve();
+          await gate.promise;
+          if (refused) {
+            throw failure;
+          }
+        },
+      });
+      const outcome = refused ? expect(starting).rejects.toBe(failure) : starting;
+      await preparing.promise;
+      expect(spawnMock).not.toHaveBeenCalled();
+      gate.resolve();
+      await outcome;
+      expect(spawnMock).toHaveBeenCalledTimes(refused ? 0 : 1);
+      if (!refused) {
+        (await starting).dispose();
+      }
+    },
+  );
 
   it("joins worker exit, closed pipes and the queued IPC disconnect", async () => {
     const { adapter, child, disconnectMock, emitExit } = await setupTimed("darwin", {
@@ -289,14 +319,55 @@ describe("createChildAdapter", () => {
     expect(settled).toHaveBeenCalledWith({ code: 0, signal: null });
   });
 
-  it("passes the exact child environment without an OOM shell wrapper", async () => {
-    setPlatform("linux");
-    const argv = ["/usr/bin/node", "worker"];
-    const env = { HOME: "/worker-home", PATH: "/usr/bin", DROP_ME: undefined };
-    await setup({ argv, exactEnv: true, env });
-    expect(spawnArgs().argv).toEqual(argv);
-    expect(spawnArgs().options?.env).toEqual({ HOME: "/worker-home", PATH: "/usr/bin" });
-  });
+  it.each(["event", "exitCode", "signalCode"] as const)(
+    "does not signal an exited Windows fallback root with held output (%s)",
+    async (observation) => {
+      const { adapter, child, emitExit, killMock } = await setupTimed("win32");
+      const settled = watch(adapter.wait());
+      const cleanup = watch(adapter.waitForExtinction!());
+      try {
+        adapter.kill("SIGTERM");
+        if (observation === "event") {
+          emitExit(0);
+        } else if (observation === "exitCode") {
+          Object.defineProperty(child, "exitCode", { value: 0 });
+        } else {
+          Object.defineProperty(child, "signalCode", { value: "SIGTERM" });
+        }
+        adapter.kill("SIGKILL");
+        expect(signalMock).toHaveBeenCalledExactlyOnceWith(
+          child.pid,
+          "SIGTERM",
+          expect.objectContaining({ detached: false }),
+        );
+        expect(killMock).not.toHaveBeenCalled();
+        await advancePending(settled, 3_999);
+        expect(cleanup).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledExactlyOnceWith({ code: null, signal: "SIGKILL" });
+        expect(cleanup).toHaveBeenCalledExactlyOnceWith(
+          new Error("child cleanup could not be confirmed before the kill deadline"),
+        );
+      } finally {
+        adapter.dispose();
+      }
+    },
+  );
+
+  it.each([undefined, true] as const)(
+    "preserves the exact environment for application and owned workers (%s)",
+    async (ownedWorker) => {
+      setPlatform("linux");
+      const argv = ["/usr/bin/node", "worker"];
+      const env = { HOME: "/worker-home", PATH: "/usr/bin", DROP_ME: undefined };
+      await setup({ argv, exactEnv: true, env, ownedWorker });
+      expect(spawnArgs().argv).toEqual(argv);
+      expect(spawnArgs().options?.env).toEqual({
+        HOME: "/worker-home",
+        PATH: "/usr/bin",
+      });
+    },
+  );
 
   it("retains the cleanup deadline after out-of-order close and disposal", async () => {
     const { adapter, emitClose } = await setupTimed(process.platform, {
@@ -390,8 +461,7 @@ describe("createChildAdapter", () => {
 
   it("withholds input and secret bytes when request authority retires during spawn", async () => {
     setPlatform("darwin");
-    const secretBytes = vi.fn();
-    const { child, killMock, emitClose, secret } = createSecretChild({ write: secretBytes });
+    const { child, killMock, emitClose } = createStubChild();
     const startup = createDeferred<typeof child>();
     const input = vi.spyOn(child.stdin!, "write");
     const createData = vi.fn(() => Buffer.from("synthetic-selected-secret"));
@@ -418,11 +488,9 @@ describe("createChildAdapter", () => {
       emitClose(null, "SIGKILL");
       expect(await outcome).toEqual([{ status: "rejected", reason: retired }]);
       expect(createData).not.toHaveBeenCalled();
-      expect(secretBytes).not.toHaveBeenCalled();
       expect(input).not.toHaveBeenCalled();
     } finally {
       emitClose(0);
-      secret.destroy();
       child.removeAllListeners();
     }
   });
@@ -430,7 +498,6 @@ describe("createChildAdapter", () => {
   it("joins child closure after tree-first cancellation of blocked secret delivery", async () => {
     setPlatform("win32");
     signalMock.mockImplementationOnce(() => {});
-    // The default writer never acknowledges data, leaving construction blocked.
     const { child, killMock, emitClose, startSecret } = createSecretChild();
     const abort = new AbortController();
     const starting = startSecret({
@@ -458,12 +525,12 @@ describe("createChildAdapter", () => {
   });
 });
 
-function createStubPty(pid = 1234) {
+function createStubPty() {
   let exitListener: ((event: { exitCode: number; signal?: number }) => void) | null = null;
   const disposeData = vi.fn();
   const disposeExit = vi.fn();
   return {
-    pid,
+    pid: 1234,
     write: vi.fn(),
     onData: () => ({ dispose: disposeData }),
     onExit: (listener: (event: { exitCode: number; signal?: number }) => void) => {
@@ -480,7 +547,7 @@ function createStubPty(pid = 1234) {
 const expectSpawnOptions = () => ptySpawnMock.mock.calls[0]![0];
 
 describe("createPtyAdapter", () => {
-  const startPty = (params: Partial<Parameters<typeof createPtyAdapter>[0]> = {}) =>
+  const startPty = (params: Partial<Parameters<typeof createPtyAdapter>[0]>) =>
     createPtyAdapter({ shell: "bash", args: ["-lc", "sleep 10"], ...params });
   async function setupPty(params: Parameters<typeof startPty>[0] = {}) {
     const stub = createStubPty();

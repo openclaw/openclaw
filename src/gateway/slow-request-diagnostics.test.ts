@@ -3,7 +3,10 @@ import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import {
   areDiagnosticsEnabledForProcess,
+  onTrustedInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import {
   createDiagnosticTraceContext,
@@ -45,7 +48,7 @@ test.each(["disabled", "muted", "fast", "slow"])("slow request diagnostics: %s",
   }
 });
 
-test("failed requests sum repeated waits and keep their trace even when the sink throws", () => {
+test("failed requests sum bounded nested waits and keep their trace when the sink throws", () => {
   const trace = createDiagnosticTraceContext();
   log.warn.mockImplementation(() => {
     expect(getActiveDiagnosticTraceContext()).toBe(trace);
@@ -53,8 +56,20 @@ test("failed requests sum repeated waits and keep their trace even when the sink
   });
   const failure = new Error("request failed");
   expect(() => {
-    using diagnostics = runWithDiagnosticTraceContext(trace, () => start("accessFacts"));
+    using diagnostics = runWithDiagnosticTraceContext(trace, () =>
+      startSlowRequestDiagnostics<"accessFacts" | "projectionReadiness">(
+        log,
+        "slow request",
+        "test",
+        "accessFacts",
+        undefined,
+        ["rows"],
+      ),
+    );
+    expect(diagnostics?.observeSpan("private-session-key")).toBeUndefined();
+    const rows = diagnostics?.observeSpan("rows");
     clock = 600;
+    rows?.();
     diagnostics?.mark("projectionReadiness");
     clock = 800;
     diagnostics?.mark("accessFacts");
@@ -64,7 +79,7 @@ test("failed requests sum repeated waits and keep their trace even when the sink
   expect(log.warn).toHaveBeenCalledExactlyOnceWith("slow request", {
     operation: "test",
     elapsedMs: 1_200,
-    phaseDurationsMs: { accessFacts: 1_000, projectionReadiness: 200 },
+    phaseDurationsMs: { accessFacts: 1_000, projectionReadiness: 200, "detail.rows": 600 },
   });
 });
 
@@ -89,4 +104,43 @@ test("subscribers can measure fast stages without enabling logs or exposing requ
   ]);
   expect(details).not.toHaveBeenCalled();
   expect(log.warn).not.toHaveBeenCalled();
+});
+
+test("emits diagnostic phase spans for stages and observed spans when a phase listener is subscribed", async () => {
+  setDiagnosticsEnabledForProcess(true);
+  log.isEnabled.mockReturnValue(false);
+  const phases: Array<{ name: string; durationMs: number | undefined }> = [];
+  const unsubscribe = onTrustedInternalDiagnosticEvent(
+    (event: DiagnosticEventPayload) => {
+      if (event.type === "diagnostic.phase.completed") {
+        phases.push({ name: event.name, durationMs: event.durationMs });
+      }
+    },
+    { include: ["diagnostic.phase.completed"] },
+  );
+  try {
+    using timing = startSlowRequestDiagnostics<"load" | "read">(
+      log,
+      "slow request",
+      "sessions.files.list",
+      "load",
+      undefined,
+      ["touchedFiles"],
+    );
+    expect(timing).toBeDefined();
+    const endTouched = timing?.observeSpan("touchedFiles");
+    clock = 40;
+    endTouched?.();
+    clock = 50;
+    timing?.mark("read");
+    clock = 120;
+  } finally {
+    await waitForDiagnosticEventsDrained();
+    unsubscribe();
+  }
+  expect(phases).toEqual([
+    { name: "sessions.files.list.detail.touchedFiles", durationMs: 40 },
+    { name: "sessions.files.list.load", durationMs: 50 },
+    { name: "sessions.files.list.read", durationMs: 70 },
+  ]);
 });

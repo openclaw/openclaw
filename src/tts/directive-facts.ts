@@ -1,15 +1,22 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  buildCodeSpanIndex,
+  createInlineCodeState,
+} from "../../packages/markdown-core/src/code-spans.js";
+import {
+  findFenceSpanAt,
+  scanFenceSpans,
+  type FenceScanState,
+} from "../../packages/markdown-core/src/fences.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
 import { replaceOutsideCodeRegionParts } from "../utils/directive-tags.js";
 
-/** Colon bodies without directive tokens are visible speech, except reserved text markers. */
-export function resolveTtsDirectiveBody(body: string): string | undefined {
+function resolveTtsDirectiveBody(body: string): string | undefined {
   const text = body.trim();
   return text && !text.includes("=") && text.toLowerCase() !== "text" ? text : undefined;
 }
 
-/** Extract final-text TTS syntax into persisted facts, leaving markdown code spans unchanged. */
 export function extractTtsDirectiveFacts(text: string): {
   cleanedText: string;
   facts?: AssistantDeliveryTtsFacts;
@@ -102,4 +109,153 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   replaceStage(closingTagRegex, () => "");
 
   return parts;
+}
+
+type TtsDirectiveTextStreamCleaner = {
+  push: (text: string) => string;
+  flush: () => string;
+  hasBufferedDirectiveText: () => boolean;
+  pendingFenceLine: () => string | undefined;
+};
+
+export function appendTtsBlockSource(
+  source: string,
+  text: string,
+  cleaner: TtsDirectiveTextStreamCleaner | undefined,
+  cleanerInput = text,
+): string {
+  if (!source || cleaner?.hasBufferedDirectiveText()) {
+    return source + text;
+  }
+  const marker = cleanerInput[0];
+  if (marker === "~" || marker === "`") {
+    const run = cleaner?.pendingFenceLine()?.trimStart();
+    if (
+      run?.startsWith(marker) &&
+      /^(?:~+|`+)$/u.test(run) &&
+      cleanerInput.startsWith(marker.repeat(Math.max(1, 3 - run.length)))
+    ) {
+      const joinedSource =
+        run.length === 2 && source.endsWith(marker + "\n" + marker)
+          ? source.slice(0, -2) + marker
+          : source;
+      return joinedSource + text;
+    }
+  }
+  return source + "\n" + text;
+}
+
+function classifyTtsTag(body: string): "hidden-open" | "hidden-close" | "tts" | "other" {
+  const normalized = body.trim().replace(/\s+/g, "").toLowerCase();
+  if (normalized === "tts:text") {
+    return "hidden-open";
+  }
+  if (normalized === "/tts:text") {
+    return "hidden-close";
+  }
+  if (
+    normalized === "tts" ||
+    normalized.startsWith("tts:") ||
+    normalized === "/tts" ||
+    normalized.startsWith("/tts:")
+  ) {
+    return "tts";
+  }
+  return "other";
+}
+
+export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCleaner {
+  let pending = "";
+  let insideHiddenTextBlock = false;
+  let inlineCode = createInlineCodeState();
+  let fence: FenceScanState = {};
+  const trackVisibleText = (
+    text: string,
+    code = buildCodeSpanIndex(text, inlineCode, fence),
+  ): string => {
+    inlineCode = code.inlineState;
+    fence = code.fenceState;
+    return text;
+  };
+
+  return {
+    push(text: string): string {
+      const input = pending + text;
+      pending = "";
+      let output = "";
+      let index = 0;
+
+      while (index < input.length) {
+        const tagStart = input.indexOf("[[", index);
+        if (tagStart === -1) {
+          let tail = input.endsWith("[") ? input.length - 1 : input.length;
+          if (!insideHiddenTextBlock) {
+            const ticks = /`+$/.exec(input.slice(index, tail));
+            if (ticks) {
+              const start = tail - ticks[0].length;
+              const before = buildCodeSpanIndex(input.slice(index, start), inlineCode, fence);
+              const fenced = scanFenceSpans(input.slice(index, tail), fence).spans;
+              if (!before.inlineState.open && !findFenceSpanAt(fenced, tail - index - 1)) {
+                tail = start;
+              }
+            }
+            output += trackVisibleText(input.slice(index, tail));
+          }
+          pending = input.slice(tail);
+          break;
+        }
+
+        const tagEnd = input.indexOf("]]", tagStart + 2);
+        if (tagEnd === -1) {
+          if (!insideHiddenTextBlock) {
+            output += trackVisibleText(input.slice(index, tagStart));
+          }
+          pending = input.slice(tagStart);
+          break;
+        }
+        const tag = classifyTtsTag(input.slice(tagStart + 2, tagEnd));
+        const keepTag = tag === "other";
+        if (!insideHiddenTextBlock) {
+          const segment = input.slice(index, tagEnd + 2);
+          const code = buildCodeSpanIndex(segment, inlineCode, fence);
+          if (code.isInside(tagStart - index)) {
+            output += trackVisibleText(segment, code);
+            index = tagEnd + 2;
+            continue;
+          }
+          output += trackVisibleText(
+            input.slice(index, keepTag ? tagEnd + 2 : tagStart),
+            keepTag ? code : undefined,
+          );
+        }
+
+        if (tag === "hidden-open") {
+          insideHiddenTextBlock = true;
+        } else if (tag === "hidden-close") {
+          insideHiddenTextBlock = false;
+        } else if (tag === "tts" && !insideHiddenTextBlock) {
+          const body = /^\s*tts\s*:([\s\S]*)$/i.exec(input.slice(tagStart + 2, tagEnd))?.[1];
+          if (body !== undefined) {
+            output += trackVisibleText(resolveTtsDirectiveBody(body) ?? "");
+          }
+        }
+
+        index = tagEnd + 2;
+      }
+
+      return output;
+    },
+    flush(): string {
+      const tail = insideHiddenTextBlock ? "" : pending;
+      pending = "";
+      insideHiddenTextBlock = false;
+      inlineCode = createInlineCodeState();
+      fence = {};
+      return tail;
+    },
+    pendingFenceLine: () => fence.pendingLine?.text,
+    hasBufferedDirectiveText(): boolean {
+      return pending.length > 0 || insideHiddenTextBlock;
+    },
+  };
 }

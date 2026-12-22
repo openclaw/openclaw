@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -35,7 +35,7 @@ elif [[ "${1:-}" == "broad" ]]; then
   exit 64
 fi
 
-# Resolve repo root from this script's location so the command works from any cwd.
+
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="$REPO_ROOT/security/opengrep/precise.yml"
 
@@ -50,7 +50,7 @@ if ! command -v opengrep >/dev/null 2>&1; then
 error: 'opengrep' not found on PATH.
 
 Install with:
-  curl -fsSL https://raw.githubusercontent.com/opengrep/opengrep/v1.31.0/install.sh | bash -s -- -v v1.31.0
+  curl -fsSL https://raw.githubusercontent.com/opengrep/opengrep/v1.32.0/install.sh | bash -s -- -v v1.32.0
 
 (See https://opengrep.dev for other options.)
 EOF
@@ -112,7 +112,7 @@ write_empty_sarif() {
         "driver": {
           "name": "Opengrep OSS",
           "informationUri": "https://opengrep.dev",
-          "semanticVersion": "1.31.0",
+          "semanticVersion": "1.32.0",
           "rules": []
         }
       },
@@ -147,8 +147,8 @@ resolve_changed_diff_ref() {
 
   base_ref="${diff_ref%%...*}"
   head_ref="${diff_ref#*...}"
-  # First-parent resolution is shared with the Node CI routers so PR diff
-  # scope cannot drift between changed-lanes, changed-scope, and OpenGrep.
+
+
   resolved_base="$(
     node "$REPO_ROOT/scripts/lib/merge-head-diff-base.mjs" \
       --base "$base_ref" \
@@ -163,7 +163,7 @@ resolve_changed_diff_ref() {
   printf '%s...%s\n' "$resolved_base" "$head_ref"
 }
 
-# Default scan paths match CI. Override by passing `-- <paths...>`.
+
 if (( PATHS_PASSED == 0 )); then
   if (( CHANGED_ONLY )); then
     CHANGED_DIFF_REF="$(resolve_changed_diff_ref)"
@@ -181,8 +181,8 @@ if (( PATHS_PASSED == 0 )); then
     while IFS= read -r -d '' path; do
       case "$path" in
         src/*|extensions/*|apps/*|packages/*|scripts/*)
-          # OpenGrep errors when an explicit changed path is a symlink; scan the
-          # real target content, not duplicate guide aliases such as CLAUDE.md.
+
+
           if [[ ! -L "$path" && ( -f "$path" || -d "$path" ) ]]; then
             SCAN_PATHS+=( "$path" )
           fi
@@ -196,8 +196,8 @@ if (( PATHS_PASSED == 0 )); then
     done < "$CHANGED_PATHS_DIR/sorted"
     rm -rf -- "$CHANGED_PATHS_DIR"
     if (( ${#SCAN_PATHS[@]} == 0 && RULEPACK_CHANGED )); then
-      # Exercise rulepack loading without scanning the compiled YAML, which contains
-      # rule pattern literals that can match themselves.
+
+
       SCAN_PATHS=( "scripts/run-opengrep.sh" )
     fi
     if (( ${#SCAN_PATHS[@]} == 0 )); then

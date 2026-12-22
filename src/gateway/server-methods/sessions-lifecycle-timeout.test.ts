@@ -1,4 +1,3 @@
-// Preserve the real registry fixture's module setup before importing handlers.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
@@ -101,10 +100,10 @@ it.each([
         code: "UNAVAILABLE",
         message: expect.stringMatching(
           method === "sessions.patch"
-            ? /did not finish stopping; retry the archive/
+            ? /(?:run|reply) cleanup.*Check the Gateway logs/
             : /still active after the lifecycle drain/,
         ),
-        retryable: true,
+        retryable: method === "sessions.delete",
       });
       expect(respond.mock.calls[0]?.slice(0, 3)).toEqual([false, undefined, error]);
       const entry = sessionStore.loadSessionEntry(target);

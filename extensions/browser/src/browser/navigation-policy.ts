@@ -5,7 +5,6 @@ import { getBrowserRequestScope } from "./request-scope.js";
 import { getProfileLifecycle, isProfileOperationCurrent } from "./server-context.lifecycle.js";
 import type { BrowserServerState } from "./server-context.types.js";
 
-/** Resolve page policy without widening the stored config or CDP endpoint policy. */
 export function resolveBrowserNavigationPolicy(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,
@@ -13,6 +12,7 @@ export function resolveBrowserNavigationPolicy(
   const { resolved } = state;
   const policy = withBrowserNavigationPolicy(resolved.ssrfPolicy, {
     browserProxyMode: resolveBrowserNavigationProxyMode({ resolved, profile }),
+    standingSsrfPolicy: resolved.ssrfPolicy,
   });
   const scope = getBrowserRequestScope();
   const assertInvocationCurrent = scope?.assertInvocationCurrent;
@@ -33,7 +33,6 @@ export function resolveBrowserNavigationPolicy(
   }
   const actor = getProfileLifecycle(runtime);
   const signal = actor.controller.signal;
-  // Availability adopts this handle only after CDP's browser PID matches the launched process.
   const ownsLocalProcess = () =>
     state.profiles.get(profile.name) === runtime &&
     runtime.running === running &&

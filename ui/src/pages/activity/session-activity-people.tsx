@@ -1,12 +1,14 @@
 import { createMemo, For, Show } from "solid-js";
 import type { SessionsListResult } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import { Popover, type PopoverHandle } from "../../components/solid/popover.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import {
   presenceActivityLabel,
   presenceViewerActivity,
   presenceViewerLabel,
+  presenceUserLabel,
   type PresenceViewer,
 } from "../../lib/presence-users.ts";
 import { registerEnglishCatalog, getLocale, t } from "../../lib/reactive/i18n.ts";
@@ -19,20 +21,30 @@ type ActivityPerson = PresenceViewer & {
 };
 
 type PeopleView = {
-  filters: SessionActivityFilters;
-  onFiltersChange: (filters: SessionActivityFilters) => void;
+  filters: Pick<SessionActivityFilters, "personId">;
   presentationRevision?: number;
   result?: Pick<SessionsListResult, "peopleIncomplete">;
 };
 
-function isUnresolvedPerson(person: PresenceViewer): boolean {
-  return !person.name && !person.email && presenceViewerLabel(person) === person.id;
+export function isUnresolvedPerson(person: Pick<PresenceViewer, "id" | "name">): boolean {
+  return !presenceUserLabel(person).isSharedOwner && !person.name?.trim();
 }
 
 function compactPersonLabel(person: PresenceViewer): string {
-  return isUnresolvedPerson(person) && person.id.length > 8
+  return isUnresolvedPerson(person) && !person.id.includes("@") && person.id.length > 8
     ? `${person.id.slice(0, 8)}…`
     : presenceViewerLabel(person);
+}
+
+export function UnknownPersonAvatar() {
+  return (
+    <span
+      class="viewer-avatar viewer-avatar--overflow activity-feed__unknown-avatar"
+      aria-hidden="true"
+    >
+      <Icon name="users" />
+    </span>
+  );
 }
 
 function PersonAvatar(props: {
@@ -47,17 +59,7 @@ function PersonAvatar(props: {
     return props.person ? presenceViewerActivity(props.person) : "unknown";
   });
   return (
-    <Show
-      when={resolvedPerson()}
-      fallback={
-        <span
-          class="viewer-avatar viewer-avatar--overflow activity-feed__unknown-avatar"
-          aria-hidden="true"
-        >
-          <Icon name="users" />
-        </span>
-      }
-    >
+    <Show when={resolvedPerson()} fallback={<UnknownPersonAvatar />}>
       {(person) => (
         <span class="activity-feed__person-avatar">
           <openclaw-viewer-avatar
@@ -102,7 +104,7 @@ function PersonRow(props: {
       />
       <span class="activity-feed__people-copy">
         <span class="activity-feed__people-name">
-          {props.person ? compactPersonLabel(props.person) : t("activityFeed.everyone")}
+          {props.person ? compactPersonLabel(props.person) : t("activityFeed.allSessions")}
         </span>
       </span>
       <span class="activity-feed__people-count">{props.count ?? props.person?.count}</span>
@@ -112,18 +114,16 @@ function PersonRow(props: {
 
 export function PeopleControl(props: {
   view: PeopleView;
+  onPersonChange: (personId: string | null) => void;
   people: readonly ActivityPerson[];
-  selectedPerson: PresenceViewer | null;
-  totalSessions: number;
+  totalSessions: number | undefined;
 }) {
   let anchor!: HTMLButtonElement;
   let popover: PopoverHandle | undefined;
   const selectPerson = (personId: string | null) => {
-    popover?.hide();
-    props.view.onFiltersChange({ ...props.view.filters, personId });
+    popover?.overlay.request(false, "return");
+    props.onPersonChange(personId);
   };
-  const visible = () => props.people.slice(0, 3);
-  const overflow = () => props.people.length - visible().length;
   const resolved = createMemo(() => props.people.filter((person) => !isUnresolvedPerson(person)));
   const unresolved = createMemo(() => props.people.filter(isUnresolvedPerson));
   return (
@@ -134,57 +134,16 @@ export function PeopleControl(props: {
         }}
         id="activity-feed-people-trigger"
         type="button"
-        class="btn btn--sm activity-feed__people-trigger"
+        class="activity-feed__select activity-feed__people-trigger"
         aria-label={t("activityFeed.peopleButtonLabel")}
         aria-haspopup="dialog"
         aria-controls="activity-feed-people-popover"
         aria-expanded="false"
         onClick={() => popover?.overlay.request(!popover.overlay.open)}
       >
-        {props.selectedPerson ? (
-          <>
-            <PersonAvatar
-              person={props.selectedPerson}
-              presentationRevision={props.view.presentationRevision}
-            />
-            <span class="activity-feed__selected-person">
-              {compactPersonLabel(props.selectedPerson)}
-            </span>
-          </>
-        ) : (
-          <span class="activity-feed__facepile" aria-hidden="true">
-            <For
-              each={visible()}
-              keyed={(person) => person.id}
-              fallback={
-                <span class="viewer-avatar viewer-avatar--overflow activity-feed__unknown-avatar">
-                  <Icon name="users" />
-                </span>
-              }
-            >
-              {(person) => (
-                <PersonAvatar
-                  person={person()}
-                  presentationRevision={props.view.presentationRevision}
-                />
-              )}
-            </For>
-            {overflow() > 0 ? (
-              <span class="viewer-avatar viewer-avatar--overflow">+{overflow()}</span>
-            ) : undefined}
-          </span>
-        )}
+        {t("activityFeed.allSessions")}
+        <Icon name="chevronDown" />
       </button>
-      {props.selectedPerson ? (
-        <button
-          type="button"
-          class="btn btn--sm activity-feed__people-clear"
-          aria-label={t("activityFeed.clearPersonFilter")}
-          onClick={() => props.view.onFiltersChange({ ...props.view.filters, personId: null })}
-        >
-          <Icon name="x" />
-        </button>
-      ) : undefined}
       <Popover
         id="activity-feed-people-popover"
         ref={(handle) => {
@@ -213,9 +172,7 @@ export function PeopleControl(props: {
           {unresolved().length > 0 ? (
             <>
               <div class="session-menu__separator" role="separator" />
-              <div class="activity-feed__people-group-label">
-                {t("activityFeed.unresolvedIdentities")}
-              </div>
+              <MenuHeading label={t("activityFeed.unresolvedIdentities")} />
               <div data-activity-unresolved>
                 <For each={unresolved()} keyed={(person) => person.id}>
                   {(person) => (

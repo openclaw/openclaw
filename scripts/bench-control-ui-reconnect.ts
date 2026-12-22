@@ -1,5 +1,4 @@
-// Production renderer + synthetic WebSocket transport. No live Gateway/provider timing claims.
-// Example: pnpm exec tsx scripts/bench-control-ui-reconnect.ts --bundle-dir BASE --compare-bundle-dir HEAD --pairs 10 --thread-cpu-time
+import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -45,6 +44,7 @@ const { values } = parseArgs({
     "aa-control": { type: "boolean", default: false },
     "update-reload": { type: "boolean", default: false },
     "asset-latency-ms": { type: "string", default: "0" },
+    "service-workers": { type: "string", default: "allow" },
     "warm-picker": { type: "boolean", default: false },
     "graph-counts": { type: "boolean", default: false },
   },
@@ -58,6 +58,10 @@ const rtts = values.smoke ? [100] : values.rtt.split(",").map(Number);
 const paneCounts = values.smoke ? [1] : values.panes.split(",").map(Number);
 const pairs = values.smoke ? 1 : Number(values.pairs);
 const assetLatencyMs = Number(values["asset-latency-ms"]);
+const serviceWorkers = values["service-workers"];
+if (serviceWorkers !== "allow" && serviceWorkers !== "block") {
+  throw new Error("Expected --service-workers allow or block");
+}
 if (
   !Number.isInteger(pairs) ||
   pairs < 1 ||
@@ -74,8 +78,6 @@ if (
 const output = path.resolve(values.output);
 await mkdir(output, { recursive: true });
 
-// Installed after the existing mock, before the production client is created. Offline
-// attempts fail instead of hanging CONNECTING until setOnline(true) silently opens them.
 function installTransport({ rtt, updateReload }: { rtt: number; updateReload: boolean }) {
   const Base = window.WebSocket;
   const sockets: WebSocket[] = [];
@@ -228,8 +230,6 @@ function installTransport({ rtt, updateReload }: { rtt: number; updateReload: bo
           complete();
         }
       };
-      // The fixture's routing constructor returns its own socket object, so
-      // instance wrapping is required; a subclass prototype override is lost.
       const originalSend = socket.send.bind(socket);
       socket.send = (data) => {
         if (typeof data === "string") {
@@ -370,6 +370,7 @@ const servers: Array<{
   name: string;
   dir: string;
   build: { buildId: string; version: string };
+  indexSha256: string;
   upgradedDir?: string;
   server: Awaited<ReturnType<typeof startControlUiBenchGatewayServer>>;
 }> = [];
@@ -438,6 +439,7 @@ async function writeSummary() {
         trace: values.trace,
         updateReload: values["update-reload"],
         assetLatencyMs,
+        serviceWorkers,
         warmPicker: values["warm-picker"],
         host: { platform: os.platform(), arch: os.arch(), cpus: os.cpus().length },
         notes: [
@@ -465,7 +467,8 @@ async function writeSummary() {
 try {
   for (const bundle of bundles) {
     const dir = path.resolve(bundle.dir);
-    const html = await readFile(path.join(dir, "index.html"), "utf8");
+    const index = await readFile(path.join(dir, "index.html"));
+    const html = index.toString("utf8");
     const raw = html.match(
       /globalThis\.OPENCLAW_CONTROL_UI_BUILD_INFO=(\{.*?\});<\/script>/su,
     )?.[1];
@@ -475,7 +478,6 @@ try {
     let upgradedDir: string | undefined;
     if (values["update-reload"]) {
       upgradedDir = path.join(output, `upgraded-${bundle.name}`);
-      // A fresh output directory protects earlier proof and immutable input bundles.
       await mkdir(upgradedDir);
       await cp(dir, upgradedDir, {
         recursive: true,
@@ -489,6 +491,7 @@ try {
       dir,
       upgradedDir,
       build: JSON.parse(raw),
+      indexSha256: createHash("sha256").update(index).digest("hex"),
       server: await startControlUiBenchGatewayServer(dir, 0, assetLatencyMs),
     });
   }
@@ -496,13 +499,19 @@ try {
     path.join(output, "manifest.json"),
     JSON.stringify(
       {
-        bundles: servers.map(({ name, dir, build }) => ({ name, dir, build })),
+        bundles: servers.map(({ name, dir, build, indexSha256 }) => ({
+          name,
+          dir,
+          build,
+          indexSha256,
+        })),
         pairs,
         scenarios,
         rtts,
         paneCounts,
         updateReload: values["update-reload"],
         assetLatencyMs,
+        serviceWorkers,
         warmPicker: values["warm-picker"],
         planned: pairs * scenarios.length * rtts.length * paneCounts.length * servers.length,
         acceptance:
@@ -530,7 +539,10 @@ try {
               load: os.loadavg(),
             };
             samples.push(result);
-            const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+            const context = await browser.newContext({
+              viewport: { width: 1920, height: 1080 },
+              serviceWorkers,
+            });
             const page = await context.newPage();
             page.setDefaultTimeout(30_000);
             await page.addInitScript(installInteractionNavigationPreloadObserver);
@@ -706,7 +718,6 @@ try {
               await cdp.send("Performance.enable", {
                 timeDomain: values["thread-cpu-time"] ? "threadTicks" : "timeTicks",
               });
-              // Changes happen while offline; readiness must prove reconciliation, not retained content.
               const signal =
                 scenario === "brief-drop"
                   ? "network"
@@ -722,7 +733,6 @@ try {
                 () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
               );
               if (scenario === "restart" || scenario === "update") {
-                // A new Gateway process has no previous row identities or wire revisions.
                 owner = createListOwner();
               }
               owner.apply({
@@ -750,7 +760,6 @@ try {
                 await gateway.setGatewayBootId(`reconnect-${id}`);
               }
               if (scenario === "update") {
-                // Keep the normal guard window while capturing the old bundle's refresh prompt.
                 await page.evaluate(() =>
                   sessionStorage.setItem(
                     "openclaw.controlUi.staleChunkReloadBuildId",
@@ -759,7 +768,6 @@ try {
                 );
                 await gateway.setServerBuildId("reconnect-next-build");
                 if (slot.upgradedDir) {
-                  // The existing mock persists method overrides across document replacement.
                   for (const method of ["chat.startup", "chat.history"]) {
                     await gateway.setMethodResponse(method, {
                       cases: keys.map((sessionKey) => {
@@ -936,7 +944,6 @@ try {
               }
               if (scenario === "update" && values["update-reload"]) {
                 if (tracing && cdp) {
-                  // Navigation resets Chrome's profiler; retain the old-document interval first.
                   const { profile } = await cdp.send("Profiler.stop");
                   reconnectProfile = profile;
                 }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { page } from "vitest/browser";
 import { resolveTypefaces, syncTypefaceStylesheets } from "../../../app/typography.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
@@ -12,7 +13,6 @@ import mobileCss from "../../../styles/layout.mobile.css?inline";
 
 let stylesheet: HTMLStyleElement;
 
-// Match the app's default font before measuring the disclosure's inline baseline.
 beforeEach(async () => {
   stylesheet = document.createElement("style");
   stylesheet.textContent = [
@@ -47,7 +47,6 @@ afterEach(async () => {
     avatarUrl = undefined;
   }
   stylesheet.remove();
-  const { page } = await import("vitest/browser");
   await page.viewport(1280, 720);
   document.documentElement.removeAttribute("data-theme-mode");
 });
@@ -71,17 +70,20 @@ function fixture(
     visibleContent: "text",
     senderSession: { sessionKey: "agent:research:main" },
     isStreaming: false,
-    messages: [longText, longText, "First line.\nSecond line.", "One.\nTwo.\nThree."].map(
-      (content, i) => ({
-        key: `message-${i}`,
-        hasVisibleContent: true,
-        message: { role, content },
-      }),
-    ),
+    messages: [
+      longText,
+      longText,
+      "First line.\nSecond line.",
+      "One.\nTwo.\nThree.\nFour.\nFive.\nSix.",
+    ].map((content, i) => ({
+      key: `message-${i}`,
+      hasVisibleContent: true,
+      message: { role, content },
+    })),
   };
   const expanded = new Set<string>();
-  const draw = () =>
-    root.render(group, {
+  const draw = (current: MessageGroup = group) =>
+    root.render(current, {
       agentId: "main",
       mainKey: "main",
       senderAgentAvatars,
@@ -111,10 +113,13 @@ it.each([
 ])(
   "collapses forwarded $role messages independently in $theme at $width",
   async ({ role, theme, width }) => {
-    const { page } = await import("vitest/browser");
     await page.viewport(width, 800);
     document.documentElement.dataset.themeMode = theme;
     const { draw } = fixture(role, width);
+    const initialShortToggle = host.querySelectorAll<HTMLButtonElement>(
+      ".chat-message-disclosure__toggle",
+    )[2]!;
+    expect(initialShortToggle.getBoundingClientRect().height).toBe(0);
     await document.fonts.ready;
     const bubbles = host.querySelectorAll<HTMLElement>(".chat-bubble");
     const content = bubbles[0]!.querySelector<HTMLElement>(".chat-message-disclosure__content");
@@ -126,9 +131,9 @@ it.each([
     const lineHeight = Number.parseFloat(
       getComputedStyle(content!.querySelector(".chat-text")!).lineHeight,
     );
-    expect(
-      Math.abs(content!.getBoundingClientRect().height - lineHeight * 2.5),
-    ).toBeLessThanOrEqual(1);
+    const previewLines = content!.getBoundingClientRect().height / lineHeight;
+    expect(previewLines).toBeGreaterThan(4.6);
+    expect(previewLines).toBeLessThan(5);
     expect(getComputedStyle(content!).maskImage).not.toBe("none");
     expect(content!.textContent?.trim()).toBe(longText);
     const box = bubbles[0]!.getBoundingClientRect();
@@ -139,15 +144,17 @@ it.each([
       Number.parseFloat(getComputedStyle(bubbles[0]!).borderBottomWidth) -
       button.bottom;
     expect(Math.abs(above - below)).toBeLessThanOrEqual(1);
-    for (const bubble of [bubbles[2]!, bubbles[3]!]) {
-      const shortToggle = bubble.querySelector<HTMLButtonElement>(
-        ".chat-message-disclosure__toggle",
-      );
-      await expect.poll(() => !shortToggle || shortToggle.hidden).toBe(true);
-      const short = bubble.querySelector<HTMLElement>(".chat-message-disclosure__content")!;
-      expect(getComputedStyle(short).maskImage).toBe("none");
-      expect(short.scrollHeight - short.clientHeight).toBeLessThanOrEqual(1);
-    }
+    expect(
+      bubbles[3]!.querySelector<HTMLButtonElement>(".chat-message-disclosure__toggle")!.hidden,
+    ).toBe(false);
+    const shortBubble = bubbles[2]!;
+    const shortToggle = shortBubble.querySelector<HTMLButtonElement>(
+      ".chat-message-disclosure__toggle",
+    );
+    await expect.poll(() => shortToggle?.hidden).toBe(true);
+    const short = shortBubble.querySelector<HTMLElement>(".chat-message-disclosure__content")!;
+    expect(getComputedStyle(short).maskImage).toBe("none");
+    expect(short.scrollHeight - short.clientHeight).toBeLessThanOrEqual(1);
     const link = host.querySelector<HTMLAnchorElement>(".chat-reply-attribution a")!;
     expect(link).not.toBeNull();
     expect(getComputedStyle(link).backgroundColor).toBe("rgba(0, 0, 0, 0)");
@@ -169,9 +176,8 @@ it.each([
 
 it("keeps a forwarded stream open until final while collapsing prior messages", async () => {
   const { group, draw } = fixture("assistant", 700);
-  group.messages = group.messages.slice(0, 2);
-  group.isStreaming = true;
-  draw();
+  const messages = group.messages.slice(0, 2);
+  draw({ ...group, messages, isStreaming: true });
   await expect
     .poll(() =>
       Array.from(
@@ -180,8 +186,7 @@ it("keeps a forwarded stream open until final while collapsing prior messages", 
       ),
     )
     .toEqual([true, false]);
-  group.isStreaming = false;
-  draw();
+  draw({ ...group, messages, isStreaming: false });
   await expect
     .poll(
       () =>
@@ -201,7 +206,7 @@ it("rechecks retained content when the transcript width or message text changes"
         role: "assistant",
         content:
           "A scheduled update preserves the full instruction text while keeping the conversation readable. ".repeat(
-            3,
+            2,
           ),
       },
     },
@@ -229,7 +234,6 @@ it.each([
 ])(
   "shows one inline agent avatar with image loaded=$loaded at $width",
   async ({ loaded, width }) => {
-    const { page } = await import("vitest/browser");
     await page.viewport(width, 800);
     avatarUrl = URL.createObjectURL(
       new Blob(
@@ -253,5 +257,118 @@ it.each([
     expect(image.getBoundingClientRect().height).toBe(loaded ? 18 : 0);
     expect(fallback.getBoundingClientRect().height).toBe(18);
     expect(slot.scrollHeight).toBe(18);
+  },
+);
+
+it.each([1440, 390])(
+  "collapses another session's message exactly like the user's own long message at %ipx",
+  async (width) => {
+    await page.viewport(width, 900);
+    document.documentElement.dataset.themeMode = "dark";
+    const prose = "Verify the managed checkout and keep the evidence in place before reporting. ";
+    const userText = prose.repeat(20);
+    host = document.createElement("div");
+    host.className = "chat-thread";
+    host.style.width = `${width}px`;
+    document.body.append(host);
+    const userHost = document.createElement("div");
+    const incomingHost = document.createElement("div");
+    host.append(userHost, incomingHost);
+    root = createMessageGroupHarness(userHost);
+    const incomingRoot = createMessageGroupHarness(incomingHost);
+    const expanded = new Set<string>();
+    const options = {
+      agentId: "main",
+      mainKey: "main",
+      showReasoning: true,
+      showToolCalls: true,
+      isUserMessageExpanded: (id: string) => expanded.has(id),
+      onToggleUserMessageExpanded: (id: string) => {
+        if (!expanded.delete(id)) {
+          expanded.add(id);
+        }
+        draw();
+      },
+    };
+    const userGroup: MessageGroup = {
+      kind: "group",
+      key: "user",
+      role: "user",
+      timestamp: 0,
+      visibleContent: "text",
+      isStreaming: false,
+      messages: [
+        { key: "user-0", hasVisibleContent: true, message: { role: "user", content: userText } },
+      ],
+    };
+    const incomingGroup: MessageGroup = {
+      kind: "group",
+      key: "incoming",
+      role: "assistant",
+      timestamp: 0,
+      visibleContent: "text",
+      senderSession: { sessionKey: "agent:main:source", agentId: "main" },
+      isStreaming: false,
+      messages: [
+        {
+          key: "incoming-0",
+          hasVisibleContent: true,
+          message: {
+            role: "assistant",
+            content: userText,
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+          },
+        },
+      ],
+    };
+    const draw = () => {
+      root.render(userGroup, options);
+      incomingRoot.render(incomingGroup, options);
+    };
+    draw();
+    await document.fonts.ready;
+    const measure = (scope: HTMLElement) => {
+      const bubble = scope.querySelector<HTMLElement>(".chat-bubble")!;
+      const disclosure = bubble.querySelector<HTMLElement>(".chat-message-disclosure")!;
+      const content = disclosure.querySelector<HTMLElement>(".chat-message-disclosure__content")!;
+      const toggle = disclosure.querySelector<HTMLButtonElement>(
+        ".chat-message-disclosure__toggle",
+      )!;
+      const style = getComputedStyle(bubble);
+      return {
+        disclosureClass: disclosure.className,
+        width: Math.round(bubble.getBoundingClientRect().width),
+        padding: style.padding,
+        radius: style.borderRadius,
+        background: style.backgroundColor === "rgba(0, 0, 0, 0)" ? "none" : "painted",
+        contentHeight: Math.round(content.getBoundingClientRect().height),
+        mask: getComputedStyle(content).maskImage,
+        toggleText: toggle.textContent,
+        toggleGap: Math.round(
+          toggle.getBoundingClientRect().top - content.getBoundingClientRect().bottom,
+        ),
+        bottomGap: Math.round(
+          bubble.getBoundingClientRect().bottom - toggle.getBoundingClientRect().bottom,
+        ),
+      };
+    };
+    const incoming = incomingHost.querySelector<HTMLElement>(".chat-group--inter-session")!;
+    expect(incoming).not.toBeNull();
+    await expect
+      .poll(
+        () => incoming.querySelector<HTMLButtonElement>(".chat-message-disclosure__toggle")?.hidden,
+      )
+      .toBe(false);
+    const user = measure(userHost);
+    expect(user.mask).not.toBe("none");
+    expect(measure(incoming)).toEqual(user);
+    for (const scope of [userHost, incoming]) {
+      scope.querySelector<HTMLButtonElement>(".chat-message-disclosure__toggle")!.click();
+    }
+    await expect.poll(() => measure(incoming).toggleText).toBe("Show less");
+    const open = measure(userHost);
+    expect(open.mask).toBe("none");
+    expect(measure(incoming)).toEqual(open);
+    incomingRoot.unmount();
   },
 );

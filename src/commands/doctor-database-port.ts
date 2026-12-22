@@ -6,6 +6,7 @@ import { z } from "zod";
 import { setConfigValueAtPath, unsetConfigValueAtPath } from "../config/config-paths.js";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { writeConfigFile } from "../config/io.js";
+import { normalizeLegacyWorkboardDatabaseConfig } from "../config/legacy-workboard-database.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { withConfigWriteLock } from "../config/write-lock.js";
@@ -63,7 +64,6 @@ import {
   record,
   refuse,
   refuseFailure,
-  revise,
   readDatabasePortConfigSnapshot,
   stagePath,
   storeAt,
@@ -87,6 +87,7 @@ import {
   selectDatabasePortEngine,
   withDatabasePortStateOwner,
 } from "./doctor-database-port-state.js";
+import { withDatabasePortWorkingCopy } from "./doctor-database-port-working.js";
 
 export type DatabasePortOptions = {
   family?: DatabasePortFamily;
@@ -98,8 +99,22 @@ export type DatabasePortOptions = {
 
 async function preflight(ctx: Context, options: DatabasePortOptions) {
   ctx.phase = "preflight";
-  const captured = await configInputs(ctx),
+  let current = await readDatabasePortConfigSnapshot(ctx);
+  const authored = current.snapshot.authoredConfig ?? current.snapshot.sourceConfig;
+  const canonical = normalizeLegacyWorkboardDatabaseConfig(authored, ctx.env);
+  if (!options.dryRun && canonical !== authored) {
+    await writeConfigFile(canonical, {
+      ...current.writeOptions,
+      baseSnapshot: current.snapshot,
+      inputBase: "source",
+      assertCurrent: ctx.assertCurrent,
+      observe: false,
+      skipOutputLogs: true,
+      skipRuntimeSnapshotRefresh: true,
+    });
     current = await readDatabasePortConfigSnapshot(ctx);
+  }
+  const captured = await configInputs(ctx);
   for (const input of captured) {
     await assertDatabaseArtifact(input);
   }
@@ -109,7 +124,6 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
   const from = engines[ctx.family ?? "state"],
     to = options.to!;
   if (getDatabaseEngineInput("state")) {
-    // Both migration gates and resource discovery need cold PostgreSQL facts from a worker.
     const activate = await preparePluginMetadataMachineStateAsync({
       env: ctx.env,
       stateDir: ctx.stateDir,
@@ -150,7 +164,6 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
   const stores = selected.filter((file) => !localCompanions.has(file));
   const outOfScope: { path: string; engine: DatabaseEngineId }[] = [];
   const inspected = new Map<string, DatabasePortInspection>();
-  // Admit the shared target before its exact local companion can leave the portable set.
   for (const file of all.filter((candidate) => !localCompanions.has(candidate))) {
     ctx.target = file;
     privatePaths(ctx, [file]);
@@ -355,27 +368,6 @@ async function captureOriginals(ctx: Context, facts: Awaited<ReturnType<typeof p
   );
 }
 
-async function privateMigrate(ctx: Context, index: number, config: OpenClawConfig) {
-  ctx.phase = "private migrate";
-  const prefix = path.join(storeDirectory(ctx, index), "working-");
-  const recorded = manifest(ctx).artifacts.find((file) => file.path.startsWith(prefix));
-  const file = recorded?.path ?? `${prefix}${randomUUID()}.sqlite`;
-  if (recorded) {
-    await assertDatabaseArtifact(recorded);
-    return file;
-  }
-  await createVerifiedSqliteSnapshot({
-    sourcePath: storeAt(ctx, index).input.image,
-    targetPath: file,
-    preserveRowIds: true,
-  });
-  await runDatabasePortTask({ operation: "migrate", sourcePath: file, config }, ctx);
-  syncDatabasePortPath(file);
-  syncDatabasePortPath(path.dirname(file));
-  manifest(ctx).artifacts.push(await captureDatabaseArtifact(file));
-  revise(ctx);
-  return file;
-}
 async function stageMaterialize(ctx: Context, index: number, config: OpenClawConfig) {
   const current = manifest(ctx),
     { target } = storeAt(ctx, index);
@@ -383,46 +375,47 @@ async function stageMaterialize(ctx: Context, index: number, config: OpenClawCon
   if (target.verification) {
     return;
   }
-  const working = await privateMigrate(ctx, index, config);
-  ctx.phase = "stage/materialize";
-  const result = await runDatabasePortTask(
-    {
-      operation: "stage",
-      sourcePath: working,
-      targetPath: stagePath(ctx, index),
-      to: current.direction.to,
-      storeId: target.storeId,
-      namespace: target.intended.engine === "postgres" ? target.intended.namespace : "",
-      config: postgresConfig(config),
-      resume: true,
-      sourceVerification:
-        current.direction.from === "postgres"
-          ? JSON.parse(
-              fs.readFileSync(
-                path.join(storeDirectory(ctx, index), "postgres/manifest.json"),
-                "utf8",
-              ),
-            ).verification
-          : undefined,
-    },
-    ctx,
-  );
-  const proof = result.verification;
-  if (result.plannerStatistics) {
-    (ctx.plannerStatistics ??= []).push({
-      path: livePath(target),
-      result: result.plannerStatistics,
-    });
-  }
-  target.verification = {
-    contentHash: digest(proof.tables),
-    allocationHash: digest(proof.allocations),
-    catalogHash: result.descriptorHash,
-    rowCount: Object.values(proof.tables).reduce((sum, table) => sum + table.rows, 0),
-    ownerAdmitted: true,
-  };
-  current.artifacts.push(await captureDatabaseArtifact(stagePath(ctx, index)));
-  await record(ctx, path.join(storeDirectory(ctx, index), "verification.json"), proof);
+  await withDatabasePortWorkingCopy(ctx, index, config, async (working) => {
+    ctx.phase = "stage/materialize";
+    const result = await runDatabasePortTask(
+      {
+        operation: "stage",
+        sourcePath: working,
+        targetPath: stagePath(ctx, index),
+        to: current.direction.to,
+        storeId: target.storeId,
+        namespace: target.intended.engine === "postgres" ? target.intended.namespace : "",
+        config: postgresConfig(config),
+        resume: true,
+        sourceVerification:
+          current.direction.from === "postgres"
+            ? JSON.parse(
+                fs.readFileSync(
+                  path.join(storeDirectory(ctx, index), "postgres/manifest.json"),
+                  "utf8",
+                ),
+              ).verification
+            : undefined,
+      },
+      ctx,
+    );
+    const proof = result.verification;
+    if (result.plannerStatistics) {
+      (ctx.plannerStatistics ??= []).push({
+        path: livePath(target),
+        result: result.plannerStatistics,
+      });
+    }
+    target.verification = {
+      contentHash: digest(proof.tables),
+      allocationHash: digest(proof.allocations),
+      catalogHash: result.descriptorHash,
+      rowCount: Object.values(proof.tables).reduce((sum, table) => sum + table.rows, 0),
+      ownerAdmitted: true,
+    };
+    current.artifacts.push(await captureDatabaseArtifact(stagePath(ctx, index)));
+    await record(ctx, path.join(storeDirectory(ctx, index), "verification.json"), proof);
+  });
 }
 async function classifyConfig(ctx: Context) {
   const current = await readDatabasePortConfigSnapshot(ctx),
@@ -488,7 +481,6 @@ async function switchConfig(ctx: Context, restoring: boolean) {
         skipRuntimeSnapshotRefresh: true,
         beforeCommit: async () => {
           await publishStores(ctx);
-          // Source reads are finished; every config publication effect now belongs to the target.
           await selectDatabasePortEngine(
             ctx,
             current.snapshot.config,
@@ -556,7 +548,6 @@ async function finishPort(ctx: Context, config: OpenClawConfig, restoring: boole
   );
   try {
     const preparingRollback = restoring && manifest(ctx).state === "preparing";
-    // Reverse recovery can already have SQLite config while its PG originals need restoration.
     if (!preparingRollback || manifest(ctx).direction.from === "postgres") {
       ctx.engineSelection.postgres ??= await resolveDatabaseEngineInput(
         postgresConfig(config),
@@ -620,7 +611,6 @@ async function loadRecovery(ctx: Context) {
     ctx.inputs.stores.length !== saved.targets.length ||
     saved.targets.some((target, index) => {
       const file = ctx.inputs?.stores[index]?.original.path;
-      // Agents can live outside the state root; require the manifest-bound private input.
       return !file || file !== livePath(target);
     })
   ) {

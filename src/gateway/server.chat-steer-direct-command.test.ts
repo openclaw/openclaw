@@ -4,11 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { RawData } from "ws";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { getEmbeddedRunAttachment } from "../agents/embedded-agent-runner/run-state.js";
 import { prepareCatalogExecutor } from "../agents/embedded-agent-runner/run/attempt-stream-prepare.test-support.js";
@@ -17,6 +13,7 @@ import type {
   EmbeddedRunAttemptResult,
 } from "../agents/embedded-agent-runner/run/types.js";
 import { detachActiveEmbeddedRun } from "../agents/embedded-agent-runner/runs.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -51,8 +48,6 @@ const runAttempt = vi.hoisted(() =>
   vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>(),
 );
 
-// The real harness selects the runtime and binds its authority to the controller
-// operation before this model-execution boundary.
 vi.mock("../agents/embedded-agent-runner/run/attempt.js", () => ({
   runEmbeddedAttempt: runAttempt,
 }));
@@ -88,15 +83,16 @@ installGatewayTestHooks({
   },
 });
 
-it.for([
-  { source: "browser", disposition: "steered" },
-  { source: "system", disposition: "followup" },
-] as const)(
-  "routes browser corrections to a $source direct command as $disposition",
-  async ({ source, disposition: expectedDisposition }, { signal }) => {
+it.for(["browser", "system"] as const)(
+  "keeps caller custody for browser corrections to a %s direct command",
+  async (source, { signal }) => {
+    const steered = source === "browser";
+    const expectedReply = steered ? "required" : "optional";
+    const expectedAnswer = steered ? "Correction applied." : "Completed.";
     const sessionKey = `agent:main:direct-steering-${source}`;
     const sessionId = `direct-steering-session-${source}`;
     const runId = `announce:direct-steering-${source}`;
+    const correction = "Stop waiting and use the corrected approach.";
     const model = makeProviderModelFixture<"openai-responses">({
       id: "mock-1",
       name: "Steering fixture",
@@ -162,7 +158,6 @@ it.for([
     const modelStarted = createDeferred();
     const sessionLifecycleState = await import("./session-lifecycle-state.js");
     const startCommitted = createDeferred();
-    // Persistence and model readiness must both settle before inspecting sharing facts.
     void startCommitted.promise.catch(() => undefined);
     const prepareLifecycle = sessionLifecycleState.prepareGatewaySessionLifecycleEvent;
     const lifecycleSpy = vi
@@ -192,7 +187,7 @@ it.for([
       disposition.resolve("followup");
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     });
-    runAttempt.mockImplementation(async (attempt) => {
+    runAttempt.mockReset().mockImplementation(async (attempt) => {
       const modelStream = createAssistantMessageEventStream();
       streamMocks.streamSimple
         .mockImplementation(() =>
@@ -234,10 +229,17 @@ it.for([
         modelStream.push({ type: "done", reason: "stop", message: assistant });
         modelStream.end();
         await prompt;
+        const lastAssistant = session.messages.at(-1);
+        if (lastAssistant?.role !== "assistant") {
+          throw new Error("Steered command did not produce an assistant answer");
+        }
+        expect(JSON.stringify(session.messages).includes(correction)).toBe(steered);
+        expect(lastAssistant.content).toEqual([{ type: "text", text: expectedAnswer }]);
+        expect(session.getSteeringMessages()).toEqual([]);
         return makeEmbeddedRunnerAttempt({
           sessionIdUsed: sessionId,
-          lastAssistant: assistant,
-          assistantTexts: ["Completed."],
+          lastAssistant,
+          assistantTexts: [expectedAnswer],
           messagesSnapshot: session.messages,
         });
       } finally {
@@ -319,12 +321,10 @@ it.for([
       if (accepted) {
         expect(await accepted).toMatchObject({ ok: true, payload: { status: "accepted" } });
       }
-      const { attempt, handle } = await withinTest(
-        awaitGateBeforeSettlement(
-          Promise.all([ownerReady.promise, startCommitted.promise]).then(([owner]) => owner),
-          original,
-          "Direct command finished before steering ownership and lifecycle start",
-        ),
+      const { attempt, handle } = await waitForGate(
+        Promise.all([ownerReady.promise, startCommitted.promise]).then(([owner]) => owner),
+        original,
+        "Direct command finished before steering ownership and lifecycle start",
         signal,
       );
       const registration = getEmbeddedRunAttachment(handle);
@@ -337,10 +337,11 @@ it.for([
       );
       expect(registration?.delegatedAuthority).toBeDefined();
       expect(getAgentRunContext(runId)?.isControlUiVisible).toBe(true);
+      expect(handle.terminalReplyExpectation).toBe(expectedReply);
       const response = await rpcReq(harness.ws, "chat.send", {
         sessionKey,
         sessionId,
-        message: "Stop waiting and use the corrected approach.",
+        message: correction,
         idempotencyKey: `browser-direct-command-correction-${source}`,
         queueMode: "steer",
       });
@@ -350,12 +351,10 @@ it.for([
           (result) => result.type === "return" && result.value?.runId === runId,
         )?.value,
       ).toMatchObject({ runId, sourceTurnId: runId });
-      expect(await withinTest(disposition.promise, signal)).toBe(expectedDisposition);
-      if (expectedDisposition === "steered") {
-        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-      }
+      expect(await withinTest(disposition.promise, signal)).toBe(steered ? "steered" : "followup");
+      expect(handle.terminalReplyExpectation).toBe(expectedReply);
+      expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(steered ? 0 : 1);
     } finally {
-      // The fixture prevents completion until release; only then does its response budget begin.
       const settled =
         source === "browser" && !browserTerminalObserved
           ? Promise.allSettled([onceMessage(harness.ws, isOriginalTerminal)])
@@ -364,5 +363,12 @@ it.for([
       const outcomes = await settled;
       expect.soft(outcomes.filter((outcome) => outcome.status === "rejected")).toEqual([]);
     }
+    const terminal = await original;
+    expect(isGatewayResponseFrame(terminal) ? terminal.payload : terminal).toMatchObject({
+      status: "ok",
+    });
+    expect(JSON.stringify(terminal)).toContain(expectedAnswer);
+    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(steered ? 0 : 1);
+    expect(runAttempt).toHaveBeenCalledOnce();
   },
 );

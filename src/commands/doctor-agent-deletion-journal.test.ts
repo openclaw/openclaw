@@ -101,7 +101,6 @@ afterEach(async () => {
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
     const roots = [...tempDirs.dirs].map((dir) => `${fs.realpathSync(dir)}${path.sep}`);
-    // Physical admissions outlive native handles, including held stores outside the state root.
     for (const { location } of captureSqliteDatabaseAdmissions()) {
       if (roots.some((root) => location.startsWith(root))) {
         retireSqliteDatabaseAdmissionForPath(location);
@@ -158,7 +157,6 @@ it.each([
     if (externalPath) {
       unregisterOpenClawAgentDatabase({ agentId, path: externalPath, env });
     }
-    // A valid sibling must retain its cleanup authority and completion path.
     beginAgentDeletionJournal(
       { ...entry, agentId: "valid", operationId: "valid-deletion" },
       { env },
@@ -506,7 +504,8 @@ it.each([
     );
     expect(fs.existsSync(mainPath)).toBe(false);
     expect(
-      detectSharedAuthStoreMigration({ stateDir, env, doctorOnlyStateMigrations: true }).held,
+      (await detectSharedAuthStoreMigration({ stateDir, env, doctorOnlyStateMigrations: true }))
+        .held,
     ).not.toBe(true);
     if (location === "configured-new-owner") {
       cfg.agents = { entries: { main: { agentDir: customAgentDirectory } } };
@@ -532,7 +531,6 @@ it.each([
       for (const heldAuthPath of authPaths) {
         expect(repairPaths).not.toContain(heldAuthPath);
       }
-      // Explicit directory inventory does not make an arbitrary held DB's parent an agent namespace.
       expect(
         listAuthProfileRepairCandidates(cfg, { ...env, OPENCLAW_AGENT_DIR: customDirectory }).map(
           (candidate) => candidate.authPath,

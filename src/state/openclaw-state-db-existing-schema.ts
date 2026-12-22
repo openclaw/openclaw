@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   createSqliteTableContractReader,
   readSqliteSchemaCookie,
@@ -13,23 +14,27 @@ import {
   publishStateRuntimeSchemaAdmission,
 } from "./openclaw-state-db-admission.js";
 import type { OpenClawStateIntegrityAdmission } from "./openclaw-state-db-async-lifecycle.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  type OpenClawStateDatabase,
+} from "./openclaw-state-db-contract.js";
 import {
   assertCurrentStateRuntimeSchema,
   assertNoLegacyStateRuntimeRepair,
 } from "./openclaw-state-db-fast-path.js";
+import { readTrackedStateDatabaseIdentity } from "./openclaw-state-db-handle.js";
 import {
   assertOpenClawStateRuntimeIntegrity,
   type OpenClawStateIntegrityPolicy,
 } from "./openclaw-state-db-integrity-admission.js";
 import { classifySqliteTableReadError } from "./openclaw-state-db-schema-helpers.js";
+import { isExistingOpenClawStateSchema } from "./openclaw-state-db-schema-policy.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
 } from "./openclaw-state-db-schema-version.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
-/** Metadata is validated with the physical database's first runtime admission. */
 function assertExistingOpenClawStateRuntimeMetadata(
   database: DatabaseSync,
   pathname: string,
@@ -48,7 +53,7 @@ function assertExistingOpenClawStateRuntimeMetadata(
     undefined,
     context,
   );
-  if (readStateSchemaContentVersion(database) !== OPENCLAW_STATE_SCHEMA_VERSION) {
+  if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
     throw new Error(
       `Existing shared-state database ${pathname} requires schema migration by its owning installation; run openclaw doctor --fix there before using it.`,
     );
@@ -79,7 +84,6 @@ function assertExistingOpenClawStateRuntimeMetadata(
   return version;
 }
 
-/** Validate an existing runtime schema without applying repairs. */
 export function assertExistingOpenClawStateRuntimeSchema(
   database: DatabaseSync,
   pathname: string,
@@ -91,14 +95,7 @@ export function assertExistingOpenClawStateRuntimeSchema(
     ? getAdmittedSqliteSchemaFacts(database)
     : undefined;
   if (admitted) {
-    // Every warm handle must retain revocation custody for the integrity proof it borrows.
-    assertOpenClawStateRuntimeIntegrity(
-      database,
-      pathname,
-      admitted,
-      integrity,
-      integrityPolicy,
-    )?.();
+    assertOpenClawStateRuntimeIntegrity(database, admitted, integrity, integrityPolicy)?.();
     return;
   }
   let publishIntegrity: (() => void) | undefined;
@@ -114,7 +111,6 @@ export function assertExistingOpenClawStateRuntimeSchema(
       }
       publishIntegrity = assertOpenClawStateRuntimeIntegrity(
         database,
-        pathname,
         { schemaVersion: currentCookie, userVersion },
         integrity,
         integrityPolicy,
@@ -127,4 +123,25 @@ export function assertExistingOpenClawStateRuntimeSchema(
   );
   publishIntegrity?.();
   publishStateRuntimeSchemaAdmission(database, true);
+}
+
+export function assertStateDatabaseSchemaAdmission(database: OpenClawStateDatabase): void {
+  if (isExistingOpenClawStateSchema(database.path, database.db)) {
+    const location = readTrackedStateDatabaseIdentity(database.db)?.canonicalPath;
+    if (!location) {
+      throw new Error(
+        "Existing shared-state schema admission requires a filesystem-backed database.",
+      );
+    }
+    if (!isExistingOpenClawStateSchema(location, database.db)) {
+      throw new Error(
+        "Existing shared-state schema admission requires its selected physical database.",
+      );
+    }
+    if (isPostgresSqlConnection(database.db)) {
+      assertSupportedStateSchemaVersion(database.db, database.path);
+      return;
+    }
+    assertExistingOpenClawStateRuntimeSchema(database.db, database.path);
+  }
 }

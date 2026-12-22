@@ -1,7 +1,10 @@
 import fsSync, { type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { movePathWithCopyFallback } from "@openclaw/fs-safe/atomic";
+import {
+  movePathWithCopyFallback,
+  type MovePathPublicationReceipt,
+} from "@openclaw/fs-safe/atomic";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -14,12 +17,13 @@ import type {
   createPackageIntegrityReader,
   PackageLauncherFingerprint,
 } from "./package-update-integrity.js";
+import { resolvePackageUpdateLauncherNames } from "./package-update-launcher-names.js";
 import type { StagedPackageSwapParams } from "./package-update-swap-contract.js";
 import { pathEntryExists as packagePathEntryExists } from "./path-existence.js";
 import { retryAsync } from "./retry.js";
 import { UPDATE_CLEANUP_BUDGET_MS } from "./update-maintenance.js";
 
-export const PACKAGE_MANAGER_SWAP_SOURCE_HARDLINKS = "allow" as const;
+const PACKAGE_MANAGER_SWAP_SOURCE_HARDLINKS = "allow" as const;
 const log = createSubsystemLogger("update/package-launchers");
 
 export function assertPackagePathIdentity(
@@ -74,8 +78,6 @@ export async function activateStagedNpmPackageRoot(
   },
 ): Promise<void> {
   if (assertCurrent) {
-    // A durable descriptor binds the staged inode. A copied replacement would
-    // invalidate that evidence and cannot be silently admitted for recovery.
     const assertOwner = retainMutationAuthority(assertCurrent);
     assertOwner();
     await fs.rename(source, destination);
@@ -83,36 +85,21 @@ export async function activateStagedNpmPackageRoot(
   }
   const assertCaller = retainMutationAuthority(unjournaled?.assertCaller ?? (() => {}));
   const onPublished = () => {
-    // Publication is a fact even if the subsequent ownership check refuses cleanup.
     unjournaled?.onPublished?.();
     assertCaller();
   };
   const stat = await fs.lstat(source);
   if (!stat.isSymbolicLink()) {
-    if (unjournaled && (unjournaled.platform ?? process.platform) === "win32") {
-      // The stage is a sibling of the live root, so this rename cannot cross
-      // devices. fs-safe's Windows EPERM copy fallback would instead copy the
-      // tree and then fail deleting the still-held stage after publication.
-      await renamePackageRootWithWindowsRetries(source, destination, assertCaller, {
-        operation: "activation",
-        warn: (message) => unjournaled.warnings.push(message),
-      });
-      onPublished();
-      return;
-    }
-    await movePathWithCopyFallback({
-      from: source,
-      sourceHardlinks: PACKAGE_MANAGER_SWAP_SOURCE_HARDLINKS,
-      to: destination,
-      assertBeforeRename: assertCaller,
-      assertBeforeMutation: assertCaller,
-      onDestinationPublished: onPublished,
+    await movePackageRoot(source, destination, {
+      operation: "activation",
+      assertCaller,
+      onPublished,
+      warn: (message) => unjournaled?.warnings.push(message),
+      platform: unjournaled?.platform,
     });
     return;
   }
 
-  // npm represents global local-directory installs as relative symlinks. Moving
-  // one changes its meaning, so activate the same canonical source explicitly.
   const canonicalSource = await fs.realpath(source);
   assertCaller();
   await fs.symlink(
@@ -121,6 +108,45 @@ export async function activateStagedNpmPackageRoot(
     process.platform === "win32" ? "junction" : undefined,
   );
   onPublished();
+}
+
+export async function movePackageRoot(
+  source: string,
+  destination: string,
+  options: {
+    operation: string;
+    assertCaller: () => void;
+    assertBeforeRename?: () => void;
+    onPublished: (receipt: MovePathPublicationReceipt) => void;
+    warn: (message: string) => void;
+    sourceHardlinks?: "allow" | "reject";
+    platform?: NodeJS.Platform;
+  },
+): Promise<void> {
+  const assertCaller = retainMutationAuthority(options.assertCaller);
+  const assertBeforeRename = () => {
+    options.assertBeforeRename?.();
+    assertCaller();
+  };
+  const sourceHardlinks = options.sourceHardlinks ?? PACKAGE_MANAGER_SWAP_SOURCE_HARDLINKS;
+  if ((options.platform ?? process.platform) === "win32" && sourceHardlinks === "allow") {
+    const identity = await renamePackageRootWithWindowsRetries(
+      source,
+      destination,
+      assertBeforeRename,
+      { operation: options.operation, warn: options.warn },
+    );
+    options.onPublished({ path: destination, dev: identity.dev, ino: identity.ino });
+    return;
+  }
+  await movePathWithCopyFallback({
+    from: source,
+    sourceHardlinks,
+    to: destination,
+    assertBeforeRename,
+    assertBeforeMutation: assertCaller,
+    onDestinationPublished: options.onPublished,
+  });
 }
 
 export async function backupNpmPackageRoot(
@@ -146,29 +172,45 @@ export async function backupNpmPackageRoot(
   );
 }
 
-/**
- * Shared bounded Windows retries for guarded package-root renames: transient
- * AV/indexer denials are retried with authority and path-identity checks while
- * permanent failures stay failures. Package backup, unjournaled activation, and
- * rollback publication/compensation renames share this one implementation;
- * callers keep their own operation-specific diagnostics through `operation` and `warn`.
- */
+export async function renameStagedNpmPackageRoot(
+  source: string,
+  destination: string,
+  platform: NodeJS.Platform = process.platform,
+  deadlineAtMs?: number,
+): Promise<void> {
+  if (platform !== "win32") {
+    await fs.rename(source, destination);
+    return;
+  }
+  await renamePackageRootWithWindowsRetries(source, destination, () => {}, {
+    operation: "staging",
+    deadlineAtMs,
+  });
+}
+
 async function renamePackageRootWithWindowsRetries(
   source: string,
   destination: string,
   assertCurrent: () => void,
-  options: { operation: string; warn?: (message: string) => void },
-): Promise<void> {
+  options: { operation: string; warn?: (message: string) => void; deadlineAtMs?: number },
+): Promise<BigIntStats> {
+  const deadlineAtMs = options.deadlineAtMs;
   const sourceIdentity = fsSync.lstatSync(source, { bigint: true });
-  // Activation crosses parents; pin both so a retry cannot follow a swapped junction.
   const parents = [...new Set([path.dirname(source), path.dirname(destination)])].map(
     (directory) => ({ directory, identity: fsSync.lstatSync(directory, { bigint: true }) }),
   );
-  let renameFailure: unknown;
+  let renameFailure: Error | undefined;
   let attempts = 0;
   try {
     await retryAsync(
       async () => {
+        if (
+          renameFailure !== undefined &&
+          deadlineAtMs !== undefined &&
+          Date.now() >= deadlineAtMs
+        ) {
+          throw renameFailure;
+        }
         renameFailure = undefined;
         assertCurrent();
         for (const { directory, identity } of parents) {
@@ -180,19 +222,24 @@ async function renamePackageRootWithWindowsRetries(
         try {
           await fs.rename(source, destination);
         } catch (error) {
-          renameFailure = error;
-          throw error;
+          renameFailure = error instanceof Error ? error : new Error(String(error));
+          throw renameFailure;
         }
       },
       {
-        // Windows AV/indexer handles can block directory renames for a minute.
-        // These referenced waits total 57.75 seconds; never copy/delete the live tree.
         attempts: 16,
         minDelayMs: 250,
         maxDelayMs: 5_000,
+        delayMs: ({ attempt }) => {
+          const backoffMs = Math.min(5_000, 250 * 2 ** (attempt - 1));
+          return deadlineAtMs === undefined
+            ? backoffMs
+            : Math.min(backoffMs, Math.max(deadlineAtMs - Date.now(), 0));
+        },
         shouldRetry: (error) =>
           error === renameFailure &&
-          ["EPERM", "EBUSY", "EACCES"].some((code) => hasErrnoCode(error, code)),
+          ["EPERM", "EBUSY", "EACCES"].some((code) => hasErrnoCode(error, code)) &&
+          (deadlineAtMs === undefined || Date.now() < deadlineAtMs),
         onRetry: ({ err, attempt, maxAttempts, delayMs }) => {
           if (options.warn) {
             options.warn(
@@ -214,6 +261,7 @@ async function renamePackageRootWithWindowsRetries(
       { code: isErrno(error) ? error.code : undefined },
     );
   }
+  return sourceIdentity;
 }
 
 export function removePackagePath(
@@ -261,8 +309,6 @@ export async function copyPackagePathEntry(
     assertCurrent();
     assertPackagePathIdentity(destinationParent, parentIdentity);
   });
-  // Prepare complete files and directories privately. Even fs-safe's native copy
-  // can finish metadata after publication; none of that may touch a live launcher.
   assertParent();
   const staging = await fs.mkdtemp(path.join(destinationParent, ".openclaw-shim-stage-"));
   const stagingIdentity = fsSync.lstatSync(staging, { bigint: true });
@@ -307,8 +353,6 @@ export async function copyPackagePathEntry(
       } else if (identity.isSymbolicLink()) {
         let linkTarget = await fs.readlink(from);
         assertEntry();
-        // Match fs.cp's directory-tree links; standalone launcher links keep
-        // their authored spelling because they return to their original location.
         if (nested && !path.isAbsolute(linkTarget)) {
           linkTarget = path.resolve(path.dirname(from), linkTarget);
         }
@@ -323,7 +367,6 @@ export async function copyPackagePathEntry(
             assertLink();
           }
         } else {
-          // Launcher metadata is best effort, but must never follow its target.
           const ownership = destinationIdentity?.isSymbolicLink() ? destinationIdentity : identity;
           const preserveOwnership = async () => {
             try {
@@ -336,8 +379,6 @@ export async function copyPackagePathEntry(
               ) {
                 throw error;
               }
-              // macOS inherits the bin directory's group even for a non-root
-              // updater. Do not leave that unrepeatable ownership on a new link.
               assertLink();
               await fs.lchown(to, process.geteuid(), process.getegid());
               log.warn(
@@ -376,8 +417,6 @@ export async function copyPackagePathEntry(
           sourceHardlinks: PACKAGE_MANAGER_SWAP_SOURCE_HARDLINKS,
           preserveSourceMode: true,
           mkdir: false,
-          // Journal publication performs its own strict sync below; ordinary
-          // copies retain fs-safe's best-effort durability.
           durable: !beforePublish,
         });
       } else {
@@ -413,8 +452,6 @@ export async function copyPackagePathEntry(
         target,
         retainMutationAuthority(() => {
           assertStaging();
-          // The last owned unlink may already have removed the target. Missing
-          // is safe here; replacing it with a different object is never safe.
           if (fsSync.lstatSync(target, { throwIfNoEntry: false })) {
             assertPackagePathIdentity(target, destinationIdentity);
           }
@@ -426,7 +463,6 @@ export async function copyPackagePathEntry(
     assertPackagePathIdentity(staged, stagedIdentity);
     assertPackagePathIdentity(target, destinationIdentity);
     if (beforePublish) {
-      // Also persist symlink entries, whose branch does not use copyIn.
       requireDirectorySync(await syncDirectory(staging), "Staged package launcher");
       assertStaging();
       assertPackagePathIdentity(staged, stagedIdentity);
@@ -452,8 +488,6 @@ export async function copyPackagePathEntry(
   } finally {
     try {
       await removePackagePath(staging, () => {
-        // Private cleanup keeps its captured objects, not the now-revoked or
-        // successor update lease. It cannot adopt a replacement staging tree.
         assertPackagePathIdentity(destinationParent, parentIdentity);
         if (fsSync.lstatSync(staging, { throwIfNoEntry: false })) {
           assertPackagePathIdentity(staging, stagingIdentity);
@@ -478,17 +512,6 @@ export type PackageLauncherBackup = {
   }>;
 };
 
-export function resolvePackageUpdateLauncherNames(
-  packageName: string,
-  entries?: readonly string[],
-) {
-  const names = new Set([packageName, "openclaw"]);
-  return (
-    entries?.filter((entry) => names.has(entry) || names.has(path.parse(entry).name)) ?? [...names]
-  ).toSorted();
-}
-
-/** Publish partial backup state so the swap owner can recover after any failed copy. */
 export async function capturePackageLaunchers(
   snapshot: PackageLauncherBackup,
   params: Pick<StagedPackageSwapParams, "packageName" | "installTarget" | "stage">,
@@ -513,8 +536,6 @@ export async function capturePackageLaunchers(
       path.join(targetLayout.globalRoot, ".openclaw.shim-backup-"),
     );
     await fs.mkdir(targetLayout.binDir, { recursive: true });
-    // Capture every original before moving its package; relative npm shims can
-    // become dangling during the swap, and failed backup copies touch no live entry.
     for (const entry of shimEntries) {
       const destination = path.join(targetLayout.binDir, entry);
       const backup = (await (native
@@ -536,7 +557,6 @@ export async function capturePackageLaunchers(
   }
 }
 
-/** The caller verifies recovery material before this exact-object publication. */
 export async function restoreNpmPackageRoot(params: {
   liveRoot: string;
   backupRoot: string;
@@ -559,8 +579,6 @@ export async function restoreNpmPackageRoot(params: {
     assertCurrent();
     await restoreRename(params.backupRoot, params.liveRoot);
   } catch (error) {
-    // A denied rename must leave the candidate available. Never substitute a
-    // copied old tree for the exact object whose identity was verified.
     assertCurrent();
     if (params.candidatePresent) {
       try {
@@ -586,7 +604,6 @@ export async function restoreNpmPackageRoot(params: {
   }
 }
 
-/** Retire only obsolete backups after restoration or verified activation. */
 export async function discardPackageUpdateBackup(
   backupPath: string,
   label: string,
@@ -622,14 +639,11 @@ export async function discardPackageUpdateBackup(
   const cleanupExpired = new Error("Obsolete backup cleanup budget expired");
   const cleanup = new AbortController();
   try {
-    // Stop further retirement work at its next custody check, but join every
-    // pending filesystem operation before reporting retained material.
     await removePackagePath(
       backup,
       () => {
         assertBackup();
         if (performance.now() >= cleanupDeadlineAtMs) {
-          // Revalidation must preserve filesystem errors; abort only at removal dispatch.
           cleanup.abort(cleanupExpired);
         }
       },
@@ -638,8 +652,6 @@ export async function discardPackageUpdateBackup(
     return null;
   } catch (error) {
     assertBackup();
-    // A path/authority refusal is not an ordinary obsolete-backup cleanup error.
-    // Keep it at its original name instead of moving unowned bytes to retirement.
     if (error !== cleanupExpired && !isRemovalIoError(error)) {
       throw error;
     }
@@ -652,8 +664,6 @@ export async function discardPackageUpdateBackup(
       path.basename(backupPath).replace(/^\.openclaw\./, ".openclaw-"),
     );
     try {
-      // npm may clean the disposable namespace on a later update. Only an
-      // already-obsolete captured object can enter it, never a replacement.
       assertBackup();
       assertPackagePathIdentity(backup, backupIdentity);
       assertPackagePathIdentity(retiredPath, undefined);

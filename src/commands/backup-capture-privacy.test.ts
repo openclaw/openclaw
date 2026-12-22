@@ -1,10 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import * as tar from "tar";
 import { describe, expect, it, vi } from "vitest";
 import { createBackupArchive } from "../infra/backup-create.js";
-import { isolatedBackupCase } from "../infra/backup-create.test-support.js";
+import { isolatedBackupCase, listArchiveEntries } from "../infra/backup-create.test-support.js";
 import { createGitBackup } from "../snapshot/git-backup.js";
 import { createLocalSqliteSnapshotProvider } from "../snapshot/local-repository.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
@@ -41,17 +40,6 @@ function createDatabase(databasePath: string, role: "global" | "agent" = "global
     "INSERT INTO schema_meta(meta_key,role,schema_version,agent_id,created_at,updated_at) VALUES('primary',?,?,?,1,1)",
   ).run(role, version, role === "agent" ? "main" : null);
   db.close();
-}
-
-async function listArchiveEntries(archivePath: string): Promise<string[]> {
-  const entries: string[] = [];
-  await tar.t({
-    file: archivePath,
-    onReadEntry: (entry) => {
-      entries.push(entry.path);
-    },
-  });
-  return entries;
 }
 
 describe("private update capture exclusion", () => {
@@ -100,7 +88,6 @@ describe("private update capture exclusion", () => {
       const otherState = path.join(home, "profile-b");
       const otherCapture = `${otherState}.update-captures`;
       const healthy = `${otherCapture}-notes`;
-      // A same-suffix directory without a paired owner is ordinary workspace data.
       const unowned = path.join(home, "research.update-captures");
       for (const directory of [otherState, path.join(otherCapture, "run"), healthy, unowned]) {
         await fs.mkdir(directory, { recursive: true });
@@ -203,7 +190,6 @@ describe("private update capture exclusion", () => {
       for (const directory of [otherState, orphanedRoot, moved, movedRoot, healthy]) {
         await fs.mkdir(directory);
       }
-      // Fixed producer contract, independent of the implementation's constants.
       for (const directory of [orphanedRoot, moved, movedRoot]) {
         await writeFiles(directory, {
           [markerName]: validMarker,
@@ -343,7 +329,7 @@ describe("private update capture exclusion", () => {
               databases: [database],
             });
       await expect(create).rejects.toThrow("Private update captures are excluded");
-      expect(await fs.readFile(databasePath)).toEqual(before);
+      expect((await fs.readFile(databasePath)).equals(before), databasePath).toBe(true);
     }),
   );
 
@@ -424,10 +410,9 @@ describe("private update capture exclusion", () => {
         await fs.writeFile(marker, bytes);
         await expect(create()).rejects.toThrow("Private update capture");
         await expect(fs.stat(repository)).rejects.toMatchObject({ code: "ENOENT" });
-        expect(await fs.readFile(databasePath)).toEqual(before);
+        expect((await fs.readFile(databasePath)).equals(before), databasePath).toBe(true);
         expect(await fs.readFile(marker, "utf8")).toBe(bytes);
       }
-      // Only remove this fixture-owned marker. The same ordinary alias must remain usable.
       await fs.unlink(marker);
       await expect(create()).resolves.toBeDefined();
       expect((await fs.readdir(repository)).length).toBeGreaterThan(0);

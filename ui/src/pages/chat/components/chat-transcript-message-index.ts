@@ -1,14 +1,22 @@
+import { readMcpConnectAction } from "../../../../../src/agents/mcp-connect-action.js";
+import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
+import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { nativeHistoryMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
+import { getMessageDerivations } from "../../../lib/chat/message-derivations.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
-import { fnv1aUtf16 } from "../../../lib/fnv1a.ts";
+import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import {
   agentRunFrameActiveStatusParts,
   chatItemGroups,
   coalesceAgentRunFrames,
+  type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
-import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
+import {
+  assistantGroupCanOwnActiveRunStatus,
+  explicitlyAbortedRunId,
+} from "../chat-assistant-reply.ts";
 import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
@@ -17,6 +25,7 @@ import {
   type buildCachedChatItems,
   findLiveStreamIndex,
   getExpansionStateVersion,
+  getExplicitToolExpansion,
   getChatItemsGeneration,
   setExpansionState,
 } from "../chat-thread.ts";
@@ -25,8 +34,10 @@ import {
   coalesceActivityRuns,
   coalesceStreamRuns,
   collapseCompletedTurnWork,
+  resolveTurnRunDurations,
 } from "../chat-turn-presentation.ts";
 import { readLiveTerminalRevision } from "../terminal-message-identity.ts";
+import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
 import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
@@ -39,26 +50,27 @@ import type { LoadedReplySource } from "./chat-reply-preview.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo } from "./chat-transcript-memo.ts";
-import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
-import type { NativeTranscriptView } from "./chat-transcript-rows.ts";
-import type { projectTranscriptWorkPreviews } from "./chat-transcript-work-previews.ts";
+import { CHAT_TRANSCRIPT_ESTIMATED_ROW_PX } from "./chat-transcript-session.ts";
 
 type ChatRenderItem = SystemEventRenderItem;
 
 type TranscriptChain = Readonly<{
   searchActive: boolean;
+  interruptedRunIds: ReadonlySet<string>;
+  runDurations: ReadonlyMap<string, number>;
   workGroups: readonly Extract<ChatRenderItem, { kind: "work-group" }>[];
   collapsedItems: readonly ChatRenderItem[];
+  fallback?: { key: string; source: unknown; text: string };
+  recordedBackups?: ReadonlySet<string>;
   transcriptItems: readonly ChatRenderItem[];
-  /** Active status parts shown inside the preceding reply, keyed by that reply's group. */
   continuations: ReadonlyMap<string, StreamGroupPart[]>;
-  /** The mounted bubble resolves current text independently of these structural rows. */
   live?: LiveOwner;
 }>;
 
 type TranscriptIndex = Readonly<{
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
+  unpersistedUsers: Readonly<MessageGroup["messages"]>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
   positionIndex: ChatPositionIndex;
   rows: readonly TranscriptRow<ChatRenderItem>[];
@@ -82,14 +94,11 @@ type ChainEntry = {
   value: TranscriptChain;
 };
 
-// Text belongs to the mounted bubble; only structural inputs and visibility
-// invalidate the chain and its immutable indexes.
 const chains = new WeakMap<object, ChainEntry>();
 const indexes = createTranscriptMemo<TranscriptIndex>();
+const rowRevisions = createTranscriptMemo<string>();
 const presentationRows = createTranscriptMemo<readonly TranscriptRow<ChatRenderItem>[]>();
 
-// Fold only the final presentation, after causal run/turn ownership is settled.
-// Every original message and its reply identity remains in chronological order.
 function coalesceInterSessionUpdates(items: ChatRenderItem[]): ChatRenderItem[] {
   const result: ChatRenderItem[] = [];
   let pending: MessageGroup[] = [];
@@ -117,10 +126,8 @@ function coalesceInterSessionUpdates(items: ChatRenderItem[]): ChatRenderItem[] 
     if (
       item.kind !== "group" ||
       !isSessionActivityGroup(item) ||
-      // Automation runs stay separate even when they target the same conversation.
       !isInterSessionMessage(item.messages[0]?.message) ||
       !item.senderSession?.sessionKey ||
-      // Reply targets retain the original group's run and prompt attribution.
       item.messages.some(({ message }) => normalizeMessage(message).replyTarget)
     ) {
       flush();
@@ -155,10 +162,15 @@ export function projectTranscriptChain(
     sessionKey: string;
     runWorking: boolean;
     searchActive: boolean;
+    showToolCalls?: boolean;
     bubbleMode?: boolean;
     messages?: readonly unknown[];
     activeRunId?: string | null;
-    session?: Pick<GatewaySessionRow, "key" | "lastRunId" | "status" | "runtimeMs">;
+    activeRunIds?: readonly string[];
+    session?: Pick<
+      GatewaySessionRow,
+      "key" | "lastRunId" | "status" | "runtimeMs" | "abortedLastRun"
+    >;
   },
 ): TranscriptChain {
   const { session } = options;
@@ -170,12 +182,15 @@ export function projectTranscriptChain(
     options.sessionKey,
     options.runWorking,
     options.searchActive,
+    options.showToolCalls,
     options.bubbleMode,
     options.messages,
     options.activeRunId,
+    JSON.stringify(options.activeRunIds),
     session?.key,
     session?.lastRunId,
     session?.status,
+    session?.abortedLastRun,
     session?.runtimeMs,
     readLiveTerminalRevision(),
   ];
@@ -183,9 +198,11 @@ export function projectTranscriptChain(
   if (cached?.key.every((value, index) => Object.is(value, key[index]))) {
     return cached.value;
   }
+  const streamRuns = coalesceStreamRuns(chatItems);
+  const runDurations = resolveTurnRunDurations(streamRuns, options);
   const frames = coalesceAgentRunFrames(
     coalesceActivityRuns(
-      collapseCompletedTurnWork(coalesceStreamRuns(chatItems), options),
+      collapseCompletedTurnWork(streamRuns, { ...options, runDurations }),
       options,
     ),
     options,
@@ -194,10 +211,60 @@ export function projectTranscriptChain(
     ? frames
     : coalesceSystemEvents(coalesceInterSessionUpdates(frames));
   const continuations = new Map<string, StreamGroupPart[]>();
+  let fallback: TranscriptChain["fallback"];
+  let recordedBackups: Set<string> | undefined;
+  const recordTransition = (event: ChatRenderItem) => {
+    if (event.kind !== "divider" || !event.fallback) {
+      return;
+    }
+    fallback = {
+      key: event.key,
+      source: event.fallback.source,
+      text: event.fallback.phase === "active" ? event.label : "",
+    };
+    const saved = readModelFallbackNotice(event.fallback.source);
+    if (saved && saved.runId === options.activeRunId) {
+      recordedBackups ??= new Set();
+      recordedBackups.add(saved.phase === "restored" ? saved.fromModel : saved.toModel);
+    }
+  };
   const transcriptItems = collapsedItems.filter((item, index) => {
-    // A handoff boundary only shapes the grouping above; it has no row of its own.
+    if (item.kind === "group" && item.role === "user") {
+      fallback = undefined;
+    } else if (item.kind === "system-event-group") {
+      item.events.forEach(recordTransition);
+    } else if (item.kind === "divider") {
+      recordTransition(item);
+    }
     if (isHandoffBoundaryItem(item)) {
       return false;
+    }
+    const activity =
+      item.kind === "activity-run"
+        ? item
+        : item.kind === "agent-run-frame" &&
+            item.outcome.kind === "completed" &&
+            !item.outcome.actionOwner &&
+            !item.detachedGroups &&
+            item.parts.length === 1 &&
+            item.parts[0]?.kind === "activity-run"
+          ? item.parts[0]
+          : undefined;
+    if (activity && !activity.groups.some((group) => group.isStreaming)) {
+      return (
+        Boolean(
+          collectRenderableActivityGroup(activity.groups, {
+            showToolCalls: options.showToolCalls,
+            showReasoning: false,
+          }),
+        ) ||
+        (item.kind === "agent-run-frame" &&
+          activity.groups.some((group) =>
+            group.messages.some(({ message }) =>
+              extractToolCardsCached(message).some(readMcpConnectAction),
+            ),
+          ))
+      );
     }
     const previous = collapsedItems[index - 1];
     const activeStatusParts =
@@ -218,8 +285,6 @@ export function projectTranscriptChain(
     ) {
       return true;
     }
-    // A reply and its still-running state are one turn-level presentation.
-    // Keeping the status in the reply avoids a second claw/assistant row.
     continuations.set(previous.key, activeStatusParts);
     return false;
   });
@@ -238,10 +303,26 @@ export function projectTranscriptChain(
           }
         : undefined;
   }
+  const interruptedRunIds = new Set(
+    (options.messages ?? []).flatMap((message) => {
+      const runId = explicitlyAbortedRunId(message);
+      return runId ? [runId] : [];
+    }),
+  );
   const value: TranscriptChain = {
+    interruptedRunIds,
+    runDurations,
     collapsedItems,
+    fallback,
+    recordedBackups,
     transcriptItems,
-    workGroups: transcriptItems.filter((candidate) => candidate.kind === "work-group"),
+    workGroups: transcriptItems.flatMap((candidate) =>
+      candidate.kind === "agent-run-frame"
+        ? candidate.parts.filter((part) => part.kind === "work-group")
+        : candidate.kind === "work-group"
+          ? [candidate]
+          : [],
+    ),
     continuations,
     searchActive: options.searchActive,
     live: liveOwner,
@@ -250,29 +331,105 @@ export function projectTranscriptChain(
   return value;
 }
 
+function estimateMessageGroupSize(group: MessageGroup, compact = false): number | undefined {
+  if (group.role !== "user" && group.role !== "assistant") {
+    return undefined;
+  }
+  let size = compact ? 0 : 72;
+  for (const source of group.messages) {
+    for (const part of normalizeMessage(source.message).content) {
+      if (part.type === "image") {
+        size += 180;
+      } else if (part.type === "text" && part.text) {
+        let fenced = false;
+        let blank = false;
+        for (const line of part.text.split("\n")) {
+          if (/^\s*(```|~~~)/u.test(line)) {
+            fenced = !fenced;
+            size += 18;
+          } else if (!line.trim()) {
+            if (!blank) {
+              size += 16;
+            }
+            blank = true;
+            continue;
+          } else {
+            size += fenced
+              ? 18
+              : /^\s*(#{1,6} |\|)/u.test(line)
+                ? 32
+                : Math.max(1, Math.ceil(line.length / 85)) * 22;
+          }
+          blank = false;
+        }
+      }
+    }
+  }
+  return Math.max(compact ? 32 * group.messages.length : CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
+}
+
+function messageRevision(message: object): string {
+  const facts = getMessageDerivations(message);
+  let revision = facts.revision;
+  if (revision === undefined) {
+    const identity = nativeHistoryMessageIdentity(message) ?? JSON.stringify(message);
+    revision = `${identity.length}:${fnv1aUtf16(identity)}`;
+    facts.revision = revision;
+  }
+  return revision;
+}
+
 export function projectTranscriptIndex(
   chain: TranscriptIndexSource,
-  expandedToolCards: Map<string, boolean>,
-  props: Pick<ChatThreadProps, "assistantName" | "userId" | "userName" | "messageReactions">,
+  sharedExpansion: Map<string, boolean>,
+  props: Pick<
+    ChatThreadProps,
+    "assistantName" | "currentAgentId" | "agents" | "userId" | "userName" | "messageReactions"
+  >,
+  readerExpandedWork?: ReadonlySet<string>,
 ): TranscriptIndex {
+  const { currentAgentId, messageReactions, assistantName, agents, userId, userName } = props;
   const cacheKey = [
-    expandedToolCards,
-    getExpansionStateVersion(expandedToolCards),
-    props.assistantName,
-    props.userId,
-    props.userName,
-    props.messageReactions,
+    sharedExpansion,
+    getExpansionStateVersion(sharedExpansion),
+    readerExpandedWork,
+    assistantName,
+    currentAgentId,
+    agents,
+    userId,
+    userName,
+    messageReactions,
   ];
   return indexes(chain, cacheKey, (): TranscriptIndex => {
+    const expandedToolCards = readerExpandedWork?.size ? new Map(sharedExpansion) : sharedExpansion;
+    for (const key of readerExpandedWork ?? []) {
+      if (getExplicitToolExpansion(sharedExpansion, key) === undefined) {
+        expandedToolCards.set(key, true);
+      }
+    }
+    let sourceCount = 0;
+    const prepareIdleFrameFragments = chain.transcriptItems.some((item) => {
+      for (const group of chatItemGroups(item)) {
+        sourceCount += group.messages.length;
+        if (sourceCount > 512) {
+          return true;
+        }
+      }
+      return false;
+    });
+    const windowCompletedFrames = sourceCount > 256;
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
+    const unpersistedUsers: MessageGroup["messages"] = [];
     const rows: TranscriptRow<ChatRenderItem>[] = [];
     const row = (item: ChatRenderItem, key = item.key): TranscriptRow<ChatRenderItem> => {
+      if (item.kind === "agent-run-frame" && (item.fragment?.first || item.fragment?.last)) {
+        return { kind: "item", key, item };
+      }
       const groups = chatItemGroups(item);
       const parts = item.kind === "agent-run-frame" ? item.parts : [item];
-      if (
-        chain.continuations.has(item.key) ||
+      const streaming =
         (item.kind === "agent-run-frame" && item.outcome.kind === "active") ||
         groups.some((group) => group.isStreaming) ||
         parts.some(
@@ -280,27 +437,51 @@ export function projectTranscriptIndex(
             part.kind === "stream-run" ||
             part.kind === "stream" ||
             part.kind === "reading-indicator",
-        )
-      ) {
-        return { kind: "item", key, item };
+        );
+      if (chain.continuations.has(item.key) || streaming) {
+        return { kind: "item", key, item, streaming };
       }
-      const messages = groups.flatMap((group) =>
-        group.messages.map(({ message }) => [
-          nativeHistoryMessageIdentity(message) ?? message,
-          props.messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
-        ]),
-      );
-      const content = JSON.stringify(
-        item.kind === "agent-run-frame"
-          ? [item.outcome.kind, messages]
-          : messages.length
-            ? messages
-            : item,
-      );
-      return { kind: "item", key, item, revision: `${content.length}:${fnv1aUtf16(content)}` };
+      const revision = rowRevisions(item, [key, messageReactions], () => {
+        const messages = groups.flatMap<unknown>((group) =>
+          group.compaction
+            ? [group.compaction]
+            : group.messages.map(({ message }) => [
+                message && typeof message === "object" ? messageRevision(message) : message,
+                messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
+              ]),
+        );
+        const content = JSON.stringify(
+          item.kind === "agent-run-frame"
+            ? [item.outcome.kind, messages]
+            : messages.length
+              ? messages
+              : item,
+        );
+        return `${content.length}:${fnv1aUtf16(content)}`;
+      });
+      return { kind: "item", key, item, revision };
     };
     for (const item of chain.transcriptItems) {
-      rows.push(row(item));
+      const rendered =
+        windowCompletedFrames && item.kind === "agent-run-frame"
+          ? completedFrameRows(item, expandedToolCards, prepareIdleFrameFragments ? 1 : 2)
+          : [item];
+      for (const rowItem of rendered) {
+        const fragment = rowItem.kind === "agent-run-frame" && Boolean(rowItem.fragment);
+        const retainDom = fragment;
+        const estimatedSize =
+          rowItem.kind === "agent-run-frame" && rowItem.outcome.kind === "completed"
+            ? rowItem.parts.reduce((height, part) => height + estimatePart(part, fragment), 0)
+            : rowItem.kind === "group"
+              ? estimateMessageGroupSize(rowItem)
+              : undefined;
+        rows.push({
+          ...row(rowItem),
+          estimatedSize,
+          retainDom,
+          prewarm: rowItem.kind === "group" || (fragment && !prepareIdleFrameFragments),
+        });
+      }
       if (item.kind === "work-group" && expandedToolCards.get(item.key)) {
         for (const group of item.groups) {
           rows.push(row(group, `${item.key}:${group.key}`));
@@ -309,8 +490,23 @@ export function projectTranscriptIndex(
       const parts = item.kind === "agent-run-frame" ? item.parts : [item];
       const groups = chatItemGroups(item);
       const firstGroup = groups.find((group) => group.role === "assistant") ?? groups[0];
-      // The anchor owner uses the first key, so keep stream and persisted keys
-      // in their actual presentation order, including within a mixed run frame.
+      const senderLabel = firstGroup
+        ? resolveMessageGroupSenderLabel(
+            firstGroup,
+            { assistantName, agents, userId, userName },
+            currentAgentId,
+          )
+        : "";
+      const fragmentKeys = new Map<string, string>();
+      if (rendered.length > 1) {
+        for (const rowItem of rendered) {
+          for (const group of chatItemGroups(rowItem)) {
+            for (const source of group.messages) {
+              fragmentKeys.set(source.key, rowItem.key);
+            }
+          }
+        }
+      }
       for (const part of parts) {
         if (part.kind === "stream-run") {
           for (const stream of part.parts) {
@@ -322,21 +518,23 @@ export function projectTranscriptIndex(
           transcriptMessageKeys.set(part.key, item.key);
         }
         for (const group of chatItemGroups(part)) {
-          const senderLabel = resolveMessageGroupSenderLabel(firstGroup ?? group, props);
           const rowKey =
             item.kind === "work-group" && expandedToolCards.get(item.key)
               ? item.key + ":" + group.key
               : item.key;
           for (const source of group.messages) {
-            transcriptMessageKeys.set(source.key, rowKey);
+            const sourceRowKey = fragmentKeys.get(source.key) ?? rowKey;
+            transcriptMessageKeys.set(source.key, sourceRowKey);
             const sourceMessageId = persistedMessageEntryId(source.message);
             if (sourceMessageId) {
-              messageRowKeysById.set(sourceMessageId, rowKey);
+              messageRowKeysById.set(sourceMessageId, sourceRowKey);
               loadedReplySources.set(sourceMessageId, {
                 message: source.message,
                 messageId: source.key,
                 senderLabel,
               });
+            } else if (group.role === "user") {
+              unpersistedUsers.push(source);
             }
           }
         }
@@ -351,6 +549,7 @@ export function projectTranscriptIndex(
     return {
       messageRowKeysById,
       transcriptMessageKeys,
+      unpersistedUsers,
       loadedReplySources,
       positionIndex,
       rows,
@@ -359,27 +558,153 @@ export function projectTranscriptIndex(
   });
 }
 
+function estimatePart(part: AgentRunFrameRenderItem["parts"][number], fragment: boolean): number {
+  if (part.kind !== "group" || part.role === "tool") {
+    return 32;
+  }
+  if (fragment && part.messages.length > 1) {
+    return part.messages.length * CHAT_TRANSCRIPT_ESTIMATED_ROW_PX * 2;
+  }
+  return estimateMessageGroupSize(part, true) ?? 32;
+}
+
+function completedFrameRows(
+  frame: AgentRunFrameRenderItem,
+  expanded: ReadonlyMap<string, boolean>,
+  messageLimit: number,
+): AgentRunFrameRenderItem[] {
+  if (frame.outcome.kind !== "completed" || !frame.outcome.actionOwner) {
+    return [frame];
+  }
+  const finalPart = frame.parts.at(-1);
+  const actionOwner = frame.outcome.actionOwner;
+  if (
+    !finalPart ||
+    !chatItemGroups(finalPart).some((group) => group.messages.includes(actionOwner))
+  ) {
+    return [frame];
+  }
+  const groups = chatItemGroups(frame);
+  if (groups.reduce((count, group) => count + group.messages.length, 0) <= 32) {
+    return [frame];
+  }
+  if (
+    groups.some((group) =>
+      group.messages.some(
+        ({ message }) =>
+          normalizeMessage(message).content.some((part) => part.type === "canvas") ||
+          extractToolCardsCached(message).some((card) => card.preview?.kind === "canvas"),
+      ),
+    )
+  ) {
+    return [frame];
+  }
+  const chunks: AgentRunFrameRenderItem["parts"][] = [];
+  let pending: AgentRunFrameRenderItem["parts"] = [];
+  let count = 0;
+  const finishChunk = () => {
+    if (pending.length) {
+      chunks.push(pending);
+      pending = [];
+      count = 0;
+    }
+  };
+  const append = (part: AgentRunFrameRenderItem["parts"][number]): void => {
+    if (part.kind === "group" && part.role === "assistant" && part.messages.length > messageLimit) {
+      for (let offset = 0; offset < part.messages.length; offset += messageLimit) {
+        const messages = part.messages.slice(offset, offset + messageLimit);
+        append(
+          Object.assign({}, part, {
+            key: offset === 0 ? part.key : `group:${part.role}:${messages[0]!.key}`,
+            messages,
+          }),
+        );
+      }
+      return;
+    }
+    const weight = chatItemGroups(part).reduce((total, group) => total + group.messages.length, 0);
+    if (count + weight > messageLimit) {
+      finishChunk();
+    }
+    pending.push(part);
+    count += weight;
+  };
+  for (const [index, part] of frame.parts.entries()) {
+    if (index === frame.parts.length - 1) {
+      finishChunk();
+    }
+    if (part.kind === "work-group") {
+      finishChunk();
+      chunks.push([part]);
+      if (expanded.get(part.key)) {
+        for (const group of part.groups) {
+          append(group);
+        }
+        finishChunk();
+      }
+    } else {
+      append(part);
+    }
+  }
+  finishChunk();
+  if (chunks.length < 2) {
+    return [frame];
+  }
+  const firstAssistant = groups.find((group) => group.role === "assistant");
+  const work = frame.parts.find(
+    (part) => part.kind === "work-group" && part.replyRunId === frame.runId,
+  );
+  const firstBubbleKey =
+    frame.parts.flatMap((part) =>
+      part.kind === "group" && part.role !== "tool"
+        ? part.messages.filter((message) => message.hasVisibleContent).map((message) => message.key)
+        : [],
+    )[0] ?? null;
+  return chunks.map((parts, index) =>
+    Object.assign({}, frame, {
+      key:
+        index === chunks.length - 1
+          ? frame.key
+          : `${frame.key}:part:${parts[0]!.kind}:${parts[0]!.key}`,
+      parts,
+      fragment: {
+        source: frame,
+        first: index === 0,
+        last: index === chunks.length - 1,
+        firstAssistant,
+        representative: firstAssistant ?? groups[0],
+        firstBubbleKey,
+        work: work?.kind === "work-group" ? work : undefined,
+      },
+    }),
+  );
+}
+
 export function expandReplyTargetWork(
   transcriptItems: readonly ChatRenderItem[],
   expandedToolCards: Map<string, boolean>,
   messageId: string,
+  messageKeys?: ReadonlySet<string>,
 ): void {
+  const matches = (source: MessageGroup["messages"][number]) =>
+    messageKeys
+      ? messageKeys.has(source.key)
+      : persistedMessageEntryId(source.message) === messageId;
   for (const item of transcriptItems) {
     const parts = item.kind === "agent-run-frame" ? item.parts : [item];
     for (const part of parts) {
-      if (
-        part.kind === "group" &&
-        isSessionActivityGroup(part) &&
-        part.messages.some((source) => persistedMessageEntryId(source.message) === messageId)
-      ) {
-        setExpansionState(expandedToolCards, "session-activity:" + part.key, true);
+      if (part.kind === "group" && isSessionActivityGroup(part)) {
+        for (const source of part.messages) {
+          if (matches(source)) {
+            setExpansionState(
+              expandedToolCards,
+              "session-activity:" + (isInterSessionMessage(source.message) ? source.key : part.key),
+              true,
+            );
+          }
+        }
       }
-      if (
-        part.kind === "work-group" &&
-        part.groups.some((group) =>
-          group.messages.some((source) => persistedMessageEntryId(source.message) === messageId),
-        )
-      ) {
+      if (part.kind === "work-group" && part.groups.some((group) => group.messages.some(matches))) {
         setExpansionState(expandedToolCards, part.key, true);
       }
     }
@@ -387,47 +712,61 @@ export function expandReplyTargetWork(
 }
 
 export type PlacedContentRow = Extract<TranscriptRow, { kind: "content" }> & {
-  /** Row key this content follows; null leads the transcript and undefined trails it. */
   after?: string | null;
 };
 
 export function projectTranscriptRows(
   rows: readonly TranscriptRow<ChatRenderItem>[],
-  workPreviews: ReturnType<typeof projectTranscriptWorkPreviews>,
   contentRows: readonly PlacedContentRow[],
-): readonly TranscriptRow<ChatRenderItem>[] {
-  const key = [workPreviews, ...contentRows.flatMap((row) => [row.key, row.after])];
+  compactActivity: boolean,
+) {
+  if (!compactActivity && !contentRows.length) {
+    return rows;
+  }
+  const key = [compactActivity, ...contentRows.flatMap((row) => [row.key, row.after])];
   return presentationRows(rows, key, () => {
-    if (!workPreviews.size && !contentRows.length) {
-      return rows;
-    }
-    const placed = Map.groupBy(
-      contentRows.filter((row) => row.after !== undefined),
-      (row) => row.after,
-    );
-    const take = (after: string | null) => {
-      const found = placed.get(after) ?? [];
-      placed.delete(after);
-      return found;
-    };
-    const result: TranscriptRow<ChatRenderItem>[] = take(null);
-    for (const row of rows) {
-      result.push(row);
-      const previews = workPreviews.get(row.key);
-      if (previews && !(row.kind === "item" && row.item.kind === "work-group")) {
-        const content: NativeTranscriptView = { kind: "work-previews", previews };
-        result.push({
-          kind: "content",
-          key: `work-previews:${row.key}`,
-          content: new GuardedTranscriptItem([content], content),
+    const placed = contentRows.length ? Map.groupBy(contentRows, (row) => row.after) : undefined;
+    const trailing = placed?.get(undefined);
+    let result: TranscriptRow<ChatRenderItem>[] | undefined = placed
+      ? (placed.get(null) ?? [])
+      : undefined;
+    placed?.delete(undefined);
+    placed?.delete(null);
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!;
+      const next = rows[index + 1];
+      const after = placed?.get(row.key);
+      const item = row.kind === "item" ? row.item : undefined;
+      const following = next?.kind === "item" ? next.item : undefined;
+      if (
+        compactActivity &&
+        !after &&
+        row.kind === "item" &&
+        following?.kind === "group" &&
+        following.compaction &&
+        !following.runId &&
+        !following.startsActivityGroup &&
+        (item?.kind === "activity-run" ||
+          (item?.kind === "agent-run-frame" &&
+            (item.outcome.kind === "active" ||
+              (item.outcome.kind === "completed" && !item.outcome.actionOwner)) &&
+            item.parts.every((part) => part.kind === "activity-run")))
+      ) {
+        (result ??= rows.slice(0, index)).push({
+          ...row,
+          compactActivity: true,
+          revision: row.revision && row.revision + ":compact-activity",
         });
+      } else {
+        result?.push(row);
       }
-      result.push(...take(row.key));
+      if (after) {
+        result?.push(...after);
+        placed?.delete(row.key);
+      }
     }
-    // An anchor outside these rows keeps its content visible at the end.
-    return result.concat(
-      [...placed.values()].flat(),
-      contentRows.filter((row) => row.after === undefined),
-    );
+    return placed
+      ? (result ?? []).concat([...placed.values()].flat(), trailing ?? [])
+      : (result ?? rows);
   });
 }

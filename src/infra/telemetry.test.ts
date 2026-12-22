@@ -151,6 +151,7 @@ describe("anonymous telemetry", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    await pluginRuntime.clearActivePluginRegistry();
     await closeOpenClawStateDatabaseAsync();
     await testState.cleanup();
   });
@@ -268,7 +269,6 @@ describe("anonymous telemetry", () => {
         return receiver(...args);
       });
       await expect(checkUpdate({}, NOW, fetchImpl)).resolves.toEqual(update);
-      // A full cache interval can elapse on a skewed client without advancing the receiver day.
       await expect(checkUpdate({}, NOW + DAY_MS)).resolves.toEqual(update);
       expect(fetchImpl).toHaveBeenCalledTimes(3);
       serverDay = 20738;
@@ -529,7 +529,6 @@ describe("anonymous telemetry", () => {
       observe: false,
     }).loadConfig();
 
-    // The loader accepts these spellings without canonicalizing the provider identity.
     expect(Object.keys(config.models?.providers ?? {})).toEqual([provider]);
     expect((await payloadFor(config)).features.providerFamilies).toEqual(expected);
   });

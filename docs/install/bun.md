@@ -1,134 +1,141 @@
 ---
-summary: "Bun workflow for installs, package scripts, and opt-in runtime use"
+summary: "Run OpenClaw on Bun: requirements, install, macOS SQLite, updates, and limits"
 read_when:
-  - You want to install dependencies or run package scripts with Bun
   - You want to run OpenClaw with the latest stable Bun or pinned OpenClaw fork
-  - You hit Bun install/patch/lifecycle script issues
+  - You need to select a SQLite library for Bun on macOS
+  - You want to run package scripts with Bun
 title: "Bun"
 ---
 
+Node is the default and recommended runtime. Bun is opt-in for the CLI, Gateway, and managed node host. Desktop apps manage their own runtime: see [macOS](/platforms/macos), [Linux](/platforms/linux#adopt-the-bundled-runtime), and [Windows](/platforms/windows).
+
+## Requirements
+
+- **Bun:** the latest stable release (currently 1.5.0) or the pinned [OpenClaw Bun fork](https://github.com/openclaw/bun). Releases older than 1.4.4 are rejected.
+- **SQLite:** 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x. Linux and Windows builds of Bun include a suitable library. On macOS, run `brew install sqlite` first.
+
 <Warning>
-Node remains OpenClaw's primary, default, and recommended runtime. The latest stable Bun (currently 1.4.4) and pinned OpenClaw fork can run the CLI, Gateway, and managed node host as an explicit opt-in. Older stock Bun releases are rejected; upgrade before running OpenClaw. [OpenClaw requires SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x](/install/bun-compatibility); older Bun versions and builds with unsafe SQLite are rejected.
+Stock Bun only partly rejects the certificate keys compromised in the October 2026 eMudhra incident: saved TLS sessions and QUIC early data can bypass the check. Use a [patched Node](/install/node-compatibility#supported-versions) or the pinned fork for full rejection.
 </Warning>
 
-Desktop apps manage their own runtime: the native macOS app and fresh local
-Tauri installations on Linux and Windows use the same pinned OpenClaw Bun fork.
-On Windows, [Windows Hub](/platforms/windows#recommended-windows-hub) is the
-recommended desktop app; Tauri is the backup. Existing
-Linux Tauri installations retain their runtime across startup and app updates
-until you explicitly choose **Use bundled runtime…**. macOS Tauri keeps its
-existing behavior, separate from the native macOS app. See
-[Linux companion](/platforms/linux#adopt-the-bundled-runtime).
-
-Bun remains usable as an optional package-script runner. The default package manager remains `pnpm`, which is fully supported and used by docs tooling. Bun cannot use `pnpm-lock.yaml` and ignores it, and current Bun versions fail to resolve this repo's `pnpm-workspace.yaml` layout during `bun install`, so dependency installs should use `pnpm install`.
-
-To compile OpenClaw into an executable with a companion runtime directory, see
-[Standalone builds](/install/standalone). That build uses the production-pinned
-OpenClaw Bun fork and supports JIT and bytecode modes.
-
-## Install
-
-<Steps>
-  <Step title="Install dependencies">
-    ```sh
-    pnpm install
-    ```
-
-    Bun cannot resolve this repo's pnpm workspace layout, so `bun install` fails during workspace resolution. Use `pnpm install`.
-
-  </Step>
-  <Step title="Build and test">
-    ```sh
-    bun run build
-    bun run vitest run
-    ```
-
-    Use Node by default for commands that launch OpenClaw.
-
-    When running from source under Bun, workers that reuse the current executable use Bun's native TypeScript support even if the executable has a custom filename. Workers that explicitly require Node keep their Node loader.
-
-  </Step>
-  <Step title="Run OpenClaw with Bun">
-    To run onboarding under Bun and install the managed Gateway under Bun:
-
-    ```sh
-    bun --no-install openclaw.mjs onboard --install-daemon --daemon-runtime bun
-    ```
-
-    For a managed node host, select Bun separately:
-
-    ```sh
-    bun --no-install openclaw.mjs node install --runtime bun
-    ```
-
-  </Step>
-</Steps>
-
-OpenClaw adds `--no-install` to its Bun service commands and owned runtime
-subprocesses, including plugin-integrated exec secret providers. Missing imports
-fail instead of fetching packages, even when the working directory's `bunfig.toml`
-sets `[install] auto = "fallback"`. Install required dependencies explicitly.
-Existing service definitions receive the flag during normal service reinstall or
-update; no state migration is needed. This does not control processes that
-third-party plugins launch themselves. Use `--no-install` when invoking stock Bun
-directly, as shown above.
+<a id="bun-only-installs" />
 
 ## Bun-only global install
 
-The recommended Bun-only installation on macOS and glibc Linux (arm64 or x64) is:
+On macOS and glibc Linux (arm64 or x64), the installer sets up OpenClaw without Node:
 
 ```sh
 curl -fsSL https://openclaw.ai/install.sh | bash -s -- --runtime bun
 ```
 
-Node remains the default when `--runtime` is omitted. The Bun path installs no
-Node runtime: it resolves the published OpenClaw version, downloads that release's
-pinned [OpenClaw Bun fork](/install/bun-compatibility), and verifies the archive,
-executable, revision, and installed package pin. On macOS it installs Homebrew
-SQLite if needed, or uses `OPENCLAW_SQLITE_LIBRARY`. Published releases that predate the packaged Bun pin, including `2026.10.1`,
-use the verified pin from their exact release tag and must report the requested
-version through the generated launcher. Custom packages must include their pin.
+It downloads and verifies the Bun fork pinned by that OpenClaw release, installs Homebrew SQLite on macOS if needed, and pins existing Gateway services to that Bun. Stock Bun, git-checkout builds, Windows, and musl/Alpine are not supported by this path.
 
-Use `--version <version-or-dist-tag>` to select a release, `--dry-run` to inspect
-its runtime plan (only metadata is fetched), or `--no-onboard` to skip setup.
-The installer pins existing Gateway services to the selected Bun. Fresh
-onboarding installs the Gateway with Bun and records its exact runtime path.
-`--no-onboard` does not create a service on a fresh installation.
+| Option                                     | Effect                                                              |
+| ------------------------------------------ | ------------------------------------------------------------------- |
+| `--version <version-or-dist-tag>`          | Select an OpenClaw release.                                         |
+| `--bun-path <path>` or `OPENCLAW_BUN_PATH` | Use an existing fork executable named `bun`. It must match the pin. |
+| `--dry-run`                                | Show the plan. Fetches only metadata.                               |
+| `--no-onboard`                             | Skip setup. A fresh installation then has no Gateway service.       |
 
-With an existing fork executable, add `--bun-path /absolute/path/to/bun` or set
-`OPENCLAW_BUN_PATH`. Its filename must be `bun` or `bun.exe` (case-insensitive) so
-Gateway services can pin it. Published versions require the exact pinned executable;
-custom package specs also require `--bun-path` and are checked against the
-installed package's pin before running the CLI. Stock Bun, git-checkout builds,
-Windows, and musl/Alpine are unsupported by this installer path.
+Custom package specs require `--bun-path` and must include their Bun pin.
 
-For a manual install with a supported fork executable:
+To install manually with a supported fork executable:
 
 ```sh
 OPENCLAW_PACKAGE_BUN_LAUNCHER=/absolute/path/to/bun /absolute/path/to/bun add -g --trust openclaw
 export PATH="$(/absolute/path/to/bun pm bin -g):$PATH"
 openclaw --version
-openclaw status --json
 ```
 
-The preinstall check ignores Bun's temporary lifecycle shims and accepts its
-package-manager PATH ordering. If a persistent `node` is on PATH, it must be a
-supported Node runtime; an alias to Bun does not satisfy that check.
+If a `node` is also on PATH, it must be a [supported version](/install/node-compatibility); an alias to Bun does not count.
 
-On macOS and Linux without Node, the trusted package lifecycle installs a launcher
-that uses that exact Bun executable. Updates preserve it. To repair an older or
-missing launcher, run `/absolute/path/to/bun <package-root>/openclaw.mjs doctor --fix`.
-Paths with spaces, quotes, dollar signs, backticks, backslashes, and globs remain
-literal. Paths containing newlines or carriage returns require explicit Bun
-invocation instead of a generated launcher.
-See [Bun-only installs](/install/bun-compatibility#bun-only-installs) for update,
-rollback, and custom-bin behavior.
+If the `openclaw` command is missing or points to a moved Bun, run `<bun> <package-root>/openclaw.mjs doctor --fix`. Install paths that contain a newline or carriage return get no `openclaw` command; run `<bun> <package-root>/openclaw.mjs` directly.
 
-## Lifecycle scripts
+## Run the Gateway or a node host with Bun
+
+```sh
+openclaw gateway install --runtime bun --runtime-path /absolute/path/to/bun --force
+openclaw node install --runtime bun
+```
+
+Updates and Doctor keep the pinned Bun. If the Gateway runs from a different installation than your CLI, repair it from its own installation: `<bun> <service-root>/openclaw.mjs doctor --fix`.
+
+To onboard from a source checkout with a Bun Gateway:
+
+```sh
+bun --no-install openclaw.mjs onboard --install-daemon --daemon-runtime bun
+```
+
+Use `--no-install` whenever you start OpenClaw with Bun directly, so that a missing import fails instead of downloading a package. OpenClaw adds it to the services it manages.
+
+<a id="sqlite-library-selection" />
+
+## SQLite library on macOS
+
+OpenClaw does not use Apple's system SQLite, because its read-only database connections fail there. It uses the first of these libraries that meets the version requirement and can load extensions:
+
+1. `OPENCLAW_SQLITE_LIBRARY`
+2. `$HOMEBREW_PREFIX/opt/sqlite/lib/libsqlite3.dylib`
+3. `/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib`
+4. `/usr/local/opt/sqlite/lib/libsqlite3.dylib`
+5. `/opt/local/lib/libsqlite3.dylib` (MacPorts)
+
+`openclaw doctor` and the Gateway startup log show the selected library.
+
+| Error                                    | Fix                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `No supported SQLite library for Bun...` | Run `brew install sqlite`, or set `OPENCLAW_SQLITE_LIBRARY`. x64 Bun under Rosetta needs an x86_64 or universal library. |
+| `Cannot use SQLite library <path>...`    | Fix or unset `OPENCLAW_SQLITE_LIBRARY`.                                                                                  |
+| `SQLite already loaded`                  | Remove any preload that calls `Database.setCustomSQLite()`, and set `OPENCLAW_SQLITE_LIBRARY` instead.                   |
+
+A managed service saves `OPENCLAW_SQLITE_LIBRARY` and `HOMEBREW_PREFIX` when you install it. To change them, set the new values in your shell and reinstall with `openclaw gateway install --runtime bun --force`. If an update prints a recovery command, copy it with its `OPENCLAW_SQLITE_LIBRARY` prefix.
+
+Node, Linux, and Windows ignore `OPENCLAW_SQLITE_LIBRARY`.
+
+## Update from 2026.9.9 or earlier
+
+These updaters do not support a Bun Gateway and can stop with `global-install-failed`. The existing Gateway keeps running. For this one update, run both the Gateway and the updater on Node, then switch back:
+
+```sh
+node=/path/to/node-24/bin/node
+bun=/path/to/bun
+package=/path/to/lib/node_modules/openclaw
+export PATH="/path/to/node-24/bin:$PATH"
+
+"$node" "$package/openclaw.mjs" gateway install --runtime node --runtime-path "$node" --force --json
+"$node" "$package/openclaw.mjs" update --yes
+"$bun" --no-install "$package/openclaw.mjs" gateway install --runtime bun --runtime-path "$bun" --force --json
+```
+
+Wait for the Gateway to report ready after each step. If a 2026.9.7 update fails, its rollback can take about 20 minutes to finish; let it complete, then follow the recovery command it prints.
+
+<a id="sqlite-worker-lifecycle" />
+
+## Known limitations
+
+- **Terminals:** on macOS and Linux, the pinned fork runs terminals without Node. Stock Bun needs Node installed for them, except in [standalone builds](/install/standalone).
+- **SQLite files:** stock Bun and Bun on Windows can keep database files open after OpenClaw closes them. Use Node or the pinned fork when files must be released promptly.
+- **Desktop apps opened by computer control:** on stock Bun, an app can be closed about 30 seconds after the action that opened it finishes.
+- **Chrome extension on Windows:** run `openclaw browser extension install` with Node.
+- **Node host updates on Windows:** a Bun-only node host cannot update itself. It logs a failure every hour and stays on its current version.
+- **Memory search:** without extension support in SQLite, vector search still works but is slower on large indexes. See [Memory configuration](/reference/memory-config).
+
+## Use Bun in a source checkout
+
+Install dependencies with `pnpm install`; `bun install` cannot resolve this repository's workspace. Bun can then run package scripts:
+
+```sh
+bun run build
+bun run vitest run
+```
+
+Scripts that call `pnpm` internally, such as `check:docs` and `ui:*`, still need pnpm.
+
+### Lifecycle scripts
 
 Bun blocks dependency lifecycle scripts unless explicitly trusted. For this repo, the commonly blocked scripts are not required:
 
-- `baileys` `preinstall`: checks Node major >= 20 (OpenClaw accepts Node 24.16.0+ on 24.x or 26.1.0+, with 24.22.1+/26.12.1+ strongly recommended for security)
+- `baileys` `preinstall`: checks Node major >= 20 (OpenClaw accepts Node 24.16.0+ on 24.x or 26.1.0+, with 24.24.0+/26.15.1+ strongly recommended for security)
 - `protobufjs` `postinstall`: emits warnings about incompatible version schemes (no build artifacts)
 
 If you hit a runtime issue that needs these scripts, trust them explicitly:
@@ -137,108 +144,10 @@ If you hit a runtime issue that needs these scripts, trust them explicitly:
 bun pm trust baileys protobufjs
 ```
 
-## Caveats
-
-On macOS, run `brew install sqlite` first: OpenClaw on Bun refuses Apple's system SQLite, which also lacks native vector search. Bun 1.4.3 can retain SQLite handles and WAL/shared-memory files after close; use Node when prompt file release matters. See [Bun compatibility](/install/bun-compatibility) for library selection, requirements, and limitations.
-
-Some package scripts hardcode `pnpm` internally (for example `check:docs`, `ui:*`, `protocol:check`). Running them via `bun run` still shells out to `pnpm`, so just run those via `pnpm` directly.
-
-Repository npm packaging helpers run the packaged npm CLI directly under Bun,
-including on Windows. They do not require npm beside the Bun executable. An
-explicitly selected Node toolchain still uses its own adjacent npm installation.
-
-Gateway process inspection recognizes Bun's `--watch` and `--hot` flags. ACP bridge detection recognizes Bun and the current runtime executable, including custom filenames. Portable cloud worker archives target Node when built with either runtime, and worker inference errors omit runtime stack properties from their bounded diagnostic messages.
-
-## Known limitations
-
-### Updating from 2026.9.9 with a Bun Gateway
-
-The 2026.9.9 updater checks a Bun-hosted Gateway's runtime as if it were Node.
-After you pin the Gateway service to Bun, `openclaw update` from 2026.9.9 fails
-at the package swap with `global-install-failed` ("Recovery requires a supported
-external Node executable") and leaves the existing install and Gateway running.
-Updates driven by **2026.10.1** and later recognize the Bun runtime.
-
-For this one update, return the Gateway to Node, update, then pin Bun again with
-the updated CLI. The verified sequence updated a published 2026.9.9 npm-global
-install to 2026.10.1 on macOS:
-
-```sh
-node=/path/to/node-24/bin/node
-bun=/path/to/openclaw-bun
-package=/path/to/lib/node_modules/openclaw
-
-"$node" "$package/openclaw.mjs" gateway install --runtime node --runtime-path "$node" --force --json
-"$node" "$package/openclaw.mjs" update --yes
-"$bun" --no-install "$package/openclaw.mjs" gateway install --runtime bun --runtime-path "$bun" --force --json
-```
-
-Wait for each Gateway restart to report ready before the next command. On macOS,
-run the last command from a shell with Homebrew `sqlite` installed or
-`OPENCLAW_SQLITE_LIBRARY` set (see
-[SQLite library selection](/install/bun-compatibility#sqlite-library-selection));
-the service keeps that selection. The re-pinned service includes `--no-install`,
-which 2026.10.1 adds to Bun service commands.
-
-### Updating from 2026.9.7 with an older system Node
-
-The 2026.9.7 CLI puts trusted system directories (`/usr/bin`, `/bin`) ahead of
-the user's `PATH` to protect against binary hijacking. With a Bun-hosted updater,
-npm can therefore run the target version's install checks with an older system
-Node, even when a supported Node is on the caller's `PATH`. If that Node is below
-the supported floor, staging refuses the update and leaves the existing install
-untouched. This limitation affects updates driven by **2026.9.7**.
-
-For this one update, run **both the Gateway and updater on supported Node 24**,
-then switch back to Bun. Switching only the updater is insufficient. The verified
-sequence used Node 24.19.0 and completed the update in 270.9 seconds:
-
-```sh
-runtime=/path/to/node-24/bin/node
-bun=/path/to/bun
-package=/path/to/lib/node_modules/openclaw
-export PATH="/path/to/node-24/bin:$PATH"
-
-"$runtime" "$package/openclaw.mjs" gateway install --runtime node --runtime-path "$runtime" --force --json
-```
-
-Use your actual absolute paths and the same installation prefix, profile, and
-state/configuration as your Gateway. Wait for the Node Gateway to be ready, then
-run the normal update:
-
-```sh
-"$runtime" "$package/openclaw.mjs" update --yes
-```
-
-To target a specific version or a local package, add `--tag <version>` or `--tag ./openclaw.tgz` (see [Update](/cli/update)).
-
-Only after the update succeeds, restore Bun:
-
-```sh
-"$bun" "$package/openclaw.mjs" gateway install --runtime bun --runtime-path "$bun" --force --json
-```
-
-Wait for the Bun Gateway to be ready, then verify its status:
-
-```sh
-"$bun" "$package/openclaw.mjs" gateway status --json
-```
-
-### Rollback finalization on 2026.9.7
-
-After an update failure, the 2026.9.7 updater can restore the previous install
-byte-for-byte, then wait for Gateway readiness before reporting that rollback
-succeeded, even with `--no-restart`. Verified Node and Bun runs both waited about
-20 minutes with `--timeout 1200`; this is not specific to Bun. Let the updater
-finish, then follow its printed recovery command. If the
-Gateway service is stopped, run `openclaw gateway start`, or run
-`openclaw doctor` for recovery guidance (invoke it with Bun explicitly if needed,
-as shown above). A successful package rollback does not
-mean the failed update succeeded or that Gateway readiness was verified.
-
 ## Related
 
-- [Bun compatibility](/install/bun-compatibility)
 - [Install overview](/install)
 - [Node.js compatibility](/install/node-compatibility)
+- [Standalone builds](/install/standalone)
+- [Uninstall](/install/uninstall#remove-the-cli)
 - [Updating](/install/updating)

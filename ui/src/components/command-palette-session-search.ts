@@ -1,106 +1,187 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
-import { normalizeSessionSearchText } from "../../../src/shared/session-search-text.ts";
+import {
+  normalizeSessionSearchLiteral,
+  normalizeSessionSearchText,
+} from "../../../src/shared/session-search-text.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
+import type { ApplicationContext } from "../app/context.ts";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
+import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
-export const SESSION_SEARCH_LIMIT = 10;
-export { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
+const SESSION_SEARCH_LIMIT = 10;
+const ARCHIVED_SESSION_RESULT_LIMIT = 3;
+export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
+
+export type PaletteSessionListSource = "live" | "archived";
+type SessionList = ApplicationContext["sessions"]["list"];
+
+export function listCommandPaletteSessions(
+  list: (
+    source: PaletteSessionListSource,
+    options: Parameters<SessionList>[0],
+  ) => ReturnType<SessionList>,
+  search: string,
+) {
+  const options = {
+    ...SESSION_SEARCH_SCOPE,
+    source: "command-palette",
+    search,
+    limit: SESSION_SEARCH_LIMIT,
+  } as const;
+  return {
+    live: list("live", options),
+    archived: list("archived", {
+      ...options,
+      archivedFilter: "archived",
+      searchTitlesOnly: true,
+    }).catch(() => null),
+  };
+}
+
+type SessionItem = CommandPaletteItem & { titleMatch?: boolean };
 
 export function buildCommandPaletteSessionItems(params: {
   visibleRows: readonly GatewaySessionRow[];
   visibleKeys: ReadonlySet<string>;
   transcriptResult: (SessionsSearchResult & { sessions: readonly GatewaySessionRow[] }) | null;
+  activeId?: string | null;
+  archivedRows?: readonly GatewaySessionRow[];
   search: string;
-}): CommandPaletteItem[] {
+}): SessionItem[] {
   const { visibleRows, visibleKeys, transcriptResult } = params;
-  const normalizedSearch = normalizeLowercaseStringOrEmpty(params.search);
+  const normalizedSearch = normalizeSessionSearchLiteral(params.search);
   const titleSearch = normalizeSessionSearchText(params.search);
+  const match = (values: readonly unknown[], titles: readonly unknown[]) => {
+    const fields = values.map(normalizeSessionSearchLiteral).filter(Boolean);
+    const titleFields = titleSearch ? titles.map(normalizeSessionSearchText) : [];
+    return {
+      exact:
+        fields.some((field) => field === normalizedSearch) ||
+        titleFields.some((field) => field === titleSearch),
+      found:
+        fields.some((field) => field.includes(normalizedSearch)) ||
+        titleFields.some((field) => field.includes(titleSearch)),
+    };
+  };
+  const exactThenRecent = (
+    left: { exact: boolean; row: GatewaySessionRow },
+    right: { exact: boolean; row: GatewaySessionRow },
+  ) =>
+    Number(right.exact) - Number(left.exact) ||
+    (right.row.updatedAt ?? 0) - (left.row.updatedAt ?? 0);
   const transcriptHitByKey = indexFirstByKey(
     transcriptResult?.results ?? [],
     (hit) => hit.sessionKey,
   );
   const rowsByKey = new Map(visibleRows.map((row) => [row.key, row] as const));
-  for (const row of transcriptResult?.sessions ?? []) {
-    if (!rowsByKey.has(row.key)) {
+  const transcriptTitles = new Map<string, string>();
+  for (const { derivedTitle, ...row } of transcriptResult?.sessions ?? []) {
+    const listed = rowsByKey.get(row.key);
+    if (!listed) {
       rowsByKey.set(row.key, row);
     }
+    if (
+      derivedTitle &&
+      (!listed || (listed.sessionId === row.sessionId && row.sessionId && !listed.derivedTitle))
+    ) {
+      transcriptTitles.set(row.key, derivedTitle);
+    }
   }
-  return [...rowsByKey.values()]
+  const ranked = [...rowsByKey.values()]
     .map((row) => {
       const label = resolveSessionDisplayName(row.key, row);
-      const titles = [label, row.label, row.subject, row.category];
-      const fields = [
-        ...titles,
-        row.key,
-        row.kind,
-        row.model,
-        row.modelProvider,
-        row.owner?.actor.label,
-        row.owner?.actor.id,
-        row.createdActor?.label,
-        row.createdActor?.id,
-      ]
-        .map((value) => normalizeLowercaseStringOrEmpty(value))
-        .filter(Boolean);
-      const titleFields = titleSearch ? titles.map(normalizeSessionSearchText) : [];
-      let rawMetadataRank: number;
-      if (
-        fields.some((field) => field === normalizedSearch) ||
-        titleFields.some((field) => field === titleSearch)
-      ) {
-        rawMetadataRank = 3;
-      } else if (
-        fields.some((field) => field.startsWith(normalizedSearch)) ||
-        titleFields.some((field) => field.startsWith(titleSearch))
-      ) {
-        rawMetadataRank = 2;
-      } else {
-        rawMetadataRank =
-          fields.some((field) => field.includes(normalizedSearch)) ||
-          titleFields.some((field) => field.includes(titleSearch))
-            ? 1
-            : 0;
-      }
+      const titles = [label, row.label, row.subject];
+      const title = match(titles, titles);
+      const details = match(
+        [
+          row.category,
+          row.key,
+          row.kind,
+          row.model,
+          row.modelProvider,
+          row.owner?.actor.label,
+          row.owner?.actor.id,
+          row.createdActor?.label,
+          row.createdActor?.id,
+        ],
+        [row.category],
+      );
+      const found = title.found || details.found;
+      const transcriptHit = transcriptHitByKey.get(row.key);
       return {
         row,
         label,
-        rawMetadataRank,
-        metadataRank: Math.max(visibleKeys.has(row.key) ? 1 : 0, rawMetadataRank),
-        transcriptHit: transcriptHitByKey.get(row.key),
+        exact: title.exact || details.exact,
+        titleMatch: title.found,
+        found,
+        inMessages: Boolean(transcriptHit) && !found,
+        transcriptHit,
       };
     })
-    .filter(({ metadataRank, transcriptHit }) => metadataRank > 0 || transcriptHit)
-    .toSorted((left, right) => {
-      const metadataDiff = right.metadataRank - left.metadataRank;
-      if (metadataDiff !== 0) {
-        return metadataDiff;
-      }
-      const transcriptDiff =
-        (right.transcriptHit?.score ?? Number.NEGATIVE_INFINITY) -
-        (left.transcriptHit?.score ?? Number.NEGATIVE_INFINITY);
-      return transcriptDiff || (right.row.updatedAt ?? 0) - (left.row.updatedAt ?? 0);
-    })
+    .filter(({ row, found, transcriptHit }) => visibleKeys.has(row.key) || found || transcriptHit)
+    .toSorted(
+      (left, right) =>
+        Number(left.inMessages) - Number(right.inMessages) ||
+        (left.inMessages
+          ? (right.transcriptHit?.score ?? 0) - (left.transcriptHit?.score ?? 0)
+          : 0) ||
+        exactThenRecent(left, right),
+    );
+  if (params.activeId && ranked.length > SESSION_SEARCH_LIMIT) {
+    const selected = ranked.findIndex(
+      ({ row, titleMatch }) =>
+        titleMatch && visibleKeys.has(row.key) && `session-${row.key}` === params.activeId,
+    );
+    if (selected >= SESSION_SEARCH_LIMIT) {
+      ranked[SESSION_SEARCH_LIMIT - 1] = ranked[selected]!;
+    }
+  }
+  const live = ranked
     .slice(0, SESSION_SEARCH_LIMIT)
-    .map<CommandPaletteItem>(({ row, label, rawMetadataRank, transcriptHit }) => ({
+    .map<SessionItem>(({ row, label, titleMatch, inMessages, transcriptHit }) => {
+      const derivedTitle = transcriptTitles.get(row.key);
+      const session = derivedTitle ? { ...row, derivedTitle } : row;
+      return {
+        id: `session-${row.key}`,
+        label: derivedTitle ? resolveSessionDisplayName(row.key, session) : label,
+        icon: "messageSquare",
+        category: inMessages ? "messages" : "chats",
+        titleMatch,
+        messageHit: inMessages ? transcriptHit : undefined,
+        action: `${SESSION_ACTION_PREFIX}${row.key}`,
+        session,
+        description:
+          inMessages && transcriptHit
+            ? clampText(
+                transcriptHit.snippet.replace(/\s+/gu, " ").trim(),
+                SESSION_SEARCH_SNIPPET_MAX_CHARS,
+              )
+            : undefined,
+      };
+    });
+  const archived = (params.archivedRows ?? [])
+    .filter((row) => !rowsByKey.has(row.key))
+    .map((row) => {
+      const label = resolveSessionDisplayName(row.key, row);
+      const titles = [label, row.label, row.subject];
+      const { exact, found } = match(titles, titles);
+      return { row, label, exact, found };
+    })
+    .filter(({ found }) => found)
+    .toSorted(exactThenRecent)
+    .slice(0, ARCHIVED_SESSION_RESULT_LIMIT)
+    .map<CommandPaletteItem>(({ row, label }) => ({
       id: `session-${row.key}`,
       label,
       icon: "messageSquare",
-      category: transcriptHit && rawMetadataRank === 0 ? "messages" : "chats",
+      category: "archived",
       action: `${SESSION_ACTION_PREFIX}${row.key}`,
       session: row,
-      // The server match floor affects ordering, not whether the local metadata matched.
-      description:
-        transcriptHit && rawMetadataRank === 0
-          ? clampText(
-              transcriptHit.snippet.replace(/\s+/gu, " ").trim(),
-              SESSION_SEARCH_SNIPPET_MAX_CHARS,
-            )
-          : undefined,
     }));
+  return [...live, ...archived];
 }

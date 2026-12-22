@@ -1,13 +1,19 @@
+import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
-import type { RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import {
+  rejectWebSocketUpgrade,
+  type RawData,
+  type WebSocket,
+} from "openclaw/plugin-sdk/websocket-runtime";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import type { BrowserRelayProofFields } from "./auth-v2-crypto.js";
 import {
   BROWSER_RELAY_CHALLENGE_TTL_MS,
+  BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
   parseRelayAuthHello,
   parseRelayAuthResponse,
-  type BrowserRelayAuthV2Authority,
+  type BrowserRelayAuthAuthority,
 } from "./auth-v2.js";
 import {
   boundedRawDataByteLength,
@@ -15,15 +21,32 @@ import {
 } from "./preauth-websocket-guard.js";
 const log = createSubsystemLogger("browser").child("extension-relay");
 
+export function admitRelayProtocol(protocols: string[], socket: Duplex) {
+  const version = protocols.includes(BROWSER_RELAY_EXTENSION_SUBPROTOCOL)
+    ? 2
+    : protocols.includes("openclaw-extension-relay.v3")
+      ? 3
+      : undefined;
+  if (!version) {
+    return "legacy";
+  }
+  if (protocols.length === 1) {
+    return version;
+  }
+  rejectWebSocketUpgrade(socket, { status: 400 });
+  return "rejected";
+}
+
+export function closeRotatedRelaySocket(ws: WebSocket): void {
+  ws.close(4003, "browser relay key rotated");
+  setTimeout(() => ws.terminate(), 100).unref();
+}
+
 export function trackAuthenticatedRelaySocket(
-  authority: BrowserRelayAuthV2Authority,
+  authority: BrowserRelayAuthAuthority,
   ws: WebSocket,
 ): boolean {
-  if (
-    !authority.registerAuthenticatedConnection(ws, () =>
-      ws.close(4003, "browser relay key rotated"),
-    )
-  ) {
+  if (!authority.registerAuthenticatedConnection(ws, () => closeRotatedRelaySocket(ws))) {
     ws.terminate();
     return false;
   }
@@ -33,16 +56,16 @@ export function trackAuthenticatedRelaySocket(
 
 export function authenticateExtensionWebSocket(params: {
   ws: WebSocket;
-  authority: BrowserRelayAuthV2Authority;
+  authority: BrowserRelayAuthAuthority;
   source: string;
+  authVersion: 2 | 3;
+  audience: NonNullable<BrowserRelayProofFields["audience"]>;
   resource: string;
   binding?: Pick<BrowserRelayProofFields, "role" | "flow">;
   prepareAuthenticated: () => Promise<() => void>;
   removePreAuthGuard?: () => void;
 }): void {
   const { ws, authority } = params;
-  // ws closes on receiver/sender errors, but still emits an application error.
-  // Own it before proof and through promotion to borrowed ingress or owner streams.
   ws.on("error", (err) => log.warn(`relay socket error: ${String(err)}`));
   let stage: "hello" | "response" | "authenticated" | "failed" = "hello";
   let preAuthGuardActive = true;
@@ -55,30 +78,20 @@ export function authenticateExtensionWebSocket(params: {
   };
   const closePreAuthSocket = (code: number, reason: string) => {
     ws.close(code, reason);
-    const terminateTimer = setTimeout(() => ws.terminate(), 100);
-    terminateTimer.unref?.();
+    setTimeout(() => ws.terminate(), 100).unref();
   };
   const timer = setTimeout(() => {
     stage = "failed";
     ws.off("message", onMessage);
     ws.close(4008, "browser relay auth timeout");
     ws.terminate();
-  }, BROWSER_RELAY_CHALLENGE_TTL_MS);
-  timer.unref?.();
+  }, BROWSER_RELAY_CHALLENGE_TTL_MS).unref();
   const release = () => {
     clearTimeout(timer);
     removePreAuthGuard();
     authority.releaseConnection(ws);
   };
-  if (
-    !authority.registerPendingConnection(
-      ws,
-      () => {
-        ws.close(4003, "browser relay key rotated");
-      },
-      params.source,
-    )
-  ) {
+  if (!authority.registerPendingConnection(ws, () => closeRotatedRelaySocket(ws), params.source)) {
     clearTimeout(timer);
     closePreAuthSocket(4013, "browser relay auth capacity reached");
     return;
@@ -108,12 +121,13 @@ export function authenticateExtensionWebSocket(params: {
     const raw = rawDataToString(data);
     const parsed = parseStrictJsonObject(raw);
     if (stage === "hello") {
-      const hello = parseRelayAuthHello(parsed);
+      const hello = parseRelayAuthHello(parsed, params.authVersion);
       if (!hello) {
         fail(4003, "invalid browser relay auth hello");
         return;
       }
       const challenge = authority.issueChallenge(ws, hello, {
+        audience: params.audience,
         role: params.binding?.role ?? "extension",
         transport: "websocket",
         method: "GET",
@@ -129,7 +143,7 @@ export function authenticateExtensionWebSocket(params: {
       return;
     }
     if (stage === "response") {
-      const response = parseRelayAuthResponse(parsed);
+      const response = parseRelayAuthResponse(parsed, params.authVersion);
       if (!response) {
         fail(4003, "invalid browser relay auth response");
         return;
@@ -140,8 +154,6 @@ export function authenticateExtensionWebSocket(params: {
         return;
       }
       stage = "authenticated";
-      // The proof deadline owns only challenge completion. Promotion is now
-      // authoritative, so cold Browser/Gateway preparation must not race it.
       clearTimeout(timer);
       removePreAuthGuard();
       void params

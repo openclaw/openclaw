@@ -7,7 +7,6 @@ import {
 import { resolveLaunchAgentLabel } from "../../daemon/launchd-label.js";
 import {
   discoverManagedGatewayBindings,
-  describeManagedGatewayBinding,
   readManagedGatewayBindingState,
   type ManagedGatewayBinding,
 } from "../../daemon/managed-gateway-bindings.js";
@@ -22,8 +21,12 @@ import { isGatewayServiceStateLive } from "../../daemon/service-runtime.js";
 import type { GatewayServiceState } from "../../daemon/service-types.js";
 import { resolveSystemdServiceName } from "../../daemon/systemd-service-files.js";
 import { readGatewayLockProcessCmdline } from "../../infra/gateway-lock-process.js";
-import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
+import {
+  readActiveGatewayLockIdentity,
+  type GatewayLockIdentity,
+} from "../../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../../infra/gateway-process-argv.js";
+import { resolveGatewayServiceInspectionIdentity } from "../../infra/gateway-supervision.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { updateInstallRootsMatch } from "../../infra/update-install-root.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
@@ -33,6 +36,7 @@ import { UpdatePreMutationError } from "./shared.js";
 import type {
   ManagedGatewayUpdateVerdict,
   ManagedGatewayServiceObservation,
+  ManagedServiceStopParams,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
 import {
@@ -60,9 +64,6 @@ function matchesStoppedService(
       : process.platform === "win32"
         ? (env: GatewayServiceState["env"]) => normalizeWindowsTaskIdentity(resolveTaskName(env))
         : resolveSystemdServiceName;
-  // Explicit default metadata selects the same manager; protected command hashes
-  // still pin the effective launcher and its environment through normalization.
-  // Stable 2026.9.2/2026.9.3 handoffs omit the UID; compare it when recorded.
   return Boolean(
     before.serviceEnv &&
     state.command &&
@@ -81,33 +82,25 @@ function matchesStoppedService(
   );
 }
 
-/** Native inspection cannot authorize publication over a live or unverified state owner. */
-export async function assertUnavailableGatewayPackageConsumerStopped(params: {
+export async function inspectGatewayArtifactConsumer(params: {
   roots: readonly string[];
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   assertCurrent: () => void;
-  verdict: Extract<ManagedGatewayUpdateVerdict, { kind: "unavailable" }>;
-}): Promise<void> {
-  const refuse = (cause?: unknown): never => {
-    const failure = createUpdatePreflightFailure("gateway-stop-unverified", params.verdict.message);
-    throw new UpdatePreMutationError("gateway-stop-unverified", failure.message, {
-      failureFacts: [
-        ...failure.failureFacts,
-        ...(collectServiceInspectionFailureFacts(params.verdict) ?? []),
-      ],
-      cause,
-    });
-  };
+  verdict?: Extract<ManagedGatewayUpdateVerdict, { kind: "unavailable" }>;
+}): Promise<string | undefined> {
+  let owner: GatewayLockIdentity | undefined;
+  let packageRoot: string | undefined;
+  let cause: unknown;
   try {
-    const owner = await readActiveGatewayLockIdentity({
+    owner = await readActiveGatewayLockIdentity({
       env: params.env,
       requireInspection: true,
       timeoutMs: params.timeoutMs,
     });
     params.assertCurrent();
     if (!owner) {
-      return;
+      return undefined;
     }
     const argv = readGatewayLockProcessCmdline(
       owner.pid,
@@ -120,20 +113,28 @@ export async function assertUnavailableGatewayPackageConsumerStopped(params: {
       requirePackageIdentity: true,
       pid: owner.pid,
     });
-    // A rewritten title loses the installation path, not the recorded ownership.
-    // Only a positively identified disjoint installation can be ignored.
-    const packageRoot = entry.kind === "openclaw" ? entry.packageIdentity?.root : undefined;
-    if (packageRoot && params.roots.every((root) => !updateInstallRootsMatch(root, packageRoot))) {
-      return;
+    const ownerRoot = entry.kind === "openclaw" ? entry.packageIdentity?.root : undefined;
+    packageRoot = ownerRoot;
+    if (ownerRoot && params.roots.every((root) => !updateInstallRootsMatch(root, ownerRoot))) {
+      return undefined;
     }
   } catch (error) {
     params.assertCurrent();
-    refuse(error);
+    cause = error;
   }
-  refuse();
+  if (params.verdict) {
+    const failure = createUpdatePreflightFailure("gateway-stop-unverified", params.verdict.message);
+    throw new UpdatePreMutationError("gateway-stop-unverified", failure.message, {
+      failureFacts: [
+        ...failure.failureFacts,
+        ...(collectServiceInspectionFailureFacts(params.verdict) ?? []),
+      ],
+      cause,
+    });
+  }
+  return `Git update is continuing in ${packageRoot ?? params.roots.join(", ")} while a Gateway${owner ? ` (PID ${owner.pid})` : " owner"} is live or its persisted ownership cannot be verified. The Gateway keeps running the previous runtime and may fail to load lazily loaded chunks until restarted. After the update, restart it through its actual service manager, or press Ctrl+C in its original terminal and rerun the original Gateway command.`;
 }
 
-/** Observe other consumers; discovery never grants permission to stop them. */
 export async function assertManagedGatewayArtifactPublication(params: {
   roots: readonly string[];
   env: NodeJS.ProcessEnv;
@@ -144,12 +145,12 @@ export async function assertManagedGatewayArtifactPublication(params: {
   shouldRestart: boolean;
   phase?: "before-stop" | "publication";
   inspectOverlap?: typeof gatewayServiceCommandOverlapsPhysicalInstallation;
-}): Promise<void> {
+}): Promise<string | undefined> {
   params.assertCurrent();
   const serving = params.selected;
   const servingVerdict = serving?.serviceUpdateVerdict;
   if (params.updateInstallKind === "package" && servingVerdict?.kind === "unavailable") {
-    await assertUnavailableGatewayPackageConsumerStopped({ ...params, verdict: servingVerdict });
+    await inspectGatewayArtifactConsumer({ ...params, verdict: servingVerdict });
   }
   if (
     (params.phase !== "before-stop" || !params.shouldRestart) &&
@@ -164,6 +165,10 @@ export async function assertManagedGatewayArtifactPublication(params: {
       `Cannot replace Git runtime artifacts in ${servingVerdict.root}: its Gateway${serving.servicePid === undefined ? "" : ` (PID ${serving.servicePid})`} is still running and this update did not stop it. Stop that Gateway through its service manager, then rerun \`${formatCliCommand("openclaw update", serving.serviceEnv)}\` without \`--no-restart\`. The serving runtime was left unchanged.`,
     );
   }
+  const warning =
+    params.updateInstallKind === "git" && params.phase !== "before-stop" && params.roots.length > 0
+      ? await inspectGatewayArtifactConsumer(params)
+      : undefined;
   const bindings = await discoverManagedGatewayBindings(params.env);
   params.assertCurrent();
   const readBinding = async (binding: ManagedGatewayBinding) => {
@@ -173,7 +178,6 @@ export async function assertManagedGatewayArtifactPublication(params: {
       if (hasCommandProcessCleanupError(error)) {
         throw error;
       }
-      // Unavailable observation is neither absence nor a positively observed consumer.
       return undefined;
     });
     params.assertCurrent();
@@ -224,7 +228,16 @@ export async function assertManagedGatewayArtifactPublication(params: {
     }
     const startupEntry = binding.windowsStartupEntry;
     if (startupEntry !== undefined) {
-      // Only the selected Task's proven absence can select its Startup fallback.
+      if (
+        params.phase === "before-stop" &&
+        params.shouldRestart &&
+        before.servicePid !== undefined &&
+        state.runtime?.pid === before.servicePid &&
+        resolveGatewayProfileSuffix(state.env.OPENCLAW_PROFILE) ===
+          resolveGatewayProfileSuffix(before.serviceEnv.OPENCLAW_PROFILE)
+      ) {
+        return true;
+      }
       selectedState ??= await readBinding({
         env: before.serviceEnv,
       });
@@ -280,29 +293,49 @@ export async function assertManagedGatewayArtifactPublication(params: {
       if (overlaps !== true || (await selectedConsumer(binding, state))) {
         continue;
       }
-      const owner = describeManagedGatewayBinding(binding, state);
-      throw new UpdatePreMutationError(
-        "runtime-artifact-publication",
-        `Cannot replace ${root}: another managed Gateway (${owner}) is still using this installation. Stop that Gateway through its own service manager or Startup process, then retry the update. Its files and service were left unchanged.`,
-      );
+      const name =
+        state.command?.environment?.OPENCLAW_PROFILE?.trim() ||
+        state.env.OPENCLAW_PROFILE?.trim() ||
+        (state.launchAgent
+          ? path.posix.basename(state.launchAgent.target)
+          : binding.windowsStartupEntry
+            ? path.win32.parse(binding.windowsStartupEntry).name
+            : process.platform === "win32"
+              ? path.win32.basename(resolveTaskName(binding.env))
+              : (state.runtime?.systemd?.unit ??
+                binding.systemdReadTarget?.unitName ??
+                resolveSystemdServiceName(binding.env)));
+      const message = `Gateway ${JSON.stringify(name)} still uses this installation.`;
+      const nextAction = "Stop that Gateway, retry the update, then start it again.";
+      throw new UpdatePreMutationError("runtime-artifact-publication", `${message} ${nextAction}`, {
+        nextAction,
+        failureFacts: [message, nextAction].map((detail) => ({
+          check: "shared-install-gateway",
+          code: "runtime-artifact-publication",
+          message: detail,
+        })),
+      });
     }
   }
   params.assertCurrent();
+  return warning;
 }
 
 export async function revalidateManagedGatewayServiceAfterUpdate(params: {
   state: GatewayServiceState;
   root: string;
+  updateInstallKind?: ManagedServiceStopParams["updateInstallKind"];
   preManagedServiceStop?: ManagedGatewayServiceObservation;
   allowInstallRootChange?: boolean;
-  /** Restoration still rejects observed identity drift when a native probe fails. */
   allowIncompleteInspection?: boolean;
-  /** Exact native-writer result from this maintenance session, never a saved grant. */
   expectedDefinitionFingerprint?: string;
 }): Promise<ManagedGatewayUpdateVerdict> {
   const before = params.preManagedServiceStop;
   const verdict = before?.serviceUpdateVerdict;
-  assertGatewayServiceManagementAllowedForUpdate(params.state.env);
+  assertGatewayServiceManagementAllowedForUpdate(params.state.env, params.state);
+  if (resolveGatewayServiceInspectionIdentity(process.env) !== process.env) {
+    assertGatewayServiceManagementAllowedForUpdate(process.env, params.state);
+  }
   if (
     params.expectedDefinitionFingerprint !== undefined &&
     (await fingerprintGatewayServiceDefinition(params.state.command)) !==
@@ -329,7 +362,6 @@ export async function revalidateManagedGatewayServiceAfterUpdate(params: {
       "service-ownership-changed",
     );
   }
-  // Shipped handoffs and package root swaps retain the exact launcher fingerprint.
   const inspection = await inspectManagedGatewayServiceBeforeUpdate({
     ...params,
     retainedCommand: verdict?.kind === "owned" || verdict?.kind === "unresolved",
@@ -344,23 +376,25 @@ export async function revalidateManagedGatewayServiceAfterUpdate(params: {
     (inspection.kind === "foreign" || inspection.kind === "unresolved") &&
     (params.state.definitionMutationCapability?.kind ?? "writable") === "writable"
   ) {
-    const retained = await inspectManagedGatewayServiceBeforeUpdate({
-      state: params.state,
-      root: verdict.root,
-      retainedCommand: true,
-      allowIncompleteInspection: params.allowIncompleteInspection,
-    });
-    // A verified core install can replace its root before rewriting the launcher.
-    // Pin the original command even when pnpm has removed its old package directory.
-    if (
-      matchesStoppedService(
-        { ...before, serviceUpdateVerdict: { ...verdict, refreshDefinition: false } },
-        params.state,
-        retained,
-        params.allowIncompleteInspection,
-      )
-    ) {
-      return { ...verdict, requiresInstallRootRefresh: true };
+    const stopped = { ...before, serviceUpdateVerdict: { ...verdict, refreshDefinition: false } };
+    const retainedAt = (root: string | undefined) =>
+      inspectManagedGatewayServiceBeforeUpdate({
+        state: params.state,
+        root,
+        retainedCommand: true,
+        allowIncompleteInspection: params.allowIncompleteInspection,
+      });
+    for (const root of [verdict.root, undefined]) {
+      if (
+        matchesStoppedService(
+          stopped,
+          params.state,
+          await retainedAt(root),
+          params.allowIncompleteInspection,
+        )
+      ) {
+        return { ...verdict, requiresInstallRootRefresh: true };
+      }
     }
   }
   if (

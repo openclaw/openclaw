@@ -1,17 +1,21 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readToolApprovalReviews } from "../../lib/chat/tool-approval-reviews.ts";
 import { readPreparedActivity, summarizeToolGroup } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
+import { readInlineToolExpansion } from "./chat-activity-segments.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
-import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
+import { reduceChatSessionProjection } from "./history-merge.ts";
+import { buildToolStreamIdentity, persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { reconcileWaitingApprovalsFromSnapshot } from "./tool-stream-snapshot.ts";
-import { resetToolStream } from "./tool-stream-state.ts";
+import { resetToolStream, resetToolStreamRun } from "./tool-stream-state.ts";
 import {
   agentEvent,
   createHost,
+  registerToolStreamNodeHooks,
   TOOL_STREAM_TEST_NOW,
   useToolStreamFakeTimers,
 } from "./tool-stream.test-helpers.ts";
@@ -21,11 +25,8 @@ const startupLabel = (host: ReturnType<typeof createHost>) =>
   chatStartupStatusLabel(activeChatRunStartupStatus(host.chatRunStartup), null);
 const reviewIds = (details: unknown) => readToolApprovalReviews(details).map((review) => review.id);
 const messageItem = (key: string, message: unknown) => ({ kind: "message" as const, key, message });
-const steer = (id: string, text: string) => ({
-  role: "user",
-  content: text,
-  __openclaw: { idempotencyKey: `${id}:user`, steerTargetRunId: "run-1" },
-});
+const steer = (id: string, text: string) =>
+  untimedMessage("user", text, { idempotencyKey: `${id}:user`, steerTargetRunId: "run-1" });
 
 function emitEvent(host: ReturnType<typeof createHost>, ...event: Parameters<typeof agentEvent>) {
   handleAgentEvent(host, agentEvent(...event));
@@ -53,33 +54,62 @@ function reviewData(
   };
 }
 
-const globalWithWindow = globalThis as typeof globalThis & {
-  window?: Window & typeof globalThis;
-};
-let installedTestWindow = false;
+registerToolStreamNodeHooks();
 
-beforeAll(() => {
-  if (!globalWithWindow.window) {
-    globalWithWindow.window = globalThis as unknown as Window & typeof globalThis;
-    installedTestWindow = true;
-  }
-});
-
-afterAll(() => {
-  if (installedTestWindow) {
-    Reflect.deleteProperty(globalWithWindow, "window");
-  }
-});
-
-afterEach(() => vi.useRealTimers());
+it.each(["live", "history"] as const)(
+  "declines marked stdout before sequence admission without changing legacy updates (%s)",
+  (source) => {
+    useToolStreamFakeTimers();
+    const host = createHost({ chatRunId: "run-1", settings: { chatInlineCommands: false } });
+    const call = { toolCallId: "call", name: "exec" };
+    const emit = toolEvents(host, "run-1", call);
+    emit(1, { phase: "start" });
+    const progress = agentEvent("run-1", 3, "tool", {
+      ...call,
+      phase: "update",
+      outputOnly: true,
+      partialResult: "Optional stdout",
+    });
+    expect(handleAgentEvent(host, progress, source)).toBe(false);
+    emit(2, { phase: "update", partialResult: "Legacy progress" });
+    const entry = host.toolStreamById.get(buildToolStreamIdentity("run-1", "call"));
+    expect(entry?.output).toBe("Legacy progress");
+    host.settings = { chatInlineCommands: true };
+    expect(handleAgentEvent(host, progress, "history")).toBe(false);
+    host.inlineCommandPresentation = { readInlineToolExpansion };
+    expect(handleAgentEvent(host, progress, "history")).toBe(true);
+    expect(entry?.output).toBe("Optional stdout");
+    vi.advanceTimersByTime(80);
+    const message = entry?.message;
+    const publication = vi.fn();
+    const stop = chatRunPresentation(host).subscribe(publication);
+    expect(handleAgentEvent(host, progress, source)).toBe(false);
+    expect(host.toolStreamSyncTimer).toBeNull();
+    vi.advanceTimersByTime(80);
+    expect(entry?.message).toBe(message);
+    expect(publication).not.toHaveBeenCalled();
+    stop();
+    host.settings = { chatInlineCommands: false };
+    emit(4, { phase: "result", outputOnly: true, result: "Final receipt" });
+    expect(entry?.output).toBe("Final receipt");
+    resetToolStream(host);
+  },
+);
 
 it.each(["live", "history"] as const)(
   "anchors only first-observed live tools and commentary (%s)",
   (source) => {
     useToolStreamFakeTimers();
+    const waiting = steer("waiting", "Waiting");
     const host = createHost({
       chatRunId: "run-1",
-      chatMessages: [steer("steer", "Steer")],
+      chatMessages: [
+        steer("steer", "Steer"),
+        {
+          ...waiting,
+          __openclaw: { ...waiting["__openclaw"], kind: "pending-send", state: "sending" },
+        },
+      ],
     });
     const tool = agentEvent("run-1", 1, "tool", {
       phase: "start",
@@ -112,7 +142,116 @@ it.each(["live", "history"] as const)(
   },
 );
 
+it("keeps every operation in a long live run until that run is reconciled", () => {
+  useToolStreamFakeTimers();
+  const host = createHost({ chatRunId: "run-1" });
+  const callIds = Array.from({ length: 60 }, (_, index) => `call-${index}`);
+  for (const [index, toolCallId] of callIds.entries()) {
+    const emit = toolEvents(host, "run-1", { name: "read", toolCallId });
+    emit(index * 2 + 1, { phase: "start", args: { path: `file-${index}.ts` } });
+    emit(index * 2 + 2, { phase: "result", result: `Contents of file ${index}` });
+  }
+  expect(
+    host.chatToolMessages.flatMap((message) =>
+      extractToolCardsCached(message).map((card) => card.callId),
+    ),
+  ).toEqual(callIds);
+  resetToolStreamRun(host, "run-1");
+  expect(host.chatToolMessages).toEqual([]);
+  resetToolStream(host);
+});
+
+it("clears partial stdout when a structured command receipt has empty text", () => {
+  const host = createHost({ chatRunId: "run-1" });
+  const emit = toolEvents(host, "run-1", { toolCallId: "empty-command", name: "exec" });
+  emit(1, { phase: "start", args: { command: "check" } });
+  emit(2, { phase: "update", partialResult: { text: "provisional" } });
+  emit(3, { phase: "result", result: { text: "", exitCode: 0 }, isError: false });
+  const [card] = extractToolCardsCached(host.chatToolMessages[0]);
+  expect(card?.outputText ?? "").toBe("");
+  expect(resolveToolCardOutcome(card!, false)).toBe("succeeded");
+  resetToolStream(host);
+});
+
+it.each(["result", "item-end", "canvas"] as const)(
+  "keeps %s output on the conversation publication path",
+  (boundary) => {
+    useToolStreamFakeTimers();
+    const host = createHost({ chatRunId: "run-1" });
+    const emit = toolEvents(host, "run-1", { toolCallId: "call", name: "exec" });
+    emit(1, { phase: "start", args: { command: "check" } });
+    if (boundary === "result") {
+      emit(2, { phase: "result", result: "Completed" });
+    } else if (boundary === "item-end") {
+      emitEvent(host, "run-1", 2, "item", {
+        itemId: "call",
+        toolCallId: "call",
+        name: "exec",
+        kind: "tool",
+        phase: "end",
+        status: "completed",
+        title: "Check",
+      });
+    } else {
+      emit(2, { phase: "update", partialResult: "Before Canvas" });
+    }
+    vi.advanceTimersByTime(80);
+    const activity = vi.fn();
+    const stop = chatRunPresentation(host).subscribeNonText(activity);
+    const text =
+      boundary === "canvas"
+        ? JSON.stringify({
+            kind: "canvas",
+            view: {
+              backend: "canvas",
+              id: "cv_publication",
+              url: "/__openclaw__/canvas/documents/cv_publication/index.html",
+            },
+            presentation: { target: "assistant_message" },
+          })
+        : "Later accepted output";
+    emit(3, { phase: "update", partialResult: text });
+    vi.advanceTimersByTime(80);
+    expect(extractToolCardsCached(host.chatToolMessages[0])[0]?.outputText).toBe(text);
+    expect(activity).toHaveBeenCalledOnce();
+    if (boundary === "canvas") {
+      for (const [index, output] of ["After Canvas", text, ""].entries()) {
+        emit(index + 4, { phase: "update", partialResult: output });
+        vi.advanceTimersByTime(80);
+        const [card] = extractToolCardsCached(host.chatToolMessages[0]);
+        expect(card?.outputText ?? "").toBe(output);
+        expect(card?.preview?.kind).toBe(index === 1 ? "canvas" : undefined);
+        expect(activity).toHaveBeenCalledTimes(index + 2);
+      }
+      emit(7, { phase: "update", partialResult: "Ordinary output" });
+      vi.advanceTimersByTime(80);
+      expect(activity).toHaveBeenCalledTimes(4);
+    }
+    stop();
+    resetToolStream(host);
+  },
+);
+
 describe("status text truncation", () => {
+  it.each(["live", "history"] as const)(
+    "keeps tool preparation in the normal working state until execution starts (%s)",
+    (source) => {
+      const host = createHost({ chatRunId: "run-1" });
+      emitEvent(host, "run-1", 1, "run_status", { phase: "waiting_for_model", reason: "slot" });
+      expect(startupLabel(host)).toBe("Waiting for a free model slot");
+      handleAgentEvent(
+        host,
+        agentEvent("run-1", 2, "run_status", { phase: "preparing_tool" }),
+        source,
+      );
+      expect(startupLabel(host)).toBeUndefined();
+      expect(host.toolStreamOrder).toHaveLength(0);
+      emitEvent(host, "run-1", 3, "tool", { phase: "start", toolCallId: "call", name: "read" });
+      expect(host.toolStreamOrder).toHaveLength(1);
+      expect(startupLabel(host)).toBeUndefined();
+    },
+  );
+
   it("restores model waits after prior activity and rejects stale wait replay", () => {
     const host = createHost({ chatRunId: "run-1" });
     emitEvent(host, "run-1", 1, "assistant", { text: "First result" });
@@ -145,7 +284,7 @@ describe("status text truncation", () => {
       phase: "retrying",
       message: input,
     });
-    expect(startupLabel(host)).toBe("Retrying…");
+    expect(startupLabel(host)).toBe("Retrying");
     emitEvent(host, "run-1", 2, "notice", {
       phase: "provider_policy",
       category: "cyber",
@@ -206,7 +345,7 @@ describe("app-tool-stream approval lifecycle", () => {
       const activity = messages.flatMap(readPreparedActivity);
       expect(activity).toEqual([completed]);
       expect(summarizeToolGroup(activity)).toBe(
-        withResult ? "1 other operation" : "1 other operation · 1 unknown",
+        withResult ? "Used tools" : "Tool calls · Outcome unknown",
       );
       expect(activity[0]).not.toHaveProperty("diagnostic");
       expect(completedEvent.diagnostic).toEqual({ source: "native-tool" });
@@ -290,6 +429,7 @@ describe("app-tool-stream approval lifecycle", () => {
           type: "toolresult",
           name: "read",
           text: "",
+          timestamp: TOOL_STREAM_TEST_NOW,
         });
       }
     } finally {
@@ -323,77 +463,50 @@ describe("app-tool-stream approval lifecycle", () => {
     ]);
   });
 
-  it("carries browser tab details through the completed live result, including empty text", () => {
-    const host = createHost();
-    const emit = toolEvents(host, "browser-run", { name: "browser", toolCallId: "browser-call" });
-    emit(1, { phase: "start", args: { action: "open" } });
-    emit(2, {
-      phase: "result",
-      result: {
-        content: [],
-        details: {
-          browserTab: {
-            profile: "managed",
-            target: "host",
-            targetId: "tab-1",
-            url: "https://example.com",
-            title: "Example",
-          },
-        },
-      },
-    });
-    const entry = [...host.toolStreamById.values()][0];
-    const [card] = extractToolCardsCached(entry?.message);
-    expect(card).toMatchObject({
-      completed: true,
-      live: true,
-      preview: {
-        kind: "browser-tab",
+  it.each([
+    {
+      label: "host tab with empty content",
+      content: [],
+      browserTab: {
         profile: "managed",
         target: "host",
         targetId: "tab-1",
+        url: "https://example.com",
         title: "Example",
       },
-    });
-    resetToolStream(host);
-  });
-
-  it("keeps text output next to node browser tab details in a completed live result", () => {
-    const host = createHost();
-    const emit = toolEvents(host, "browser-text-run", {
-      name: "browser",
-      toolCallId: "browser-text-call",
-    });
-    emit(1, {
-      phase: "start",
-      args: { action: "open" },
-    });
-    emit(2, {
-      phase: "result",
-      result: {
-        content: [{ type: "text", text: "CLI result" }],
-        details: {
-          browserTab: {
-            profile: "shared",
-            target: "node",
-            node: "node-1",
-            targetId: "tab-shared",
-            url: "https://example.org/",
-            title: "Shared tab",
-          },
-        },
+      expected: {
+        live: true,
+        browserTab: { profile: "managed", target: "host", targetId: "tab-1" },
       },
-    });
-    const entry = [...host.toolStreamById.values()][0];
-    const [card] = extractToolCardsCached(entry?.message);
-    expect(card).toMatchObject({
-      completed: true,
-      outputText: "CLI result",
-      browserTab: { profile: "shared", target: "node", node: "node-1", targetId: "tab-shared" },
-      preview: { kind: "browser-tab", profile: "shared", target: "node", targetId: "tab-shared" },
-    });
-    resetToolStream(host);
-  });
+    },
+    {
+      label: "node tab with text",
+      content: [{ type: "text", text: "CLI result" }],
+      browserTab: {
+        profile: "shared",
+        target: "node",
+        node: "node-1",
+        targetId: "tab-shared",
+        url: "https://example.org/",
+        title: "Shared tab",
+      },
+      expected: {
+        outputText: "CLI result",
+        browserTab: { profile: "shared", target: "node", node: "node-1", targetId: "tab-shared" },
+      },
+    },
+  ])(
+    "carries browser details through a completed live result: $label",
+    ({ content, browserTab, expected }) => {
+      const host = createHost();
+      const emit = toolEvents(host, "browser-run", { name: "browser", toolCallId: "browser-call" });
+      emit(1, { phase: "start", args: { action: "open" } });
+      emit(2, { phase: "result", result: { content, details: { browserTab } } });
+      const [card] = extractToolCardsCached(host.chatToolMessages[0]);
+      expect(card).toMatchObject({ completed: true, preview: undefined, ...expected });
+      resetToolStream(host);
+    },
+  );
 
   const approval = (runId: string | undefined, sessionKey = "main") => ({
     id: "approval-1",
@@ -410,8 +523,8 @@ describe("app-tool-stream approval lifecycle", () => {
   it("clears only parked runs whose approvals leave the queue snapshot", () => {
     const host = createHost({
       waitingApprovalStatuses: new Map([
-        ["approval-1", { approvalId: "approval-1", toolCallId: "tool-1", runId: "run-1" }],
-        ["approval-2", { approvalId: "approval-2", toolCallId: "tool-2", runId: "run-2" }],
+        ["approval-1", { runId: "run-1", observedInSnapshot: true }],
+        ["approval-2", { runId: "run-2", observedInSnapshot: true }],
       ]),
     });
 
@@ -419,6 +532,24 @@ describe("app-tool-stream approval lifecycle", () => {
       reconcileWaitingApprovalsFromSnapshot(host, [{ ...approval("run-2"), id: "approval-2" }]),
     ).toBe(true);
     expect([...host.waitingApprovalStatuses!.keys()]).toEqual(["approval-2"]);
+  });
+
+  it("does not let a stale empty snapshot erase a newer live waiting event", () => {
+    const host = createHost({ waitingApprovalStatuses: new Map() });
+    learnRun(host, "run-1");
+    emitEvent(host, "run-1", 2, "lifecycle", {
+      phase: "waiting-approval",
+      approvalId: "approval-1",
+      toolCallId: "tool-1",
+    });
+
+    expect(reconcileWaitingApprovalsFromSnapshot(host, [])).toBe(false);
+    expect(host.waitingApprovalStatuses?.has("approval-1")).toBe(true);
+
+    expect(reconcileWaitingApprovalsFromSnapshot(host, [approval("run-1")])).toBe(true);
+    expect(host.waitingApprovalStatuses?.get("approval-1")?.observedInSnapshot).toBe(true);
+    expect(reconcileWaitingApprovalsFromSnapshot(host, [])).toBe(true);
+    expect(host.waitingApprovalStatuses?.has("approval-1")).toBe(false);
   });
 
   it("clears hydrated state when the lifecycle resolution arrives", () => {
@@ -461,7 +592,7 @@ describe("app-tool-stream approval lifecycle", () => {
 
 describe("app-tool-stream throttled projections", () => {
   it("renders a deferred tool update when its projection flushes", () => {
-    useToolStreamFakeTimers();
+    vi.useFakeTimers();
     const publication = vi.fn();
     const host = createHost();
     chatRunPresentation(host).subscribe(publication);
@@ -481,6 +612,37 @@ describe("app-tool-stream throttled projections", () => {
       { type: "toolcall", name: "read", arguments: { path: "notes.txt" } },
       { type: "toolresult", name: "read", text: "still reading" },
     ]);
+  });
+
+  it("keeps a completed error through older progress replay after Send", () => {
+    useToolStreamFakeTimers();
+    const host = createHost();
+    const emit = toolEvents(host, "previous", { name: "exec", toolCallId: "report" });
+    emit(3, { phase: "result", result: "Missing template", isError: true });
+    emitEvent(host, "previous", 4, "tool", { phase: "start", toolCallId: "unfinished" });
+    resetToolStream(host, { preserveResults: true });
+    emit(2, { phase: "update", partialResult: "Checking" });
+    vi.advanceTimersByTime(80);
+    expect(host.chatToolMessages).toMatchObject([
+      { toolCallId: "report", content: [{}, { text: "Missing template", isError: true }] },
+    ]);
+  });
+
+  it("does not retire a retained result for a runless follow-up with the same call ID", () => {
+    const host = createHost();
+    const toolCallId = "report";
+    const emit = toolEvents(host, "previous", { name: "exec", toolCallId });
+    emit(3, { phase: "result", result: "Missing template", isError: true });
+    const prompt = { role: "user", content: "Check" };
+    const result = { role: "toolResult", toolCallId, content: "done" };
+    const previous = buildToolStreamIdentity("previous", toolCallId);
+    expect(persistedCurrentToolStreamIds([prompt, result], host)).toEqual(new Set([previous]));
+    resetToolStream(host, { preserveResults: true });
+    host.chatRunId = "next";
+    expect(persistedCurrentToolStreamIds([prompt, result], host)).toEqual(new Set());
+    expect(persistedCurrentToolStreamIds([{ ...result, runId: "previous" }, prompt], host)).toEqual(
+      new Set([previous]),
+    );
   });
 
   it("does not let an older replay replace newer live tool progress", () => {
@@ -525,7 +687,6 @@ it.each(["live", "history"] as const)(
     vi.advanceTimersByTime(80);
     expect(host.chatToolMessages).toEqual([]);
     expect(host.toolStreamOrder).toEqual([]);
-    // A later attention result has no display suppression and must still create its card.
     handleAgentEvent(
       host,
       agentEvent("run-quiet", 7, "tool", {
@@ -647,26 +808,44 @@ describe("app-tool-stream result blocks", () => {
     }
   });
 
-  it("projects live edit counts and lets the resolved result replace them without flicker", () => {
-    useToolStreamFakeTimers();
+  it("preserves the last preview and stdout tail on compact progress", () => {
     const host = createHost({ chatRunId: "run-1" });
-    const toolCallId = "call-live-edit";
-    const identity = buildToolStreamIdentity("run-1", toolCallId);
-    const emit = toolEvents(host, "run-1", { name: "edit", toolCallId });
-    emit(1, { phase: "start", args: { path: "src/report.ts" } });
-    emit(2, { phase: "input_delta", diff: { added: 12, removed: 3 } });
-    vi.advanceTimersByTime(80);
-    expect(host.toolStreamById.get(identity)?.liveDiffStat).toEqual({ added: 12, removed: 3 });
-    expect(host.chatToolMessages[0]?.["__openclawToolStreamDiffStat"]).toEqual({
-      added: 12,
-      removed: 3,
+    const emit = toolEvents(host, "run-1", { name: "exec", toolCallId: "command" });
+    emit(1, { phase: "start" });
+    const liveOutput = { text: "latest stdout", omittedChars: 12 };
+    emit(2, { phase: "update", partialResult: { text: "preview", liveOutput } });
+    emit(3, { phase: "update" });
+    const entry = host.toolStreamById.get(buildToolStreamIdentity("run-1", "command"));
+    expect(entry?.output).toBe("preview");
+    expect(entry?.liveOutput).toEqual(liveOutput);
+    emit(4, { phase: "result", result: { text: "done" } });
+    expect(entry?.output).toBe("done");
+    expect(entry?.liveOutput).toBeUndefined();
+  });
+
+  it("does not revive a live output tail from late progress after a run terminates", () => {
+    useToolStreamFakeTimers();
+    const host = { ...createHost({ chatRunId: "run-1" }), settings: {}, chatMessages: [] };
+    const emit = toolEvents(host, "run-1", { name: "exec", toolCallId: "command" });
+    emit(1, { phase: "start", args: { command: "noisy-command" } });
+    const partialResult = {
+      text: "captured beginning",
+      liveOutput: { text: "latest stdout", omittedChars: 12_000 },
+    };
+    emit(2, { phase: "update", partialResult });
+    const entry = host.toolStreamById.get(buildToolStreamIdentity("run-1", "command"));
+    expect(entry?.liveOutput?.text).toBe("latest stdout");
+    reduceChatSessionProjection(host, {
+      type: "runTerminal",
+      runId: "run-1",
+      status: "aborted",
+      seq: 3,
     });
-    emit(3, { phase: "result", result: { details: { diff: "-1 old\n+1 new" } } });
-    const resolved = host.toolStreamById.get(identity);
-    expect(resolved?.liveDiffStat).toBeUndefined();
-    expect(resolved?.details).toEqual({ diff: "-1 old\n+1 new" });
-    expect(resolved?.message).not.toHaveProperty("__openclawToolStreamDiffStat");
-    expect(host.chatToolMessages[0]).not.toHaveProperty("__openclawToolStreamDiffStat");
+    emit(4, { phase: "update", partialResult });
+    vi.advanceTimersByTime(80);
+    expect(host.chatToolMessages[0]).not.toHaveProperty("__openclawToolStreamLiveOutput");
+    expect(entry?.liveOutput).toBeUndefined();
+    expect(entry?.output).toBe("captured beginning");
   });
 
   it("applies session-status effects when the result reports a placeholder tool name", () => {
@@ -768,7 +947,7 @@ it("shows a fallback attempt in the claw until same-run output resumes", () => {
     fallbackStepToModel: "example/backup",
     fallbackStepFinalOutcome: "next_fallback",
   });
-  expect(startupLabel(host)).toBe("Trying fallback model…");
+  expect(startupLabel(host)).toBe("Trying fallback model");
   emitEvent(host, "run-1", 12, "assistant", { text: "Recovered" });
   expect(startupLabel(host)).toBeUndefined();
 });

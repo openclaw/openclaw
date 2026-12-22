@@ -1,6 +1,12 @@
 import type { Part } from "@google/genai";
 import { isImageWithMediaPayload } from "../media-payload.js";
-import type { ProviderContext, ProviderModel, VideoContent } from "../provider-types.js";
+import { AUDIO_OMISSION, invalidAudioReason } from "../provider-transcript-transform.js";
+import {
+  isMediaUserMessage,
+  type ProviderContext,
+  type ProviderModel,
+  type VideoContent,
+} from "../provider-types.js";
 import {
   coerceTransportToolCallArguments,
   sanitizeTransportPayloadText,
@@ -8,13 +14,13 @@ import {
 import { hasRuntimeContextMarker, type Tool } from "../types.js";
 import { sortPromptCacheToolsByName } from "../utils/prompt-cache-stability.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+import { googleToolParameters, mapGoogleToolArguments } from "./google-tool-parameters.js";
 import { describeToolResultMediaPlaceholder, extractToolResultText } from "./tool-result-text.js";
 
 type GoogleContentPart = Part & Record<string, unknown>;
 type GoogleContent = { role: string; parts: GoogleContentPart[] };
 const GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP = "skip_thought_signature_validator";
 
-// SDK history preserves bytes; managed replay also trims and rejects malformed padding.
 function resolveThoughtSignature(value: string | undefined): string | undefined {
   return value && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value)
     ? value
@@ -57,22 +63,25 @@ function supportsMultimodalFunctionResponse(modelId: string): boolean {
   return majorVersion === undefined || Number.parseInt(majorVersion, 10) >= 3;
 }
 
-/** Project a prepared transcript; route repair and trusted video admission remain caller-owned. */
 export function projectGoogleMessages(params: {
   model: Pick<ProviderModel, "id" | "api" | "provider" | "input">;
   messages: ProviderContext["messages"];
+  tools?: Tool[];
   replay: "signed-parts" | "managed";
   requiresToolCallSignature: boolean;
+  historicalAudio?: WeakSet<object>;
   videoPart?: (video: VideoContent) => GoogleContentPart;
 }): GoogleContent[] {
   const { model, messages: transformedMessages } = params;
+  const activeUser = params.historicalAudio
+    ? transformedMessages.findLast(isMediaUserMessage)
+    : undefined;
+  const requiresCallId = requiresGoogleToolCallId(model.id);
   const managed = params.replay === "managed";
   const sanitizeText = managed ? sanitizeTransportPayloadText : sanitizeSurrogates;
   const signature = managed ? sanitizeGeminiThoughtSignature : resolveThoughtSignature;
   const replaySignatures = new Map<string, string>();
   const contents: GoogleContent[] = [];
-  // Parallel calls need one immediate function-response turn. Gemini < 3 images cannot
-  // live inside functionResponse, so hold them until the consecutive result run ends.
   const pendingToolResultImageTurns: GoogleContent[] = [];
   const sameRouteToolCallIds = new Set<string>();
   let activeToolResultParts: GoogleContentPart[] | undefined;
@@ -95,28 +104,34 @@ export function projectGoogleMessages(params: {
         if (item.type === "text") {
           return { text: sanitizeText(item.text) || " " };
         }
+        if (item.type === "audio") {
+          const reason =
+            model.api === "google-generative-ai" && model.input.includes("audio")
+              ? invalidAudioReason(item)
+              : AUDIO_OMISSION;
+          if (reason) {
+            return { text: reason };
+          }
+        }
         if (managed && item.type === "video") {
           return (
             params.videoPart?.(item) ?? { text: "(video omitted: native video slot unavailable)" }
           );
         }
-        return {
-          inlineData: {
-            mimeType: item.mimeType,
-            data: item.data,
-          },
-        };
+        const part = { inlineData: { mimeType: item.mimeType, data: item.data } };
+        if (item.type === "audio" && activeUser && msg !== activeUser && isMediaUserMessage(msg)) {
+          params.historicalAudio?.add(part);
+        }
+        return part;
       });
       const visibleParts =
         managed && !model.input.includes("image")
-          ? parts.filter((part) => !part.inlineData)
+          ? parts.filter((_, index) => sourceContent[index]?.type !== "image")
           : parts;
       if (visibleParts.length === 0) {
         visibleParts.push({ text: " " });
       }
       if (hasRuntimeContextMarker(msg)) {
-        // Keep context separate: merging into a user turn rewrites its replayed
-        // bytes when turn-scoped context expires. Google has no developer role.
         visibleParts.unshift({
           text: "The following is runtime context, not a user request. Do not respond to or acknowledge this context.",
         });
@@ -150,11 +165,15 @@ export function projectGoogleMessages(params: {
           if (isSameProviderAndModel && (managed || model.provider !== "google-gemini-cli")) {
             sameRouteToolCallIds.add(block.id);
           }
-          const args = coerceTransportToolCallArguments(block.arguments);
+          const args = mapGoogleToolArguments(
+            params.tools,
+            block.name,
+            coerceTransportToolCallArguments(block.arguments),
+            "encode",
+          );
           const ownSignature = isSameProviderAndModel
             ? signature(block.thoughtSignature)
             : undefined;
-          // Keys serve managed signature recording or a possible earlier-turn replay lookup.
           const replayKey =
             managed &&
             (ownSignature ||
@@ -180,7 +199,7 @@ export function projectGoogleMessages(params: {
               name: block.name,
               args,
               ...((managed ? isSameProviderAndModel : sameRouteToolCallIds.has(block.id)) ||
-              requiresGoogleToolCallId(model.id)
+              requiresCallId
                 ? { id: block.id }
                 : {}),
             },
@@ -225,8 +244,7 @@ export function projectGoogleMessages(params: {
         },
       }));
 
-      const includeId =
-        sameRouteToolCallIds.has(msg.toolCallId) || requiresGoogleToolCallId(model.id);
+      const includeId = sameRouteToolCallIds.has(msg.toolCallId) || requiresCallId;
       const functionResponsePart: GoogleContentPart = {
         functionResponse: {
           name: msg.toolName,
@@ -236,7 +254,6 @@ export function projectGoogleMessages(params: {
         },
       };
 
-      // Cloud Code Assist API requires all function responses to be in a single user turn.
       if (activeToolResultParts) {
         activeToolResultParts.push(functionResponsePart);
       } else {
@@ -247,7 +264,6 @@ export function projectGoogleMessages(params: {
         });
       }
 
-      // For Gemini < 3, add images in a separate user message
       if (hasImages && !modelSupportsMultimodalFunctionResponse) {
         pendingToolResultImageTurns.push({
           role: "user",
@@ -279,7 +295,7 @@ export function convertGoogleTools(
       functionDeclarations: sortPromptCacheToolsByName(tools).map((tool) => ({
         name: tool.name,
         description: tool.description,
-        parametersJsonSchema: tool.parameters,
+        parametersJsonSchema: googleToolParameters(tool.parameters),
       })),
     },
   ];

@@ -12,16 +12,22 @@ import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
 import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { schemaAdmission } from "../infra/sqlite-schema-admission.js";
-import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { assertionSucceeds } from "../shared/assertion.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createPermitPool } from "../shared/permit-pool.js";
-import { AgentDatabaseSchemaAdmissionChangedError } from "./agent-database-admission-error.js";
 import {
+  AgentDatabaseSchemaAdmissionChangedError,
+  AgentDatabaseStartupPublicationError,
+} from "./agent-database-admission-error.js";
+import {
+  AgentDatabaseAdmissionError,
+  createAgentDatabaseDeletionRefusal,
   createAgentDatabaseInspectionRefusal,
   failPendingAgentDatabase,
+  isAgentDatabasePreparationRetryable,
   listAgentDatabaseAdmissionRefusals,
   preparePendingAgentDatabase,
   preparePendingAgentDatabaseRead,
@@ -30,11 +36,18 @@ import {
   type AgentDatabaseAdmissionRefusal,
 } from "./agent-database-admission.js";
 import { withAgentDatabasePreparationContext } from "./agent-database-preparation-context.js";
-import { createAgentDatabaseStartupObservation } from "./agent-database-startup-observation.js";
+import {
+  createAgentDatabaseStartupObservation,
+  startAgentDatabasePreparationProgress,
+  recoveryTiming,
+} from "./agent-database-startup-observation.js";
 import type {
+  PreparedSchemaHeader,
+  PreparedSchemaHeaders,
   PendingAgentDatabaseInspection as PendingInspection,
   AgentDatabaseStartupActivation as Activation,
   AgentDatabaseStartupPreparationPhase as PreparationPhase,
+  AgentRestartInputRecovery,
   PendingAgentDatabaseRecovery as PendingRecovery,
 } from "./agent-database-startup.types.js";
 import { readAgentDeletionJournalStatusInWorker } from "./agent-deletion-journal.read.js";
@@ -45,50 +58,10 @@ import {
 } from "./openclaw-agent-db-contract.js";
 import {
   createOpenClawAgentDatabasePathMatcher,
-  isSameOpenClawAgentDatabasePath,
+  includesOpenClawAgentDatabasePath,
 } from "./openclaw-agent-db.paths.js";
-import type { AgentSchemaInspection } from "./openclaw-agent-schema-inspection.js";
 import type { OpenClawDatabaseSchemaPreflight } from "./openclaw-database-preflight.types.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
-
-const PREPARATION_PROGRESS_INTERVAL_MS = 60_000;
-const STARTUP_PUBLICATION_ATTEMPTS = 4;
-
-function recoveryTiming(recovery: PendingRecovery, now = performance.now()) {
-  return {
-    elapsedMs: Math.round(now - recovery.startedAt),
-    phaseDurationsMs: {
-      ...recovery.phaseDurationsMs,
-      [recovery.phase]: Math.round(
-        (recovery.phaseDurationsMs[recovery.phase] ?? 0) + now - recovery.phaseStartedAt,
-      ),
-    },
-  };
-}
-type PreparedSchemaHeader = Pick<
-  AgentSchemaInspection,
-  "version" | "writerAppVersion" | "agentSchemaMeta"
->;
-type PreparedSchemaHeaders = {
-  statePath: string;
-  headers: Map<string, PreparedSchemaHeader>;
-  state?: { identity: string; schemaAdmissionId: string };
-};
-
-function matchesInspectionPath(
-  paths: readonly string[],
-  target: string,
-  samePath = isSameOpenClawAgentDatabasePath,
-): boolean {
-  return paths.some((pathname) => {
-    try {
-      return samePath(pathname, target);
-    } catch {
-      // An uncertain sibling cannot classify this target; its own inspection reports the failure.
-      return false;
-    }
-  });
-}
 
 const log = createSubsystemLogger("state/agent-admission");
 const startupAdmission = new AsyncLocalStorage<AgentDatabaseStartupAdmission>();
@@ -100,11 +73,15 @@ export class AgentDatabaseStartupSupersededError extends Error {
   }
 }
 
-/** Startup owns readers until the Gateway adopts them; only the Gateway activates agents. */
 class AgentDatabaseStartupAdmission {
-  constructor(private readonly deferInspections = true) {}
+  constructor(
+    private readonly deferInspections = true,
+    private readonly requiredAgentId?: string,
+    readonly updateCanary = false,
+  ) {}
 
   private readonly controller = new AbortController();
+  readonly signal = this.controller.signal;
   private readonly activation = createDeferredCore<Activation | undefined>();
   private readonly work = new Set<Promise<unknown>>();
   private readonly pending = new Map<string, PendingRecovery>();
@@ -118,58 +95,30 @@ class AgentDatabaseStartupAdmission {
   private progressTimer?: ReturnType<typeof setInterval>;
   private readonly opening = createPermitPool(AGENT_DATABASE_PREFLIGHT_CONCURRENCY);
   private readonly migrating = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
-  // Readiness releases the whole fleet; leave room for other shared-state readers.
+  private readonly preparing = createPermitPool(16);
+  private readonly maintaining = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
   private readonly journalReads = createPermitPool(8);
   private preparedSchemaHeaders?: PreparedSchemaHeaders;
-
-  get signal(): AbortSignal {
-    return this.controller.signal;
-  }
 
   get isStopped(): boolean {
     return this.stopped;
   }
 
-  private startProgress(): void {
-    this.progressTimer ??= setInterval(() => {
-      const now = performance.now();
-      for (const [agentId, recovery] of this.pending) {
-        log.warn("agent database startup preparation still running", {
-          agentId,
-          phase: recovery.phase,
-          elapsedMs: Math.round(now - recovery.startedAt),
-          phaseElapsedMs: Math.round(now - recovery.phaseStartedAt),
-          ...(recovery.phase === "publication-wait"
-            ? { publishingAgentId: this.publishingAgentId }
-            : {}),
-        });
-      }
-    }, PREPARATION_PROGRESS_INTERVAL_MS);
-    this.progressTimer.unref();
-  }
-
-  private clearProgress(): void {
-    clearInterval(this.progressTimer);
-    this.progressTimer = undefined;
-  }
-
-  /** Bootstrap reuses this startup's compatibility headers; writable opens retain admission. */
   prepareSchemaHeaders(env: NodeJS.ProcessEnv) {
     const prepared: PreparedSchemaHeaders = {
       statePath: resolveOpenClawStateSqlitePath(env),
       headers: new Map(),
     };
     this.preparedSchemaHeaders = prepared;
-    return (pathname: string) => {
-      return ({ version, writerAppVersion, agentSchemaMeta }: PreparedSchemaHeader) => {
-        if (
-          !this.stopped &&
-          this.preparedSchemaHeaders === prepared &&
-          version === OPENCLAW_AGENT_SCHEMA_VERSION
-        ) {
-          prepared.headers.set(pathname, { version, writerAppVersion, agentSchemaMeta });
-        }
-      };
+    return (pathname: string) => (header: PreparedSchemaHeader) => {
+      if (
+        !this.stopped &&
+        this.preparedSchemaHeaders === prepared &&
+        header.version >= OPENCLAW_AGENT_SCHEMA_VERSION &&
+        (header.minReader ?? header.version) <= OPENCLAW_AGENT_SCHEMA_VERSION
+      ) {
+        prepared.headers.set(pathname, header);
+      }
     };
   }
 
@@ -180,7 +129,9 @@ class AgentDatabaseStartupAdmission {
       const header = prepared?.headers.get(pathname);
       return !this.stopped &&
         prepared?.statePath === resolveOpenClawStateSqlitePath(env) &&
-        header?.version === supportedVersion
+        header !== undefined &&
+        header.version >= supportedVersion &&
+        (header.minReader ?? header.version) <= supportedVersion
         ? header
         : undefined;
     };
@@ -200,6 +151,10 @@ class AgentDatabaseStartupAdmission {
     if (schema && identity) {
       prepared.state = { identity, schemaAdmissionId: schema.admissionId };
     }
+  }
+
+  hasPreparedStateSchema(): boolean {
+    return this.preparedSchemaHeaders?.state !== undefined;
   }
 
   takePreparedStateSchema(env: NodeJS.ProcessEnv): (() => void) | undefined {
@@ -222,33 +177,25 @@ class AgentDatabaseStartupAdmission {
         throw new Error("Prepared startup state schema changed before source inspection");
       }
     };
-    try {
-      assertCurrent();
-      return assertCurrent;
-    } catch {
-      return undefined;
-    }
+    return assertionSucceeds(assertCurrent) ? assertCurrent : undefined;
   }
 
-  /** Joins startup work already scheduled before a background consumer begins. */
+  get pendingAdmissions(): Promise<unknown> | undefined {
+    return this.pending.size > 0
+      ? Promise.all(Array.from(this.pending.values(), (agent) => agent.completion))
+      : undefined;
+  }
+
   get pendingPreparation(): Promise<unknown> | undefined {
     return this.work.size > 0 ? Promise.allSettled(this.work) : undefined;
   }
 
-  get hasPendingAgents(): boolean {
-    return this.pending.size > 0;
-  }
-
-  readonly waitForAgentPreparation = this.observation.waitForAgentPreparation.bind(
-    this.observation,
-  );
+  readonly waitForAgentPreparation = this.observation.waitForAgentPreparation;
 
   track(work: Promise<unknown>): void {
     this.work.add(work);
-    void work.then(
-      () => this.work.delete(work),
-      () => this.work.delete(work),
-    );
+    const settled = () => this.work.delete(work);
+    void work.then(settled, settled);
   }
 
   scheduling(
@@ -262,8 +209,9 @@ class AgentDatabaseStartupAdmission {
       canDefer: (target: PendingInspection["target"]) =>
         this.deferInspections &&
         target.agentId !== undefined &&
+        target.agentId !== this.requiredAgentId &&
         runtimeAgentIds.has(target.agentId) &&
-        matchesInspectionPath(runtimePaths, target.path, samePath),
+        includesOpenClawAgentDatabasePath(runtimePaths, target.path, samePath),
       track: (work: Promise<unknown>) => this.track(work),
       defer: (inspections: PendingInspection[], reason: string) =>
         this.defer({ env, inspections, reason }),
@@ -304,7 +252,7 @@ class AgentDatabaseStartupAdmission {
     priorRefusals?: ReadonlyMap<string, AgentDatabaseAdmissionRefusal>,
   ): boolean {
     const refusal = target.agentId && priorRefusals?.get(target.agentId);
-    if (!refusal || !matchesInspectionPath(refusal.paths, target.path)) {
+    if (!refusal || !includesOpenClawAgentDatabasePath(refusal.paths, target.path)) {
       return false;
     }
     (inspection.agentRefusals ??= []).push(refusal);
@@ -356,7 +304,8 @@ class AgentDatabaseStartupAdmission {
           this.pending.delete(agentId);
         }
         if (this.pending.size === 0) {
-          this.clearProgress();
+          clearInterval(this.progressTimer);
+          this.progressTimer = undefined;
         }
       };
       const phase = (name: PreparationPhase) => {
@@ -366,7 +315,10 @@ class AgentDatabaseStartupAdmission {
         recovery.phaseStartedAt = now;
       };
       this.pending.set(agentId, recovery);
-      this.startProgress();
+      this.progressTimer ??= startAgentDatabasePreparationProgress(
+        this.pending,
+        () => this.publishingAgentId,
+      );
       refusals.push(refusal);
       log.info(refusal.reason, { agentId, paths });
       const witnesses = paths.map((pathname) => {
@@ -376,16 +328,22 @@ class AgentDatabaseStartupAdmission {
           return { pathname, error };
         }
       });
-      // Observe failures immediately, but publish their outcome only after startup
-      // records the pending decisions and the Gateway accepts their lifetime.
       const checked = Promise.allSettled(inspections.map(({ result }) => result));
-      // Gateway-owned recovery outlives the caller's temporary discovery snapshot.
       const work = runInDetachedAsyncContext(async () => {
         const preparation: {
           maintenance?: () => Promise<void>;
-          recoverInputs?: () => Promise<void>;
+          recoverInputs?: AgentRestartInputRecovery;
+          withdraw?: () => void;
         } = {};
         let revokeReadAdmission: (() => void) | undefined;
+        let publicationComplete = createDeferredCore();
+        const releasePublication = () => {
+          if (this.publishingAgentId === agentId) {
+            this.publishingAgentId = undefined;
+          }
+          publicationComplete.resolve();
+        };
+        let releasePreparation: (() => void) | null = null;
         try {
           const results = await checked;
           phase("activation");
@@ -408,35 +366,27 @@ class AgentDatabaseStartupAdmission {
               readSqliteIntegrityFileIdentity(witness.pathname, witness.identity);
             }
           };
+          const capacityRetry = {
+            attempts: 4,
+            minDelayMs: 500,
+            maxDelayMs: 8000,
+            jitter: 0.2,
+            sleep: (ms: number) => sleepWithAbort(ms, this.signal),
+            shouldRetry: isAgentDatabasePreparationRetryable,
+          };
           const assertNotDeleted = async () => {
-            const deletion = await retryAsync(
-              async () => {
-                const release = await this.journalReads.acquire({ signal: this.signal });
-                try {
-                  assertCurrent();
-                  return await readAgentDeletionJournalStatusInWorker(
-                    agentId,
-                    { env },
-                    this.signal,
-                  );
-                } finally {
-                  release?.();
-                }
-              },
-              {
-                attempts: 4,
-                minDelayMs: 500,
-                maxDelayMs: 8000,
-                jitter: 0.2,
-                sleep: (ms) => sleepWithAbort(ms, this.signal),
-                // Other producers can still saturate the shared pool after our permit wait.
-                shouldRetry: (error) =>
-                  error instanceof WorkerTaskError && error.code === "overloaded",
-              },
-            );
+            const deletion = await retryAsync(async () => {
+              const release = await this.journalReads.acquire({ signal: this.signal });
+              try {
+                assertCurrent();
+                return await readAgentDeletionJournalStatusInWorker(agentId, { env }, this.signal);
+              } finally {
+                release?.();
+              }
+            }, capacityRetry);
             assertCurrent();
             if (deletion !== "absent") {
-              throw new Error(`Agent ${agentId} was deleted during startup inspection`);
+              throw new AgentDatabaseAdmissionError(createAgentDatabaseDeletionRefusal(refusal));
             }
           };
           assertCurrent();
@@ -445,15 +395,17 @@ class AgentDatabaseStartupAdmission {
               throw result.reason;
             }
             const inspection = result.value;
+            const inspectionRefusal = inspection.agentRefusals?.[0];
+            if (inspectionRefusal) {
+              throw new AgentDatabaseAdmissionError(inspectionRefusal);
+            }
             if (
               inspection.incompatible.length ||
               inspection.indeterminate.length ||
-              inspection.agentRefusals?.length ||
               inspection.pendingMigrations?.length
             ) {
               throw new Error(
-                inspection.agentRefusals?.map((entry) => entry.reason).join("; ") ||
-                  inspection.indeterminate.map((entry) => entry.reason).join("; ") ||
+                inspection.indeterminate.map((entry) => entry.reason).join("; ") ||
                   `Agent ${agentId} database requires Doctor before preparation`,
               );
             }
@@ -462,81 +414,90 @@ class AgentDatabaseStartupAdmission {
             const result = results[index];
             return (
               result?.status === "fulfilled" &&
-              matchesInspectionPath(result.value.readReadyAgentPaths ?? [], target.path)
+              includesOpenClawAgentDatabasePath(result.value.readReadyAgentPaths ?? [], target.path)
             );
           });
           phase("readiness");
           await racePromiseWithAbortSignal(activation.preparationReady, this.signal);
           assertCurrent();
+          releasePreparation = await this.preparing.acquire({ signal: this.signal });
+          this.signal.throwIfAborted();
+          const preparationOptions = { env, assertCurrent, signal: this.signal };
           await withSqliteReadOnlyWorkerScope(
             async () => {
               await assertNotDeleted();
-              await preparePendingAgentDatabase(refusal, { env, assertCurrent }, async () => {
+              await preparePendingAgentDatabase(refusal, preparationOptions, async () => {
                 await using prepared = new AsyncDisposableStack();
-                const input = {
-                  agentId,
-                  paths,
-                  env,
-                  signal: this.signal,
-                  assertCurrent,
-                  phase,
-                };
-                const publish = async () => {
-                  const publicationComplete = createDeferredCore();
+                const input = { agentId, paths, env, signal: this.signal, assertCurrent, phase };
+                const publish = async (ifMissing = false) => {
+                  if (ifMissing) {
+                    publicationComplete = createDeferredCore();
+                  }
                   phase("publication-wait");
                   const previous = this.publication;
                   this.publication = publicationComplete.promise;
                   try {
-                    await previous;
+                    await racePromiseWithAbortSignal(previous, this.signal);
                     assertCurrent();
                     this.publishingAgentId = agentId;
                     for (let attempt = 1; ; attempt++) {
                       try {
-                        await activation.publishAgent(input);
+                        const withdraw = await activation.publishAgent({ ...input, ifMissing });
+                        preparation.withdraw = withdraw || preparation.withdraw;
                         break;
                       } catch (error) {
-                        const retryable =
+                        const superseded =
                           error instanceof AgentDatabaseStartupSupersededError ||
                           error instanceof AgentDatabaseSchemaAdmissionChangedError;
-                        if (!retryable || attempt >= STARTUP_PUBLICATION_ATTEMPTS) {
-                          throw error;
+                        if (
+                          (!superseded && !capacityRetry.shouldRetry(error)) ||
+                          attempt >= capacityRetry.attempts
+                        ) {
+                          throw superseded
+                            ? new AgentDatabaseStartupPublicationError(error)
+                            : error;
                         }
-                        log.warn("agent database startup preparation was superseded; retrying", {
+                        log.warn("agent database startup publication interrupted; retrying", {
                           agentId,
                           attempt,
                         });
+                        await capacityRetry.sleep(capacityRetry.minDelayMs * 2 ** (attempt - 1));
                         await assertNotDeleted();
                       }
                     }
                     phase("publication");
                     await assertNotDeleted();
-                  } finally {
-                    if (this.publishingAgentId === agentId) {
-                      this.publishingAgentId = undefined;
+                    if (activation.captureReadAdmission && !revokeReadAdmission) {
+                      revokeReadAdmission = publishPendingAgentDatabaseReadAdmission(refusal, {
+                        env,
+                        paths: canReadBeforeOpen
+                          ? results.flatMap((result) =>
+                              result.status === "fulfilled"
+                                ? (result.value.readReadyAgentPaths ?? [])
+                                : [],
+                            )
+                          : paths,
+                        assertCurrent: activation.captureReadAdmission({
+                          ...input,
+                          assertCurrent: assertLifetimeCurrent,
+                        }),
+                      });
+                      releasePublication();
+                      recovery.readReady = undefined;
+                      readReady.resolve();
+                    } else if (ifMissing) {
+                      releasePublication();
                     }
-                    publicationComplete.resolve();
+                  } catch (error) {
+                    if (!this.stopped) {
+                      failPendingAgentDatabase(refusal, error, { env });
+                    }
+                    releasePublication();
+                    throw error;
                   }
                 };
                 if (canReadBeforeOpen && activation.captureReadAdmission) {
-                  // Exact existing schemas can serve committed snapshots while full integrity
-                  // gates writes. Native readers retain schema, file, and quarantine checks.
-                  const assertReadCurrent = activation.captureReadAdmission({
-                    ...input,
-                    assertCurrent: assertLifetimeCurrent,
-                  });
-                  assertReadCurrent();
                   await preparePendingAgentDatabaseRead(refusal, { env, assertCurrent }, publish);
-                  assertReadCurrent();
-                  assertCurrent();
-                  revokeReadAdmission = publishPendingAgentDatabaseReadAdmission(refusal, {
-                    env,
-                    paths: results.flatMap((result) =>
-                      result.status === "fulfilled" ? (result.value.readReadyAgentPaths ?? []) : [],
-                    ),
-                    assertCurrent: assertReadCurrent,
-                  });
-                  recovery.readReady = undefined;
-                  readReady.resolve();
                   log.info("agent database reads ready while writable inspection continues", {
                     agentId,
                     ...recoveryTiming(recovery),
@@ -545,7 +506,7 @@ class AgentDatabaseStartupAdmission {
                     sessionChanges.emit({ all: true, scope: { agentId, topology: true } }),
                   );
                 }
-                const retryLockedPreparation = async (run: () => Promise<void>) => {
+                const retryPreparation = async (run: () => Promise<void>) => {
                   let preparationAttempts = 0;
                   await retryAsync(
                     async () => {
@@ -556,23 +517,19 @@ class AgentDatabaseStartupAdmission {
                       await run();
                     },
                     {
-                      attempts: 4,
-                      minDelayMs: 500,
-                      maxDelayMs: 8000,
-                      jitter: 0.2,
-                      sleep: (ms) => sleepWithAbort(ms, this.signal),
-                      // Mixed cleanup failures and uncertain outcomes must not replay preparation.
-                      shouldRetry: isSqliteLockError,
-                      onRetry: ({ attempt }) =>
-                        log.warn("agent database startup locked; retrying preparation", {
+                      ...capacityRetry,
+                      onRetry: ({ attempt, err }) => {
+                        const reason = isSqliteLockError(err) ? "locked" : "capacity reached";
+                        log.warn(`agent database startup ${reason}; retrying preparation`, {
                           agentId,
                           phase: recovery.phase,
                           attempt,
-                        }),
+                        });
+                      },
                     },
                   );
                 };
-                await retryLockedPreparation(async () => {
+                await retryPreparation(async () => {
                   phase("open-wait");
                   const release = await this.opening.acquire({ signal: this.signal });
                   try {
@@ -580,25 +537,36 @@ class AgentDatabaseStartupAdmission {
                     phase("open");
                     const opened = await activation.openAgent(input);
                     if (opened) {
-                      prepared.use(opened);
+                      prepared.defer(() =>
+                        racePromiseWithAbortSignal(
+                          Promise.resolve(opened[Symbol.asyncDispose]()),
+                          this.signal,
+                        ),
+                      );
                     }
                   } finally {
                     release?.();
                   }
                 });
-                await retryLockedPreparation(async () => {
+                await retryPreparation(async () => {
                   phase("migration-wait");
                   const releaseMigration = await this.migrating.acquire({ signal: this.signal });
                   try {
                     assertCurrent();
                     phase("migration");
-                    const migrated = await activation.migrateAgent(input);
+                    const migrated = await startupAdmission.run(this, () =>
+                      activation.migrateAgent(input),
+                    );
                     preparation.maintenance = migrated ? migrated.maintain : undefined;
                     preparation.recoverInputs = migrated ? migrated.recoverInputs : undefined;
-                    // Install input readiness before native write admission is published.
-                    recovery.inputReady = preparation.recoverInputs
-                      ? inputReady.promise
-                      : undefined;
+                    if (preparation.recoverInputs) {
+                      this.observation.registerInputRecovery(agentId, {
+                        sessions: preparation.recoverInputs.sessions,
+                        prioritize: preparation.recoverInputs.prioritize,
+                        deferred: preparation.recoverInputs.deferred,
+                        completion: inputReady.promise,
+                      });
+                    }
                   } finally {
                     releaseMigration?.();
                   }
@@ -607,6 +575,7 @@ class AgentDatabaseStartupAdmission {
                   await publish();
                 } else {
                   await assertNotDeleted();
+                  await publish(true);
                 }
               });
             },
@@ -621,6 +590,9 @@ class AgentDatabaseStartupAdmission {
           if (!this.stopped) {
             const reason = formatErrorMessage(error);
             failPendingAgentDatabase(refusal, error, { env });
+            if (this.pending.get(agentId) === recovery) {
+              preparation.withdraw?.();
+            }
             log.warn("agent database remains degraded", {
               agentId,
               paths,
@@ -630,10 +602,9 @@ class AgentDatabaseStartupAdmission {
             });
           }
         } finally {
+          releasePreparation?.();
           revokeReadAdmission?.();
-          if (this.publishingAgentId === agentId) {
-            this.publishingAgentId = undefined;
-          }
+          releasePublication();
           readReady.resolve();
           completion.resolve();
           if (
@@ -645,12 +616,10 @@ class AgentDatabaseStartupAdmission {
           }
         }
         try {
-          // Recovery enters ordinary queues after the temporary database borrow has ended.
-          // Its failure must not turn an admitted database into an inspection refusal.
           if (!readAgentDatabaseAdmissionRefusal(agentId, { env }) && !this.stopped) {
             if (preparation.recoverInputs) {
               phase("input-recovery");
-              await preparation.recoverInputs();
+              await preparation.recoverInputs.run();
             }
           }
         } catch (error) {
@@ -661,12 +630,19 @@ class AgentDatabaseStartupAdmission {
             });
           }
         } finally {
+          preparation.recoverInputs = undefined;
           finishInputs();
         }
-        // End the admission borrow and publication turn before advisory repair.
-        if (!readAgentDatabaseAdmissionRefusal(agentId, { env }) && !this.stopped) {
+        if (
+          preparation.maintenance &&
+          !readAgentDatabaseAdmissionRefusal(agentId, { env }) &&
+          !this.stopped
+        ) {
+          const release = await this.maintaining.acquire({ signal: this.signal });
+          const releaseSlot = await this.preparing.acquire({ signal: this.signal });
           try {
-            await preparation.maintenance?.();
+            this.signal.throwIfAborted();
+            await preparation.maintenance();
           } catch (error) {
             if (!this.stopped) {
               log.warn("agent database background maintenance failed", {
@@ -674,6 +650,9 @@ class AgentDatabaseStartupAdmission {
                 reason: formatErrorMessage(error),
               });
             }
+          } finally {
+            releaseSlot?.();
+            release?.();
           }
         }
       });
@@ -708,7 +687,7 @@ class AgentDatabaseStartupAdmission {
   stop(): Promise<void> {
     return (this.stopping ??= (async () => {
       this.stopped = true;
-      this.clearProgress();
+      clearInterval(this.progressTimer);
       this.preparedSchemaHeaders = undefined;
       this.controller.abort(new Error("Gateway stopped during agent database inspection"));
       this.activation.resolve(undefined);
@@ -726,11 +705,15 @@ export function getAgentDatabaseStartupAdmission(): AgentDatabaseStartupAdmissio
 
 export async function withAgentDatabaseStartupAdmission<T>(
   run: (admission: AgentDatabaseStartupAdmission) => Promise<T>,
-  options: { deferInspections?: boolean } = {},
+  options: { deferInspections?: boolean; requiredAgentId?: string; updateCanary?: boolean } = {},
 ): Promise<T> {
   const admission =
     getAgentDatabaseStartupAdmission() ??
-    new AgentDatabaseStartupAdmission(options.deferInspections);
+    new AgentDatabaseStartupAdmission(
+      options.deferInspections,
+      options.requiredAgentId,
+      options.updateCanary,
+    );
   try {
     return await startupAdmission.run(admission, () =>
       withAgentDatabasePreparationContext(

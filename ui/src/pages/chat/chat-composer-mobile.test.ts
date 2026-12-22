@@ -24,7 +24,7 @@ beforeEach(() => {
 });
 afterEach(() => resetComposerFixture());
 
-function mount(overrides: Parameters<typeof renderComposerFixture>[0] = {}) {
+function mount(overrides: Parameters<typeof renderComposerFixture>[0]) {
   const fixture = renderComposerFixture({ mobileComposer: true, ...overrides });
   document.body.append(fixture.container);
   const textarea = fixture.container.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -89,7 +89,6 @@ it("keeps the draft and caret through controls, outside focus, and keyboard reco
     [footer, true],
     [textarea, false],
   ] as const) {
-    // Touch can retarget compatibility mouse events after the editor expands.
     const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
     target.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(prevented);
@@ -137,7 +136,6 @@ it("mounts only visible activity pills without disturbing the mobile draft or fo
 
   const goal: NonNullable<ChatActivityPillsProps["goal"]> = {
     value: createSessionGoalFixture("mobile-goal", "Verify the release", { updatedAt: 2 }),
-    executionConfirmed: false,
     onOpen: vi.fn(),
   };
   renderComposerInto(container, { ...props, mobileActivityPills: { ...empty, goal } });

@@ -1,9 +1,3 @@
-/**
- * Stable storage-neutral session and transcript access API.
- *
- * Implementations are split by entry, lifecycle, reset, and transcript ownership.
- * Runtime callers import this barrel instead of storage-specific modules.
- */
 export * from "./session-history.js";
 export {
   listSessionTranscriptInstances,
@@ -16,6 +10,7 @@ export {
   listSessionPendingInputs,
   readSessionPendingInput,
   readSessionSubmittedInput,
+  recordFailedSessionInput,
   stageSessionPendingInput,
   withSessionPendingInputPersistence,
   withSessionPendingInputRelocation,
@@ -226,7 +221,6 @@ export {
   findTranscriptEvent,
   hasSessionTranscriptMessage,
   inspectTranscriptEventsSync,
-  loadTranscriptEventRowsAfterSeqSync,
   loadTranscriptEvents,
   loadTranscriptEventsSync,
   loadTranscriptHeaderSync,
@@ -264,7 +258,6 @@ export {
   readRecentSessionTranscriptActiveEvents,
   readSessionTranscriptBoundedMessageTailPage,
   readRecentSessionTranscriptMessageEvents,
-  readSessionTranscriptActivePathEntryRelation,
   readSessionTranscriptMessageEventPage,
   readSessionTranscriptMessageEvents,
   readSessionTranscriptVisibleMessageDeltaCore,

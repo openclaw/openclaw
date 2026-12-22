@@ -1,4 +1,3 @@
-// The durable ingress spool owns delivery; this cursor is monotonic catch-up.
 import { asSafeIntegerInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type TelegramUpdateOffsetPersistenceOptions = {
@@ -33,7 +32,6 @@ export function createTelegramUpdateOffsetPersistence(
         await options.writeUpdateId(updateId);
         committedUpdateId = updateId;
       } catch (error) {
-        // A later update retries checkpoint catch-up. Restart replay is spool-deduped.
         options.onError({ error, updateId });
       }
     }
@@ -64,7 +62,7 @@ export function createTelegramUpdateOffsetPersistence(
         options.onInvalidUpdateId(updateId);
         return;
       }
-      if (acceptedUpdateId !== null && normalizedUpdateId <= acceptedUpdateId) {
+      if (normalizedUpdateId === acceptedUpdateId) {
         return;
       }
       acceptedUpdateId = normalizedUpdateId;

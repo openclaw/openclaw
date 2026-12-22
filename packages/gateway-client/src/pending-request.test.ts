@@ -63,6 +63,28 @@ function refuse(
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+it("backs off repeated startup refusals without shortening server hints", async () => {
+  const { requests, sender, frames, frame } = fixture();
+  const result = requests.request(sender, "models.list", {}, { timeoutMs: 60_000 });
+  for (const delay of [500, 1_000, 2_000, 4_000, 8_000, 8_000]) {
+    const count = frames.length;
+    refuse(requests, frame(), "startup-sidecars", 500);
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(frames).toHaveLength(count);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(frames).toHaveLength(count + 1);
+  }
+  refuse(requests, frame(), "startup-sidecars", 10_000);
+  const count = frames.length;
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(frames).toHaveLength(count);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(frames).toHaveLength(count + 1);
+  requests.handleResponse({ type: "res", id: frame().id, ok: true, payload: { models: [] } });
+  await expect(result).resolves.toEqual({ models: [] });
+  expectSettled(requests);
+});
+
 it.each([false, true])(
   "unblocks a ready agent after probing startup, newer pause=%s",
   async (newerPause) => {
@@ -159,11 +181,45 @@ it.each(["waiting", "synchronous refusal", "redispatched", "overdue retry"])(
   },
 );
 
+it.each([false, true])(
+  "bounds opening history even if admission never finishes (dispatched: %s)",
+  async (dispatched) => {
+    const { requests, sender, frame, frames } = fixture();
+    const pending = requests
+      .request(
+        sender,
+        "sessions.messages.subscribe",
+        { key: "main", initialHistory: { limit: 24 } },
+        { timeoutMs: 1_000, initialHistoryResponseWindow: true },
+        true,
+      )
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(800);
+    if (dispatched) {
+      requests.releaseHeldRequests(() => true);
+      refuse(requests, frame(), "startup-sidecars", 500);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(frames).toHaveLength(2);
+      expect(frames[1]).toBe(frames[0]);
+      await vi.advanceTimersByTimeAsync(500);
+    } else {
+      await vi.advanceTimersByTimeAsync(200);
+      requests.releaseHeldRequests(() => true);
+      expect(frames).toHaveLength(0);
+    }
+    expectSettled(requests);
+    await expect(pending).resolves.toMatchObject({
+      code: "CLIENT_TIMEOUT",
+      requestSent: dispatched,
+    });
+  },
+);
+
 it("settles each retired request once when its timing observer shuts down again", async () => {
   const timings: string[] = [];
   const { requests } = fixture({
     nowMs: () => 0,
-    onTiming: ({ method }) => {
+    onRequestTiming: ({ method }) => {
       timings.push(method);
       if (timings.length === 1) {
         requests.flush(new Error("nested shutdown"));
@@ -178,4 +234,51 @@ it("settles each retired request once when its timing observer shuts down again"
   expect(timings).toEqual(["session.observe"]);
   await expect(retired).rejects.toThrow("transport closed");
   expect(requests.hasPending).toBe(false);
+});
+
+it("carries the request tracer's traceparent and ends its span at settlement", async () => {
+  const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+  const ended: Array<{ method: string; ok: boolean; errorCode?: string }> = [];
+  const traceRequest = vi.fn((method: string) =>
+    method === "telemetry.skip"
+      ? undefined
+      : {
+          traceparent,
+          end: ({ ok, errorCode }: { ok: boolean; errorCode?: string }) =>
+            ended.push({ method, ok, ...(errorCode ? { errorCode } : {}) }),
+        },
+  );
+  const { requests, sender, frame } = fixture({ traceRequest });
+  const traced = requests.request(sender, "sessions.list", {}, { timeoutMs: 1_000 });
+  const untraced = requests.request(sender, "telemetry.skip", {}, { timeoutMs: 1_000 });
+  expect(frame(0).traceparent).toBe(traceparent);
+  expect(frame(1)).not.toHaveProperty("traceparent");
+  expect(ended).toEqual([]);
+
+  requests.handleResponse({
+    type: "res",
+    id: frame(0).id,
+    ok: false,
+    error: { code: "INVALID_REQUEST", message: "bad" },
+  });
+  requests.handleResponse({ type: "res", id: frame(1).id, ok: true, payload: {} });
+  await expect(traced).rejects.toThrow("bad");
+  await untraced;
+  expect(ended).toEqual([{ method: "sessions.list", ok: false, errorCode: "INVALID_REQUEST" }]);
+  expectSettled(requests);
+});
+
+it("serves the request when the tracer throws", async () => {
+  const onCallbackError = vi.fn();
+  const { requests, sender, frame } = fixture({
+    traceRequest: () => {
+      throw new Error("tracer broke");
+    },
+    onCallbackError,
+  });
+  const result = requests.request(sender, "sessions.list", {}, { timeoutMs: 1_000 });
+  expect(frame(0)).not.toHaveProperty("traceparent");
+  requests.handleResponse({ type: "res", id: frame(0).id, ok: true, payload: { ok: 1 } });
+  await expect(result).resolves.toEqual({ ok: 1 });
+  expect(onCallbackError).toHaveBeenCalledWith("trace", expect.any(Error));
 });

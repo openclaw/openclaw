@@ -35,6 +35,7 @@ import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { resolveTelegramAccount } from "./accounts.js";
 import { normalizeTelegramApiRoot } from "./api-root.js";
 import { createTelegramHandlers } from "./bot-handlers.runtime.js";
+import type { TelegramPluginCommandContinuation } from "./bot-handlers.types.js";
 import { createTelegramMessageProcessor } from "./bot-message.js";
 import { registerTelegramNativeCommands } from "./bot-native-commands.js";
 import {
@@ -60,13 +61,18 @@ import {
   prepareTelegramPollAnswerContextAsync,
   settleTelegramPollAnswerContext,
 } from "./poll-answer-context.js";
+import {
+  TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS,
+  telegramUploadTimeoutTransformer,
+} from "./request-timeouts.js";
 import type { TelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 import { createTelegramSequentializer } from "./sequentialize.js";
 import { createTelegramThreadBindingManager } from "./thread-bindings.js";
+import { prepareTelegramWidgetQueryContextAsync } from "./widgets/widget-query-context.js";
 
 export async function createTelegramBotCore(
   opts: TelegramBotOptions,
-): Promise<InstanceType<typeof Bot>> {
+): Promise<InstanceType<typeof Bot> & { nativeCommandNames?: ReadonlyMap<string, string> }> {
   const runtime: RuntimeEnv = opts.runtime ?? createNonExitingRuntime();
   const cfg = opts.config ?? getRuntimeConfig();
   const account = resolveTelegramAccount({
@@ -103,6 +109,7 @@ export async function createTelegramBotCore(
 
   const client: ApiClientOptions = {
     fetch: asTelegramClientFetch(finalFetch),
+    timeoutSeconds: TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS,
     ...(normalizedApiRoot ? { apiRoot: normalizedApiRoot } : {}),
   };
   const bot = new Bot(opts.token, {
@@ -110,6 +117,7 @@ export async function createTelegramBotCore(
     ...(opts.botInfo ? { botInfo: opts.botInfo } : {}),
   });
   const accountThrottler = getOrCreateAccountThrottler(opts.token);
+  bot.api.config.use(telegramUploadTimeoutTransformer);
   bot.api.config.use(accountThrottler.transformer);
   const sendChatActionHandler: TelegramSendChatActionHandler = {
     sendChatAction: (chatId, action, threadParams) =>
@@ -148,8 +156,6 @@ export async function createTelegramBotCore(
   bot.use(async (ctx, next) => {
     const begin = updateTracker.beginUpdate(ctx);
     if (!begin.accepted) {
-      // Dedupe must distinguish a completed update from an older attempt that
-      // still owns middleware after its spool claim timed out.
       recordTelegramMessageProcessingResult(
         begin.reason === "pending"
           ? {
@@ -164,7 +170,6 @@ export async function createTelegramBotCore(
       const { result } = await runWithTelegramUpdateProcessingFrame(async () => {
         await next();
         if (!getTelegramSpooledReplayDeferredParticipant()) {
-          // Accepted synchronous updates need one terminal fact at their middleware owner.
           ensureTelegramMessageProcessingResult({ kind: "completed" });
         }
       });
@@ -191,9 +196,6 @@ export async function createTelegramBotCore(
     }
   });
 
-  // Both transports start callback answers after spool commit. Reuse that
-  // answer or start a missing one before same-lane sequentialization so
-  // callback acknowledgements cannot wait for earlier handlers.
   bot.use(async (ctx, next) => {
     const callback = ctx.callbackQuery;
     if (callback) {
@@ -206,11 +208,13 @@ export async function createTelegramBotCore(
     await next();
   });
 
-  // poll_answer omits its chat and topic. Resolve the send-time route before
-  // sequentialize so the vote shares the same lane as ordinary session turns.
   bot.use(async (ctx, next) => {
     try {
       await prepareTelegramPollAnswerContextAsync({
+        update: ctx.update,
+        accountId: account.accountId,
+      });
+      await prepareTelegramWidgetQueryContextAsync({
         update: ctx.update,
         accountId: account.accountId,
       });
@@ -226,8 +230,6 @@ export async function createTelegramBotCore(
 
   bot.use(createTelegramSequentializer());
 
-  // A fast vote can know its route before outbound verification finishes. Hold
-  // only that route's sequential lane until registration succeeds or declines it.
   bot.use(async (ctx, next) => {
     await settleTelegramPollAnswerContext({ update: ctx.update, accountId: account.accountId });
     await next();
@@ -302,9 +304,16 @@ export async function createTelegramBotCore(
     opts: runtimeOpts,
     resolveTelegramGroupConfig,
   };
+  const pluginCommandTurns: { continue?: TelegramPluginCommandContinuation } = {};
   const { nativeCommandNames, nativeCommandCallbackDispatcher } =
     await registerTelegramNativeCommands({
       ...botContext,
+      continuePluginCommandTurn: async (turn) => {
+        if (!pluginCommandTurns.continue) {
+          throw new Error("Telegram message pipeline is not ready for plugin command turns.");
+        }
+        await pluginCommandTurns.continue(turn);
+      },
       cfg,
       accountId: account.accountId,
       telegramCfg,
@@ -335,17 +344,16 @@ export async function createTelegramBotCore(
     accountId: account.accountId,
     ownerAgentId,
     telegramTransport,
-    mediaMaxBytes,
     telegramCfg,
     resolveGroupPolicy,
     shouldSkipUpdate,
     processMessage,
   });
 
+  pluginCommandTurns.continue = handlers.continuePluginCommandTurn;
   handlers.register(nativeCommandCallbackDispatcher);
 
   const originalStop = bot.stop.bind(bot);
-  // Acquire the account owner only after bot setup has succeeded.
   const threadBindingManager = threadBindingPolicy.enabled
     ? await createTelegramThreadBindingManager({
         cfg,
@@ -401,5 +409,5 @@ export async function createTelegramBotCore(
     registerSessionBindingAdapterV2(disabledBindingAdapter);
   }
 
-  return bot;
+  return Object.assign(bot, { nativeCommandNames });
 }

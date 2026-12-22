@@ -1,15 +1,14 @@
 import { scribeById } from "./scribes-catalog.js";
 
-/** Public Knowledge page state. The host owns URL encoding and browser history. */
 export type KnowledgeLocation = {
   agent: string;
   vault: string;
   tab: "recent" | "browse" | "search" | "settings" | "scribes";
   record: string;
-  /** Scribe whose detail the Scribes tab shows; empty for the list. */
   scribe: string;
   section: "stores" | "vocab" | "status" | "maintenance";
   kind: "page" | "claim" | "relationship";
+  kindExplicit: boolean;
   type: string;
   query: string;
   filter: string;
@@ -22,7 +21,6 @@ export type KnowledgeLocation = {
   timeField: "occurred_at" | "recorded_at" | "updated_at" | "due_at";
   cursor?: { upperSequence: number; beforeSequence: number };
 };
-// True when `value` holds a C0 control character or DEL.
 const hasControlCharacter = (value: string) => {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
@@ -50,7 +48,7 @@ export function readLocation(params: Readonly<Record<string, string>> = {}): Kno
     (["browse", "search", "settings", "scribes"] as const).find((t) => t === view) ?? "recent";
   const upperSequence = integer(params.upper),
     beforeSequence = integer(params.before);
-  const offset = integer(params.offset, 500);
+  const offset = integer(params.offset, tab === "browse" ? Number.MAX_SAFE_INTEGER : 500);
   const trail = text(params.back, 2000);
   const back =
     trail && /^(0|[1-9]\d*)(,(0|[1-9]\d*))*$/.test(trail) ? trail.split(",").map(Number) : [];
@@ -68,6 +66,7 @@ export function readLocation(params: Readonly<Record<string, string>> = {}): Kno
         ? params.section
         : "stores",
     kind: params.kind === "claim" || params.kind === "relationship" ? params.kind : "page",
+    kindExplicit: ["page", "claim", "relationship"].includes(params.kind ?? ""),
     type: text(params.type, 64),
     query: text(params.q, 200),
     filter: text(params.filter, 200),
@@ -95,7 +94,7 @@ export function locationParams(state: KnowledgeLocation): Record<string, string>
       record: state.record,
       scribe: state.tab === "scribes" ? state.scribe : "",
       section: state.tab === "settings" && state.section !== "stores" ? state.section : "",
-      kind: state.kind === "page" ? "" : state.kind,
+      kind: state.kindExplicit ? state.kind : "",
       type: state.type,
       q: state.query,
       filter: state.filter,
@@ -111,5 +110,10 @@ export function locationParams(state: KnowledgeLocation): Record<string, string>
     }).filter(([, value]) => value !== ""),
   );
 }
+
+export const recordPageTarget = (agent: string, vault: string, record: string) => ({
+  id: "overview",
+  params: { agent, vault, record },
+});
 
 export const locationKey = (state: KnowledgeLocation) => JSON.stringify(locationParams(state));

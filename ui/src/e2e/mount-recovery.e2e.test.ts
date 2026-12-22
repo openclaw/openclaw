@@ -37,8 +37,6 @@ suite.define(() => {
             documentRequests += 1;
             const response = await route.fetch();
             const documentHtml = await response.text();
-            // Accelerate only the broken document. The recovered Vite module needs the
-            // real mount deadline so a loaded CI runner cannot race its own recovery.
             const body =
               documentRequests === 1
                 ? documentHtml.replace(
@@ -64,7 +62,7 @@ suite.define(() => {
           )?.status(),
         ).toBe(200);
         await page.locator("openclaw-app-shell").waitFor();
-        await page.locator(".agent-chat__welcome").waitFor();
+        await page.locator(".agent-chat__empty").waitFor();
 
         expect(documentRequests).toBe(2);
         expect(failedModuleRequests).toBe(1);

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createInfoWarnErrorLogger } from "../../../test/helpers/mock-logger.js";
 import type { PluginLoadOptions } from "../loader.js";
+import { createToolLoadContext } from "../tools.test-support.js";
 import { loadPluginMetadataRegistrySnapshot } from "./metadata-registry-loader.js";
 
 const loadConfigMock = vi.fn();
@@ -104,7 +105,6 @@ describe("loadPluginMetadataRegistrySnapshot", () => {
     loadPluginMetadataRegistrySnapshot({ config, logger, workspaceDir: "/workspace" });
 
     const { env } = expectLoadOptions({ workspaceDir: "/workspace", logger });
-    // Preserve the env subset check without handing its values to the matcher.
     expect(
       env !== undefined && Object.entries(process.env).every(([key, value]) => env[key] === value),
     ).toBe(true);
@@ -123,15 +123,7 @@ describe("loadPluginMetadataRegistrySnapshot", () => {
       env,
       logger,
       manifestRegistry,
-      runtimeContext: {
-        rawConfig: sourceConfig,
-        config: sourceConfig,
-        activationSourceConfig: sourceConfig,
-        autoEnabledReasons: {},
-        workspaceDir: "/context-workspace",
-        env,
-        logger,
-      },
+      runtimeContext: createToolLoadContext(sourceConfig, "/context-workspace", { env, logger }),
     });
 
     expect(applyPluginAutoEnableMock).not.toHaveBeenCalled();

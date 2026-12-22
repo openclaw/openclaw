@@ -1,11 +1,12 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
+import { packToArchive } from "../../src/plugins/test-helpers/archive-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { successSummary } from "./upgrade-survivor-shard.test-support.js";
+import { readJson, writeJson, successSummary } from "./upgrade-survivor-shard.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const command = resolve("scripts/e2e/lib/upgrade-survivor/assertions.mjs");
@@ -22,7 +23,7 @@ function writeSchema(file: string, version: number) {
   }
 }
 
-function schemaFixture(
+async function schemaFixture(
   baselineVersion = "2026.9.2",
   stateVersion: number | null = 15,
   agentVersion: number | null = 19,
@@ -41,21 +42,17 @@ function schemaFixture(
   }
   seedState?.(stateDir);
   const configFile = join(root, "openclaw.json");
-  writeFileSync(configFile, JSON.stringify({ agents: { entries: { main: {}, ops: {} } } }));
+  writeJson(configFile, { agents: { entries: { main: {}, ops: {} } } });
   const candidateDir = join(root, "package");
   mkdirSync(candidateDir);
-  // Main can retain the released version while its schema contract advances.
   const candidateVersion = "2026.9.2";
-  writeFileSync(
-    join(candidateDir, "package.json"),
-    JSON.stringify({
-      name: "openclaw",
-      version: candidateVersion,
-      openclaw: { schemaVersions: { state: candidateStateVersion, agent: 19 } },
-    }),
-  );
+  writeJson(join(candidateDir, "package.json"), {
+    name: "openclaw",
+    version: candidateVersion,
+    openclaw: { schemaVersions: { state: candidateStateVersion, agent: 19 } },
+  });
   const tarball = join(root, "candidate.tgz");
-  execFileSync("tar", ["-czf", tarball, "-C", root, "package"]);
+  await packToArchive({ pkgDir: candidateDir, outDir: root, outName: "candidate.tgz" });
   const snapshotFile = join(root, "snapshot.json");
   const afterFile = join(root, "schema-after.json");
   const run = (...args: string[]) =>
@@ -95,7 +92,7 @@ function schemaFixture(
   };
 }
 
-function legacyAgentFixture() {
+async function legacyAgentFixture() {
   const agentId = "main";
   const sessionKey = `agent:${agentId}:explicit:seeded-turn`;
   const events = [
@@ -118,10 +115,10 @@ function legacyAgentFixture() {
     "seeded-turn.trajectory.jsonl",
     "seeded-turn.trajectory-path.json",
   ];
-  const lane = schemaFixture("2026.6.34", 1, null, (stateDir) => {
+  const lane = await schemaFixture("2026.6.34", 1, null, (stateDir) => {
     const sessions = join(stateDir, "agents", agentId, "sessions");
     mkdirSync(sessions, { recursive: true });
-    writeFileSync(join(sessions, "sessions.json"), JSON.stringify(index));
+    writeJson(join(sessions, "sessions.json"), index);
     writeFileSync(
       join(sessions, "seeded-turn.jsonl"),
       events.map((event) => JSON.stringify(event)).join("\n") + "\n",
@@ -173,15 +170,12 @@ function legacyAgentFixture() {
       };
     });
     mkdirSync(dirname(manifestPath), { recursive: true });
-    writeFileSync(
-      manifestPath,
-      JSON.stringify({
-        completedAt: "2026-09-07",
-        targets: [
-          { agentId, sqlitePath: databasePath, validationBeforeArchive: "passed", completedMoves },
-        ],
-      }),
-    );
+    writeJson(manifestPath, {
+      completedAt: "2026-09-07",
+      targets: [
+        { agentId, sqlitePath: databasePath, validationBeforeArchive: "passed", completedMoves },
+      ],
+    });
   }
   return { ...lane, migrate, databasePath, archiveDir, sessions, promptPath, manifestPath };
 }
@@ -189,12 +183,11 @@ function legacyAgentFixture() {
 describe("published survivor schema outcome", () => {
   it.each([35, 36])(
     "binds a same-database Doctor witness to candidate schema %s",
-    (contentVersion) => {
-      // Synthetic observer/parser control; the packaged lane must supply the natural tuple.
-      const lane = schemaFixture("2026.9.2", 15, 19, undefined, contentVersion);
-      const snapshot = JSON.parse(readFileSync(lane.snapshotFile, "utf8"));
+    async (contentVersion) => {
+      const lane = await schemaFixture("2026.9.2", 15, 19, undefined, contentVersion);
+      const snapshot = readJson(lane.snapshotFile);
       snapshot.sourceSha = "c".repeat(40);
-      writeFileSync(lane.snapshotFile, JSON.stringify(snapshot));
+      writeJson(lane.snapshotFile, snapshot);
       const database = new DatabaseSync(lane.stateDatabase);
       database.exec(
         "CREATE TABLE schema_meta (meta_key TEXT, role TEXT, schema_version INTEGER); INSERT INTO schema_meta VALUES ('primary', 'global', 15); CREATE TABLE config_machine_state (state_key TEXT, value_json TEXT)",
@@ -223,10 +216,10 @@ describe("published survivor schema outcome", () => {
       const payload = { schemaVersion: 1, ok: false, checksRun: 1, findings: [finding] };
       const check = (exit = 1) =>
         lane.run("doctor-after", capture, String(exit), report, proofFile);
-      writeFileSync(report, JSON.stringify(payload));
+      writeJson(report, payload);
       const checked = check();
       expect(checked.status, checked.stderr).toBe(0);
-      const proof = JSON.parse(readFileSync(proofFile, "utf8"));
+      const proof = readJson(proofFile);
       expect(proof).toMatchObject({
         status: "passed",
         doctorExitCode: 1,
@@ -244,18 +237,15 @@ describe("published survivor schema outcome", () => {
         baselineVersion: "2026.9.2",
         minimumBaseline: "2026.9.4",
       };
-      writeFileSync(
-        join(publicRoot, "summary.json"),
-        JSON.stringify({
-          ...successSummary("2026.9.2", lane.candidateVersion),
-          backupRollback,
-          deferredSchemaDoctor: {
-            ...proof,
-            privateIds: JSON.parse(readFileSync(capture, "utf8")),
-            rawReport: payload,
-          },
-        }),
-      );
+      writeJson(join(publicRoot, "summary.json"), {
+        ...successSummary("2026.9.2", lane.candidateVersion),
+        backupRollback,
+        deferredSchemaDoctor: {
+          ...proof,
+          privateIds: readJson(capture),
+          rawReport: payload,
+        },
+      });
       publishDiagnostics(
         publicRoot,
         join(publicRoot, "public"),
@@ -268,14 +258,11 @@ describe("published survivor schema outcome", () => {
       expect(published).not.toContain("privateIds");
       expect(published).not.toContain("rawReport");
       const privateVersion = `${lane.candidateVersion} sensitive7319`;
-      writeFileSync(
-        join(publicRoot, "summary.json"),
-        JSON.stringify({
-          ...successSummary("2026.9.2", privateVersion),
-          backupRollback,
-          deferredSchemaDoctor: { ...proof, candidateVersion: privateVersion },
-        }),
-      );
+      writeJson(join(publicRoot, "summary.json"), {
+        ...successSummary("2026.9.2", privateVersion),
+        backupRollback,
+        deferredSchemaDoctor: { ...proof, candidateVersion: privateVersion },
+      });
       publishDiagnostics(
         publicRoot,
         join(publicRoot, "sanitized"),
@@ -306,14 +293,14 @@ describe("published survivor schema outcome", () => {
           },
         ],
       ]) {
-        writeFileSync(report, JSON.stringify({ ...payload, findings }));
+        writeJson(report, { ...payload, findings });
         const refused = check();
         expect(refused.status).toBe(1);
         expect(refused.stderr).not.toContain(lane.stateDir);
         expect(refused.stderr).not.toContain("sensitive7319");
         expect(existsSync(proofFile)).toBe(false);
       }
-      writeFileSync(report, JSON.stringify(payload));
+      writeJson(report, payload);
       const changed = new DatabaseSync(lane.stateDatabase);
       changed.exec("PRAGMA user_version = 16");
       changed.close();
@@ -324,7 +311,7 @@ describe("published survivor schema outcome", () => {
       expect(notObserved.stdout.trim()).toBe("not-observed");
       const skipped = check(0);
       expect(skipped.status, skipped.stderr).toBe(0);
-      const skippedProof = JSON.parse(readFileSync(proofFile, "utf8"));
+      const skippedProof = readJson(proofFile);
       expect(skippedProof.status).toBe("not-observed");
       expect(skippedProof).not.toHaveProperty("doctorExitCode");
       expect(skippedProof).not.toHaveProperty("sameDatabase");
@@ -416,7 +403,7 @@ describe("published survivor schema outcome", () => {
     { name: "rollback", installed: "2026.9.1", diagnostic: "candidate package is not installed" },
   ])(
     "validates the installed candidate before probes: $name",
-    ({
+    async ({
       code = 0,
       outcome = "success",
       installed,
@@ -425,7 +412,7 @@ describe("published survivor schema outcome", () => {
       accepted = false,
       diagnostic,
     }) => {
-      const lane = schemaFixture("2026.9.1", 15, 18);
+      const lane = await schemaFixture("2026.9.1", 15, 18);
       for (const [file, version] of [
         [lane.stateDatabase, state],
         [lane.agentDatabase, agent],
@@ -451,8 +438,8 @@ describe("published survivor schema outcome", () => {
     [null, null],
   ] as const)(
     "requires successful migration from schemas %s/%s without observer writes",
-    (state, agent) => {
-      const lane = schemaFixture(
+    async (state, agent) => {
+      const lane = await schemaFixture(
         state === null || state === 0 ? "2026.6.34" : "2026.9.2",
         state,
         agent,
@@ -460,7 +447,7 @@ describe("published survivor schema outcome", () => {
       expect(lane.prepared.stdout.trim()).toBe("success");
       expect(lane.check(1).status).toBe(1);
       if (state === null) {
-        expect(JSON.parse(readFileSync(lane.snapshotFile, "utf8")).databases).toEqual([
+        expect(readJson(lane.snapshotFile).databases).toEqual([
           {
             kind: "state",
             relative: "state/openclaw.sqlite",
@@ -482,17 +469,14 @@ describe("published survivor schema outcome", () => {
     },
   );
 
-  it("ignores model catalogs and unrelated agent files while retaining strict session classification", () => {
-    const lane = schemaFixture("2026.7.1-2", 1, null, (stateDir) => {
+  it("ignores model catalogs and unrelated agent files while retaining strict session classification", async () => {
+    const lane = await schemaFixture("2026.7.1-2", 1, null, (stateDir) => {
       const agentDir = join(stateDir, "agents", "main", "agent");
       mkdirSync(join(agentDir, "provider-cache"), { recursive: true });
-      writeFileSync(
-        join(agentDir, "models.json"),
-        JSON.stringify({ providers: { survivor: { models: [] } } }),
-      );
+      writeJson(join(agentDir, "models.json"), { providers: { survivor: { models: [] } } });
       writeFileSync(join(agentDir, "provider-cache", "unrelated.txt"), "Not a migration specimen");
     });
-    const snapshot = JSON.parse(readFileSync(lane.snapshotFile, "utf8"));
+    const snapshot = readJson(lane.snapshotFile);
     expect(snapshot.agents).toEqual([
       {
         agentId: "main",
@@ -517,16 +501,13 @@ describe("published survivor schema outcome", () => {
     );
   });
 
-  it("admits only the required native fixture agent and verifies its database", () => {
-    const lane = schemaFixture("2026.9.4");
+  it("admits only the required native fixture agent and verifies its database", async () => {
+    const lane = await schemaFixture("2026.9.4");
     const artifactRoot = dirname(lane.snapshotFile);
     const configFile = join(artifactRoot, "openclaw.json");
     const eligibility = join(artifactRoot, "native-assignment-eligibility.json");
     const setAgents = (ids: string[]) =>
-      writeFileSync(
-        configFile,
-        JSON.stringify({ agents: { entries: Object.fromEntries(ids.map((id) => [id, {}])) } }),
-      );
+      writeJson(configFile, { agents: { entries: Object.fromEntries(ids.map((id) => [id, {}])) } });
     const expectRosterRejected = () => {
       const result = lane.prepare();
       expect(result.status).toBe(1);
@@ -534,17 +515,15 @@ describe("published survivor schema outcome", () => {
     };
     setAgents(["main", "native-proof", "ops"]);
     expectRosterRejected();
-    writeFileSync(eligibility, JSON.stringify({ status: "not-applicable" }));
+    writeJson(eligibility, { status: "not-applicable" });
     expectRosterRejected();
-    writeFileSync(eligibility, JSON.stringify({ status: "required" }));
+    writeJson(eligibility, { status: "required" });
     const nativeDatabase = join(lane.stateDir, "agents/native-proof/agent/openclaw-agent.sqlite");
     writeSchema(nativeDatabase, 18);
     const prepared = lane.prepare();
     expect(prepared.status, prepared.stderr).toBe(0);
     expect(
-      JSON.parse(readFileSync(lane.snapshotFile, "utf8")).agents.map(
-        (agent: { agentId: string }) => agent.agentId,
-      ),
+      readJson(lane.snapshotFile).agents.map((agent: { agentId: string }) => agent.agentId),
     ).toEqual(["main", "native-proof", "ops"]);
     writeSchema(lane.stateDatabase, 16);
     const oldSchema = lane.check();
@@ -573,9 +552,9 @@ describe("published survivor schema outcome", () => {
 
   it.each([false, true])(
     "verifies every legacy specimen, including a restored receipt (%s)",
-    (restored) => {
-      const lane = legacyAgentFixture();
-      const snapshot = JSON.parse(readFileSync(lane.snapshotFile, "utf8"));
+    async (restored) => {
+      const lane = await legacyAgentFixture();
+      const snapshot = readJson(lane.snapshotFile);
       expect(
         snapshot.agents.map((agent: { agentId: string; requiresDatabase: boolean }) => [
           agent.agentId,
@@ -590,7 +569,7 @@ describe("published survivor schema outcome", () => {
       ).toEqual(["legacy-store", "skill-prompt", "trajectory", "trajectory", "transcript"]);
       lane.migrate();
       if (restored) {
-        const current = JSON.parse(readFileSync(lane.manifestPath, "utf8"));
+        const current = readJson(lane.manifestPath);
         const consumed = structuredClone(current);
         const consumedArchives: string[] = [];
         for (const target of consumed.targets) {
@@ -600,8 +579,8 @@ describe("published survivor schema outcome", () => {
           }
         }
         consumed.restore = { consumedArchives };
-        writeFileSync(lane.manifestPath, JSON.stringify(consumed));
-        writeFileSync(join(dirname(lane.manifestPath), "reimport.json"), JSON.stringify(current));
+        writeJson(lane.manifestPath, consumed);
+        writeJson(join(dirname(lane.manifestPath), "reimport.json"), current);
       }
       const preserved = [
         lane.databasePath,
@@ -622,29 +601,29 @@ describe("published survivor schema outcome", () => {
   it.each([
     [
       "required store removed",
-      (lane: ReturnType<typeof legacyAgentFixture>) => rmSync(lane.databasePath),
+      (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) => rmSync(lane.databasePath),
       "required agent database missing",
     ],
     [
       "old agent schema",
-      (lane: ReturnType<typeof legacyAgentFixture>) => writeSchema(lane.databasePath, 18),
+      (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) => writeSchema(lane.databasePath, 18),
       "required agent database lacks candidate schema",
     ],
     [
       "active legacy source",
-      (lane: ReturnType<typeof legacyAgentFixture>) =>
+      (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) =>
         writeFileSync(join(lane.sessions, "sessions.json"), "{}"),
       "specimen was not retired",
     ],
     [
       "missing archive receipt",
-      (lane: ReturnType<typeof legacyAgentFixture>) => rmSync(lane.manifestPath),
+      (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) => rmSync(lane.manifestPath),
       "lacks completed archive receipt",
     ],
     [
       "consumed archive receipt",
-      (lane: ReturnType<typeof legacyAgentFixture>) => {
-        const manifest = JSON.parse(readFileSync(lane.manifestPath, "utf8"));
+      (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) => {
+        const manifest = readJson(lane.manifestPath);
         const consumedArchives: string[] = [];
         for (const target of manifest.targets) {
           for (const move of target.completedMoves) {
@@ -652,30 +631,31 @@ describe("published survivor schema outcome", () => {
           }
         }
         manifest.restore = { consumedArchives };
-        writeFileSync(lane.manifestPath, JSON.stringify(manifest));
+        writeJson(lane.manifestPath, manifest);
       },
       "lacks completed archive receipt",
     ],
     [
       "lost transcript archive",
-      (lane: ReturnType<typeof legacyAgentFixture>) =>
+      (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) =>
         rmSync(join(lane.archiveDir, "seeded-turn.jsonl.imported-1")),
       "archive missing",
     ],
     [
       "changed trajectory",
-      (lane: ReturnType<typeof legacyAgentFixture>) =>
+      (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) =>
         writeFileSync(join(lane.archiveDir, "seeded-turn.trajectory.jsonl.imported-1"), "changed"),
       "archive changed",
     ],
     [
       "lost prompt blob",
-      (lane: ReturnType<typeof legacyAgentFixture>) => rmSync(lane.promptPath),
+      (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) => rmSync(lane.promptPath),
       "skill prompt missing",
     ],
     [
       "changed prompt blob",
-      (lane: ReturnType<typeof legacyAgentFixture>) => writeFileSync(lane.promptPath, "changed"),
+      (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) =>
+        writeFileSync(lane.promptPath, "changed"),
       "skill prompt changed",
     ],
     ...[
@@ -694,7 +674,7 @@ describe("published survivor schema outcome", () => {
       ([label, sql, diagnostic]) =>
         [
           label,
-          (lane: ReturnType<typeof legacyAgentFixture>) => {
+          (lane: Awaited<ReturnType<typeof legacyAgentFixture>>) => {
             const db = new DatabaseSync(lane.databasePath);
             try {
               db.exec(sql!);
@@ -705,8 +685,8 @@ describe("published survivor schema outcome", () => {
           diagnostic,
         ] as const,
     ),
-  ] as const)("rejects %s before candidate probes", (_label, corrupt, diagnostic) => {
-    const lane = legacyAgentFixture();
+  ] as const)("rejects %s before candidate probes", async (_label, corrupt, diagnostic) => {
+    const lane = await legacyAgentFixture();
     lane.migrate();
     corrupt(lane);
     const result = lane.check();
@@ -724,8 +704,8 @@ describe("published survivor schema outcome", () => {
     [15, "broken", false],
   ] as const)(
     "observes published schema %i with content marker %s without changing it",
-    (published, marker, accepted) => {
-      const lane = schemaFixture();
+    async (published, marker, accepted) => {
+      const lane = await schemaFixture();
       writeSchema(lane.stateDatabase, published);
       const database = new DatabaseSync(lane.stateDatabase);
       try {
@@ -743,7 +723,7 @@ describe("published survivor schema outcome", () => {
       expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
       expect(readFileSync(lane.stateDatabase)).toEqual(before);
       if (accepted) {
-        expect(JSON.parse(readFileSync(lane.afterFile, "utf8")).databases).toContainEqual({
+        expect(readJson(lane.afterFile).databases).toContainEqual({
           kind: "state",
           relative: "state/openclaw.sqlite",
           userVersion: published,
@@ -758,28 +738,25 @@ describe("published survivor schema outcome", () => {
     ["assert-recoverable-update-json", "doctor-failed"],
   ])("rejects typed schema refusal through %s", (assertion, diagnostic) => {
     const file = join(tempDirs.make("survivor-refused-update-"), "update.json");
-    writeFileSync(
-      file,
-      JSON.stringify({
-        status: "error",
-        mode: "npm",
-        reason: "doctor-failed",
-        before: { version: "2026.9.2" },
-        after: { version: "2026.9.2" },
-        steps: [
-          { name: "global update", exitCode: 0 },
-          { name: "global install swap", exitCode: 0 },
-          {
-            name: "openclaw doctor",
-            exitCode: 1,
-            stdoutTail: JSON.stringify({
-              ok: false,
-              error: { code: "update-schema-bump-unfenced" },
-            }),
-          },
-        ],
-      }),
-    );
+    writeJson(file, {
+      status: "error",
+      mode: "npm",
+      reason: "doctor-failed",
+      before: { version: "2026.9.2" },
+      after: { version: "2026.9.2" },
+      steps: [
+        { name: "global update", exitCode: 0 },
+        { name: "global install swap", exitCode: 0 },
+        {
+          name: "openclaw doctor",
+          exitCode: 1,
+          stdoutTail: JSON.stringify({
+            ok: false,
+            error: { code: "update-schema-bump-unfenced" },
+          }),
+        },
+      ],
+    });
     const result = spawnSync(
       process.execPath,
       [command, assertion, file, "2026.9.2", "", "2026.9.2"],

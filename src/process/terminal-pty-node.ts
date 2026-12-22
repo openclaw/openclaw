@@ -1,34 +1,55 @@
-import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { toErrorObject } from "../infra/errors.js";
-import { resolveNodeRuntimeExecutable } from "../infra/node-runtime-executable.js";
-import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
-import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { killProcessTree, signalPtySessionTree } from "./kill-tree.js";
+import { releaseAgentExecCgroupScope } from "./linux-exec-cgroup.js";
+import { BrokerChild } from "./spawn-broker/child.js";
+import { getSpawnBroker } from "./spawn-broker/context.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
+import { spawnProcess } from "./spawn-utils.js";
 import type { TerminalPtyControl, TerminalPtyEvent } from "./terminal-pty-protocol.js";
-import type { TerminalPtyHandle, TerminalPtySpawnParams } from "./terminal-pty.js";
+import {
+  resolveTerminalPtyHelper,
+  type TerminalPtyHandle,
+  type TerminalPtySpawnParams,
+} from "./terminal-pty.js";
 
 const STARTUP_TIMEOUT_MS = 10_000;
 const CLEANUP_TIMEOUT_MS = 2_000;
 
-/** Keeps native PTY I/O on Node while the Gateway or node host runs on Bun. */
 export async function spawnNodeTerminalPty(
   params: TerminalPtySpawnParams,
   beforeSpawn?: () => void,
   initiateSpawn?: SpawnInitiation,
+  prepareCurrent?: () => Promise<void>,
 ): Promise<TerminalPtyHandle> {
-  const node = resolveNodeRuntimeExecutable();
-  if (!node) {
-    throw new Error("A Node executable is required for terminals on Bun; add node to PATH.");
+  const helper = await resolveTerminalPtyHelper();
+  if (!helper) {
+    throw new Error("A Node executable is required for this terminal helper; add node to PATH.");
   }
-  const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.terminalPty);
-  const child = spawn(node, resolveRuntimeWorkerArgv(worker, node), {
-    stdio: ["ignore", "pipe", "pipe", "ipc"],
-    serialization: "json",
-    env: process.env,
-  });
+  const { executable, worker } = helper;
+  const broker = getSpawnBroker();
+  const child = runWithMainThreadTask(
+    "process:spawn",
+    () =>
+      spawnProcess(executable, resolveRuntimeWorkerArgv(worker, executable), {
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        serialization: "json",
+        env: resolveRuntimeWorkerEnv(worker, process.env),
+      }),
+    "pty-helper",
+  );
+  const brokerChild = child instanceof BrokerChild ? child : undefined;
+  if (brokerChild) {
+    try {
+      await brokerChild.ready();
+    } catch (error) {
+      await brokerChild.waitForClose();
+      throw error;
+    }
+  }
   const stdout = child.stdout;
   const stderrPipe = child.stderr;
   if (!stdout || !stderrPipe) {
@@ -48,6 +69,7 @@ export async function spawnNodeTerminalPty(
   let helperExit: typeof exited;
   let outputEnded = false;
   let ipcClosed = false;
+  let preparation: Promise<void> | undefined;
 
   const fail = (error: Error) => {
     if (exited) {
@@ -69,28 +91,53 @@ export async function spawnNodeTerminalPty(
       }, CLEANUP_TIMEOUT_MS);
     }
   };
-  const send = (message: TerminalPtyControl) => {
+  const send = (message: TerminalPtyControl, initiate?: SpawnInitiation) => {
     if (!child.connected) {
       return;
     }
-    child.send(message, (error) => {
+    const done = (error: Error | null) => {
       if (error) {
         fail(error);
       }
-    });
+    };
+    if (brokerChild) {
+      brokerChild.send(message, undefined, undefined, done, initiate);
+    } else {
+      const launch = () => child.send(message, done);
+      if (initiate) {
+        initiate(launch);
+      } else {
+        launch();
+      }
+    }
+  };
+  const authorizeLaunch: SpawnInitiation = (launch) => {
+    beforeSpawn?.();
+    return initiateSpawn
+      ? initiateSpawn(
+          launch,
+          ready.promise.then(
+            () => {},
+            () => broker?.waitForCleanup(),
+          ),
+        )
+      : launch();
   };
   const timeout = setTimeout(
     () => fail(new Error("Terminal Node worker startup timed out")),
     STARTUP_TIMEOUT_MS,
   );
   const finish = () => {
-    if (exited || !helperExit || !outputEnded || !ipcClosed) {
+    if (exited || preparation || !helperExit || !outputEnded || !ipcClosed) {
       return;
     }
     ready.reject(
       startupError ?? new Error(stderr.trim() || "Terminal Node worker exited before startup"),
     );
     exited = startupError ? { exitCode: 1 } : (reportedExit ?? helperExit);
+    if (params.executionIntent === "agent-tool") {
+      void releaseAgentExecCgroupScope(params.executionScopeKey);
+    }
     for (const listener of listeners) {
       listener(exited);
     }
@@ -120,25 +167,50 @@ export async function spawnNodeTerminalPty(
     ipcClosed = true;
     finish();
   });
-  // The version-matched PTY helper is the sole writer on this private IPC channel.
+  if (brokerChild && broker) {
+    brokerChild.once("close", () => {
+      if (helperExit) {
+        return;
+      }
+      void broker
+        .waitForCleanup()
+        .catch((error: unknown) => {
+          startupError = toErrorObject(error, "Terminal Node worker cleanup failed");
+        })
+        .then(() => {
+          clearTimeout(timeout);
+          clearTimeout(cleanupTimer);
+          helperExit = { exitCode: 1 };
+          finish();
+        });
+    });
+  }
   child.on("message", (message: TerminalPtyEvent) => {
     if (message.type === "boot" || message.type === "prepared") {
       try {
-        beforeSpawn?.();
         if (message.type === "boot") {
-          send({ type: initiateSpawn ? "prepare" : "start", params });
+          if (initiateSpawn || prepareCurrent) {
+            beforeSpawn?.();
+            send({ type: "prepare", params });
+          } else {
+            send({ type: "start", params }, authorizeLaunch);
+          }
         } else {
-          if (!initiateSpawn) {
+          if (!initiateSpawn && !prepareCurrent) {
             throw new Error("Terminal launch authority is unavailable");
           }
-          // Rejection already joins helper exit, IPC close, and output EOF in finish().
-          initiateSpawn(
-            () => send({ type: "launch" }),
-            ready.promise.then(
-              () => {},
-              () => {},
-            ),
-          );
+          const launch = async () => {
+            await prepareCurrent?.();
+            if (!startupError) {
+              send({ type: "launch" }, authorizeLaunch);
+            }
+          };
+          preparation = launch()
+            .catch((error: unknown) => fail(toErrorObject(error, "PTY launch denied")))
+            .finally(() => {
+              preparation = undefined;
+              finish();
+            });
         }
       } catch (error) {
         fail(toErrorObject(error, "PTY launch denied"));
@@ -167,8 +239,6 @@ export async function spawnNodeTerminalPty(
     if (ptyPid === undefined) {
       stdout.resume();
     }
-    // Node can omit ChildProcess.close after a host-side IPC disconnect. Join
-    // process exit, final IPC delivery, and output EOF without dropping tail bytes.
     finish();
   });
   let pid: number;
@@ -219,7 +289,6 @@ export async function spawnNodeTerminalPty(
     },
     kill: (signal) => {
       send({ type: "kill", signal });
-      // A paused pipe must drain so process cleanup can reach the close event.
       stdout.resume();
     },
   };

@@ -7,13 +7,13 @@ read_when:
 title: "Configuration — custom providers and base URLs"
 ---
 
-Registering custom providers under `models.providers`, what a custom `baseUrl` implies for network trust, and the full provider field reference. For worked configurations, see [Provider examples](/gateway/config-tools/provider-examples).
+How to add your own or a self-hosted model provider. For full configurations, see [Provider examples](/gateway/config-tools/provider-examples).
 
 ## Custom providers and base URLs
 
-Provider plugins publish their own model catalog rows. Add custom providers via `models.providers` in config or `~/.openclaw/agents/<agentId>/agent/models.json`.
+Add providers under `models.providers`. For most OpenAI-compatible servers, use `api: "openai-completions"`.
 
-Configuring a custom/local provider `baseUrl` is also the narrow network trust decision for model HTTP requests: OpenClaw allows that exact `scheme://host:port` origin through the guarded fetch path, without adding a separate config option or trusting other private origins.
+OpenClaw can reach the exact address in `baseUrl`, even on a private network. Other private addresses stay blocked.
 
 ```json5
 {
@@ -42,116 +42,158 @@ Configuring a custom/local provider `baseUrl` is also the narrow network trust d
 }
 ```
 
-<AccordionGroup>
-  <Accordion title="Auth and merge precedence">
-    - Use `authHeader: true` + `headers` for custom auth needs.
-    - Override agent config root with `OPENCLAW_AGENT_DIR`.
-    - Merge precedence for matching provider IDs:
-      - Non-empty agent `models.json` `baseUrl` values win.
-      - Non-empty agent `apiKey` values win only when that provider is not SecretRef-managed in current config/auth-profile context.
-      - SecretRef-managed provider `apiKey` values are refreshed from source markers (`ENV_VAR_NAME` for env refs, `secretref-managed` for file/exec/store refs) instead of persisting resolved secrets.
-      - SecretRef-managed provider header values are refreshed from source markers (`secretref-env:ENV_VAR_NAME` for env refs, `secretref-managed` for file/exec/store refs).
-      - Empty or missing agent `apiKey`/`baseUrl` fall back to `models.providers` in config.
-      - Matching model `contextWindow`/`maxTokens`: the explicit config value wins when present and valid (a positive finite number); otherwise the implicit/generated catalog value is used.
-      - Matching model `contextTokens` follows the same explicit-wins-else-implicit rule; use it to limit effective context without changing native model metadata.
-      - Provider-plugin catalogs are stored as generated plugin-owned catalog shards under the agent's plugin state.
-      - Use `models.mode: "replace"` when you want config to fully rewrite `models.json` and skip merging in plugin-owned catalog shards.
-      - Marker persistence is source-authoritative: markers are written from the active source config snapshot (pre-resolution), not from resolved runtime secret values.
+<a id="auth-and-merge-precedence" />
 
-  </Accordion>
-</AccordionGroup>
+### Per-agent overrides
+
+An agent can have its own `~/.openclaw/agents/<agentId>/agent/models.json`. `OPENCLAW_AGENT_DIR` changes that folder. When a provider is in both places:
+
+- A `baseUrl` in the agent's file wins. If a change to `baseUrl` in your config has no effect, check there.
+- An `apiKey` in the agent's file wins, unless the config or auth profile uses a SecretRef.
+- Model limits (`contextWindow`, `contextTokens`, `maxTokens`) in your config win over the provider's catalog.
+- `models.mode: "replace"` ignores catalogs and uses only your config.
+
+## Provider names and icons
+
+Set `name` and `icon` to change how a provider looks in model pickers and
+settings. Nothing else changes, including model IDs and existing sessions.
+
+```json5
+{
+  models: {
+    providers: {
+      workstation: {
+        baseUrl: "http://127.0.0.1:8080/v1",
+        api: "openai-completions",
+        auth: "none",
+        name: "Workstation",
+        icon: { source: "file", path: "icons/workstation.png" },
+        models: [{ id: "local-model", name: "Local model" }],
+      },
+    },
+  },
+}
+```
+
+`name` can have 1–100 characters. Choose one icon source:
+
+| Source   | Example                                                         | Notes                                                                                       |
+| -------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| File     | `{ source: "file", path: "icons/workstation.png" }`             | Relative paths start at the config file's folder. The Gateway user must be able to read it. |
+| URL      | `{ source: "url", url: "https://images.example.com/icon.png" }` | Public HTTPS only.                                                                          |
+| Built-in | `{ source: "builtin", name: "server" }`                         | An icon from the Control UI.                                                                |
+
+Use PNG, JPEG, WebP, or GIF, up to 2 MiB and 4,096 pixels per side. SVG is not
+supported. Animations become still images. If an icon cannot be loaded, the
+Control UI shows the provider's usual icon or an initial.
 
 ## Provider field details
 
-<AccordionGroup>
-  <Accordion title="Top-level catalog">
-    - `models.mode`: provider catalog behavior (`merge` or `replace`).
-    - `models.providers`: custom provider map keyed by provider id.
-      - Safe edits: use `openclaw config set models.providers.<id> '<json>' --strict-json --merge` or `openclaw config set models.providers.<id>.models '<json-array>' --strict-json --merge` for additive updates. `config set` refuses destructive replacements unless you pass `--replace`.
+<a id="top-level-catalog" />
 
-  </Accordion>
-  <Accordion title="Provider connection and auth">
-    - `models.providers.*.api`: request adapter (`openai-completions`, `openai-responses`, `openai-chatgpt-responses`, `anthropic-messages`, `google-generative-ai`, `google-vertex`, `github-copilot`, `bedrock-converse-stream`, `ollama`, `pi-messages`, `azure-openai-responses`). `pi-messages` uses a provider-owned native message transport, supplied by the [Radius plugin](/providers/radius). For self-hosted `/v1/chat/completions` backends such as MLX, vLLM, SGLang, and most OpenAI-compatible local servers, use `openai-completions`. A custom provider with `baseUrl` but no `api` defaults to `openai-completions`; set `openai-responses` only when the backend supports `/v1/responses`.
-    - `models.providers.*.apiKey`: provider credential (prefer SecretRef/env substitution).
-    - `models.providers.*.auth`: auth strategy (`api-key`, `token`, `oauth`, `aws-sdk`).
-    - `models.providers.*.maxTokens`: default output-token cap for models under this provider when the model entry does not set `maxTokens`.
-    - `models.providers.*.timeoutSeconds`: optional per-provider model HTTP request timeout in seconds, including connect, headers, body, and total request abort handling.
-    - `models.providers.*.injectNumCtxForOpenAICompat`: for Ollama + `openai-completions`, inject `options.num_ctx` into requests (default: `true`).
-    - `models.providers.*.authHeader`: force credential transport in the `Authorization` header when required.
-    - `models.providers.*.baseUrl`: upstream API base URL.
-    - `models.providers.*.headers`: extra static headers for proxy/tenant routing.
+To add a provider without replacing the others, use `--merge`:
 
-  </Accordion>
-  <Accordion title="Request transport overrides">
-    `models.providers.*.request`: transport overrides for model-provider HTTP requests.
+```bash
+openclaw config set models.providers.<id> '<json>' --strict-json --merge
+```
 
-    - `request.headers`: extra headers (merged with provider defaults). Values accept SecretRef.
-    - `request.auth`: auth strategy override. Modes: `"provider-default"` (use provider's built-in auth), `"authorization-bearer"` (with `token`), `"header"` (with `headerName`, `value`, optional `prefix`). An explicitly selected bearer/header override must resolve to a non-empty credential; an empty or unavailable credential is an error, not a request to fall back to provider defaults or send anonymously.
-    - `request.proxy`: HTTP proxy override. Modes: `"env-proxy"` (use `HTTP_PROXY`/`HTTPS_PROXY` env vars), `"explicit-proxy"` (with `url`). Both modes accept an optional `tls` sub-object.
-    - `request.tls`: TLS override for direct connections. Fields: `ca`, `cert`, `key`, `passphrase` (all accept SecretRef), `serverName`, `insecureSkipVerify`.
-    - `request.allowPrivateNetwork`: when `true`, allow guarded model-provider HTTP and WebSocket requests to private, CGNAT, or similar ranges through the shared private-network policy. Custom/local provider base URLs already trust the exact configured origin, except metadata, link-local, and local-use NAT64 (`64:ff9b:1::/48`) origins, which remain blocked without explicit opt-in. Set this to `false` to opt out of exact-origin trust. Default `false`.
+`config set` refuses to remove existing entries unless you pass `--replace`.
 
-  </Accordion>
-  <Accordion title="Model catalog entries">
-    - `models.providers.*.models`: explicit provider model catalog entries and metadata overrides. In merge mode, these rows do not restrict eligible provider discovery. Use `agents.defaults.modelPolicy.allow` (or a per-agent policy) to restrict selection, or `models.mode: "replace"` to use only configured inventory without discovery.
-    - `models.providers.*.models.*.input`: model input modalities. Use `["text"]` for text-only models and `["text", "image"]` for native image/vision models. Image attachments are only injected into agent turns when the selected model is marked image-capable.
-    - `models.providers.*.models.*.contextWindow`: native context-window metadata for that model.
-    - `models.providers.*.models.*.contextTokens`: optional active-input cap for that model; use it when you want an effective budget distinct from the model's native `contextWindow`; `openclaw models list` shows both when they differ.
-    - `models.providers.*.models.*.responseModelEquivalent`: optional boolean for a user-authored custom-provider row in config. Set `true` when a router or broker resolves this model id itself and reports the concrete model it served. OpenClaw then treats any response model from that endpoint as the requested route, including endpoint-internal substitutions. The served model id and usage remain visible in metadata, but no model route change is announced to parent agents. OpenClaw fallbacks and overrides to another configured model or provider still produce a notice. Bundled and official provider policy remains authoritative; this key cannot override it, even if the provider has no equivalence hook. Plugin/catalog rows, agent `models.json` rows, and rows marked `metadataSource: "models-add"` cannot grant equivalence. Omitted or `false` preserves normal route detection. This optional key requires no Doctor migration.
+### Provider connection and auth
 
-    OpenAI-compatible stream response ids and served-model metadata ignore empty
-    keepalives and role-only placeholders; those frames do not establish a model route change.
+Keys under `models.providers.<id>`:
 
-    #### Custom provider capability declarations
+| Key                           | Default                                      | Description                                                                                      |
+| ----------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `baseUrl`                     | per provider                                 | API address.                                                                                     |
+| `api`                         | `openai-completions` with a custom `baseUrl` | API type. See the list below.                                                                    |
+| `apiKey`                      | unset                                        | Credential. Use a SecretRef or `${VAR}`.                                                         |
+| `auth`                        | per provider                                 | `api-key`, `token`, `oauth`, `aws-sdk`, or `none`.                                               |
+| `authHeader`                  | unset                                        | `true` sends the credential in the `Authorization` header.                                       |
+| `headers`                     | unset                                        | Extra headers.                                                                                   |
+| `name`, `icon`                | per provider                                 | See [Provider names and icons](/gateway/config-tools/custom-providers#provider-names-and-icons). |
+| `maxTokens`                   | unset                                        | Output limit for models that do not set their own.                                               |
+| `timeoutSeconds`              | unset                                        | Timeout for the whole request.                                                                   |
+| `injectNumCtxForOpenAICompat` | `true`                                       | For Ollama with `openai-completions`, send the context size.                                     |
 
-    Provider catalogs own `compat` defaults for bundled and catalog-known model routes. Explicit `supportsReasoningEffort`, `supportedReasoningEfforts`, and `reasoningEffortMap` declarations override catalog reasoning metadata on the same route. Other flags still use the catalog row when the configured `api` and `baseUrl` identify that route. `openclaw doctor --fix` removes matching legacy overrides and reports divergent values for review.
+`api` values: `openai-completions`, `openai-responses`, `openai-chatgpt-responses`, `azure-openai-responses`, `anthropic-messages`, `google-generative-ai`, `google-vertex`, `github-copilot`, `bedrock-converse-stream`, `ollama`, and `pi-messages` (for [Radius](/providers/radius)). Use `openai-responses` only when the server supports `/v1/responses`.
 
-    A `compat` block remains supported for a genuinely custom provider, custom model, or catalog model routed to a different endpoint. Set only capabilities verified against that endpoint:
+### Request transport overrides
 
-    | Custom-route key | Runtime contract |
-    | --- | --- |
-    | `supportsStore` | Accepts the OpenAI `store` request field. |
-    | `supportsPromptCacheKey` | Accepts OpenAI prompt-cache/session-affinity keys. |
-    | `supportsDeveloperRole` | Accepts `developer` messages instead of requiring `system`. |
-    | `supportsReasoningEffort` | Accepts a reasoning-effort control. Custom `openai-completions` routes enable this by default for models marked `reasoning: true`; set `false` to opt out. |
-    | `supportsTemperature` | Accepts `temperature` for this model and adapter. |
-    | `supportsUsageInStreaming` | Emits usage metadata in streaming responses. |
-    | `supportsInstructions` | Responses API only: accepts the system prompt via top-level `instructions` instead of embedded in `input`. Defaults to `true` only for native OpenAI and xAI's main route — the two routes with confirmed contract evidence. Every other route, bundled or custom, defaults to `false`; set explicitly once verified against that endpoint. |
-    | `supportsTools` | Supports structured tool/function calling. Set `false` to disable tools. |
-    | `supportsStrictMode` | Accepts the `strict` tool field. On compatible Completions and Responses routes, `true` permits explicit `strict: false` so optional tool arguments remain optional. |
-    | `requiresStringContent` | Requires plain-string Chat Completions message content. |
-    | `strictMessageKeys` | Requires outgoing messages to contain only accepted keys. |
-    | `visibleReasoningDetailTypes` | Names reasoning detail block types safe to show in transcripts. |
-    | `supportedReasoningEfforts` | Lists the endpoint's accepted reasoning labels. Requests are clamped to this ladder. Unknown models default to `low`, `medium`, and `high`. |
-    | `reasoningEffortMap` | Maps OpenClaw thinking labels to endpoint-specific labels. Unknown Completions and Responses routes omit effort for `off` by default; an explicit off mapping can send the endpoint's accepted disable value. |
-    | `maxTokensField` | Selects `max_tokens` or `max_completion_tokens`. |
-    | `thinkingFormat` | Selects the endpoint's reasoning payload dialect. |
-    | `requiresToolResultName` | Requires a tool name on tool-result messages. |
-    | `requiresAssistantAfterToolResult` | Requires an assistant message after tool results. |
-    | `requiresThinkingAsText` | Replays reasoning as text rather than structured content. |
-    | `requiresReasoningContentOnAssistantMessages` | Preserves DeepSeek-style `reasoning_content` during replay. |
-    | `toolSchemaProfile` | Selects a tool-schema normalization profile. Custom model entries recognize `llamacpp` and `gemini`. The `llamacpp` profile removes `pattern` and `maxLength` values at or above 2000; built-in `llama-cpp`, `ollama`, and `lmstudio` providers apply the same cleaner automatically. Custom provider IDs pointed at llama-server must select it explicitly. See the [llama.cpp example](/gateway/config-tools/provider-examples#local-models-llama-cpp-llama-server). |
-    | `unsupportedToolSchemaKeywords` | Removes named JSON Schema keywords rejected by the endpoint before tool schemas are sent. Use this for endpoint-specific gaps beyond a profile's targeted transformations. |
-    | `toolCallArgumentsEncoding` | Selects the endpoint's tool-call argument encoding. |
-    | `requiresOpenAiAnthropicToolPayload` | Converts OpenAI-shaped tool calls to Anthropic-family payloads. |
+Keys under `models.providers.<id>.request`:
 
-    After upgrading, existing custom `openai-completions` models with `reasoning: true` start sending `reasoning_effort` for enabled thinking unless explicitly opted out. If the server rejects the field, the request error names the remedy: set `compat.supportsReasoningEffort: false` on that entry in `models.providers.<provider>.models`. See [custom endpoint thinking](/tools/thinking#custom-openai-compatible-endpoints) for effort mapping and `/think off` behavior.
+| Key                   | Description                                                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `headers`             | Extra headers. Values accept a SecretRef.                                                                                                                          |
+| `auth`                | `"provider-default"`, `"authorization-bearer"` (with `token`), or `"header"` (with `headerName`, `value`, and optional `prefix`). An empty credential is an error. |
+| `proxy`               | `"env-proxy"` uses `HTTP_PROXY` and `HTTPS_PROXY`. `"explicit-proxy"` uses `url`. Both accept `tls`.                                                               |
+| `tls`                 | `ca`, `cert`, `key`, `passphrase` (each accepts a SecretRef), `serverName`, and `insecureSkipVerify`.                                                              |
+| `allowPrivateNetwork` | `true` allows requests to any private address, not only `baseUrl`. `false` also blocks a private `baseUrl`. Metadata and link-local addresses always need `true`.  |
 
-    Unknown remote `openai-completions` endpoints default to `supportsUsageInStreaming: false`, so OpenClaw does not request `stream_options.include_usage`. Loopback endpoints and the bundled llama.cpp, LM Studio, Ollama, and vLLM providers already request or collect usage. For a custom remote server that supports this option, set `compat.supportsUsageInStreaming: true` on each model entry. Ollama `/v1` and LM Studio return streamed usage when this option is enabled.
+### Model catalog entries
 
-    When a successful stream returns no usage, OpenClaw marks provider context usage unavailable so compaction uses content estimates instead of treating missing counts as zero. Estimates are approximate; token and cost accounting cannot be recovered from a missing usage record. Custom remote endpoints with streaming usage disabled also log `<provider>/<model> returned no token usage` once per model, with the config hint above.
+Keys under `models.providers.<id>.models[]`:
 
-  </Accordion>
-  <Accordion title="Amazon Bedrock discovery">
-    - `plugins.entries.amazon-bedrock.config.discovery`: Bedrock auto-discovery settings root.
-    - `plugins.entries.amazon-bedrock.config.discovery.enabled`: turn implicit discovery on/off.
-    - `plugins.entries.amazon-bedrock.config.discovery.region`: AWS region for discovery.
-    - `plugins.entries.amazon-bedrock.config.discovery.providerFilter`: optional provider-id filter for targeted discovery.
-    - `plugins.entries.amazon-bedrock.config.discovery.refreshInterval`: polling interval for discovery refresh.
-    - `plugins.entries.amazon-bedrock.config.discovery.defaultContextWindow`: fallback context window for discovered models.
-    - `plugins.entries.amazon-bedrock.config.discovery.defaultMaxTokens`: fallback max output tokens for discovered models.
+| Key                       | Description                                                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `id`, `name`              | Model ID and display name.                                                                                             |
+| `input`                   | `["text"]` or `["text", "image"]`. Images are sent only to models marked for them.                                     |
+| `contextWindow`           | The model's context size.                                                                                              |
+| `contextTokens`           | A lower limit, if you want to use less.                                                                                |
+| `maxTokens`               | Output limit.                                                                                                          |
+| `responseModelEquivalent` | Set `true` if the endpoint is a router that picks the real model itself. OpenClaw then does not report a model change. |
 
-  </Accordion>
-</AccordionGroup>
+Listing a model does not hide the others from that provider. To restrict models, use `agents.defaults.modelPolicy.allow`, or `models.mode: "replace"`.
 
-Interactive custom-provider onboarding infers image input for known vision-model-id patterns, including GPT-4o/GPT-4.1/GPT-5+, the `o1`/`o3`/`o4` reasoning families, Claude, Gemini, any `-vl`-suffixed id (Qwen-VL and similar), and named families such as LLaVA, Pixtral, InternVL, Mllama, MiniCPM-V, and GLM-4V; it skips the extra question for known text-only families (Llama, DeepSeek, Mistral/Mixtral, Kimi/Moonshot, Codestral, Devstral, Phi, QwQ, CodeLlama, and bare Qwen ids without a vl/vision suffix). Unknown model IDs still prompt for image support. Non-interactive onboarding uses the same inference; pass `--custom-image-input` to force image-capable metadata or `--custom-text-input` to force text-only metadata.
+### Custom provider capability declarations
+
+Use `compat` on a model entry when your endpoint needs a different request format. Set only what you have verified. Known providers do not need it, and `openclaw doctor --fix` removes settings that match their defaults.
+
+| Key                                           | Meaning                                                                                                                                                                                         |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `supportsStore`                               | Accepts `store`.                                                                                                                                                                                |
+| `supportsPromptCacheKey`                      | Accepts prompt cache keys.                                                                                                                                                                      |
+| `supportsDeveloperRole`                       | Accepts `developer` messages.                                                                                                                                                                   |
+| `supportsReasoningEffort`                     | Accepts a reasoning effort. On by default for `openai-completions` models with `reasoning: true`.                                                                                               |
+| `supportedReasoningEfforts`                   | The effort names it accepts. Default: `low`, `medium`, `high`.                                                                                                                                  |
+| `reasoningEffortMap`                          | Maps OpenClaw thinking levels to the endpoint's names. Map `off` if the endpoint needs a value to disable thinking.                                                                             |
+| `supportsTemperature`                         | Accepts `temperature`.                                                                                                                                                                          |
+| `supportsUsageInStreaming`                    | Reports token usage while streaming. Off by default for remote `openai-completions` endpoints.                                                                                                  |
+| `supportsInstructions`                        | Responses API: accepts the system prompt in `instructions`. On by default only for OpenAI and xAI.                                                                                              |
+| `cachesInstructions`                          | Responses API: caches `instructions`. `false` sends the system prompt as input.                                                                                                                 |
+| `supportsTools`                               | `false` turns off tools.                                                                                                                                                                        |
+| `supportsStrictMode`                          | Accepts `strict` on tools. Set `false` if the endpoint rejects it.                                                                                                                              |
+| `requiresStringContent`                       | Needs message content as plain text.                                                                                                                                                            |
+| `strictMessageKeys`                           | Rejects unknown message fields.                                                                                                                                                                 |
+| `visibleReasoningDetailTypes`                 | Reasoning types that can be shown in transcripts.                                                                                                                                               |
+| `maxTokensField`                              | `max_tokens` or `max_completion_tokens`.                                                                                                                                                        |
+| `thinkingFormat`                              | The endpoint's format for thinking settings.                                                                                                                                                    |
+| `requiresToolResultName`                      | Needs a tool name on tool results.                                                                                                                                                              |
+| `requiresAssistantAfterToolResult`            | Needs an assistant message after tool results.                                                                                                                                                  |
+| `requiresThinkingAsText`                      | Needs earlier reasoning sent as text.                                                                                                                                                           |
+| `requiresReasoningContentOnAssistantMessages` | Needs `reasoning_content` sent back, as DeepSeek does.                                                                                                                                          |
+| `toolSchemaProfile`                           | `llamacpp` or `gemini`. Set `llamacpp` when a custom provider points at llama-server. See the [llama.cpp example](/gateway/config-tools/provider-examples#local-models-llama-cpp-llama-server). |
+| `unsupportedToolSchemaKeywords`               | JSON Schema keywords to remove from tool definitions.                                                                                                                                           |
+| `toolCallArgumentsEncoding`                   | How tool call arguments are encoded.                                                                                                                                                            |
+| `requiresOpenAiAnthropicToolPayload`          | Needs tool calls converted to the Anthropic format.                                                                                                                                             |
+
+**The server rejects `reasoning_effort`:** set `compat.supportsReasoningEffort: false` on the model. See [custom endpoint thinking](/tools/thinking#custom-openai-compatible-endpoints).
+
+**The log says `<provider>/<model> returned no token usage`:** set `compat.supportsUsageInStreaming: true` if the server supports it. Without usage, context size is estimated and costs are unknown.
+
+### Amazon Bedrock discovery
+
+Keys under `plugins.entries.amazon-bedrock.config.discovery`:
+
+| Key                    | Description                                  |
+| ---------------------- | -------------------------------------------- |
+| `enabled`              | Find Bedrock models automatically.           |
+| `region`               | AWS region.                                  |
+| `providerFilter`       | Limit results to these provider ids.         |
+| `refreshInterval`      | How often to check for new models.           |
+| `defaultContextWindow` | Context size when Bedrock does not give one. |
+| `defaultMaxTokens`     | Output limit when Bedrock does not give one. |
+
+## Image support during onboarding
+
+Onboarding recognizes common vision models and asks when it is not sure. Non-interactive onboarding assumes text only for unknown models and warns. Pass `--custom-image-input` or `--custom-text-input` to decide.

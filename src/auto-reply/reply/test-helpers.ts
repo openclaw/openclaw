@@ -1,4 +1,3 @@
-/** Shared test fixtures for reply queue and typing-controller tests. */
 import path from "node:path";
 import { onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -35,7 +34,6 @@ export function createReplyParams(
   };
 }
 
-/** Creates a stateful reply-operation double without registering global run state. */
 export function createMockReplyOperation(
   overrides: {
     abortSignal?: AbortSignal;
@@ -110,6 +108,7 @@ export function createMockReplyOperation(
     markTerminalRecovery: vi.fn(),
     markSteeredInputAccepted: vi.fn(),
     markSourceReplyDelivered: vi.fn(),
+    onSourceReplyDelivered: vi.fn(() => () => undefined),
     bindToolAuthoritySnapshot: vi.fn((snapshot) => {
       if (replyOperation.result || (toolAuthoritySnapshot && toolAuthoritySnapshot !== snapshot)) {
         throw new Error("Reply operation cannot change tool authority after admission");
@@ -197,7 +196,6 @@ export function createMockReplyOperation(
   return { replyOperation, failMock, freezeAbortMock, updateSessionIdMock };
 }
 
-/** Creates a typed mock typing controller with optional method overrides. */
 export function createMockTypingController(
   overrides: Partial<TypingController> = {},
 ): TypingController {
@@ -214,7 +212,6 @@ export function createMockTypingController(
   };
 }
 
-/** Creates a minimal queued follow-up run fixture. */
 export function createMockFollowupRun(
   overrides: Partial<Omit<FollowupRun, "run">> & { run?: Partial<FollowupRun["run"]> } = {},
 ): FollowupRun {

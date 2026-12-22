@@ -2,7 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { formatSkillInfo } from "../../cli/skills-cli.format.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { closeSkillsWatchers } from "../runtime/refresh.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
@@ -26,6 +28,48 @@ async function writeSkill(root: string, name: string, description: string) {
 }
 
 describe("Workshop discovery contract", () => {
+  it("keeps every saved skill and the original duplicate winners beyond discovery limits", async () => {
+    const home = tempDirs.make("workshop-inventory-");
+    await withEnvAsync(
+      { HOME: home, OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") },
+      async () => {
+        const agentDir = path.join(home, "agent");
+        const root = path.join(agentDir, "workshop-skills");
+        for (let index = 1; index <= 305; index++) {
+          await writeSkill(root, `sample-${String(index).padStart(3, "0")}`, "Saved procedure");
+        }
+        await writeSkill(path.join(root, "Z-group"), "sample-001", "Late grouped procedure");
+        await writeSkill(path.join(root, "a-group"), "sample-200", "Early grouped procedure");
+        const { report } = await prepareWorkspaceSkillStatus(path.join(home, "workspace"), {
+          config: {
+            plugins: { allow: ["skill-workshop"] },
+            agents: { entries: { main: { agentDir } } },
+            skills: { load: { watch: false } },
+          },
+          agentId: "main",
+          managedSkillsDir: path.join(home, "managed"),
+        });
+        expect
+          .soft(report.skills.filter((skill) => skill.source === "openclaw-workshop"))
+          .toHaveLength(305);
+        for (const [name, directory] of [
+          ["sample-001", root],
+          ["sample-200", path.join(root, "a-group")],
+        ] as const) {
+          expect
+            .soft(report.skills.find((skill) => skill.name === name)?.filePath)
+            .toBe(path.join(directory, name, "SKILL.md"));
+        }
+        for (const name of ["sample-201", "sample-305"]) {
+          expect.soft(JSON.parse(formatSkillInfo(report, name, { json: true }))).toMatchObject({
+            name,
+            eligible: true,
+          });
+        }
+      },
+    );
+  });
+
   it("P1: resolves every precedence tier through the loader and prompt snapshot", async () => {
     const home = tempDirs.make("workshop-precedence-");
     await withEnvAsync(
@@ -42,7 +86,7 @@ describe("Workshop discovery contract", () => {
           path.join(workspace, "skills"),
         ] as const;
         const config = {
-          plugins: { enabled: false },
+          plugins: { allow: ["skill-workshop"] },
           agents: { entries: { main: { agentDir } } },
           skills: { load: { watch: false, extraDirs: [roots[0]] } },
         };
@@ -72,7 +116,6 @@ describe("Workshop discovery contract", () => {
             expect(snapshot.prompt).not.toContain(`tier-${loser}-winner-${winner}`);
           }
         }
-        // P4: Absolute and home-compacted locations must resolve to the agent's Workshop skill.
         const location = snapshot.prompt.match(
           /<name>precedence-2<\/name>\s*<description>[^<]*<\/description>\s*<location>([^<]+)<\/location>/,
         )?.[1];
@@ -96,7 +139,7 @@ describe("Workshop discovery contract", () => {
         const root = path.join(agentDir, "workshop-skills");
         await writeSkill(root, "gateway-procedure", "Gateway-only procedure");
         const config = {
-          plugins: { enabled: false },
+          plugins: { allow: ["skill-workshop"] },
           agents: { entries: { main: { agentDir } } },
           skills: { load: { watch: false } },
         };

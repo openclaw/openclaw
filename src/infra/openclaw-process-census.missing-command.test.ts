@@ -2,7 +2,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 
 const { members } = vi.hoisted(() => ({ members: vi.fn() }));
-// Supply admitted census observations without invoking host process inspection.
 vi.mock("../process/supervisor/service-child-group-ownership.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../process/supervisor/service-child-group-ownership.js")
@@ -28,7 +27,7 @@ it("retains a PID with no command and continues to later holders", () => {
   members.mockReturnValue([
     { pid: process.pid, state: "S", command: { ppid: 0, argv: ["openclaw-doctor"] } },
     { pid: missing, state: "S" },
-    { pid: holder, state: "S", command: { ppid: 0, argv: ["openclaw-gateway"] } },
+    { pid: holder, state: "S", command: { ppid: 0, argv: ["openclaw"] } },
   ]);
   expect(inspectOtherOpenClawProcesses("/tmp/openclaw-update-runtime-Held01")).toEqual({
     pids: [missing, holder],
