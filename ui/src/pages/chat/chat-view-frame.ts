@@ -10,6 +10,7 @@ import type {
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-approval.ts";
 import { openCommandPaletteWithAttachments } from "../../components/command-palette-contract.ts";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
+import { t } from "../../i18n/index.ts";
 import type {
   ChatQueueItem,
   ChatSelectionAnnotation,

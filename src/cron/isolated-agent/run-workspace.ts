@@ -100,7 +100,12 @@ async function resolveCronSessionWorkspace(params: {
   assertCurrent: () => void;
   signal?: AbortSignal;
 }): Promise<
-  { workspaceDir: string; cwd?: string; lease?: CronWorkspaceLease } & ExecutionSkillWorkspace
+  {
+    workspaceDir: string;
+    cwd?: string;
+    lease?: CronWorkspaceLease;
+    notice?: string;
+  } & ExecutionSkillWorkspace
 > {
   const bound = params.parentBinding ?? resolveTargetBinding(params);
   if (!bound) {

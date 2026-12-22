@@ -4,6 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
+import { SessionWorkStartInvalidatedError } from "../../config/sessions/work-start-error.js";
 import {
   interruptSessionControllerEffects,
   runSessionMutation,
@@ -21,12 +22,18 @@ const worktrees = vi.hoisted(() => ({
   read: vi.fn(),
   acquire: vi.fn(),
   release: vi.fn(async () => {}),
+  resolve: vi.fn(),
 }));
 vi.mock("../../agents/worktrees/registry-read.js", () => ({
   readRegistryWorktree: worktrees.read,
 }));
 vi.mock("../../agents/worktrees/run-lease.js", () => ({
   acquireWorktreeRunLease: worktrees.acquire,
+}));
+
+vi.mock("../../agents/worktrees/session-lifecycle.js", () => ({
+  resolveSessionWorktree: worktrees.resolve,
+  WORKTREE_RECREATED_NOTICE: "workspace was recreated",
 }));
 
 vi.doMock("../../skills/runtime/cron-snapshot.runtime.js", async (importOriginal) => ({
@@ -111,6 +118,7 @@ setupRunCronIsolatedAgentTurnSuite({ fast: true });
 beforeEach(() => {
   worktrees.read.mockReset();
   worktrees.acquire.mockReset();
+  worktrees.resolve.mockReset().mockResolvedValue({ recreated: false });
   worktrees.release.mockClear();
   worktrees.acquire.mockResolvedValue({ release: worktrees.release });
   harness.ensureAgentWorkspaceMock.mockImplementation(async ({ dir }: { dir: string }) => ({
@@ -191,7 +199,10 @@ it("rejects a mismatched target before workspace preparation", async () => {
 it.each(["provisioning failure", "revoked lease"])("releases the lease on %s", async (failure) => {
   const { record } = bindSession();
   if (failure === "revoked lease") {
-    worktrees.read.mockResolvedValueOnce(record).mockResolvedValueOnce(undefined);
+    worktrees.read
+      .mockResolvedValueOnce(record)
+      .mockResolvedValueOnce(record)
+      .mockResolvedValueOnce(undefined);
   } else {
     harness.ensureAgentWorkspaceMock.mockRejectedValueOnce(new Error("workspace unavailable"));
   }
@@ -205,16 +216,39 @@ it.each(["provisioning failure", "revoked lease"])("releases the lease on %s", a
   expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
 });
 
-it("reports a retired binding as a session conflict", async () => {
+it("reports why a removed worktree could not be restored", async () => {
   const { record } = bindSession(true, path.join(tempDirs.make("cron-removed-"), "checkout"));
   worktrees.read.mockResolvedValue({ ...record, removedAt: 1 });
+  worktrees.resolve.mockRejectedValue(
+    new SessionWorkStartInvalidatedError("The worktree snapshot is invalid."),
+  );
+  expect(await run()).toMatchObject({
+    status: "error",
+    admissionDisposition: "session-conflict",
+    error: "The worktree snapshot is invalid.",
+  });
+  expect(worktrees.acquire).not.toHaveBeenCalled();
+  expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("tells the agent when its worktree was recreated: %s", async (recreated) => {
+  bindSession();
+  worktrees.resolve.mockResolvedValue({ recreated });
+  expect(await run()).toMatchObject({ status: "ok" });
+  const { prompt } = harness.runEmbeddedAgentMock.mock.calls[0]![0];
+  expect(prompt.includes("workspace was recreated")).toBe(recreated);
+  expect(prompt).toContain("read the saved report");
+});
+
+it("does not restore a worktree that another session owns", async () => {
+  const { record } = bindSession();
+  worktrees.read.mockResolvedValue({ ...record, ownerId: "agent:default:other", removedAt: 1 });
   expect(await run()).toMatchObject({
     status: "error",
     admissionDisposition: "session-conflict",
     error: "Bound automation worktree is missing, retired, or mismatched.",
   });
-  expect(worktrees.acquire).not.toHaveBeenCalled();
-  expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
+  expect(worktrees.resolve).not.toHaveBeenCalled();
 });
 
 it("keeps a deleted checkout a preparation failure for persistent hooks", async () => {

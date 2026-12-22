@@ -7,7 +7,9 @@ import { resolveAdmittedRunActiveAssertion } from "../../agents/admitted-run-con
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { hasLiveWorktreeRunLease } from "../../agents/worktrees/run-lease.test-support.js";
+import { managedWorktrees } from "../../agents/worktrees/service.js";
 import {
+  git,
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "../../agents/worktrees/service.test-support.js";
@@ -85,6 +87,8 @@ it.each([
   "operator",
   "archived",
   "managed",
+  "managed-removed-snapshot",
+  "managed-removed-fresh",
   "managed-alias",
   "managed-escape",
   "managed-foreign-owner",
@@ -120,17 +124,33 @@ it.each([
   const managedRoot = scenario.includes("managed")
     ? tempDirs.make("cron-managed-workspace-")
     : undefined;
-  const worktree = managedRoot
-    ? await materializeManagedWorktreeFixture({
-        env: process.env,
-        repoRoot: await createRepo(managedRoot),
-        stateDir: managedRoot,
-        name: "scheduled-workspace",
-        ownerKind: scenario === "managed-manual-owner" ? "manual" : "session",
-        ownerId: scenario === "managed-foreign-owner" || foreignManaged ? foreignKey : SESSION,
-        now: Date.now(),
-      })
-    : undefined;
+  const removed = scenario === "managed-removed-snapshot" || scenario === "managed-removed-fresh";
+  const repoRoot = managedRoot ? await createRepo(managedRoot) : undefined;
+  if (repoRoot && removed) {
+    await fs.writeFile(path.join(repoRoot, "sentinel.txt"), "COMMITTED_WORKSPACE");
+    await git(repoRoot, "add", "sentinel.txt");
+    await git(repoRoot, "commit", "-m", "add sentinel");
+  }
+  const worktree =
+    !managedRoot || !repoRoot
+      ? undefined
+      : removed
+        ? await managedWorktrees.create({
+            repoRoot,
+            name: "scheduled-workspace",
+            baseRef: "HEAD",
+            ownerKind: "session",
+            ownerId: SESSION,
+          })
+        : await materializeManagedWorktreeFixture({
+            env: process.env,
+            repoRoot,
+            stateDir: managedRoot,
+            name: "scheduled-workspace",
+            ownerKind: scenario === "managed-manual-owner" ? "manual" : "session",
+            ownerId: scenario === "managed-foreign-owner" || foreignManaged ? foreignKey : SESSION,
+            now: Date.now(),
+          });
   const ownWorkspace =
     (foreignManaged ? undefined : worktree?.path) ??
     (scenario === "isolated-child" || scenario === "isolated-child-reset"
@@ -302,7 +322,16 @@ it.each([
         }
         expect(
           JSON.stringify(await read.execute("scheduled-read", { path: "sentinel.txt" })),
-        ).toContain(scenario === "operator" ? "FOREIGN_WORKSPACE" : "OWN_WORKSPACE");
+        ).toContain(
+          scenario === "operator"
+            ? "FOREIGN_WORKSPACE"
+            : scenario === "managed-removed-fresh"
+              ? "COMMITTED_WORKSPACE"
+              : "OWN_WORKSPACE",
+        );
+        expect(params.prompt.includes("workspace was recreated")).toBe(
+          scenario === "managed-removed-fresh",
+        );
         if (worktree) {
           await expect(
             read.execute("outside", { path: path.join(foreignWorkspace, "sentinel.txt") }),
@@ -313,6 +342,14 @@ it.each([
       isolatedChild ? {} : { sessionKey: targetKey },
     ),
   );
+  if (worktree && removed) {
+    if (scenario === "managed-removed-snapshot") {
+      await managedWorktrees.remove({ id: worktree.id, reason: "manual" });
+    } else {
+      await fs.rm(worktree.path, { recursive: true });
+    }
+    await expect(fs.access(worktree.path)).rejects.toThrow();
+  }
   const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
   await execution.start();
   try {
