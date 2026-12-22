@@ -178,15 +178,19 @@ export function isOpenClawIdScheduledPrincipalCurrent(
   return isOpenClawIdTunnelPrincipalCurrent(principal);
 }
 
-export function admitRecordedOpenClawIdGrantPrincipal(
+/** Binds v2 principals to their saved grant for later checks; null means membership is unavailable. */
+export function admitRecordedOpenClawIdPrincipal(
   recorded: OpenClawIdTunnelPrincipal,
-): OpenClawIdTunnelPrincipal | undefined {
-  const current = () => isOpenClawIdScheduledPrincipalCurrent(recorded) === true;
-  if (!current()) {
-    return undefined;
+): OpenClawIdTunnelPrincipal | undefined | null {
+  const current = isOpenClawIdScheduledPrincipalCurrent(recorded);
+  if (!current) {
+    return current === null ? null : undefined;
+  }
+  if (!recorded.authority || !("v" in recorded.authority)) {
+    return recorded;
   }
   const principal = Object.freeze({ ...recorded });
-  guardBrowserChannel(principal, current);
+  guardBrowserChannel(principal, () => isOpenClawIdScheduledPrincipalCurrent(recorded) === true);
   return principal;
 }
 

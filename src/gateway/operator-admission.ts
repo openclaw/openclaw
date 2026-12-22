@@ -68,9 +68,8 @@ import {
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
 import {
-  admitRecordedOpenClawIdGrantPrincipal,
+  admitRecordedOpenClawIdPrincipal,
   browserChannelGuard,
-  isOpenClawIdScheduledPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipalLookup,
@@ -525,20 +524,15 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           }
           throw new OperatorRefusalError("sign-in-ended");
         }
-        const current = isOpenClawIdScheduledPrincipalCurrent(principal);
-        if (current === null) {
+        // The turn was admitted on its live channel; work it starts depends only on the grant.
+        const admitted = admitRecordedOpenClawIdPrincipal(principal);
+        if (admitted === null) {
           throw new GatewayOperatorAccessUnavailableError();
         }
-        if (!current) {
+        if (!admitted) {
           throw new OperatorRefusalError("sign-in-ended");
         }
-        // Saved principals lose their channel guard. Bind v2 ones to the grant for later checks.
-        if (principal.authority && "v" in principal.authority) {
-          principal = admitRecordedOpenClawIdGrantPrincipal(principal);
-          if (!principal) {
-            throw new OperatorRefusalError("sign-in-ended");
-          }
-        }
+        principal = admitted;
       } catch (error) {
         if (
           error instanceof OperatorRefusalError ||
