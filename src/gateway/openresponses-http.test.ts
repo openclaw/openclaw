@@ -40,6 +40,11 @@ import * as httpUtils from "./http-utils.js";
 import type { ResponseResource } from "./open-responses.schema.js";
 import { registerOpenResponsesHttpAdmissionTests } from "./openresponses-http.admission.test-support.js";
 import { registerOpenResponsesContinuationTests } from "./openresponses-http.continuation.test-support.js";
+import {
+  buildUrlInputMessage,
+  buildFileInputMessage,
+  buildResponsesUrlPolicyConfig,
+} from "./openresponses-http.input.test-support.js";
 import { browserProxyAuth } from "./server.auth.test-helpers.js";
 import { buildAssistantDeltaResult } from "./test-helpers.agent-results.js";
 import { writeGatewayConfig } from "./test-helpers.config-runtime.js";
@@ -228,56 +233,6 @@ const STREAM_FAILURE_CASES = [
   },
 ] as const;
 
-function inputMessage(content: unknown[]) {
-  return [{ type: "message", role: "user", content }];
-}
-
-function buildUrlInputMessage(params: {
-  kind: "input_file" | "input_image";
-  url: string;
-  text?: string;
-}) {
-  return inputMessage([
-    { type: "input_text", text: params.text ?? "read this" },
-    { type: params.kind, source: { type: "url", url: params.url } },
-  ]);
-}
-
-function buildFileInputMessage(text: string, filename: string, message?: string) {
-  return inputMessage([
-    ...(message === undefined ? [] : [{ type: "input_text", text: message }]),
-    {
-      type: "input_file",
-      source: {
-        type: "base64",
-        media_type: "text/plain",
-        data: Buffer.from(text).toString("base64"),
-        filename,
-      },
-    },
-  ]);
-}
-
-function buildResponsesUrlPolicyConfig(maxUrlParts: number) {
-  return {
-    gateway: {
-      http: {
-        endpoints: {
-          responses: {
-            enabled: true,
-            maxUrlParts,
-            files: {
-              allowUrl: true,
-              urlAllowlist: ["cdn.example.com", "*.assets.example.com"],
-            },
-            images: { allowUrl: true, urlAllowlist: ["images.example.com"] },
-          },
-        },
-      },
-    },
-  };
-}
-
 async function expectInvalidRequest(
   res: Response,
   messagePattern: RegExp,
@@ -454,7 +409,7 @@ describe("OpenResponses HTTP API (e2e)", () => {
       );
       await accept(
         {},
-        { sessionKey: "agent:beta:openresponses:custom" },
+        { agentId: "beta", sessionKey: "agent:beta:openresponses:custom" },
         {
           "x-openclaw-agent-id": "beta",
           "x-openclaw-session-key": "agent:beta:openresponses:custom",
@@ -462,8 +417,36 @@ describe("OpenResponses HTTP API (e2e)", () => {
       );
       await accept(
         { model: "openclaw/beta" },
-        { sessionKey: expect.stringMatching(/^agent:beta:/) },
+        { agentId: "beta", sessionKey: expect.stringMatching(/^agent:beta:/) },
       );
+      const headers = { "x-openclaw-session-key": "conversation-42" };
+      mockAgentOnce([{ text: "first" }]);
+      const initial = await postResponses(
+        enabledPort,
+        { model: "openclaw/beta", input: "first" },
+        headers,
+      );
+      expect(initial.status).toBe(200);
+      const first = (await initial.json()) as { id: string };
+      expect(first.id).toMatch(/^resp_/);
+      const expected = { agentId: "beta", sessionKey: "agent:beta:conversation-42" };
+      expect(firstAgentOpts()).toMatchObject(expected);
+      await accept(
+        { model: "openclaw/beta", input: "second", previous_response_id: first.id },
+        expected,
+        headers,
+      );
+      testState.agentsConfig = { entries: { beta: {} } };
+      resetConfigRuntimeState();
+      const alias = { "x-openclaw-session-key": "agent:main:main" };
+      const canonical = { agentId: "beta", sessionKey: "agent:beta:main" };
+      await accept({}, canonical, alias);
+      const previous = firstAgentOpts().runId;
+      expect(previous).toMatch(/^resp_/);
+      await accept({ previous_response_id: previous }, canonical, alias);
+      await reject({ ...request, previous_response_id: previous }, /previous_response_id/, {
+        "x-openclaw-session-key": canonical.sessionKey,
+      });
       testState.agentsConfig = { entries: { main: {} } };
       resetConfigRuntimeState();
       await accept(

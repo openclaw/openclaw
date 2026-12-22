@@ -51,6 +51,17 @@ import {
   readRawChatCompletionStream,
 } from "./http-stream.test-support.js";
 import { registerOpenAiHttpSamplingTests } from "./openai-http.sampling.test-support.js";
+import {
+  type AgentResult,
+  toolResult,
+  weatherCall,
+  usageResult,
+  type ErrorResponse,
+  parseChunks,
+  streamChoices,
+  streamContent,
+  readSdkStream,
+} from "./openai-http.stream.test-support.js";
 import { browserProxyAuth } from "./server.auth.test-helpers.js";
 import { buildAssistantDeltaResult } from "./test-helpers.agent-results.js";
 import { writeGatewayConfig } from "./test-helpers.config-runtime.js";
@@ -92,15 +103,6 @@ function chatRequest(overrides: Record<string, unknown> = {}, content = "hi") {
   return { model: "openclaw", messages: [{ role: "user", content }], ...overrides };
 }
 
-type AgentResult = {
-  payloads: Array<{ text?: string }>;
-  meta?: {
-    stopReason?: string;
-    pendingToolCalls?: Array<{ id: string; name: string; arguments: string }>;
-    agentMeta?: { usage?: Record<string, number>; lastCallUsage?: Record<string, number> };
-  };
-};
-
 function mockAgentResult(result: AgentResult) {
   agentCommandMock.mockClear();
   agentCommandMock.mockResolvedValueOnce(result as never);
@@ -108,56 +110,6 @@ function mockAgentResult(result: AgentResult) {
 
 function mockAgentOnce(payloads: AgentResult["payloads"] = [{ text: "hello" }]) {
   mockAgentResult({ payloads });
-}
-
-function toolResult<T extends AgentResult["payloads"]>(
-  payloads: T,
-  pendingToolCalls: Array<{ id: string; name: string; arguments: string }>,
-  agentMeta?: NonNullable<AgentResult["meta"]>["agentMeta"],
-) {
-  return {
-    payloads,
-    meta: { stopReason: "tool_calls", pendingToolCalls, ...(agentMeta && { agentMeta }) },
-  };
-}
-
-function weatherCall() {
-  return { id: "call_1", name: "get_weather", arguments: '{"city":"Taipei"}' };
-}
-
-function usageResult(
-  text: string,
-  agentMeta: NonNullable<AgentResult["meta"]>["agentMeta"],
-): AgentResult {
-  return { payloads: [{ text }], meta: { agentMeta } };
-}
-
-type ErrorResponse = { error?: { type?: string; message?: string } };
-type StreamChunk = OpenAI.ChatCompletionChunk & { error?: ErrorResponse["error"] };
-
-function parseChunks(data: string[]): StreamChunk[] {
-  return data.filter((line) => line !== "[DONE]").map((line) => JSON.parse(line) as StreamChunk);
-}
-
-function streamChoices(chunks: StreamChunk[]) {
-  return chunks.flatMap((chunk) => chunk.choices ?? []);
-}
-
-function streamContent(chunks: StreamChunk[]) {
-  return streamChoices(chunks)
-    .map((choice) => choice.delta.content ?? "")
-    .join("");
-}
-
-async function readSdkStream(stream: AsyncIterable<OpenAI.ChatCompletionChunk>) {
-  const choices: OpenAI.ChatCompletionChunk["choices"] = [];
-  for await (const chunk of stream) {
-    choices.push(...chunk.choices);
-  }
-  return {
-    content: choices.map((choice) => choice.delta.content ?? "").join(""),
-    finishReasons: choices.map((choice) => choice.finish_reason),
-  };
 }
 
 function mockAgentRun(run: (runId: string) => unknown, requireRunId = false) {
@@ -642,8 +594,33 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
         });
         expect(res.status).toBe(200);
 
-        expect(firstAgentCommandOptions()?.sessionKey).toBe("agent:beta:openai:custom");
+        expect(firstAgentCommandOptions()).toMatchObject({
+          agentId: "beta",
+          sessionKey: "agent:beta:openai:custom",
+        });
         await res.text();
+        mockAgentOnce();
+        const custom = await postChatCompletions(port, chatRequest({ model: "openclaw/beta" }), {
+          "x-openclaw-session-key": "conversation-42",
+        });
+        await custom.text();
+        expect(custom.status).toBe(200);
+        expect(firstAgentCommandOptions()).toMatchObject({
+          agentId: "beta",
+          sessionKey: "agent:beta:conversation-42",
+        });
+        testState.agentsConfig = { entries: { beta: {} } };
+        resetConfigRuntimeState();
+        mockAgentOnce();
+        const alias = await postChatCompletions(port, chatRequest({ model: "openclaw/beta" }), {
+          "x-openclaw-session-key": "agent:main:main",
+        });
+        await alias.text();
+        expect(alias.status).toBe(200);
+        expect(firstAgentCommandOptions()).toMatchObject({
+          agentId: "beta",
+          sessionKey: "agent:beta:main",
+        });
         testState.agentsConfig = { entries: { main: {} } };
         resetConfigRuntimeState();
       }
