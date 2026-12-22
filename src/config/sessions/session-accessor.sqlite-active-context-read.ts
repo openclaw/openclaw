@@ -40,7 +40,7 @@ import {
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import type { SessionTranscriptContextSelection } from "./session-history-read.types.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
   readTranscriptPayload,
@@ -238,7 +238,7 @@ export function createSessionTranscriptActiveContextReader(
                 "navigation_valid",
               ),
               /* kysely-allow-raw: reject an oversized header before acquiring its JSON payload. */
-              sql<number>`${transcriptEventReadBytesSql()} + 1`.as("serialized_bytes"),
+              sql<number>`${transcriptEventHeaderReadBytesSql()} + 1`.as("serialized_bytes"),
             ])
             .where((eb) =>
               eb.or([
@@ -294,7 +294,7 @@ export function createSessionTranscriptActiveContextReader(
               "boundary.seq",
               "boundary.boundary_count",
               /* kysely-allow-raw: count boundaries without carrying payloads through the window query. */
-              sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+              sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("serialized_bytes"),
             ]),
         );
     let boundaryCount = boundary?.boundary_count ?? 0;
@@ -380,13 +380,13 @@ export function createSessionTranscriptActiveContextReader(
       timing.hydrationDependencyRows = undefined;
     }
     let { truncated } = selection;
-    const contextSequences = selectedRows.map((row) => row.event_seq);
-    contextSequences.sort((left, right) => left - right);
+    const candidateSequences = selectedRows.map((row) => row.event_seq);
+    candidateSequences.sort((left, right) => left - right);
     let injectedBoundarySeq: number | undefined;
-    if (boundary && !contextSequences.includes(boundary.seq)) {
+    if (boundary && !candidateSequences.includes(boundary.seq)) {
       if (!limits || boundaryReserved) {
         injectedBoundarySeq = boundary.seq;
-        contextSequences.unshift(boundary.seq);
+        candidateSequences.unshift(boundary.seq);
       } else {
         truncated = true;
       }
@@ -498,7 +498,7 @@ export function createSessionTranscriptActiveContextReader(
             )
             .select([
               "identity.seq",
-              transcriptEventReadBytesSql("event").as("serialized_bytes"),
+              transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
               transcriptEventModelNavigationSql(projection.database.db, "event").as(
                 "navigation_json",
               ),
@@ -521,7 +521,7 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     const fitted = fitBackgroundResultDependencies(
-      contextSequences.map((seq) => ({
+      candidateSequences.map((seq) => ({
         seq,
         serialized_bytes:
           seq === boundary?.seq
@@ -534,7 +534,7 @@ export function createSessionTranscriptActiveContextReader(
       boundaryReserved ? boundary?.seq : undefined,
       settings,
     );
-    contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
+    const contextSequences = fitted.rows.map((row) => row.seq);
     const serializedBytes = fitted.serializedBytes;
     if (
       materializeEvents &&

@@ -8,19 +8,17 @@ title: "Voice call configuration"
 sidebarTitle: "Configuration"
 ---
 
-Plugin config keys, the call owner, the full config reference table, and session scope. Part of the [Voice call plugin](/plugins/voice-call) guide.
+Part of the [Voice call plugin](/plugins/voice-call) guide.
 
 ## Configuration
 
-If `enabled: true` but the selected provider is missing credentials, Gateway
-startup logs a setup-incomplete warning with the missing keys and skips
-starting the runtime. Commands, RPC calls, and agent tools still return the
-exact missing configuration when used.
+If the selected provider is missing credentials, the Gateway starts without Voice Call and logs a
+warning that names the missing keys. Commands, RPC calls, and agent tools report the same keys.
 
 <Note>
-Voice-call credentials accept SecretRefs. `plugins.entries.voice-call.config.twilio.authToken`, `plugins.entries.voice-call.config.realtime.providers.*.apiKey`, `plugins.entries.voice-call.config.streaming.providers.*.apiKey`, `plugins.entries.voice-call.config.tts.providers.*.apiKey`, and `plugins.entries.voice-call.config.numbers.*.tts.providers.*.apiKey` resolve through the standard SecretRef surface; see [SecretRef credential surface](/reference/secretref-credential-surface).
+These credentials accept [SecretRefs](/reference/secretref-credential-surface): `twilio.authToken`, `realtime.providers.*.apiKey`, `streaming.providers.*.apiKey`, `tts.providers.*.apiKey`, and `numbers.*.tts.providers.*.apiKey`.
 
-For an enabled plugin, an unavailable per-number SecretRef blocks startup or rejects a config reload, even if that number has not received a call. A rejected reload preserves the active config. Disabled plugins skip credential resolution.
+If the plugin is enabled, an unavailable per-number SecretRef blocks startup or rejects a config reload, even for a number that has had no calls.
 </Note>
 
 ```json5
@@ -97,27 +95,17 @@ For an enabled plugin, an unavailable per-number SecretRef blocks startup or rej
 
 ### Choose the call owner
 
-With one configured agent, Voice Call uses that agent automatically. With
-multiple agents, set `plugins.entries.voice-call.config.agentId` to the intended
-response and session owner. `main` is an ordinary agent ID, not a fallback for
-a multi-agent fleet. Per-number routes may choose different agents for inbound
-calls, but do not replace the plugin's startup owner.
-
-Classic voice responses use the routed agent's configured tool policy for the
-conversation. When an agent turn in a group chat places a call with the
-`voice_call` tool, the callee's turns (classic and realtime) also stay within
-that group's tool policy, including its `toolsBySender["*"]` entry; a call
-placed from a callee turn keeps the same group's limits. Calls placed from
-a direct message, and inbound calls, are unchanged. A finite allowlist can keep a compatible restricted Codex thread
-across turns; it does not become a temporary per-turn restriction. Real temporary
-tool restrictions and grants still use isolated threads.
+With one configured agent, Voice Call uses it automatically. With
+multiple agents, set `plugins.entries.voice-call.config.agentId` to the agent that should
+answer and own calls; there is no fallback to `main`. Per-number routes can choose different
+agents for inbound calls, but you still need `agentId`.
 
 If startup reports that Voice Call has no explicit owner, list your agents with
-`openclaw agents list`, set the existing `agentId` field, and rerun
-`openclaw voicecall setup`. With the default hybrid reload mode, the configuration
-change reloads the plugin automatically; see [Hot reload](/gateway/configuration/hot-reload).
-Existing legacy default-agent selection is preserved; new multi-agent setups
-should use an explicit owner. See [Agent configuration](/gateway/config-agents).
+`openclaw agents list`, set `agentId`, and rerun `openclaw voicecall setup`.
+
+Calls use the owning agent's tool policy. When an agent in a group chat places a call,
+the other party's turns also stay within that group's tool policy, including its
+`toolsBySender["*"]` entry.
 
 ### Config reference
 
@@ -143,14 +131,12 @@ Top-level keys under `plugins.entries.voice-call.config` not shown above:
 | `responseSystemPrompt`          | generated    | Custom system prompt for classic responses.                                                                                     |
 | `responseTimeoutMs`             | `30000`      | Timeout for classic response generation (ms).                                                                                   |
 
-Twilio defaults to its US1 REST endpoint. To process calls in a supported
-non-US Region, set `twilio.region` to `ie1` or `au1` and use credentials from
+Twilio defaults to its US1 REST endpoint. To process calls in another
+Region, set `twilio.region` to `ie1` or `au1` and use credentials from
 that Region. See
 [Twilio's non-US REST API guide](https://www.twilio.com/docs/global-infrastructure/using-the-twilio-rest-api-in-a-non-us-region).
 
-Telnyx noise suppression is off by default. Set `telnyx.noiseSuppression` to
-`true` to clean the caller's audio on inbound realtime calls before it reaches
-the realtime model. Telnyx bills it per minute; see
+To clean the caller's audio on inbound realtime calls, see
 [Telnyx noise suppression](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression).
 
 ### Twilio call recording
@@ -168,10 +154,8 @@ This setting does not play a recording announcement or wait for spoken consent.
 Leave it off if consent has not already been arranged for every outbound call.
 </Warning>
 
-The plugin sends Twilio's existing `Record=true` call-creation parameter.
-Twilio stores the audio; manage recording access, retention, deletion, and
-recording charges in your Twilio account. OpenClaw does not download recordings
-or retain recording links in call status. See the
+Twilio stores the audio. Manage recording access, retention, deletion, and
+charges in your Twilio account. OpenClaw does not download recordings. See the
 [Twilio Call resource](https://www.twilio.com/docs/voice/api/call-resource#record).
 
 ### Twilio voicemail detection tuning
@@ -186,30 +170,21 @@ These optional `voicemail` keys tune Twilio's detection on outbound calls:
 | `machineDetectionSilenceTimeoutMs`     | `5000`  | `2000`–`10000` ms                         |
 | `machineDetectionTimeoutMs`            | `30000` | `3000`–`59000` ms, in multiples of `1000` |
 
-The speech threshold defaults to Twilio's maximum of six seconds to reduce
-false machine results for talkative humans and longer business greetings.
-Twilio's own default is `2400` ms. A higher threshold also delays machine
-detection; it cannot reliably classify a human who speaks without pausing for
-thirty seconds. Tune it across representative greetings and carriers.
+The speech threshold defaults to Twilio's maximum so that talkative people and long business
+greetings are less often mistaken for machines. Twilio's own default is `2400` ms. A higher
+threshold also delays machine detection. See
+[Twilio's AMD tuning reference](https://www.twilio.com/docs/voice/answering-machine-detection#optional-api-tuning-parameters).
 
-The other defaults match Twilio. All values are integers in milliseconds;
-the plugin converts `machineDetectionTimeoutMs` to whole seconds for the
-Calls API's `MachineDetectionTimeout`. The three other values pass through
-in milliseconds. The allowed ranges follow
-[Twilio's AMD tuning reference](https://www.twilio.com/docs/voice/answering-machine-detection#optional-api-tuning-parameters)
-and its [invalid detection configuration error](https://www.twilio.com/docs/api/errors/21234).
+To choose what happens when a machine answers, see
+[Reports, callbacks, and voicemail](/plugins/voice-call/realtime-and-streaming#reports-callbacks-and-voicemail).
 
 <AccordionGroup>
   <Accordion title="Provider exposure and security notes">
     - Twilio, Telnyx, and Plivo all require a **publicly reachable** webhook URL.
-    - `mock` is a local dev provider (no network calls).
     - Telnyx requires `telnyx.publicKey` (or `TELNYX_PUBLIC_KEY`) unless `skipSignatureVerification` is true.
-    - `skipSignatureVerification` is for local testing only.
-    - On ngrok free tier, set `publicUrl` to the exact ngrok URL; signature verification is always enforced.
-    - `tunnel.allowNgrokFreeTierLoopbackBypass: true` trusts forwarding headers from loopback requests when `tunnel.provider="ngrok"` and `serve.bind` is loopback (ngrok local agent). This reconstructs the public URL used for signing; valid Twilio signatures are still required.
-    - Ngrok free-tier URLs can change or add interstitial behavior; if `publicUrl` drifts, Twilio signatures fail. Production: prefer a stable domain or a Tailscale funnel.
-    - Tailscale Serve and Funnel automatically expose the realtime or streaming WebSocket path when that audio mode is enabled.
-    - `tailscale.port` selects the external HTTPS port for both `tailscale.mode` and unified `tunnel.provider: "tailscale-serve" | "tailscale-funnel"`. It defaults to `443`; use `8443` when another HTTPS server owns port 443. Funnel accepts only `443`, `8443`, or `10000`, while Serve accepts any valid TCP port. Non-default ports appear in the webhook and realtime stream URLs.
+    - On ngrok free tier, set `publicUrl` to the exact ngrok URL. If that URL changes, Twilio signatures fail. In production, use a stable domain or a Tailscale funnel.
+    - `tunnel.allowNgrokFreeTierLoopbackBypass: true` trusts forwarding headers from loopback requests when `tunnel.provider="ngrok"` and `serve.bind` is loopback. Valid Twilio signatures are still required.
+    - `tailscale.port` selects the external HTTPS port for `tailscale.mode` and for `tunnel.provider: "tailscale-serve" | "tailscale-funnel"`. The default is `443`. Funnel accepts only `443`, `8443`, or `10000`; Serve accepts any valid port.
 
   </Accordion>
   <Accordion title="Streaming connection caps">
@@ -220,9 +195,7 @@ and its [invalid detection configuration error](https://www.twilio.com/docs/api/
 
   </Accordion>
   <Accordion title="Legacy config migrations">
-    Voice Call accepts the current config shape. Migrations for shapes retired
-    before July 2026 are no longer included. Update older configs manually using
-    these replacements, keeping any existing current values:
+    Run `openclaw doctor --fix` to update an older config. It makes these changes and keeps any current values:
 
     - `provider: "log"` → `provider: "mock"`
     - `twilio.from` → `fromNumber`
@@ -231,29 +204,17 @@ and its [invalid detection configuration error](https://www.twilio.com/docs/api/
     - `streaming.sttModel` → `streaming.providers.openai.model`
     - `streaming.silenceDurationMs` → `streaming.providers.openai.silenceDurationMs`
     - `streaming.vadThreshold` → `streaming.providers.openai.vadThreshold`
-    - `realtime.agentContext.includeSystemPrompt` is removed. Hosts with the shared context resolver always include agent-context guidance; `realtime.agentContext` controls optional configured identity and profile files. Supported older hosts retain their optional, bounded context capsule. See [Agent voice context](/plugins/voice-call/realtime-and-streaming#agent-voice-context).
+    - `realtime.agentContext.includeSystemPrompt` is removed.
 
   </Accordion>
 </AccordionGroup>
 
 ## Session scope
 
-By default, Voice Call uses `sessionScope: "per-phone"` so repeat calls from
-the same caller keep conversation memory. Set `sessionScope: "per-call"` when
-each carrier call should start with fresh context, for example reception,
-booking, IVR, or Google Meet bridge flows where the same phone number may
-represent different meetings.
+| `sessionScope`        | Behavior                                                                                                                                     |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `per-phone` (default) | Repeat calls from the same caller keep conversation memory.                                                                                  |
+| `per-call`            | Each call starts fresh. Use it for reception, booking, IVR, or Google Meet bridges, where one phone number may represent different meetings. |
+| `main`                | Every call joins the agent's main session and shares its history. Use it only when you want that shared context.                             |
 
-Set `sessionScope: "main"` to route every call into the configured agent's main
-session, `agent:<agentId>:main`, or `global` when core `session.scope` is
-`"global"`. Custom core `session.mainKey` values are ignored. Raw call turns
-then share history with the agent's primary session, so use this only when
-that shared context is intentional.
-
-For `per-phone` and `per-call`, Voice Call stores generated session keys under
-the configured agent namespace (`agent:<agentId>:voice:*`). Raw explicit
-integration keys resolve into the same namespace: a normalized
-`agent:<configuredAgentId>:*` key keeps that owner and honors core
-main-session/global-scope aliasing; foreign or malformed `agent:*` input
-is scoped as an opaque key under the configured agent; `global` and `unknown`
-remain global sentinels.
+`main` uses `agent:<agentId>:main`, or `global` when core `session.scope` is `"global"`. It ignores a custom `session.mainKey`.

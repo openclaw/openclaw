@@ -249,6 +249,28 @@ it("checks later views for normalized overlap after a matching first view", () =
   expect(decorate).toHaveBeenCalledTimes(3);
 });
 
+it("indexes each held identity once while preserving details from overlapping views", () => {
+  const { list, observations } = observationFixture();
+  const row = makeRow("shared", "Shared");
+  const first = { ...row, derivedTitle: "First" };
+  list("first", [first]);
+  for (let index = 1; index < 7; index++) {
+    list(String(index), [{ ...row, derivedTitle: "Later" }]);
+  }
+  list("last", [{ ...row, lastMessagePreview: "Preview" }]);
+
+  using writes = vi.spyOn(Map.prototype, "set");
+  const projection = observations.prepareProjection([row]);
+  const inserts = writes.mock.calls.filter(([, rows]) => Array.isArray(rows) && rows[0] === first);
+  expect(inserts).toHaveLength(1);
+  expect(projection.projectFields({ ...row, updatedAt: 2 })).toEqual({
+    ...row,
+    updatedAt: 2,
+    derivedTitle: "First",
+    lastMessagePreview: "Preview",
+  });
+});
+
 it("merges an adjacent warm copy of the primary row once", () => {
   let reads = 0;
   const primary = {

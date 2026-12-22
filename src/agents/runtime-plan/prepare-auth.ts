@@ -329,10 +329,11 @@ export function prepareAgentRuntimeAuth(
           profileId: lockedProfileId,
           includePendingOAuthRefresh: true,
         })
-      : { eligible: false };
+      : { eligible: false, reasonCode: "profile_missing" as const };
     if (!eligibility.eligible) {
       if (
-        !store?.profiles[lockedProfileId] &&
+        eligibility.reasonCode !== "provider_mismatch" &&
+        eligibility.reasonCode !== "mode_mismatch" &&
         params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
       ) {
         throw createSelectedAuthProfileUnavailableError({

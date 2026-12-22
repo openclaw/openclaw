@@ -2,8 +2,8 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
-import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { sessionProgressCardsForGateway } from "../lib/session-progress-cards.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { sessionProgressHoverTargetFromEvent } from "./session-progress-hovercard-target.ts";
 import { createHovercard } from "./session-progress-hovercard.test-support.ts";
@@ -131,9 +131,7 @@ describe("session progress hovercard ownership", () => {
       await harness.focus();
       await expectPortalText("research progress");
       const error = denied
-        ? new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "Participation required",
+        ? gatewayRequestError("INVALID_REQUEST", "Participation required", {
             details: { code: "SESSION_PARTICIPATION_REQUIRED" },
           })
         : new Error("Temporary connection failure");

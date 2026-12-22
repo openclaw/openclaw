@@ -7,6 +7,7 @@ export {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   supportsClaudeAdaptiveThinking,

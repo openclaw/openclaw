@@ -173,7 +173,7 @@ function providerConfig(provider: string, overrides: Partial<ModelProviderConfig
     },
   };
 }
-function localRuntimeFacts(failed = false): DoctorMemoryEmbeddingRuntimePayload {
+function localRuntimeFacts(failed: boolean): DoctorMemoryEmbeddingRuntimePayload {
   const endpoint = failed ? "unavailable" : "ready";
   return {
     engine: "llama.cpp",

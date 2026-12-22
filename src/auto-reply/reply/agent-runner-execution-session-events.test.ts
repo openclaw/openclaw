@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
@@ -21,6 +19,7 @@ import {
   type ExecRequestOwner,
 } from "../../infra/exec-request-context.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
+import { CommandLane } from "../../process/lanes.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import {
   createFollowupRun,
@@ -69,6 +68,13 @@ function createEventExecution(): SessionEventExecution {
   return { onStarted: vi.fn(), onTerminal: vi.fn() };
 }
 
+function handoff(handoffLane: SessionEventExecution["handoffLane"]) {
+  return {
+    inputProvenance: { kind: "internal_system" as const, sourceTool: "tool_handoff" },
+    internalEventExecution: { ...createEventExecution(), handoffLane },
+  };
+}
+
 function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
   followupRun.run.provider = "claude-cli";
   followupRun.run.model = "claude-opus-4-6";
@@ -84,20 +90,46 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
+  it.for([
+    ["user turn", "main", () => ({})],
+    ["internal event", "main", () => ({ internalEventExecution: createEventExecution() })],
+    ["interactive handoff", "main", () => handoff(CommandLane.Main)],
+    ["scheduled handoff", "cron-nested", () => handoff(CommandLane.CronNested)],
+    ["restart handoff", "restart-recovery", () => handoff(CommandLane.RestartRecovery)],
+    [
+      "restart event",
+      "restart-recovery",
+      () => ({
+        inputProvenance: { kind: "internal_system" as const, sourceTool: "restart" },
+        internalEventExecution: createEventExecution(),
+      }),
+    ],
+    [
+      "scheduled event",
+      "cron-nested",
+      () => ({
+        scheduledAutomation: createScheduledAutomation(),
+        internalEventExecution: createEventExecution(),
+      }),
+    ],
+  ] as const)("admits a %s through the %s lane", async ([, lane, overrides]) => {
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    await executeAgentTurn(
+      createMinimalRunAgentTurnParams({ followupRun: createFollowupRun(overrides()) }),
+    );
+    expect(state.runEmbeddedAgentMock).toHaveBeenLastCalledWith(expect.objectContaining({ lane }));
+  });
+
   it("saves a confirmed late result before publishing the continuation completion", async ({
     signal,
     onTestFinished,
   }) => {
     const late = await import("../../agents/subagents/registry/subagent-late-exec-completion.js");
-    const captured = createDeferred();
-    const release = createDeferred();
-    const complete = vi.fn(async () => {
-      captured.resolve();
-      await release.promise;
-    });
+    const capturedGate = createEnteredGate();
+    const complete = vi.fn(capturedGate.wait);
     const bind = vi.spyOn(late, "bindLateExecCompletion").mockResolvedValue(complete);
     onTestFinished(() => {
-      release.resolve();
+      capturedGate.release();
       bind.mockRestore();
     });
     const event = { ...createEventExecution(), execSourceRunId: "original-producer" };
@@ -112,15 +144,12 @@ describe("ordinary session event execution", () => {
       sessionKey,
       storePath: makeTestSessionStorePath(),
     });
-    await withinTest(
-      awaitGateBeforeSettlement(captured.promise, operation, "completion was not captured"),
-      signal,
-    );
+    await capturedGate.waitForEntry(operation, "completion was not captured", signal);
     expect(bind).toHaveBeenCalledWith(
       expect.objectContaining({ sourceRunId: "original-producer" }),
     );
     expect(event.onTerminal).not.toHaveBeenCalled();
-    release.resolve();
+    capturedGate.release();
     await operation;
     expect(event.onTerminal).toHaveBeenCalledOnce();
   });
@@ -390,6 +419,7 @@ describe("ordinary session event execution", () => {
   it.each([
     { delivery: "suppressed" as const, expectsRequired: true },
     { delivery: "failed" as const, expectsRequired: true },
+    { delivery: "progress" as const, expectsRequired: true },
     { delivery: "delivered" as const, expectsRequired: false },
   ])(
     "clears unanswered user turn state only after settled final delivery ($delivery)",
@@ -411,8 +441,17 @@ describe("ordinary session event execution", () => {
         messageProvider: "telegram",
         inputProvenance: { kind: "external_user" },
       });
+      const progress =
+        delivery === "progress"
+          ? [{ text: "Started the build.", sourceReplyFinal: false }]
+          : undefined;
+      const payloads = progress
+        ? buildSourceReplyPayloadState({ payloads: progress, sessionKey: "agent:main:main" })
+            .replyItems
+        : [{ text: "Started the build." }];
       state.runEmbeddedAgentMock.mockResolvedValueOnce({
-        payloads: [{ text: "Started the build." }],
+        payloads,
+        messagingToolSourceReplyPayloads: progress,
         meta: {
           terminalReply: { disposition: "visible" as const, text: "Started the build." },
         },
@@ -440,9 +479,14 @@ describe("ordinary session event execution", () => {
           { ok: true, delivered: false, reason: "cancelled_by_reply_payload_sending_hook" },
         );
       } else {
-        ledger.sendQueued("final", { text: "Started the build." });
+        for (const payload of payloads) {
+          ledger.sendQueued("final", payload);
+        }
         dispatcher.markComplete();
         await ledger.settleQueued();
+        if (delivery === "progress") {
+          expect(ledger.hasObservedDelivery()).toBe(true);
+        }
       }
 
       let wakePrompt = "";
@@ -725,7 +769,7 @@ describe("ordinary session event execution", () => {
   ] as const)(
     "keeps $runtime native execution behind final event admission ($outcome)",
     async ({ runtime, outcome }, { signal }) => {
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       let current = true;
       const event = createEventExecution();
@@ -800,10 +844,7 @@ describe("ordinary session event execution", () => {
         createMinimalRunAgentTurnParams({ followupRun, opts: { runId } }),
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, pending, "final event admission"),
-          signal,
-        );
+        await entered.waitBefore(pending, "final event admission", signal);
         expect(providerWork).not.toHaveBeenCalled();
         expect(onLaneWait.mock.calls.map(([info]) => info?.waiting)).toEqual(
           runtime === "embedded" ? [true, false] : [],
@@ -867,8 +908,7 @@ describe("ordinary session event execution", () => {
   it("waits for source preparation and rejects revoked authority before runtime I/O", async ({
     signal,
   }) => {
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     let current = true;
     const event = createEventExecution();
     event.assertCurrent = () => {
@@ -876,22 +916,19 @@ describe("ordinary session event execution", () => {
         throw new Error("event source retired");
       }
     };
-    event.beforeStart = async () => {
-      entered.resolve();
-      await release.promise;
-    };
+    event.beforeStart = enteredGate.wait;
     const followupRun = createFollowupRun();
     followupRun.run.internalEventExecution = event;
     const pending = executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
     const rejected = expect(pending).rejects.toThrow("event source retired");
     try {
-      await withinTest(entered.promise, signal);
+      await withinTest(enteredGate.entered, signal);
       current = false;
       expect(state.resolveCurrentTurnImagesMock).not.toHaveBeenCalled();
       expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
       expect(event.onTerminal).not.toHaveBeenCalled();
     } finally {
-      release.resolve();
+      enteredGate.release();
     }
     await rejected;
     expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();

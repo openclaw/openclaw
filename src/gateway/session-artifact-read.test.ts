@@ -21,9 +21,15 @@ import { sessionFileAttachmentMessage } from "./session-file-attachment-message.
 function readSummariesForKey(
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
   sessionKey: string,
-  options: { messageRole?: "assistant"; includeAttachments?: boolean; runId?: string } = {},
+  options: {
+    messageRole?: "assistant";
+    includeAttachments?: boolean;
+    runId?: string;
+    provideAttachmentProjector?: boolean;
+  } = {},
 ) {
   let eventRows = 0;
+  const { provideAttachmentProjector, ...queryOptions } = options;
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
     const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
       const counter = trackSqliteStatementExecutions(
@@ -37,8 +43,10 @@ function readSummariesForKey(
       try {
         return readArtifactSummariesFromProjection(
           projection,
-          { kind: "list", sessionKey, ...options },
-          options.includeAttachments ? sessionFileAttachmentMessage : undefined,
+          { kind: "list", sessionKey, ...queryOptions },
+          options.includeAttachments || provideAttachmentProjector
+            ? sessionFileAttachmentMessage
+            : undefined,
         );
       } finally {
         eventRows = counter.rowCounts.events;
@@ -237,7 +245,7 @@ it("reuses the file list for assistant outputs without exposing attachments or r
     expect(filtered.value.artifacts).toHaveLength(2);
   }));
 
-it("shares the summary byte budget across keys and skips oversized results", () =>
+it("shares the summary byte budget across keys and keeps large lists cached within it", () =>
   withOpenClawTestState({ scenario: "minimal", label: "artifact-summary-bytes" }, async (state) => {
     const scope = {
       agentId: "main",
@@ -269,7 +277,165 @@ it("shares the summary byte budget across keys and skips oversized results", () 
 
     await appendTranscriptMessage(scope, { eventId: "second", parentId: "first", message });
     await waitForSessionTranscriptProjection(scope);
-    const oversized = read();
-    expect(oversized.value.artifacts).toHaveLength(2);
+    const large = read();
+    expect(large.value.artifacts).toHaveLength(2);
+    expect(large.eventRows).toBeGreaterThan(0);
+    const repeat = read();
+    expect(repeat.eventRows).toBe(0);
+    expect(repeat.value).toBe(large.value);
+
+    let parentId = "second";
+    for (let i = 0; i < 17; i++) {
+      const eventId = `over-${i}`;
+      await appendTranscriptMessage(scope, { eventId, parentId, message });
+      parentId = eventId;
+    }
+    await waitForSessionTranscriptProjection(scope);
+    const overBudget = read();
+    expect(overBudget.value.artifacts).toHaveLength(19);
     expect(read().eventRows).toBeGreaterThan(0);
   }));
+
+it("populates the file list in one pass when assistant outputs run first and retains more than 32 small sessions", () =>
+  withOpenClawTestState(
+    { scenario: "minimal", label: "artifact-assistant-first-and-capacity" },
+    async (state) => {
+      const scope = {
+        agentId: "main",
+        sessionId: "artifact-assistant-first",
+        sessionKey: "agent:main:assistant-first",
+        storePath: state.statePath("artifacts.sqlite"),
+      };
+      await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+      const resolved = resolveSqliteTranscriptReadScope(scope);
+      const image = { type: "image", url: "https://example.com/file.png" };
+      await appendTranscriptMessage(scope, {
+        eventId: "u1",
+        parentId: null,
+        message: { role: "user", content: [image] },
+      });
+      await appendTranscriptMessage(scope, {
+        eventId: "a1",
+        parentId: "u1",
+        message: { role: "assistant", content: [image] },
+      });
+      await waitForSessionTranscriptProjection(scope);
+
+      const outputs = readSummariesForKey(resolved, scope.sessionKey, {
+        messageRole: "assistant",
+        provideAttachmentProjector: true,
+      });
+      expect(outputs.eventRows).toBeGreaterThan(0);
+      expect(outputs.value.artifacts.map((row) => row.title)).toEqual(["image 2"]);
+      expect(outputs.value.attachments).toBeUndefined();
+
+      const files = readSummariesForKey(resolved, scope.sessionKey, { includeAttachments: true });
+      expect(files.eventRows).toBe(0);
+      expect(files.value.artifacts.map((row) => row.title)).toEqual(["image 1", "image 2"]);
+      expect(files.value.attachments?.messages.length).toBeGreaterThan(0);
+
+      for (let i = 0; i < 40; i++) {
+        readSummariesForKey(resolved, `${scope.sessionKey}:${i}`, { includeAttachments: true });
+      }
+      expect(
+        readSummariesForKey(resolved, `${scope.sessionKey}:0`, { includeAttachments: true })
+          .eventRows,
+      ).toBe(0);
+    },
+  ));
+
+it("scans once for oversized assistant-first lists and preserves the full summary when both views exceed 8 MiB together", () =>
+  withOpenClawTestState(
+    { scenario: "minimal", label: "artifact-assistant-budget" },
+    async (state) => {
+      const storePath = state.statePath("artifacts.sqlite");
+      const title = "a".repeat(480 * 1024);
+      const message = {
+        role: "assistant",
+        content: [{ type: "file", title, data: "b2s=" }],
+      };
+
+      // ~5 MiB file list + ~5 MiB assistant list exceed 8 MiB together; keep the full summary cached.
+      const sharedScope = {
+        agentId: "main",
+        sessionId: "artifact-shared-budget",
+        sessionKey: "agent:main:shared-budget",
+        storePath,
+      };
+      await upsertSessionEntryCore(sharedScope, { sessionId: sharedScope.sessionId, updatedAt: 1 });
+      let parentId: string | null = null;
+      for (let i = 0; i < 10; i++) {
+        const eventId = `m-${i}`;
+        await appendTranscriptMessage(sharedScope, { eventId, parentId, message });
+        parentId = eventId;
+      }
+      await waitForSessionTranscriptProjection(sharedScope);
+      const sharedResolved = resolveSqliteTranscriptReadScope(sharedScope);
+
+      const firstOutputs = readSummariesForKey(sharedResolved, sharedScope.sessionKey, {
+        messageRole: "assistant",
+        provideAttachmentProjector: true,
+      });
+      expect(firstOutputs.value.artifacts).toHaveLength(10);
+      expect(firstOutputs.eventRows).toBe(10);
+
+      const pairedFiles = readSummariesForKey(sharedResolved, sharedScope.sessionKey, {
+        includeAttachments: true,
+      });
+      expect(pairedFiles.value.artifacts).toHaveLength(10);
+      expect(pairedFiles.eventRows).toBe(0);
+
+      const repeatOutputs = readSummariesForKey(sharedResolved, sharedScope.sessionKey, {
+        messageRole: "assistant",
+        provideAttachmentProjector: true,
+      });
+      expect(repeatOutputs.value).toBe(firstOutputs.value);
+      expect(repeatOutputs.eventRows).toBe(0);
+
+      await appendTranscriptMessage(sharedScope, {
+        eventId: "m-10",
+        parentId,
+        message: {
+          role: "assistant",
+          content: [{ type: "file", title: "small.txt", data: "b2s=" }],
+        },
+      });
+      await waitForSessionTranscriptProjection(sharedScope);
+      const extendedOutputs = readSummariesForKey(sharedResolved, sharedScope.sessionKey, {
+        messageRole: "assistant",
+        provideAttachmentProjector: true,
+      });
+      expect(extendedOutputs.value.artifacts).toHaveLength(11);
+      expect(extendedOutputs.eventRows).toBe(2);
+
+      // >8 MiB full list cannot be retained; assistant-first still traverses only once.
+      const oversizedScope = {
+        agentId: "main",
+        sessionId: "artifact-oversized-assistant",
+        sessionKey: "agent:main:oversized-assistant",
+        storePath,
+      };
+      await upsertSessionEntryCore(oversizedScope, {
+        sessionId: oversizedScope.sessionId,
+        updatedAt: 2,
+      });
+      let oversizedParent: string | null = null;
+      for (let i = 0; i < 19; i++) {
+        const eventId = `big-${i}`;
+        await appendTranscriptMessage(oversizedScope, {
+          eventId,
+          parentId: oversizedParent,
+          message,
+        });
+        oversizedParent = eventId;
+      }
+      await waitForSessionTranscriptProjection(oversizedScope);
+      const oversizedResolved = resolveSqliteTranscriptReadScope(oversizedScope);
+      const oversizedOutputs = readSummariesForKey(oversizedResolved, oversizedScope.sessionKey, {
+        messageRole: "assistant",
+        provideAttachmentProjector: true,
+      });
+      expect(oversizedOutputs.value.artifacts).toHaveLength(19);
+      expect(oversizedOutputs.eventRows).toBe(19);
+    },
+  ));
