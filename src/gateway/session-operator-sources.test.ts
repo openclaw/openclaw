@@ -207,6 +207,23 @@ it("fills in a sender's own source without replacing anyone's saved source", () 
       { ...own, scopes: [] },
       { ...own, scopes: ["operator.read", "operator.talk"] },
       { ...own, openclawIdPrincipal: ended },
+      {
+        ...own,
+        participationCeiling: {
+          kind: "send" as const,
+          profileId: profile.id,
+          sessionKey: "agent:main:invited",
+          tools: ["read"],
+          permission: "guarded" as const,
+          source: {
+            agentId: "main",
+            sessionId: "invited",
+            lifecycleRevision: null,
+            creatorProfileId: "owner",
+            root: stateDir,
+          },
+        },
+      },
     ]) {
       await seed({ [profile.id]: unusable });
       await send();

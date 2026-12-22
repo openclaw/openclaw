@@ -66,6 +66,7 @@ function nextOperatorSources(
 function isUsableSource(source: OperatorRunRecoverySnapshot): boolean {
   const principal = source.openclawIdPrincipal;
   return (
+    !source.participationCeiling &&
     operatorScopeSatisfied("operator.sessions.write", source.scopes) &&
     (!principal || isOpenClawIdScheduledPrincipalCurrent(principal) !== false)
   );
