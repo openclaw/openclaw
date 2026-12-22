@@ -71,8 +71,9 @@ The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`
 
 Waiting messages are labeled **Queued** and appear above the composer, including
 after a reconnect. **Queue** waits until the turn ends. **Steer** gives one message
-priority. If the current reply cannot take it, it starts the next turn under its
-sender's permissions. **Stop** ends the current turn.
+priority and shows **Steering…** until the message enters the conversation. If the
+current reply cannot take it, it starts the next turn under its sender's
+permissions. **Stop** ends the current turn.
 
 A message that appears in the chat, or a send that was acknowledged, has not
 necessarily been read by the model yet.

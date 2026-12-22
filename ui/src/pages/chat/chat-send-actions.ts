@@ -71,7 +71,12 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     setChatError(host, null);
     const current = captureChatConnectionOwner(host, false);
     const client = host.client;
-    const steering: typeof input = { ...input, steerNow: { status: "blocked", tools: [] } };
+    const steering: typeof input = {
+      ...input,
+      queued: undefined,
+      steerOutcome: undefined,
+      steerNow: { status: "blocked", tools: [] },
+    };
     const show = (previous: typeof input, next: typeof input) => {
       view.queuedInputs = view.queuedInputs.map((item) => (item === previous ? next : item));
       chatRunPresentation(host).publish();

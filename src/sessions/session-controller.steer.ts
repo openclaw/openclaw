@@ -294,6 +294,7 @@ export async function sendSessionControllerSteer(
     if (!input.mailbox.owner.active) {
       input.mailbox.wake();
     }
+    input.steerOutcome = undefined;
     notifySessionControllerInputSteering(input);
   }
   const active = input.mailbox.owner.active;
