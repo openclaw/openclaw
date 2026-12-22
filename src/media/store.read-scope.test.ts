@@ -97,6 +97,12 @@ describe("read-owned media publication", () => {
         }
       },
     });
+    const media = tempDirs.make("read-media-target-");
+    await fs.symlink(
+      media,
+      state.statePath("media"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
     const admission = new AsyncLocalStorage<string>();
     const saved = await admission.run("upload", () =>
       saveMediaBuffer(bytes, ...inboundPdfArgs, {
@@ -104,6 +110,8 @@ describe("read-owned media publication", () => {
       }),
     );
     expect(await fs.readFile(saved.path)).toEqual(bytes);
+    expect((await fs.stat(saved.path)).nlink).toBe(1);
+    expect(await fs.readdir(path.dirname(saved.path))).toEqual([saved.id]);
   });
 
   it("preserves explicitly admitted saves larger than the filesystem worker queue budget", async () => {
@@ -223,6 +231,7 @@ describe("read-owned media publication", () => {
       const saved = await withRead(() => (kind === "buffer" ? f.buffer() : f.saveSource(source)));
       expect(events).toEqual(["file", "directory"]);
       expect(await fs.readFile(saved.path)).toEqual(bytes);
+      expect((await fs.stat(saved.path)).nlink).toBe(1);
       expect(await f.entries()).toEqual([saved.id]);
     },
   );
