@@ -112,6 +112,7 @@ export {
   MAX_PLUGIN_STATE_BULK_DELETE_ENTRIES,
   pluginStateDeleteEntriesIfUnchanged,
   pluginStateDoctorEntriesInKeyRange,
+  pluginStateMoveEntriesForDoctor,
 } from "./plugin-state-store.sqlite.js";
 
 function createReadAvailabilityAssertion(

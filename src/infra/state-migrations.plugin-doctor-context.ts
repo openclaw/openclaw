@@ -33,6 +33,7 @@ import {
   importPluginStateEntriesForDoctor,
   pluginStateDeleteEntriesIfUnchanged,
   pluginStateDoctorEntriesInKeyRange,
+  pluginStateMoveEntriesForDoctor,
   type OpenKeyedStoreOptions,
 } from "../plugin-state/plugin-state-store.js";
 import { getPluginStateKysely } from "../plugin-state/plugin-state-store.kernel.js";
@@ -479,6 +480,16 @@ export function createPluginDoctorStateMigrationContext(params: {
         pluginId,
         namespace,
         entries,
+        env,
+        assertOwnedInTransaction: (database) => authority.assertOwnedInTransaction(database),
+      });
+    };
+    context.movePluginStateEntriesIfUnchanged = (namespace, moves) => {
+      authority.assertCurrent();
+      return pluginStateMoveEntriesForDoctor({
+        pluginId,
+        namespace,
+        moves,
         env,
         assertOwnedInTransaction: (database) => authority.assertOwnedInTransaction(database),
       });

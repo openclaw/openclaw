@@ -70,9 +70,19 @@ function readBindingCandidate(row: BindingRow, prefix: (typeof KEY_PREFIXES)[num
   return { row, agentId, sessionId, stable };
 }
 
+type BindingRekey = {
+  entry: BindingRow;
+  key: string;
+};
+
+type BindingPlan = {
+  remove: BindingRow[];
+  rekey: BindingRekey[];
+};
+
 async function* iterateOrphanBindingPages({
   context,
-}: MigrationParams): AsyncGenerator<BindingRow[]> {
+}: MigrationParams): AsyncGenerator<BindingPlan> {
   const readPage = context.readPluginStateEntriesInKeyRange;
   const readEvidence = context.readSessionIdentityEvidenceBatch;
   if (!readPage || !readEvidence) {
@@ -80,6 +90,7 @@ async function* iterateOrphanBindingPages({
   }
   for (const prefix of KEY_PREFIXES) {
     let after: string | undefined;
+    const rekeyed = new Set<string>();
     while (true) {
       const rows = readPage(CODEX_APP_SERVER_BINDING_NAMESPACE, {
         prefix,
@@ -107,24 +118,40 @@ async function* iterateOrphanBindingPages({
             owner,
           ]),
         );
-        const stale = candidates
-          .filter(({ row, agentId, sessionId, stable }) => {
-            const owner = evidence.get(`${agentId}\0${sessionId}`);
-            if (!owner || owner.state === "unknown") {
-              return false;
-            }
-            if (owner.state !== "current") {
-              return true;
-            }
-            if (!stable) {
-              return false;
-            }
-            const digest = createHash("sha256").update(owner.sessionKey).digest("base64url");
-            return row.key !== `session-key:${agentId}:${digest}`;
-          })
-          .map(({ row }) => row);
-        if (stale.length > 0) {
-          yield stale;
+        const remove: BindingRow[] = [];
+        const rekey: BindingPlan["rekey"] = [];
+        for (const { row, agentId, sessionId, stable } of candidates) {
+          const owner = evidence.get(`${agentId}\0${sessionId}`);
+          if (!owner || owner.state === "unknown") {
+            continue;
+          }
+          if (owner.state !== "current") {
+            remove.push(row);
+            continue;
+          }
+          if (!stable) {
+            continue;
+          }
+          const digest = createHash("sha256").update(owner.sessionKey).digest("base64url");
+          const targetKey = `session-key:${agentId}:${digest}`;
+          if (row.key === targetKey) {
+            continue;
+          }
+          // A recovered session keeps the same session ID under a new key. Move the
+          // stored link to that key so the runtime binding lookup finds it again.
+          const [target] = readPage(CODEX_APP_SERVER_BINDING_NAMESPACE, {
+            prefix: targetKey,
+            limit: 1,
+          });
+          if (target?.key === targetKey || rekeyed.has(targetKey)) {
+            // Never overwrite a row that already owns the recovered key.
+            continue;
+          }
+          rekeyed.add(targetKey);
+          rekey.push({ entry: row, key: targetKey });
+        }
+        if (remove.length > 0 || rekey.length > 0) {
+          yield { remove, rekey };
         }
       }
       if (rows.length < PAGE_SIZE) {
@@ -142,14 +169,24 @@ export const codexOrphanedSessionBindingMigration: PluginDoctorStateMigration = 
   phase: "after-session-repair",
   collectBackupResources: () => [],
   async detectLegacyState(params) {
-    for await (const _ of iterateOrphanBindingPages(params)) {
-      return { preview: ["- Codex app-server bindings: remove orphaned session ownership"] };
+    for await (const plan of iterateOrphanBindingPages(params)) {
+      const preview: string[] = [];
+      if (plan.rekey.length > 0) {
+        preview.push(
+          "- Codex app-server bindings: restore session ownership under recovered session keys",
+        );
+      }
+      if (plan.remove.length > 0) {
+        preview.push("- Codex app-server bindings: remove orphaned session ownership");
+      }
+      return { preview };
     }
     return null;
   },
   async migrateLegacyState(params) {
     const remove = params.context.deletePluginStateEntriesIfUnchanged;
-    if (!remove) {
+    const move = params.context.movePluginStateEntriesIfUnchanged;
+    if (!remove || !move) {
       return {
         changes: [],
         warnings: ["Codex session binding repair requires locked SQLite maintenance ownership"],
@@ -157,14 +194,33 @@ export const codexOrphanedSessionBindingMigration: PluginDoctorStateMigration = 
     }
     let deleted = 0;
     let changed = 0;
-    for await (const rows of iterateOrphanBindingPages(params)) {
-      const result = remove(CODEX_APP_SERVER_BINDING_NAMESPACE, rows);
-      deleted += result.deleted;
-      changed += result.changed;
+    let restored = 0;
+    for await (const plan of iterateOrphanBindingPages(params)) {
+      const rekeyed = new Set(plan.rekey.map((item) => item.entry.key));
+      const removals = plan.remove.filter((row) => !rekeyed.has(row.key));
+      if (plan.rekey.length > 0) {
+        const result = move(
+          CODEX_APP_SERVER_BINDING_NAMESPACE,
+          plan.rekey.map((item) => ({ source: item.entry, targetKey: item.key })),
+        );
+        restored += result.moved;
+        changed += result.changed;
+      }
+      if (removals.length > 0) {
+        const result = remove(CODEX_APP_SERVER_BINDING_NAMESPACE, removals);
+        deleted += result.deleted;
+        changed += result.changed;
+      }
     }
     return {
-      changes:
-        deleted > 0 ? [`Removed ${deleted} orphaned Codex app-server session binding(s)`] : [],
+      changes: [
+        ...(restored > 0
+          ? [
+              `Restored ${restored} Codex app-server session binding(s) under recovered session keys`,
+            ]
+          : []),
+        ...(deleted > 0 ? [`Removed ${deleted} orphaned Codex app-server session binding(s)`] : []),
+      ],
       warnings:
         changed > 0
           ? [`Preserved ${changed} Codex app-server session binding(s) changed during repair`]

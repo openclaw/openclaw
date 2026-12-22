@@ -81,6 +81,10 @@ export type PluginDoctorStateMigrationContext = {
     namespace: string,
     entries: readonly PluginDoctorRawStateEntry[],
   ) => { deleted: number; changed: number };
+  movePluginStateEntriesIfUnchanged?: (
+    namespace: string,
+    moves: readonly { source: PluginDoctorRawStateEntry; targetKey: string }[],
+  ) => { moved: number; changed: number };
   repairPluginStateEntries?: (
     namespace: string,
     replacements: readonly { entry: PluginDoctorRawStateEntry; value: unknown }[],

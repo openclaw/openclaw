@@ -443,6 +443,121 @@ export function pluginStateDeleteEntriesIfUnchanged(params: {
   );
 }
 
+export function pluginStateMoveEntriesForDoctor(params: {
+  pluginId: string;
+  namespace: string;
+  moves: readonly { source: PluginDoctorRawStateEntry; targetKey: string }[];
+  assertOwnedInTransaction: (database: EngineConnection) => void;
+  env?: NodeJS.ProcessEnv;
+}): { moved: number; changed: number } {
+  if (params.moves.length > MAX_PLUGIN_STATE_BULK_DELETE_ENTRIES) {
+    throw new RangeError(
+      `Plugin state bulk moves cannot exceed ${MAX_PLUGIN_STATE_BULK_DELETE_ENTRIES} entries.`,
+    );
+  }
+  if (params.moves.length === 0) {
+    return { moved: 0, changed: 0 };
+  }
+  const sourceKeys = params.moves.map(({ source }) => source.key);
+  const targetKeys = params.moves.map(({ targetKey }) => targetKey);
+  if (
+    new Set(sourceKeys).size !== sourceKeys.length ||
+    new Set(targetKeys).size !== targetKeys.length ||
+    targetKeys.some((key) => sourceKeys.includes(key))
+  ) {
+    throw new RangeError("Plugin state bulk moves require distinct source and target keys.");
+  }
+  for (const { targetKey } of params.moves) {
+    assertPluginStateKey(true, targetKey, "register");
+  }
+  invalidatePluginStateMutation(params);
+  return runWriteTransaction(
+    "register",
+    ({ db }) => {
+      params.assertOwnedInTransaction(db);
+      const now = Date.now();
+      let moved = 0;
+      let changed = 0;
+      const kysely = getPluginStateKysely(db);
+      for (const { source, targetKey } of params.moves) {
+        const { value: _value, ...observed } = source;
+        const existing = executeSqliteQuerySync(
+          db,
+          kysely
+            .selectFrom("plugin_state_entries")
+            .select("entry_key")
+            .where((eb) => observedPluginStateRow(eb, params, observed))
+            .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", now)])),
+        ).rows.length;
+        if (existing === 0) {
+          changed += 1;
+          continue;
+        }
+        const inserted = executeSqliteQuerySync(
+          db,
+          kysely
+            .insertInto("plugin_state_entries")
+            .columns([
+              "plugin_id",
+              "namespace",
+              "entry_key",
+              "value_json",
+              "created_at",
+              "expires_at",
+            ])
+            .expression(
+              kysely
+                .selectFrom("plugin_state_entries")
+                .select((eb) => [
+                  eb.val(params.pluginId).as("plugin_id"),
+                  eb.val(params.namespace).as("namespace"),
+                  eb.val(targetKey).as("entry_key"),
+                  "value_json",
+                  "created_at",
+                  "expires_at",
+                ])
+                .where((eb) => observedPluginStateRow(eb, params, observed)),
+            )
+            .onConflict((conflict) =>
+              conflict
+                .columns(["plugin_id", "namespace", "entry_key"])
+                .doUpdateSet({
+                  value_json: (eb) => eb.ref("excluded.value_json"),
+                  created_at: (eb) => eb.ref("excluded.created_at"),
+                  expires_at: (eb) => eb.ref("excluded.expires_at"),
+                })
+                .where("plugin_state_entries.expires_at", "<=", now),
+            )
+            .returningAll(),
+        );
+        if (inserted.rows.length === 0) {
+          changed += 1;
+          continue;
+        }
+        for (const row of inserted.rows) {
+          pluginStatePublication.stagePostimage(db, row);
+        }
+        const deleted = executeSqliteQuerySync(
+          db,
+          kysely
+            .deleteFrom("plugin_state_entries")
+            .where((eb) => observedPluginStateRow(eb, params, observed))
+            .returning(["plugin_id", "namespace", "entry_key"]),
+        );
+        pluginStatePublication.stageDeletions(db, deleted.rows);
+        if (deleted.rows.length === 0) {
+          changed += 1;
+          continue;
+        }
+        moved += deleted.rows.length;
+      }
+      params.assertOwnedInTransaction(db);
+      return { moved, changed };
+    },
+    envOptions(params.env),
+  );
+}
+
 export function pluginStateDoctorEntriesInKeyRange(params: {
   pluginId: string;
   namespace: string;
