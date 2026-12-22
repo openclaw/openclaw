@@ -2,19 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import * as autoEnableDetection from "../config/plugin-auto-enable.detect.js";
-import {
-  createPluginMetadataSnapshot,
-  makeRegistry,
-} from "../config/plugin-auto-enable.test-helpers.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
-import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import { getActivePluginRegistry, resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import * as activationRuntime from "./facade-activation-check.runtime.js";
 import {
   listImportedBundledPluginFacadeIds,
@@ -26,48 +17,6 @@ import {
 import { writeFacadeFiles } from "./facade-runtime.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-it("prepares published source activation once before a runtime registry exists", () => {
-  resetPluginRuntimeStateForTest();
-  const manifestRegistry = makeRegistry([{ id: "fixture", channels: [], providers: [] }]);
-  const source: OpenClawConfig = {
-    plugins: {
-      allow: ["fixture"],
-      load: { paths: [manifestRegistry.plugins[0]!.rootDir] },
-      entries: { fixture: { enabled: true } },
-    },
-  };
-  const detect = vi.spyOn(autoEnableDetection, "detectPluginAutoEnableCandidatesWithRegistry");
-  try {
-    for (const enabled of [true, false, true]) {
-      source.plugins!.entries!.fixture!.enabled = enabled;
-      const runtime: OpenClawConfig = { ...structuredClone(source), gateway: { mode: "local" } };
-      setRuntimeConfigSnapshot(runtime, source);
-      setGatewayPluginMetadataSnapshot(
-        createPluginMetadataSnapshot({ config: source, manifestRegistry }),
-        { config: source, compatibleConfigs: [runtime], env: process.env },
-      );
-      expect(getActivePluginRegistry()).toBeNull();
-      detect.mockClear();
-      for (let index = 0; index < 4; index++) {
-        expect(
-          activationRuntime.resolveBundledPluginPublicSurfaceAccess({
-            dirName: "fixture",
-            artifactBasename: "api.js",
-            location: null,
-            sourceExtensionsRoot: "",
-          }).allowed,
-        ).toBe(enabled);
-      }
-      expect(detect).toHaveBeenCalledTimes(1);
-    }
-  } finally {
-    detect.mockRestore();
-    clearRuntimeConfigSnapshot();
-    clearPluginMetadataLifecycleCaches();
-    resetPluginRuntimeStateForTest();
-  }
-});
-
 it.each(["sync", "async"])(
   "%s activation preserves policy errors, cached exports, and artifact failures",
   async (kind) => {

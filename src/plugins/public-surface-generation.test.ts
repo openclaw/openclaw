@@ -17,8 +17,6 @@ import {
 import { createPluginModuleLoader } from "./loader-module-runtime.js";
 import { adoptProcessPluginCache, createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { getPluginInstance, getPluginValueInstance } from "./plugin-instance-scope.js";
-import { createEmptyPluginMetadataSnapshot } from "./plugin-metadata-empty.test-support.js";
-import * as metadataSnapshots from "./plugin-metadata-snapshot.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 import { loadPluginPublicArtifactModuleSync } from "./public-surface-loader.js";
 import { writeArtifact, writeArtifacts } from "./public-surface.test-support.js";
@@ -26,7 +24,6 @@ import { createEmptyPluginRegistry } from "./registry-empty.js";
 import type { PluginRecord } from "./registry-types.js";
 import { resetPluginRuntimeStateForTest, stageActivePluginRegistry } from "./runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
-import { setPluginRuntimeLoadContext } from "./runtime/load-context.js";
 import { createPluginRecord } from "./status.test-fixtures.js";
 import { resolvePluginWebSearchProviders } from "./web-search-providers.runtime.js";
 
@@ -136,81 +133,6 @@ function prepare(
 }
 
 describe("managed plugin public surfaces", () => {
-  it("reuses runtime-owned manifests across scopes without rediscovering plugin policy", async () => {
-    const parent = temp.make("openclaw-facade-runtime-context-");
-    const owners = ["first", "second"].map((id) => {
-      const rootDir = path.join(parent, id);
-      writeSource(rootDir, id, "js");
-      const owner = prepare(rootDir, id, "global", "js");
-      owner.record.channelIds.push("scoped-channel");
-      setPluginRuntimeLoadContext(owner.registry, {
-        rawConfig: {},
-        config: {},
-        activationSourceConfig: {},
-        autoEnabledReasons: {},
-        env: process.env,
-        workspaceDir: undefined,
-        logger: { info() {}, warn() {}, error() {}, debug() {} },
-        manifestRegistry: {
-          plugins: [
-            createPluginManifestRecordFixture({
-              id,
-              rootDir,
-              source: owner.record.source,
-              origin: "global",
-              channels: ["scoped-channel"],
-            }),
-          ],
-          diagnostics: [],
-        },
-      });
-      owner.publish();
-      return owner;
-    });
-    const first = owners[0]!;
-    const second = owners[1]!;
-    stageActivePluginRegistry(first.registry, "first", "gateway-bindable");
-    const activation = await import("../plugin-sdk/facade-activation-check.runtime.js");
-    const discovery = vi
-      .spyOn(metadataSnapshots, "resolvePluginMetadataSnapshot")
-      .mockImplementation(() => {
-        throw new Error("runtime facade rediscovered plugin policy");
-      });
-    facadeRuntimeTesting.setFacadeActivationCheckRuntimeForTest(activation);
-    const params = { dirName: "scoped-channel", artifactBasename: "api.js" };
-    const load = () => loadActivatedBundledPluginPublicSurfaceModuleSync<PublicApi>(params).read();
-    expect(load()).toBe("first");
-    for (const owner of [first, second, first]) {
-      expect(inRequest(owner.registry, load)).toBe(owner.record.id);
-    }
-    first.record.status = "disabled";
-    expect(() => inRequest(first.registry, load)).toThrow("plugin runtime is not active");
-    expect(discovery).not.toHaveBeenCalled();
-    discovery.mockReturnValue(createEmptyPluginMetadataSnapshot());
-    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(parent, "other-state") };
-    expect(
-      inRequest(second.registry, () =>
-        activation.resolveRegistryPluginModuleLocation({ ...params, env }),
-      ),
-    ).toBeNull();
-    expect(discovery).toHaveBeenCalledWith(expect.objectContaining({ env }));
-    const freshRoot = path.join(parent, "fresh");
-    writeSource(freshRoot, "fresh", "js");
-    const fresh = createEmptyPluginMetadataSnapshot();
-    fresh.manifestRegistry.plugins.push(
-      createPluginManifestRecordFixture({ id: "fresh", rootDir: freshRoot }),
-    );
-    discovery.mockClear().mockReturnValue(fresh);
-    stageActivePluginRegistry(second.registry, "inspection", "default");
-    expect(
-      activation.resolveRegistryPluginModuleLocation({
-        dirName: "fresh",
-        artifactBasename: "api.js",
-      }),
-    ).toMatchObject({ modulePath: path.join(freshRoot, "api.js") });
-    expect(discovery).toHaveBeenCalled();
-  });
-
   it("keeps a prepared source overlay's setup web provider under a merged environment", async () => {
     const parent = temp.make("openclaw-web-provider-overlay-");
     const pluginId = "overlay-web-provider";

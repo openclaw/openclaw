@@ -13,8 +13,8 @@ import {
 import { isHistoricalSessionSqliteMigrationIssue } from "../infra/session-sqlite-migration-issues.js";
 import {
   listSessionSqliteMigrationManifestPaths,
-  readSessionSqliteMigrationManifestStatus,
-  type SessionSqliteMigrationTargetStatus,
+  readSessionSqliteMigrationManifest,
+  type SessionSqliteMigrationTargetManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
 import { countTranscriptEventsForPath } from "../infra/session-sqlite-migration-readers.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
@@ -32,7 +32,7 @@ const TRANSCRIPT_FINDINGS = new Map([
 ]);
 
 function currentMigrationIssues(
-  target: SessionSqliteMigrationTargetStatus,
+  target: SessionSqliteMigrationTargetManifest,
   env: NodeJS.ProcessEnv,
 ) {
   if (!target.issues.some((issue) => TRANSCRIPT_FINDINGS.has(issue.code))) {
@@ -183,7 +183,7 @@ export function readSessionSqliteMigrationStatus(env = process.env) {
   const historicalNotices: string[] = [];
   const seen = new Set<string>();
   for (const manifestPath of listSessionSqliteMigrationManifestPaths(env)) {
-    const manifest = readSessionSqliteMigrationManifestStatus(manifestPath);
+    const manifest = readSessionSqliteMigrationManifest(manifestPath);
     if (!manifest?.completedAt) {
       continue;
     }

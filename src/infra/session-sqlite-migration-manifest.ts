@@ -30,10 +30,6 @@ export type SessionSqliteMigrationTargetInput = {
 };
 
 export type SessionSqliteMigrationTargetManifest = z.infer<typeof MigrationTargetSchema>;
-export type SessionSqliteMigrationTargetStatus = Pick<
-  SessionSqliteMigrationTargetManifest,
-  "agentId" | "storePath" | "sqlitePath" | "issues" | "validationBeforeArchive"
->;
 export type SessionSqliteMigrationGithubIssue = z.infer<typeof MigrationGithubIssueSchema>;
 export type SessionSqliteMigrationManifest = z.infer<typeof MigrationManifestSchema>;
 
@@ -94,51 +90,69 @@ const MigrationGithubIssueSchema = z.object({
   status: z.literal("attempted"),
   title: z.string().min(1).max(512),
 });
-const MigrationTargetFieldsSchema = z.object({
-  agentId: z.string().min(1),
-  databaseIdentity: z
-    .object({
-      dev: z.string(),
-      ino: z.string(),
-      sha256: z
-        .string()
-        .regex(/^[a-f0-9]{64}$/u)
-        .optional(),
-    })
-    .optional(),
-  completedMoves: z.array(MigrationMoveSchema),
-  issues: z.array(MigrationIssueSchema),
-  plannedMoves: z.array(MigrationMoveSchema),
-  sqlitePath: AbsolutePathSchema,
-  storePath: AbsolutePathSchema,
-  validationBeforeArchive: z.enum(["not_run", "passed", "failed"]),
-});
-type MigrationMoveListKey = "plannedMoves" | "completedMoves";
-type MigrationMoveCollection = {
-  sourceDirectories: Set<string>;
-  storePaths: Set<string>;
-  databaseBackups: Set<boolean>;
-  dependencyDirectories: Set<string>;
-  issues: Set<string>;
-};
-type MigrationMoveValidation = {
-  keys: Map<string, MigrationMoveListKey | "both">;
-  plannedMoves?: MigrationMoveCollection;
-  completedMoves?: MigrationMoveCollection;
-};
-const MigrationTargetSchema = MigrationTargetFieldsSchema.superRefine((target, context) => {
-  const validation = createMigrationMoveValidation();
-  for (const listKey of ["plannedMoves", "completedMoves"] as const) {
-    beginMigrationMoveCollection(validation, listKey);
-    for (const move of target[listKey]) {
-      appendMigrationMoveValidation(validation, listKey, move);
+const MigrationTargetSchema = z
+  .object({
+    agentId: z.string().min(1),
+    databaseIdentity: z
+      .object({
+        dev: z.string(),
+        ino: z.string(),
+        sha256: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional(),
+      })
+      .optional(),
+    completedMoves: z.array(MigrationMoveSchema),
+    issues: z.array(MigrationIssueSchema),
+    plannedMoves: z.array(MigrationMoveSchema),
+    sqlitePath: AbsolutePathSchema,
+    storePath: AbsolutePathSchema,
+    validationBeforeArchive: z.enum(["not_run", "passed", "failed"]),
+  })
+  .superRefine((target, context) => {
+    if (
+      (target.databaseIdentity && target.storePath !== target.sqlitePath) ||
+      [...target.plannedMoves, ...target.completedMoves].some(
+        (move) => (move.kind === "database-backup") !== Boolean(target.databaseIdentity),
+      )
+    ) {
+      context.addIssue({ code: "custom", message: "invalid database backup target" });
     }
-  }
-  for (const message of migrationMoveValidationIssues(target, validation)) {
-    context.addIssue({ code: "custom", message });
-  }
-});
-
+    const plannedMoveKeys = new Set<string>();
+    for (const move of target.plannedMoves) {
+      if (!isRestoreMoveWithinTarget(move, target)) {
+        context.addIssue({ code: "custom", message: "restore move is outside target paths" });
+      }
+      if (
+        move.artifact?.dependencies.some(
+          (source) => path.dirname(source) !== path.dirname(target.storePath),
+        )
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: "artifact dependency is outside its source boundary",
+        });
+      }
+      const moveKey = migrationMoveKey(move);
+      if (plannedMoveKeys.has(moveKey)) {
+        context.addIssue({ code: "custom", message: "duplicate planned restore move" });
+      }
+      plannedMoveKeys.add(moveKey);
+    }
+    const completedMoveKeys = new Set<string>();
+    for (const move of target.completedMoves) {
+      const moveKey = migrationMoveKey(move);
+      if (
+        !isRestoreMoveWithinTarget(move, target) ||
+        !plannedMoveKeys.has(moveKey) ||
+        completedMoveKeys.has(moveKey)
+      ) {
+        context.addIssue({ code: "custom", message: "invalid completed restore move" });
+      }
+      completedMoveKeys.add(moveKey);
+    }
+  });
 const MigrationManifestSchema = z
   .object({
     completedAt: z.string().optional(),
@@ -459,277 +473,49 @@ export function readSessionSqliteMigrationManifest(
 ): SessionSqliteMigrationManifest | undefined {
   try {
     const parsed = readSessionSqliteMigrationJson(manifestPath);
-    return parseSessionSqliteMigrationManifest(parsed);
+    const result = MigrationManifestSchema.safeParse(parsed);
+    if (!result.success) {
+      return undefined;
+    }
+    if (result.data.manifestVersion === 1) {
+      if (hasUnsupportedV1DirectorySymlink(result.data)) {
+        return undefined;
+      }
+      const normalized = {
+        ...result.data,
+        targets: result.data.targets.map(normalizeMigrationTargetManifest),
+      };
+      const normalizedResult = MigrationManifestSchema.safeParse(normalized);
+      return normalizedResult.success ? normalizedResult.data : undefined;
+    }
+    return result.data;
   } catch {
     return undefined;
   }
-}
-
-function parseSessionSqliteMigrationManifest(
-  parsed: unknown,
-): SessionSqliteMigrationManifest | undefined {
-  const result = MigrationManifestSchema.safeParse(parsed);
-  if (!result.success) {
-    return undefined;
-  }
-  if (result.data.manifestVersion === 1) {
-    if (hasUnsupportedV1DirectorySymlink(result.data)) {
-      return undefined;
-    }
-    const normalized = {
-      ...result.data,
-      targets: result.data.targets.map(normalizeMigrationTargetManifest),
-    };
-    const normalizedResult = MigrationManifestSchema.safeParse(normalized);
-    return normalizedResult.success ? normalizedResult.data : undefined;
-  }
-  return result.data;
-}
-
-export function readSessionSqliteMigrationManifestStatus(manifestPath: string):
-  | (Pick<SessionSqliteMigrationManifest, "completedAt" | "failedAt"> & {
-      targets: SessionSqliteMigrationTargetStatus[];
-    })
-  | undefined {
-  try {
-    let manifestVersion: unknown;
-    let projectedMoves = false;
-    const validations = new Map<number, MigrationMoveValidation>();
-    const targetValidation = (index: number) => {
-      let validation = validations.get(index);
-      if (!validation) {
-        validation = createMigrationMoveValidation();
-        validations.set(index, validation);
-      }
-      return validation;
-    };
-    const parsed = readSessionSqliteMigrationJson(manifestPath, (valuePath, value) => {
-      if (valuePath.length === 1 && valuePath[0] === "manifestVersion") {
-        manifestVersion = value;
-      }
-      if (manifestVersion === 1) {
-        return value;
-      }
-      if (
-        valuePath[0] === "targets" &&
-        typeof valuePath[1] === "number" &&
-        (valuePath[2] === "plannedMoves" || valuePath[2] === "completedMoves")
-      ) {
-        const listKey = valuePath[2];
-        if (valuePath.length === 4 && typeof valuePath[3] === "number") {
-          projectedMoves = true;
-          const validation = targetValidation(valuePath[1]);
-          if (valuePath[3] === 0) {
-            beginMigrationMoveCollection(validation, listKey);
-          }
-          const move = MigrationMoveSchema.safeParse(value);
-          if (move.success) {
-            appendMigrationMoveValidation(validation, listKey, move.data);
-          } else {
-            (validation[listKey] ?? beginMigrationMoveCollection(validation, listKey)).issues.add(
-              "invalid restore move",
-            );
-          }
-          return null;
-        }
-        if (valuePath.length === 3 && Array.isArray(value)) {
-          if (value.length === 0) {
-            beginMigrationMoveCollection(targetValidation(valuePath[1]), listKey);
-          }
-          return [];
-        }
-      }
-      if (
-        valuePath.length === 2 &&
-        valuePath[0] === "targets" &&
-        typeof valuePath[1] === "number"
-      ) {
-        const validation = targetValidation(valuePath[1]);
-        validations.delete(valuePath[1]);
-        const target = MigrationTargetFieldsSchema.safeParse(value);
-        return target.success && migrationMoveValidationIssues(target.data, validation).length === 0
-          ? target.data
-          : undefined;
-      }
-      return value;
-    });
-    const manifest =
-      manifestVersion === 1 && projectedMoves
-        ? readSessionSqliteMigrationManifest(manifestPath)
-        : parseSessionSqliteMigrationManifest(parsed);
-    if (!manifest) {
-      return undefined;
-    }
-    return {
-      completedAt: manifest.completedAt,
-      failedAt: manifest.failedAt,
-      targets: manifest.targets.map(
-        ({ agentId, storePath, sqlitePath, issues, validationBeforeArchive }) => ({
-          agentId,
-          storePath,
-          sqlitePath,
-          issues,
-          validationBeforeArchive,
-        }),
-      ),
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function createMigrationMoveValidation(): MigrationMoveValidation {
-  return { keys: new Map<string, MigrationMoveListKey | "both">() };
-}
-
-function beginMigrationMoveCollection(
-  validation: MigrationMoveValidation,
-  listKey: MigrationMoveListKey,
-): MigrationMoveCollection {
-  if (validation[listKey]) {
-    for (const [key, presence] of validation.keys) {
-      if (presence === listKey) {
-        validation.keys.delete(key);
-      } else if (presence === "both") {
-        validation.keys.set(key, listKey === "plannedMoves" ? "completedMoves" : "plannedMoves");
-      }
-    }
-  }
-  const collection: MigrationMoveCollection = {
-    sourceDirectories: new Set<string>(),
-    storePaths: new Set<string>(),
-    databaseBackups: new Set<boolean>(),
-    dependencyDirectories: new Set<string>(),
-    issues: new Set<string>(),
-  };
-  validation[listKey] = collection;
-  return collection;
-}
-
-function appendMigrationMoveValidation(
-  validation: MigrationMoveValidation,
-  listKey: MigrationMoveListKey,
-  move: SessionSqliteMigrationMove,
-): void {
-  const collection = validation[listKey] ?? beginMigrationMoveCollection(validation, listKey);
-  const boundary = migrationMoveBoundary(move);
-  if (!boundary) {
-    collection.issues.add(
-      listKey === "plannedMoves"
-        ? "restore move is outside target paths"
-        : "invalid completed restore move",
-    );
-  } else {
-    collection.sourceDirectories.add(boundary.sourceDirectory);
-    if (boundary.storePath) {
-      collection.storePaths.add(boundary.storePath);
-    }
-  }
-  collection.databaseBackups.add(move.kind === "database-backup");
-  if (listKey === "plannedMoves") {
-    for (const source of move.artifact?.dependencies ?? []) {
-      collection.dependencyDirectories.add(path.dirname(source));
-    }
-  }
-  const key = migrationMoveKey(move);
-  const presence = validation.keys.get(key);
-  if (presence === listKey || presence === "both") {
-    collection.issues.add(
-      listKey === "plannedMoves"
-        ? "duplicate planned restore move"
-        : "invalid completed restore move",
-    );
-  } else {
-    validation.keys.set(key, presence ? "both" : listKey);
-  }
-}
-
-function migrationMoveValidationIssues(
-  target: Pick<
-    z.infer<typeof MigrationTargetFieldsSchema>,
-    "storePath" | "sqlitePath" | "databaseIdentity"
-  >,
-  validation: MigrationMoveValidation,
-): string[] {
-  const issues = new Set<string>();
-  const sourceDirectory = path.dirname(target.storePath);
-  if (target.databaseIdentity && target.storePath !== target.sqlitePath) {
-    issues.add("invalid database backup target");
-  }
-  for (const listKey of ["plannedMoves", "completedMoves"] as const) {
-    const collection = validation[listKey];
-    if (!collection) {
-      continue;
-    }
-    for (const message of collection.issues) {
-      issues.add(message);
-    }
-    for (const databaseBackup of collection.databaseBackups) {
-      if (databaseBackup !== Boolean(target.databaseIdentity)) {
-        issues.add("invalid database backup target");
-      }
-    }
-    const invalidBoundary =
-      [...collection.sourceDirectories].some((directory) => directory !== sourceDirectory) ||
-      [...collection.storePaths].some((storePath) => storePath !== target.storePath);
-    if (invalidBoundary) {
-      issues.add(
-        listKey === "plannedMoves"
-          ? "restore move is outside target paths"
-          : "invalid completed restore move",
-      );
-    }
-    if ([...collection.dependencyDirectories].some((directory) => directory !== sourceDirectory)) {
-      issues.add("artifact dependency is outside its source boundary");
-    }
-  }
-  for (const presence of validation.keys.values()) {
-    if (presence === "completedMoves") {
-      issues.add("invalid completed restore move");
-      break;
-    }
-  }
-  return [...issues];
-}
-
-function migrationMoveBoundary(
-  move: SessionSqliteMigrationMove,
-): { sourceDirectory: string; storePath?: string } | undefined {
-  const sourcePath = path.resolve(move.sourcePath);
-  const archivePath = path.resolve(move.archivePath);
-  if (sourcePath === archivePath) {
-    return undefined;
-  }
-  const sourceDirectory = path.dirname(sourcePath);
-  if (move.kind === "database-backup") {
-    const format = classifyDoctorMigrationBackupPath(sourcePath, archivePath);
-    return format === "full" || format === "scoped"
-      ? { sourceDirectory, storePath: sourcePath }
-      : undefined;
-  }
-  const archiveDir = path.join(path.dirname(sourceDirectory), "session-sqlite-import-archive");
-  if (path.dirname(archivePath) !== archiveDir) {
-    return undefined;
-  }
-  return {
-    sourceDirectory,
-    ...(move.kind === "legacy-store" ? { storePath: sourcePath } : {}),
-  };
 }
 
 function isRestoreMoveWithinTarget(
   move: SessionSqliteMigrationMove,
   target: Pick<SessionSqliteMigrationTargetInput, "storePath">,
 ): boolean {
-  const boundary = migrationMoveBoundary(move);
-  if (!boundary) {
+  const sourcePath = path.resolve(move.sourcePath);
+  const archivePath = path.resolve(move.archivePath);
+  if (sourcePath === archivePath) {
     return false;
   }
   const storePath = path.resolve(target.storePath);
-  return (
-    path.dirname(storePath) === boundary.sourceDirectory &&
-    (boundary.storePath === undefined || boundary.storePath === storePath)
-  );
+  if (move.kind === "database-backup") {
+    const format = classifyDoctorMigrationBackupPath(sourcePath, archivePath);
+    return sourcePath === storePath && (format === "full" || format === "scoped");
+  }
+  const sessionsDir = path.dirname(storePath);
+  const archiveDir = path.join(path.dirname(sessionsDir), "session-sqlite-import-archive");
+  if (path.dirname(archivePath) !== archiveDir) {
+    return false;
+  }
+  return move.kind === "legacy-store"
+    ? sourcePath === storePath
+    : path.dirname(sourcePath) === sessionsDir;
 }
 
 function normalizeMigrationTarget(
