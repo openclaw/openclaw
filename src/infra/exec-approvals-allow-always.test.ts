@@ -542,6 +542,29 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "keeps exact shell grants bound to the literal script and arguments",
+  async () => {
+    const f = systemShellFixture();
+    const shell = fs.realpathSync("/bin/sh");
+    for (const file of ["-x[1]", "-x1", "arg1", "job.sh"]) {
+      f.write(file);
+    }
+    for (const [stop, script, arg] of [
+      ["-", "-x[1]", "report"],
+      ["--", "job.sh", "arg[1]"],
+    ] as const) {
+      const argv = ["/bin/sh", stop, script, arg];
+      const grants = [{ pattern: shell, argPattern: f.hash(argv) }];
+      const command = argv.join(" ");
+      await f.reject(command, grants);
+      expect((await f.persist(command)).entries).toEqual([]);
+      await f.expectAllowed(`/bin/sh ${stop} '${script}' '${arg}'`, grants, true);
+      expect(await f.allowed(await f.analyze(argv), grants)).toBe(true);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "does not grant the source spelling of a partially quoted script",
   async () => {
     const f = systemShellFixture();

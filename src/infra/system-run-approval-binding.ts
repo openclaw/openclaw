@@ -356,7 +356,14 @@ async function prepareMutableFileBindingsForSegments(params: {
     const step = params.shellCommand === false ? undefined : resolveMutableShellStep(segment.argv);
     const shell = step && isPosixScriptShell(step.executable) ? step : undefined;
     const effectiveArgv = shell?.argv ?? unwrapSystemRunMutableFileOperandArgv(segment.argv);
-    if (step?.blockedCommand === "unbound" || (shell && !hasLiteralShellWords(segment, shell))) {
+    if (step?.blockedCommand === "unbound") {
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: approval cannot safely bind command dispatch. Retry the intended executable directly by absolute path with an explicit working directory. No approval request was created.",
+      };
+    }
+    if (shell && !hasLiteralShellWords(segment, shell)) {
       return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
     }
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;

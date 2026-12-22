@@ -587,7 +587,7 @@ describe("hardenApprovedExecutionPaths", () => {
     "allows command lookups without binding the named program as a script",
     async () => {
       const cwd = createFixtureDir("openclaw-command-lookup-");
-      for (const flag of ["-v", "-V"]) {
+      for (const flag of ["-v", "-V", "-p -v", "-pv", "-Vp"]) {
         const prepared = await shellPlan(`command ${flag} git`, cwd);
         requireSuccess(prepared);
         expect(prepared.plan.mutableFileOperand).toBeUndefined();
@@ -604,6 +604,7 @@ describe("hardenApprovedExecutionPaths", () => {
       for (const command of [
         "command /bin/sh - -x report",
         "command -p /bin/sh - -x report",
+        "command -p -- /bin/sh - -x -v",
         "! /bin/sh - -x report",
         "! ./job.sh",
         "exec /bin/sh - -x report",

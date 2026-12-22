@@ -154,12 +154,28 @@ export function unwrapSystemRunMutableFileOperandArgv(argv: string[]): string[] 
   return unwrapArgvForMutableOperand(argv).argv;
 }
 
+function isCommandLookup(argv: string[]): boolean {
+  if (argv[0] !== "command") {
+    return false;
+  }
+  let lookup = false;
+  for (const option of argv.slice(1)) {
+    if (option === "--" || !option.startsWith("-")) {
+      break;
+    }
+    if (!/^-[pvV]+$/u.test(option)) {
+      return false;
+    }
+    lookup ||= /[vV]/u.test(option);
+  }
+  return lookup;
+}
+
 export function resolveMutableShellStep(command: string[]) {
-  const { argv, policyArgv, blockedWrapper } = resolveExecWrapperTrustPlan(command);
+  const { policyArgv, blockedWrapper } = resolveExecWrapperTrustPlan(command);
   let blockedCommand: "lookup" | "unbound" | undefined;
   if (blockedWrapper === "command") {
-    blockedCommand =
-      command[0] === "command" && (argv[1] === "-v" || argv[1] === "-V") ? "lookup" : "unbound";
+    blockedCommand = isCommandLookup(command) ? "lookup" : "unbound";
   }
   const target = unwrapArgvForMutableOperand(policyArgv);
   const executable = normalizeExecutableToken(target.argv[0] ?? "");

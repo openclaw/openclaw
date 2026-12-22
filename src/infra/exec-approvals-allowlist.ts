@@ -752,7 +752,7 @@ async function evaluateAuthorizationPlan(params: {
     let match: ExecAllowlistEntry | null = null;
     let satisfiedBy: ExecSegmentSatisfiedBy = null;
     let segment = candidate.sourceSegment;
-    const context = index < trustedCount ? params.context : unbound;
+    let context = index < trustedCount ? params.context : unbound;
     const resolution = segment.resolution;
     if (
       resolution &&
@@ -767,7 +767,13 @@ async function evaluateAuthorizationPlan(params: {
         transportArgv: context.transportArgv,
         wrapperArgv: segment.wrapperArgv,
       });
-      shellLaunch.blocksScript ||= !hasLiteralShellWords(segment);
+      if (!hasLiteralShellWords(segment)) {
+        shellLaunch.blocksScript = true;
+        context = {
+          ...context,
+          allowlist: context.allowlist.filter((entry) => !entry.argPattern?.trim()),
+        };
+      }
       segment = { ...segment, resolution: { ...resolution, shellLaunch } };
       result.segments[index] = segment;
     }
