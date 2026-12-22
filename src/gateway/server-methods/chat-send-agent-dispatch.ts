@@ -370,6 +370,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         {
           ...titleScope,
           admittedSessionId: anchor.sessionId,
+          confirmedRecording: Boolean(message["__openclaw"]?.chatSendRuntime?.recordingRevision),
           storePath: anchor.storePath,
           request: { rawMessage, normalizedAttachments },
         },

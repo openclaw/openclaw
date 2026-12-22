@@ -419,7 +419,7 @@ While a session runs, a short status line appears as its headline and in session
 
 ### Titles
 
-New dashboard sessions get a title generated from the first message by the utility model. Click a title to rename it. The title can also name the branch of a new [managed worktree](/concepts/managed-worktrees).
+The utility model names chats from your first message. For a voice recording alone, it uses the first visible reply. Click to rename. Titles can name [worktree](/concepts/managed-worktrees) branches.
 
 ### Sidebar
 
