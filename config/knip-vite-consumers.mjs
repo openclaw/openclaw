@@ -82,7 +82,6 @@ function solidLazyConsumerEdges(files) {
     ) {
       return undefined;
     }
-    // Array positions belong to Promise.all, including holes and non-import prerequisites.
     const index = id.elements.indexOf(binding.identifier);
     return importTarget(call.node.arguments[0].elements[index], file);
   };
@@ -131,13 +130,67 @@ function solidLazyConsumerEdges(files) {
     const imported = modules.get(
       path.resolve(path.dirname(file), binding.path.parentPath.node.source.value),
     );
-    return loaders.get(imported?.scope.getBinding(binding.path.node.imported.name));
+    const name = binding.path.node.imported.name;
+    for (const statement of imported?.ast.program.body ?? []) {
+      if (
+        statement.type !== "ExportNamedDeclaration" ||
+        statement.source ||
+        statement.exportKind === "type"
+      ) {
+        continue;
+      }
+      if (statement.declaration?.type === "VariableDeclaration") {
+        for (const declaration of statement.declaration.declarations) {
+          if (declaration.id.type === "Identifier" && declaration.id.name === name) {
+            return loaders.get(imported.scope.getBinding(name));
+          }
+        }
+      }
+      for (const specifier of statement.specifiers) {
+        if (
+          specifier.type === "ExportSpecifier" &&
+          specifier.exportKind !== "type" &&
+          specifier.exported.type === "Identifier" &&
+          specifier.exported.name === name &&
+          specifier.local.type === "Identifier"
+        ) {
+          return loaders.get(imported.scope.getBinding(specifier.local.name));
+        }
+      }
+    }
+    return undefined;
   };
   const preloadTarget = (member, file) =>
     member.isMemberExpression({ computed: false }) &&
     member.get("property").isIdentifier({ name: "preload" })
       ? loaderTarget(member.get("object"), file)
       : undefined;
+  const memberRead = (member) => {
+    let target = member;
+    for (let parent = target.parentPath; parent; parent = target.parentPath) {
+      if (
+        (parent.isObjectProperty() &&
+          parent.parentPath.isObjectPattern() &&
+          target.key === "value") ||
+        parent.isObjectPattern() ||
+        parent.isArrayPattern() ||
+        (parent.isRestElement() && target.key === "argument") ||
+        (parent.isAssignmentPattern() && target.key === "left")
+      ) {
+        target = parent;
+        continue;
+      }
+      break;
+    }
+    const parent = target.parentPath;
+    if (parent?.isAssignmentExpression() && target.key === "left") {
+      return parent.node.operator !== "=";
+    }
+    if ((parent?.isForInStatement() || parent?.isForOfStatement()) && target.key === "left") {
+      return false;
+    }
+    return !parent?.isUnaryExpression({ operator: "delete" });
+  };
   const addMembers = (binding, target) => {
     if (!binding?.constant) {
       return;
@@ -148,8 +201,7 @@ function solidLazyConsumerEdges(files) {
         member.isMemberExpression({ computed: false }) &&
         member.node.object === reference.node &&
         member.get("property").isIdentifier() &&
-        !(member.parentPath.isAssignmentExpression({ operator: "=" }) && member.key === "left") &&
-        !member.parentPath.isUnaryExpression({ operator: "delete" })
+        memberRead(member)
       ) {
         add(target, member.node.property.name);
       }
@@ -162,16 +214,16 @@ function solidLazyConsumerEdges(files) {
           const factory = call.get("arguments.0");
           const target = factoryTarget(factory, file) ?? preloadTarget(factory, file);
           const options = call.node.arguments[1];
-          const selected =
-            options?.type === "ObjectExpression"
-              ? options.properties.find(
-                  (property) =>
-                    property.type === "ObjectProperty" &&
-                    !property.computed &&
-                    property.key.type === "Identifier" &&
-                    property.key.name === "export",
-                )
-              : undefined;
+          const properties = options?.type === "ObjectExpression" ? options.properties : [];
+          const selected = properties.every(
+            (property) => property.type === "ObjectProperty" && !property.computed,
+          )
+            ? properties.findLast(
+                (property) =>
+                  (property.key.type === "Identifier" && property.key.name === "export") ||
+                  (property.key.type === "StringLiteral" && property.key.value === "export"),
+              )
+            : undefined;
           if (selected?.value.type === "StringLiteral") {
             add(target, selected.value.value);
           }
@@ -293,9 +345,6 @@ export function compileViteConfigConsumers(source, filePath) {
       imports.push(`import { ${names.join(", ")} } from ${JSON.stringify(relative)};`);
     }
   }
-  // Solid selects exports by string and passes namespaces through shared preload
-  // functions. Keep the production-loader inventory while deriving named edges
-  // from those bindings, so removing a consumer removes its projected edge.
   const lazySources = new Map();
   for (const { dirent, relativePath } of listDirectoryTreeStrictSync("ui/src")) {
     if (!dirent.isFile() || !/\.tsx?$/u.test(relativePath) || /\.test\.tsx?$/u.test(relativePath)) {

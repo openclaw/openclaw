@@ -370,7 +370,8 @@ const SettingsSidebar = lazy(() => import("./settings-sidebar-shell.tsx"), {
 const Notice = lazy(() => import("./chat-read-aloud-status.tsx"), {
   export: "RecordingApiKeyNotice",
 });`,
-      "chat-message-bubble-view.test.tsx": `lazy(() => import("./test-only.tsx"), { export: "TestOnly" });`,
+      "chat-message-bubble-view.test.tsx": `import { lazy } from "solid-js";
+lazy(() => import("./test-only.tsx"), { export: "TestOnly" });`,
     };
     const dirs: Record<string, string> = {
       "settings-sidebar-lazy.tsx": path.resolve("ui/src/components"),
@@ -428,6 +429,12 @@ async function mutations() {
   const renderer = await Shared.preload();
   renderer.WriteOnly = replacement;
   renderer.Compound += 1;
+  ({ value: renderer.PatternWrite } = replacement);
+  [renderer.ArrayWrite] = values;
+  ({ nested: { value: renderer.DeepWrite } } = replacement);
+  ({ [renderer.ReadKey]: target } = replacement);
+  renderer[renderer.IndexRead] = replacement;
+  [renderer.DefaultWrite = renderer.DefaultRead] = values;
   delete renderer.Deleted;
   type Value = typeof renderer.TypeOnly;
 }
@@ -449,7 +456,16 @@ type Loader = typeof Shared;
       .mockImplementation(((file: string) => sources[path.basename(file)] ?? "") as never);
     const compile = () => knipConfig.compilers.mjs("", "config/knip-vite-consumers.mjs");
     const compiled = compile();
-    for (const name of ["View", "Pane", "createWork", "Identity", "Compound"]) {
+    for (const name of [
+      "View",
+      "Pane",
+      "createWork",
+      "Identity",
+      "Compound",
+      "ReadKey",
+      "IndexRead",
+      "DefaultRead",
+    ]) {
       expect(compiled).toContain(`import { ${name} as __solidLazy`);
     }
     expect(compiled).toContain('from "../ui/src/components/views.tsx";');
@@ -459,12 +475,43 @@ type Loader = typeof Shared;
       "CommentOnly",
       "unused.tsx",
       "WriteOnly",
+      "PatternWrite",
+      "ArrayWrite",
+      "DeepWrite",
+      "DefaultWrite",
       "Deleted",
       "TypeOnly",
       "Replaced",
       "FakeLazy",
     ]) {
       expect(compiled).not.toContain(name);
+    }
+    const aliasedSource =
+      sharedSource
+        .replaceAll("Renderer", "Current")
+        .replace("export const Current", "const Current") + "\nexport { Current as Renderer };";
+    for (const shadow of [
+      "",
+      'const Renderer = lazy(() => import("./old.tsx"), { export: "LocalOnly" });',
+    ]) {
+      read.mockImplementation(((file: string) =>
+        path.basename(file) === "shared.tsx"
+          ? aliasedSource + "\n" + shadow
+          : (sources[path.basename(file)] ?? "")) as never);
+      expect(compile()).toMatch(
+        /import \{ Identity as [^\n]+from "\.\.\/ui\/src\/components\/views\.tsx";/u,
+      );
+    }
+    for (const options of [
+      '{ export: "Stale", ...options }',
+      '{ export: "Stale", [key]: value }',
+      '{ export: "Stale", export: "View" }',
+    ]) {
+      read.mockImplementation(((file: string) =>
+        path.basename(file) === "shared.tsx"
+          ? sharedSource.replace('{ export: "View" }', options)
+          : (sources[path.basename(file)] ?? "")) as never);
+      expect(compile()).not.toContain("Stale as");
     }
     for (const source of [
       sharedSource.replace("async () =>", "async (Promise) =>"),
