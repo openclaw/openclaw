@@ -688,8 +688,8 @@ importers:
         specifier: 2.3.0
         version: 2.3.0
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
       acpx:
         specifier: 0.21.1
         version: 0.21.1
@@ -1021,8 +1021,8 @@ importers:
         specifier: 0.180.0
         version: 0.180.0
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
       acorn:
         specifier: 8.19.0
         version: 8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a)
@@ -1083,8 +1083,8 @@ importers:
   extensions/cua-computer:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
       '@trycua/cua-driver':
         specifier: 0.37.0
         version: 0.37.0
@@ -1349,8 +1349,8 @@ importers:
   extensions/file-transfer:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
       minimatch:
         specifier: 10.2.6
         version: 10.2.6
@@ -1559,8 +1559,8 @@ importers:
   extensions/knowledge:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
       dompurify:
         specifier: 3.4.17
         version: 3.4.17
@@ -1634,8 +1634,8 @@ importers:
   extensions/llama-cpp:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -1690,8 +1690,8 @@ importers:
         specifier: 18.9.0
         version: 18.9.0
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
       fake-indexeddb:
         specifier: 6.2.7
         version: 6.2.7
@@ -1871,8 +1871,8 @@ importers:
   extensions/migrate-claude:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -2166,8 +2166,8 @@ importers:
   extensions/openshell:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
       p-limit:
         specifier: 7.3.3
         version: 7.3.3
@@ -2247,8 +2247,8 @@ importers:
         specifier: 0.2.0
         version: 0.2.0(patch_hash=87093d75728e71110a39bd4729df86642a7974ebbbd2155fec2e074ce9a90f3d)
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
       json5:
         specifier: 2.2.3
         version: 2.2.3
@@ -2394,8 +2394,8 @@ importers:
   extensions/signal:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.29.1
+        version: 0.29.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -5182,12 +5182,6 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
-  '@openclaw/fs-safe-darwin-arm64@0.27.1':
-    resolution: {integrity: sha512-RXheLSPD8K0IiJ4p6KW8JVlrLd148OM84Z6wDerEmiF3/RbiiBUerNJ+LIzjyxDesZoCQIr8okq6zLdjSZkvdg==}
-    engines: {node: '>=22'}
-    cpu: [arm64]
-    os: [darwin]
-
   '@openclaw/fs-safe-darwin-arm64@0.29.1':
     resolution: {integrity: sha512-edPKuNmB2NUZLNrjo9gSkTaRV7YRoITuFxyBjIyNxrdFG+RIcMmYL5gbMgzxo9pm+glQqjy2adNh8UATtXdlIg==}
     engines: {node: '>=22'}
@@ -5196,12 +5190,6 @@ packages:
 
   '@openclaw/fs-safe-darwin-x64@0.26.15':
     resolution: {integrity: sha512-O6ZsGg/c7t1zZNSPoSbqRBKVXOGTLSQuM3vhn2ERSBR3qCXKC8VMfPKvtKbFf72TamIiAHa0mCx6gpEmEijaQg==}
-    engines: {node: '>=22'}
-    cpu: [x64]
-    os: [darwin]
-
-  '@openclaw/fs-safe-darwin-x64@0.27.1':
-    resolution: {integrity: sha512-2CfUUGJc4dwaTuvo4xiKq5zbF9p6p6Cp+zS+M0hTg2E8RLPH/i2+CtF1MOeeMY6q/7FlpS4AOBcf4NNQmLCZFA==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [darwin]
@@ -5218,12 +5206,6 @@ packages:
     cpu: [arm64]
     os: [freebsd]
 
-  '@openclaw/fs-safe-freebsd-arm64@0.27.1':
-    resolution: {integrity: sha512-CVaXcjZd7MAX6HxCeH8R7gybjjv/ZRtVKsMy+qYT9SlMzaQbWyWxQOotZVzuUbzooBUy+LxBFnSP0jq2aP42zg==}
-    engines: {node: '>=22'}
-    cpu: [arm64]
-    os: [freebsd]
-
   '@openclaw/fs-safe-freebsd-arm64@0.29.1':
     resolution: {integrity: sha512-v1YrceeNEQzZawz4q6G+mMElQOUUQFUFyAmA90Ee2Zhkz0IrNb2LShl3tfBfLY9cvyhRYqbN/izrgbhq6mg8HA==}
     engines: {node: '>=22'}
@@ -5236,12 +5218,6 @@ packages:
     cpu: [x64]
     os: [freebsd]
 
-  '@openclaw/fs-safe-freebsd-x64@0.27.1':
-    resolution: {integrity: sha512-at+wt2nbJV3qd358Gy5OuBl9gfdjKmDdQ03RDnzYfa6F591inc5gFgOUoUokjBiVB0YVeYND/LhCPprsQGWoeQ==}
-    engines: {node: '>=22'}
-    cpu: [x64]
-    os: [freebsd]
-
   '@openclaw/fs-safe-freebsd-x64@0.29.1':
     resolution: {integrity: sha512-+PEx/h1KjV/ST6cBX6JcvhKHG3vyY2lG4Xh+loniInhcAX+hRsikCTu6m2BMg9cOOz8w9TaytR08cxY2srcloQ==}
     engines: {node: '>=22'}
@@ -5250,13 +5226,6 @@ packages:
 
   '@openclaw/fs-safe-linux-arm64-gnu@0.26.15':
     resolution: {integrity: sha512-e9ZVV6WjLC3DmnrsCp36htDm1svUnIrTnLuTZA+dU0IyEZeqcr67Jefsz0Ca+25xqT6YusVHcW4nbwewDG7Ybw==}
-    engines: {node: '>=22'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
-  '@openclaw/fs-safe-linux-arm64-gnu@0.27.1':
-    resolution: {integrity: sha512-+7/oYqqTlqNGaVgjzqqjI5ZoB2vL8becIFiCKjFywJwD+WPnsU625jzsV8vH+O+ISomjZKYeN1uMzGY9jxoCiA==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [linux]
@@ -5276,13 +5245,6 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@openclaw/fs-safe-linux-arm64-musl@0.27.1':
-    resolution: {integrity: sha512-LmycQm9U6sh8T3CkuUAqaHnL8M1rYRXA4IhnYLNVq9x2q9O60jboTGuYt+50d/bfGIn2Sx5GEsD/549FnSvRMA==}
-    engines: {node: '>=22'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
   '@openclaw/fs-safe-linux-arm64-musl@0.29.1':
     resolution: {integrity: sha512-SElZBhKqpISlzVc0QzKvLRE3AxHFsCg/7+hJRgr0mlX31mpWCm75J+i5QFtfdtDTE3um/MZIrmL5SL+QbNjLHA==}
     engines: {node: '>=22'}
@@ -5292,13 +5254,6 @@ packages:
 
   '@openclaw/fs-safe-linux-x64-gnu@0.26.15':
     resolution: {integrity: sha512-OTB6W/PBHudoCdbrfV26F5vCRCjf5Yq/QrxRAb85Fk14RI/T/wJOrpAYkRcHb51DIZdSqjQQHxkAFNImwWKAFg==}
-    engines: {node: '>=22'}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-
-  '@openclaw/fs-safe-linux-x64-gnu@0.27.1':
-    resolution: {integrity: sha512-HujRFeuQ8UWJzqp0utc2P4OKTasHicTNLjcjr8YKC2MqbHozSlktbDdICJbAhnPSFaQXdeVCN1spYVRS79J3Zg==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [linux]
@@ -5318,13 +5273,6 @@ packages:
     os: [linux]
     libc: [musl]
 
-  '@openclaw/fs-safe-linux-x64-musl@0.27.1':
-    resolution: {integrity: sha512-PhrLCRz9YKVqOxHTIRfYD3D9CLaMUe/Bhgl9dadAEnwSwo8/bpKRkFJ6AErDoXURWgSqox9ynRnMfFqGxxPh3A==}
-    engines: {node: '>=22'}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
   '@openclaw/fs-safe-linux-x64-musl@0.29.1':
     resolution: {integrity: sha512-Eh+IMTqMxoyHdHEFgyPnxRDhOxPfnvtk4g/gm6hYc2gwGbTFNhm8b71nwe/V8VLfn9IE+vlFUZv+yf6HPeW7Eg==}
     engines: {node: '>=22'}
@@ -5334,12 +5282,6 @@ packages:
 
   '@openclaw/fs-safe-win32-arm64-msvc@0.26.15':
     resolution: {integrity: sha512-Ry7aGopft+cD+TdkGGhjaO/1sfePN5mQ+IFdt8e0XRNGmhyjnKmboXQFD6gyB+lSN+7hnSbl2QAxvLApSRkwpw==}
-    engines: {node: '>=22'}
-    cpu: [arm64]
-    os: [win32]
-
-  '@openclaw/fs-safe-win32-arm64-msvc@0.27.1':
-    resolution: {integrity: sha512-bFfIB+FhscVaMtBoWJwb0Y/w4+rKHPJ7JuZD0KYBns0ldVqesRbYkYStxFw5bmUs+15X5JbELtDVPKzrVBK74A==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [win32]
@@ -5356,12 +5298,6 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@openclaw/fs-safe-win32-x64-msvc@0.27.1':
-    resolution: {integrity: sha512-/q8qVSBJVo3X3vyGoWFRGP2gf87YUbRChqIyGnJpLJDaiyv6xGzQmPE/+q8EWy9WA72IhkVGgEmdxlzjO1FZ/w==}
-    engines: {node: '>=22'}
-    cpu: [x64]
-    os: [win32]
-
   '@openclaw/fs-safe-win32-x64-msvc@0.29.1':
     resolution: {integrity: sha512-gfzl5ZDFYcq4FDxSkRofhS7uvlNxmgOPlAMVn3SAVPJDL2qvL+cbdQ4UbcTWlfVyQRU7dfSBzJ9j+S2TPr0CiQ==}
     engines: {node: '>=22'}
@@ -5370,10 +5306,6 @@ packages:
 
   '@openclaw/fs-safe@0.26.15':
     resolution: {integrity: sha512-6O0NiLjrEeY8H5wBUmBy5qbIW0qu5ICw5jYvcIswduYkxnqxf+SDzpJMIJVC5L5IXvRlMh8ZZHQYkmjWxVy9DQ==}
-    engines: {node: '>=22'}
-
-  '@openclaw/fs-safe@0.27.1':
-    resolution: {integrity: sha512-hoAe39XXycBbSMQO0nWRWwf/CDG1XspMo1p7mPcPme3xvqdgAUsTD+0FwchrVSZ7z6KkQDhaMkiJA/Wid/jEEw==}
     engines: {node: '>=22'}
 
   '@openclaw/fs-safe@0.29.1':
@@ -13405,16 +13337,10 @@ snapshots:
   '@openclaw/fs-safe-darwin-arm64@0.26.15':
     optional: true
 
-  '@openclaw/fs-safe-darwin-arm64@0.27.1':
-    optional: true
-
   '@openclaw/fs-safe-darwin-arm64@0.29.1':
     optional: true
 
   '@openclaw/fs-safe-darwin-x64@0.26.15':
-    optional: true
-
-  '@openclaw/fs-safe-darwin-x64@0.27.1':
     optional: true
 
   '@openclaw/fs-safe-darwin-x64@0.29.1':
@@ -13423,16 +13349,10 @@ snapshots:
   '@openclaw/fs-safe-freebsd-arm64@0.26.15':
     optional: true
 
-  '@openclaw/fs-safe-freebsd-arm64@0.27.1':
-    optional: true
-
   '@openclaw/fs-safe-freebsd-arm64@0.29.1':
     optional: true
 
   '@openclaw/fs-safe-freebsd-x64@0.26.15':
-    optional: true
-
-  '@openclaw/fs-safe-freebsd-x64@0.27.1':
     optional: true
 
   '@openclaw/fs-safe-freebsd-x64@0.29.1':
@@ -13441,16 +13361,10 @@ snapshots:
   '@openclaw/fs-safe-linux-arm64-gnu@0.26.15':
     optional: true
 
-  '@openclaw/fs-safe-linux-arm64-gnu@0.27.1':
-    optional: true
-
   '@openclaw/fs-safe-linux-arm64-gnu@0.29.1':
     optional: true
 
   '@openclaw/fs-safe-linux-arm64-musl@0.26.15':
-    optional: true
-
-  '@openclaw/fs-safe-linux-arm64-musl@0.27.1':
     optional: true
 
   '@openclaw/fs-safe-linux-arm64-musl@0.29.1':
@@ -13459,16 +13373,10 @@ snapshots:
   '@openclaw/fs-safe-linux-x64-gnu@0.26.15':
     optional: true
 
-  '@openclaw/fs-safe-linux-x64-gnu@0.27.1':
-    optional: true
-
   '@openclaw/fs-safe-linux-x64-gnu@0.29.1':
     optional: true
 
   '@openclaw/fs-safe-linux-x64-musl@0.26.15':
-    optional: true
-
-  '@openclaw/fs-safe-linux-x64-musl@0.27.1':
     optional: true
 
   '@openclaw/fs-safe-linux-x64-musl@0.29.1':
@@ -13477,16 +13385,10 @@ snapshots:
   '@openclaw/fs-safe-win32-arm64-msvc@0.26.15':
     optional: true
 
-  '@openclaw/fs-safe-win32-arm64-msvc@0.27.1':
-    optional: true
-
   '@openclaw/fs-safe-win32-arm64-msvc@0.29.1':
     optional: true
 
   '@openclaw/fs-safe-win32-x64-msvc@0.26.15':
-    optional: true
-
-  '@openclaw/fs-safe-win32-x64-msvc@0.27.1':
     optional: true
 
   '@openclaw/fs-safe-win32-x64-msvc@0.29.1':
@@ -13504,20 +13406,6 @@ snapshots:
       '@openclaw/fs-safe-linux-x64-musl': 0.26.15
       '@openclaw/fs-safe-win32-arm64-msvc': 0.26.15
       '@openclaw/fs-safe-win32-x64-msvc': 0.26.15
-      jszip: 3.10.2
-
-  '@openclaw/fs-safe@0.27.1':
-    optionalDependencies:
-      '@openclaw/fs-safe-darwin-arm64': 0.27.1
-      '@openclaw/fs-safe-darwin-x64': 0.27.1
-      '@openclaw/fs-safe-freebsd-arm64': 0.27.1
-      '@openclaw/fs-safe-freebsd-x64': 0.27.1
-      '@openclaw/fs-safe-linux-arm64-gnu': 0.27.1
-      '@openclaw/fs-safe-linux-arm64-musl': 0.27.1
-      '@openclaw/fs-safe-linux-x64-gnu': 0.27.1
-      '@openclaw/fs-safe-linux-x64-musl': 0.27.1
-      '@openclaw/fs-safe-win32-arm64-msvc': 0.27.1
-      '@openclaw/fs-safe-win32-x64-msvc': 0.27.1
       jszip: 3.10.2
 
   '@openclaw/fs-safe@0.29.1':
