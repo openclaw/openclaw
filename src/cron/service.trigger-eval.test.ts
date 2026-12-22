@@ -582,6 +582,7 @@ describe("cron trigger evaluation", () => {
             sourceRunId,
             snapshot: { ...operatorSource.snapshot, modelPolicy: undefined },
           },
+          operatorSourceCaptured: true,
           operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
             ...current,
             schedule,
@@ -738,6 +739,7 @@ describe("cron trigger evaluation", () => {
       const edited = await h.cron.update(job.id, patch, {
         operatorSource: { ...writeSource, sourceRunId: "save" },
         directGatewayCapture: true,
+        operatorSourceCaptured: true,
         operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
           ...current,
           ...patch,
@@ -872,6 +874,7 @@ describe("cron trigger evaluation", () => {
     await h.cron.update(jobId, patch, {
       operatorSource: { ...renewed, sourceRunId: "save" },
       directGatewayCapture: true,
+      operatorSourceCaptured: true,
       operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
         ...current,
         ...patch,

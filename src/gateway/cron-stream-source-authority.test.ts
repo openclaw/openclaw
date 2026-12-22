@@ -344,6 +344,7 @@ it("retains admitted stream grants across payload edits and recovery, but reauth
         { payload },
         {
           operatorSource: source(second.snapshot),
+          operatorSourceCaptured: true,
           operatorSourceExecutionRevision: revision,
           streamOperatorSource: second.snapshot,
         },
@@ -406,6 +407,7 @@ it("retains admitted stream grants across payload edits and recovery, but reauth
         { enabled: true },
         {
           operatorSource: source(ordinary.snapshot),
+          operatorSourceCaptured: true,
           operatorSourceExecutionRevision: revision,
           streamOperatorSource: ordinary.snapshot,
           execPolicy,

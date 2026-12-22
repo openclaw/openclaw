@@ -597,3 +597,39 @@ it("authorizes the final stored definition before clearing a saved account pin",
     "original requester",
   );
 });
+
+it("requires a fresh capture before changing execution under a saved source", () => {
+  const job: CronStoredJob = createTestJob(
+    agentInput({ agentId: "main", payload: { kind: "script", script: "return { wake: 'now' }" } }),
+  );
+  const source = {
+    version: 1 as const,
+    kind: "gateway" as const,
+    agentId: "main",
+    sourceRunId: "script-owner",
+    snapshot: operatorRecoverySnapshotFixture("script-owner", "original"),
+  };
+  job.operatorSource = { source, executionRevision: resolveCronOperatorExecutionRevision(job) };
+  const patch = { name: "Changed wake instruction" };
+  const update = (fresh: boolean) =>
+    planCronJobMutation(
+      { version: 1, jobs: [job] },
+      {
+        kind: "update",
+        id: job.id,
+        patch,
+        options: {
+          captured: false,
+          operatorSource: source,
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+            ...job,
+            ...patch,
+          }),
+          ...(fresh ? { operatorSourceCaptured: true as const } : {}),
+        },
+      },
+      { nowMs: NOW, defaultAgentId: "main" },
+    ).job;
+  expect(() => update(false)).toThrow("original requester");
+  expect(update(true)).toMatchObject({ name: patch.name, operatorSource: { source } });
+});

@@ -4,7 +4,7 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
-import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
@@ -479,7 +479,7 @@ export function planCronJobMutation(
       mutation.kind === "update" &&
       (options.inferenceBinding === null ||
         (previousJob &&
-          (resolveCronJobEffectiveAgentId(previousJob, defaultAgentId) !==
+          (tryResolveCronJobEffectiveAgentId(previousJob, defaultAgentId) !==
             resolveCronJobEffectiveAgentId(nextJob, defaultAgentId) ||
             ("model" in previousJob.payload ? previousJob.payload.model : undefined) !==
               ("model" in nextJob.payload ? nextJob.payload.model : undefined))))
@@ -537,8 +537,12 @@ export function planCronJobMutation(
       }
       reconcileCronOperatorSource({
         job: nextJob,
-        previousJob,
+        previousJob:
+          previousJob?.openClawIdSuspension && options.reauthorizeOpenClawId
+            ? undefined
+            : previousJob,
         captured: options.operatorSource,
+        capturedFresh: mutation.kind === "add" || options.operatorSourceCaptured === true,
         directGatewayCapture: options.directGatewayCapture,
         requestedExecutionRevision,
         ownerDeviceAction: options.ownerDeviceAction,

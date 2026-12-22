@@ -182,6 +182,14 @@ export function resolveCronScriptCopyEditRevision(
   });
 }
 
+export function cronJobNameEntersPrompt(job: Pick<CronStoredJob, "payload">) {
+  return (
+    job.payload.kind === "agentTurn" ||
+    job.payload.kind === "systemEvent" ||
+    job.payload.kind === "script"
+  );
+}
+
 export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronStoredJob) {
   const scriptExecutionChanged =
     resolveCronScriptCopyEditRevision(previous, next) !==
@@ -191,11 +199,7 @@ export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronS
   return {
     scriptExecutionChanged,
     executionChanged:
-      ((next.payload.kind === "agentTurn" ||
-        next.payload.kind === "systemEvent" ||
-        next.payload.kind === "script") &&
-        next.name !== previous.name) ||
-      scriptExecutionChanged,
+      (cronJobNameEntersPrompt(next) && next.name !== previous.name) || scriptExecutionChanged,
   };
 }
 
@@ -204,6 +208,7 @@ export function reconcileCronOperatorSource(params: {
   previousJob?: CronStoredJob;
   captured?: NonNullable<CronStoredJob["operatorSource"]>["source"];
   capturedExecutionRevision?: string;
+  capturedFresh?: boolean;
   requestedExecutionRevision?: string;
   directGatewayCapture?: boolean;
   ownerDeviceAction?: "replace";
@@ -221,6 +226,12 @@ export function reconcileCronOperatorSource(params: {
       : undefined;
   let acceptedCapture = captured !== undefined;
   const previous = previousJob?.operatorSource;
+  const executionChanged =
+    previousJob !== undefined && resolveCronExecutionChanges(previousJob, job).executionChanged;
+  if (executionChanged && params.capturedFresh !== true) {
+    captured = undefined;
+    acceptedCapture = false;
+  }
   if (
     job.requiresOperatorSource &&
     job.enabled &&
@@ -238,7 +249,7 @@ export function reconcileCronOperatorSource(params: {
     previous.executionRevision !== executionRevision &&
     isDeepStrictEqual(source, previous.source) &&
     executionRevision === resolveCronOperatorExecutionRevision(previousJob) &&
-    !resolveCronExecutionChanges(previousJob, job).executionChanged
+    !executionChanged
   ) {
     job.operatorSource = previous;
     return;
@@ -247,7 +258,7 @@ export function reconcileCronOperatorSource(params: {
     const retained = retainCronOperatorSource({
       job: previousJob,
       currentExecutionRevision: resolveCronOperatorExecutionRevision(previousJob),
-      executionChanged: resolveCronExecutionChanges(previousJob, job).executionChanged,
+      executionChanged,
       fresh: captured,
       ownerDeviceAction: params.ownerDeviceAction,
     });

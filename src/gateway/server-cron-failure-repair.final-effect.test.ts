@@ -240,6 +240,7 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
           sourceRunId: "control-ui-created-job",
           snapshot: recovery.snapshot,
         },
+        operatorSourceCaptured: true,
         operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(
           context.cron.getJob(job.id)!,
         ),

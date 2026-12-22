@@ -1412,6 +1412,8 @@ it.each([
   ["command", "command", commandJob.delivery],
   ["on-exit", "agentTurn", jobInput.delivery],
   ["stream", "agentTurn", jobInput.delivery],
+  ["on-exit", "script", jobInput.delivery],
+  ["stream", "script", jobInput.delivery],
   ["on-exit", "systemEvent", jobInput.delivery],
   ["stream", "systemEvent", jobInput.delivery],
   ["stream", "systemEvent", undefined],
@@ -1444,7 +1446,9 @@ it.each([
                 sessionTarget: "main" as const,
                 payload: { kind: payload, text: "Check the report" },
               }
-            : {}),
+            : payload === "script"
+              ? { payload: { kind: payload, script: "return { wake: 'now' }" } }
+              : {}),
           enabled: true,
           schedule:
             kind === "command"
@@ -1515,7 +1519,7 @@ it.each([
   },
 );
 
-it.each(["agentTurn", "systemEvent"] as const)(
+it.each(["agentTurn", "systemEvent", "script"] as const)(
   "distinguishes passive labels from explicit %s watcher definition edits",
   async (kind) => {
     await withSharedOwner(async ({ cron, rpc, writer, admin, source, readJobs }) => {
@@ -1526,7 +1530,9 @@ it.each(["agentTurn", "systemEvent"] as const)(
           schedule: { kind: "on-exit", command: "fixture" },
           ...(kind === "systemEvent"
             ? { sessionTarget: "main" as const, payload: { kind, text: "Fixture" } }
-            : {}),
+            : kind === "script"
+              ? { payload: { kind, script: "return { wake: 'now' }" } }
+              : {}),
         },
         ownedBy("gateway-owner", source),
       );

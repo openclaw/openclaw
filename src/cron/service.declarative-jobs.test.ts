@@ -365,6 +365,7 @@ it.each(["owner", "other-admin"])(
             controlUiAdmin: true,
           }),
         },
+        operatorSourceCaptured: true,
         operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(before),
       },
     );

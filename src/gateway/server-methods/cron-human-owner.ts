@@ -7,6 +7,7 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
+import { cronJobNameEntersPrompt } from "../../cron/service/jobs-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -273,10 +274,6 @@ function isPassiveControl([key, value]: [string, unknown]) {
   );
 }
 
-function nameEntersPrompt(job: CronStoredJob) {
-  return job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent";
-}
-
 export function humanCronUpdatePatch(
   human: HumanCronAccess,
   job: CronStoredJob,
@@ -289,7 +286,7 @@ export function humanCronUpdatePatch(
   const patch: CronJobPatch = Object.fromEntries(
     Object.entries(submitted).filter(isPassiveControl),
   );
-  if (nameEntersPrompt(job) && patch.name !== undefined) {
+  if (cronJobNameEntersPrompt(job) && patch.name !== undefined) {
     const label = patch.name.trim();
     if (label !== job.name && patch.displayName === undefined) {
       patch.displayName = label;
@@ -319,7 +316,7 @@ export function assertHumanCronExecutionAccess(
   const passivePatch =
     patch &&
     !replacesToolAuthority &&
-    (!nameEntersPrompt(job) ||
+    (!cronJobNameEntersPrompt(job) ||
       (applied?.name === undefined &&
         (patch.name === undefined ||
           patch.name.trim() === job.name ||

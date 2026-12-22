@@ -153,6 +153,7 @@ export async function runCronAccessLifecycle({
       { cyberAccessProgram: "standard" },
       {
         operatorSource,
+        operatorSourceCaptured: true,
         operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
           ...expectDefined(cron.getJob(job.id), "current job"),
           cyberAccessProgram: "standard",
