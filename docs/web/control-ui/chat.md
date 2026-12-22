@@ -142,16 +142,16 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Drop WAV or MP3 files into Chat or New Session to send sound, even with Labs off. If the destination can’t accept audio or uploads exceed 16 MiB combined, [ordinary file handling](/nodes/audio) applies to the whole batch.
+Look for **Audio input** in the model picker. Support varies by connection. Drop WAV or MP3 files in Chat or New Session, even with Labs off. Unsupported destinations or uploads totaling over 16 MiB use [ordinary file handling](/nodes/audio) for the whole batch.
 
-**Settings → Labs → Audio recordings** controls only the microphone. It’s off by default. When enabled:
+**Settings → Labs → Audio recordings** affects only the microphone (off by default). When enabled:
 
-- **Record audio** captures a clip. Press **Send** while recording, stop to review, or **Escape** to discard. Switching destinations keeps your draft. Plugins can’t redirect recordings. After a restart, resend if Chat can’t verify the original model and account.
-- **Dictation** (or **Dictate**) produces editable text when audio input or uploads are unavailable, including in remote workspaces and device folders.
+- **Record audio** captures a clip. **Send** while recording, stop to review, or press **Escape** to discard. Switching destinations keeps your draft. Plugins can’t redirect recordings. After a restart, resend if Chat can’t verify the original model and account.
+- **Dictation** (or **Dictate**) produces editable text when audio input or uploads are unavailable, including remote workspaces and device folders.
 
 The model gets sound and typed text, not captions. Choose a transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes show a seek bar instead of a waveform.
 
-Messages with recordings share a 16 MiB audio limit. Smaller attachment limits still apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
+Recordings share 16 MiB per message. Lower provider and attachment limits apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
 
 ### Voice dictation
 
