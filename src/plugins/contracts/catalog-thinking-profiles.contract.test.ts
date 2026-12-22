@@ -29,6 +29,7 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "kimi/k3.1-pro": kimiK3(false),
   "kimi/k3.1-pro-highspeed": kimiK3(false),
   "kimi/k3.2-flash": kimiK3(false),
+  "kimi/kimi-for-coding": kimiK3(false),
   "mistral/mistral-5-0-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-0-nano": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },

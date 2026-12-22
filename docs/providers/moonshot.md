@@ -211,6 +211,8 @@ onboarding.
     | `kimi/k3.1-pro-highspeed` | Kimi K3.1 Pro Highspeed | always on; low / high / max effort | text, image | 1,048,576 | 131,072 |
     | `kimi/k3` | Kimi K3 | adaptive; low / high / max effort | text, image | 1,048,576 | 131,072 |
     | `kimi/k3-256k` | Kimi K3 (256k) | adaptive; low / high / max effort | text, image | 262,144 | 131,072 |
+    | `kimi/kimi-for-coding` | Kimi K2.8 Preview | always on; low / high / max effort | text, image | 1,048,576 | 32,768 |
+    | `kimi/kimi-for-coding-highspeed` | Kimi K2.7 Code HighSpeed | always on | text, image | 262,144 | 32,768 |
 
     The K3 catalog estimates $3/MTok input, $15/MTok output, $0.30/MTok
     cache reads, and $0/MTok cache writes. The catalog reports K3's maximum
@@ -253,14 +255,15 @@ onboarding.
       </Step>
     </Steps>
 
-    Kimi Coding's default model, `kimi/kimi-for-coding`, and its
-    `kimi/kimi-for-coding-highspeed` variant expose only `/think on` (level `low`)
-    and default to it. Their K2 backend can put raw reasoning into visible replies
-    when thinking is disabled. OpenClaw keeps thinking enabled with a 1024-token
-    budget; stored `off` preferences resolve to `on` without failing the turn.
-    These models do not expose K3's effort levels. Explicit model
-    `params.thinking` overrides are still honored, including disabling thinking,
-    but disabling it can expose raw reasoning in replies.
+    Kimi Coding's default model, `kimi/kimi-for-coding`, serves Kimi K2.8 Preview.
+    It uses the same effort levels as K3 and defaults to high.
+    `kimi/kimi-for-coding-highspeed` serves K2.7 Code, which has no effort levels:
+    it exposes only `/think on` (level `low`) with a 1024-token budget.
+
+    Neither model offers `off`, because disabling thinking can put raw reasoning
+    into visible replies. Stored `off` preferences resolve to an enabled level
+    without failing the turn. An explicit `params.thinking: "off"` is still
+    honored for these two models.
 
     Kimi Coding K3 always uses adaptive thinking when reasoning is enabled and
     defaults to high effort. `/think minimal|low` maps to low effort,
@@ -359,7 +362,8 @@ at $0.30 per million tokens. See
     off. Every enabled level uses adaptive thinking; minimal/low maps to low
     effort, medium/high/adaptive maps to high effort, and xhigh/max maps to max
     effort. This applies to `kimi/k3`, `kimi/k3-256k`, `kimi/k3.1-pro`,
-    `kimi/k3.1-pro-highspeed` and `kimi/k3.2-flash`. Kimi Code rejects disabled
+    `kimi/k3.1-pro-highspeed`, `kimi/k3.2-flash` and `kimi/kimi-for-coding`,
+    except that only K3 offers `off`. Kimi Code rejects disabled
     thinking for K3.1 Pro and K3.2 Flash, so those refs do not offer `off`,
     default to `high`, and ignore `params.thinking: "off"`. Legacy
     `kimi/k3[1m]` normalizes to `kimi/k3`.
