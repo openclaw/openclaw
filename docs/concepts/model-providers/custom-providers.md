@@ -113,8 +113,8 @@ Kimi Coding uses Moonshot AI's Anthropic-compatible endpoint:
 - Provider: `kimi`
 - Auth: `KIMI_API_KEY`
 - Kimi K3: `kimi/k3` (up to 1M, tier-gated) or `kimi/k3-256k` (256K, lower quota use)
-- Kimi Code: `kimi/kimi-for-coding`
-- Kimi Code HighSpeed: `kimi/kimi-for-coding-highspeed`
+- Kimi K2.8 Preview: `kimi/kimi-for-coding`
+- Kimi K2.7 Code HighSpeed: `kimi/kimi-for-coding-highspeed`
 
 ```json5
 {
@@ -125,9 +125,9 @@ Kimi Coding uses Moonshot AI's Anthropic-compatible endpoint:
 }
 ```
 
-Kimi K3 uses adaptive thinking. `--thinking minimal|low` selects low effort,
+Kimi K3 and K2.8 Preview use adaptive thinking. `--thinking minimal|low` selects low effort,
 `--thinking medium|high|adaptive` selects high effort, and `--thinking xhigh|max`
-selects max effort. Catalog pricing is $3/MTok input, $15/MTok output, and
+selects max effort. K3 catalog pricing is $3/MTok input, $15/MTok output, and
 $0.30/MTok cache reads. Legacy `kimi/kimi-code` and `kimi/k2p5` remain
 accepted as compatibility model ids and normalize to Kimi's stable API model
 id; the previously published `kimi/k3[1m]` ref normalizes to `kimi/k3` for

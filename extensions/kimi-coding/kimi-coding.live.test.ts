@@ -36,7 +36,7 @@ async function collectDoneMessage(stream: ReturnType<StreamFn>): Promise<Assista
   return doneMessage;
 }
 
-type LiveModelId = "k3" | "k3-256k" | "k3.2-flash";
+type LiveModelId = "k3" | "k3-256k" | "k3.2-flash" | "kimi-for-coding";
 
 function resolveModel(modelId: LiveModelId): Model<"anthropic-messages"> {
   const provider = buildKimiCodingProvider();
@@ -119,6 +119,17 @@ describeLive("Kimi Code K3 reasoning live", () => {
     180_000,
   );
 
+  it.each(["low", "adaptive", "max"] as const)(
+    "kimi-for-coding keeps reasoning out of the reply at %s",
+    async (thinkingLevel) => {
+      const message = await runReasoningScenario({ modelId: "kimi-for-coding", thinkingLevel });
+      expect(message.responseModel).toBe("kimi-for-coding");
+      expect(countContentChars(message, "thinking")).toBeGreaterThan(0);
+      expect(extractNonEmptyAssistantText(message.content)).toBe("LIVE_OK");
+    },
+    180_000,
+  );
+
   it.each(["low", "adaptive"] as const)(
     "k3 accepts %s reasoning",
     async (thinkingLevel) => {
@@ -129,7 +140,7 @@ describeLive("Kimi Code K3 reasoning live", () => {
     180_000,
   );
 
-  it.each(["k3", "k3.2-flash"] as const)(
+  it.each(["k3", "k3.2-flash", "kimi-for-coding"] as const)(
     "preserves reasoning across a %s tool-result replay",
     async (modelId) => {
       const registered = await registerSingleProviderPlugin(plugin);

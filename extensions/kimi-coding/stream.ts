@@ -20,10 +20,11 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isKimiCodeEnabledOnlyModelId,
-  isKimiK3ModelId,
+  isKimiEffortModelId,
   KIMI_CODING_ON,
-  KIMI_K3_THINKING_EFFORTS,
-  resolveKimiK3AnthropicDefault,
+  KIMI_THINKING_EFFORTS,
+  rejectsKimiDisabledThinking,
+  resolveKimiEffortDefault,
 } from "./provider-policy-api.js";
 
 const TOOL_CALLS_SECTION_BEGIN = "<|tool_calls_section_begin|>";
@@ -220,36 +221,42 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
   return (model, context, options) => {
     const api = ctx.sourceApi ?? model.api;
     const anthropic = api === "anthropic-messages";
-    const k3 = anthropic && isKimiK3ModelId(model.id);
-    const openaiK3 = api === "openai-completions" && isKimiK3ModelId(model.id);
+    const anthropicEffort = anthropic && isKimiEffortModelId(model.id);
+    const openaiEffort = api === "openai-completions" && isKimiEffortModelId(model.id);
     const requestedLevel =
       options?.reasoning ??
       ctx.thinkingLevel ??
-      (k3 ? resolveKimiK3AnthropicDefault(model.id) : undefined);
+      (anthropicEffort ? resolveKimiEffortDefault(model.id) : undefined);
     const enabledOnly = anthropic && isKimiCodeEnabledOnlyModelId(model.id);
     const thinkingLevel =
       enabledOnly && (!requestedLevel || requestedLevel === "off")
-        ? k3
+        ? anthropicEffort
           ? "high"
           : KIMI_CODING_ON
         : requestedLevel;
     const thinkingConfig = resolveKimiThinkingConfig(
-      k3 && enabledOnly && configured?.type === "disabled" ? undefined : configured,
+      enabledOnly && configured?.type === "disabled" && rejectsKimiDisabledThinking(model.id)
+        ? undefined
+        : configured,
       thinkingLevel,
     );
     const enabledLevel =
-      thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : k3 || openaiK3 ? "high" : "low";
+      thinkingLevel && thinkingLevel !== "off"
+        ? thinkingLevel
+        : anthropicEffort || openaiEffort
+          ? "high"
+          : "low";
     const nativeLevel = enabledLevel === "adaptive" ? "high" : enabledLevel;
     const reasoning =
       thinkingConfig.type === "disabled"
         ? "off"
-        : k3
-          ? KIMI_K3_THINKING_EFFORTS[nativeLevel]
+        : anthropicEffort
+          ? KIMI_THINKING_EFFORTS[nativeLevel]
           : nativeLevel;
-    const runtimeModel = k3
+    const runtimeModel = anthropicEffort
       ? { ...model, compat: { ...model.compat, allowEmptySignature: true } }
-      : openaiK3
-        ? { ...model, thinkingLevelMap: { ...KIMI_K3_THINKING_EFFORTS, ...model.thinkingLevelMap } }
+      : openaiEffort
+        ? { ...model, thinkingLevelMap: { ...KIMI_THINKING_EFFORTS, ...model.thinkingLevelMap } }
         : model;
     const stream = streamWithPayloadPatch(
       underlying,
@@ -262,7 +269,7 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         delete payloadObj.reasoningEffort;
         stripAnthropicCacheControlMarkers(payloadObj);
 
-        if (k3) {
+        if (anthropicEffort) {
           const outputConfig = isRecord(payloadObj.output_config)
             ? { ...payloadObj.output_config }
             : {};
@@ -272,6 +279,9 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
           } else {
             payloadObj.thinking = { type: "adaptive", display: "summarized" };
             outputConfig.effort = reasoning;
+            if (enabledOnly) {
+              ensureKimiAnthropicMaxTokens(payloadObj, thinkingConfig);
+            }
           }
           if (Object.keys(outputConfig).length > 0) {
             payloadObj.output_config = outputConfig;
@@ -285,7 +295,11 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         if (anthropic) {
           ensureKimiAnthropicMaxTokens(payloadObj, thinkingConfig);
         } else {
-          if (openaiK3 && reasoning !== "off" && templateKwargs?.reasoning_effort === undefined) {
+          if (
+            openaiEffort &&
+            reasoning !== "off" &&
+            templateKwargs?.reasoning_effort === undefined
+          ) {
             const { effort } = resolveOpenAIRequestReasoning(runtimeModel, reasoning);
             if (effort !== undefined) {
               payloadObj.reasoning_effort = effort;
