@@ -5,6 +5,7 @@ import {
   type MessageReceiptSourceResult,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import {
   buildOutboundMediaLoadOptions,
   type OutboundMediaAccess,
@@ -273,10 +274,12 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
   const remainingText = [...textChunks];
 
   const leadingCaption = remainingText.shift() || "";
+  let uploading = false;
   await sendMediaWithLeadingCaption({
     mediaUrls: mediaList,
     caption: leadingCaption,
     send: async ({ mediaUrl, caption }) => {
+      uploading = false;
       const media = await prepareWhatsAppOutboundMedia(
         // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
         await loadWebMedia(mediaUrl, {
@@ -295,6 +298,7 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
             : media.kind === "video"
               ? { video: media.buffer, caption }
               : { document: media.buffer, fileName: media.fileName, caption };
+      uploading = true;
       rememberSendResult(
         await send(
           () => transport.sendMedia({ ...mediaContent, mimetype: media.mimetype }, quote),
@@ -331,12 +335,36 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
       const fallbackText = isFirst
         ? [caption ?? "", "⚠️ Media failed."].filter(Boolean).join("\n")
         : "⚠️ Media unavailable.";
+      try {
+        await sendText(fallbackText);
+      } catch (fallbackError) {
+        if (!uploading || isChannelPartialDeliveryError(fallbackError)) {
+          throw fallbackError;
+        }
+        const failure = new AggregateError(
+          [error, fallbackError],
+          "WhatsApp media and text fallback failed",
+          { cause: fallbackError },
+        );
+        if (
+          error instanceof PlatformMessageNotDispatchedError &&
+          fallbackError instanceof PlatformMessageNotDispatchedError
+        ) {
+          throw new PlatformMessageNotDispatchedError(failure.message, {
+            cause: failure,
+            retryable:
+              error.retryWhenConnected && fallbackError.retryWhenConnected
+                ? "when_connected"
+                : error.retryable && fallbackError.retryable,
+          });
+        }
+        throw failure;
+      }
       whatsappOutboundLog.warn(
         isFirst
           ? `Media skipped; sent text-only to ${conversationId}`
           : `Trailing media failed; sent warning to ${conversationId}`,
       );
-      await sendText(fallbackText);
     },
   });
 

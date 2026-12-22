@@ -69,6 +69,14 @@ type SocketSessionOptions = {
   logConnectionError: (error: unknown) => void;
 };
 
+function disconnectedBeforeSend() {
+  const cause = new Error(RECONNECT_IN_PROGRESS_ERROR);
+  return new PlatformMessageNotDispatchedError(cause.message, {
+    cause,
+    retryable: "when_connected",
+  });
+}
+
 function isDirectUserJid(jid: string): boolean {
   return /^(\d+)(?::\d+)?@(s\.whatsapp\.net|c\.us|lid|hosted|hosted\.lid)$/i.test(jid.trim());
 }
@@ -221,11 +229,16 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     );
   };
 
-  const currentSocketOperations = (currentSock: WASocket) =>
+  const currentSocketOperations = (currentSock: WASocket, send?: { mayHaveRelayed: boolean }) =>
     createWhatsAppSocketOperationTimeoutAdapter(currentSock, sendOperationTimeoutMs, {
       assertCurrent: () => {
         if (getCurrentSock() !== currentSock) {
-          throw new Error(RECONNECT_IN_PROGRESS_ERROR);
+          throw send && !send.mayHaveRelayed
+            ? disconnectedBeforeSend()
+            : new Error(RECONNECT_IN_PROGRESS_ERROR);
+        }
+        if (send) {
+          send.mayHaveRelayed = true;
         }
       },
       onSendMessageTimeout: ({ jid, promise }) => trackLateAcceptedSend(jid, promise),
@@ -299,7 +312,7 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
   const assertSendReady = async (to: string) => {
     const currentSock = getCurrentSock();
     if (!currentSock) {
-      throw new Error(RECONNECT_IN_PROGRESS_ERROR);
+      throw disconnectedBeforeSend();
     }
     const jid = options.authDir
       ? toWhatsappJidWithLid(to, { authDir: options.authDir })
@@ -318,13 +331,14 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       ...sendOptions,
       messageId: sendOptions?.messageId || generateMessageIDV2(getCurrentSock()?.user?.id),
     };
-    let lastError: unknown = new Error(RECONNECT_IN_PROGRESS_ERROR);
+    let lastError: unknown;
+    const send = { mayHaveRelayed: false };
     for (let attempt = 1; ; attempt += 1) {
       const currentSock = getCurrentSock();
       if (currentSock) {
         try {
           await assertCanSendToJid(jid, currentSock, { useVerifiedReady: true });
-          const result = await currentSocketOperations(currentSock).sendMessage(
+          const result = await currentSocketOperations(currentSock, send).sendMessage(
             jid,
             content,
             trackedOptions,
@@ -343,8 +357,11 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
             options.socketRef.current = null;
           }
         }
-      } else if (!shouldRetryDisconnect()) {
-        throw lastError;
+      } else {
+        lastError ??= disconnectedBeforeSend();
+        if (!shouldRetryDisconnect()) {
+          throw lastError;
+        }
       }
 
       if (attempt >= sendRetryMaxAttempts) {
