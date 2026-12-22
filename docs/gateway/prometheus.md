@@ -241,29 +241,13 @@ connection's initial model snapshot.
 | `openclaw_sessions_list_requests_total`       | `client_kind`, `source`; `caller_source` (UI caller tag or `unspecified`); `row_mode` (`full`, `compact`, `dashboard`, `sidebar`, `other`); `filter` (`search`, `children`, `owner`, `involving`, `active`, `general`) |
 | `openclaw_sessions_list_response_bytes_total` | Same labels plus `rows_outcome` (`unchanged`, `delta`, `full-no-base`, `full-with-base`, `not-sidebar`)                                                                                                                |
 | `openclaw_chat_history_requests_total`        | `client_kind`, `source`; `shape` (`receipt`, `pending`, `older`, `cursor`, `anchor`, `tail`); `limit_bucket` (`<=20`, `<=80`, `<=200`, `>200`; default 200); `outcome` (`delta`, `reset`, `page`)                      |
+| `openclaw_chat_history_resets_total`          | `shape`; `reason` (`transcript-edit`, `invalid-cursor`, `missing-transcript`, `unsupported`, `too-large`, `history-marker`, `display-refresh`, `pending-error`, `unknown`)                                             |
 | `openclaw_cron_list_requests_total`           | `source`; `scope` (`session`, `agent`, `global`); `compact` (`true`, `false`); `page` (`first`, `append`)                                                                                                              |
 
 `scope` records which parameter is present, not the authorized result. When
 several `scope`, `shape`, or `filter` values apply, the first one in the listed
 order wins. Model, session, and cron list request counters include requests rejected
 later; chat history counters include only successful replies.
-
-#### Chat history reset reasons
-
-`openclaw_chat_history_resets_total{shape,reason}` counts replies that told the
-client to reload its history instead of sending only what was new:
-
-| `reason`             | The Gateway reset because                                         |
-| -------------------- | ----------------------------------------------------------------- |
-| `transcript-edit`    | saved history was rewritten after the client last read it         |
-| `invalid-cursor`     | the client's position is unreadable or belongs to another session |
-| `missing-transcript` | the session has no readable saved history                         |
-| `unsupported`        | this session cannot send partial updates in its current state     |
-| `too-large`          | there was too much new history for one update                     |
-| `history-marker`     | a session reset, compaction, or branch change was recorded        |
-| `display-refresh`    | a new entry changes how earlier messages are shown                |
-| `pending-error`      | a failed attempt may still be replaced by a retry                 |
-| `unknown`            | no reason was recorded                                            |
 
 ### WebSocket events
 
