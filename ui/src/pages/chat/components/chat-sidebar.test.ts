@@ -371,6 +371,8 @@ describe("markdown sidebar", () => {
     ["bundle.zip", "https://files.example/bundle.zip", "application/zip"],
     ["external.html", "https://files.example/external.html", "text/html"],
     ["external.pdf", "https://files.example/external.pdf", "application/pdf"],
+    ["external.stl", "https://files.example/external.stl", "model/stl"],
+    ["archive.stl", "/archive.stl", "application/zip"],
   ] as const)(
     "renders document %s as a Files card without previewing it",
     async (title, src, mimeType) => {
@@ -399,6 +401,101 @@ describe("markdown sidebar", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
+
+  it("does not force binary STL into the literal reader", async () => {
+    const fetch = vi.fn(async () => new Response("not text"));
+    vi.stubGlobal("fetch", fetch);
+    const panel = await mountPanel({
+      kind: "attachment",
+      attachmentKind: "document",
+      title: "part.stl",
+      src: "/part.stl",
+      mimeType: "model/stl",
+      plainText: true,
+    });
+    expect(panel.querySelector("pre, canvas")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a literal Source and Download when a text STL cannot render", async () => {
+    const text = "solid part\n<em>invalid</em>\nendsolid part";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(text)),
+    );
+    const panel = await mountPanel({
+      kind: "attachment",
+      attachmentKind: "document",
+      title: "part.stl",
+      src: "/part.stl",
+      mimeType: "text/plain; charset=utf-8",
+    });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Preview unavailable"));
+    const button = (label: string) =>
+      Array.from(panel.querySelectorAll("button")).find(
+        (node) => node.textContent?.trim() === label,
+      );
+    expectDefined(button("Source"), "STL source action").click();
+    await vi.waitFor(() => expect(panel.querySelector("pre")?.textContent).toBe(text));
+    expect(panel.querySelector("pre em")).toBeNull();
+    expect(panel.querySelector("a[download]")?.getAttribute("href")).toBe("/part.stl");
+    expectDefined(button("Preview"), "STL preview action").click();
+    await vi.waitFor(() => expect(panel.textContent).toContain("Preview unavailable"));
+  });
+
+  it.each(["model/stl", "application/octet-stream", "application/sla", ""])(
+    "does not offer literal text for STL with MIME %s",
+    async (mimeType) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("not a model")),
+      );
+      const panel = await mountPanel({
+        kind: "attachment",
+        attachmentKind: "document",
+        title: "part.stl",
+        src: "/part.stl",
+        mimeType,
+      });
+      await vi.waitFor(() => expect(panel.textContent).toContain("Preview unavailable"));
+      expect(panel.textContent).not.toContain("Source");
+      expect(panel.querySelector("pre")).toBeNull();
+    },
+  );
+
+  it("aborts an in-flight STL grant when the file panel closes", async () => {
+    const grant = Promise.withResolvers<{ url: string; filename: string }>();
+    const download = vi.fn((_signal: AbortSignal) => grant.promise);
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+    const panel = await mountPanel({
+      kind: "attachment",
+      attachmentKind: "document",
+      title: "gear.stl",
+      file: { path: "gear.stl", download },
+    });
+    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+    panel.remove();
+    await vi.waitFor(() => expect(download.mock.calls[0]?.[0].aborted).toBe(true));
+    grant.resolve({ url: "/gear.stl", filename: "gear.stl" });
+    await grant.promise;
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("declines oversized STL metadata before any read and keeps Download", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+    const panel = await mountPanel({
+      kind: "attachment",
+      attachmentKind: "document",
+      title: "gear.stl",
+      src: "/gear.stl",
+      sizeBytes: 8 * 1024 * 1024 + 1,
+    });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Preview unavailable"));
+    expect(panel.querySelector("a[download]")?.getAttribute("href")).toBe("/gear.stl");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 
   it("shows a failed attachment download and lets the user retry", async () => {
     let failDownload!: (reason: Error) => void;

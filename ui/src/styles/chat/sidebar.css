@@ -286,6 +286,42 @@
   }
 }
 
+.sidebar-stl {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  min-height: 200px;
+  height: min(60dvh, 560px);
+  padding: 12px;
+  gap: 10px;
+}
+
+.sidebar-stl canvas {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  cursor: grab;
+  touch-action: none;
+  border-radius: var(--radius-md);
+  background: radial-gradient(circle, var(--bg-hover), var(--bg));
+}
+
+.sidebar-stl canvas:active {
+  cursor: grabbing;
+}
+
+.sidebar-stl__controls {
+  display: flex;
+  gap: 6px;
+}
+
+.sidebar-stl__controls button {
+  min-width: 40px;
+  min-height: 40px;
+}
+
 .sidebar-pdf-preview {
   width: 100%;
 }
