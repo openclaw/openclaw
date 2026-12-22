@@ -80,11 +80,37 @@ export const A2aTaskRequestParamsSchema = z.object({
   tenant: z.string().optional(),
 });
 
-type A2aCanonicalMethod = "SendMessage" | "GetTask";
+export const A2aListTasksParamsSchema = z.object({
+  contextId: z.string().max(128).optional(),
+  status: z
+    .enum([
+      "TASK_STATE_UNSPECIFIED",
+      "TASK_STATE_SUBMITTED",
+      "TASK_STATE_WORKING",
+      "TASK_STATE_COMPLETED",
+      "TASK_STATE_FAILED",
+      "TASK_STATE_CANCELED",
+      "TASK_STATE_REJECTED",
+      "TASK_STATE_INPUT_REQUIRED",
+      "TASK_STATE_AUTH_REQUIRED",
+    ])
+    .optional(),
+  pageSize: z.number().int().min(1).max(100).default(50),
+  pageToken: z.string().max(2048).optional(),
+  historyLength: z.number().int().nonnegative().optional(),
+  statusTimestampAfter: z.iso.datetime({ offset: true }).optional(),
+  includeArtifacts: z.boolean().default(false),
+  tenant: z.string().optional(),
+});
+
+export type A2aListTasksParams = z.infer<typeof A2aListTasksParamsSchema>;
+
+type A2aCanonicalMethod = "SendMessage" | "GetTask" | "ListTasks";
 
 const A2A_METHOD_ALIASES: Readonly<Record<string, A2aCanonicalMethod>> = {
   SendMessage: "SendMessage",
   GetTask: "GetTask",
+  ListTasks: "ListTasks",
   "message/send": "SendMessage",
   "tasks/get": "GetTask",
 };
@@ -92,7 +118,6 @@ const A2A_METHOD_ALIASES: Readonly<Record<string, A2aCanonicalMethod>> = {
 const A2A_UNSUPPORTED_METHODS = new Set([
   "CancelTask",
   "tasks/cancel",
-  "ListTasks",
   "SendStreamingMessage",
   "SubscribeToTask",
   "GetExtendedAgentCard",
