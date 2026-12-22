@@ -298,27 +298,34 @@ export async function patchPersonalSessionPins(
           continue;
         }
         if (!result?.ok) {
-          if (result?.error.code === "value-too-large") {
-            const pruned = await pruneDeletedSessionShortcuts(context, owner.profileId, () =>
-              owner.assertCurrent(),
+          let failure = result?.error.code;
+          if (failure === "value-too-large") {
+            const pruned = await pruneDeletedSessionShortcuts(
+              context,
+              owner.profileId,
+              raw ?? null,
+              () => owner.assertCurrent(),
             );
-            if (pruned) {
+            if (Array.isArray(pruned)) {
               raw = entries = pruned;
               continue;
             }
-            return respond(
-              false,
-              undefined,
-              reject(
-                "Your sidebar is full. Remove an existing pin or rail shortcut and try again.",
-              ),
-            );
+            if (!pruned) {
+              return respond(
+                false,
+                undefined,
+                reject(
+                  "Your sidebar is full. Remove an existing pin or rail shortcut and try again.",
+                ),
+              );
+            }
+            failure = pruned;
           }
           return respond(
             false,
             undefined,
             reject(
-              result && result.error.code === "conflict"
+              failure === "conflict"
                 ? "Personal pins changed. Refresh the list and retry."
                 : "Could not save personal pins.",
             ),

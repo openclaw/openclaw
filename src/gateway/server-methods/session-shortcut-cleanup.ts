@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   parseSidebarSessionReference,
   UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
@@ -104,10 +105,16 @@ async function readDeletedSessionKeys(
 export async function pruneDeletedSessionShortcuts(
   context: GatewayRequestContext,
   profileId: string,
+  expected: unknown,
   assertCurrent: () => void,
-): Promise<unknown[] | undefined> {
+): Promise<unknown[] | "conflict" | undefined> {
   const { values } = await getUserPreferenceValues([profileId], preferenceKey);
   const entries = values.get(profileId);
+  // Size validation precedes the preference write. If deletion already freed
+  // the slot, let the caller rebase instead of reporting a full sidebar.
+  if (!isDeepStrictEqual(entries ?? null, expected)) {
+    return "conflict";
+  }
   if (!Array.isArray(entries)) {
     return undefined;
   }
@@ -118,6 +125,5 @@ export async function pruneDeletedSessionShortcuts(
     sessionLog.warn(`kept saved session shortcuts: ${formatErrorMessage(error)}`);
     return undefined;
   }
-  const saved = await removeSessionShortcuts(context, profileId, entries, deleted, assertCurrent);
-  return saved === "conflict" ? undefined : saved;
+  return removeSessionShortcuts(context, profileId, entries, deleted, assertCurrent);
 }

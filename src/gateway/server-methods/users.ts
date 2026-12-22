@@ -551,15 +551,13 @@ export const usersHandlers: GatewayRequestHandlers = {
         return;
       }
       if (!result.ok) {
-        if (result.error.code === "conflict") {
-          respond(true, { status: "conflict" }, undefined);
-          return;
-        }
+        const expected = params.expectedEntries?.[UI_RAIL_SHORTCUTS_PREFERENCE_KEY];
         if (
-          result.error.code === "value-too-large" &&
-          result.error.key === UI_RAIL_SHORTCUTS_PREFERENCE_KEY &&
-          Object.hasOwn(params.expectedEntries ?? {}, UI_RAIL_SHORTCUTS_PREFERENCE_KEY) &&
-          (await pruneDeletedSessionShortcuts(context, profileId, assertCurrent))
+          result.error.code === "conflict" ||
+          (result.error.code === "value-too-large" &&
+            result.error.key === UI_RAIL_SHORTCUTS_PREFERENCE_KEY &&
+            expected !== undefined &&
+            (await pruneDeletedSessionShortcuts(context, profileId, expected, assertCurrent)))
         ) {
           respond(true, { status: "conflict" }, undefined);
           return;

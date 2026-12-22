@@ -32,17 +32,23 @@ async function withPins(
     save: (client: GatewayClient, entries: unknown[], expected?: unknown[]) => Promise<unknown>;
     shortcuts: (client: GatewayClient) => Promise<unknown>;
   }) => Promise<void>,
-  customStore?: "loaded" | "missing",
+  storeMode?: "loaded" | "missing" | "global",
 ) {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
       const store = path.join(state.root, "chats", "{agentId}", "sessions.sqlite");
-      const cfg: OpenClawConfig = {
-        agents: { entries: { main: {} } },
-        ...(customStore ? { session: { store } } : {}),
-      };
-      const storePath = customStore === "loaded" ? store.replace("{agentId}", "main") : undefined;
+      const cfg: OpenClawConfig =
+        storeMode === "global"
+          ? {
+              agents: {
+                ownership: "explicit",
+                entries: { main: {}, work: {} },
+                defaults: { systemAgent: { agentId: "main" }, sessionStore: { agentId: "main" } },
+              },
+              session: { scope: "global", store },
+            }
+          : { agents: { entries: { main: {} } }, ...(storeMode ? { session: { store } } : {}) };
       setRuntimeConfigSnapshot(cfg);
       const alice = identifiedClient(ensureProfileForEmail("alice@pins.test").id);
       const bob = identifiedClient(ensureProfileForEmail("bob@pins.test").id);
@@ -51,11 +57,21 @@ async function withPins(
         client.connect.scopes = ["operator.admin", "operator.read", "operator.write"];
       }
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-      for (const sessionKey of [...keys, next]) {
-        replaceSessionEntrySync(
-          { agentId: "main", sessionKey, storePath },
-          { sessionId: sessionKey.slice(-36), updatedAt: 1 },
-        );
+      if (storeMode === "global") {
+        for (const agentId of ["main", "work"]) {
+          replaceSessionEntrySync(
+            { agentId, sessionKey: "global", storePath: store.replace("{agentId}", agentId) },
+            { sessionId: `global-${agentId}`, updatedAt: 1 },
+          );
+        }
+      } else {
+        const storePath = storeMode === "loaded" ? store.replace("{agentId}", "main") : undefined;
+        for (const sessionKey of [...keys, next]) {
+          replaceSessionEntrySync(
+            { agentId: "main", sessionKey, storePath },
+            { sessionId: sessionKey.slice(-36), updatedAt: 1 },
+          );
+        }
       }
       await initializeSessionReadContext(context);
       async function rpc(client: GatewayClient, method: string, params: Record<string, unknown>) {
@@ -109,6 +125,41 @@ it("frees a deleted session's pin and rail shortcut for every person", async () 
     await expect(shortcuts(bob)).resolves.toEqual(["route:usage", pin(keys[1]!)]);
     await rpc(alice, "sessions.patch", { key: next, pinned: true });
     await expect(shortcuts(alice)).resolves.toEqual([...keys.slice(1), next].map(pin));
+  });
+});
+
+it("keeps the default global shortcuts when deleting a different agent's global chat", async () => {
+  await withPins(async ({ alice, bob, rpc, save, shortcuts }) => {
+    await rpc(alice, "sessions.patch", {
+      key: "main",
+      agentId: "main",
+      pinned: true,
+      expectedSessionId: "global-main",
+    });
+    await save(bob, ["session-rail:global"]);
+    await expect(shortcuts(alice)).resolves.toContain("session:global");
+    await expect(
+      rpc(alice, "sessions.delete", { key: "global", agentId: "work", deleteTranscript: false }),
+    ).resolves.toMatchObject({ deleted: true });
+    await expect(shortcuts(alice)).resolves.toContain("session:global");
+    await expect(shortcuts(bob)).resolves.toEqual(["session-rail:global"]);
+  }, "global");
+});
+
+it("rebases an oversized pin request if another tab already freed the slot", async () => {
+  await withPins(async ({ alice, rpc, save, shortcuts }) => {
+    const full = keys.map(pin);
+    const wanted = [...full, pin(next)];
+    await save(alice, full);
+    await expect(save(alice, wanted, full)).rejects.toThrow(/value-too-large/);
+    await rpc(alice, "sessions.delete", { key: keys[0]! });
+    const remaining = full.slice(1);
+    await expect(shortcuts(alice)).resolves.toEqual(remaining);
+    await expect(save(alice, wanted, full)).resolves.toEqual({ status: "conflict" });
+    await expect(shortcuts(alice)).resolves.toEqual(remaining);
+    const retry = [...remaining, pin(next)];
+    await expect(save(alice, retry, remaining)).resolves.toEqual({ status: "ok" });
+    await expect(shortcuts(alice)).resolves.toEqual(retry);
   });
 });
 

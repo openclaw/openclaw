@@ -597,7 +597,10 @@ async function deleteGatewaySessionInScope(
               const deletedSessionKey = target.canonicalKey ?? key;
               await handleSessionStateSessionDeleted(deletedSessionKey, requestedAgentId);
               await failChatDeliveries({ agentId: target.agentId, sessionKey: deletedSessionKey });
-              await removeDeletedSessionShortcuts(context, deletedSessionKey);
+              // The unqualified global shortcut still belongs to the default agent.
+              if (!isSelectedNonDefaultGlobal) {
+                await removeDeletedSessionShortcuts(context, deletedSessionKey);
+              }
               if (p.archivedOnly === true && !incognito && !purge) {
                 publishDeletion(result);
               }
