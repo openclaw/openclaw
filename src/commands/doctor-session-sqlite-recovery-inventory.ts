@@ -35,6 +35,7 @@ import {
 } from "../state/openclaw-state-db-readonly.js";
 import { readTrial, resolvePrefix } from "../update/store.js";
 import { classifyDoctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
+import { protectChatsMissingFromDatabase } from "./doctor-session-sqlite-archive-coverage.js";
 import type { RecoveryInventoryScan } from "./recovery-inventory-scan.js";
 import {
   collectUpdateCaptureInventory,
@@ -609,6 +610,10 @@ function readUpdateCleanupInventory(params: {
     ...params,
     updateReceipts: families.some((family) => family.receipt !== undefined),
   });
+  if (!params.scan) {
+    protectChatsMissingFromDatabase(inventory.report.artifacts, inventory.references, params.env);
+    protectRecoveryDependencies(inventory.report.artifacts, inventory.references);
+  }
   const captures = collectUpdateCaptureInventory({
     stateDir: inventory.report.stateDir,
     env: params.env,

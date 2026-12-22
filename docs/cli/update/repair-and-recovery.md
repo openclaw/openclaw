@@ -1584,6 +1584,8 @@ captures through their sealed manifests; it never reads the captured payload:
   It remains that update's manual recovery source.
 - `candidate` / `superseded-doctor-capture`: a sealed standalone `doctor-<id>`
   capture older than the newest one. The newest sealed copy is always retained.
+- `protected` / `chats-not-in-database`: some chats are missing from the agent
+  database or their coverage could not be verified.
 - `protected` / `retained-doctor-capture`: a standalone Doctor copy kept by that
   retention rule. Active recovery references remain `pending-update-recovery`.
 - `protected` / `superseded-unsealed-capture`: a marked historical incomplete
