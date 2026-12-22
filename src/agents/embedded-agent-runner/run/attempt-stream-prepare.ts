@@ -640,6 +640,7 @@ function prepareStream(
       }
       return {
         model: attempt.model,
+        modelId: attempt.modelId,
         promptCacheKey: attempt.promptCacheKey,
         preparedRequest: readPreparedProviderRequest(attempt.runId),
       };

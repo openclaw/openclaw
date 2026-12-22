@@ -252,13 +252,24 @@ async function readSessionForkPin(
     !Array.isArray(data.tools) ||
     data.historyId !== historyId ||
     route?.provider !== model.provider ||
-    route.model !== model.model
+    route.model !== model.model ||
+    typeof route.wireModel !== "string"
   ) {
     return undefined;
   }
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
-  return { prefix: data.prefix, tools };
+  return {
+    prefix: data.prefix,
+    tools,
+    target: {
+      id: route.wireModel,
+      ...(typeof route.api === "string" ? { api: route.api } : {}),
+      ...(typeof route.baseUrl === "string" || route.baseUrl === null
+        ? { baseUrl: route.baseUrl }
+        : {}),
+    },
+  };
 }
 
 /**
@@ -560,11 +571,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       // Every session tool stays listed for the provider's cached prefix; the run gates execution.
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
-        ...(live?.preparedRequest ? { preparedRequest: live.preparedRequest } : {}),
+        ...live,
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
       },
-      ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
       // Thinking is part of the cached prefix on Anthropic and OpenAI; follow the session.
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),

@@ -181,12 +181,17 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
 }
 
 /** The source session's last checkpointed system prompt and tool definitions. */
+type ForkModelTarget = { id: string; api?: string; baseUrl?: string | null };
+
 export type SessionForkPin = {
+  target?: ForkModelTarget;
   prefix: string;
   tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
 };
 
 export type SessionForkRequest = {
+  liveTarget?: ForkModelTarget;
+  livePromptCacheKey?: string;
   /** The source session's last prepared provider request, while its run is live on this route. */
   preparedRequest?: Record<string, unknown>;
   /** The source's pin: the fork's own requests send this prompt and tool list unchanged. */
@@ -281,7 +286,7 @@ export function applySessionForkRequest(
 export function readLiveSessionForkRequest(params: {
   sessionKey: string;
   model: { provider: string; model: string };
-}): { promptCacheKey?: string; preparedRequest?: Record<string, unknown> } | undefined {
+}): Pick<SessionForkRequest, "liveTarget" | "livePromptCacheKey" | "preparedRequest"> | undefined {
   // SQLite-backed runs register under the canonical key, not the legacy transcript path. A
   // request from a later generation of the key cannot match the fork's history, so the
   // replay falls back to the fork's rebuilt request.
@@ -290,14 +295,35 @@ export function readLiveSessionForkRequest(params: {
     attachment && isCurrentEmbeddedRunAttachment(attachment)
       ? attachment.handle.readSessionForkContext?.()
       : undefined;
-  const sameRoute = (model: Model | undefined) =>
-    model?.provider === params.model.provider && model.id === params.model.model;
-  if (!live || !sameRoute(live.model)) {
+  if (
+    !live ||
+    live.model.provider !== params.model.provider ||
+    live.modelId !== params.model.model
+  ) {
     return undefined;
   }
   const prepared = live.preparedRequest;
   return {
-    ...(live.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
-    ...(prepared && sameRoute(prepared.model) ? { preparedRequest: prepared.body } : {}),
+    liveTarget: { id: live.model.id, api: live.model.api, baseUrl: live.model.baseUrl ?? null },
+    livePromptCacheKey: live.promptCacheKey,
+    ...(prepared &&
+    prepared.model.provider === live.model.provider &&
+    prepared.model.id === live.model.id &&
+    prepared.model.api === live.model.api &&
+    prepared.model.baseUrl === live.model.baseUrl
+      ? { preparedRequest: prepared.body }
+      : {}),
   };
+}
+
+/** A changed wire target must rebuild its own prefix, tool list and request. */
+export function selectCompatibleSessionFork(fork: SessionForkRequest, model: ForkModelTarget) {
+  const changed = (target?: ForkModelTarget) =>
+    target !== undefined &&
+    (target.id !== model.id ||
+      (target.api !== undefined && target.api !== model.api) ||
+      (target.baseUrl !== undefined && target.baseUrl !== (model.baseUrl ?? null)));
+  return changed(fork.pin?.target) || changed(fork.liveTarget)
+    ? { ownOutputLimit: fork.ownOutputLimit }
+    : fork;
 }

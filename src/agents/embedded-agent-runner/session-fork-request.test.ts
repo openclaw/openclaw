@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applySessionForkRequest } from "./session-fork-request.js";
+import { applySessionForkRequest, selectCompatibleSessionFork } from "./session-fork-request.js";
 
 const responses = { api: "openai-responses" as const, allowedTools: [] };
 const user = (text: string) => ({ role: "user", content: [{ type: "input_text", text }] });
@@ -99,4 +99,21 @@ it("replays for a fork that runs tools only when the parent lists them and no ho
   // The parent never listed the fork's tool, or listed one the provider runs itself.
   expect(fork([{ type: "function", name: "other" }])).toEqual(own);
   expect(fork([note, { type: "web_search" }])).toEqual(own);
+});
+
+it("drops stale fork tools, cache key and request together on wire route changes", () => {
+  const target = { id: "original", api: "openai-responses", baseUrl: "https://one.example" };
+  const fork = {
+    pin: { target, prefix: "old", tools: [] },
+    preparedRequest: { model: "original" },
+    livePromptCacheKey: "key",
+    liveTarget: target,
+    ownOutputLimit: true,
+  };
+  expect(selectCompatibleSessionFork(fork, target)).toBe(fork);
+  for (const change of [{ id: "new" }, { api: "other" }, { baseUrl: "https://two.example" }]) {
+    expect(selectCompatibleSessionFork(fork, { ...target, ...change })).toEqual({
+      ownOutputLimit: true,
+    });
+  }
 });

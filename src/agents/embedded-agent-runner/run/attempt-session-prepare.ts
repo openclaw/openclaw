@@ -644,7 +644,9 @@ export async function prepareEmbeddedAttemptSessionManager(
   attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
     api: attempt.model.api,
     boundaryCount: sessionManager.getBoundaryCount(),
-    promptCacheKey: attempt.promptCacheKey,
+    modelId: attempt.modelId,
+    wireModelId: attempt.model.id,
+    promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
     // A detached helper routes under its private identity but reads the caller's prompt bytes.
     sessionId:
       attempt.sessionPersistence === "detached" &&

@@ -77,6 +77,7 @@ const SYSTEM_PROMPT_ROUTE_PARTS = [
   "personalProfile",
   "harness",
   "surface",
+  "wireModel",
 ] as const;
 type SystemPromptRoutePart = (typeof SYSTEM_PROMPT_ROUTE_PARTS)[number];
 type SystemPromptRestartReason =
@@ -90,7 +91,11 @@ export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptResta
 export function buildSystemPromptRouteKey(
   route: Partial<Record<SystemPromptRoutePart, string | boolean | undefined>>,
 ): string {
-  return JSON.stringify(SYSTEM_PROMPT_ROUTE_PARTS.map((part) => route[part]));
+  const parts = SYSTEM_PROMPT_ROUTE_PARTS.map((part) => route[part]);
+  if (route.wireModel === undefined || route.wireModel === route.model) {
+    parts.pop();
+  }
+  return JSON.stringify(parts);
 }
 
 export function parseSystemPromptRouteKey(
@@ -112,6 +117,7 @@ export function parseSystemPromptRouteKey(
   SYSTEM_PROMPT_ROUTE_PARTS.forEach((part, index) => {
     route[part] = parts[index];
   });
+  route.wireModel ??= route.model;
   return route;
 }
 

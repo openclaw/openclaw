@@ -39,6 +39,7 @@ import {
 } from "../../tool-usage-recorder.js";
 import { log } from "../logger.js";
 import { remapSkillReferencePaths } from "../sandbox-skills.js";
+import { selectCompatibleSessionFork } from "../session-fork-request.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
@@ -83,14 +84,20 @@ export async function runEmbeddedAttempt(
     cyberAccessProgram: input.cyberAccessProgram,
   });
   try {
-    const attempt = modelExecution
+    const resolved = input.sessionForkRequest
       ? {
           ...input,
+          sessionForkRequest: selectCompatibleSessionFork(input.sessionForkRequest, input.model),
+        }
+      : input;
+    const attempt = modelExecution
+      ? {
+          ...resolved,
           abortSignal: input.abortSignal
             ? AbortSignal.any([input.abortSignal, modelExecution.signal])
             : modelExecution.signal,
         }
-      : input;
+      : resolved;
     const parentSignal = getAsyncWorkSignal();
     const resourceAbortSignal = parentSignal
       ? attempt.abortSignal

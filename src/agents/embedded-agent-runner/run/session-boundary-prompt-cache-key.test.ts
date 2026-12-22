@@ -47,3 +47,17 @@ describe("resolveSessionBoundaryPromptCacheKey", () => {
     }
   });
 });
+
+it("splits aliases by wire target without changing direct keys", () => {
+  const key = (wireModelId: string) =>
+    resolveSessionBoundaryPromptCacheKey({
+      api: "openai-responses",
+      sessionId: "session",
+      boundaryCount: 1,
+      modelId: "selected",
+      wireModelId,
+    });
+  expect(key("selected")).toBe("session:1");
+  expect(key("one")).not.toBe(key("two"));
+  expect(key("one")).toBe(key("one"));
+});
