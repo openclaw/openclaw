@@ -197,6 +197,7 @@ export async function prepareReplySessionInitialization(
     {
       reader,
       includeColdMetadata: true,
+      readerSnapshotFields: [],
       assertCurrent,
     },
   );

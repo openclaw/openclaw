@@ -110,6 +110,7 @@ export function hostFor(statuses: StatusResult[], submitResult: unknown = {}) {
       rows: [{ key: "agent:main:trip", derivedTitle: "Trip ideas" }],
       normalizeKey: (key: string) => key,
     },
+    agents: { defaultId: "main", selectedId: "main", loadIdentities: () => {} },
   } as unknown as AccessHost;
   return {
     host,

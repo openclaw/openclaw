@@ -136,7 +136,7 @@ A subagent completion, a settled `sessions_yield` batch, or a paused child's
 notice is one input on the requester session, keyed by a stable reservation ID.
 The subagent registry keeps the durable obligation and decides whether it is
 owed; only the mailbox decides when it runs. See
-[Subagent yield handoff](/concepts/subagent-yield-handoff).
+[Subagent yield handoff](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/subagent-yield-handoff.md).
 
 Stop and lifecycle requests are control events. They must not wait behind the
 work they are supposed to cancel, or be dropped by ordinary mailbox overflow.

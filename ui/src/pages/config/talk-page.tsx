@@ -361,7 +361,7 @@ function voiceWakeOwner(gateway: ApplicationContext["gateway"]): VoiceWakeSettin
   return owner;
 }
 
-export type TalkSettingsPageProps = {
+type TalkSettingsPageProps = {
   presentationRetired: () => Promise<void>;
   configObject?: Record<string, unknown>;
   mutationDisabled?: boolean;

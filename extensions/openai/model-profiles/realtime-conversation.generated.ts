@@ -7,6 +7,7 @@ export const OPENAI_REALTIME_CONVERSATION_DEFAULTS = {
     threshold: 0.5,
     prefixPaddingMs: 300,
     silenceDurationMs: 500,
+    createResponse: true,
     interruptResponse: true,
   },
 } as const;

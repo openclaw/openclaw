@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
-import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { getHeapSpaceStatistics, writeHeapSnapshot } from "node:v8";
@@ -12,7 +11,8 @@ import { createAssistantMessageEventStream } from "../../packages/ai/src/utils/e
 import type { Model } from "../../packages/llm-core/src/types.js";
 import { buildAttemptSystemPrompt } from "../../src/agents/embedded-agent-runner/run/attempt-system-prompt.js";
 import * as currentSessionOwner from "../../src/agents/embedded-agent-runner/session-prompt-state.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { collectGarbage } from "../lib/gc-settling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -163,10 +163,7 @@ async function batch() {
 }
 async function collect() {
   /./.test(" ");
-  for (let i = 0; i < 3; i++) {
-    await setImmediate();
-    global.gc!();
-  }
+  await collectGarbage(3);
 }
 function memory() {
   return {
@@ -235,8 +232,7 @@ if (values.mode === "retention") {
   const cpu = process.threadCpuUsage(cpuStart);
   let sampledBytes: number | undefined;
   if (values.mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   console.log(

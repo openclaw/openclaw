@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -150,6 +151,7 @@ export function loadSkillRootRecords(
   params: {
     dir: string;
     source: string;
+    pluginId?: string;
     worktree?: boolean;
     config?: OpenClawConfig;
     rejectHardlinks?: boolean;
@@ -190,10 +192,13 @@ export function loadSkillRootRecords(
       rootDir: params.dir,
     });
   const allowedSymlinkTargetRealPaths = resolveAllowedSkillSymlinkTargetRealPaths(params.config);
+  const unlimitedDirectSkills =
+    params.source === "openclaw-workshop" && params.pluginId === "skill-workshop";
   const discovered = discoverSkillCandidates({
     dir: params.dir,
     source: params.source,
     limits,
+    unlimitedDirectSkills,
     allowedSymlinkTargetRealPaths,
     terminal: params.terminal,
     acceptDirectChild: params.acceptDirectChild,
@@ -237,13 +242,20 @@ export function loadSkillRootRecords(
     }
   }
 
+  const additionalSkills: LoadedSkillRecord[] = [];
   for (const candidate of discovered.candidates) {
+    const directSkill =
+      unlimitedDirectSkills && path.dirname(candidate.skillDir) === discoveryRoot.path;
     if (
       params.mode !== "audit" &&
+      !directSkill &&
       !discovered.rootIsSkill &&
       loadedSkills.length >= maxSkillsLoadedPerSource
     ) {
       if (!remaining) {
+        if (unlimitedDirectSkills) {
+          continue;
+        }
         break;
       }
       remaining.push(deferSkill(candidate.skillDir, (accept) => loadCandidate(candidate, accept)));
@@ -251,10 +263,18 @@ export function loadSkillRootRecords(
     }
     const record = loadCandidate(candidate);
     if (record) {
-      loadedSkills.push(record);
+      if (
+        params.mode !== "audit" &&
+        directSkill &&
+        (candidate.outsideCandidateLimit || loadedSkills.length >= maxSkillsLoadedPerSource)
+      ) {
+        additionalSkills.push(record);
+      } else {
+        loadedSkills.push(record);
+      }
     }
   }
-  return loadedSkills;
+  return additionalSkills.length ? additionalSkills.concat(loadedSkills) : loadedSkills;
 }
 
 function loadPublishedPluginSkills(
@@ -396,6 +416,34 @@ export function loadWorkspaceSkillSourceEntries(
   const roots: readonly ResolvedPluginSkillRoot[] = plan.pluginSkillRoots;
   const pluginOrders = new Map(roots.map((root) => [root.dir, -1]));
   const pluginFiles: RankedPluginFile[] = [];
+  const agentRoots = plan.roots.flatMap((root) =>
+    root.tier === "workshop"
+      ? [root, ...(root.otherOwnerDirs ?? []).map((dir) => ({ dir, pluginId: undefined }))]
+      : [],
+  );
+  const agentIdentities = new Map(
+    agentRoots.length > 1 && agentRoots.some((root) => root.pluginId === "skill-workshop")
+      ? agentRoots.map((root) => {
+          let identity = path.resolve(root.dir);
+          try {
+            const stat = fs.statSync(root.dir, { bigint: true });
+            identity =
+              stat.ino !== 0n && stat.ino !== 0xffffffffffffffffn
+                ? `${stat.dev}:${stat.ino}`
+                : fs.realpathSync.native(root.dir);
+          } catch {}
+          return [root, identity] as const;
+        })
+      : [],
+  );
+  const agentOwners = new Map<string, string | undefined>();
+  for (const [root, identity] of agentIdentities) {
+    if (!agentOwners.has(identity)) {
+      agentOwners.set(identity, root.pluginId);
+    } else if (agentOwners.get(identity) !== root.pluginId) {
+      agentOwners.set(identity, undefined);
+    }
+  }
   const addPluginRead = (result: SkillSourceRead, directOrder?: number) => {
     const position = (dir: string, sourceOrder: number) => ({
       dir,
@@ -420,8 +468,13 @@ export function loadWorkspaceSkillSourceEntries(
   };
 
   for (const [index, root] of plan.roots.entries()) {
-    const { tier, order, ...policy } = root;
-    const input = { ...policy, config };
+    const { tier, order, otherOwnerDirs: _otherOwnerDirs, ...policy } = root;
+    const identity = agentIdentities.get(root);
+    const input = {
+      ...policy,
+      config,
+      ...(identity === undefined ? {} : { pluginId: agentOwners.get(identity) }),
+    };
     const plugin = tier === "extra" && pluginOrders.has(root.dir);
     const sourceOrder = order ?? index;
     const result = readSource(batch, [plugin ? "plugin" : "root", input], () => {

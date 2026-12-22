@@ -121,7 +121,7 @@ async function runGate(runs: WorkflowRun[], signal: AbortSignal) {
     })),
   });
   expect(report.code, report.output).toBe(0);
-  return { stdout: report.output, output: report.githubOutput };
+  return { output: report.githubOutput };
 }
 function admittedOutput(reviewBase: string) {
   return [

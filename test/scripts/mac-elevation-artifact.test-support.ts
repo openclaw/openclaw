@@ -34,7 +34,7 @@ export function expectExit<T extends { status: number | null; stderr: string }>(
 }
 
 export function createMacCases<Fixture>(
-  register: ReturnType<typeof createMacScriptTest>,
+  register: ReturnType<typeof createMacScriptTest>["concurrent"],
   prepare: (mac: MacScriptFixture) => Fixture | Promise<Fixture>,
 ) {
   const run = (

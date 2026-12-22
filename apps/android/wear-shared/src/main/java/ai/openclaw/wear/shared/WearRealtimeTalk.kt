@@ -29,6 +29,7 @@ data class WearRealtimeTalkEntry(
   val textTruncated: Boolean = false,
   val fullTextAvailable: Boolean = false,
   val textRevision: Long = 0,
+  val finalized: Boolean = !streaming,
 )
 
 @Serializable

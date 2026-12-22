@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
 import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../accounts.js";
 import type { GraphThreadMessage } from "../graph-thread.js";
+import { createMSTeamsActivityHandler } from "../monitor-handler.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 
 // oxfmt-ignore
@@ -797,8 +798,76 @@ describe("msteams message authorization and supplemental context", () => {
         );
     }
 
+    it.each(["groupChat", "channel"])(
+      "uses a live correction for a queued %s question without starting another turn",
+      async (conversationType) => {
+        const dir = tempDirs.make("teams-edit-");
+        const { deps } = setup(
+          { groupPolicy: "open", requireMention: true },
+          {
+            runPrepared: runPreparedInboundReply,
+            resolveStorePath: () => path.join(dir, "sessions.json"),
+          },
+        );
+        const receive = createMSTeamsActivityHandler(deps);
+        const conversation = { id: channelId, conversationType };
+        const thread =
+          conversationType === "channel"
+            ? { id: `${channelId};messageid=${parentId}`, conversationType }
+            : conversation;
+        await receive(activity({ id: parentId, conversation, text: "Tuesday" }));
+        graph.fetchChannelMessage.mockResolvedValue(threadMessage(parentId, "Tuesday"));
+        await receive(
+          activity({
+            ...buildChannelActivity(),
+            conversation: thread,
+            text: "Which day?",
+            channelData: threadActivity().activity.channelData,
+          }),
+        );
+        const { ctx, replyOptions } = dispatch.mock.calls[0]![0];
+        const rows = ctx.InboundHistory ?? [];
+        const until = new AbortController();
+        const read = replyOptions?.pendingGroupHistory?.retainQueuedRows?.(
+          () => rows,
+          until.signal,
+        );
+        const edit = {
+          id: parentId,
+          type: "messageUpdate",
+          channelData: { eventType: "editMessage" },
+          conversation: thread,
+          text: "Wednesday",
+        };
+        await receive(activity(edit));
+        await receive(activity({ ...edit, from: { id: "other" }, text: "Friday" }));
+        expect(rows.map((row) => read?.(row) ?? row.body)).toEqual(["Wednesday"]);
+        expect(ctx.ChannelStructuredContext ?? []).toEqual([]);
+        expect(ctx.CommandBody).toBe("Which day?");
+        expect(dispatch).toHaveBeenCalledOnce();
+        until.abort();
+        await receive(activity({ ...edit, text: "Thursday" }));
+        expect(read?.(rows[0]!)).toBe("Wednesday");
+      },
+    );
+
+    it("keeps the Graph parent outside the pending prompt window", async () => {
+      const { handle, handler } = setup({ groupPolicy: "open", requireMention: true });
+      await handle({ id: parentId, text: "Project Beacon" });
+      for (let i = 0; i < 20; i++) {
+        await handle({ id: `reply-${i}`, replyToId: parentId, text: `Local note ${i}` });
+      }
+      graph.fetchChannelMessage.mockResolvedValue(threadMessage(parentId, "Project Beacon"));
+      graph.fetchThreadReplies.mockResolvedValue([threadMessage("reply-0", "Stale copy")]);
+      const question = threadActivity();
+      question.activity.entities = buildChannelActivity().entities;
+      await handler(question);
+      expectThreadContext([{ message_id: parentId, sender: "Alice", body: "Project Beacon" }]);
+    });
+
     it("isolates pending history and cleanup per channel thread", async () => {
       const send = historyHandler();
+      await send("root-a");
       await send("note in A", "root-a", "nested-a");
       await send("note in B", undefined, "root-b");
       expect(dispatch).not.toHaveBeenCalled();
@@ -821,7 +890,7 @@ describe("msteams message authorization and supplemental context", () => {
       const inA = dispatch.mock.calls.at(-1)?.[0].ctx;
       expect(inA?.Body).toContain("note in A");
       expect(inA?.Body).not.toContain("note in B");
-      expect(inA?.InboundHistory).toEqual([expect.objectContaining({ body: "note in A" })]);
+      expect(inA?.InboundHistory?.map((row) => row.body)).toEqual(["root-a", "note in A"]);
       await send("follow-up in A", "root-a", "last-a", true);
       expect(dispatch.mock.calls.at(-1)?.[0].ctx.Body).not.toContain("note in A");
       expect(dispatch.mock.calls.at(-1)?.[0].ctx.InboundHistory).toEqual([]);

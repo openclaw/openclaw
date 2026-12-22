@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
+import { XAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   normalizeXaiLanguageCode,
   normalizeXaiTtsBaseUrl,
@@ -75,16 +76,21 @@ type XaiTtsRequest = {
   speed?: number;
   responseFormat?: XaiSpeechResponseFormat;
   timeoutMs: number;
+  signal?: AbortSignal;
   maxBytes?: number;
 };
 
 function prepareXaiTtsRequest({
   language: rawLanguage,
-  responseFormat = "mp3",
+  responseFormat = XAI_SPEECH_DEFAULTS.outputFormat,
   maxBytes = DEFAULT_TTS_MAX_BYTES,
   ...request
 }: XaiTtsRequest) {
-  const language = normalizeXaiLanguageCode(rawLanguage) ?? "en";
+  const language =
+    normalizeXaiLanguageCode(rawLanguage) ?? normalizeXaiLanguageCode(XAI_SPEECH_DEFAULTS.language);
+  if (!language) {
+    throw new Error("Missing xAI speech profile language");
+  }
   return { ...request, language, responseFormat, maxBytes };
 }
 
@@ -382,6 +388,7 @@ export async function xaiTTS(request: XaiTtsRequest): Promise<Buffer> {
       ...(params.speed != null && { speed: params.speed }),
     },
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
     fetchFn: fetch,
     ssrfPolicy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(ttsBaseUrl),
     auditContext: "xai tts",

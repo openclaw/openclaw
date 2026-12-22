@@ -31,18 +31,11 @@ import {
 } from "./session-cost-usage-rollup-codec.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory usage opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory usage allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory usage opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory usage allocated a worker"));
 
 const dayBucket = { mode: "utc-offset", utcOffsetMinutes: 0 } as const;
 const runUsage = (
@@ -139,7 +132,6 @@ async function fixture(
     binding,
     append,
     sessionFile,
-    ...target,
     refresh: () => refreshUsage(binding),
     report: (files = [sessionFile]) => runUsage(binding, sessionReport(files)),
     snapshot: (input: SessionActorMemoryUsageReads["session.usage.snapshot"]["input"]) =>

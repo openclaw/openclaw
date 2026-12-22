@@ -14,43 +14,76 @@ import {
 } from "../../src/test-utils/plugin-registration.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
-const profileId = "openclaw/google-gemini-3-8-flash";
+const flashes = [
+  {
+    modelId: "gemini-3.8-flash",
+    profileId: "openclaw/google-gemini-3-8-flash",
+    alias: "gemini-flash",
+    offLevel: "low",
+  },
+  {
+    modelId: "gemini-3.7-flash",
+    profileId: "openclaw/google-gemini-3-7-flash",
+    alias: undefined,
+    offLevel: "low",
+  },
+  {
+    modelId: "gemini-3.6-flash",
+    profileId: "openclaw/google-gemini-3-6-flash",
+    alias: undefined,
+    offLevel: "minimal",
+  },
+] as const;
 const studio = "https://generativelanguage.googleapis.com/v1beta";
 const vertex = "https://us-central1-aiplatform.googleapis.com";
 const proxy = "https://proxy.example.test/v1beta";
 
-async function loadFlash() {
-  const cfg = applyModelDefaults({
-    agents: { defaults: { models: { "google/gemini-3.8-flash": {} } } },
-  });
-  const alias = resolveModelRefWithConfiguredAliases({
-    raw: "gemini-flash",
-    defaultProvider: "google",
-    cfg,
-    manifestPlugins: [],
-  });
-  assert(alias?.alias === "gemini-flash");
-  const { provider, model: modelId } = alias.ref;
-  assert(provider === "google" && modelId === "gemini-3.8-flash");
+async function loadGoogle() {
+  const provider = "google";
   const providers = await registerProviderPlugins(await loadBundledProviderPlugin(provider));
   const google = requireRegisteredProvider(providers, provider);
   const result = await runProviderStaticCatalog({ provider: google, providerIds: [provider] });
   assert(result && "providers" in result);
   const catalog = result.providers.google;
   assert(catalog?.api === "google-generative-ai");
-  const row = catalog.models.find(({ id }) => id === modelId);
-  assert(row?.reasoning && row.thinkingLevelMap?.minimal === null);
+  return { google, models: catalog.models, api: catalog.api, baseUrl: catalog.baseUrl };
+}
+
+let googleCatalog: Awaited<ReturnType<typeof loadGoogle>>;
+beforeAll(async () => {
+  googleCatalog = await loadGoogle();
+});
+
+function prepareFlash({ modelId, alias, offLevel }: (typeof flashes)[number]) {
+  const { google, models, api, baseUrl } = googleCatalog;
+  const key = `google/${modelId}`;
+  const cfg = applyModelDefaults({
+    agents: { defaults: { models: { [key]: {} } } },
+  });
+  const selected = resolveModelRefWithConfiguredAliases({
+    raw: alias ?? key,
+    defaultProvider: "google",
+    cfg,
+    manifestPlugins: [],
+  });
+  assert(selected);
+  expect(selected.alias).toBe(alias);
+  const { provider } = selected.ref;
+  assert(provider === "google" && selected.ref.model === modelId);
+  const row = models.find(({ id }) => id === modelId);
+  assert(row?.reasoning);
+  expect(row.thinkingLevelMap?.minimal).toBe(offLevel === "minimal" ? undefined : null);
   const model = {
     ...row,
     provider,
-    api: catalog.api,
-    baseUrl: catalog.baseUrl,
+    api,
+    baseUrl,
     input: resolveProviderModelInput(row),
   };
   const route = { provider, modelId };
   const candidate = { ...route, wireModelId: row.id, runtime: "openclaw" };
   const query = {
-    ...alias.ref,
+    ...selected.ref,
     cfg,
     agentRuntime: candidate.runtime,
     providerPolicySource: { providers: [{ provider: google }] },
@@ -59,13 +92,9 @@ async function loadFlash() {
   return { google, model, route, candidate, query };
 }
 
-let flash: Awaited<ReturnType<typeof loadFlash>>;
-beforeAll(async () => {
-  flash = await loadFlash();
-});
-
-it("selects the exact embedded Google 3.8 Flash leaf through the gemini-flash alias", () => {
-  const { candidate, query } = flash;
+it.each(flashes)("selects the exact embedded Google $modelId leaf", (flash) => {
+  const { modelId, profileId } = flash;
+  const { candidate, query } = prepareFlash(flash);
   const { resolved } = query.preparedModelProfile.modelProfile;
   expect(resolved.profileId).toBe(profileId);
   expect(resolved.selection.source).toBe("model");
@@ -77,7 +106,8 @@ it("selects the exact embedded Google 3.8 Flash leaf through the gemini-flash al
     inherited: false,
   });
   for (const other of [
-    { ...candidate, modelId: "gemini-3.8-flash-preview" },
+    { ...candidate, modelId: `${modelId}-preview` },
+    { ...candidate, modelId: "gemini-3.6-flash-001", wireModelId: "gemini-3.6-flash-001" },
     { ...candidate, provider: "google-vertex" },
     { ...candidate, provider: "google-gemini-cli" },
     { ...candidate, runtime: "google-gemini-cli" },
@@ -87,8 +117,8 @@ it("selects the exact embedded Google 3.8 Flash leaf through the gemini-flash al
   }
 });
 
-it("declines stale or unsupported defaults and preserves catalog policy", () => {
-  const { query, model, candidate } = flash;
+it.each(flashes)("declines stale or unsupported defaults and honors $modelId policy", (entry) => {
+  const { query, model, candidate } = prepareFlash(entry);
   const preparedModelProfile = prepareThinkingProfileFixture({
     ...candidate,
     runtime: "embedded",
@@ -104,7 +134,7 @@ it("declines stale or unsupported defaults and preserves catalog policy", () => 
     [{ params: { canonicalModelId: "other" } }, "medium"],
     [{ reasoning: false }, "off"],
     [{ reasoning: undefined }, "off"],
-    [{ thinkingLevelMap: { medium: null } }, "adaptive"],
+    [{ thinkingLevelMap: { medium: null } }, "low"],
     [{ compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low"] } }, "low"],
   ] as const) {
     const catalogResolver = () => ({ ...model, ...change });
@@ -116,12 +146,20 @@ it("declines stale or unsupported defaults and preserves catalog policy", () => 
   }
 });
 
-it.each([
+const routes = [
   [studio, undefined, "google-interactions"],
   [studio, "google-generative-ai", "google-generative-ai"],
   [proxy, undefined, "google-generative-ai"],
   [vertex, "google-vertex", "google-vertex"],
-] as const)("serializes Flash via %s with API override %s", async (baseUrl, api, expectedApi) => {
+] as const;
+const requests = flashes.flatMap((entry) =>
+  routes.map(([baseUrl, api, expectedApi]) => ({ entry, baseUrl, api, expectedApi })),
+);
+
+it.each(requests)("sends $entry.modelId via $baseUrl with $api", async (params) => {
+  const { entry, baseUrl, api, expectedApi } = params;
+  const { modelId } = entry;
+  const flash = prepareFlash(entry);
   const { google, route, query } = flash;
   const cfg: OpenClawConfig = {
     ...query.cfg,
@@ -133,7 +171,7 @@ it.each([
     config: cfg,
   });
   assert(model);
-  expect(model).toMatchObject({ api: expectedApi, baseUrl, id: "gemini-3.8-flash" });
+  expect(model).toMatchObject({ api: expectedApi, baseUrl, id: modelId });
   const streamFn = google.createStreamFn?.({ ...route, model });
   assert(streamFn);
   const interactions = expectedApi === "google-interactions";
@@ -162,13 +200,11 @@ it.each([
     });
     const thinkingLevel = selected.level;
     assert(thinkingLevel === expected);
+    const initial = { ...route, config, requested, model, agentRuntime: query.agentRuntime };
+    expect(resolveInitialThinkLevel(initial)).toBe(expected);
     expect(
       resolveInitialThinkLevel({
-        ...route,
-        config,
-        requested,
-        model,
-        agentRuntime: query.agentRuntime,
+        ...initial,
         preparedModelProfile: query.preparedModelProfile,
       }),
     ).toBe(thinkingLevel);
@@ -196,23 +232,21 @@ it.each([
     const body: unknown = await request.json();
     if (interactions) {
       expect(request.url).toBe(studio + "/interactions?alt=sse");
-      expect(body).toHaveProperty("model", "gemini-3.8-flash");
+      expect(body).toHaveProperty("model", modelId);
       expect(body).toHaveProperty("generation_config", {
         max_output_tokens: 64,
-        thinking_level: expected === "off" ? "low" : expected,
+        thinking_level: expected === "off" ? entry.offLevel : expected,
         thinking_summaries: expected === "off" ? "none" : "auto",
       });
     } else {
       const path =
         baseUrl === vertex ? "/v1/projects/fixture/locations/us-central1/publishers/google" : "";
-      expect(request.url).toBe(
-        baseUrl + path + "/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
-      );
+      expect(request.url).toBe(`${baseUrl}${path}/models/${modelId}:streamGenerateContent?alt=sse`);
       expect(body).toHaveProperty("generationConfig", {
         maxOutputTokens: 64,
         thinkingConfig:
           expected === "off"
-            ? { thinkingLevel: "LOW" }
+            ? { thinkingLevel: entry.offLevel.toUpperCase() }
             : { includeThoughts: true, thinkingLevel: expected.toUpperCase() },
       });
     }

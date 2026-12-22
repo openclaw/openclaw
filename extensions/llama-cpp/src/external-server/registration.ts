@@ -34,7 +34,7 @@ export function createLlamaServerAuthMethod(server: LlamaServerIdentity): Provid
     run: async (ctx) => {
       if (app) {
         await ctx.prompter.note(
-          "Get Llama at https://llama.app/, choose and download a model in the app, and keep the app open. Then connect to an address this Gateway can reach. OpenClaw does not install the app or manage its model cache.",
+          "Keep Llama open. Use the default address if Llama runs on the Gateway computer. Otherwise, enter the address the Gateway uses to reach Llama.",
           "Connect Llama",
         );
       }

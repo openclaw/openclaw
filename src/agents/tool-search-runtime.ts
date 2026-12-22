@@ -208,6 +208,8 @@ export class ToolSearchRuntime {
   private readonly pluginRuntimeRefresh = captureAgentPluginRuntimeRefresh();
   private readonly applyToolResultMiddleware;
   completedReadCalls = 0;
+  codeModeToolCallStarted = false;
+  hasCodeModeOutput = false;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
   private readonly recalledMemory = new Set<string>();
@@ -608,7 +610,7 @@ export class ToolSearchRuntime {
       this.sourceReplyCell.observe(candidate);
       const refusal = readToolExecutionRefusal(candidate);
       excludeNetworkContent ||= Boolean(refusal);
-      if (refusal?.kind === "blocked") {
+      if (refusal) {
         if (entry.source === "mcp") {
           const operation = entry.mcp?.operation ?? "tool";
           if (operation === "tool") {
@@ -754,6 +756,7 @@ export class ToolSearchRuntime {
           }
         }
         if (images) {
+          this.hasCodeModeOutput = true;
           this.valueDeliveryImages.push({ images, bindFrame: frameDelivery });
         }
       } else {

@@ -7,6 +7,8 @@ export type ChatModelPickerOption = {
   catalogBacked?: true;
   catalogName?: string;
   presentation?: ProviderPresentation;
+  /** The model's maker (modelMakerIconHint), for its icon when the provider has none. Presentation only. */
+  family?: string;
   agentRuntimeId?: string;
   agentRuntime?: string | null;
   runtimeOverride?: string;
@@ -20,6 +22,7 @@ export type ChatModelPickerOption = {
   label: string;
   provider: string;
   recommended?: boolean;
+  supportsAudio?: boolean;
   supportsTools?: boolean;
   value: string;
 };

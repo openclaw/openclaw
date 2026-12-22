@@ -16,7 +16,6 @@ import {
 } from "./dispatch-from-config.shared.test-harness.js";
 import {
   automaticGroupReplyConfig,
-  dispatchReplyFromConfig,
   setNoAbort,
   firstMockCall,
   firstToolResultPayload,
@@ -26,6 +25,7 @@ import {
   globalBeforeAll0,
   describe0BeforeEach0,
 } from "./dispatch-from-config.test-support.js";
+import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import { createDispatchVerboseSession } from "./dispatch-from-config.verbose-session.test-support.js";
 import { withVerboseDefault } from "./get-reply-config.test-support.js";
 import { isReplyDispatchDeliveryError } from "./reply-dispatch-outcome.js";
@@ -72,7 +72,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = vi.fn(async () => ({ text: "hi" }) satisfies ReplyPayload);
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(mocks.routeReply).not.toHaveBeenCalled();
@@ -124,7 +124,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     const routeCall = firstRouteReplyCall();
     expect(routeCall?.threadId).toBe("101.000");
@@ -157,7 +157,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     const routeCall = firstRouteReplyCall();
     expect(routeCall?.channel).toBe("mattermost");
@@ -181,7 +181,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
     expect(mocks.routeReply).toHaveBeenCalledWith(
       expect.objectContaining({
         channel: "telegram",
@@ -207,7 +207,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
   });
 
   for (const [name, channel, to] of [
@@ -233,7 +233,7 @@ describe("dispatchReplyFromConfig", () => {
       });
 
       const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-      await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+      await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
       expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
       const routeCall = firstRouteReplyCall();
@@ -252,7 +252,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(mocks.routeReply).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
@@ -281,7 +281,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "The audio is ready." } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
@@ -306,7 +306,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
     expect(dispatcher.sendToolResult).toHaveBeenCalledWith({ text: "tool output" });
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
   });
@@ -323,7 +323,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
     expect(dispatcher.sendToolResult).toHaveBeenCalledWith(payload);
     const toolDeliveryOrder =
       vi.mocked(dispatcher.sendToolResult).mock.invocationCallOrder[0] ?? Number.NEGATIVE_INFINITY;
@@ -368,15 +368,15 @@ describe("dispatchReplyFromConfig", () => {
         channelData: { askUser: { questionId: "question-not-delivered" } },
       } satisfies ReplyPayload;
 
-      const dispatch = dispatchReplyFromConfig({
-        ctx: buildTestCtx({ Provider: "telegram", ChatType: "direct" }),
-        cfg: emptyConfig,
+      const dispatch = dispatchTestReply(
+        buildTestCtx({ Provider: "telegram", ChatType: "direct" }),
+        emptyConfig,
         dispatcher,
-        replyResolver: async (_ctx, opts) => {
+        async (_ctx, opts) => {
           await requireToolResultHandler(opts?.onToolResult)(payload);
           return { text: "done" };
         },
-      });
+      );
 
       if (expectedOutcome) {
         const error = await dispatch.catch((caught: unknown) => caught);
@@ -411,9 +411,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await expect(
-      dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver }),
-    ).rejects.toThrow();
+    await expect(dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver)).rejects.toThrow();
   });
 
   it("rejects ask_user prompts declined by the dispatcher", async () => {
@@ -429,9 +427,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await expect(
-      dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver }),
-    ).rejects.toThrow();
+    await expect(dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver)).rejects.toThrow();
   });
 
   it("drops ask_user prompts that terminalize before dispatcher delivery", async () => {
@@ -447,7 +443,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(askUserMocks.isAskUserPromptPending).toHaveBeenCalledWith(
       "question-terminal-before-delivery",
@@ -469,7 +465,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalledWith(
       expect.objectContaining({ kind: "tool" }),
@@ -493,7 +489,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
     await lateToolResult?.({ text: "failed command output", isError: true });
 
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "done" });
@@ -518,12 +514,8 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: false },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: false,
     });
 
     expect(dispatcher.sendToolResult).toHaveBeenCalledTimes(1);
@@ -544,7 +536,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
@@ -562,7 +554,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(dispatcher.sendToolResult).toHaveBeenCalledTimes(1);
     expect(firstToolResultPayload(dispatcher)?.text).toBe("🔧 exec: ls");
@@ -585,7 +577,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(dispatcher.sendToolResult).toHaveBeenCalledTimes(1);
     expect(firstToolResultPayload(dispatcher)?.text).toBe("🔧 exec: pwd");
@@ -608,12 +600,8 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
     });
 
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
@@ -638,12 +626,8 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
     });
 
     expect(dispatcher.sendToolResult).toHaveBeenCalledTimes(1);
@@ -668,12 +652,8 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
     });
 
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
@@ -717,23 +697,17 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        suppressDefaultToolProgressMessages: true,
-        onToolStart,
-        onItemEvent,
-        onPlanUpdate,
-        onApprovalEvent,
-        onCommandOutput,
-        onPatchSummary,
-        onCompactionStart,
-        onCompactionEnd,
-        onToolResult,
-      },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
+      onToolStart,
+      onItemEvent,
+      onPlanUpdate,
+      onApprovalEvent,
+      onCommandOutput,
+      onPatchSummary,
+      onCompactionStart,
+      onCompactionEnd,
+      onToolResult,
     });
 
     expect(onToolStart).toHaveBeenCalledWith({ name: "exec", phase: "start" });
@@ -787,19 +761,13 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: automaticGroupReplyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        allowToolLifecycleWhenProgressHidden: true,
-        onToolStart,
-        onItemEvent,
-        onCommandOutput,
-        onCompactionStart,
-        onCompactionEnd,
-      },
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, replyResolver, {
+      allowToolLifecycleWhenProgressHidden: true,
+      onToolStart,
+      onItemEvent,
+      onCommandOutput,
+      onCompactionStart,
+      onCompactionEnd,
     });
 
     expect(onToolStart).toHaveBeenCalledWith({ name: "exec", phase: "start" });
@@ -827,15 +795,9 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: automaticGroupReplyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        onCompactionStart,
-        onCompactionEnd,
-      },
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, replyResolver, {
+      onCompactionStart,
+      onCompactionEnd,
     });
 
     expect(onCompactionStart).not.toHaveBeenCalled();
@@ -862,7 +824,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(commentaryEnabled).toBe(true);
     const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
@@ -893,12 +855,12 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" };
     };
 
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "whatsapp" }),
-      cfg: automaticGroupReplyConfig,
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "whatsapp" }),
+      automaticGroupReplyConfig,
       dispatcher,
       replyResolver,
-      replyOptions: {
+      {
         preserveProgressCallbackStartOrder: true,
         suppressDefaultToolProgressMessages: true,
         onItemEvent: () => {
@@ -908,7 +870,7 @@ describe("dispatchReplyFromConfig", () => {
           callbackOrder.push("partial");
         },
       },
-    });
+    );
 
     expect(callbackOrder).toEqual(["item", "partial"]);
   });
@@ -928,7 +890,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
     const sendFinalReply = dispatcher.sendFinalReply as ReturnType<typeof vi.fn>;
@@ -958,7 +920,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
     expect(sendToolResult).toHaveBeenCalledTimes(1);
@@ -994,7 +956,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
     expect(sendToolResult).toHaveBeenCalledTimes(1);
@@ -1015,7 +977,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
     expect(sendToolResult).toHaveBeenCalledTimes(2);
@@ -1039,7 +1001,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
@@ -1069,12 +1031,9 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true, onItemEvent },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
+      onItemEvent,
     });
 
     expect(commentaryEnabled).toBeUndefined();

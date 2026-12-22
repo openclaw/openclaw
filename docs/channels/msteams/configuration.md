@@ -80,6 +80,11 @@ These auth-related config keys can be set via environment variables instead of `
 
 ## History context
 
+If someone corrects a text message in a group chat or channel while a question is waiting,
+OpenClaw can use the correction in the history selected for that question. The edit must
+reach the running bot before it submits the question. An edit alone never starts a reply.
+This covers individual messages already in history, excluding combined posts and attachments.
+
 - `channels.msteams.historyLimit` controls how many recent channel/group messages are wrapped into the prompt. Falls back to `messages.groupChat.historyLimit`, then defaults to 50. Set `0` to disable.
 - Graph thread context adds the parent and up to the newest 50 replies alongside recent channel history. Graph returns replies oldest-first and caps each page at 50, so the plugin follows continuation links to reach the newest replies and then keeps the most recent window. If the reply pages cannot be retrieved in full, or their timestamps are incomplete, thread reply enrichment is omitted rather than replaced with an oldest-first prefix. It excludes the triggering message and keeps history separate from the sender's command text, so commands quoted in history do not execute. Long fetched messages retain their beginning and end within the prompt's per-message limit.
 - Thread and quoted attachment context follow `channels.msteams.contextVisibility`, falling back to `channels.defaults.contextVisibility`, then `all`. Use `allowlist` to filter both by sender allowlists (`allowFrom` / `groupAllowFrom`), or `allowlist_quote` to filter thread history while permitting quoted context.
@@ -132,6 +137,35 @@ Key settings (see [/gateway/configuration](/gateway/configuration) for shared ch
 - `channels.msteams.responsePrefix`: text prefixed to outbound replies.
 - `channels.msteams.feedbackEnabled` (default `true`), `channels.msteams.feedbackReflection` (default `true`), `channels.msteams.feedbackReflectionCooldownMs`: thumbs-up/down feedback on replies and the negative-feedback reflection follow-up.
 - `channels.msteams.sso`, `channels.msteams.delegatedAuth`: Bot Framework OAuth connection and delegated Graph scopes for SSO-backed flows; `sso.enabled: true` requires `sso.connectionName`.
+
+## Teams clouds
+
+Public cloud is the default; normal public-cloud bots need neither `cloud` nor `serviceUrl`. Inbound replies use the incoming turn context. Proactive operations (sends, edits, deletes, cards, polls, file-consent messages, and queued long-running replies) use the stored conversation reference `serviceUrl`, which must match the configured boundary. The public cloud accepts only the public Teams Connector host `https://smba.trafficmanager.net/`.
+
+| Teams environment | OpenClaw config                                             | Proactive `serviceUrl`                             |
+| ----------------- | ----------------------------------------------------------- | -------------------------------------------------- |
+| Public            | no cloud/serviceUrl config needed                           | `https://smba.trafficmanager.net/teams`            |
+| GCC               | set `serviceUrl`; no separate Teams SDK cloud preset exists | `https://smba.infra.gcc.teams.microsoft.com/teams` |
+| GCC High          | `cloud: "USGov"` + `serviceUrl`                             | `https://smba.infra.gov.teams.microsoft.us/teams`  |
+| DoD               | `cloud: "USGovDoD"` + `serviceUrl`                          | `https://smba.infra.dod.teams.microsoft.us/teams`  |
+| China/21Vianet    | `cloud: "China"`                                            | use the incoming activity's `serviceUrl`           |
+
+`cloud` also selects the Graph host for app-token Graph requests (`graph.microsoft.us` for `USGov`, `dod-graph.microsoft.us` for `USGovDoD`). `serviceUrl` accepts only supported Bot Connector hosts. Microsoft lists the proactive endpoints in [Create the conversation](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages?tabs=dotnet#create-the-conversation).
+
+```json
+{
+  "channels": {
+    "msteams": {
+      "cloud": "USGov",
+      "serviceUrl": "https://smba.infra.gov.teams.microsoft.us/teams"
+    }
+  }
+}
+```
+
+For China/21Vianet, proactive sends need a stored conversation reference from an incoming China Teams activity, or a configured service URL, on `*.botframework.azure.cn`. Graph-backed Teams helpers are disabled for `cloud: "China"`.
+
+After changing `cloud` or `serviceUrl`, receive a fresh message from each conversation so its stored reference is current.
 
 ## Migrating an existing webhook endpoint
 

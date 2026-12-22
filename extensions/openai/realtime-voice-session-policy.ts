@@ -28,6 +28,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/azure-realtime-conversation.generated.js";
 import { OPENAI_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {
   OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
@@ -76,6 +77,8 @@ export const OPENAI_REALTIME_MODELS = [
   "gpt-realtime-2",
   ...OPENAI_GPT_LIVE_MODELS,
 ] as const;
+export const AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL =
+  OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS.inputTranscriptionModel;
 export const OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL =
   OPENAI_REALTIME_CONVERSATION_DEFAULTS.inputTranscriptionModel;
 export const OPENAI_REALTIME_CAPABILITIES: InternalRealtimeVoiceProviderCapabilities & {
@@ -359,6 +362,10 @@ export function normalizeOpenAIRealtimeTools(
   return normalized.length > 0 ? normalized : undefined;
 }
 
+export function resolveOpenAIRealtimeAutoResponse(autoRespondToAudio?: boolean) {
+  return autoRespondToAudio ?? OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection.createResponse;
+}
+
 export function resolveOpenAIRealtimeInputInterruption(
   params: {
     autoRespondToAudio?: boolean;
@@ -387,7 +394,8 @@ export function buildOpenAIRealtimeTurnDetectionConfig(params: {
     threshold: params.vadThreshold ?? defaults.threshold,
     prefix_padding_ms: params.prefixPaddingMs ?? defaults.prefixPaddingMs,
     silence_duration_ms: params.silenceDurationMs ?? defaults.silenceDurationMs,
-    create_response: params.createResponse ?? params.autoRespondToAudio ?? true,
+    create_response:
+      params.createResponse ?? resolveOpenAIRealtimeAutoResponse(params.autoRespondToAudio),
     ...(params.includeInterruptResponse
       ? {
           interrupt_response: resolveOpenAIRealtimeInputInterruption(params),
@@ -428,7 +436,9 @@ export function buildOpenAIRealtimeGaSessionPolicy(params: {
         transcription: {
           model:
             params.inputTranscriptionModel ??
-            (params.azure ? "whisper-1" : OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL),
+            (params.azure
+              ? AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL
+              : OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL),
           ...(params.language ? { language: params.language } : {}),
         },
         turn_detection: buildOpenAIRealtimeTurnDetectionConfig({

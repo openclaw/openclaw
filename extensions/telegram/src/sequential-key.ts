@@ -154,7 +154,7 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
   const msg = getTelegramSequentialMessage(ctx) ?? ctx.update?.callback_query?.message;
   const chatId = msg?.chat?.id ?? ctx.chat?.id ?? ctx.update?.widget_query?.chat?.id;
   const chatLane = typeof chatId === "number" ? `telegram:${chatId}` : "telegram";
-  const rawText = msg?.text ?? msg?.caption;
+  const rawText = msg?.forward_origin ? undefined : (msg?.text ?? msg?.caption);
   const botUsername = ctx.me?.username;
   if (isTelegramControlLaneText({ rawText, botUsername })) {
     return `${chatLane}:control`;

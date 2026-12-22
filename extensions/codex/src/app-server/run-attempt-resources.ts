@@ -369,6 +369,8 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
                       threadId,
                       turnId,
                       paramsForRun: { workspaceDir: params.workspaceDir, hostCapabilities },
+                      // Codex child agents inherit the parent turn's cwd.
+                      defaultCwd: state.codexExecutionCwd,
                       nativeHookRelay: { ...nativeHookRelay, parentThreadId },
                       signal,
                     }),

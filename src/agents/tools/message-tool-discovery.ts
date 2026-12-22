@@ -269,6 +269,7 @@ export function resolveMessageToolDefinitionContext(
 export function resolveMessageToolScheduledAccountScope(
   suppliedPolicy?: ScheduledToolPolicyContext,
   entry?: SessionEntry,
+  scheduledDiscordRead?: () => boolean | undefined,
 ) {
   const continuation = entry?.cronRunContinuation;
   const policy =
@@ -282,10 +283,7 @@ export function resolveMessageToolScheduledAccountScope(
     return undefined;
   }
   const origin = policy.ownerOrigin;
-  const dashboard = isDashboardDiscordRead(
-    policy,
-    parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true,
-  );
+  const dashboard = scheduledDiscordRead?.() ?? isDashboardDiscordRead(policy);
   const scope = {
     accountId: policy.ownerAccountId,
     ...(dashboard ? { discoverDiscordRead: true } : {}),

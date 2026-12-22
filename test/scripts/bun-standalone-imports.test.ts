@@ -329,6 +329,29 @@ holder.module._resolveFilename = original;
     ).toEqual([]);
   });
 
+  it("keeps a literal CommonJS import's declared types", () => {
+    const rewritten = rewriteStandaloneImports({
+      contents: `export async function load(): Promise<number> {
+  const leaf = await import("./leaf.cjs");
+  return leaf.answer;
+}
+`,
+      filename,
+      runtimeRoot,
+      embeddedPaths,
+      moduleAliases,
+      workerThreadsShim,
+      parse: createStandaloneSourceParser(),
+      preserveTypes: true,
+    });
+    const diagnostics = typeCheckSources({
+      "main.ts": `/// <reference types="node" />\n${rewritten}`,
+      "leaf.d.cts": "export declare const answer: string;\n",
+      "globals.d.ts": createStandaloneSourceGlobals(),
+    });
+    expect(diagnostics.map(({ code }) => code)).toEqual([2322]);
+  });
+
   it.each<[string, string[]]>([
     ['const target = "./leaf.js"; import(target);', ["./leaf.js"]],
     ["const target = `./leaf.js`; import(target);", ["./leaf.js"]],

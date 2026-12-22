@@ -43,6 +43,67 @@ function isCompletedReadResult(result: unknown): result is object {
   );
 }
 
+type ObservedShellOutcome = {
+  readonly status: "completed" | "failed";
+  readonly exitCode: number;
+  readonly failureKind: "shell-not-executable" | "shell-command-not-found" | undefined;
+  readonly isError: boolean;
+};
+
+function readObservedShellOutcome(result: unknown): ObservedShellOutcome | undefined {
+  const details = readToolResultDetails(result);
+  if (
+    !isRecord(result) ||
+    !details ||
+    readToolEffectReceipt(result) ||
+    typeof details.exitCode !== "number" ||
+    !Number.isFinite(details.exitCode) ||
+    (details.exitReason && details.exitReason !== "exit") ||
+    details.exitSignal ||
+    details.timedOut ||
+    details.noOutputTimedOut ||
+    details.reason ||
+    details.error ||
+    details.middlewareError ||
+    details.cleanupUncertain ||
+    details.finalizationFailed ||
+    details.async === true
+  ) {
+    return undefined;
+  }
+  const { status, exitCode, failureKind } = details;
+  const isError = isToolResultError(result);
+  if (result.isError !== undefined && result.isError !== isError) {
+    return undefined;
+  }
+  if (status === "completed" && failureKind === undefined && !isError) {
+    return { status, exitCode, failureKind, isError };
+  }
+  if (
+    status === "failed" &&
+    isError &&
+    details.ok !== true &&
+    details.success !== true &&
+    ((exitCode !== 0 && failureKind === undefined) ||
+      (exitCode === 126 && failureKind === "shell-not-executable") ||
+      (exitCode === 127 && failureKind === "shell-command-not-found"))
+  ) {
+    return { status, exitCode, failureKind, isError };
+  }
+  return undefined;
+}
+
+function matchesObservedShellOutcome(result: unknown, observed: ObservedShellOutcome): boolean {
+  const current = readObservedShellOutcome(result);
+  return (
+    current !== undefined &&
+    current.status === observed.status &&
+    current.exitCode === observed.exitCode &&
+    current.failureKind === observed.failureKind &&
+    current.isError === observed.isError
+  );
+}
+
 export function createSubscribedToolSearchExecutor(params: {
   attempt: Pick<EmbeddedRunAttemptInternalParams, "runId" | "sessionKey">;
   runSignal: AbortSignal;
@@ -63,6 +124,9 @@ export function createSubscribedToolSearchExecutor(params: {
       toolParams.sourceName === "core" &&
       toolParams.toolName === AUTOMATIONS_TOOL_NAME;
     let rawReadCompleted = false;
+    let acceptedShellObservation:
+      | { result: unknown; key: string; outcome: ObservedShellOutcome }
+      | undefined;
     let input = toolParams.input;
     let preparationFailure: { error: unknown } | undefined;
     try {
@@ -118,7 +182,13 @@ export function createSubscribedToolSearchExecutor(params: {
             timestamp: Date.now(),
           });
           const receipt = !isNestedToolActivityResultOmitted(nested)
-            ? shellCallResultKey(terminal.result, attempt.runId, toolParams.toolCallId)
+            ? (shellCallResultKey(terminal.result, attempt.runId, toolParams.toolCallId) ??
+              (acceptedShellObservation &&
+              terminal.result === acceptedShellObservation.result &&
+              terminal.isError === acceptedShellObservation.outcome.isError &&
+              matchesObservedShellOutcome(terminal.result, acceptedShellObservation.outcome)
+                ? acceptedShellObservation.key
+                : undefined))
             : undefined;
           const message = {
             ...nested,
@@ -206,7 +276,7 @@ export function createSubscribedToolSearchExecutor(params: {
                 } finally {
                   prepared.dispose();
                 }
-              })().then((result) => {
+              })().then(async (result) => {
                 signal.throwIfAborted();
                 recordEmbeddedToolReceipt(
                   manager,
@@ -219,7 +289,13 @@ export function createSubscribedToolSearchExecutor(params: {
                 rawReadCompleted =
                   (toolParams.replaySafe === true || coreAutomation) &&
                   isCompletedReadResult(result);
-                return toolParams.acceptResultBeforeProjection(result);
+                const shellKey = shellCallResultKey(result, attempt.runId, toolParams.toolCallId);
+                const outcome = shellKey ? readObservedShellOutcome(result) : undefined;
+                const accepted = await toolParams.acceptResultBeforeProjection(result);
+                if (shellKey && outcome && matchesObservedShellOutcome(accepted, outcome)) {
+                  acceptedShellObservation = { result: accepted, key: shellKey, outcome };
+                }
+                return accepted;
               }),
             ),
             signal,

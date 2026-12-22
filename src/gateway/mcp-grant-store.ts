@@ -52,6 +52,7 @@ export type McpCurrentConversationOrigin = "run-bound-grant" | "server-session" 
 export type McpLoopbackRequestContext = {
   requester?: PluginHookToolRequesterContext;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   conversationId?: string | null;
   chatType?: ChatType;
@@ -77,6 +78,7 @@ export type McpLoopbackRequestContext = {
   clientCaps?: string[];
   gatewayUiCommandTarget?: import("./ui-command-target.types.js").GatewayUiCommandTarget;
   pinnedWidgetAuthoring?: boolean;
+  progressCardVisibleInChat?: boolean;
   currentChannelId?: string;
   nativeChannelId?: string;
   currentThreadTs?: string;
@@ -92,6 +94,8 @@ export type McpLoopbackRequestContext = {
   requireExplicitMessageTarget?: boolean;
   toolsAllow?: string[];
   toolsAllowCatalogOnly?: true;
+  /** Present only for native agent runs. Empty still opts into the agent's Lean policy. */
+  localModelLeanPreserveToolNames?: string[];
   webSearchDisabled?: true;
   excludedToolNames?: string[];
   toolSurfacePresentation?: AgentToolSurfacePresentation;

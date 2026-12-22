@@ -160,7 +160,9 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
     return Boolean(
       !params.triggerStatusLabel &&
       model &&
-      (model.presentation || hasProviderBrandIcon(model.provider)),
+      (model.presentation ||
+        hasProviderBrandIcon(model.provider) ||
+        (model.family !== undefined && hasProviderBrandIcon(model.family))),
     );
   };
   const brandedLabel = () => {
@@ -210,6 +212,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
             <ProviderBrandIcon
               provider={triggerModel()!.provider}
               presentation={triggerModel()!.presentation}
+              family={triggerModel()!.family}
               class={[
                 "chat-controls__trigger-provider-icon",
                 { "chat-controls__trigger-provider-icon--disambiguates": Boolean(brandedLabel()) },

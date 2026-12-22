@@ -26,9 +26,7 @@ import {
 import { configForProviders, providerConfig } from "./model-auth.fixtures.test-support.js";
 import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 
-function resolverWith(
-  options: Partial<Parameters<typeof createModelAuthAvailabilityResolver>[0]> = {},
-) {
+function resolverWith(options: Partial<Parameters<typeof createModelAuthAvailabilityResolver>[0]>) {
   return createModelAuthAvailabilityResolver({
     cfg: {},
     authStore: authStore(),

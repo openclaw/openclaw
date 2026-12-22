@@ -3,7 +3,10 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
-import { watchCliRespawnParent } from "../node-runtime-recovery.mjs";
+import {
+  recoverWindowsNpmLauncherRuntime,
+  watchCliRespawnParent,
+} from "../node-runtime-recovery.mjs";
 import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { hasFlag, isRootHelpInvocation } from "./cli/argv.js";
@@ -152,6 +155,12 @@ async function runEntryMain(): Promise<void> {
     const { loadCliDotEnv } = await import("./cli/dotenv.js");
     loadCliDotEnv();
     await configureGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace);
+  } else if (
+    process.platform === "win32" &&
+    !process.connected &&
+    (await recoverWindowsNpmLauncherRuntime(inheritedRuntimeEnv))
+  ) {
+    return;
   }
   await assertSupportedRuntime(undefined, undefined, process.argv, false, inheritedRuntimeEnv);
   const { runNodeHostLauncher } = await import(
@@ -309,7 +318,8 @@ export async function tryHandlePrecomputedCommandHelpFastPath(argv: string[]): P
 }
 
 async function prepareCliFailureHandler(argv: string[], commandStarted: () => boolean) {
-  const { commandPath } = resolveCliArgvInvocation(argv);
+  const { commandPath, hasHelpOrVersion } = resolveCliArgvInvocation(argv);
+  const nodeRun = commandPath[0] === "node" && commandPath[1] === "run" && !hasHelpOrVersion;
   const pluginUpdatePreview =
     (commandPath[0] === "plugins" || commandPath[0] === "hooks") &&
     commandPath[1] === "update" &&
@@ -318,6 +328,7 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
     { loadCliDotEnvForEarlyDiagnostic },
     { enableConsoleCapture },
     { formatCliFailureLines, formatCliJsonFailure },
+    { findStartupMaintenanceRequiredError },
     { isJsonOutputModeActive },
     { withoutFileLogging },
     configureTrace,
@@ -325,6 +336,7 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
     import("./cli/dotenv.js"),
     import("./logging.js"),
     import("./cli/failure-output.js"),
+    import("./infra/startup-maintenance-required.js"),
     import("./cli/json-output-mode.js"),
     import("./logging/state.js"),
     prepareGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace),
@@ -350,7 +362,8 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
     } else {
       report();
     }
-    process.exitCode = 1;
+    process.exitCode =
+      nodeRun && findStartupMaintenanceRequiredError(error)?.kind === "newer-schema" ? 78 : 1;
   };
 }
 

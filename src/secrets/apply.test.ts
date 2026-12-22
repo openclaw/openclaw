@@ -1,3 +1,4 @@
+import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -374,6 +375,119 @@ describe("secrets apply", () => {
     expect(await readJsonFile(fixture.configPath)).toMatchObject(configFor(OPENAI_API_KEY_ENV_REF));
   });
 
+  it("migrates an included key without creating a backup of the include", async () => {
+    const file = path.join(fixture.stateDir, "models.json");
+    await writeConfig({ models: { $include: "models.json" } });
+    await writeJsonFile(file, { providers: { openai: createOpenAiProviderConfig() } });
+    await fs.copyFile(file, `${file}.bak.2`);
+    const original = await readText(file);
+    const onWarnings = vi.fn(async (warnings: readonly string[]) => {
+      expect(warnings.join(" ")).toContain("models.json.bak.2");
+      expect(await readText(file)).toBe(original);
+      expect(await readText(`${file}.bak.2`)).toBe(original);
+    });
+
+    const result = await runSecretsApply({
+      plan: targetPlan(createOpenAiProviderTarget()),
+      env: fixture.env,
+      write: true,
+      onWarnings,
+    });
+
+    expect(onWarnings).toHaveBeenCalledOnce();
+    expect(await readJsonFile(file)).toHaveProperty(
+      "providers.openai.apiKey",
+      OPENAI_API_KEY_ENV_REF,
+    );
+    await expect(fs.stat(`${file}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(result.warnings.join(" ")).toContain("models.json.bak.2");
+  });
+
+  it("warns about unreadable and oversized copies without stopping migration", async () => {
+    const unreadable = `${fixture.configPath}.bak`;
+    const oversized = `${fixture.configPath}.bak.1`;
+    await fs.copyFile(fixture.configPath, unreadable);
+    await fs.writeFile(oversized, "{}" + " ".repeat(16 * 1024 * 1024 - 1));
+    const openSync = fsNode.openSync;
+    vi.spyOn(fsNode, "openSync").mockImplementation((file, flags, mode) => {
+      if (file === unreadable) {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      }
+      return openSync(file, flags, mode);
+    });
+
+    const result = await apply(targetPlan(createOpenAiProviderTarget()));
+
+    expect(result).toMatchObject({ mode: "write", changed: true });
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        "Couldn’t check openclaw.json.bak for old secrets. Review this copy separately.",
+        "Couldn’t check openclaw.json.bak.1 for old secrets. Review this copy separately.",
+      ]),
+    );
+    expect(await readJsonFile(fixture.configPath)).toHaveProperty(
+      "models.providers.openai.apiKey",
+      OPENAI_API_KEY_ENV_REF,
+    );
+  });
+
+  it.each(["object-to-json-text", "json-text-to-object"] as const)(
+    "warns about retained Google Chat keys across %s and metadata changes",
+    async (direction) => {
+      const serviceAccount = {
+        type: "service_account",
+        client_email: "migration-proof@example.test",
+        private_key: "synthetic-service-account-private-key",
+      };
+      const jsonText = JSON.stringify(serviceAccount);
+      const originalValue = direction === "object-to-json-text" ? serviceAccount : jsonText;
+      const retained = {
+        client_email: serviceAccount.client_email,
+        private_key: serviceAccount.private_key,
+      };
+      const copiedValue = direction === "object-to-json-text" ? JSON.stringify(retained) : retained;
+      const configFor = (value: unknown) => ({
+        channels: { googlechat: { enabled: false, serviceAccount: value } },
+      });
+      await writeConfig(configFor(originalValue));
+      const backup = `${fixture.configPath}.bak.2`;
+      await writeJsonFile(backup, configFor(copiedValue));
+      const before = await readText(backup);
+      const unrelatedBackup = `${fixture.configPath}.bak.3`;
+      const otherKey = { ...serviceAccount, private_key: "synthetic-other-private-key" };
+      await writeJsonFile(
+        unrelatedBackup,
+        configFor(direction === "object-to-json-text" ? JSON.stringify(otherKey) : otherKey),
+      );
+      const unrelatedBefore = await readText(unrelatedBackup);
+      fixture.env.GOOGLECHAT_SERVICE_ACCOUNT = jsonText;
+      const ref = {
+        source: "env" as const,
+        provider: "default",
+        id: "GOOGLECHAT_SERVICE_ACCOUNT",
+      };
+
+      const result = await apply(
+        targetPlan({
+          type: "channels.googlechat.serviceAccount",
+          path: "channels.googlechat.serviceAccount",
+          ref,
+        }),
+      );
+
+      expect(result.warnings.join(" ")).toContain("openclaw.json.bak.2");
+      expect(result.warnings.join(" ")).not.toContain("openclaw.json.bak.3");
+      expect(result.warnings.join(" ")).not.toContain(serviceAccount.private_key);
+      expect(result.warnings.join(" ")).not.toContain(serviceAccount.client_email);
+      expect(await readText(backup)).toBe(before);
+      expect(await readText(unrelatedBackup)).toBe(unrelatedBefore);
+      expect(await readJsonFile(fixture.configPath)).toHaveProperty(
+        "channels.googlechat.serviceAccount",
+        ref,
+      );
+    },
+  );
+
   it("preflights and applies one-way scrub without plaintext backups", async () => {
     await fs.appendFile(
       fixture.envPath,
@@ -388,6 +502,10 @@ describe("secrets apply", () => {
       ],
       options: SCRUB_OPTIONS,
     });
+    const backup = `${fixture.configPath}.bak`;
+    await fs.writeFile(backup, "{}");
+    await fs.copyFile(fixture.configPath, `${backup}.1`);
+    await fs.copyFile(fixture.configPath, `${fixture.configPath}.last-good`);
     const before = await snapshot();
 
     const dryRun = await apply(plan, false);
@@ -413,7 +531,24 @@ describe("secrets apply", () => {
       return undefined;
     });
 
-    expect(await apply(plan)).toMatchObject({ mode: "write", changed: true });
+    const onWarnings = vi.fn(async (warnings: readonly string[]) => {
+      expect(warnings).toEqual(dryRun.warnings);
+      expect(await snapshot()).toEqual(before);
+      expect(await readText(`${backup}.1`)).toBe(before.config);
+      expect(await readText(`${fixture.configPath}.last-good`)).toBe(before.config);
+    });
+    const result = await runSecretsApply({ plan, env: fixture.env, write: true, onWarnings });
+    expect(onWarnings).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ mode: "write", changed: true, warningCount: 2 });
+    expect(result.warnings[0]).toContain("won’t back up");
+    expect(result.warnings[1]).toMatch(
+      /openclaw\.json\.bak\.1.*openclaw\.json\.last-good.*rotate/i,
+    );
+    expect(result.warnings[1]).not.toMatch(/openclaw\.json\.bak(?!\.)/);
+    expect(result.warnings.join(" ")).not.toContain("sk-openai-plaintext");
+    expect(await readText(backup)).toBe("{}");
+    expect(await readText(`${backup}.1`)).toBe(before.config);
+    expect(await readText(`${fixture.configPath}.last-good`)).toBe(before.config);
     expect(prepareSecretsRuntimeSnapshotMock).toHaveBeenCalledTimes(1);
 
     expect(await readJsonFile(fixture.configPath)).toHaveProperty(
@@ -732,9 +867,12 @@ describe("secrets apply", () => {
       expect(
         (await readAuthStore({ ...fixture, agentDir: otherDir })).profiles["openai:default"],
       ).toEqual(otherProfile);
-      expect(result.warnings).toEqual([expect.stringContaining('Auth profile "openai:default"')]);
-      expect(result.warnings[0]).toContain(otherDir);
-      expect(result.warnings[0]).toContain("explicit auth-profile target");
+      expect(result.warnings).toEqual([
+        expect.stringContaining("won’t back up"),
+        expect.stringContaining('Auth profile "openai:default"'),
+      ]);
+      expect(result.warnings[1]).toContain(otherDir);
+      expect(result.warnings[1]).toContain("explicit auth-profile target");
     } finally {
       authorization.dispose();
     }
@@ -875,10 +1013,14 @@ describe("secrets apply", () => {
     });
   });
 
-  it("rolls back committed auth rows when runtime publication fails", async () => {
+  it("preserves the include and rolls back auth rows when runtime publication fails", async () => {
+    const file = path.join(fixture.stateDir, "models.json");
+    await writeConfig({ models: { $include: "models.json" } });
+    await writeJsonFile(file, { providers: { openai: createOpenAiProviderConfig() } });
+    const original = await readText(file);
     await writeProfiles({ "openai:default": apiKey("fake") });
     const before = persisted();
-    const plan = targetPlan(createAuthTarget("main", "openai:default", "openai"));
+    const plan = targetPlan(createOpenAiProviderTarget(), createAuthTarget());
     publishStore(fixture.agentDir);
     const publicationFailure = failNextRuntimeAuthSnapshotPublication();
 
@@ -886,6 +1028,8 @@ describe("secrets apply", () => {
 
     expect(publicationFailure).toHaveBeenCalledOnce();
     expect(persisted()).toEqual(before);
+    expect(await readText(file)).toBe(original);
+    await expect(fs.stat(`${file}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("atomically deletes a newly created auth store when a later auth write fails", async () => {

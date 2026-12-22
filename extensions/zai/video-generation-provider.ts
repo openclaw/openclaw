@@ -73,7 +73,12 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "zai", ...ctx }),
     capabilities: {
       generate: MODE_CAPABILITIES,
-      imageToVideo: { ...MODE_CAPABILITIES, enabled: true, maxInputImages: 1 },
+      imageToVideo: {
+        ...MODE_CAPABILITIES,
+        enabled: true,
+        maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
+      },
       videoToVideo: { enabled: false },
     },
     async generateVideo(req) {

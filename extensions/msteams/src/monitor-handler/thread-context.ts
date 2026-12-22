@@ -26,9 +26,12 @@ import {
   shouldInjectParentContext,
 } from "../thread-parent-context.js";
 
+const PENDING_HISTORY_PROMPT_LIMIT = 20;
+
 export async function resolveMSTeamsThreadContext(params: {
   route: ResolvedAgentRoute;
   threadRootId?: string;
+  localHistory?: readonly { messageId?: string }[];
   resolveTeamAadGroupId: (deadline: MSTeamsRequestDeadline) => Promise<string | undefined>;
   context: MSTeamsTurnContext;
   tokenProvider: MSTeamsMessageHandlerDeps["tokenProvider"];
@@ -133,8 +136,11 @@ export async function resolveMSTeamsThreadContext(params: {
             }).allowed,
         });
       const parentContextEvent = formatParentContextEvent(parentMsg);
+      const visibleHistory = params.localHistory?.slice(-PENDING_HISTORY_PROMPT_LIMIT);
       const { items: threadMessages } = filterSupplementalContextItems({
-        items: parentMsg ? [parentMsg, ...replies] : replies,
+        items: (parentMsg ? [parentMsg, ...replies] : replies).filter(
+          (message) => !message.id || !visibleHistory?.some((row) => row.messageId === message.id),
+        ),
         mode: params.contextVisibilityMode,
         kind: "thread",
         isSenderAllowed: isThreadSenderAllowed,

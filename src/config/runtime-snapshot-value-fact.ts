@@ -6,7 +6,7 @@ import {
   cloneConfigWithResolutionFacts,
   serializeConfigResolutionFacts,
 } from "./resolution-facts.js";
-import { stableConfigStringify } from "./runtime-config-snapshot-match.js";
+import { orderedRuntimeConfig, stableConfigStringify } from "./runtime-config-snapshot-match.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 export type RuntimeConfigValueFact = {
@@ -22,11 +22,15 @@ export function hashRuntimeConfigValue(value: OpenClawConfig): string {
   if (cached !== undefined) {
     return cached;
   }
-  const fingerprint = sha256Base64Url(stableConfigStringify(value));
+  const fingerprint = sha256Base64Url(stableConfigStringify(orderedRuntimeConfig(value)));
   if (immutable) {
     immutableConfigHashes.set(value, fingerprint);
   }
   return fingerprint;
+}
+
+function sameRuntimeValues(left: OpenClawConfig, right: OpenClawConfig) {
+  return isDeepStrictEqual(orderedRuntimeConfig(left), orderedRuntimeConfig(right));
 }
 
 export function prepareRuntimeConfigValueFact(
@@ -35,7 +39,7 @@ export function prepareRuntimeConfigValueFact(
 ): RuntimeConfigValueFact {
   const facts = serializeConfigResolutionFacts(config);
   if (isPlainData(config)) {
-    if (previous?.value && isDeepStrictEqual(previous.value, config)) {
+    if (previous?.value && sameRuntimeValues(previous.value, config)) {
       return isDeepStrictEqual(previous.facts, facts) ? previous : { ...previous, facts };
     }
     try {
@@ -59,7 +63,7 @@ export function matchesRuntimeConfigValueFact(
   fact: RuntimeConfigValueFact,
 ): boolean {
   return fact.value
-    ? isDeepStrictEqual(config, fact.value)
+    ? sameRuntimeValues(config, fact.value)
     : hashRuntimeConfigValue(config) === fact.fingerprint;
 }
 
@@ -73,7 +77,7 @@ export function matchesRuntimeSourceConfigValueFact(
   };
   return (
     (matchesRuntimeConfigValueFact(config, fact) ||
-      (fact.value !== null && isDeepStrictEqual(project(config), project(fact.value)))) &&
+      (fact.value !== null && sameRuntimeValues(project(config), project(fact.value)))) &&
     isDeepStrictEqual(serializeConfigResolutionFacts(config), fact.facts)
   );
 }
@@ -81,6 +85,7 @@ export function matchesRuntimeSourceConfigValueFact(
 export function hashModelConfig(config: OpenClawConfig, sourceConfig: OpenClawConfig): string {
   const project = (value: OpenClawConfig) => ({
     config: projectConfigReadDependencies(value, "metadata"),
+    providerOrder: Object.keys(value.models?.providers ?? {}),
     facts: serializeConfigResolutionFacts(value, (path) =>
       configPathAffectsReader(path, "metadata"),
     ),

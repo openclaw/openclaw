@@ -34,7 +34,6 @@ function expectAdminIntentRetained(
   expect(result.output).toContain(diagnostic);
   expect(f.git(["rev-parse", outcomeRef])).toBe(oid);
   expect(f.state()).toMatchObject({ mutations: 2, cancellations: 1, posts: 0 });
-  return result;
 }
 
 const autoIntent = { phase: "intent", route: "auto", accepted: true };

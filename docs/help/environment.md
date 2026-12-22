@@ -79,6 +79,9 @@ Explicit path variables such as `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, an
 
 ### Temporary compile cache
 
+OpenClaw ignores `NODE_COMPILE_CACHE`, `TMPDIR`, `TMP`, and `TEMP` in workspace `.env` files.
+To customize these paths for a CLI command, set them in your shell before starting OpenClaw.
+
 Packaged OpenClaw worker caches use `node-compile-cache/openclaw` under the OS
 temporary directory by default. If `NODE_COMPILE_CACHE` is inherited, OpenClaw's
 worker cache namespace is `NODE_COMPILE_CACHE/openclaw/<version>/<build>`.
@@ -228,7 +231,10 @@ what is never included.
 | --------------------------- | ------------------------------------------------------------------- |
 | `CLAWHUB_DISABLE_TELEMETRY` | Disable ClawHub install reporting with `1`, `true`, `yes`, or `on`. |
 
-This setting also removes analytics attribution from Control UI plugin searches.
+This setting also removes analytics attribution from Control UI plugin searches and the
+install source label that plugin installs add to their ClawHub download request. The label
+says where the install started: `openclaw-control-ui`, `openclaw-chat`, `openclaw-cli`, or
+`openclaw-welcome`. It is sent whether or not you are signed in to ClawHub.
 See [Telemetry controls](/gateway/telemetry#telemetry-controls).
 
 `CLAWDHUB_DISABLE_TELEMETRY` is accepted when `CLAWHUB_DISABLE_TELEMETRY` is unset or blank.

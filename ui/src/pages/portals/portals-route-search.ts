@@ -1,6 +1,6 @@
 import type { RouteLocation } from "@openclaw/uirouter";
 
-export type PortalsRouteData = { portalId: string | null; expanded: boolean };
+type PortalsRouteData = { portalId: string | null; expanded: boolean };
 
 export function readPortalsRoute(location: Pick<RouteLocation, "search">): PortalsRouteData {
   const search = new URLSearchParams(location.search);

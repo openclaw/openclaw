@@ -7,11 +7,11 @@ title: "macOS IPC"
 
 # OpenClaw macOS IPC architecture
 
-A local Unix socket connects the node host service to the macOS app for exec approvals and `system.run`. The bundled `openclaw-mac` CLI uses a separate local control socket to inspect and configure primary and saved Gateway connections. Agent actions still flow through the Gateway WebSocket and `node.invoke`. The node-backed `computer.act` path runs embedded Peekaboo automation in-process. Standalone Peekaboo clients use PeekabooBridge.
+When the macOS app handles `system.run`, the node host sends the request over a local Unix socket for approval and execution. The bundled `openclaw-mac` CLI uses a separate local control socket to inspect and configure primary and saved Gateway connections. Agent actions still flow through the Gateway WebSocket and `node.invoke`. The node-backed `computer.act` path runs embedded Peekaboo automation in-process. Standalone Peekaboo clients use PeekabooBridge.
 
 ## Goals
 
-- Single GUI app instance that owns all TCC-facing work (notifications, screen recording, mic, speech, AppleScript).
+- One signed app handles macOS permission requests for app-hosted actions such as screen recording, microphone use, and AppleScript.
 - A small surface for automation: Gateway + node commands, in-process `computer.act`, plus PeekabooBridge for standalone UI automation clients.
 - Predictable permissions: always the same signed bundle ID, launched by launchd, so TCC grants stick.
 
@@ -26,14 +26,24 @@ A local Unix socket connects the node host service to the macOS app for exec app
 
 ### Node service + app IPC
 
-- A headless node host service connects to the Gateway WebSocket.
-- `system.run` requests are forwarded to the macOS app over a local Unix socket (`ExecApprovalsSocket.swift`).
-- The app performs the exec in UI context, prompts if needed, and returns output.
+The macOS app's built-in node uses the app for `system.run`. A separately installed
+[headless node host](/nodes/node-host#headless-node-host-cross-platform) runs commands
+itself by default, even when the app is open. To require the app, set
+`OPENCLAW_NODE_EXEC_HOST=app` in the node service environment and restart that
+service. This affects every `system.run` request on that node. If the companion
+is unavailable, the node returns an error without running the command locally.
+
+- The node sends the request over a local Unix socket (`ExecApprovalsSocket.swift`).
+- The app prompts if needed, runs the command in the user's GUI session, and returns the output.
 - The socket owns the request lifetime. Node cancellation or a socket deadline closes the response reader, cancelling the native prompt or command and its process group. Stopping the app's exec server also cancels and drains active requests before releasing its socket lease.
 - Clients still half-close their **write** side after sending one JSONL request. That normal request EOF does not cancel execution. The response reader remains open until the result arrives.
 
 The exec response deadline includes the requested command `timeoutMs`, the
 companion's 15-second approval window, and 5 seconds for transport overhead.
+When the node reports app execution during `system.run.prepare`, the Gateway
+allows that full window plus 5 seconds for the node to reply. A command with
+a 5-second limit still gets only 5 seconds to run. Update both the Gateway and
+the node worker to use this timing. Older workers keep their previous deadlines.
 An omitted timeout keeps the 20-second default; `timeoutMs: 0` disables the
 response deadline while preserving cancellation. After submission, a response
 deadline reports `TIMEOUT` and a lost or oversized reply reports `UNKNOWN`.
@@ -80,7 +90,7 @@ route `system.execApprovals.get/set` to the selected node. Moving the macOS
 policy access behind its local owner does not redirect it to a remote Gateway's
 policy.
 
-Diagram (SCI):
+The Gateway reaches the node over WebSocket. Only the last step uses the local socket.
 
 ```text
 Agent -> Gateway -> Node Service (WS)
@@ -204,4 +214,4 @@ profile selection, safe credential input, and background app launch.
 ## Related
 
 - [macOS app](/platforms/macos)
-- [macOS IPC flow (Exec approvals)](/tools/exec-approvals-advanced#macos-ipc-flow)
+- [macOS IPC flow (Exec approvals)](/tools/exec-approvals#macos-ipc-flow)

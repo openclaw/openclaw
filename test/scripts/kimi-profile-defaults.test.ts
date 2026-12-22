@@ -31,6 +31,7 @@ import { disposePluginRegistryInstances } from "../../src/plugins/runtime.js";
 import { withPluginRuntimeGenerationRegistryScope } from "../../src/plugins/runtime/generation-state.js";
 import { createPluginRuntime } from "../../src/plugins/runtime/index.js";
 import type { OpenClawPluginApi } from "../../src/plugins/types.js";
+import { expectedProfileThinking } from "../helpers/expected-thinking-selection.js";
 import { expectPublishedProfileDefaults } from "./model-profile-publication.test-support.js";
 
 const extensions = path.resolve(import.meta.dirname, "../../extensions");
@@ -40,23 +41,45 @@ const expectedDefaults = {
   "k3-256k": "high",
   "k3.1-pro": "high",
   "k3.1-pro-highspeed": "high",
-  "kimi-for-coding": undefined,
+  "k3.2-flash": "high",
+  "kimi-for-coding": "high",
   "kimi-for-coding-highspeed": undefined,
 } as const;
 
-it("publishes and installs the K3 YAML default without private origins or changes to sibling rows", async () => {
-  await expectPublishedProfileDefaults({
-    pluginDir: "kimi-coding",
-    provider: "kimi",
-    profileFile: "model-profiles/k3.yml",
-    modelId: "k3",
-    providerCatalogEntry: null,
-    installedProfile: { id: "openclaw/kimi-k3", alternate: "off" },
-    expectedDefaults,
-  });
-});
+const installedProfiles = {
+  k3: "openclaw/kimi-k3",
+  "k3-256k": "openclaw/kimi-k3-256k",
+  "k3.1-pro": "openclaw/kimi-k3-1-pro",
+  "k3.1-pro-highspeed": "openclaw/kimi-k3-1-pro",
+  "k3.2-flash": "openclaw/kimi-k3-2-flash",
+  "kimi-for-coding": "openclaw/kimi-k2-8-preview",
+};
+const enabledOnlyProfileFiles: Record<string, string> = {
+  "openclaw/kimi-k3-1-pro": "model-profiles/k3-1-pro.yml",
+  "openclaw/kimi-k3-2-flash": "model-profiles/k3-2-flash.yml",
+  "openclaw/kimi-k2-8-preview": "model-profiles/k2-8-preview.yml",
+};
+const leaves = Object.entries(installedProfiles);
+const ids = Object.keys(installedProfiles).toSorted();
 
-it("carries static and authenticated K3 defaults through alias selection and both Anthropic hooks", async () => {
+it.each(leaves)(
+  "publishes and installs %s without changing siblings",
+  async (modelId, profileId) => {
+    const enabledOnlyFile = enabledOnlyProfileFiles[profileId];
+    await expectPublishedProfileDefaults({
+      pluginDir: "kimi-coding",
+      provider: "kimi",
+      profileFile: enabledOnlyFile ?? `model-profiles/${modelId}.yml`,
+      modelId,
+      providerCatalogEntry: null,
+      installedProfiles,
+      alternate: enabledOnlyFile ? "low" : "off",
+      expectedDefaults,
+    });
+  },
+);
+
+it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (modelId, profileId) => {
   await using cache = createPluginCache();
   await withPluginCache(cache, async () => {
     const env = {
@@ -92,7 +115,7 @@ it("carries static and authenticated K3 defaults through alias selection and bot
     expect(Object.keys(offline)).toEqual(["kimi"]);
     expect(offline.kimi).not.toHaveProperty("apiKey");
     expect(preparedStaticProviderCatalog.providers).toHaveLength(1);
-    const staticRow = offline.kimi.models.find((entry) => entry.id === "k3");
+    const staticRow = offline.kimi.models.find((entry) => entry.id === modelId);
     assert(staticRow);
     const manifest = registry.plugins.find((entry) => entry.id === "kimi");
     assert(manifest);
@@ -101,14 +124,16 @@ it("carries static and authenticated K3 defaults through alias selection and bot
     assert(defaults?.kimi);
     const originalDefaults = JSON.stringify(defaults);
     expect(Object.keys(defaults)).toEqual(["kimi"]);
-    expect(defaults.kimi.models.map(({ id }) => id)).toEqual(["k3"]);
-    const [source] = captureProfileDefaultSources(defaults.kimi.models.map((row) => row.compat));
+    expect(defaults.kimi.models.map(({ id }) => id).toSorted()).toEqual(ids);
+    const source = captureProfileDefaultSources(defaults.kimi.models.map((row) => row.compat)).find(
+      (entry) => entry.model === modelId,
+    );
     expect(source).toStrictEqual({
-      profileId: "openclaw/kimi-k3",
+      profileId,
       scope: "catalog",
       pluginId: "kimi",
       provider: "kimi",
-      model: "k3",
+      model: modelId,
       defaultThinkingLevel: "high",
     });
     const plugin = loadPluginPublicArtifactModuleSync<{
@@ -167,10 +192,31 @@ it("carries static and authenticated K3 defaults through alias selection and bot
             catalog.models.map(({ id, compat }) => [id, compat?.defaultThinkingLevel]),
           ),
         ).toStrictEqual(expectedDefaults);
-        const ref = parseModelRef(`${providerId}/k3[1m]`, "kimi", {
+        for (const id of ["kimi-for-coding-highspeed"]) {
+          const coding = catalog.models.find((r) => r.id === id);
+          assert(coding);
+          expect(hasProfileDefaultOrigin(coding.compat)).toBe(false);
+          const preparedModelProfile = prepareCandidateModelProfile({
+            provider: providerId,
+            modelId: id,
+            wireModelId: id,
+            runtime: "openclaw",
+          });
+          expect(preparedModelProfile.modelProfile.resolved.profileId).toBe("openclaw/kimi-coding");
+          const selected = resolveThinkingSelectionForModel({
+            provider: providerId,
+            model: id,
+            agentRuntime: "openclaw",
+            catalog: [{ ...coding, api: catalog.api, provider: providerId }],
+            preparedModelProfile,
+          });
+          expect(selected).toStrictEqual(expectedProfileThinking("low", "low", true));
+        }
+        const raw = modelId === "k3" ? "k3[1m]" : modelId;
+        const ref = parseModelRef(`${providerId}/${raw}`, "kimi", {
           manifestPlugins: registry.plugins,
         });
-        expect(ref).toEqual({ provider: providerId, model: "k3" });
+        expect(ref).toEqual({ provider: providerId, model: modelId });
         assert(ref);
         const selectedProvider = findProviderRuntimeRegistrationInRegistry({
           registry: runtime.registry,
@@ -186,21 +232,23 @@ it("carries static and authenticated K3 defaults through alias selection and bot
         expect(
           catalog.models
             .filter((entry) => hasProfileDefaultOrigin(entry.compat))
-            .map(({ id }) => id),
-        ).toEqual(["k3"]);
+            .map(({ id }) => id)
+            .toSorted(),
+        ).toEqual(ids);
         const route = { provider: ref.provider, modelId: ref.model, wireModelId: row.id };
         const authored = prepareCandidateModelProfile({ ...route, runtime: "openclaw" });
-        expect(authored.modelProfile.resolved.profileId).toBe("openclaw/kimi-k3");
+        expect(authored.modelProfile.resolved.profileId).toBe(profileId);
         expect(
           prepareCandidateModelProfile({
             ...route,
             runtime: "openclaw",
-            config: { agents: { defaults: { modelProfile: "openclaw/kimi-k3" } } },
+            config: { agents: { defaults: { modelProfile: profileId } } },
           }).modelProfile.resolved.profileId,
-        ).toBe("openclaw/kimi-k3");
+        ).toBe(profileId);
+        const alternate = enabledOnlyProfileFiles[profileId] ? "low" : "off";
         for (const [preparedModelProfile, expected] of [
           [authored, "high"],
-          [prepareThinkingProfileFixture({ ...route, level: "off" }), "off"],
+          [prepareThinkingProfileFixture({ ...route, level: alternate }), alternate],
         ] as const) {
           const selection = resolveThinkingSelectionForModel({
             provider: ref.provider,
@@ -253,7 +301,7 @@ it("carries static and authenticated K3 defaults through alias selection and bot
               },
             );
             expect(await stream.result()).toMatchObject({ errorMessage: "stop before network" });
-            expect(payload).toMatchObject({ model: "k3" });
+            expect(payload).toMatchObject({ model: modelId });
             expect(payload).not.toHaveProperty("thinking.budget_tokens");
             if (expected === "off") {
               expect(payload).toMatchObject({ thinking: { type: "disabled" } });
@@ -261,7 +309,7 @@ it("carries static and authenticated K3 defaults through alias selection and bot
             } else {
               expect(payload).toMatchObject({
                 thinking: { type: "adaptive", display: "summarized" },
-                output_config: { effort: "high" },
+                output_config: { effort: expected },
               });
             }
           }

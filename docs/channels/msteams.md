@@ -28,7 +28,7 @@ Status: text + DM attachments are supported; channel/group file sending requires
 - [Microsoft Teams configuration](/channels/msteams/configuration) — `channels.msteams` keys, environment variables, and history limits.
 - [Microsoft Teams message behavior](/channels/msteams/messaging) — session routing, reply style, attachments, and file sending.
 - [Microsoft Teams cards and actions](/channels/msteams/cards-and-actions) — approvals, polls, presentation cards, member info, and target formats.
-- [Microsoft Teams troubleshooting](/channels/msteams/troubleshooting) — known limitations, common failures, and reference links.
+- [Microsoft Teams troubleshooting](/channels/troubleshooting-teams-slack-telegram#microsoft-teams) — common failures, webhook limits, manifest errors, and RSC permissions.
 
 ## Where each section moved
 
@@ -87,10 +87,10 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="graph-enabled-media-+-history" />[Graph-enabled media + history](/channels/msteams/manifest-and-permissions#graph-enabled-media-+-history)
 - <a id="channel%2Fgroup-file-recovery-(graphmediafallback)" />[Channel/group file recovery (`graphMediaFallback`)](</channels/msteams/manifest-and-permissions#channel%2Fgroup-file-recovery-(graphmediafallback)>)
 - <a id="channel/group-file-recovery-graphmediafallback" />[Channel/group file recovery (`graphMediaFallback`)](/channels/msteams/manifest-and-permissions#channel/group-file-recovery-graphmediafallback)
-- <a id="known-limitations" />[Known limitations](/channels/msteams/troubleshooting#known-limitations)
-- <a id="webhook-timeouts" />[Webhook timeouts](/channels/msteams/troubleshooting#webhook-timeouts)
-- <a id="teams-cloud-and-service-url-support" />[Teams cloud and service URL support](/channels/msteams/troubleshooting#teams-cloud-and-service-url-support)
-- <a id="formatting" />[Formatting](/channels/msteams/troubleshooting#formatting)
+- <a id="known-limitations" />[Known limitations](/channels/troubleshooting-teams-slack-telegram#microsoft-teams)
+- <a id="webhook-timeouts" />[Webhook timeouts](/channels/troubleshooting-teams-slack-telegram#webhook-limits)
+- <a id="teams-cloud-and-service-url-support" />[Teams cloud and service URL support](/channels/msteams/configuration#teams-clouds)
+- <a id="formatting" />[Formatting](/channels/msteams/messaging#formatting)
 - <a id="configuration" />[Configuration](/channels/msteams/configuration#configuration)
 - <a id="routing-and-sessions" />[Routing and sessions](/channels/msteams/messaging#routing-and-sessions)
 - <a id="reply-style%3A-threads-vs-posts" />[Reply style: threads vs posts](/channels/msteams/messaging#reply-style%3A-threads-vs-posts)
@@ -113,11 +113,11 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="team-and-channel-ids-(common-gotcha)" />[Team and Channel IDs (Common Gotcha)](</channels/msteams/access-control#team-and-channel-ids-(common-gotcha)>)
 - <a id="team-and-channel-ids-common-gotcha" />[Team and Channel IDs (Common Gotcha)](/channels/msteams/access-control#team-and-channel-ids-common-gotcha)
 - <a id="private-channels" />[Private channels](/channels/msteams/access-control#private-channels)
-- <a id="troubleshooting" />[Troubleshooting](/channels/msteams/troubleshooting#troubleshooting)
-- <a id="common-issues" />[Common issues](/channels/msteams/troubleshooting#common-issues)
-- <a id="manifest-upload-errors" />[Manifest upload errors](/channels/msteams/troubleshooting#manifest-upload-errors)
-- <a id="rsc-permissions-not-working" />[RSC permissions not working](/channels/msteams/troubleshooting#rsc-permissions-not-working)
-- <a id="references" />[References](/channels/msteams/troubleshooting#references)
+- <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting-teams-slack-telegram#microsoft-teams)
+- <a id="common-issues" />[Common issues](/channels/troubleshooting-teams-slack-telegram#common-issues)
+- <a id="manifest-upload-errors" />[Manifest upload errors](/channels/troubleshooting-teams-slack-telegram#manifest-upload-errors)
+- <a id="rsc-permissions-not-working" />[RSC permissions not working](/channels/troubleshooting-teams-slack-telegram#rsc-permissions-not-working)
+- <a id="references" />[References](/channels/msteams/setup#references)
 
 ## Related
 

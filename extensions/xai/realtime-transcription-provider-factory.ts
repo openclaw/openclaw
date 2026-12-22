@@ -2,6 +2,7 @@ import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plu
 import type { RealtimeTranscriptionProviderPlugin } from "openclaw/plugin-sdk/realtime-transcription-session";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  XAI_TRANSCRIPTION_ENCODINGS,
   createXaiRealtimeTranscriptionProviderMetadata,
   normalizeXaiRealtimeTranscriptionProviderConfig,
   resolveXaiTranscriptionLocality,
@@ -37,8 +38,8 @@ export function buildXaiRealtimeTranscriptionProvider(
     createSession: (req) => {
       const config = normalizeXaiRealtimeTranscriptionProviderConfig(req.providerConfig);
       const baseUrl = normalizeXaiRealtimeBaseUrl(config.baseUrl);
-      const endpointingMs =
-        config.endpointingMs ?? XAI_REALTIME_TRANSCRIPTION_DEFAULTS.segmentation.endpointingMs;
+      const { inputAudio, segmentation } = XAI_REALTIME_TRANSCRIPTION_DEFAULTS;
+      const endpointingMs = config.endpointingMs ?? segmentation.endpointingMs;
       const callbacks = { ...req };
       let lastTranscript: string | undefined;
       let speechStarted = false;
@@ -68,8 +69,11 @@ export function buildXaiRealtimeTranscriptionProvider(
           const url = new URL(baseUrl);
           url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
           url.pathname = `${url.pathname.replace(/\/+$/, "")}/stt`;
-          url.searchParams.set("sample_rate", String(config.sampleRate ?? 8000));
-          url.searchParams.set("encoding", config.encoding ?? "mulaw");
+          url.searchParams.set("sample_rate", String(config.sampleRate ?? inputAudio.sampleRateHz));
+          url.searchParams.set(
+            "encoding",
+            config.encoding ?? XAI_TRANSCRIPTION_ENCODINGS[inputAudio.encoding],
+          );
           url.searchParams.set("interim_results", String(config.interimResults ?? true));
           url.searchParams.set("endpointing", String(endpointingMs));
           if (config.language) {

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createStandaloneArtifactAdapter } from "../../scripts/lib/bun-standalone-artifacts.mjs";
 import { parseStandaloneArguments } from "../../scripts/lib/bun-standalone-contract.mjs";
 import { standaloneEmbeddedPathsExpression } from "../../scripts/lib/bun-standalone-data.mjs";
+import { pruneStandalonePluginDirectories } from "../../scripts/lib/bun-standalone-plugins.mjs";
 import {
   planStandaloneRuntime,
   pruneStandaloneRuntime,
@@ -338,7 +339,7 @@ describe("matched standalone support artifacts", () => {
     },
   );
 
-  it("keeps bundled artifacts in the executing image with the lazy entry lookup", () => {
+  it("loads bundled plugin modules from the executing image", () => {
     const runtimeRoot = tempDirs.make("standalone-fingerprint-");
     const entry = "dist/extensions/demo/state-operation-api.js";
     const entries = { [entry]: "/$bunfs/root/runtime/" + entry };
@@ -362,23 +363,10 @@ globalThis.__openclawStandaloneCreateRequire = () => (target) => {
 };
 ${adapter.bootstrap}
 const filename = path.join(root, ${JSON.stringify(entry)});
-const fallback = (...args) => ({ fallback: args });
-const capture = globalThis.__openclawStandaloneCaptureOperationArtifact;
-const artifact = capture(fallback, path.join(root, "dist"), [filename]);
 const loaded = globalThis.__openclawStandaloneLoadPluginModule(filename);
-const beforeDispose = [artifact.rootDir, artifact.hasSource(filename), artifact.resolve(filename)];
-artifact.prepareModule(filename);
-artifact.dispose();
-let disposedError;
-try { artifact.resolve(filename); } catch (error) { disposedError = error.message; }
 console.log(JSON.stringify({
   loaded,
   required,
-  beforeDispose,
-  disposed: !artifact.hasSource(filename),
-  disposedError,
-  outside: capture(fallback, "/editable", ["/editable/operation-api.js"]),
-  extraArguments: capture(fallback, path.join(root, "dist"), [filename], "extra"),
   unselected: globalThis.__openclawStandaloneLoadPluginModule("/editable/index.js"),
 }));
 `,
@@ -389,13 +377,6 @@ console.log(JSON.stringify({
     expect(JSON.parse(result.stdout)).toEqual({
       loaded: { moduleExport: { selected: entries[entry] } },
       required: [entries[entry]],
-      beforeDispose: [path.join(runtimeRoot, "dist"), true, path.join(runtimeRoot, entry)],
-      disposed: true,
-      disposedError: "Plugin state operation source is no longer available",
-      outside: { fallback: ["/editable", ["/editable/operation-api.js"]] },
-      extraArguments: {
-        fallback: [path.join(runtimeRoot, "dist"), [path.join(runtimeRoot, entry)], "extra"],
-      },
     });
   });
 
@@ -422,11 +403,30 @@ console.log(JSON.stringify({
       expect(fs.readFileSync(input.mainEntry, "utf8")).toBe(input.source);
     },
   );
+  it.skipIf(process.platform === "win32")("rejects missing runtime dependencies", async () => {
+    const input = fixture();
+    fs.symlinkSync("../packages/missing", path.join(input.runtimeRoot, "node_modules/missing"));
+    await expect(compile(input)).rejects.toThrow("Support runtime has a dangling symlink");
+  });
   it.skipIf(process.platform === "win32")(
     "publishes matching provenance, resources and debugger sources with distinct compilation modes",
     async () => {
       const input = fixture();
-      const artifacts = await compile(input);
+      const modules = "node_modules/.pnpm/node_modules";
+      fs.writeFileSync(path.join(input.runtimeRoot, "package.json"), "{}");
+      fs.mkdirSync(path.join(input.runtimeRoot, "extensions/qa-channel"), { recursive: true });
+      const links = ["examples/ai-chat", "tools/solid-lint", "ui", "extensions/qa-channel"];
+      const directory = path.join(input.runtimeRoot, modules);
+      fs.mkdirSync(directory, { recursive: true });
+      for (const link of links) {
+        fs.symlinkSync("../../../" + link, path.join(directory, path.basename(link)));
+      }
+      const prunedSourceDirs = pruneStandalonePluginDirectories(input.runtimeRoot, {
+        ...compileOptions(input).plugins,
+        embeddedDirs: ["slack", "codex"],
+      });
+      expect(prunedSourceDirs).toEqual(["qa-channel"]);
+      const artifacts = await compile(input, { prunedSourceDirs });
       expect(fs.existsSync(path.join(input.root, "aot"))).toBe(false);
       expect(fs.readFileSync(input.mainEntry, "utf8")).toBe(input.source);
       for (const name of [
@@ -524,6 +524,7 @@ console.log(JSON.stringify({
       expect(
         fs.existsSync(path.join(input.root, "support/debug/runtime/node_modules/matrix")),
       ).toBe(false);
+      expect(fs.readdirSync(path.join(input.root, "support/debug/runtime", modules))).toEqual([]);
       const debug = spawnSync(
         path.join(input.root, "support/debug/bin/bun"),
         [path.join(input.root, "support/debug/entry.mjs"), "--debug-child"],

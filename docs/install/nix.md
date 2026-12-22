@@ -72,7 +72,7 @@ defaults write ai.openclaw.mac openclaw.nixMode -bool true
 
 ### What changes in Nix mode
 
-- Auto-install and self-mutation flows are disabled.
+- Auto-install and self-mutation flows are disabled, including plugin updates at Gateway startup.
 - `openclaw.json` is treated as immutable. Startup-derived defaults stay runtime-only, and config writers (setup, onboarding, mutating `openclaw update`, plugin install/update/uninstall/enable, `doctor --fix`, `doctor --generate-gateway-token`, `openclaw config set`) refuse to edit the file.
 - Edit the Nix source instead. For nix-openclaw, use the agent-first [Quick Start](https://github.com/openclaw/nix-openclaw#quick-start) and set config under `programs.openclaw.config` or `instances.<name>.config`.
 - Missing dependencies surface Nix-specific remediation messages.
@@ -156,7 +156,7 @@ If a CLI backend, stdio MCP server, or skill needs a Nix-installed executable, u
   <Card title="nix-openclaw" href="https://github.com/openclaw/nix-openclaw" icon="arrow-up-right-from-square">
     Source-of-truth Home Manager module and full setup guide.
   </Card>
-  <Card title="Setup wizard" href="/start/wizard" icon="wand-magic-sparkles">
+  <Card title="Setup wizard" href="/start/onboarding#cli-onboarding" icon="wand-magic-sparkles">
     Non-Nix CLI setup walkthrough.
   </Card>
   <Card title="Docker" href="/install/docker" icon="docker">
