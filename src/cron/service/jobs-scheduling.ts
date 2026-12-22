@@ -185,7 +185,11 @@ export function resolveJobErrorBackoffUntilMs(
   job: CronJob,
   scheduleMs = DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
 ): number | undefined {
-  if (resolveJobLastRunStatus(job) !== "error") {
+  if (
+    resolveJobLastRunStatus(job) !== "error" ||
+    (isRecurringTimeSchedule(job.schedule) &&
+      (job.state.lastRunAtMs ?? 0) < (job.state.scheduleActivatedAtMs ?? 0))
+  ) {
     return undefined;
   }
   const lastEndedAtMs = resolveJobLastRunEndedAtMs(job);

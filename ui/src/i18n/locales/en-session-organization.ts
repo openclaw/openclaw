@@ -115,7 +115,6 @@ const enSessionOrganization = {
     showChildSessions: en.sessionsView.showChildSessions,
     hideChildSessions: en.sessionsView.hideChildSessions,
     childSessions: en.sessionsView.childSessions,
-    showMoreChildren: en.sessionsView.showMoreChildren,
     pinned: "Pinned",
     unread: en.sessionsView.unread,
     incognito: en.sessionsView.incognito,

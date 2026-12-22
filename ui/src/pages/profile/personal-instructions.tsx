@@ -119,7 +119,7 @@ class PersonalInstructionsState {
     const previousAgentId = this.agentId;
     const agentChanged = nextAgentId !== previousAgentId;
     if (agentChanged) {
-      if (this.dirty && this.file) {
+      if (this.file && (this.dirty || this.detachedSaves.has(this.agentId))) {
         this.drafts.set(this.agentId, { file: this.file, content: this.draft });
       } else {
         this.drafts.delete(this.agentId);
@@ -150,7 +150,7 @@ class PersonalInstructionsState {
     const client = this.client;
     const agentId = this.agentId;
     const profileId = this.profileId;
-    if (!client || !this.available || !agentId || this.pending) {
+    if (!client || !this.available || !agentId || this.pending || this.detachedSaves.has(agentId)) {
       return;
     }
     void this.requestFile("load", { agentId, profileId }, () =>
@@ -191,11 +191,18 @@ class PersonalInstructionsState {
     this.publish();
     try {
       const result = await request();
-      if (!isCurrent()) {
-        return;
-      }
       if (result.agentId !== target.agentId || result.profileId !== target.profileId) {
         throw new Error(t("profilePage.personalInstructions.contextChanged"));
+      }
+      if (!isCurrent()) {
+        const pending = this.drafts.get(target.agentId);
+        if (pending && this.detachedSaves.get(target.agentId) === receipt) {
+          pending.file = result;
+          if (pending.content === draft) {
+            pending.content = result.content;
+          }
+        }
+        return;
       }
       this.file = result;
       if (this.draft === draft) {

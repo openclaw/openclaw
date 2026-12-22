@@ -171,15 +171,19 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       ? "code-mode"
       : toolBase.toolSearchControlsEnabledForRun
         ? toolSearchConfig.mode
-        : "direct";
+        : toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls
+          ? // Older versions saved every tool under "direct" for these runs.
+            "exact-grant"
+          : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
-  // A saved coordinator chat may still list sessions_send without revisionOf.
-  const offersWorkerRevision = uncompactedEffectiveTools.some(
+  const ownerWorkerTools = uncompactedEffectiveTools.some(
     (tool) =>
-      tool.name === "sessions_send" &&
+      (tool.name === "sessions_send" || tool.name === "sessions_create") &&
       "properties" in tool.parameters &&
       isRecord(tool.parameters.properties) &&
-      Object.hasOwn(tool.parameters.properties, "revisionOf"),
+      (tool.name === "sessions_send"
+        ? Object.hasOwn(tool.parameters.properties, "revisionOf")
+        : !Object.hasOwn(tool.parameters.properties, "user")),
   );
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
@@ -189,7 +193,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${offersWorkerRevision ? ":worker-review" : ""}`,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
@@ -429,6 +433,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     ? (tools: AnyAgentTool[]) => {
         if (forkPin) {
           return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);
+        }
+        if (attempt.disableTools) {
+          return tools;
         }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({

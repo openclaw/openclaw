@@ -65,7 +65,7 @@ message ran. Work from before you first set a token also ends.
 
 - **From a version with legacy main-session recovery:** a conversation continues only if it was interrupted within the last six hours. Otherwise send a new message.
 - **From 2026.10.9 or earlier:** startup and `openclaw doctor --fix` repair sessions left by the old recovery system. They back up the database first. Replies that were waiting to be sent are not sent again; their text stays in the backup. If Doctor names a session it cannot match, compare it with the transcript before you repair it.
-- **With a `restart-sentinel.json` or `.doctor-importing` file from an old version:** upgrade to `2026.9.7` first and run `openclaw doctor --fix`.
+- **With a `restart-sentinel.json` file from an old version:** run `openclaw doctor --fix`. Doctor archives the file.
 
 ## Automatic resume
 
@@ -75,6 +75,7 @@ message ran. Work from before you first set a token also ends.
 - Stop, archive, and reset work as usual during a resumed turn.
 - If a session cannot resume, it shows a notice. Fix the reported error, then send a new message. Archived and deleted sessions are skipped.
 - Queued messages that cannot run end with `restart-unrecoverable` (sign-in not saved) or `revoked` (access removed).
+- A restart can drop a message one chat sent another with `sessions_send` that was still waiting to run, even after the sender was told `accepted`. The sending chat gets one note naming the chat the message was for; its agent sees the note on its next turn and can send the message again. The note does not start a turn. If the sending chat no longer exists, the drop is only in the Gateway log.
 
 ### Subagents
 
@@ -100,7 +101,8 @@ agent continues only if it was still running when the Gateway stopped. See
 - Sessions whose requester no longer has access
 - Scheduled runs and external harness work, which follow their own rules
 - Terminals and background processes
-- Live `sessions_send` exchanges between agents
+- Live `sessions_send` exchanges between agents: a sender waiting for an answer stops waiting
+- `sessions_send` messages between chats that were still waiting to run. The sending chat is told, as described in [Automatic resume](#automatic-resume).
 
 The conversation stays available. Send a new message to continue, and check anything the
 agent may already have done.

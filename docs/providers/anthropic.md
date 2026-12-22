@@ -240,15 +240,10 @@ See Anthropic's [adaptive thinking](https://platform.claude.com/docs/en/build-wi
 - **Continuity:** Fable and Opus or Sonnet 5.5/5.6 bind thinking to the exact conversation. Changing model, `/think` level, provider, transport, or account, or compacting, drops earlier thinking. Switching back cannot restore it. See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
 - **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests use [server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests), which keeps thinking.
 
-The `appendOnlyRuntimeContext` and `inHistorySystemUpdates` replay-policy fields are
-deprecated and ignored.
-
 ## Live model discovery
 
-With an Anthropic API key, OpenClaw gets new models from Anthropic's models endpoint.
-Their thinking and effort support appears as `params.claudeCapabilities`; an unknown
-model without that data stays hidden. Without a key, or if the endpoint is
-unreachable, OpenClaw uses its built-in list.
+With an Anthropic API key, OpenClaw gets new models from Anthropic. Without a key, or if
+Anthropic is unreachable, it uses its built-in list.
 
 <a id="safety-refusal-fallback-claude-fable-5" />
 <a id="safety-refusal-fallback-(claude-opus-5-and-fable-5)" />
@@ -265,8 +260,7 @@ billed at the model that answered. If every turn must stay on the requested
 model, do not use these models through this path.
 </Warning>
 
-On direct API-key requests to `api.anthropic.com`, OpenClaw sends the
-`server-side-fallback-2026-07-01` beta header and `fallbacks: "default"`. When the
+On direct API-key requests to `api.anthropic.com`, when the
 classifier refuses, Anthropic sends the request to its recommended model, which does
 not need to be in your fallback chain. Sonnet 5.6 can fall back to 5.5 or 5.
 Sonnet 5 cache reads cost twice as much.
@@ -355,7 +349,7 @@ view-only. See
     `/fast on`, or `params: { fastMode: true }` on a model entry, uses Anthropic's
     native fast mode (research preview, up to 2.5x output throughput) for Fable 5.2,
     Opus 5.5, Opus 5, and Opus 4.8 on direct API-key requests to
-    `api.anthropic.com`. It sends `speed: "fast"` and `fast-mode-2026-02-01`.
+    `api.anthropic.com`.
 
     - It costs twice the standard rates, for example `$16/$80` per million input/output tokens for Fable 5.2, `$8/$40` for Opus 5.5, and `$10/$50` for Opus 5 and Opus 4.8.
     - Your account needs fast-mode access and a non-zero fast-mode rate limit; otherwise Anthropic returns a `429`.
@@ -375,8 +369,7 @@ view-only. See
   <Accordion title="1M context window">
     The Claude 5.x models above, plus Opus 4.8, Opus 4.7, Opus 4.6, and Sonnet 4.6,
     get a 1M context window automatically, if your Anthropic credential has access.
-    They ignore `params.context1m`, and OpenClaw drops the retired
-    `context-1m-2025-08-07` beta from `anthropicBeta`.
+    `params.context1m` has no effect on them.
 
     On Claude CLI, older models such as Sonnet 4.6 need an eligible `[1m]` model ref
     or `params.context1m: true`. See

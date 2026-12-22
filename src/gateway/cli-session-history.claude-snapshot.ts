@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readCliImageTurnContext } from "../agents/cli-image-turn-correlation.js";
 import type { CliSessionReseedReceipt } from "../config/sessions.js";
 import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
 import {
@@ -8,6 +9,7 @@ import {
   visitClaudeCliProjectEntries,
   parseClaudeCliHistoryEntry,
   redactClaudeCliHistoryMessage,
+  resolveClaudeCliPromptTextCandidates,
   resolveClaudeCliSessionFilePathAsync,
 } from "./cli-session-history.claude.js";
 import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
@@ -59,6 +61,22 @@ function isPostSendAcknowledgement(
     result.content[0].text ===
       "Sent visible reply to the current source conversation via internal-ui."
   );
+}
+
+function readOversizedImageTurnKey(entry: ClaudeCliProjectEntry): string | undefined {
+  const content = entry.message?.content;
+  if (
+    entry.type !== "user" ||
+    !Array.isArray(content) ||
+    !content.some((block) => asOptionalRecord(block)?.type === "image")
+  ) {
+    return undefined;
+  }
+  const prompts = resolveClaudeCliPromptTextCandidates(entry, content);
+  const prompt = prompts.length === 1 ? prompts[0]?.text : undefined;
+  return prompt && prompt.length <= OVERSIZED_JSONL_LINE_CHARS
+    ? readCliImageTurnContext(prompt)
+    : undefined;
 }
 
 function projectOversizedClaudeEntry(entry: ClaudeCliProjectEntry): ClaudeCliProjectEntry | null {
@@ -152,12 +170,13 @@ export async function resolveClaudeCliHistorySource(
 export async function visitClaudeCliSessionMessages(
   filePath: string,
   params: ClaudeCliHistoryParams,
-  visit: (message: Message) => void,
+  visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
 ): Promise<boolean> {
   const messages: Message[] = [];
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
+  let previousResponseId: string | undefined;
   let lastMessageUuid: unknown;
   let turnExternalId: unknown;
   const complete = await visitClaudeCliProjectEntries(
@@ -196,6 +215,12 @@ export async function visitClaudeCliSessionMessages(
           lastMessageUuid = entry.uuid;
         }
         const meta = asOptionalRecord(parsedMessage?.["__openclaw"]);
+        if (meta && entry !== decoded) {
+          const key = readOversizedImageTurnKey(decoded);
+          if (key) {
+            meta.cliImageTurnKey = key;
+          }
+        }
         if (meta && typeof turnExternalId === "string") {
           meta.turnExternalId = turnExternalId;
         }
@@ -203,15 +228,19 @@ export async function visitClaudeCliSessionMessages(
       if (parsedMessage) {
         appendCoalescedClaudeCliToolMessage(messages, parsedMessage);
         if (messages.length > 1) {
-          visit(redactClaudeCliHistoryMessage(messages.shift()!));
+          visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
         }
+        previousResponseId =
+          decoded.type === "assistant" && typeof decoded.message?.id === "string"
+            ? decoded.message.id
+            : undefined;
       }
     },
     byteLength,
   );
   if (complete) {
     for (const message of messages) {
-      visit(redactClaudeCliHistoryMessage(message));
+      visit(redactClaudeCliHistoryMessage(message), previousResponseId);
     }
   }
   return complete;

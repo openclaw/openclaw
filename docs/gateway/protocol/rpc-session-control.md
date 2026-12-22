@@ -92,8 +92,9 @@ before pagination, within the sessions the caller may see.
 The `owners` facet ignores `creatorId` and `ownerId`, so clients can show the full
 owner picker.
 
-In `ownerSessionCounts`, `open` counts sessions that are not archived. `running` counts sessions
-that are working or waiting for a command or subagent; queued work does not count. A profile that
+In `ownerSessionCounts`, `open` counts sessions that are not archived, without subagents.
+`running` counts sessions, including subagents, that are working or waiting for a command or
+subagent; queued work does not count. So `running` can be higher than `open`. A profile that
 is not in the array has zero. If the whole array is missing, the counts are unknown. For sidebar
 totals, set `excludeCron`, `excludeSystem`, and `excludeDock`, send no other filters, and leave
 out the global and unknown entries.
@@ -394,7 +395,7 @@ answers that are only `NO_REPLY` are removed. User text is never hidden.
 `chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation. If
 it has no model details, load `models.list` separately.
 
-Pages hold up to 512 KiB of messages; `maxBytes` can lower that. Send one of these as
+Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. Send one of these as
 `cursor`, instead of `offset` or `messageId`:
 
 | Cursor                       | Use                                                                                                                                                                                                                                                          |

@@ -5,7 +5,7 @@ read_when:
 title: "WhatsApp"
 ---
 
-Status: production-ready via WhatsApp Web (Baileys). The Gateway owns the linked sessions. There is no Twilio WhatsApp channel.
+OpenClaw connects to WhatsApp as a linked device through WhatsApp Web (Baileys).
 
 ## Setup
 
@@ -84,8 +84,8 @@ openclaw pairing approve whatsapp <CODE>
 ## Runtime model
 
 - **Reconnects:** outbound sends wait up to 10 seconds for a reconnecting account. If `message send` reports pending delivery, the Gateway has kept the message for recovery. Do not resend it.
-- **Offline queue:** queued messages keep their retries while the account has no listener and can stay pending indefinitely. Gateway restart and update notices stop after 45 attempts.
-- **Catch-up:** after startup or reconnect, established sessions can auto-reply to offline messages up to 20 minutes old. Newly linked sessions keep a shorter guard until their next connection.
+- **Offline queue:** queued messages can stay pending until the account reconnects.
+- **Catch-up:** after startup or reconnect, established sessions can auto-reply to offline messages up to 20 minutes old.
 - **Group mentions:** `@+<digits>` and `@<digits>` in text and captions become native mentions when they match a current participant.
 - **Ignored chats:** `@status` and `@broadcast`.
 - **Sessions:** direct chats follow `session.dmScope` (default `main`, the agent main session). With the default `session.groupScope: "per-group"`, each group uses `agent:<agentId>:whatsapp:group:<jid>`.
@@ -187,7 +187,6 @@ Inbound `message_received` hook payloads include message content and phone numbe
 
 - `allowFrom` takes E.164-style numbers. It controls DM senders only, not outbound sends to groups or `@newsletter` JIDs.
 - Approved pairings merge with `allowFrom`, but cron and heartbeat fallback recipients come only from explicit targets or configured `allowFrom`.
-- Outbound `fromMe` DMs are never auto-paired.
 
 **Groups.** A group message must pass two checks:
 
@@ -332,7 +331,7 @@ WhatsApp shows a typing indicator while an automatic turn runs, unless typing is
 - **Accounts:** IDs come from `channels.whatsapp.accounts`. The default account is `default` if present, otherwise the first ID alphabetically.
 - **Inheritance:** named accounts resolve settings from the account, then `accounts.default`, then the channel root. The default account's `authDir`, `enabled`, `name`, and `selfChatMode` are not inherited.
 - **Credentials:** stored in `~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (backup: `creds.json.bak`) unless you set `authDir`.
-- **Legacy credentials:** `openclaw doctor --fix` moves default auth from `~/.openclaw/credentials/` into the account directory and keeps `.migrated` backups. If current and legacy credentials differ, Doctor warns and changes neither. If Doctor asks you to upgrade the host, update OpenClaw core and retry.
+- **Legacy credentials:** `openclaw doctor --fix` moves default auth from `~/.openclaw/credentials/` into the account directory and keeps `.migrated` backups. If current and legacy credentials differ, Doctor warns and changes neither.
 - **Logout:** `openclaw channels logout --channel whatsapp [--account <id>]` stops the listener and clears its auth state. `openclaw channels remove --channel whatsapp` stops the listener, then disables or deletes the config. Credential directories outside the managed account tree are left in place.
 
 ## Tools, actions, and config writes
