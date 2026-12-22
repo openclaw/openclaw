@@ -83,7 +83,7 @@ import {
   visibleSidebarSessionCatalogs,
   sidebarSessionSnoozeWakeRows,
 } from "./app-sidebar-session-snooze-visibility.ts";
-import type { SidebarSessionNodeCache } from "./app-sidebar-session-tree.ts";
+import { SidebarSessionTree } from "./app-sidebar-session-tree.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
   loadStoredSidebarProjectGroups,
@@ -120,6 +120,7 @@ import {
   sidebarNavigationInputs,
   sidebarRowsInputs,
   sidebarStructureInputs,
+  sidebarTreeInputs,
   type SidebarNavigationRoute,
   type SidebarProjectionHost,
 } from "./sidebar-projection-memo.ts";
@@ -352,7 +353,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   };
 
   private readonly rowProjection = new SidebarSessionRowProjection();
-  readonly sidebarSessionNodes: SidebarSessionNodeCache = new WeakMap();
+  private readonly sessionTree = new SidebarSessionTree();
   readonly attentionQuestions = createQuestionPromptState(() => {});
   declare attention: SessionAttention;
 
@@ -801,6 +802,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
               stable,
             ),
           },
+          tree: { cache: this.sessionTree, inputs: sidebarTreeInputs(this) },
         });
         const rows = this.applySessionOwnerFilter(
           projectUnpinnedSessionRows(projected),

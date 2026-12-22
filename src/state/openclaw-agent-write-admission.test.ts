@@ -857,6 +857,7 @@ it.each([
         warning({
           operation: kind,
           outcome,
+          database: path.basename(options.path),
           writerExecutionMs: 1_600,
           reentrant: false,
           ...(kind === "direct" ? { caller: "session-manager.write" } : {}),
@@ -1202,3 +1203,17 @@ it.for(["same-key", "independent", "exclusive"] as const)(
     }
   },
 );
+
+it.each([
+  { parent: "agents", database: "synthetic-agent" },
+  { parent: "clients", database: "openclaw-agent.sqlite" },
+])("names the $parent database without its path in the slow log", async ({ parent, database }) => {
+  const { clock, warnings, root } = fixture();
+  const agentPath = path.join(root, parent, "synthetic-agent", "agent", "openclaw-agent.sqlite");
+  await fsPromises.mkdir(path.dirname(agentPath), { recursive: true });
+  await pathWrite(agentPath, async () => {
+    clock.now += 1_500;
+  });
+  expect(warnings).toEqual([warning({ database, writerExecutionMs: 1_500 })]);
+  expect(JSON.stringify(warnings)).not.toContain(root);
+});
