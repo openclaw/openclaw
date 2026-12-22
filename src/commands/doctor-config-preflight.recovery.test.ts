@@ -695,7 +695,9 @@ it.for([
     gateway: { mode: "local" },
     agents: agentEntries(...agents),
   });
-  if (recorded) {
+  if (!recorded) {
+    await fs.writeFile(`${configPath}.bak`, healthy);
+  } else {
     await fs.writeFile(configPath, healthy);
     expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
       true,
