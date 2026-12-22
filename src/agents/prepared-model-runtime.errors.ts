@@ -2,6 +2,7 @@ import { toStringifiedError } from "@openclaw/normalization-core/error-coercion"
 import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
 import {
   isPreparedModelRuntimePluginLifecycleFailure,
+  isPreparedModelRuntimePublicationOnlySupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
@@ -10,6 +11,7 @@ import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.j
 
 export {
   isPreparedModelRuntimePluginLifecycleFailure,
+  isPreparedModelRuntimePublicationOnlySupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
