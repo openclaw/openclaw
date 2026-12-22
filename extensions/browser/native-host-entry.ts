@@ -22,12 +22,12 @@ async function main(): Promise<void> {
     callerOrigin,
     expectedOrigins,
     input: process.stdin,
-    buildPairing: async (boundProfile) => {
+    buildPairing: async (boundProfile, authVersion) => {
       const { buildBrowserNativeHostPairing } =
         await import("./src/browser/extension-native-host.runtime.js");
       const profileIndex = process.argv.indexOf("--browser-profile");
       const profile = profileIndex >= 0 ? requiredArgument("--browser-profile") : undefined;
-      return await buildBrowserNativeHostPairing(boundProfile ?? profile);
+      return await buildBrowserNativeHostPairing(boundProfile ?? profile, authVersion);
     },
     ensureRelay: async (port) => {
       const { createPluginRuntimeProcessEntrypoint, resolveRuntimeWorkerUrl } =
