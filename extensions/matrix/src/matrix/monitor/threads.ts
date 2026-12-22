@@ -22,6 +22,7 @@ export function resolveMatrixThreadRouting(params: {
   threadReplies: MatrixThreadReplies;
   dmThreadReplies?: MatrixThreadReplies;
   messageId: string;
+  canStartThread?: boolean;
   threadRootId?: string;
 }): MatrixThreadRouting {
   const effectiveThreadReplies =
@@ -34,7 +35,7 @@ export function resolveMatrixThreadRouting(params: {
   const threadId =
     effectiveThreadReplies === "off"
       ? undefined
-      : effectiveThreadReplies === "inbound"
+      : effectiveThreadReplies === "inbound" || params.canStartThread === false
         ? inboundThreadId
         : (inboundThreadId ?? (messageId || undefined));
 

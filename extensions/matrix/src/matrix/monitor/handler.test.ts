@@ -28,6 +28,7 @@ import {
   createMatrixTextMessageEvent as textEvent,
 } from "./handler.test-helpers.js";
 import { stripMatrixMentionPrefix } from "./mentions.js";
+import { createPollStartEvent } from "./test-events.js";
 
 const PROGRESS_DRAFT_START_DELAY_MS = 1_500;
 const ROOM = "!room:example.org";
@@ -559,6 +560,73 @@ describe("matrix monitor handler pairing account scope", () => {
     });
     expect(recordInboundSession).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["always", true, "$root"],
+    ["always", false, undefined],
+    ["inbound", true, "$root"],
+    ["off", true, undefined],
+    ["always", "missing", undefined],
+  ] as const)(
+    "routes a poll vote using the poll placement (%s, threaded: %s)",
+    async (threadReplies, threaded, expectedThread) => {
+      const vote = {
+        type: "m.poll.response",
+        sender: "@user:example.org",
+        event_id: "$vote",
+        origin_server_ts: 2,
+        content: {
+          "m.poll.response": { answers: ["a1"] },
+          "m.relates_to": { rel_type: "m.reference", event_id: "$poll" },
+        },
+      };
+      const poll = createPollStartEvent("$poll");
+      if (threaded) {
+        poll.content["m.relates_to"] = threadRelation();
+      }
+      const { handler, runPrepared } = createHarness({
+        isDirectMessage: false,
+        roomsConfig: { [ROOM]: { requireMention: false } },
+        threadReplies,
+        client: {
+          getEvent: async (_room, id) => {
+            if (threaded === "missing") {
+              throw new Error("poll unavailable");
+            }
+            return id === "$poll" ? poll : threadRoot();
+          },
+          getRelations: async () => ({
+            originalEvent: poll,
+            events: [vote],
+            nextBatch: null,
+            prevBatch: null,
+          }),
+        },
+        createReplyDispatcherWithTyping: (options) => ({
+          ...replyDispatcher(),
+          dispatcher: { ...options },
+        }),
+        dispatchInboundMessage: async ({ dispatcher }) => {
+          const { deliver } = dispatcher as {
+            deliver: (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => Promise<unknown>;
+          };
+          await deliver({ text: "Counted" }, { kind: "final" });
+          return dispatchResult(1);
+        },
+      });
+      await handler(ROOM, vote);
+      if (threaded === "missing") {
+        expect(runPrepared).not.toHaveBeenCalled();
+        expect(sendMock).not.toHaveBeenCalled();
+        return;
+      }
+      expect(sendMock).toHaveBeenCalledOnce();
+      expect(sendMock.mock.calls[0]?.[2].threadId).toBe(expectedThread);
+      const ctx = runPrepared.mock.calls[0]?.[0].ctxPayload;
+      expect(ctx?.MessageThreadId).toBe(expectedThread);
+      expect(ctx?.MessageSid).toBe("$vote");
+    },
+  );
 
   it("records thread context with flat DM routing", async () => {
     const getEvent = vi.fn(async (_roomId: string, eventId: string) =>

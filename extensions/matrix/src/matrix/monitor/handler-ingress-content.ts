@@ -7,6 +7,8 @@ import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-histor
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
 import { formatMatrixMessageText, resolveMatrixMessageAttachment } from "../media-text.js";
 import { fetchMatrixPollSnapshot, type MatrixPollSnapshot } from "../poll-summary.js";
+import { isPollStartType } from "../poll-types.js";
+import { resolveMatrixThreadRootId } from "../relations.js";
 import { resolveMatrixMonitorCommandAccess } from "./access-state.js";
 import type { createMatrixEventContextResolver } from "./event-context.js";
 import {
@@ -26,6 +28,7 @@ import { resolveMentions, stripMatrixMentionPrefix } from "./mentions.js";
 import { isMatrixAudioContent, matrixPreflightAudio } from "./preflight-audio.js";
 import { createRoomHistoryTracker, type HistoryEntry } from "./room-history.js";
 import { resolveMatrixInboundRouteAsync } from "./route.js";
+import { resolveMatrixThreadRouting } from "./threads.js";
 import type { MatrixRawEvent } from "./types.js";
 
 export async function resolveMatrixIngressContent(config: {
@@ -76,9 +79,6 @@ export async function resolveMatrixIngressContent(config: {
     isRoom,
     locationPayload,
     reservedHistorySlot,
-    threadRootId,
-    thread,
-    historyThreadId,
     discardReservedHistorySlot,
     markReservedHistorySlotConsumed,
     roomConfig,
@@ -104,6 +104,27 @@ export async function resolveMatrixIngressContent(config: {
     });
     return await pollSnapshotPromise;
   };
+
+  const pollUpdate = isPollEvent && !isPollStartType(eventType);
+  const poll = pollUpdate ? await getPollSnapshot() : null;
+  if (pollUpdate && !poll) {
+    discardReservedHistorySlot();
+    return undefined;
+  }
+  const threadRootId = poll
+    ? resolveMatrixThreadRootId(poll.rootEvent.content)
+    : access.threadRootId;
+  const thread = poll
+    ? resolveMatrixThreadRouting({
+        isDirectMessage,
+        threadReplies: handler.threadReplies,
+        dmThreadReplies: handler.dmThreadReplies,
+        messageId,
+        threadRootId,
+        canStartThread: false,
+      })
+    : access.thread;
+  const historyThreadId = threadRootId ? thread.threadId : undefined;
 
   const mentionPrecheckText = resolveMatrixMentionPrecheckText({
     eventType,
@@ -460,6 +481,9 @@ export async function resolveMatrixIngressContent(config: {
 
   return {
     ...access,
+    threadRootId,
+    thread,
+    historyThreadId,
     resolveMessageIngress,
     route: _route,
     hasExplicitSessionBinding,
