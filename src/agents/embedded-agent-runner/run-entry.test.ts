@@ -555,6 +555,32 @@ describe("runEmbeddedAgentEntry", () => {
     });
   });
 
+  it.each([
+    ["gpt-5.6-sol", undefined],
+    [
+      "gpt-5.6-luna",
+      "Model route changed: github-copilot/gpt-5.6-sol-fast → github-copilot/gpt-5.6-luna.",
+    ],
+  ] as const)("classifies a Copilot fast-tier response from %s", async (responseModel, notice) => {
+    const route = { provider: "github-copilot", model: "gpt-5.6-sol-fast" };
+    const result = await runReceipt(
+      "copilot-receipt",
+      { cfg: {}, ...route },
+      route.model,
+      responseModel,
+    );
+    expect(result.terminal.metadata.terminalReceipt).toMatchObject({
+      requested: route,
+      effective: { ...route, responseModel },
+      rerouted: notice !== undefined,
+    });
+    expect(result.terminal.metadata.terminalReply).toEqual({
+      disposition: "visible",
+      text: "done",
+      ...(notice ? { modelRouteChange: notice } : {}),
+    });
+  });
+
   it("records a silent CLI delivery using the entry's session identity", async () => {
     const runId = "terminal-cli-delivery";
     usePrimaryFallback();
