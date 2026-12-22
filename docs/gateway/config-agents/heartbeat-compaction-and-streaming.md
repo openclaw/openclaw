@@ -72,7 +72,7 @@ inherited credentials and `agents.defaults.sessionStore.agentId` for retired
         timeoutSeconds: 180,
         postIndexSync: "async", // off | async | await
         maxActiveTranscriptBytes: "20mb", // fresh-thread seed and model-switch history limit
-        notifyUser: true, // start/complete and memory-flush notices (default: false)
+        notifyUser: true, // start/complete, degraded-checkpoint and memory-flush notices (default: false)
         memoryFlush: {
           enabled: true,
           softThresholdTokens: 4000,
@@ -92,7 +92,7 @@ Compaction replaces older history with one checkpoint that has fixed sections, a
 - `timeoutSeconds`: how long a built-in compaction model request may go without progress. Each request start and each streamed output token refreshes the window, so a slow request that keeps streaming finishes while a silent one is aborted after one window. The complete compaction stops after 10 windows even if it keeps streaming. Plugin-owned compaction keeps one window unless the engine explicitly declares `"onProgress"` in `info.acceptedHostParams` and reports progress through the supplied callback. Default: `180`.
 - `postIndexSync`: post-compaction session-memory reindex mode. Default: `"async"`. Use `"await"` for strongest freshness, `"async"` for lower compaction latency, or `"off"` only when session-memory sync is handled elsewhere.
 - `maxActiveTranscriptBytes`: optional positive bytes or a size string such as `"20mb"`. Bounds history seeds for runtimes that start a fresh thread from OpenClaw history, such as [Codex app-server](/plugins/codex-harness/compaction), and narrows the history a direct API model receives after a [model switch or fallback](/concepts/model-failover). Unset or `0` disables it.
-- `notifyUser`: when `true`, sends brief notices when compaction starts and completes, and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state. Default: `false`. A degraded-checkpoint warning is always shown, regardless of this setting.
+- `notifyUser`: when `true`, sends brief notices when compaction starts and completes, and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state. Default: `false`. After automatic compaction, the chat shows a degraded-checkpoint warning only when this setting is `true`. The Gateway log always records a degraded checkpoint.
 - `memoryFlush`: silent agentic turn before compaction to store durable memories. It uses the active session model and its normal fallback chain. `enabled` defaults to `true`; `softThresholdTokens` (default `4000`) runs the flush when context is that many tokens from the compaction threshold; `forceFlushTranscriptBytes` (default `"2mb"`, `0` disables) forces it when the model-visible history reaches that size even if token counters are stale. File-arm providers require writable workspace access; tools-arm providers do not.
 
 Custom summary construction belongs to a [context engine](/concepts/context-engine). Use

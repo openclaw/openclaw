@@ -3,7 +3,7 @@ summary: "How OpenClaw replaces older conversation history with one checkpoint s
 read_when:
   - You want to understand auto-compaction and /compact
   - You are debugging long sessions hitting context limits
-  - You saw a degraded compaction warning
+  - You saw a degraded compaction warning or log line
 title: "Compaction"
 ---
 
@@ -95,9 +95,10 @@ A checkpoint is marked `qualityDegraded` when:
 - the summary request had to omit older messages to fit, even if the checkpoint passed validation; or
 - older history remains missing after reload and no checkpoint covers it.
 
-You see it in three places:
+You can see when this happens:
 
-- The chat gets a warning even when compaction notices are off. For missing history, it says: "⚠️ Older conversation history was not in view before this summary. Saved history has not been deleted. Resend any important details that are missing." Other degraded summaries warn that older details, exact identifiers, or pending requests may be missing.
+- The Gateway log gets a `Compaction checkpoint degraded` warning with the session ID and the reason.
+- The chat shows a warning after automatic compaction only when `notifyUser` is `true`. For missing history, it says: "⚠️ Older conversation history was not in view before this summary. Saved history has not been deleted. Resend any important details that are missing." Other degraded summaries warn that older details, exact identifiers, or pending requests may be missing.
 - The reply to `/compact` and `openclaw sessions compact` includes a degraded-summary warning.
 - `/status` shows `🧹 Compactions: <count> · degraded history (details may be lost)` until you start a new session.
 
@@ -113,7 +114,7 @@ Configure compaction under `agents.defaults.compaction` in `openclaw.json`:
 | `keepRecentTokens`                      | `20000`   | How much recent conversation stays verbatim after the checkpoint.                                                                                                                                                                                                                                                                                    |
 | `timeoutSeconds`                        | `180`     | How long one compaction model request may go without progress. Streamed output resets the timer; a whole compaction stops after ten windows.                                                                                                                                                                                                         |
 | `postIndexSync`                         | `"async"` | Session memory reindex after compaction: `"off"`, `"async"` or `"await"`.                                                                                                                                                                                                                                                                            |
-| `notifyUser`                            | `false`   | Send short notices when compaction starts and completes, and when a memory flush fails but the reply continues.                                                                                                                                                                                                                                      |
+| `notifyUser`                            | `false`   | Send short notices when compaction starts and completes, when a checkpoint is degraded, and when a memory flush fails but the reply continues.                                                                                                                                                                                                       |
 | `maxActiveTranscriptBytes`              | unset     | History bound for runtimes that start a fresh thread from OpenClaw history, such as [Codex app-server](/plugins/codex-harness/compaction#compaction-and-transcript-mirror), and for the history a direct API model receives after a [model switch or fallback](/concepts/model-failover). Bytes or a string like `"20mb"`; `0` or unset disables it. |
 | `memoryFlush.enabled`                   | `true`    | Run the memory flush before compaction.                                                                                                                                                                                                                                                                                                              |
 | `memoryFlush.softThresholdTokens`       | `4000`    | Run the flush when the context is this many tokens from the compaction threshold.                                                                                                                                                                                                                                                                    |
@@ -123,7 +124,7 @@ Compaction uses the session's own model and account.
 
 ### Compaction notices
 
-Routine compaction is silent by default. A degraded checkpoint always produces a warning. Set `notifyUser: true` to also see when compaction starts and completes:
+Automatic compaction notices are off by default. Set `notifyUser: true` to see when compaction starts and completes, and when a checkpoint is degraded:
 
 ```json5
 {
