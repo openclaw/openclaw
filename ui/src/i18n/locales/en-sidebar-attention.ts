@@ -65,11 +65,11 @@ const enSidebarAttention = {
       pluginsFact:
         "Check which plugins failed to load, stopped working, or could not be verified. Some features may be unavailable.",
       investigate: "Investigate",
-      repair: "Guide me through a fix",
+      repair: "Plan a fix",
       investigateQuestion:
-        "Investigate this Gateway alert using read-only checks. Verify the current state on the Gateway host, explain the impact and recommend next steps. Do not make changes or restart anything.\n{facts}",
+        "Investigate this Gateway alert using only read-only checks you’re authorized to run. Explain the impact and recommend next steps. If you can’t verify something, tell me what to check. Don’t make any changes.\n\n{alert}\n{facts}",
       repairQuestion:
-        "Guide me through fixing this Gateway alert. Verify the current state and installation method on the Gateway host first. Explain the safest steps and how to verify recovery. Ask for explicit approval before making any changes or restarting anything.\n{facts}",
+        "Help me plan a fix for this Gateway alert. Use only authorized read-only checks. If you can’t verify something, tell me what to check. Outline the safest steps, risks, and how to verify recovery. Stop at the plan and wait for my separate approval before making any changes.\n\n{alert}\n{facts}",
     },
     resetPausedOne: "1 automation paused by the reset",
     resetPaused: "{count} automations paused by the reset",

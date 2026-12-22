@@ -338,9 +338,12 @@ suite.define(() => {
             ],
           );
           await thread.getByText("Later transcript paragraph 36.", { exact: true }).waitFor();
-          await thread.hover();
-          await page.mouse.wheel(0, -3000);
+          await thread.evaluate((element) => {
+            element.scrollTop = 0;
+          });
           const group = page.locator(".chat-group--inter-session");
+          const user = thread.locator(".chat-group.user:not(.chat-group--inter-session)");
+          await user.waitFor();
           const source = group.locator(".chat-group-messages > .chat-reply-attribution");
           const link = source.locator("a[data-session-key]");
           await link.getByText(label, { exact: true }).waitFor();
@@ -373,12 +376,11 @@ suite.define(() => {
             expect(collapsed.avatarWidth).toBeGreaterThan(0);
           }
           expect(collapsed.avatarRight).toBeLessThan(collapsed.bubbleLeft);
-          const columns = await page.evaluate(() =>
-            [".chat-group--inter-session", ".chat-group.user:not(.chat-group--inter-session)"].map(
-              (selector) =>
-                getComputedStyle(document.querySelector(selector)!).getPropertyValue(
-                  "--chat-message-column-max",
-                ),
+          const columns = await Promise.all(
+            [group, user].map((locator) =>
+              locator.evaluate((element) =>
+                getComputedStyle(element).getPropertyValue("--chat-message-column-max"),
+              ),
             ),
           );
           expect(columns[0]).toBe(columns[1]);

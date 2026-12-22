@@ -39,6 +39,9 @@ const enCommandPalette = {
     pluginSearchFailed: "Couldn’t search plugins. Change your search to try again.",
     searchPartial:
       "OpenClaw couldn’t search messages. You can still search session titles and details.",
+    searchMore: "More matches may exist. Refine your search.",
+    searchNoneRecent:
+      "No matching messages in recent history. Add a distinctive word to search older messages.",
     categories: {
       search: "Search",
       navigation: en.palette.categories.navigation,

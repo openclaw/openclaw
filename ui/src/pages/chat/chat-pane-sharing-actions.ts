@@ -298,6 +298,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     if (cached?.loading && !force) {
       return;
     }
+    if (currentRow.sessionId) {
+      this.sessionSharingHydrationTargets.set(cacheKey, currentRow.sessionId);
+    }
     const current = cached?.sessionId === currentRow.sessionId ? cached : undefined;
     const completion = Promise.withResolvers<void>();
     const loadingState = { ...current, loading: true, error: undefined, read: completion.promise };

@@ -458,6 +458,14 @@ export default definePluginEntry({
             status: normalizeOptionalString(completed.status),
             endpoint,
             outputUrls,
+            ...(req.durationSeconds !== undefined &&
+            typeof requestBody.duration === "number" &&
+            requestBody.duration !== req.durationSeconds
+              ? {
+                  requestedDurationSeconds: req.durationSeconds,
+                  normalizedDurationSeconds: requestBody.duration,
+                }
+              : {}),
           },
         };
       },

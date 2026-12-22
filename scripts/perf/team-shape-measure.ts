@@ -45,6 +45,7 @@ const { values } = parseArgs({
     revision: { type: "string" },
     "start-at": { type: "string" },
     "mutation-ms": { type: "string", default: "0" },
+    variants: { type: "string" },
   },
 });
 const integer = (raw: string, label: string, min = 1) =>
@@ -65,6 +66,9 @@ if (values["cpu-prof"] && !coldBurst) {
   throw new Error("--cpu-prof requires --cold-burst, --archive-title-burst, or --first-chat");
 }
 const searchAllocation = values["search-allocation"];
+if (values.variants && (coldBurst || searchAllocation)) {
+  throw new Error("--variants selects list variants and cannot run with burst or allocation modes");
+}
 const clientCount = integer(values.clients ?? (coldBurst ? "65" : "35"), "--clients");
 const pollMs = integer(values["poll-ms"], "--poll-ms", 0);
 const mutationMs = integer(values["mutation-ms"], "--mutation-ms", 0);
@@ -752,9 +756,36 @@ if (isMainThread) {
     );
     return;
   }
-  const variants: Array<{ name: string; params: SessionsListParams }> = [
+  const allVariants: Array<{ name: string; params: SessionsListParams; stateless?: boolean }> = [
     { name: "sidebar", params: { rowMode: "sidebar", source: "sidebar" } },
+    {
+      name: "sidebar-agent",
+      params: {
+        rowMode: "sidebar",
+        source: "sidebar",
+        archived: false,
+        includeGlobal: true,
+        includeUnknown: true,
+        configuredAgentsOnly: true,
+        agentId: "main",
+      },
+    },
     { name: "general", params: { source: "sessions-page" } },
+    {
+      name: "active-search",
+      // Mirrors the agent sessions_list tool: one cursorless full read per call.
+      stateless: true,
+      params: {
+        activeOnly: true,
+        archived: "all",
+        includeGlobal: true,
+        includeUnknown: true,
+        excludeSubagents: true,
+        ownerId: "team-shape-profile-0",
+        search: "team-shape",
+        limit: 100,
+      },
+    },
     {
       name: "runtime-search",
       params: { source: "sessions-page", search: "openclaw", archived: "all" },
@@ -794,6 +825,16 @@ if (isMainThread) {
       },
     },
   ];
+  const selectedVariants = values.variants?.split(",").map((name) => name.trim());
+  const variants = selectedVariants
+    ? selectedVariants.map((name) => {
+        const variant = allVariants.find((candidate) => candidate.name === name);
+        if (!variant) {
+          throw new Error(`--variants: unknown variant ${name}`);
+        }
+        return variant;
+      })
+    : allVariants;
   for (let index = 0; index < clientCount; index++) {
     const client = await connect();
     if (index === 0) {
@@ -880,7 +921,11 @@ if (isMainThread) {
                 limit,
                 archived: "all",
                 ...variant.params,
-                ifRowsRevision: revisions.has(client) ? `delta:${revisions.get(client)}` : "",
+                ...(variant.stateless
+                  ? {}
+                  : {
+                      ifRowsRevision: revisions.has(client) ? `delta:${revisions.get(client)}` : "",
+                    }),
               });
               if (
                 !isRecord(result) ||
@@ -892,7 +937,8 @@ if (isMainThread) {
               if (
                 variant.name === "runtime-search"
                   ? result.count !== 0 || result.totalCount !== 0
-                  : result.count === 0 || result.totalCount === 0
+                  : variant.name !== "active-search" &&
+                    (result.count === 0 || result.totalCount === 0)
               ) {
                 throw new Error(`${variant.name}: unexpected fixture result counts`);
               }

@@ -19,23 +19,21 @@ openclaw security audit --fix     # apply safe remediations
 openclaw security audit --json
 ```
 
-`--fix` is intentionally narrow: it flips open group policies to allowlists, tightens state/config/include-file permissions (`600` files, `700` dirs), and on Windows uses ACL resets instead of POSIX `chmod`.
+`--fix` changes open group policies to allowlists and tightens permissions on state, config, and include files (`600` for files, `700` for directories, or an ACL reset on Windows).
 
 ### What the audit checks (high level)
 
-- **Inbound access** - DM/group policies, allowlists: can strangers trigger the bot?
-- **Cross-agent session access** - two or more agents with default Gateway-wide session visibility and unrestricted agent-to-agent access: `info` for one operator's personas, `warn` when sandboxing, agent-level tool restrictions, or shared-user ingress suggest different trust levels. Fully sandboxed rosters under the default spawn-tree clamp produce no finding; setting `agents.defaults.sandbox.sessionToolsVisibility` to `"all"` disables that exemption.
-- **Potential tool damage** - elevated tools + open rooms: could prompt injection become shell/file/network actions?
-- **Exec filesystem drift** - mutating filesystem tools denied while `exec`/`process` stay available without sandbox constraints.
-- **Exec approval drift** - `security="full"`, `autoAllowSkills`, interpreter allowlists without `strictInlineEval`. `security="full"` alone is a broad posture warning, not proof of a bug - it is the chosen default for trusted-operator setups; tighten it only when your threat model needs approval or allowlist guardrails.
-- **Network exposure** - Gateway bind/auth, Tailscale Serve/Funnel, weak/short auth tokens and passwords.
-- **Browser control exposure** - remote nodes, relay ports, remote CDP endpoints.
-- **Local disk hygiene** - permissions, symlinks, config includes, synced-folder paths.
-- **Plugins** - loading without an explicit allowlist.
-- **Policy drift** - sandbox Docker settings configured but sandbox mode off; `gateway.nodes.commands.deny` entries that look effective but only match exact command IDs (for example `system.run`), not shell text inside the payload; dangerous `gateway.nodes.commands.allow` entries; global `tools.profile="minimal"` overridden per agent; plugin-owned tools reachable under a permissive policy.
-- **Runtime expectation drift** - assuming implicit exec still means `sandbox` when `tools.exec.host` now defaults to `auto`, or setting `tools.exec.host="sandbox"` while sandbox mode is off.
+- **Inbound access:** can strangers trigger the bot through DMs or groups?
+- **Tool damage:** could an open room lead to shell, file, or network actions?
+- **Cross-agent access:** can agents read or message each other's sessions? This is `info` for one person's agents, and `warn` when the setup suggests different trust levels.
+- **Command execution:** unrestricted exec, automatic skill approval, interpreters allowed without `strictInlineEval`, or shell access where file tools are denied. `security="full"` is the default for a trusted operator. It is a warning, not a bug.
+- **Network exposure:** bind, auth, weak tokens, and Tailscale Serve or Funnel.
+- **Browser control:** remote nodes, relay ports, and remote CDP endpoints.
+- **Files:** permissions, symlinks, config includes, and synced folders.
+- **Plugins:** loading without an allowlist.
+- **Settings that do nothing:** sandbox settings while the sandbox is off, `tools.exec.host="sandbox"` without a sandbox, or `gateway.nodes.commands.deny` entries that are not exact command names such as `system.run`.
 
-Each finding has a structured `checkId` (for example `gateway.bind_no_auth`, `tools.exec.security_full_configured`). Prefixes: `fs.*` (permissions), `gateway.*` (bind/auth/Tailscale/Control UI/trusted-proxy), `hooks.*`/`browser.*`/`sandbox.*`/`tools.exec.*` (per-surface hardening), `plugins.*`/`skills.*` (supply chain), `security.exposure.*` (access policy x potential tool damage), `security.trust_model.*` (shared-context and cross-agent defaults). Full catalog with severity and auto-fix support: [Security audit checks](/gateway/security/audit-checks). See also [Formal Verification](/security/formal-verification).
+Each finding has a `checkId`, such as `gateway.bind_no_auth`. Look it up in [Security audit checks](/gateway/security/audit-checks) for its severity and fix.
 
 ### Priority order when triaging findings
 

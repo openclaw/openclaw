@@ -132,6 +132,7 @@ export async function searchProjectedSessionTranscripts(params: {
               sessionKeys: [...rows.keys()],
               query: params.query,
               match: "prefix",
+              recentWindow: true,
               includeMatchLines: hasGatewayClientCap(
                 params.client?.connect.caps,
                 GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,

@@ -71,6 +71,7 @@ export type CodexAppServerStartOptions = {
   managedCommandOrder?: CodexManagedCommandOrder;
   managedComputerUsePluginNames?: string[];
   managedFallbackCommandPaths?: string[];
+  managedNodePath?: string;
   args: string[];
   cwd?: string;
   url?: string;

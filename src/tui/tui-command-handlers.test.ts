@@ -477,9 +477,24 @@ describe("tui command handlers", () => {
     });
   });
 
+  const pendingImage = {
+    id: "img-1",
+    type: "image" as const,
+    mimeType: "image/png" as const,
+    fileName: "capture.png",
+    content: "aW1hZ2U=",
+    origin: "file" as const,
+    sizeBytes: 5,
+    width: 1,
+    height: 1,
+  };
+
   it.each([false, true])("stale send ACK (rejected=%s)", async (rejected) => {
     const deferred = createDeferred<{ runId: string; status: string }>();
+    const restorePendingAttachments = vi.fn();
     const h = createHarness({
+      takePendingAttachments: () => [pendingImage],
+      restorePendingAttachments,
       currentSessionId: rejected ? null : "old-session",
       sendChat: vi.fn(() => deferred.promise),
     });
@@ -521,7 +536,13 @@ describe("tui command handlers", () => {
     expect(h.forgetLocalRunId).toHaveBeenCalledWith(localRunId);
     if (rejected) {
       expect(h.dropPendingUser).not.toHaveBeenCalled();
+      expectCall(restorePendingAttachments, [
+        [pendingImage],
+        "old prompt",
+        { agentId: "main", sessionKey: "agent:main:main" },
+      ]);
     } else {
+      expect(restorePendingAttachments).not.toHaveBeenCalled();
       expect(h.state.activeChatRunId).toBe("new-active");
       expect(h.loadHistory).not.toHaveBeenCalled();
       expect(h.setActivityStatus).toHaveBeenCalledExactlyOnceWith("sending");
@@ -537,11 +558,18 @@ describe("tui command handlers", () => {
     const loadHistory = vi.fn<() => Promise<void>>(async () => {
       h.addSystem.mockClear();
     });
-    const h = createHarness({ sendChat, loadHistory });
+    const restorePendingAttachments = vi.fn();
+    const h = createHarness({
+      sendChat,
+      loadHistory,
+      takePendingAttachments: () => [pendingImage],
+      restorePendingAttachments,
+    });
     await h.handleCommand("hello");
     expect(h.state.pendingSubmit).toBeNull();
     expect(h.loadHistory).toHaveBeenCalledOnce();
     if (status === "timeout") {
+      expect(restorePendingAttachments).toHaveBeenCalledOnce();
       const sentRunId = (firstMockArg(sendChat, "sendChat") as { runId: string }).runId;
       expect(h.dropPendingUser).toHaveBeenCalledWith("accepted-failed-run");
       expect(h.rekeyPendingUser).toHaveBeenCalledWith(sentRunId, "accepted-failed-run");
@@ -549,6 +577,7 @@ describe("tui command handlers", () => {
       expectCall(h.addSystem, ["send failed: Chat failed before the run started; try again."]);
       expect(h.setActivityStatus).toHaveBeenLastCalledWith("error");
     } else {
+      expect(restorePendingAttachments).not.toHaveBeenCalled();
       expect(h.dropPendingUser).not.toHaveBeenCalled();
       expect(h.state.sessionProjection?.entries).toHaveLength(1);
       expect(h.setActivityStatus).toHaveBeenLastCalledWith("idle", "completed");
@@ -1222,5 +1251,42 @@ describe("tui command handlers", () => {
     await harness.handleCommand("/usage cost");
     expect(harness.addSystem).toHaveBeenCalledWith("usage cost failed: session costs unavailable");
     expect(harness.sendChat).not.toHaveBeenCalled();
+  });
+
+  it("does not consume editor pending attachments for automatic sends or slash commands", async () => {
+    const takePendingAttachments = vi.fn(() => [pendingImage]);
+    const harness = createHarness({
+      opts: { message: "delayed startup prompt" },
+      takePendingAttachments,
+    });
+
+    await harness.sendInitialMessage();
+    expect(takePendingAttachments).not.toHaveBeenCalled();
+    expect(harness.sendChat).toHaveBeenCalledTimes(1);
+    expect(harness.sendChat).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "delayed startup prompt" }),
+    );
+    expect(harness.sendChat.mock.calls[0]?.[0]?.attachments).toBeUndefined();
+
+    harness.state.pendingSubmit = null;
+    await harness.handleCommand("/queue interrupt");
+    expect(takePendingAttachments).not.toHaveBeenCalled();
+    expect(harness.sendChat).toHaveBeenCalledTimes(2);
+    expect(harness.sendChat.mock.calls[1]?.[0]?.message).toBe("/queue interrupt");
+    expect(harness.sendChat.mock.calls[1]?.[0]?.attachments).toBeUndefined();
+
+    harness.state.pendingSubmit = null;
+    await harness.sendMessage("explicit empty snapshot", undefined, undefined, []);
+    expect(takePendingAttachments).not.toHaveBeenCalled();
+    expect(harness.sendChat).toHaveBeenCalledTimes(3);
+    expect(harness.sendChat.mock.calls[2]?.[0]?.message).toBe("explicit empty snapshot");
+    expect(harness.sendChat.mock.calls[2]?.[0]?.attachments).toBeUndefined();
+
+    harness.state.pendingSubmit = null;
+    await harness.sendMessage("user draft with image");
+    expect(takePendingAttachments).toHaveBeenCalledTimes(1);
+    expect(harness.sendChat).toHaveBeenCalledTimes(4);
+    expect(harness.sendChat.mock.calls[3]?.[0]?.message).toBe("user draft with image");
+    expect(harness.sendChat.mock.calls[3]?.[0]?.attachments).toHaveLength(1);
   });
 });

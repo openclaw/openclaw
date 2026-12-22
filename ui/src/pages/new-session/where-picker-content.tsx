@@ -347,6 +347,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
             <For each={view().hosted} keyed={(entry) => entry.id}>
               {(entry) => (
                 <SessionMenuItem
+                  hosted
                   item={{
                     value: `runtime:${entry().id}`,
                     label: entry().label,

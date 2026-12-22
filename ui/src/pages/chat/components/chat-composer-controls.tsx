@@ -104,8 +104,12 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
   );
 }
 
-type ComposerVoiceButtonProps = {
+export type ComposerRecordingProps = {
   recordingControls?: ChatAttachmentControlsProps;
+  recording?: { supported: boolean; revision: string };
+};
+
+type ComposerVoiceButtonProps = ComposerRecordingProps & {
   connected: boolean;
   disabled?: boolean;
   readDictation?: () => ComposerDictationOwner;
@@ -122,15 +126,19 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
     const source = props.recordingControls?.uploadConfig;
     return source && projectApplicationConfig(source);
   });
-  const record = () => {
+  const record = createMemo(() => {
     const controls = props.recordingControls;
+    const settings = config()?.read();
     return controls &&
       !controls.imagesOnly &&
       !controls.suggestionComposer &&
-      config()?.read().audioRecordingsEnabled
-      ? controls
+      settings?.audioRecordingsEnabled &&
+      settings.uploadsEnabled &&
+      props.recording?.supported &&
+      props.recording.revision
+      ? { controls, revision: props.recording.revision }
       : undefined;
-  };
+  });
   const label = () =>
     active()
       ? t(
@@ -170,12 +178,8 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
             !active() &&
             (!props.connected ||
               props.disabled ||
-              Boolean(
-                record() &&
-                (config()?.read().uploadsEnabled === false ||
-                  record()?.disabled ||
-                  record()?.cameraActive === false),
-              ))
+              record()?.controls.disabled ||
+              record()?.controls.cameraActive === false)
           }
           aria-disabled={finalizing() ? "true" : "false"}
           aria-label={label()}
@@ -211,19 +215,6 @@ export function ComposerDictationSendAction(props: {
   };
   return (
     <Show when={props.readDictation().active}>
-      {props.readDictation().connecting ? null : (
-        <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          {props.readDictation().recordingAudio
-            ? t(
-                props.readDictation().finalizing
-                  ? "chat.composer.preparingAttachments"
-                  : "chat.composer.recordingAudio",
-              )
-            : props.readDictation().finalizing
-              ? t("chat.composer.dictationFinalizing")
-              : t("chat.composer.dictationListening")}
-        </span>
-      )}
       <openclaw-tooltip prop:content={t("chat.runControls.send")}>
         <button
           class="chat-send-btn chat-send-btn--send chat-send-btn--dictation-commit"
@@ -308,7 +299,7 @@ export function ComposerTalkStartButton(props: { onStart: () => void }) {
 }
 
 export function renderChatPrimaryActionsSolid(
-  props: ChatRunControlsProps & { recordingControls?: ChatAttachmentControlsProps },
+  props: ChatRunControlsProps & ComposerRecordingProps,
 ) {
   const MicrophonePicker = renderMicrophonePickerSolid;
   const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
@@ -458,6 +449,7 @@ export function renderChatPrimaryActionsSolid(
           connected={props.connected}
           readDictation={props.readDictation}
           recordingControls={props.recordingControls}
+          recording={props.recording}
           onDirectDictationStart={props.onDirectDictationStart}
           microphonePicker={microphonePicker}
           disabled={props.voiceActive || !props.readDictation}

@@ -6,7 +6,7 @@ import * as portals from "./portals/portal-service.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 
-const switches = vi.hoisted(() => ({ portals: true }));
+const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
 vi.mock(import("../infra/gateway-subsystems.js"), async (original) => ({
   ...(await original()),
   gatewaySubsystems: switches,

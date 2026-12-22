@@ -129,6 +129,7 @@ export async function recoverPendingProducedSessionDeliveries(params: {
 
 async function loadRestartSentinelStartupTask(params: {
   scheduler: GatewayScheduler;
+  startupStartedAt?: number;
   signal: AbortSignal;
   deps: CliDeps;
   attempt?: number;
@@ -299,7 +300,17 @@ async function loadRestartSentinelStartupTask(params: {
     let noticeQueueId: string | undefined;
     let noticeQueueCreated = false;
 
-    if (!updateRun?.verification.noticeDelivered && target.kind === "internal") {
+    const completedConfigRestart =
+      (payload.kind === "config-patch" || payload.kind === "config-apply") &&
+      payload.status === "ok" &&
+      payload.stats?.requiresRestart === true &&
+      params.startupStartedAt !== undefined &&
+      payload.ts < params.startupStartedAt;
+    if (
+      target.kind === "internal" &&
+      !completedConfigRestart &&
+      !updateRun?.verification.noticeDelivered
+    ) {
       const { agentId, entry: internalEntry, storePath } = target.session;
       const append = updateRunId
         ? appendUpdateRunFinishedNotice
@@ -384,6 +395,7 @@ async function loadRestartSentinelStartupTask(params: {
 
 export async function scheduleRestartSentinelWake(params: {
   scheduler: GatewayScheduler;
+  startupStartedAt?: number;
   signal: AbortSignal;
   deps: CliDeps;
   attempt?: number;

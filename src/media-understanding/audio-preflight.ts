@@ -1,5 +1,8 @@
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
-import { formatAudioTranscripts } from "../../packages/media-understanding-common/src/format.js";
+import {
+  formatAudioTranscriptForDisplay,
+  formatAudioTranscripts,
+} from "../../packages/media-understanding-common/src/format.js";
 import type { RuntimeMsgContext as MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
@@ -167,6 +170,14 @@ async function transcribeAudio(
       }
     }
     ctx.media = facts;
+    if (firstOnly) {
+      ctx.Transcript = transcript;
+    } else {
+      ctx.MediaUnderstandingTranscriptText = formatAudioTranscriptForDisplay({
+        caption: ctx.rawText ?? ctx.RawBody ?? ctx.CommandBody,
+        transcript: echoTranscript,
+      });
+    }
 
     return transcript;
   } catch (err) {

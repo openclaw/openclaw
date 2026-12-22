@@ -48,6 +48,7 @@ export type ToolStreamEntry = {
   isError?: boolean;
   exitCode?: number;
   resultReceived?: boolean;
+  retainedAfterSend?: true;
   resultTimestamp?: number;
   startedAt: number;
   receivedAt: number;
@@ -76,7 +77,11 @@ export type CompactionStatus = {
 };
 
 /** The switch view the run's request was sent, until a saved reply records it. */
-export type ChatContextHandoff = ContextHandoffFact & { runId: string; sentAt: number };
+export type ChatContextHandoff = ContextHandoffFact & {
+  runId: string;
+  sentAt: number;
+  reason?: string;
+};
 
 export type FallbackStatus = {
   requestedFastMode?: import("../../api/types.ts").FastMode;
