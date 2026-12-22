@@ -54,7 +54,7 @@ Aim below five seconds per file. Seconds-long tests must catch a failure no chea
 
 ## CI failures
 
-- Use `pnpm test:ci-failed <pr>` to classify failures. Check the exact SHA and job over stale summaries. Fetch logs once. Distinguish product, harness, infrastructure, credentials and superseded runs. For CI-only snapshot failures reproduce Linux/Node bytes first.
+- Use `pnpm test:ci-failed <pr>` to classify failures. Check the exact SHA and job over stale summaries. Fetch logs once. Distinguish product, harness, infrastructure, credentials and superseded runs. Before regenerating a snapshot, reproduce the mismatch on the failing job’s OS and runtime.
 - Investigate unknowns. Fix new failures and rerun with `pnpm test:ci-failed <pr> --run` on a [permitted host](#source-and-state-boundaries). Push once when authorized and passing. Never run the local full suite for CI repair. Don’t rerun CI or re-push just to chase green.
 - `--run` sets `OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE=1` to collect ordinary failures across configs. Infrastructure failures still stop. Use the same opt-in for manual focused reruns.
 - For [pre-existing failures](../openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures), match failure signatures, not just job names.
