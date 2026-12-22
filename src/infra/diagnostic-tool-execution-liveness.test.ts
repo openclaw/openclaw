@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { forceFullGc } from "../test-utils/retention.js";
 import {
+  captureDiagnosticToolExecutionAwaiting,
   createDiagnosticToolExecutionLiveness,
   recordDiagnosticToolExecutionDeadline,
   registerDiagnosticToolExecutionDeadline,
@@ -123,4 +124,21 @@ it("isolates overlapping and nested deadline owners and retires captured continu
     first.close();
     second.close();
   }
+});
+
+it("hands a nested wait back to the wait that contains it", () => {
+  const liveness = createDiagnosticToolExecutionLiveness();
+  liveness.run(() => {
+    captureDiagnosticToolExecutionAwaiting()(() => [
+      { kind: "exec", phase: "preparing", deadlineSource: "default" },
+    ]);
+    const release = captureDiagnosticToolExecutionAwaiting()(() => [
+      { kind: "exec", phase: "waiting-approval", deadlineSource: "none" },
+    ]);
+    expect(liveness.view.awaiting).toMatchObject([{ phase: "waiting-approval" }]);
+    release?.();
+    expect(liveness.view.awaiting).toMatchObject([{ phase: "preparing" }]);
+  });
+  liveness.close();
+  expect(liveness.view.awaiting).toBeUndefined();
 });

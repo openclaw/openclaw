@@ -6,6 +6,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
+import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
 import type {
   ExecApprovalCommandSpan,
@@ -137,6 +138,9 @@ export async function resolveRegisteredExecApprovalDecision(params: {
   if (params.preResolvedDecision !== undefined) {
     return params.preResolvedDecision ?? null;
   }
+  const releaseAwaiting = captureDiagnosticToolExecutionAwaiting()(() => [
+    { kind: "exec", phase: "waiting-approval", deadlineSource: "none" },
+  ]);
   const wait =
     params.expiresAtMs === undefined
       ? undefined
@@ -167,6 +171,7 @@ export async function resolveRegisteredExecApprovalDecision(params: {
     }
     throw err;
   } finally {
+    releaseAwaiting?.();
     wait?.close();
   }
 }
