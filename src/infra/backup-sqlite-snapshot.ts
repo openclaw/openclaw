@@ -37,6 +37,7 @@ import {
   sanitizeOpenClawGlobalStateSnapshot,
   sanitizeOpenClawStateLeaseRows,
 } from "../state/openclaw-state-snapshot-sanitizer.js";
+import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import type { ReportBackupProgress, BackupProgressStage } from "./backup-progress.js";
 import { createBackupSqliteDiscovery } from "./backup-sqlite-discovery.js";
 import {
@@ -524,7 +525,9 @@ export async function createBackupSqliteSnapshotPlan(params: {
       .toSorted((a, b) => a.path.localeCompare(b.path))
       .map(({ agentId, path: sourcePath }) => ({
         role: "agent" as const,
-        agentId: ownerForPath(sourcePath) ?? normalizeAgentId(agentId),
+        agentId: isReservedSystemAgentId(agentId)
+          ? normalizeAgentId(agentId)
+          : (ownerForPath(sourcePath) ?? normalizeAgentId(agentId)),
         sourcePath,
         discoveredPath: sourcePath,
       })),

@@ -11,12 +11,14 @@ import { inspectDoctorModelReferences } from "./model-reference-inventory.js";
 it.each([
   { directory: "former", inferred: true },
   { directory: "active", inferred: false },
+  { directory: "harness", inferred: false },
   { directory: "openclaw", inferred: false },
 ])(
   "only replaces inferred directory names when scanning $directory",
   async ({ directory, inferred }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const cfg = {
+        acp: { allowedAgents: ["harness"] },
         agents: {
           ownership: "explicit" as const,
           entries: { scribe: { agentDir: state.statePath("agent-data", "scribe") }, active: {} },

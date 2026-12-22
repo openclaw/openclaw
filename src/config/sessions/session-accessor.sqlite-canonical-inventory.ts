@@ -17,7 +17,6 @@ import { scanCanonicalSqliteSessionEntries } from "./session-canonical-key.js";
 import { admitCanonicalSessionEntry } from "./session-entry-json.js";
 import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "./session-entry-snapshots.js";
-import type { ResolvedSqliteStoreTarget } from "./session-sqlite-target.js";
 import type { SessionEntry } from "./types.js";
 
 type CanonicalRepairRow = InferResult<ReturnType<typeof canonicalRepairQuery>>[number];
@@ -330,14 +329,10 @@ export function scanDoctorSessionEntriesStrict(
 }
 
 export function scanDoctorSessionEntriesTolerant(
-  scope: DoctorSessionScanScope & { preparedStoreTarget?: ResolvedSqliteStoreTarget },
+  scope: DoctorSessionScanScope,
   visit: (summary: DoctorSessionEntrySummary) => void,
 ): number {
-  const resolved = resolveSqliteScope(
-    { ...scope, sessionKey: "" },
-    undefined,
-    scope.preparedStoreTarget,
-  );
+  const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
     const eligible = new Set(
       scanCanonicalSessionFactsFromDatabase(database, false).map((fact) => fact.sessionKey),

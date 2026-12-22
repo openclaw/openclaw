@@ -46,13 +46,21 @@ function expectSnapshotOwners(callback: unknown, globalPath: string, agentPath: 
 type HardlinkOwner = { role: string; journal: string };
 
 describe("backup SQLite ownership", () => {
-  it(
-    "backs up a registered database under its owner, not its former directory name",
-    backupCase({ prefix: "backup-former-owner-" })(async (state) => {
+  it.each(["direct", "dot"])(
+    "backs up a registered database under its owner, not its former directory name (%s)",
+    backupCase({ prefix: "backup-former-owner-" })(async (state, spelling) => {
       await isolateBackupScratch(state);
       const sourcePath = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
       openOpenClawAgentDatabase({ agentId: "scribe", path: sourcePath, env: state.env });
       closeOpenClawAgentDatabasesForTest();
+      if (spelling === "dot") {
+        const registration = { agentId: "scribe", path: sourcePath, env: state.env };
+        unregisterOpenClawAgentDatabase(registration);
+        registerOpenClawAgentDatabase({
+          ...registration,
+          path: `${state.agentDir("former")}${path.sep}.${path.sep}openclaw-agent.sqlite`,
+        });
+      }
       closeOpenClawStateDatabase();
 
       const snapshots = vi.fn();
@@ -133,6 +141,22 @@ describe("backup SQLite ownership", () => {
           [{ agent_id: "main" }],
         );
       }
+    }),
+  );
+
+  it(
+    "does not infer a new owner for a reserved system database",
+    backupCase({ prefix: "backup-reserved-owner-" })(async (state) => {
+      const sourcePath = path.join(state.agentDir("openclaw"), "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "scribe", path: sourcePath, env: state.env });
+      closeOpenClawAgentDatabasesForTest();
+      closeOpenClawStateDatabase();
+      await expect(
+        backupCreateCommand(createTestRuntime(), {
+          output: state.path("rejected.tar.gz"),
+          verify: true,
+        }),
+      ).rejects.toThrow(/SQLite path aliases multiple core database owners/iu);
     }),
   );
 
