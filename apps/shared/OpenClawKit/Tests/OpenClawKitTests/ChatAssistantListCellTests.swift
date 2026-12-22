@@ -359,5 +359,36 @@ struct ChatAssistantListCellTests {
         let snapshot = try #require(pages.first?.page?.snapshot)
         #expect(pages.compactMap(\.page).flatMap { Array($0.range) } == Array(snapshot.blocks.indices))
     }
+
+    @MainActor
+    @Test func `a reply with sections you can expand keeps one cell as newer answers arrive`() {
+        let stops = (1...6).map { "## Stop \($0)\n\nWalk to stop \($0)." }.joined(separator: "\n\n")
+        let code = (1...10).map { "let stop\($0) = \($0)" }.joined(separator: "\n")
+        let replies = [
+            stops + "\n\n<details>\n<summary>Directions</summary>\n\nTurn left at the river.\n\n</details>",
+            stops + "\n\n```swift\n\(code)\n```",
+        ]
+        for text in replies {
+            let reply = testChatText(role: "assistant", text: text, at: 1, runID: "reply", phase: "final_answer")
+            let newer = (2...4).map {
+                testChatText(role: "assistant", text: "Answer \($0)", at: Double($0), runID: "r\($0)", phase: "final_answer")
+            }
+            let cache = ChatCompletedMarkdownCache()
+            func replyCells(_ messages: [OpenClawChatMessage]) -> [ChatAssistantListCell] {
+                let groups = ChatAssistantRunGroup.build(
+                    ChatTranscriptRow.build(from: messages),
+                    liveRunID: nil,
+                    hasLiveContent: false,
+                    searchActive: false)
+                return ChatAssistantListCell.paginate(ChatAssistantListCell.cells(groups[...]), cache: cache)
+                    .filter { if case let .row(.message(message)) = $0.part { message.id == reply.id } else { false } }
+            }
+            let opened = replyCells([reply])
+            let later = replyCells([reply] + newer)
+            #expect(opened.map(\.id) == [.row(reply.id)])
+            #expect(opened.allSatisfy { $0.page == nil })
+            #expect(later.map(\.id) == opened.map(\.id))
+        }
+    }
     #endif
 }
