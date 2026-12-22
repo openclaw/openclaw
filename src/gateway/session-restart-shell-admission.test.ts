@@ -382,7 +382,7 @@ it.each([
       { details: { status: "failed", exitCode: 137, exitReason, durationMs: 1, aggregated: "" } },
       receipt,
     );
-    expect(readShellResultObservation(result)?.key).toBe(receipt.key);
+    expect(readShellResultObservation(result, "run")?.key).toBe(receipt.key);
     expect(shellCallResultKey(result, "run", "call")).toBeUndefined();
   },
 );

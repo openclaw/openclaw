@@ -4,6 +4,7 @@ import {
   type ChatBackgroundListResult,
 } from "../../../packages/gateway-protocol/src/schema/chat-background.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import {
   getBackgroundSessionOperation,
   moveSessionOperationToBackground,
@@ -50,9 +51,10 @@ export function listBackgroundChatRuns(
   return listRpcSourceEntriesForTarget(target).flatMap(([runId, source]) => {
     const run = getBackgroundSessionOperation(source.input.claim?.operation);
     if (
-      run?.runId !== runId ||
+      !run ||
+      !source.adapter.background ||
       !matchesGateway(source.input) ||
-      getRpcSourceIdentity(source).sessionId !== target.incarnation ||
+      !selectBySessionId(getRpcSourceIdentity(source), target.incarnation) ||
       !isRpcSourceActive(source)
     ) {
       return [];
@@ -96,7 +98,7 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
       if (
         !row ||
         !presentation.sharing.canReadTarget(row) ||
-        row.entry.sessionId !== params.sessionId
+        !selectBySessionId(row.entry, params.sessionId)
       ) {
         respondError(
           respond,
@@ -121,11 +123,10 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
         respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
         return;
       }
-      const operation = source?.input.claim?.operation;
+      const operation = selectBySessionId(source?.input.claim?.operation, target.incarnation);
       if (
         operation &&
         source &&
-        getRpcSourceIdentity(source).sessionId === target.incarnation &&
         canMoveChatRunToBackground(source) &&
         moveSessionOperationToBackground(
           operation,
@@ -151,7 +152,8 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
         );
       }
       const runs = listBackgroundChatRuns(context, target, client, session);
-      respond(true, { moved: runs.some((run) => run.runId === params.runId), runs });
+      const moved = Boolean(operation && source?.adapter.background && isRpcSourceActive(source));
+      respond(true, { moved, runs });
     },
   );
 };

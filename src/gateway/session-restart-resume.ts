@@ -18,6 +18,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
 import {
@@ -28,6 +29,7 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
+  findPendingShellRun,
   isCompletedRestartResumeSelection,
   isRestartResumeEntryOutOfScope,
   pendingShellRuns,
@@ -746,10 +748,10 @@ async function resumeRestartStore(
                 skip === "subagent" ? findRestartRetainedSubagentRun(sessionKey) : undefined,
             });
             const { orphanedRun, reason } = resolved;
-            const moved = pendingShellRuns(selected.pendingShellCalls).filter(
-              (run) => run.background,
-            );
-            const marker = moved.some((run) => run.runId === resolved.marker?.sourceRunId)
+            const marker = findPendingShellRun(
+              selected.pendingShellCalls,
+              resolved.marker?.sourceRunId,
+            )?.background
               ? undefined
               : resolved.marker;
             const childResume =
@@ -781,9 +783,8 @@ async function resumeRestartStore(
             const backgroundShell =
               !skip &&
               !isRestartResumeEntryOutOfScope(selected) &&
-              selected.sessionId === snapshotEntry.sessionId &&
-              selected.lifecycleRevision === snapshotEntry.lifecycleRevision &&
-              moved.length > 0;
+              isSameSessionOccurrence(selected, snapshotEntry) &&
+              pendingShellRuns(selected.pendingShellCalls).some((run) => run.background);
             return {
               result:
                 marker || backgroundShell
@@ -814,7 +815,7 @@ async function resumeRestartStore(
           for (const run of runs.toReversed()) {
             if (
               !run.background &&
-              (run.notice || !marker || (marker.sourceRunId && marker.sourceRunId !== run.runId))
+              (run.notice || !marker || !restartResumeMarkerMatchesRun(marker, run.runId))
             ) {
               continue;
             }

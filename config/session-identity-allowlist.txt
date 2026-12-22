@@ -1357,7 +1357,6 @@ src/plugins/session-end-transcript.ts	1
 src/plugins/tool-factory-context.ts	1
 src/plugins/tool-factory-runtime.ts	1
 src/plugins/update-cohort-recovery.ts	1
-src/process/command-queue.ts	1
 src/process/gateway-work-admission.ts	3
 src/process/spawn-broker/host.ts	1
 src/process/spawn-broker/resource-server.ts	2

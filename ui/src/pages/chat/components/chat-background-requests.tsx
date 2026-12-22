@@ -1,6 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ChatBackgroundResult } from "../../../../../packages/gateway-protocol/src/schema/chat-background.js";
-import type { ApplicationGatewaySnapshot } from "../../../app/gateway.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -8,25 +7,12 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../../lib/session-method-access.ts";
 import { chatBackgroundRuns } from "../chat-history-state.ts";
 import { loadChatHistory } from "../chat-history.ts";
-import type { ChatPageHost } from "../chat-state-host.ts";
-import { selectedChatSessionRow } from "../chat-state-route.ts";
+import type { BackgroundRequestControls } from "../chat-view-frame.ts";
 import "../../../styles/carapace-control-ui.css";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 type BackgroundMethod = "chat.background" | "chat.abort";
-
-export type BackgroundRequestControls = {
-  runs?: ChatBackgroundResult["runs"];
-  moveRunId?: string;
-  state: ChatPageHost;
-  sessionId?: string;
-  agentId?: string;
-  ownsActionTarget: () => boolean;
-  getSnapshot: () => ApplicationGatewaySnapshot;
-  onDenied: (reason: string) => void;
-  participationBlocked: boolean;
-};
 
 function canRequest(input: BackgroundRequestControls, method: BackgroundMethod, runId: string) {
   return (
@@ -36,7 +22,7 @@ function canRequest(input: BackgroundRequestControls, method: BackgroundMethod, 
       method,
       requiredScope: "operator.write",
       sessionScope: true,
-      session: selectedChatSessionRow(input.state),
+      session: input.getSession(),
       params: { runId },
     }).allowed
   );

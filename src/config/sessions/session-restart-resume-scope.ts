@@ -90,6 +90,13 @@ export function pendingShellRuns(pending: PendingSessionShellCalls | undefined):
   return otherRuns ? [first, ...otherRuns] : [first];
 }
 
+export function findPendingShellRun(
+  pending: PendingSessionShellCalls | undefined,
+  runId: string | undefined,
+) {
+  return pendingShellRuns(pending).find((run) => run.runId === runId);
+}
+
 export function packPendingShellRuns(
   runs: PendingShellRun[],
 ): PendingSessionShellCalls | undefined {
@@ -101,9 +108,8 @@ export function ownsPendingShellCall(
   pending: PendingSessionShellCalls | undefined,
   call: { runId: string; key: string },
 ): boolean {
-  return pendingShellRuns(pending).some(
-    (run) => run.runId === call.runId && run.calls.some((item) => item.key === call.key),
-  );
+  const run = findPendingShellRun(pending, call.runId);
+  return run?.calls.some((item) => item.key === call.key) ?? false;
 }
 
 const GATEWAY_RESTART_RESUME_SCOPE_ENV = "OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE";

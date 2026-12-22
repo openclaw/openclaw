@@ -1,3 +1,4 @@
+import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -30,18 +31,18 @@ export function getBackgroundSessionOperation(operation?: ReplyOperation) {
 
 export function backgroundSessionRunIds(operation?: ReplyOperation): string[] {
   const entry = operation && controllerEntryByOperation.get(operation);
-  const ids: string[] = [];
+  const ids = new Set<string>();
   for (const candidate of entry?.lifecycle?.operations ?? []) {
     const moved = background.get(candidate);
-    if (moved?.live && candidate.sessionId === operation?.sessionId) {
-      ids.push(moved.run.runId);
+    if (moved?.live && selectBySessionId(candidate, operation?.sessionId)) {
+      ids.add(moved.run.runId);
       const backend = moved.live.attachment.handle.runId;
-      if (backend && backend !== moved.run.runId) {
-        ids.push(backend);
+      if (backend) {
+        ids.add(backend);
       }
     }
   }
-  return ids;
+  return [...ids];
 }
 
 export function getBackgroundSessionAttachment(operation?: ReplyOperation) {
@@ -96,7 +97,7 @@ function foregroundAttempt(operation: ReplyOperation) {
     !attachment ||
     !("handle" in attachment) ||
     attachment.operation !== active ||
-    attachment.sessionId !== active.sessionId
+    !selectBySessionId(attachment, active.sessionId)
   ) {
     return undefined;
   }

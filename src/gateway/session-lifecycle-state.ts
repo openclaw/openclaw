@@ -3,7 +3,8 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
-import { pendingShellRuns } from "../config/sessions/session-restart-resume-scope.js";
+import { sessionEntryViewPrecondition } from "../config/sessions/session-entry-view.js";
+import { findPendingShellRun } from "../config/sessions/session-restart-resume-scope.js";
 import {
   matchesProviderReviewWriter,
   projectLifecycleFailure,
@@ -316,8 +317,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         storePath: sessionEntry.storePath,
         sessionKey: sessionEntry.canonicalKey,
         sessionId,
-        expectedSessionId: sessionId,
-        expectedLifecycleRevision: background.lifecycleRevision ?? null,
+        ...sessionEntryViewPrecondition(background),
         assertCurrent: params.assertCommitAllowed,
         idempotencyKey: chatAbortMessageKey(runId),
         message: "",
@@ -338,9 +338,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     if (
       terminal?.reason === "cancelled" &&
       terminal.stopReason === "restart" &&
-      pendingShellRuns(previousEntry.pendingShellCalls).some(
-        (run) => run.runId === background.runId,
-      )
+      findPendingShellRun(previousEntry.pendingShellCalls, background.runId)
     ) {
       return;
     }

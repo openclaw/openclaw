@@ -48,9 +48,10 @@ export function shellCallReceipt(runId: string, callId: string): ShellCallReceip
   };
 }
 
-export function readShellResultObservation(result: unknown) {
+export function readShellResultObservation(result: unknown, runId: string | undefined) {
   const provenance = isRecord(result) ? getInternalToolResultProvenance(result) : undefined;
-  return provenance && receipts.get(provenance);
+  const receipt = provenance && receipts.get(provenance);
+  return receipt?.runId === runId ? receipt : undefined;
 }
 
 export function shellCallResultKey(
@@ -58,8 +59,6 @@ export function shellCallResultKey(
   runId: string | undefined,
   callId: string | undefined,
 ): string | undefined {
-  const receipt = readShellResultObservation(result);
-  return receipt && receipt.runId === runId && receipt.callId === callId
-    ? receipt.resultKey
-    : undefined;
+  const receipt = readShellResultObservation(result, runId);
+  return receipt && receipt.callId === callId ? receipt.resultKey : undefined;
 }

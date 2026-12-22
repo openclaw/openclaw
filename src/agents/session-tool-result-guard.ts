@@ -356,8 +356,8 @@ export function installSessionToolResultGuard(
     if (committedMessageSeq !== undefined) {
       transcriptSeqByEntryId.set(entryId, committedMessageSeq);
     }
-    const shell = readShellResultObservation(acknowledgementSource);
-    if (shell && shell.runId === context.runId) {
+    const shell = readShellResultObservation(acknowledgementSource, context.runId);
+    if (shell) {
       if (!shell.resultKey) {
         (context.pendingShellCalls ??= new Set()).add(shell.key);
       } else if (Reflect.get(message, "idempotencyKey") === shell.resultKey) {

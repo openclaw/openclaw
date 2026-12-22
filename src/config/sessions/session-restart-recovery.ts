@@ -8,8 +8,8 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "./session-entry-source-authority.js";
 import {
+  findPendingShellRun,
   isRestartResumeEntryOutOfScope,
-  pendingShellRuns,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
   selectRestartResumeOperatorSource,
@@ -166,7 +166,7 @@ export async function recordInterruptedShellNotice(
   const checked = await reconcileInterruptedShellCalls(params);
   const pending = checked?.pendingShellCalls;
   const runId = params.chatRunId ?? marker?.sourceRunId;
-  const run = pendingShellRuns(pending).find((item) => item.runId === runId);
+  const run = findPendingShellRun(pending, runId);
   if (!checked || !pending || !runId || !run?.calls.length) {
     return 0;
   }
@@ -224,7 +224,7 @@ export async function recordInterruptedShellNotice(
       acknowledged.sessionId !== expected.sessionId ||
       acknowledged.lifecycleRevision !== expected.lifecycleRevision ||
       (!run.background && acknowledged.resumeAfterRestart) ||
-      pendingShellRuns(acknowledged.pendingShellCalls).some((item) => item.runId === runId)
+      findPendingShellRun(acknowledged.pendingShellCalls, runId)
     ) {
       throw new Error("The interrupted turn no longer owns its acknowledgement");
     }

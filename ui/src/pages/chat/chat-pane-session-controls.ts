@@ -652,6 +652,7 @@ export function createChatPaneSessionActionCallbacks(params: {
             runs: backgroundRuns,
             moveRunId,
             state,
+            getSession: () => selectedChatSessionRow(state),
             sessionId,
             agentId,
             ownsActionTarget,

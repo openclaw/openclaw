@@ -245,6 +245,10 @@ async function runEmbeddedAgentForSession(
       const ownsAssistantErrorTranscript = params.assistantErrorTranscript === undefined;
       const onAttemptStart = params.onAttemptStart;
       const onAttemptTerminalReplaced = params.onAttemptTerminalReplaced;
+      const sessionOccurrence = (sessionId: string) => ({
+        sessionId,
+        lifecycleRevision: params.sessionTarget?.expectedLifecycleRevision,
+      });
       const runGeneration = async (): Promise<EmbeddedAgentRunResult> => {
         throwIfAborted();
         assertInitialOperatorModelPolicy(params, sessionAdmission?.entry);
@@ -262,7 +266,7 @@ async function runEmbeddedAgentForSession(
         const preReply = { ...runSessionTarget, ...params.sessionTarget };
         const preReplyGeneration = await acquireCronRootTranscriptLease(
           chatRef({ ...preReply, sessionKey: params.sessionKey ?? preReply.sessionKey }),
-          { sessionId: params.sessionId, lifecycleRevision: preReply.expectedLifecycleRevision },
+          sessionOccurrence(params.sessionId),
           (reason) => laneController.laneTaskAbortController.abort(reason),
         );
         using _ = { [Symbol.dispose]: () => preReplyGeneration?.release() };
@@ -716,9 +720,8 @@ async function runEmbeddedAgentForSession(
                 agentId: runSessionTarget.agentId,
                 sessionKey: runSessionTarget.sessionKey,
                 expectedSession: {
-                  sessionId: runSessionTarget.sessionId,
+                  ...sessionOccurrence(runSessionTarget.sessionId),
                   replyToId: background.replyToId,
-                  lifecycleRevision: params.sessionTarget?.expectedLifecycleRevision,
                 },
                 payloads,
                 idempotencyKey: `chat:background:${background.runId}`,

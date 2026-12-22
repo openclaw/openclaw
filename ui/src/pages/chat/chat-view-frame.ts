@@ -7,7 +7,10 @@ import type {
   SessionSuggestion,
   SessionSuggestionResolution,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import type { ChatBackgroundResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-approval.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { openCommandPaletteWithAttachments } from "../../components/command-palette-contract.ts";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import type {
@@ -19,6 +22,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import type { ChatErrorState } from "./chat-error-state.ts";
 import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
@@ -30,11 +34,10 @@ import {
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
-import type { ChatState } from "./chat-state-contract.ts";
+import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
 import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
-import type { BackgroundRequestControls } from "./components/chat-background-requests.tsx";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
 import type { ChatDetailsProps } from "./components/chat-details-types.ts";
 import {
@@ -50,6 +53,20 @@ import { selectChatInputDisplay } from "./history-merge.ts";
 import { chatFailureRunId } from "./run-lifecycle.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
+
+export type BackgroundRequestControls = {
+  runs?: ChatBackgroundResult["runs"];
+  moveRunId?: string;
+  state: ChatHistoryHost & ChatErrorState;
+  getSession: () => GatewaySessionRow | undefined;
+  sessionId?: string;
+  agentId?: string;
+  ownsActionTarget: () => boolean;
+  getSnapshot: () => ApplicationGatewaySnapshot;
+  onDenied: (reason: string) => void;
+  participationBlocked: boolean;
+};
+
 export type ChatProps = Omit<
   ChatThreadProps,
   | "pendingInputs"
