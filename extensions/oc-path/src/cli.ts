@@ -1,6 +1,8 @@
 import { isUtf8 } from "node:buffer";
 import { constants as fsConstants, promises as fs } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
+import { overwriteFileHandle } from "@openclaw/fs-safe/advanced";
 import type { Command } from "commander";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
@@ -216,6 +218,56 @@ function formatUnifiedDiff(oldBytes: string, newBytes: string, fsPath: string): 
   return formatPatch(patch, FILE_HEADERS_ONLY);
 }
 
+type OcPathWriteFailure = {
+  readonly error: unknown;
+  readonly original: "untouched" | "kept" | "unconfirmed";
+};
+
+async function overwriteOcPathFile(
+  fsPath: string,
+  originalText: string,
+  nextText: string,
+): Promise<OcPathWriteFailure | null> {
+  let handle: FileHandle;
+  try {
+    handle = await fs.open(fsPath, "r+");
+  } catch (error) {
+    return { error, original: "untouched" };
+  }
+  let failure: OcPathWriteFailure | null = null;
+  try {
+    await overwriteFileHandle(handle, Buffer.from(nextText, "utf8"));
+  } catch (error) {
+    const current = await handle.readFile().catch(() => null);
+    const kept = current?.equals(Buffer.from(originalText, "utf8")) === true;
+    failure = { error, original: kept ? "kept" : "unconfirmed" };
+  }
+  try {
+    await handle.close();
+  } catch (error) {
+    return { error: failure?.error ?? error, original: "unconfirmed" };
+  }
+  return failure;
+}
+
+function describeWriteFailure(fsPath: string, failure: OcPathWriteFailure): string {
+  const reason = failure.error instanceof Error ? failure.error.message : String(failure.error);
+  const prefix = `failed to write ${fsPath}: ${reason}. `;
+  if (failure.original === "untouched") {
+    return `${prefix}The file was left unchanged. Check that you can write it, then retry.`;
+  }
+  if (failure.original === "kept") {
+    return (
+      `${prefix}The file was left unchanged. ` +
+      "Check that you can write the file and that the volume has free space, then retry."
+    );
+  }
+  return (
+    `${prefix}Check that you can write the file and that the volume has free space. A write that ` +
+    "failed partway may have left the file incomplete, so restore it from a backup before retrying."
+  );
+}
+
 function withCommonOpts(cmd: Command): Command {
   return cmd
     .option("--json", "Force JSON output")
@@ -386,22 +438,9 @@ export function registerPathCli(program: Command): void {
       );
       return;
     }
-    try {
-      await fs.writeFile(fsPath, newBytes, "utf-8");
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const untouched =
-        typeof err === "object" && err !== null && "syscall" in err && err.syscall === "open";
-      emitError(
-        mode,
-        `failed to write ${fsPath}: ${message}. ` +
-          (untouched
-            ? "The file was left unchanged. Check that you can write it, then retry."
-            : "Check that you can write the file and that the volume has free space. A write that " +
-              "failed partway may have left the file incomplete, so restore it from a backup " +
-              "before retrying."),
-        "OC_PATH_WRITE_FAILED",
-      );
+    const writeFailure = await overwriteOcPathFile(fsPath, ast.raw, newBytes);
+    if (writeFailure !== null) {
+      emitError(mode, describeWriteFailure(fsPath, writeFailure), "OC_PATH_WRITE_FAILED");
       process.exitCode = 2;
       return;
     }

@@ -2072,6 +2072,9 @@ importers:
 
   extensions/oc-path:
     dependencies:
+      '@openclaw/fs-safe':
+        specifier: 0.28.2
+        version: 0.28.2
       diff:
         specifier: 9.0.0
         version: 9.0.0

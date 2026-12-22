@@ -75,6 +75,7 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
     "syncDirectory",
   ]),
   "extensions/memory-core/src/migration/doctor-memory-sidecar.ts": allow("walk", ["walkDirectory"]),
+  "extensions/oc-path/src/cli.ts": allow("advanced", ["overwriteFileHandle"]),
   "extensions/file-transfer/src/node-host/file-write.ts": allow("advanced", [
     "overwriteFileHandle",
   ]),
