@@ -6,6 +6,10 @@ import { waitForDiagnosticEventsDrained } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  captureGatewayRootWorkAdmissionContinuationScope,
+  isInsideGatewayShutdownCleanupChain,
+} from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
@@ -462,13 +466,20 @@ async function startPreparedPluginServices({
       instance?.lifecycle.runInBackgroundContext ??
       (<T>(run: () => T) => readOnlyWorkerScope.exit(run));
     // Native service receivers retain their brands; registration owns their invocation scope.
-    const runServiceCleanup = <T>(run: () => T): T =>
-      pluginInvocationContext.exit(() => {
-        const cleanup = () => withPluginRetentionOwner({ serviceId: id }, run);
+    const runServiceCleanup = <T>(run: () => T): T => {
+      const shutdownCleanup = isInsideGatewayShutdownCleanupChain()
+        ? captureGatewayRootWorkAdmissionContinuationScope()
+        : null;
+      return pluginInvocationContext.exit(() => {
+        const cleanup = () =>
+          withPluginRetentionOwner({ serviceId: id }, () =>
+            shutdownCleanup ? shutdownCleanup.runSync(run) : run(),
+          );
         return instance
           ? instance.runCleanup(() => runInServiceContext(cleanup))
           : runPluginCleanup(service, cleanup);
       });
+    };
     const traceName = `sidecars.plugin-services.${encodeStartupTraceSegment(entry.pluginId)}.${encodeStartupTraceSegment(entry.id)}`;
     const lease = createPluginRuntimeCapabilityLease("plugin service");
     const gatewayEvents = createPluginServiceGatewayEvents({

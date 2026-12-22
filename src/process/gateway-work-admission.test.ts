@@ -33,7 +33,9 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
   runWithGatewayIndependentRootWorkContinuation,
   runWithRetainedGatewayRootWork,
+  runWithGatewayShutdownCleanupAdmission,
   runOutsideGatewayRootWorkAdmission,
+  tryBeginGatewayIndependentRootWorkAdmission,
   tryBeginGatewayPreparedRestartRootWorkAdmission,
   tryBeginGatewayRestartStartupRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
@@ -771,4 +773,23 @@ it("retires surviving root records across an in-process reset", async () => {
   });
   root?.release();
   expect(getActiveGatewayRootWorkCount()).toBe(0);
+});
+
+it("admits shutdown cleanup chains while restart drain keeps fencing ordinary roots", async () => {
+  markGatewayRestartDraining("restart");
+  expect(tryBeginGatewayRootWorkAdmission("ws:browser.request")).toBeNull();
+
+  const observations: Array<{ ownsRoot: boolean } | null> = [];
+  await runWithGatewayShutdownCleanupAdmission(async () => {
+    const nested = tryBeginGatewayRootWorkAdmission("ws:browser.request");
+    observations.push(nested && { ownsRoot: nested.ownsRoot });
+    nested?.release();
+    expect(getActiveGatewayRootWorkCount()).toBe(1);
+    expect(getActiveGatewayRootWorkHolders()).toEqual(["test:shutdown-cleanup"]);
+  }, "test:shutdown-cleanup");
+
+  expect(observations).toEqual([{ ownsRoot: false }]);
+  expect(getActiveGatewayRootWorkCount()).toBe(0);
+  expect(tryBeginGatewayRootWorkAdmission("ws:browser.request")).toBeNull();
+  expect(tryBeginGatewayIndependentRootWorkAdmission("outside")).toBeNull();
 });
