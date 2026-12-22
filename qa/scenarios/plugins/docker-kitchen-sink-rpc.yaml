@@ -1,0 +1,23 @@
+title: Docker Kitchen Sink Gateway RPC
+
+scenario:
+  id: docker-kitchen-sink-rpc
+  surface: plugins
+  category: plugins.provider-and-tool-plugins
+  coverage:
+    secondary:
+      - plugins.tool-plugin-kitchen-sink
+      - gateway.tool-and-skill-apis
+  objective: Verify a Gateway serves the Kitchen Sink plugin's providers, commands, tools, and UI descriptors over RPC.
+  successCriteria:
+    - Health and readiness pass, and plugin RPC methods return the expected inventory.
+    - Restricted methods reject operator access.
+    - Memory and CPU stay under the lane ceilings.
+  docsRefs:
+    - docs/cli/plugins.md
+  codeRefs:
+    - scripts/e2e/kitchen-sink-rpc-docker.sh
+    - scripts/e2e/kitchen-sink-rpc-walk.mts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

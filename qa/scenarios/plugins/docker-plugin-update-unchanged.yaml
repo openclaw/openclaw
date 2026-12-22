@@ -1,0 +1,24 @@
+title: Docker unchanged plugin update
+
+scenario:
+  id: docker-plugin-update
+  surface: plugin
+  category: plugins.installing-and-running-plugins
+  coverage:
+    secondary:
+      - plugins.lifecycle-package-update
+      - plugins.update-and-rollback-expectations
+  objective: Verify updating an unchanged plugin is a no-op and capability consent applies to packaged plugin updates.
+  successCriteria:
+    - An unchanged plugin update does not reinstall the plugin or change its configuration.
+    - The packaged CLI completes the capability consent probe against the candidate.
+  docsRefs:
+    - docs/cli/plugins.md
+    - contributing/help/testing-updates-plugins.md
+  codeRefs:
+    - scripts/e2e/plugin-update-unchanged-docker.sh
+    - scripts/e2e/lib/plugin-update/unchanged-scenario.sh
+    - scripts/e2e/lib/plugin-update/consent-scenario.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

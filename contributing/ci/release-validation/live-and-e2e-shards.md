@@ -11,7 +11,9 @@ The named live and E2E shards the release live/E2E child runs, and what each sha
 
 ## Live and E2E shards
 
-The release live/E2E child keeps broad native `pnpm test:live` coverage, but it runs it as named shards through `scripts/test-live-shard.mjs` instead of one serial job:
+Each shard is a [QA Lab scenario](https://docs.openclaw.ai/concepts/qa-e2e-automation/command-surface) that sets its own runner, credentials and time limit. `extensions/qa-lab/src/release-profiles.ts` decides which scenarios each release profile runs, so don't list suites in workflows. Beta runs its live and Docker partitions only on request, and the fifth UI shard runs only when the target supports it. Each selected scenario runs as its own job and uploads QA evidence. A focused rerun proves only the scenarios it ran.
+
+Native live scenarios:
 
 - `native-live-src-agents` (agents, auto-reply, decisions, LLM, and skills) and `native-live-src-agents-zai-coding`
 - `native-live-src-gateway-core`
@@ -26,8 +28,16 @@ The release live/E2E child keeps broad native `pnpm test:live` coverage, but it 
 - `native-live-extensions-o-z-other`
 - `native-live-extensions-xai`
 - split media audio/video shards and provider-filtered music shards
+- `live-cache` (prompt-cache checks)
 
-That keeps the same file coverage while making slow live provider failures easier to rerun and diagnose. The aggregate `native-live-src-gateway`, `native-live-extensions-o-z`, `native-live-extensions-media`, and `native-live-extensions-media-music` shard names remain valid for manual one-shot reruns.
+Repository scenarios:
+
+- `repo-e2e-gateway-1` through `repo-e2e-gateway-4`
+- `repo-e2e-ui-1` through `repo-e2e-ui-4`
+- `repo-e2e-agent-plugin-gateway`
+- `openshell-e2e`
+
+That keeps the same file coverage while making slow live provider failures easier to rerun and diagnose. The aggregate `native-live-src-gateway`, `native-live-extensions-o-z`, `native-live-extensions-media`, and `native-live-extensions-media-music` shard names remain valid with `node scripts/test-live-shard.mjs <shard>`.
 
 ### Z.AI credentials
 
@@ -50,7 +60,7 @@ The native live media shards run in `ghcr.io/openclaw/openclaw-live-media-runner
 
 Release and scheduled live checks forward `KIE_API_KEY`, `NOVITA_API_KEY`, and `PIXVERSE_API_KEY` to the media workflow and its isolated live profile. Configure those repository secrets to exercise their video plugins; missing credentials do not qualify the selected full-release coverage.
 
-Docker-backed live model/backend shards use a separate shared `ghcr.io/openclaw/openclaw-live-test:<sha>-<extensions>` image per selected commit. The live release workflow builds and pushes that image once, then the Docker live model, provider-sharded gateway, CLI backend, ACP bind, and Codex harness shards run with `OPENCLAW_SKIP_DOCKER_BUILD=1`. Gateway Docker shards carry explicit script-level `timeout` caps below the workflow job timeout so a stuck container or cleanup path fails fast instead of consuming the whole release-check budget. If those shards rebuild the full source Docker target independently, the release run is misconfigured and will waste wall clock on duplicate image builds.
+Docker-backed live model/backend scenarios use a separate shared live-test image per selected commit. `QA Lab Live Suites` builds that image once and shares it as a workflow artifact, then the Docker live model, provider-sharded gateway, CLI backend, ACP bind, and Codex harness shards run with `OPENCLAW_SKIP_DOCKER_BUILD=1`. Gateway Docker shards carry explicit script-level `timeout` caps below the workflow job timeout so a stuck container or cleanup path fails fast instead of consuming the whole release-check budget. If those shards rebuild the full source Docker target independently, the release run is misconfigured and will waste wall clock on duplicate image builds.
 
 ## Frozen native clients against candidate source
 

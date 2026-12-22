@@ -125,20 +125,15 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-    uses: ./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml
+    uses: ./.github/workflows/prepare-docker-candidate.yml
     with:
       runner_group: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP }}
       ref: ${{ inputs.ref }}
       prepared_npm_bundle_json: ${{ inputs.prepared_npm_bundle_json }}
-      prepare_only: true
       emit_candidate_evidence: true
       package_only: ${{ fromJSON(inputs.request_json).packageOnly == true }}
       package_published: ${{ fromJSON(inputs.request_json).packagePublished }}
       release_soak: ${{ fromJSON(inputs.request_json).releaseSoak }}
-      include_repo_e2e: false
-      include_release_path_suites: false
-      include_openwebui: false
-      include_live_suites: false
       enable_prepublish_plugin_registry: true
       published_upgrade_survivor_scenarios: ${{ join(fromJSON(inputs.request_json).upgradeSurvivorScenarios, ',') }}
       published_upgrade_survivor_baseline: ${{ fromJSON(inputs.request_json).upgradeBaseline }}
@@ -147,7 +142,6 @@ jobs:
       allow_unreleased_changelog: ${{ fromJSON(inputs.request_json).allowUnreleasedChangelog }}
       release_test_profile: ${{ fromJSON(inputs.request_json).releaseProfile }}
       shared_image_artifact_namespace: full-release
-      shared_image_policy: ${{ fromJSON(inputs.request_json).sharedImagePolicy }}
 
   resolve_candidate:
     name: Resolve release candidate

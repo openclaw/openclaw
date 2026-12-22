@@ -1,0 +1,35 @@
+title: Native live agents
+
+scenario:
+  id: native-live-src-agents
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+      - agent-runtime.hosted-tool-use
+      - agent-runtime.reasoning-and-cache-controls
+  objective: Verify agent sessions, tool replay, compaction, caching and subagents against real providers.
+  successCriteria:
+    - Agent turns, tool replay and compaction complete against the configured providers.
+    - Every enabled live file in the shard executes.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - src/agents/agent-mcp-style.cache.live.test.ts
+    - src/agents/anthropic-transport-stream.live.test.ts
+    - src/agents/anthropic.setup-token.live.test.ts
+    - src/agents/bash-tools.exec-approval.live.test.ts
+    - src/agents/cli-runner/bundle-mcp.gemini.live.test.ts
+    - src/agents/cli-runner/execute.compaction-watchdog.claude.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 3600000
+    config:
+      liveRunner: native
+      env:
+        OPENCLAW_LIVE_RETAINED_CHILD: "1"
+        OPENCLAW_LIVE_OPENAI_COMPACTION: "1"
+        OPENCLAW_LIVE_OPENAI_COMPACTION_FULL: "0"

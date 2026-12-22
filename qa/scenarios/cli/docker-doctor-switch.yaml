@@ -1,0 +1,25 @@
+title: Docker doctor service install switch
+
+scenario:
+  id: docker-doctor-switch
+  surface: cli
+  category: cli.doctor
+  coverage:
+    secondary:
+      - cli.supervisor-drift-repair
+      - cli.drift-and-reinstall-recovery
+      - cli.install-kind-switching
+  objective: Verify Doctor repairs the managed service definition when the installed OpenClaw entrypoint changes between npm and Git installs.
+  successCriteria:
+    - The service unit points at the active install before and after switching between npm and Git entrypoints.
+    - Stale proxy variables are removed from the repaired service unit.
+    - A configured gateway wrapper survives reinstall and repair, then disappears when it is cleared.
+  docsRefs:
+    - docs/cli/doctor.md
+    - contributing/help/testing-updates-plugins.md
+  codeRefs:
+    - scripts/e2e/doctor-install-switch-docker.sh
+    - scripts/e2e/lib/doctor-install-switch/scenario.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

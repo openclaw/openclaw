@@ -26,6 +26,4 @@ scenario:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs the OpenWebUI Docker topology and probes its OpenAI-compatible model and chat APIs against OpenClaw.
-    args:
-      - --lane
-      - openwebui
+    dockerLane: openwebui

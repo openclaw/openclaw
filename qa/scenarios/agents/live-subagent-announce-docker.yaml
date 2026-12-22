@@ -1,0 +1,23 @@
+title: Docker live subagent announce
+
+scenario:
+  id: live-subagent-announce-docker
+  surface: agent-runtime
+  category: agent-runtime.external-runtimes-and-subagents
+  coverage:
+    secondary:
+      - agent-runtime.subagent-turns-subagents
+  objective: Verify a real subagent announces its completion to the parent session.
+  successCriteria:
+    - The parent session receives the subagent announcement.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-subagent-announce-docker.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 1200000
+    config:
+      liveRunner: docker
+      script: scripts/test-live-subagent-announce-docker.sh

@@ -1,0 +1,34 @@
+title: Native live prompt cache
+
+scenario:
+  id: live-cache
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.reasoning-and-cache-controls
+  objective: Verify real providers reuse cached prompt prefixes at the required floors.
+  successCriteria:
+    - Provider cache reads meet the recorded floors.
+    - Repeated requests and agent turns reuse the stable prompt prefix.
+  docsRefs:
+    - docs/reference/prompt-caching.md
+  codeRefs:
+    - scripts/e2e/live-cache-proofs.sh
+    - scripts/e2e/anthropic-cache-live.mts
+    - src/agents/live-cache-regression.live.test.ts
+    - src/agents/embedded-agent-runner.cache.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs the prompt cache proofs against the selected candidate with real providers.
+    timeoutMs: 1500000
+    config:
+      liveRunner: native
+      script: scripts/e2e/live-cache-proofs.sh
+      env:
+        OPENCLAW_LIVE_CACHE_TEST: "1"
+        OPENCLAW_LIVE_TEST: "1"
+      requiredCredentials:
+        - OPENAI_API_KEY
+        - ANTHROPIC_API_KEY

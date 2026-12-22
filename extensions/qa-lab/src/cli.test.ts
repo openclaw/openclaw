@@ -184,6 +184,29 @@ describe("qa cli registration", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["run", "suite"])("rejects a public candidate override on qa %s", async (command) => {
+    await expect(
+      invalidProgram().parseAsync([
+        "node",
+        "openclaw",
+        "qa",
+        command,
+        "--docker-candidate",
+        "manifest.json",
+      ]),
+    ).rejects.toThrow("unknown option '--docker-candidate'");
+  });
+
+  it("forwards the workflow manifest to the suite without a CLI flag", async () => {
+    const dockerCandidateManifestPath = "/runner/candidate/manifest.json";
+    const command = new Command();
+    registerQaLabCli(command, { dockerCandidateManifestPath });
+    await command.parseAsync(["node", "openclaw", "qa", "suite"]);
+    expect(runQaSuiteCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ dockerCandidateManifestPath }),
+    );
+  });
+
   it("prints QA profile runtime failures", async () => {
     const message = "--output-dir must be a relative path inside the repo root.";
     runQaProfileCommand.mockRejectedValueOnce(new Error(message));

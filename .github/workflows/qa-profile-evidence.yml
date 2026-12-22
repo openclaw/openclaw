@@ -21,7 +21,7 @@ on:
         default: ""
         type: string
       qa_profile:
-        description: Taxonomy QA profile id to run (for example release or all)
+        description: Taxonomy QA profile id to run (for example beta, stable, or all)
         required: true
         default: all
         type: string
@@ -63,7 +63,7 @@ on:
     secrets:
       OPENAI_API_KEY:
         description: OpenAI API key used by live QA profile scenarios
-        required: true
+        required: false
       OPENCLAW_QA_CONVEX_SITE_URL:
         description: Optional Convex credential broker URL supplied by qa-live-shared
         required: false
@@ -125,11 +125,14 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          CALLER_WORKFLOW_SHA: ${{ github.workflow_sha }}
           JOB_CONTEXT: ${{ toJSON(job) }}
         with:
-          script: |
+          script: &authorize_qa_invocation |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
+            const callerWorkflowSha = process.env.CALLER_WORKFLOW_SHA ?? "";
+            const { owner, repo } = context.repo;
             const calledWorkflowRef =
               "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@refs/heads/main";
             const trustedMainCaller =
@@ -140,27 +143,31 @@ jobs:
               job.workflow_repository === "openclaw/openclaw" &&
               job.workflow_ref === calledWorkflowRef;
             if (context.actor === "github-actions[bot]") {
-              core.setOutput("authorized", trustedMainCaller ? "true" : "false");
               if (!trustedMainCaller) {
-                core.notice("Bot invocation is not bound to a trusted main-branch caller.");
+                // FRV dispatches Release Checks from a frozen ref. Ref names alone are not trust.
+                const workflowRoot = "openclaw/openclaw/.github/workflows/";
+                const ref = callerWorkflowRef.slice((workflowRoot + "openclaw-release-checks.yml@").length);
+                const prefix = "refs/heads/release-ci/" + callerWorkflowSha.slice(0, 12) + "-";
+                if (context.eventName !== "workflow_dispatch" || owner !== "openclaw" || repo !== "openclaw" ||
+                    !/^[0-9a-f]{40}$/.test(callerWorkflowSha) || callerWorkflowRef !== workflowRoot + "openclaw-release-checks.yml@" + ref ||
+                    !ref.startsWith(prefix) || !/^[1-9][0-9]*$/.test(ref.slice(prefix.length)) ||
+                    job.workflow_repository !== "openclaw/openclaw" || job.workflow_sha !== callerWorkflowSha ||
+                    job.workflow_ref !== workflowRoot + "qa-profile-evidence.yml@" + ref) {
+                  throw new Error("Bot invocation is not bound to a trusted Release Checks caller.");
+                }
+                const { data } = await github.rest.repos.compareCommits({ owner, repo, base: callerWorkflowSha, head: "main" });
+                if (data.merge_base_commit?.sha !== callerWorkflowSha || !["ahead", "identical"].includes(data.status)) {
+                  throw new Error("Release Checks workflow SHA is not on trusted main history.");
+                }
               }
-              return;
+            } else {
+              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: context.actor });
+              const allowed = new Set(["admin", "maintain", "write"]);
+              if (!allowed.has(data.permission)) {
+                throw new Error("QA Profile Evidence requires write/maintain/admin access.");
+              }
             }
-            const allowed = new Set(["admin", "maintain", "write"]);
-            const { owner, repo } = context.repo;
-            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
-              owner,
-              repo,
-              username: context.actor,
-            });
-            const permission = data.permission;
-            core.info(`Actor ${context.actor} permission: ${permission}`);
-            core.setOutput("authorized", allowed.has(permission) ? "true" : "false");
-            if (!allowed.has(permission)) {
-              core.notice(
-                `Workflow requires write/maintain/admin access. Actor "${context.actor}" has "${permission}".`,
-              );
-            }
+            core.setOutput("authorized", "true");
 
   validate_selected_ref:
     name: Validate selected ref
@@ -257,7 +264,12 @@ jobs:
             if [[ "$selected_revision" == "$release_tag_sha" ]]; then
               trusted_reason="release-tag"
             fi
-          elif [[ "$branch_candidate" =~ ^release/[0-9]{4}\.[0-9]+\.[0-9]+$ ]]; then
+          elif [[ "$branch_candidate" =~ ^release/[0-9]{4}[.][0-9]+[.][0-9]+$ ||
+                  "$branch_candidate" =~ ^extended-stable/[0-9]{4}[.]([1-9]|1[0-2])[.]33$ ]]; then
+            if [[ "$branch_candidate" == extended-stable/* ]]; then
+              [[ "$INPUT_REF" == "$branch_candidate" || "$INPUT_REF" == "refs/heads/$branch_candidate" ]] || exit 1
+              [[ "$selected_revision" == "$expected_sha" ]] || exit 1
+            fi
             python3 -I -S "$CI_GIT_OWNER" --checkout-git 120 fetch --no-tags origin "+refs/heads/${branch_candidate}:refs/remotes/origin/${branch_candidate}"
             release_branch_sha="$(git rev-parse "refs/remotes/origin/${branch_candidate}")"
             if [[ "$selected_revision" == "$release_branch_sha" ]]; then
@@ -327,38 +339,10 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          CALLER_WORKFLOW_SHA: ${{ github.workflow_sha }}
           JOB_CONTEXT: ${{ toJSON(job) }}
         with:
-          script: |
-            const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
-            const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            const calledWorkflowRef =
-              "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@refs/heads/main";
-            const trustedMainCaller =
-              callerWorkflowRef !== calledWorkflowRef &&
-              /^openclaw\/openclaw\/.github\/workflows\/[A-Za-z0-9_.-]+\.yml@refs\/heads\/main$/u.test(
-                callerWorkflowRef,
-              ) &&
-              job.workflow_repository === "openclaw/openclaw" &&
-              job.workflow_ref === calledWorkflowRef;
-            if (context.actor === "github-actions[bot]") {
-              if (!trustedMainCaller) {
-                throw new Error("Bot invocation is not bound to a trusted main-branch caller.");
-              }
-              return;
-            }
-            const allowed = new Set(["admin", "maintain", "write"]);
-            const { owner, repo } = context.repo;
-            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
-              owner,
-              repo,
-              username: context.actor,
-            });
-            if (!allowed.has(data.permission)) {
-              throw new Error(
-                `Workflow requires write/maintain/admin access; actor ${context.actor} has ${data.permission}.`,
-              );
-            }
+          script: *authorize_qa_invocation
 
       - *prepare_qa_git_owner
 
@@ -462,6 +446,10 @@ jobs:
             throw new Error(`qa_profile must use a taxonomy profile id, got ${JSON.stringify(process.env.QA_PROFILE)}`);
           }
           const plan = createQaProfileEvidenceShardPlan(requested);
+          if ((requested === "beta" && plan.channelDriver !== "crabline") ||
+              (requested === "stable" && plan.channelDriver !== "live")) {
+            throw new Error("The selected release QA profile has an unexpected channel topology.");
+          }
           fs.appendFileSync(
             process.env.GITHUB_OUTPUT,
             [
@@ -554,8 +542,8 @@ jobs:
       - name: Require live profile credentials
         if: needs.plan_qa_profile.outputs.channel_driver == 'live'
         env:
-          OPENCLAW_QA_CONVEX_SITE_URL: ${{ secrets.OPENCLAW_QA_CONVEX_SITE_URL }}
-          OPENCLAW_QA_CONVEX_SECRET_CI: ${{ secrets.OPENCLAW_QA_CONVEX_SECRET_CI }}
+          OPENCLAW_QA_CONVEX_SITE_URL: ${{ inputs.qa_profile != 'beta' && needs.plan_qa_profile.outputs.channel_driver == 'live' && secrets.OPENCLAW_QA_CONVEX_SITE_URL || '' }}
+          OPENCLAW_QA_CONVEX_SECRET_CI: ${{ inputs.qa_profile != 'beta' && needs.plan_qa_profile.outputs.channel_driver == 'live' && secrets.OPENCLAW_QA_CONVEX_SECRET_CI || '' }}
         run: |
           set -euo pipefail
           [[ -n "${OPENCLAW_QA_CONVEX_SITE_URL:-}" ]] || { echo "Missing required qa-live-shared secret: OPENCLAW_QA_CONVEX_SITE_URL" >&2; exit 1; }
@@ -597,12 +585,12 @@ jobs:
           SCENARIO_IDS_JSON: ${{ toJSON(matrix.scenarioIds) }}
           TARGET_SHA: ${{ needs.validate_selected_ref.outputs.selected_revision }}
           PROTOCOL_SINCE_BASE_SHA: ${{ needs.validate_selected_ref.outputs.protocol_base_revision }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENCLAW_QA_CONVEX_SITE_URL: ${{ secrets.OPENCLAW_QA_CONVEX_SITE_URL }}
-          OPENCLAW_QA_CONVEX_SECRET_CI: ${{ secrets.OPENCLAW_QA_CONVEX_SECRET_CI }}
+          OPENAI_API_KEY: ${{ inputs.qa_profile != 'beta' && needs.plan_qa_profile.outputs.channel_driver == 'live' && secrets.OPENAI_API_KEY || '' }}
+          OPENCLAW_QA_CONVEX_SITE_URL: ${{ inputs.qa_profile != 'beta' && needs.plan_qa_profile.outputs.channel_driver == 'live' && secrets.OPENCLAW_QA_CONVEX_SITE_URL || '' }}
+          OPENCLAW_QA_CONVEX_SECRET_CI: ${{ inputs.qa_profile != 'beta' && needs.plan_qa_profile.outputs.channel_driver == 'live' && secrets.OPENCLAW_QA_CONVEX_SECRET_CI || '' }}
           OPENCLAW_QA_CREDENTIAL_ACQUIRE_TIMEOUT_MS: "120000"
-          OPENCLAW_QA_CREDENTIAL_ROLE: ci
-          OPENCLAW_QA_CREDENTIAL_SOURCE: convex
+          OPENCLAW_QA_CREDENTIAL_ROLE: ${{ needs.plan_qa_profile.outputs.channel_driver == 'live' && 'ci' || '' }}
+          OPENCLAW_QA_CREDENTIAL_SOURCE: ${{ needs.plan_qa_profile.outputs.channel_driver == 'live' && 'convex' || '' }}
         working-directory: selected
         run: |
           set -euo pipefail
@@ -721,7 +709,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: qa-profile-evidence-shard-${{ matrix.id }}-${{ needs.validate_selected_ref.outputs.selected_revision }}
+          name: qa-profile-evidence-shard-${{ needs.plan_qa_profile.outputs.profile }}-${{ matrix.id }}-${{ needs.validate_selected_ref.outputs.selected_revision }}
           path: ${{ steps.run_profile.outputs.output_dir }}
           retention-days: 3
           if-no-files-found: error
@@ -799,7 +787,7 @@ jobs:
         id: download_shards
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: qa-profile-evidence-shard-*-${{ needs.validate_selected_ref.outputs.selected_revision }}
+          pattern: qa-profile-evidence-shard-${{ needs.plan_qa_profile.outputs.profile }}-shard-??-${{ needs.validate_selected_ref.outputs.selected_revision }}
           path: selected/.artifacts/qa-profile-shards
           merge-multiple: false
 

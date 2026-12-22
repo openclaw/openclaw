@@ -3,10 +3,18 @@
 import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { qaReleaseProfile } from "../extensions/qa-lab/src/release-profiles.ts";
 
 const CODEX_SUITE_PREFIX = "live-codex-harness";
 const GENERIC_CODEX_SUITE = "live-codex-harness-docker";
 const GPT_56_SUITE_PREFIX = "live-codex-harness-gpt56-";
+export function selectFrozenCodexLiveSuites({ scenarios, releaseProfile }) {
+  const requested = scenarios.split(/[\s,]+/u).filter(Boolean);
+  const suites = requested.length
+    ? qaReleaseProfile("full").suites.filter((id) => requested.includes(id))
+    : qaReleaseProfile(releaseProfile).suites;
+  return suites.filter((id) => id.startsWith(CODEX_SUITE_PREFIX));
+}
 
 function requireEnv(name) {
   const value = process.env[name]?.trim();

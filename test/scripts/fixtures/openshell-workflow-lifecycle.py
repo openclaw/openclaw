@@ -1,4 +1,4 @@
-"""Synthetic commands and a Linux subreaper for the unchanged workflow shell."""
+"""Synthetic commands and a Linux subreaper for the OpenShell E2E script."""
 import ctypes
 import json
 import os
@@ -85,7 +85,7 @@ def supervise(root, script, scenario):
     bin_dir.mkdir()
     runner_temp = root / "runner"
     runner_temp.mkdir()
-    for command in ("openshell-gateway", "openshell", "fixture-suite", "docker", "sleep"):
+    for command in ("openshell-gateway", "openshell", "pnpm", "docker", "sleep"):
         executable = bin_dir / command
         executable.write_text("#!/bin/sh\nexec " + " ".join(map(shlex.quote, (
             sys.executable, "-I", "-S", str(pathlib.Path(__file__).resolve()), "actor", command,
@@ -222,7 +222,7 @@ def supervise(root, script, scenario):
                             whoami_count += 1
                             failed = scenario in ("leader-failure", "docker-mutation-failure")
                             reply(connection, {"action": "descendant"} if failed and whoami_count == 1 else {})
-                        elif command == "fixture-suite":
+                        elif command == "pnpm":
                             reply(connection, {"action": "hold"} if scenario == "cancel" else {})
                         else:
                             assert command == "openshell" and args[-2:] == ["sandbox", "list"]

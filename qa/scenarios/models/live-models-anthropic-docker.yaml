@@ -1,0 +1,30 @@
+title: Docker live models Anthropic
+
+scenario:
+  id: live-models-anthropic-docker
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+  objective: Verify the provider's supported models answer real requests from the packaged image.
+  successCriteria:
+    - Each selected model returns a completion.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-models-docker.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 2100000
+    config:
+      liveRunner: docker
+      script: scripts/test-live-models-docker.sh
+      env:
+        OPENCLAW_LIVE_PROVIDERS: anthropic
+        OPENCLAW_LIVE_MODELS: modern
+        OPENCLAW_LIVE_MAX_MODELS: "6"
+        OPENCLAW_LIVE_MODEL_TIMEOUT_MS: "45000"
+      requiredCredentials:
+        - ANTHROPIC_OAUTH_TOKEN,ANTHROPIC_API_KEY,ANTHROPIC_API_KEY_OLD,ANTHROPIC_API_TOKEN

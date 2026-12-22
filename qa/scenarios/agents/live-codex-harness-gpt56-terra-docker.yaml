@@ -1,0 +1,29 @@
+title: Docker live Codex GPT-5.6 Terra Ultra
+
+scenario:
+  id: live-codex-harness-gpt56-terra-docker
+  surface: agent-runtime
+  category: agent-runtime.external-runtimes-and-subagents
+  coverage:
+    secondary:
+      - agent-runtime.external-harness-selection-planning
+  objective: Verify the Codex harness completes real turns with the selected models.
+  successCriteria:
+    - The Codex harness completes its live probes for every selected target.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-codex-harness-docker.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 2100000
+    config:
+      liveRunner: docker
+      script: scripts/test-live-codex-harness-docker.sh
+      env:
+        OPENCLAW_LIVE_CODEX_HARNESS_TARGETS: openai/gpt-5.6-terra=ultra
+        OPENCLAW_LIVE_CODEX_HARNESS_AUTH: api-key
+        OPENCLAW_LIVE_CODEX_HARNESS_DEBUG: "1"
+        OPENCLAW_CLI_BACKEND_LOG_OUTPUT: "1"
+        OPENCLAW_TEST_CONSOLE: "1"

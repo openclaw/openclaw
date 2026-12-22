@@ -1,0 +1,23 @@
+title: Docker Gateway concurrency
+
+scenario:
+  id: docker-gateway-concurrency
+  surface: gateway
+  category: gateway.gateway-rpc-apis-and-events
+  coverage:
+    secondary:
+      - gateway.chat-apis
+      - gateway.session-apis-sessions-list
+      - gateway.event-ordering
+  objective: Verify an isolated Gateway completes concurrent turns while other clients read history and subscribe to events.
+  successCriteria:
+    - Concurrent turns complete while history clients and event subscribers stay connected.
+    - The run writes its latency measurements to the retained artifact.
+  docsRefs:
+    - docs/ci/scheduled-workflows.md
+  codeRefs:
+    - scripts/e2e/gateway-concurrency-docker.sh
+    - scripts/bench-gateway-concurrency.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

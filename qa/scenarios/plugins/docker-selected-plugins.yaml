@@ -1,0 +1,23 @@
+title: Docker image with selected plugins
+
+scenario:
+  id: docker-selected-plugins
+  surface: containers
+  category: containers.agent-sandbox-and-tooling
+  coverage:
+    secondary:
+      - containers.container-image-dependency-baking
+      - plugins.packaged-bundled-plugins
+  objective: Verify an image built with a selected plugin list contains those plugins and rejects unknown ones.
+  successCriteria:
+    - An unknown selected plugin fails the build.
+    - Selected plugin manifests and dependencies remain stageable.
+    - The final runtime image reports the selected plugins.
+  docsRefs:
+    - docs/install/docker.md
+  codeRefs:
+    - scripts/e2e/docker-selected-plugins.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    dockerLane: docker-selected-plugins

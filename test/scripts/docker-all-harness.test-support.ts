@@ -8,6 +8,9 @@ export function copyDockerSchedulerHarness(root: string) {
   const scriptsDir = path.join(root, "scripts");
   const libDir = path.join(scriptsDir, "lib");
   const upgradeSurvivorDir = path.join(scriptsDir, "e2e/lib/upgrade-survivor");
+  const profileFile = "extensions/qa-lab/src/release-profiles.ts";
+  mkdirSync(path.dirname(path.join(root, profileFile)), { recursive: true });
+  copyFileSync(profileFile, path.join(root, profileFile));
   mkdirSync(libDir, { recursive: true });
   mkdirSync(upgradeSurvivorDir, { recursive: true });
   copyFileSync("package.json", path.join(root, "package.json"));

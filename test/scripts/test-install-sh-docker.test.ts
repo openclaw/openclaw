@@ -33,7 +33,7 @@ const NONROOT_RUNNER_PATH = "scripts/docker/install-sh-nonroot/run.sh";
 const BUN_GLOBAL_SMOKE_PATH = "scripts/e2e/bun-global-install-smoke.sh";
 const BUN_GLOBAL_ASSERTIONS_PATH = "scripts/e2e/lib/bun-global-install/assertions.mjs";
 const DOCKER_E2E_PACKAGE_HELPER_PATH = "scripts/lib/docker-e2e-package.sh";
-const LIVE_E2E_WORKFLOW_PATH = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
+const DOCKER_CANDIDATE_WORKFLOW_PATH = ".github/workflows/prepare-docker-candidate.yml";
 const tempDirs = createTempDirTracker();
 const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 const testNodeExecPath = resolveTestNodeExecPath();
@@ -1063,7 +1063,7 @@ printf 'status=%s\\n' "$status"
     expect(template).toContain("PublishPort=127.0.0.1:18789:18789");
   });
   it("restricts secret-backed Docker checks to repository history or release tags", () => {
-    const workflow = readFileSync(LIVE_E2E_WORKFLOW_PATH, "utf8");
+    const workflow = readFileSync(DOCKER_CANDIDATE_WORKFLOW_PATH, "utf8");
     expect(workflow).toMatch(/git rev-parse --verify "\$\{INPUT_REF\}\^\{commit\}"/u);
     expect(workflow).toContain(
       'git merge-base --is-ancestor "$selected_sha" refs/remotes/origin/main',

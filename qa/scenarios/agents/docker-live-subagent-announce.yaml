@@ -1,0 +1,23 @@
+title: Docker live subagent announcements
+
+scenario:
+  id: docker-live-subagent-announce
+  surface: agent-runtime
+  category: agent-runtime.external-runtimes-and-subagents
+  coverage:
+    secondary:
+      - agent-runtime.subagent-turns-subagents
+      - channels.subagent-final-reply
+  objective: Verify subagent completions are announced through a real Gateway and provider.
+  successCriteria:
+    - Announcements record internal provenance.
+    - A completion for a busy parent stays pending until transcript delivery.
+    - Parallel isolated subagents with tool-heavy schemas complete.
+  docsRefs:
+    - docs/tools/subagents.md
+  codeRefs:
+    - scripts/test-live-subagent-announce-docker.sh
+    - src/agents/subagents/announce/subagent-announce.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

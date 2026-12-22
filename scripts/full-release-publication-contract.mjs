@@ -129,7 +129,9 @@ export function publicationSourceRequest(env) {
   ]) {
     coverage[key] = text(String(coverageSource[key] ?? ""), key);
   }
-  coverage.live_suite_filter = env.PUBLICATION_LIVE_FILTER ?? coverage.live_suite_filter;
+  coverage.live_suite_filter =
+    env.PUBLICATION_SCENARIO_FILTER ??
+    text(String(inputs.scenario_filter ?? ""), "scenario_filter");
   coverage.cross_os_suite_filter =
     env.PUBLICATION_CROSS_OS_FILTER ?? coverage.cross_os_suite_filter;
   coverage.skip_package_telegram_e2e =

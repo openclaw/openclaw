@@ -94,7 +94,7 @@ docker_e2e_cron_requester_image_definition() {
     'ENV PLAYWRIGHT_BROWSERS_PATH=/home/appuser/.cache/ms-playwright' \
     'RUN test "$(node -p '\''require("/app/node_modules/playwright-core/package.json").version'\'')" = "$EXPECTED_PLAYWRIGHT_CORE"  && mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"  && DEBIAN_FRONTEND=noninteractive node /app/node_modules/playwright-core/cli.js install --with-deps chromium  && chown -R appuser:appuser "$PLAYWRIGHT_BROWSERS_PATH"' \
     'USER appuser' > "$context/Dockerfile" || return $?
-  node -e 'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write("openclaw-cron-requester-browser:"+crypto.createHash("sha256").update(process.argv[2]).update("\0").update(fs.readFileSync(process.argv[1])).digest("hex")+"\n")' "$context/Dockerfile" "$base_id"
+  node -e 'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write("openclaw-cron-requester-browser:"+crypto.createHash("sha256").update(process.argv[2]).update("\0").update(fs.readFileSync(process.argv[1],"utf8").replace(/^FROM .*\n/u,"")).digest("hex")+"\n")' "$context/Dockerfile" "$base_id"
 }
 
 docker_e2e_build_or_reuse() {

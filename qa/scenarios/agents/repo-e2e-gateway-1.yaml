@@ -1,0 +1,28 @@
+title: Gateway E2E 1/4
+
+scenario:
+  id: repo-e2e-gateway-1
+  surface: gateway
+  category: gateway.gateway-lifecycle
+  coverage:
+    secondary:
+      - gateway.foreground-startup
+      - gateway.runtime-request-validation
+  objective: Verify shard 1 of 4 of the Gateway end-to-end suite against the selected candidate.
+  successCriteria:
+    - Every Gateway end-to-end test in the shard passes against the prebuilt candidate.
+  docsRefs:
+    - contributing/help/testing/suites.md
+  codeRefs:
+    - test/vitest/vitest.e2e.config.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs one Gateway end-to-end shard with mocked providers.
+    timeoutMs: 4500000
+    config:
+      liveRunner: gateway
+      packageScript: test:e2e:gateway
+      providerMode: mock-openai
+      args:
+        - "--shard=1/4"

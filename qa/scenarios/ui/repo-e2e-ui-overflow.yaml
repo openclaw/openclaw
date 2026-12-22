@@ -1,0 +1,29 @@
+title: Control UI E2E FRV overflow 5/5
+
+scenario:
+  id: repo-e2e-ui-overflow
+  surface: control-ui
+  category: control-ui.webchat-conversations
+  coverage:
+    secondary:
+      - control-ui.chat-send-lifecycle-webchat
+  objective: Verify the serial Control UI fixtures moved out of the four ordinary shards during FRV.
+  successCriteria:
+    - Every Control UI browser test in the shard passes against the prebuilt candidate.
+  docsRefs:
+    - contributing/help/testing/suites.md
+  codeRefs:
+    - test/vitest/vitest.ui-e2e.sequencer.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs only the FRV overflow fixtures with mocked providers.
+    timeoutMs: 4500000
+    config:
+      liveRunner: runtime
+      packageScript: test:ui:e2e
+      providerMode: mock-openai
+      args:
+        - "--shard=5/5"
+      env:
+        OPENCLAW_FRV_UI_E2E_OVERFLOW: "1"

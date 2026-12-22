@@ -27,6 +27,4 @@ scenario:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs the OpenAI chat-tools Docker E2E lane against a real Gateway and the OpenAI-compatible chat-completions API.
-    args:
-      - --lane
-      - openai-chat-tools
+    dockerLane: openai-chat-tools

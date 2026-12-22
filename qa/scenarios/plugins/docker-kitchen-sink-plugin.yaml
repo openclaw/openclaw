@@ -1,0 +1,24 @@
+title: Docker Kitchen Sink plugin install
+
+scenario:
+  id: docker-kitchen-sink-plugin
+  surface: plugins
+  category: plugins.testing-plugins
+  coverage:
+    secondary:
+      - plugins.smoke-tests-kitchen-sink
+      - plugins.activation-kitchen-sink
+  objective: Verify the Kitchen Sink plugin installs from its configured sources with every declared surface.
+  successCriteria:
+    - Expected installs expose the declared surfaces and expected failures name the rejected source.
+    - Logs contain no unexpected errors.
+    - Memory and CPU stay under the lane ceilings.
+  docsRefs:
+    - docs/cli/plugins.md
+  codeRefs:
+    - scripts/e2e/kitchen-sink-plugin-docker.sh
+    - scripts/e2e/lib/kitchen-sink-plugin/sweep.sh
+    - scripts/e2e/lib/kitchen-sink-plugin/assertions.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

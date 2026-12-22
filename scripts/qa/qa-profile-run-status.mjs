@@ -126,12 +126,17 @@ function collect() {
       continue;
     }
     const artifactMatch =
-      entry && /^qa-profile-evidence-shard-(shard-[0-9]{2})-([0-9a-f]{40})$/u.exec(entry.name);
-    const artifactId = artifactMatch?.[1] ?? null;
-    if (entry && (!artifactMatch || !planned.has(artifactId))) {
+      entry &&
+      /^qa-profile-evidence-shard-([a-z0-9-]+)-(shard-[0-9]{2})-([0-9a-f]{40})$/u.exec(entry.name);
+    if (entry && (!artifactMatch || artifactMatch[1] !== env.QA_PROFILE)) {
+      add(source, "unexpected-artifact");
+      continue;
+    }
+    const artifactId = artifactMatch?.[2] ?? null;
+    if (entry && !planned.has(artifactId)) {
       add(source, "unexpected-artifact");
     }
-    if (artifactMatch && artifactMatch[2] !== env.TARGET_SHA) {
+    if (artifactMatch && artifactMatch[3] !== env.TARGET_SHA) {
       add(source, "artifact-sha-mismatch");
     }
     const directory = entry ? path.join(env.INPUT_DIR, entry.name) : env.INPUT_DIR;

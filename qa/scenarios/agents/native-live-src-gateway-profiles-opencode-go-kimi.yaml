@@ -1,0 +1,29 @@
+title: Native live gateway profiles OpenCode Go Kimi
+
+scenario:
+  id: native-live-src-gateway-profiles-opencode-go-kimi
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+      - agent-runtime.hosted-tool-use
+  objective: Verify a real Gateway completes agent turns and tool probes with the selected provider models.
+  successCriteria:
+    - The Gateway completes a turn for every selected model that has credentials.
+    - Tool probes return the expected evidence through the Gateway.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - src/gateway/gateway-models.profiles.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 1800000
+    config:
+      liveRunner: native
+      shard: native-live-src-gateway-profiles
+      env:
+        OPENCLAW_LIVE_GATEWAY_PROVIDERS: opencode-go
+        OPENCLAW_LIVE_GATEWAY_MODELS: opencode-go/kimi-k2.7-code

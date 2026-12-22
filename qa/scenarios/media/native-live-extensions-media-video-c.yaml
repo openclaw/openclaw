@@ -1,0 +1,28 @@
+title: Native live media video plugins C
+
+scenario:
+  id: native-live-extensions-media-video-c
+  surface: media
+  category: media.media-generation
+  coverage:
+    secondary:
+      - media.video-generation-tool-invocation
+      - media.mode-and-provider-capability-selection
+  objective: Verify the selected providers generate real videos.
+  successCriteria:
+    - Each selected provider with credentials returns generated video output.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - extensions/video-generation-providers.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 3000000
+    config:
+      liveRunner: media
+      shard: native-live-extensions-media-video
+      env:
+        OPENCLAW_LIVE_VIDEO_GENERATION_PROVIDERS: novita,openrouter,xai,zai
+        OPENCLAW_LIVE_VIDEO_GENERATION_TIMEOUT_MS: "600000"

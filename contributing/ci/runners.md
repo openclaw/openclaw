@@ -523,7 +523,7 @@ isolated web chat and Telegram proof jobs also use `ubuntu-24.04`, with bounded
 rootless Podman storage and their existing 60-minute deadlines.
 
 Mantis scenario dispatch and QA actor/ref validation also use `ubuntu-24.04`.
-The QA controls honor their `runner_group` input. Reusable live/E2E and QA
+The QA controls honor their `runner_group` input. QA Lab live, Docker, and
 profile runtime jobs are prepared to use Boat when
 `OPENCLAW_CI_RUNNER_BACKEND=boat`. Existing source and actor admission still
 apply. Live/E2E jobs using the xlarge selector and repo E2E jobs use

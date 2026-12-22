@@ -28,6 +28,3 @@ scenario:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs the gateway-network Docker E2E lane for container-network access and packaged host-lifecycle coverage.
-    args:
-      - --lane
-      - gateway-network

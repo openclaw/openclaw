@@ -75,6 +75,7 @@ export type QaSuiteRunParams = {
   sutOpenClawCommand?: QaGatewayChildCommand;
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
   outputDir?: string;
+  dockerCandidateManifestPath?: string;
   providerMode?: QaProviderMode;
   transportId?: QaTransportId;
   channelDriver?: QaScorecardChannelDriver;

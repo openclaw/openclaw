@@ -234,10 +234,6 @@ const SURVIVOR_SERVICE_SHOW_ARGS = [
 ];
 const CLEANUP_DOCKER_SMOKE_PATH = "scripts/test-cleanup-docker.sh";
 const OPENWEBUI_DOCKER_E2E_PATH = "scripts/e2e/openwebui-docker.sh";
-const PLUGIN_BINDING_COMMAND_ESCAPE_DOCKER_E2E_PATH =
-  "scripts/e2e/plugin-binding-command-escape-docker.sh";
-const PLUGIN_BINDING_COMMAND_ESCAPE_DOCKERFILE_PATH =
-  "scripts/e2e/plugin-binding-command-escape.Dockerfile";
 const MULTI_NODE_UPDATE_DOCKER_E2E_PATH = "scripts/e2e/multi-node-update-docker.sh";
 const CLEANUP_SMOKE_DOCKERFILE_PATH = "scripts/docker/cleanup-smoke/Dockerfile";
 const CLEANUP_SMOKE_RUN_PATH = "scripts/docker/cleanup-smoke/run.sh";
@@ -4403,18 +4399,6 @@ process.exit(73);
     }
   });
 
-  it.each(["invalid summary"])("cleans the direct binding runner after %s", (scenario) => {
-    const fixture = containerCleanupFixture(scenario);
-    const result = spawnSync("/bin/bash", [PLUGIN_BINDING_COMMAND_ESCAPE_DOCKER_E2E_PATH], {
-      env: fixture.env,
-      encoding: "utf8",
-      timeout: 15_000,
-    });
-    expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stderr).toContain("expected focused Vitest summary for exactly 3 passed tests");
-    expectContainerCleanup(fixture, "openclaw-plugin-binding-command-escape-e2e-");
-  });
-
   it.for([
     ["SIGINT", 130],
     ["SIGTERM", 143],
@@ -4777,11 +4761,5 @@ bash "$ROOT_DIR/scripts/e2e/doctor-install-switch-docker.sh"
     expect(mounts).toContain(`${process.cwd()}/scripts/lib:/app/scripts/lib:ro`);
     expect(args).toContain("doctor-contract-fixture");
     expect(args).toContain(`${contractPath}/scenario.sh`);
-  });
-
-  it("installs binding smoke dependencies without lifecycle scripts", () => {
-    expect(readFileSync(PLUGIN_BINDING_COMMAND_ESCAPE_DOCKERFILE_PATH, "utf8")).toContain(
-      "pnpm install --frozen-lockfile --ignore-scripts",
-    );
   });
 });

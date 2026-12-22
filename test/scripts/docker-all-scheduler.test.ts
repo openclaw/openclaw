@@ -37,6 +37,7 @@ import {
   runShellCommand,
   SHELL_CAPTURE_MAX_CHARS,
   tailFile,
+  immutableImageReference,
   validateDockerCandidateEnvironment,
   writeRunSummary,
 } from "../../scripts/test-docker-all.mts";
@@ -82,7 +83,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await receipts.close();
 });
-const LIVE_E2E_WORKFLOW = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
+const QA_DOCKER_WORKFLOW = ".github/workflows/openclaw-qa-docker-suites.yml";
 type DockerCandidatePlan = Parameters<typeof validateDockerCandidateEnvironment>[1];
 
 function candidatePlan({
@@ -128,7 +129,7 @@ function writeFrozenScenarioContract(root: string, scenarios: string[]): string 
 }
 
 function expectDeclaredDispatchInputs(command: string): void {
-  const workflow = parse(readFileSync(LIVE_E2E_WORKFLOW, "utf8")) as {
+  const workflow = parse(readFileSync(QA_DOCKER_WORKFLOW, "utf8")) as {
     on?: { workflow_dispatch?: { inputs?: Record<string, unknown> } };
   };
   const declared = new Set(Object.keys(workflow.on?.workflow_dispatch?.inputs ?? {}));
@@ -305,7 +306,7 @@ function runFrozenSweep(
       OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: undefined,
       OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: undefined,
       OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: undefined,
-      OPENCLAW_DOCKER_ALL_LANES: "bundled-plugin-install-uninstall-0,plugin-binding-command-escape",
+      OPENCLAW_DOCKER_ALL_LANES: "bundled-plugin-install-uninstall-0,qr",
       OPENCLAW_DOCKER_ALL_BUILD: "0",
       OPENCLAW_DOCKER_ALL_PREFLIGHT: "0",
       OPENCLAW_DOCKER_ALL_TIMINGS: "0",
@@ -475,7 +476,7 @@ describe("scripts/test-docker-all scheduler", () => {
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(sweepObservations(fixture)).toEqual([
       { lane: "bundled-plugin-install-uninstall-0", ids: "alpha" },
-      { lane: "plugin-binding-command-escape", ids: null },
+      { lane: "qr", ids: null },
     ]);
   });
 
@@ -497,6 +498,54 @@ describe("scripts/test-docker-all scheduler", () => {
     expect(() =>
       parseDockerAllCliArgs(["--prepare-only=/tmp/candidate.json", "--prepare-plugin-registry"]),
     ).toThrow("conflicting plan/prep options");
+    expect(() =>
+      parseDockerAllCliArgs(["--prepare-only=/tmp/a.json", "--candidate-manifest=/tmp/b.json"]),
+    ).toThrow("conflicting plan/prep options");
+  });
+
+  it("describes a supplied package whose images the run builds and rejects other bytes", () => {
+    const fixture = candidateFixture();
+    const manifestPath = path.join(tempDirs.make("openclaw-docker-supplied-"), "manifest.json");
+    const runManifest = (env: NodeJS.ProcessEnv) =>
+      spawnSync(
+        process.execPath,
+        ["scripts/test-docker-all.mjs", `--candidate-manifest=${manifestPath}`],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            ...fixture.env,
+            OPENCLAW_DOCKER_ALL_BUILD: "1",
+            OPENCLAW_DOCKER_ALL_LANES: "gateway-network",
+            OPENCLAW_DOCKER_E2E_REPO_ROOT: fixture.root,
+            ...env,
+          },
+        },
+      );
+    const rejected = runManifest({ OPENCLAW_CURRENT_PACKAGE_SHA256: "0".repeat(64) });
+    expect(rejected.status).not.toBe(0);
+    expect(rejected.stderr).toContain("differs from the immutable tuple");
+    expect(existsSync(manifestPath)).toBe(false);
+
+    const described = runManifest({});
+    expect(described.status, described.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(manifestPath, "utf8"))).toMatchObject({
+      sourceSha: fixture.sourceSha,
+      candidate: { package: { sha256: fixture.env.OPENCLAW_CURRENT_PACKAGE_SHA256 } },
+      images: null,
+      execution: { lanes: ["gateway-network"] },
+    });
+  });
+
+  it("pins supplied images by registry digest or local image ID", () => {
+    const Id = `sha256:${"a".repeat(64)}`;
+    const pinned = `ghcr.io/openclaw/openclaw-docker-e2e-bare@sha256:${"b".repeat(64)}`;
+    const image = "ghcr.io/openclaw/openclaw-docker-e2e-bare:pkg-1";
+    const other = `ghcr.io/openclaw/mirror@sha256:${"c".repeat(64)}`;
+    const reference = immutableImageReference(image, { Id, RepoDigests: [other, pinned] });
+    expect(reference).toBe(pinned);
+    expect(immutableImageReference("openclaw-docker-e2e-bare:base-1", { Id })).toBe(Id);
+    expect(immutableImageReference(image, { Id, RepoDigests: [other] })).toBe(Id);
   });
 
   it.for(["published-upgrade-survivor"])(
@@ -776,7 +825,7 @@ describe("scripts/test-docker-all scheduler", () => {
     expect(result.stderr).not.toContain("at ");
   });
 
-  it("reuses only registry-backed images in generated workflow reruns", () => {
+  it("carries only declared inputs in generated workflow reruns", () => {
     const localCommand = githubWorkflowRerunCommand(["install-e2e"], "a".repeat(40), {
       GITHUB_REF_NAME: "full-release-validation-temp-deleted",
       GITHUB_RUN_ID: "12345",
@@ -787,9 +836,6 @@ describe("scripts/test-docker-all scheduler", () => {
     expect(localCommand).not.toContain("--ref 'full-release-validation-temp-deleted'");
     expect(localCommand).not.toContain("package_artifact_run_id=");
     expect(localCommand).not.toContain("package_artifact_name=");
-    expect(localCommand).not.toContain("docker_e2e_bare_image=");
-    expect(localCommand).not.toContain("docker_e2e_functional_image=");
-    expect(localCommand).not.toContain("shared_image_policy=existing-only");
     expectDeclaredDispatchInputs(localCommand);
 
     const registryCommand = githubWorkflowRerunCommand(["install-e2e"], "b".repeat(40), {
@@ -803,21 +849,15 @@ describe("scripts/test-docker-all scheduler", () => {
     });
     expect(registryCommand).toBe(
       [
-        "gh workflow run 'openclaw-live-and-e2e-checks-reusable.yml' --ref 'main'",
+        "gh workflow run 'openclaw-qa-docker-suites.yml' --ref 'main'",
         `-f ref='${"b".repeat(40)}'`,
-        "-f include_repo_e2e=false",
         "-f include_release_path_suites=false",
         "-f include_openwebui=false",
         "-f docker_lanes='install-e2e'",
-        "-f include_live_suites=false",
-        "-f live_models_only=false",
         "-f allow_unreleased_changelog=true",
         "-f published_upgrade_survivor_baseline='openclaw@2026.5.3'",
         "-f published_upgrade_survivor_baselines='openclaw@2026.5.3 openclaw@2026.5.2'",
         "-f published_upgrade_survivor_scenarios='plugin-dependency-cleanup'",
-        "-f docker_e2e_bare_image='ghcr.io/openclaw/openclaw-docker-e2e-bare:test'",
-        "-f docker_e2e_functional_image='ghcr.io/openclaw/openclaw-docker-e2e-functional:test'",
-        "-f shared_image_policy=existing-only",
       ].join(" "),
     );
     expectDeclaredDispatchInputs(registryCommand);
@@ -1140,7 +1180,7 @@ process.exit(0);
       dockerPreflightContainerNames(`
 openclaw-gateway-e2e-123 Exited (1) 2 minutes ago
 openclaw-config-reload-e2e-234 Created
-openclaw-plugin-binding-command-escape-e2e-345 Dead
+openclaw-doctor-switch-e2e-345 Dead
 openclaw-kitchen-sink-rpc-e2e-456 Exited (137) 10 seconds ago
 openclaw-openwebui-gateway-567 Exited (1) 3 minutes ago
 openclaw-openwebui-678 Created
@@ -1150,7 +1190,7 @@ postgres Created
     ).toEqual([
       "openclaw-gateway-e2e-123",
       "openclaw-config-reload-e2e-234",
-      "openclaw-plugin-binding-command-escape-e2e-345",
+      "openclaw-doctor-switch-e2e-345",
       "openclaw-kitchen-sink-rpc-e2e-456",
       "openclaw-openwebui-gateway-567",
       "openclaw-openwebui-678",

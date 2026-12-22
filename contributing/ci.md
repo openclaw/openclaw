@@ -64,7 +64,7 @@ membership, runtime selection, and outer timing key; the project runner executes
 its chunks sequentially. Native `--shard` and suite-wide state or output options
 retain their single-invocation semantics.
 
-The existing `live-cache` release job has a 30-minute budget for three sequential
+The `live-cache` scenario has a 25-minute budget for three sequential
 eight-minute checks on one runner: stored cache floors, transport prefixes, and
 agent-turn prefixes. See [prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage).
 
@@ -829,7 +829,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="install-smoke" />[Install smoke](ci/release-validation.md#install-smoke)
 - <a id="local-docker-e2e" />[Local Docker E2E](ci/release-validation.md#local-docker-e2e)
 - <a id="tunables" />[Tunables](ci/release-validation.md#tunables)
-- <a id="reusable-livee2e-workflow" />[Reusable live/E2E workflow](ci/release-validation.md#reusable-live/e2e-workflow)
+- <a id="reusable-livee2e-workflow" />[Repository E2E jobs](ci/release-validation.md#reusable-live/e2e-workflow)
 - <a id="release-path-chunks" />[Release-path chunks](ci/release-validation.md#release-path-chunks)
 - <a id="plugin-prerelease" />[Plugin Prerelease](ci/release-validation.md#plugin-prerelease)
 - <a id="qa-lab" />[QA Lab](ci/scheduled-workflows.md#qa-lab)

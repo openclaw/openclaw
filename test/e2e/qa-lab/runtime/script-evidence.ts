@@ -38,7 +38,7 @@ type QaScriptEvidenceTarget = {
   title: string;
 };
 
-export type QaScriptEvidenceStatus = Exclude<QaEvidenceStatus, "skipped">;
+export type QaScriptEvidenceStatus = QaEvidenceStatus;
 
 type QaScriptEvidenceResult = {
   artifacts?: readonly QaScriptEvidenceArtifactInput[];

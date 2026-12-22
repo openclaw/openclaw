@@ -1,0 +1,22 @@
+title: Published updater with a linked state root
+
+scenario:
+  id: docker-published-driver-linked-root
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.update-status-and-rpc
+      - cli.package-manager-installs
+  objective: Verify the published updater installs the candidate when the OpenClaw root is a symbolic link.
+  successCriteria:
+    - The update completes through the linked root.
+    - Status and the Gateway report the selected candidate.
+  docsRefs:
+    - docs/ci/scope-and-routing/selection.md
+  codeRefs:
+    - scripts/e2e/published-driver-update-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/published-driver.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

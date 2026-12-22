@@ -1,0 +1,22 @@
+title: Docker live Telegram package
+
+scenario:
+  id: docker-npm-telegram-live
+  surface: channels
+  category: telegram.conversation-routing-and-delivery
+  coverage:
+    secondary:
+      - telegram.conversation-routing-and-delivery
+      - telegram.telegram-bot-token
+  objective: Verify the installed package passes the Telegram QA suite against real Telegram.
+  successCriteria:
+    - The system under test is the installed package command, not the source checkout.
+    - The live Telegram scenarios run and write their QA Lab artifacts.
+  docsRefs:
+    - docs/channels/telegram.md
+  codeRefs:
+    - scripts/e2e/npm-telegram-live-docker.sh
+    - scripts/e2e/npm-telegram-live-runner.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

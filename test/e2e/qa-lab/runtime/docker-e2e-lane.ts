@@ -1,27 +1,18 @@
-import {
-  formatQaDockerE2eLaneUsage,
-  listQaDockerE2eLaneNames,
-  parseQaDockerE2eLaneArgs,
-  runQaDockerE2eLane,
-} from "./docker-e2e-lane.fixture.ts";
+import { spawnSync } from "node:child_process";
+import { dockerLaneName, readQaScenarioById } from "../../../../extensions/qa-lab/test-api.js";
 
-const args = parseQaDockerE2eLaneArgs(process.argv.slice(2));
-if (args.kind === "help") {
-  console.log(formatQaDockerE2eLaneUsage());
-  process.exit(0);
-}
-if (args.kind === "list") {
-  console.log(listQaDockerE2eLaneNames().join("\n"));
-  process.exit(0);
-}
-
-const result = runQaDockerE2eLane(args.laneName);
-
-if (result.error) {
-  console.error(result.error);
+const scenarioId = process.env.OPENCLAW_QA_SCENARIO_ID;
+const lane = scenarioId ? dockerLaneName(readQaScenarioById(scenarioId)) : undefined;
+if (!lane) {
+  console.error("QA Lab runs this script for a Docker lane scenario (OPENCLAW_QA_SCENARIO_ID)");
   process.exit(1);
 }
-if (result.signal) {
-  process.kill(process.pid, result.signal);
+
+const result = spawnSync(process.execPath, ["scripts/test-docker-all.mjs"], {
+  env: { ...process.env, OPENCLAW_DOCKER_ALL_LANES: lane },
+  stdio: "inherit",
+});
+if (result.error) {
+  throw result.error;
 }
 process.exit(result.status ?? 1);

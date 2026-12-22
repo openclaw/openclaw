@@ -53,6 +53,7 @@ import { readNativeVitestExecutionFailure } from "./test-file-scenario-vitest-re
 
 type QaTestFileScenarioRunParams = {
   commandTimeoutMs?: number;
+  concurrency?: number;
   evidenceMode?: QaScorecardEvidenceMode;
   evidenceAnchors?: readonly QaEvidenceOccurrence[];
   evidenceContinuation?: QaEvidenceSummaryV3Json;
@@ -86,6 +87,7 @@ type QaTestFileScenarioResult = {
   durationMs: number;
   failureMessage?: string;
   includeFallbackEvidence?: boolean;
+  laneLogPaths?: string[];
   logPath: string;
   producerEvidence?: QaEvidenceSummaryJson;
   producerArtifact?: QaEvidenceOccurrence["receipts"][number]["artifact"];
@@ -163,7 +165,7 @@ async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
         command: step.command,
         args: step.args,
         cwd: params.repoRoot,
-        env: params.env,
+        env: { ...params.env, ...step.env },
         ...(params.scenario.execution.kind === "script" && params.onCommandOutput
           ? { onOutput: params.onCommandOutput }
           : {}),
@@ -280,8 +282,14 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
     params.evidenceAnchors?.[0]?.launch ?? (await captureQaEvidenceLaunchIdentity(params.repoRoot));
   if (params.preparedDockerEvidence) {
     assertQaPreparedDockerEnvironment(params.preparedDockerEvidence, env);
-    const candidateRef = params.preparedDockerEvidence.receipt.identity.source.ref;
-    if (launch.source.ref && candidateRef && launch.source.ref !== candidateRef) {
+    const { origin, receipt } = params.preparedDockerEvidence;
+    const candidateRef = receipt.identity.source.ref;
+    if (
+      origin === "checkout" &&
+      launch.source.ref &&
+      candidateRef &&
+      launch.source.ref !== candidateRef
+    ) {
       throw new Error("Docker candidate source differs from the captured invocation source");
     }
   }
@@ -367,7 +375,13 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
     }
     const commandRows = () =>
       testFileEvidenceBuilders[kind]({
-        artifactPaths: [{ kind: "log", path: artifact.path }],
+        artifactPaths: [
+          { kind: "log", path: artifact.path },
+          ...(result.laneLogPaths ?? []).map((logPath) => ({
+            kind: "log",
+            path: toRepoArtifactPath(params.repoRoot, logPath),
+          })),
+        ],
         generatedAt: new Date().toISOString(),
         primaryModel: params.primaryModel,
         providerMode: params.providerMode,
@@ -477,9 +491,7 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
   };
   const results: QaTestFileScenarioResult[] = [];
   const dockerBatchScenarios =
-    params.failFast !== true && scenarios[0]?.execution.kind === "script"
-      ? scenarios.filter(isDockerE2eScenario)
-      : [];
+    scenarios[0]?.execution.kind === "script" ? scenarios.filter(isDockerE2eScenario) : [];
   const dockerBatchGroups = new Map<number, typeof dockerBatchScenarios>();
   for (const scenario of dockerBatchScenarios) {
     const timeoutMs = resolveScenarioTimeoutMs(scenario, commandTimeoutMs);
@@ -490,7 +502,10 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
   const batchedScenarios = new Set<QaTestFileScenario>(dockerBatchScenarios);
   const executionUnits: QaTestFileExecutionUnit[] = [
     ...[...dockerBatchGroups].flatMap(([timeoutMs, batchScenarios]) =>
-      splitDockerE2eScenarioBatches(batchScenarios).map((batch) => ({
+      (params.failFast
+        ? batchScenarios.map((scenario) => [scenario])
+        : splitDockerE2eScenarioBatches(batchScenarios)
+      ).map((batch) => ({
         kind: "docker-batch" as const,
         order: Math.min(...batch.map((scenario) => scenarioOrder.get(scenario) ?? 0)),
         scenarios: batch,
@@ -523,7 +538,9 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       const batchDir = path.join(attemptsDir, ids[0]!);
       await fs.mkdir(batchDir);
       const batchResults = await runDockerE2eBatch({
+        candidate: params.preparedDockerEvidence,
         commandTimeoutMs: unit.timeoutMs,
+        concurrency: params.concurrency,
         env,
         onCommandOutput: params.onCommandOutput,
         outputDir: batchDir,
@@ -537,6 +554,9 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       params.progress?.(
         `native docker-batch finish passed=${batchResults.filter((result) => result.status === "pass").length} failed=${batchResults.filter((result) => result.status !== "pass").length} durationMs=${Math.max(1, Date.now() - startedAt)}`,
       );
+      if (params.failFast && batchResults.some((result) => result.status !== "pass")) {
+        break;
+      }
       continue;
     }
     const scenarioId = sanitizeQaProgressValue(unit.scenario.id);

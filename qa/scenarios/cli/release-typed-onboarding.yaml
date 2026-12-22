@@ -1,0 +1,24 @@
+title: Release typed onboarding
+
+scenario:
+  id: release-typed-onboarding
+  surface: cli
+  category: cli.onboarding-and-auth-setup
+  coverage:
+    secondary:
+      - cli.guided-onboarding
+      - cli.auth-choices
+  objective: Verify a packaged install completes interactive typed onboarding and environment-reference OpenAI onboarding.
+  successCriteria:
+    - Typed answers complete interactive onboarding from the packed candidate.
+    - OpenAI environment-reference onboarding stores the reference and never persists the raw key.
+    - An agent turn reaches the mock OpenAI provider after setup.
+  docsRefs:
+    - docs/cli/onboard.md
+  codeRefs:
+    - scripts/e2e/release-typed-onboarding-docker.sh
+    - scripts/e2e/lib/release-typed-onboarding/scenario.sh
+    - scripts/e2e/lib/release-scenarios/assertions.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

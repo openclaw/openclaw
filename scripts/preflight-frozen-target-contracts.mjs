@@ -15,10 +15,12 @@ const toolingClosure = [
   entryPath,
   readerPath,
   "scripts/lib/frozen-target-workflow-request.mjs",
+  "scripts/lib/release-context.mjs",
   "scripts/lib/release-upgrade-baseline.mjs",
   "scripts/lib/canonical-json.mjs",
   "scripts/lib/docker-e2e-plan.mts",
   "scripts/lib/docker-e2e-scenarios.mts",
+  "extensions/qa-lab/src/release-profiles.ts",
   "scripts/lib/official-external-channel-catalog.json",
   "scripts/lib/official-external-provider-catalog.json",
   "scripts/lib/record-shared.mjs",
@@ -41,7 +43,6 @@ const toolingClosure = [
 const workflowToolingClosure = [
   "scripts/plan-release-workflow-matrix.mjs",
   "scripts/lib/direct-run.mjs",
-  "scripts/lib/plugin-prerelease-test-plan.mts",
   "scripts/plan-targeted-docker-lane-groups.mjs",
   "scripts/lib/update-compat-contract.mjs",
   "scripts/lib/numeric-options.mjs",
@@ -226,13 +227,9 @@ async function planWorkflowAdmission(input) {
       "rerunGroup",
       "runReleaseSoak",
       "qaFilterSeen",
-      "liveSuiteFilter",
-      "liveModelsOnly",
-      "liveModelProviders",
-      "includeLiveSuites",
+      "suiteScenarios",
       "includeReleasePathSuites",
       "includeOpenWebUI",
-      "includeRepoE2e",
       "prepareOnly",
       "dockerLanes",
       "targetedDockerLaneGroupSize",
@@ -254,7 +251,6 @@ async function planWorkflowAdmission(input) {
       if (
         [
           "dockerLanes",
-          "liveModelProviders",
           "telegramScenarios",
           "upgradeSurvivorBaselines",
           "upgradeSurvivorScenarios",
@@ -328,11 +324,9 @@ async function planWorkflowAdmission(input) {
     createPackageAcceptanceSelection,
     createReleaseCheckSelection,
     createReleaseSourceSelection,
-    RELEASE_PACKAGE_ACCEPTANCE_LANES,
   } = await import("./plan-release-workflow-matrix.mjs");
-  const { releasePathChunkLanes } = await import("./lib/docker-e2e-scenarios.mts");
   const { isUpdateFirstHopCompatLane } = await import("./lib/update-first-hop-lanes.mjs");
-  const { createPluginPrereleaseTestPlan } = await import("./lib/plugin-prerelease-test-plan.mts");
+  const { DOCKER_E2E_CAMPAIGNS } = await import("./lib/docker-e2e-scenarios.mts");
   const { parseUpgradeSurvivorScenarios } = await import("./lib/upgrade-survivor-policy.mjs");
   const baselineOptions = options.baselinesResolved
     ? options
@@ -353,14 +347,14 @@ async function planWorkflowAdmission(input) {
       dockerLanes: profile.docker_lanes,
       includeOpenWebUI: profile.include_openwebui,
       includeReleasePathSuites: profile.include_release_path_suites,
-      includeLiveSuites: false,
     });
   } else {
     const releaseGroups = [
       "all",
       "install-smoke",
       "cross-os",
-      "live-e2e",
+      "qa-suites",
+      "qa-docker",
       "package",
       "qa",
       "qa-parity",
@@ -369,10 +363,9 @@ async function planWorkflowAdmission(input) {
     if (releaseGroups.includes(options.rerunGroup)) {
       const groups = createReleaseCheckSelection({
         ...options,
-        repoLiveSuiteFilter: options.liveSuiteFilter,
         phase: input.workflow === "parent" ? "all" : options.phase,
       });
-      if (groups.live_e2e_scheduled) {
+      if (groups.qa_suites_scheduled) {
         add({
           includeLiveSuites: true,
           includeReleasePathSuites: false,
@@ -382,9 +375,8 @@ async function planWorkflowAdmission(input) {
       }
       if (groups.docker_required && !options.packageOverride) {
         add({
-          includeLiveSuites: false,
           includeReleasePathSuites: true,
-          includeOpenWebUI: options.releaseProfile !== "beta",
+          includeOpenWebUI: groups.release_profile !== "beta",
           dockerLanes: "",
         });
       }
@@ -394,10 +386,9 @@ async function planWorkflowAdmission(input) {
         !options.acceptanceOverride
       ) {
         add({
-          includeLiveSuites: false,
           includeReleasePathSuites: false,
           includeOpenWebUI: false,
-          dockerLanes: RELEASE_PACKAGE_ACCEPTANCE_LANES,
+          dockerLanes: groups.package_acceptance_lanes,
         });
       }
       if (groups.package_required && (options.packageOverride || options.acceptanceOverride)) {
@@ -406,10 +397,9 @@ async function planWorkflowAdmission(input) {
     }
     if (input.workflow === "parent" && ["all", "plugin-prerelease"].includes(options.rerunGroup)) {
       add({
-        includeLiveSuites: false,
         includeReleasePathSuites: false,
         includeOpenWebUI: false,
-        dockerLanes: createPluginPrereleaseTestPlan().dockerLanes.join(" "),
+        dockerLanes: DOCKER_E2E_CAMPAIGNS.plugin.join(" "),
       });
     }
   }
@@ -420,12 +410,7 @@ async function planWorkflowAdmission(input) {
   const possibleLanes = [];
   let mobilePairingSelected = false;
   for (const selection of docker) {
-    const lanes =
-      selection.lanes ??
-      releasePathChunkLanes(selection.chunk, {
-        releaseProfile: selection.releaseProfile,
-        includeOpenWebUI: selection.includeOpenWebUI,
-      }).map(({ name }) => name);
+    const { lanes } = selection;
     possibleLanes.push(...lanes);
     const survivorLanes = lanes.filter((lane) =>
       /^(published-upgrade-survivor|update-migration)(-|$)/u.test(lane),
@@ -839,7 +824,9 @@ function verifyReaderBootstrap(sha) {
   for (const path of [
     entryPath,
     readerPath,
+    "extensions/qa-lab/src/release-profiles.ts",
     "scripts/lib/frozen-target-workflow-request.mjs",
+    "scripts/lib/release-context.mjs",
     "scripts/lib/release-upgrade-baseline.mjs",
     "scripts/lib/release-version.mjs",
     "scripts/lib/canonical-json.mjs",

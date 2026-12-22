@@ -9,7 +9,7 @@ read_when:
 
 ## Release profiles
 
-`release_profile` controls live/provider breadth inside release checks. The
+`extensions/qa-lab/src/release-profiles.ts` selects release coverage. Beta and stable include their `taxonomy.yaml` partition, and extended-stable uses stable. `full` is a wider provider sweep, not a replacement for stable evidence. The
 bounded standard beta gate described in [Extended-stable and changelog-only
 validation](extended-stable.md) also selects npm-focused CI and
 defers performance and Telegram confidence. Plugin Prerelease, install smoke,
@@ -24,7 +24,7 @@ Acceptance supplies the standard package Telegram E2E when selected; beta
 | -------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `beta`   | Fastest release-critical smoke.   | OpenAI/core live path, Docker live models for OpenAI, native gateway core, native OpenAI gateway profile, native OpenAI plugin, and Docker live gateway OpenAI.                                            |
 | `stable` | Default release approval profile. | `beta` plus Anthropic smoke, Google, MiniMax, backend, native live test harness, Docker live CLI backend, Docker ACP bind, Docker Codex harness, Docker subagent-announce, and an OpenCode Go smoke shard. |
-| `full`   | Broad provider sweep.             | `stable` plus additional providers, plugin live shards, and media live shards.                                                                                                                             |
+| `full`   | Broad provider sweep.             | Broad providers, plugin live shards, and media live shards; replaces stable-only smoke scenarios with wider checks.                                                                                        |
 
 ## Full-only additions
 
@@ -69,7 +69,8 @@ Use `rerun_group` to avoid repeating unrelated release boxes:
 | `install-smoke`     | Install Smoke through release checks.                                                                                                                                 |
 | `cross-os`          | Cross-OS release checks.                                                                                                                                              |
 | `windows-node`      | Candidate package with stable/prerelease Windows-node release artifacts and pinned main source.                                                                       |
-| `live-e2e`          | Repo/live E2E and Docker release-path validation.                                                                                                                     |
+| `qa-suites`         | QA Lab repository and live scenarios.                                                                                                                                 |
+| `qa-docker`         | QA Lab Docker release-path scenarios against the release candidate.                                                                                                   |
 | `package`           | Package Acceptance.                                                                                                                                                   |
 | `qualified-package` | Focused qualified-candidate smoke: fresh packaged onboarding with a real agent turn, captured upgrade-survivor baselines, and offline plugin install/update coverage. |
 | `qa-parity`         | QA parity, runtime-pair/restart, and runtime tool coverage.                                                                                                           |
@@ -77,28 +78,23 @@ Use `rerun_group` to avoid repeating unrelated release boxes:
 | `npm-telegram`      | Published-package Telegram E2E; requires `release_package_spec` or `npm_telegram_package_spec`.                                                                       |
 | `performance`       | Product performance evidence only.                                                                                                                                    |
 
-Use `live_suite_filter` with `rerun_group=live-e2e` when one live suite failed.
+Use `scenario_filter` with `rerun_group=qa-suites` when one live suite failed.
 The former `release-checks` aggregate retry handle is invalid. It silently
 expanded to every release-check lane, including package and Docker setup. Pick
 one concrete group after classifying the failed surface.
 The umbrella/controller also rejects `qa`; direct `OpenClaw Release Checks`
 dispatches may use it only as a deliberate manual aggregate of `qa-parity` and
-`qa-live`. Live and QA-live filters must match their owning group; cross-OS
+`qa-live`. `scenario_filter` values must match their owning group; cross-OS
 filters are also accepted for `all`.
 Mismatches fail before scheduling and never widen to an unfiltered run.
-Valid filter ids are defined in the reusable live/E2E workflow, including
-`live-cache`, `docker-live-models`, `live-gateway-docker`,
-`live-gateway-anthropic-docker`, `live-gateway-google-docker`,
-`live-gateway-minimax-docker`, `live-gateway-advisory-docker`,
-`live-cli-backend-docker`, `live-cli-cache-docker`, `live-acp-bind-docker`, and
-`live-codex-harness-docker`.
+With `rerun_group=qa-suites`, the filter is a comma-separated list of QA Lab
+scenario ids, for example `live-cache`, `live-models-openai-docker`,
+`openshell-e2e`, or `repo-e2e-ui-1,repo-e2e-ui-2`. Listed scenarios run even when
+the release profile would not select them. Unknown ids fail before any suite runs.
 
 For a focused QA transport rerun, set `rerun_group=qa-live` and use the
 standard selector `qa-live-matrix`, `qa-live-buzz`, `qa-live-telegram`,
 `qa-live-discord`, `qa-live-whatsapp`, or `qa-live-slack`.
-
-The `live-gateway-advisory-docker` handle is an aggregate rerun handle for its
-three provider shards, so it still fans out to all additional Docker gateway jobs.
 
 Use `cross_os_suite_filter` with `rerun_group=cross-os` when one cross-OS lane
 failed. The filter accepts comma-separated OS ids, suite ids, or OS/suite pairs,
@@ -114,7 +110,7 @@ Publication always requires successful FRV. Stable publication also requires
 stable/full evidence, soak, and blocking performance.
 
 Skipped or deferred attempts are never reported as passed. When
-`live_suite_filter` explicitly requests a gated QA live lane such as Discord,
+`scenario_filter` explicitly requests a gated QA live lane such as Discord,
 WhatsApp, or Slack, the matching `OPENCLAW_RELEASE_QA_*_LIVE_CI_ENABLED` repo
 variable must be enabled; otherwise input capture fails instead of silently skipping the lane.
 Use controller groups `qa-parity` or `qa-live` for fresh QA evidence. A direct

@@ -1,11 +1,18 @@
 import path from "node:path";
 import { resolveDockerPluginSelection } from "./lib/docker-plugin-selection.mjs";
-import { createReleaseWorkflowMatrixPlan } from "./plan-release-workflow-matrix.mjs";
 
-const plan = createReleaseWorkflowMatrixPlan({ releaseProfile: "full", includeLiveSuites: true });
 const providers = [
+  "anthropic",
   "deepseek",
-  ...plan.liveModels.matrix.include.map((entry) => entry.providers),
+  "fireworks",
+  "google",
+  "minimax",
+  "moonshot",
+  "openai",
+  "opencode-go",
+  "openrouter",
+  "xai",
+  "zai",
   process.env.OPENCLAW_LIVE_PROVIDERS ?? "",
   process.env.OPENCLAW_LIVE_GATEWAY_PROVIDERS ?? "",
   process.env.OPENCLAW_LIVE_MODELS ?? "",

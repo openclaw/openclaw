@@ -4,26 +4,30 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { dockerLaneName, readQaScenarioPack } from "../../extensions/qa-lab/test-api.js";
 import { collectBundledPluginBuildEntries } from "../../scripts/lib/bundled-plugin-build-entries.mjs";
+import { resolveDockerSeedLanes } from "../../scripts/lib/ci-docker-seed-plan.mts";
 import { resolveDockerE2ePlan } from "../../scripts/lib/docker-e2e-plan.mts";
-import { allReleasePathLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
-import { createPluginPrereleaseTestPlan } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
+import {
+  DOCKER_E2E_CAMPAIGNS,
+  allReleasePathLanes,
+  releasePathChunkLanes,
+} from "../../scripts/lib/docker-e2e-scenarios.mts";
+import { createLiveSuitePlan } from "../../scripts/plan-live-suites.mts";
 import {
   createReleaseCheckSelection,
   createReleaseSourceSelection,
   createReleaseWorkflowMatrixPlan,
-  RELEASE_PACKAGE_ACCEPTANCE_LANES,
 } from "../../scripts/plan-release-workflow-matrix.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { resolveWorkflowBash } from "../helpers/workflow-bash.js";
 import { readWorkflow, requiredWorkflowStep as requiredStep } from "./ci-workflow.test-support.js";
+import { liveSuiteOptions } from "./live-suite-options.test-support.ts";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function workflow(): WorkflowDocument {
-  return readWorkflow(
-    ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
-  ) as WorkflowDocument;
+function workflow(name = "openclaw-qa-docker-suites"): WorkflowDocument {
+  return readWorkflow(`.github/workflows/${name}.yml`) as WorkflowDocument;
 }
 
 type WorkflowStep = Partial<Record<"id" | "if" | "name" | "run", string>> & {
@@ -33,12 +37,10 @@ type WorkflowStep = Partial<Record<"id" | "if" | "name" | "run", string>> & {
 
 type MatrixEntry = {
   advisory?: boolean;
-  chunk_id?: string;
   label?: string;
   profiles?: string;
   docker_lanes?: string;
   published_upgrade_survivor_baselines?: string;
-  shard_id?: string;
   providers?: string;
   suite_group?: string;
   suite_id?: string;
@@ -88,16 +90,7 @@ function parseOutputs(text: string) {
 }
 
 const WORKFLOW_CALL_ONLY_INPUTS = new Set(
-  `runner_group package_sha256
-prepublish_plugin_registry_manifest_sha256 shared_image_archive_sha256
-published_upgrade_survivor_baseline_scope prepare_only package_only emit_candidate_evidence release_soak
-package_published package_artifact_name prepared_npm_bundle_json package_artifact_id
-package_artifact_digest package_artifact_run_id package_artifact_run_attempt package_file_name
-package_source_sha package_version enable_prepublish_plugin_registry
-prepublish_plugin_registry_artifact_name prepublish_plugin_registry_artifact_id
-prepublish_plugin_registry_artifact_digest prepublish_plugin_registry_artifact_run_id
-prepublish_plugin_registry_artifact_run_attempt shared_image_artifact_name shared_image_artifact_id
-shared_image_artifact_digest shared_image_artifact_run_id shared_image_artifact_run_attempt`.split(
+  `runner_group candidate_artifact_json enable_prepublish_plugin_registry published_upgrade_survivor_baseline_scope`.split(
     /\s+/u,
   ),
 );
@@ -115,13 +108,6 @@ const FULL_DOCKER_CHUNKS = [
   "plugins-runtime-services",
   ..."abcdefgh".split("").map((shard) => `plugins-runtime-install-${shard}`),
 ];
-
-const STABLE_PROVIDERS = ["anthropic", "google", "minimax", "openai"];
-
-function expectStableMatrices(docker: MatrixEntry[], live: MatrixEntry[]) {
-  expect(docker.map((row) => row.chunk_id)).toEqual(FULL_DOCKER_CHUNKS);
-  expect(live.map((row) => row.providers)).toEqual(STABLE_PROVIDERS);
-}
 
 describe("Windows node release-check selection", () => {
   it.each([
@@ -146,7 +132,7 @@ describe("Windows node release-check selection", () => {
         package_acceptance_scheduled: false,
         docker_required: false,
         install_smoke_scheduled: false,
-        live_e2e_scheduled: false,
+        qa_suites_scheduled: false,
         qa_parity_scheduled: false,
         qa_live_scheduled: false,
       });
@@ -155,28 +141,40 @@ describe("Windows node release-check selection", () => {
 });
 
 describe("scripts/plan-release-workflow-matrix.mjs", () => {
+  it("backs every campaign Docker lane with a QA Lab scenario", () => {
+    const scenarioLanes = new Set(readQaScenarioPack().scenarios.map(dockerLaneName));
+    const selected = new Set([
+      ...Object.values(DOCKER_E2E_CAMPAIGNS).flat(),
+      ...resolveDockerSeedLanes({ includeReleaseOnly: true }),
+      "release-update-survivor",
+      "update-migration",
+      ...allReleasePathLanes({ includeOpenWebUI: true, releaseProfile: "full" }).map(
+        ({ name }) => name,
+      ),
+    ]);
+    const missing = [...selected].filter(
+      (lane) =>
+        !scenarioLanes.has(lane) &&
+        !scenarioLanes.has(lane.replace(/^(bundled-plugin-install-uninstall)-\d+$/u, "$1")) &&
+        !scenarioLanes.has(lane.replace(/^(update-first-hop-compat)-.+$/u, "$1")),
+    );
+    expect(missing).toEqual([]);
+  });
+
   it("normalizes an empty CLI profile to stable matrices", () => {
     const stdout = runFixture(process.execPath, ["scripts/plan-release-workflow-matrix.mjs"], {
       ...process.env,
       RELEASE_TEST_PROFILE: "",
       INCLUDE_RELEASE_PATH_SUITES: "true",
-      INCLUDE_LIVE_SUITES: "true",
-      DOCKER_LANES: "",
-      LIVE_MODEL_PROVIDERS: "",
-      LIVE_SUITE_FILTER: "",
-      LIVE_MODELS_ONLY: "false",
-      PREPARE_ONLY: "false",
       GITHUB_STEP_SUMMARY: "",
     });
     const outputs = parseOutputs(stdout);
-    expectStableMatrices(
-      JSON.parse(expectDefined(outputs.docker_e2e_matrix, "Docker E2E matrix output")).include,
-      JSON.parse(expectDefined(outputs.live_models_matrix, "live models matrix output")).include,
-    );
-    expect(outputs).toMatchObject({
-      docker_e2e_count: String(FULL_DOCKER_CHUNKS.length),
-      live_models_count: String(STABLE_PROVIDERS.length),
-    });
+    expect(
+      JSON.parse(expectDefined(outputs.docker_e2e_groups, "Docker E2E groups output")).map(
+        (row: MatrixEntry) => row.label,
+      ),
+    ).toEqual(FULL_DOCKER_CHUNKS);
+    expect(Object.keys(outputs)).toEqual(["docker_e2e_groups"]);
   });
 
   it("keeps the API strict for an empty CLI profile value", () => {
@@ -199,41 +197,14 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
         ...allReleasePathLanes({ releaseProfile: "full", includeOpenWebUI: true }).map(
           ({ name }) => name,
         ),
-        ...createPluginPrereleaseTestPlan().dockerLanes,
+        ...DOCKER_E2E_CAMPAIGNS.plugin,
       ]),
     ]);
-    const jobs = workflow().jobs;
-    const running = Object.entries(jobs)
-      .filter(([name, job]) => {
-        if (!name.startsWith("validate_") || name === "validate_selected_ref") {
-          return false;
-        }
-        return runInNewContext(job.if ?? "true", {
-          inputs: {
-            prepare_only: true,
-            include_release_path_suites: true,
-            include_live_suites: true,
-            include_openwebui: true,
-            include_repo_e2e: true,
-            live_suite_filter: "",
-            docker_lanes: "",
-            live_model_providers: "",
-            release_test_profile: "full",
-          },
-          needs: {
-            plan_release_workflow_matrices: {
-              outputs: { live_docker_count: "1", docker_e2e_count: "1", live_models_count: "1" },
-            },
-          },
-          startsWith: (value: string, prefix: string) => value.startsWith(prefix),
-        });
-      })
-      .map(([name]) => name);
-    expect(running).toEqual([]);
     expect(
-      runInNewContext(requiredJob(workflow(), "prepare_docker_e2e_image").if ?? "", {
-        inputs: { prepare_only: true },
-      }),
+      runInNewContext(
+        requiredJob(workflow("prepare-docker-candidate"), "prepare_docker_e2e_image").if ?? "",
+        { inputs: { emit_candidate_evidence: true } },
+      ),
     ).toBe(true);
   });
 
@@ -255,97 +226,10 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
     },
   );
 
-  it.each(["beta", "minimum", "stable", "full"])(
-    "selects prompt-cache checks by default and for focused %s validation",
-    (releaseProfile) => {
-      const job = requiredJob(workflow(), "validate_release_live_cache");
-      expect(job["timeout-minutes"]).toBe(30);
-      const condition = expectDefined(job.if, "live-cache job selection");
-      for (const [liveSuiteFilter, enabled] of [
-        ["", true],
-        ["live-cache", true],
-        ["docker-live-models", false],
-      ] as const) {
-        expect(
-          runInNewContext(condition, {
-            inputs: {
-              prepare_only: false,
-              include_live_suites: true,
-              live_models_only: false,
-              live_suite_filter: liveSuiteFilter,
-              release_test_profile: releaseProfile,
-            },
-          }),
-        ).toBe(enabled);
-      }
-      expect(job.steps.map((step) => step.name)).toEqual(
-        expect.arrayContaining([
-          "Verify live prompt cache floors",
-          "Verify live prompt prefix reuse",
-          "Verify live agent prompt prefix reuse",
-        ]),
-      );
-    },
-  );
-
-  it.each([
-    [
-      "Verify live prompt prefix reuse",
-      "--import ./scripts/tsx.mjs scripts/e2e/anthropic-cache-live.mts",
-    ],
-    [
-      "Verify live agent prompt prefix reuse",
-      "test:live src/agents/embedded-agent-runner.cache.live.test.ts --testNamePattern release prompt-prefix gate --reporter=default --reporter=json --outputFile.json=.artifacts/live-cache/agent-prefix-reuse.vitest.json",
-    ],
-  ])("propagates harness results from %s to the release gate", (stepName, args) => {
-    const job = requiredJob(workflow(), "validate_release_live_cache");
-    const step = requiredStep(job.steps, stepName);
-    for (const code of [0, 23]) {
-      const cwd = tempDirs.make("openclaw-live-cache-shell-replay-");
-      const result = bashRun(
-        `timeout() { while [[ "$1" == --* ]]; do shift; done; shift; "$@"; }
-node() { printf '%s\\n' "$*"; return "$HARNESS_EXIT"; }
-pnpm() { node "$@"; }
-${expectDefined(step.run, "prompt-prefix command")}`,
-        { PATH: process.env.PATH, HARNESS_EXIT: String(code) },
-        cwd,
-      );
-      expect({ stdout: result.stdout.trim(), status: result.status }, result.stderr).toEqual({
-        stdout: args,
-        status: code,
-      });
-    }
-    expect(step["continue-on-error"]).not.toBe(true);
-  });
-
-  it("retains exact-candidate live cache diagnostics on failure", () => {
-    const job = requiredJob(workflow(), "validate_release_live_cache");
-    expect(requiredStep(job.steps, "Verify live prompt cache floors").run).toContain(
-      "cache-floors.vitest.json",
-    );
-    expect(requiredStep(job.steps, "Verify live agent prompt prefix reuse").run).toContain(
-      "agent-prefix-reuse.vitest.json",
-    );
-    const upload = requiredStep(job.steps, "Upload live cache diagnostics");
-    expect(upload).toMatchObject({
-      if: "always()",
-      uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
-      with: {
-        name: "live-cache-${{ needs.validate_selected_ref.outputs.selected_sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
-        path: ".artifacts/live-cache/",
-        "retention-days": 14,
-        "if-no-files-found": "warn",
-      },
-    });
-  });
-
-  it.each([
-    ["validate_docker_e2e", "Run Docker E2E chunk"],
-    ["validate_docker_lanes", "Run targeted Docker E2E lanes"],
-  ])("drains diagnostics after credential failure in %s", (jobName, runStepName) => {
-    const job = requiredJob(workflow(), jobName);
+  it("drains diagnostics after credential failure", () => {
+    const job = requiredJob(workflow(), "validate_docker_lanes");
     const credentials = requiredStep(job.steps, "Validate Docker E2E credentials");
-    const run = requiredStep(job.steps, runStepName);
+    const run = requiredStep(job.steps, "Run Docker E2E lanes");
     expect(job.steps.indexOf(run)).toBe(job.steps.indexOf(credentials) + 1);
     expect(credentials["continue-on-error"]).not.toBe(true);
     expect(credentials.if ?? "").not.toMatch(/\b(?:always|cancelled|failure|success)\s*\(/u);
@@ -380,12 +264,11 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       }
     }
 
-    for (const [label, success, cancelled, outcome, selected] of [
-      ["success", true, false, "success", true],
-      ["credential failure", false, false, "failure", true],
-      ["setup failure", false, false, "skipped", true],
-      ["cancelled", false, true, "failure", true],
-      ["unselected profile", true, false, "skipped", false],
+    for (const [label, success, cancelled, outcome] of [
+      ["success", true, false, "success"],
+      ["credential failure", false, false, "failure"],
+      ["setup failure", false, false, "skipped"],
+      ["cancelled", false, true, "failure"],
     ] as const) {
       const evaluate = (step: WorkflowStep) => {
         const expression = (step.if ?? "success()").replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/u, "$1");
@@ -399,27 +282,24 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
             cancelled: () => cancelled,
             failure: () => !success && !cancelled,
             success: () => success,
-            contains: (value: string, item: string) => value.includes(item),
-            inputs: { release_test_profile: "full" },
-            matrix: { profiles: selected ? "stable full" : "beta" },
             steps: { [credentials.id ?? ""]: { outcome } },
           })
         );
       };
-      const profileSelected = jobName === "validate_docker_lanes" || selected;
-      expect(evaluate(credentials), `${label}: preflight`).toBe(success && profileSelected);
+      expect(evaluate(credentials), `${label}: preflight`).toBe(success);
       expect(evaluate(run), `${label}: diagnostics`).toBe(
-        !cancelled && profileSelected && (success || outcome === "failure"),
+        !cancelled && (success || outcome === "failure"),
       );
     }
   });
 
   it("builds provider owners used by every direct and Gateway Docker live lane", () => {
-    const definition = workflow();
+    const definition = workflow("openclaw-qa-live-suites");
     const bash = process.platform === "darwin" ? resolveWorkflowBash() : "bash";
     const outputDir = tempDirs.make("openclaw-live-image-selection-");
     const outputPath = path.join(outputDir, "outputs");
-    symlinkSync(path.resolve("scripts"), path.join(outputDir, "scripts"), "dir");
+    mkdirSync(path.join(outputDir, ".release-harness"));
+    symlinkSync(path.resolve("scripts"), path.join(outputDir, ".release-harness/scripts"), "dir");
     mkdirSync(path.join(outputDir, ".release-target"));
     symlinkSync(
       path.resolve("extensions"),
@@ -432,17 +312,12 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       GITHUB_OUTPUT: outputPath,
       GITHUB_STEP_SUMMARY: path.join(outputDir, "summary"),
       SELECTED_SHA: "a".repeat(40),
-      SHARED_IMAGE_POLICY: "no-push-artifact",
     };
-    const plannerJob = requiredJob(definition, "plan_release_workflow_matrices");
-    const { steps } = plannerJob;
-    const setup = requiredStep(plannerJob.steps, "Setup admission Node.js");
-    expect(setup.if).toBeUndefined();
-    expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.24.0" });
-    expect(setup.run).toContain("source .github/actions/setup-pnpm-store-cache/ensure-node.sh");
-    expect(setup.run).toContain('openclaw_ensure_node "$REQUESTED_NODE_VERSION"');
-    const planner = requiredStep(plannerJob.steps, "Plan shared live image plugins");
-    expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(planner));
+    const { steps } = requiredJob(definition, "plan");
+    const planner = requiredStep(steps, "Plan shared live image plugins");
+    expect(steps.indexOf(requiredStep(steps, "Setup trusted release harness"))).toBeLessThan(
+      steps.indexOf(planner),
+    );
     runFixture(bash, ["-c", expectDefined(planner.run, "planner command")], env, outputDir);
     const selected = readFileSync(outputPath, "utf8").trim().split("=")[1];
     const step = requiredStep(
@@ -460,22 +335,20 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
         env: { OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: outputs.live_image_extensions },
       }).map((entry: { id: string }) => entry.id),
     );
-    const plan = createReleaseWorkflowMatrixPlan({
-      releaseProfile: "full",
-      includeLiveSuites: true,
-    });
-    const providers = new Set(
-      plan.liveModels.matrix.include.map((entry: MatrixEntry) => entry.providers),
-    );
-    for (const entry of plan.liveDocker.matrix.include) {
-      for (const match of JSON.stringify(entry).matchAll(
-        /OPENCLAW_LIVE_GATEWAY_PROVIDERS=([^\s"]+)/gu,
-      )) {
-        for (const provider of expectDefined(match[1], "Gateway provider selection").split(",")) {
-          providers.add(provider);
-        }
+    const providers = new Set<string>();
+    for (const { suite_id: id } of createLiveSuitePlan({ releaseProfile: "full", scenarios: "" })
+      .docker) {
+      const settings = liveSuiteOptions(id).env;
+      for (const provider of [
+        settings.OPENCLAW_LIVE_PROVIDERS,
+        settings.OPENCLAW_LIVE_GATEWAY_PROVIDERS,
+      ]
+        .filter((value) => value !== undefined)
+        .flatMap((value) => value.split(","))) {
+        providers.add(provider);
       }
     }
+    expect(providers.size).toBeGreaterThanOrEqual(10);
     const manifests = readdirSync("extensions").flatMap((id) => {
       const manifestPath = path.join("extensions", id, "openclaw.plugin.json");
       return existsSync(manifestPath)
@@ -486,7 +359,7 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       const owners = manifests.filter(({ manifest }) => manifest.providers?.includes(provider));
       expect(
         owners.some(({ id }) => builtIds.has(id)),
-        `compiled owner for ${String(provider)}`,
+        `compiled owner for ${provider}`,
       ).toBe(true);
     }
   });
@@ -525,7 +398,7 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       "${{ inputs.allow_unreleased_changelog }}",
     );
     const requiredPackageStep = requiredStep(
-      requiredJob(definition, "prepare_docker_e2e_image").steps,
+      requiredJob(workflow("prepare-docker-candidate"), "prepare_docker_e2e_image").steps,
       "Pack OpenClaw package for Docker E2E",
     );
     expect(requiredPackageStep.env?.ALLOW_UNRELEASED_CHANGELOG).toBe(
@@ -535,7 +408,7 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     expect(requiredPackageStep.run).toContain("grep -Fq");
   });
 
-  it("keeps stable release jobs to enabled Docker chunks and live providers", () => {
+  it("keeps stable release jobs to enabled Docker chunks", () => {
     const options = {
       includeLiveSuites: true,
       includeReleasePathSuites: true,
@@ -544,22 +417,37 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     const plan = createReleaseWorkflowMatrixPlan(options);
     expect(
       plan.dockerE2e.matrix.include.find(
-        (entry: MatrixEntry) => entry.chunk_id === "package-update-openai",
+        (entry: MatrixEntry) => entry.label === "package-update-openai",
       ),
     ).toMatchObject({ timeout_minutes: 60 });
     const admission = createReleaseSourceSelection(options);
-    expect(admission.docker.map((entry) => ("chunk" in entry ? entry.chunk : undefined))).toEqual(
-      FULL_DOCKER_CHUNKS,
-    );
-    expect(admission.codexSuites).toEqual(
-      plan.liveDocker.matrix.include
-        .filter((entry: MatrixEntry) => entry.suite_id?.startsWith("live-codex-harness"))
-        .map((entry: MatrixEntry) => entry.suite_id),
+    expect(admission.docker.map((entry) => entry.lanes)).toEqual(
+      FULL_DOCKER_CHUNKS.map((chunk) =>
+        releasePathChunkLanes(chunk, { releaseProfile: "stable" }).map(({ name }) => name),
+      ),
     );
   });
 
+  it.each([
+    ["stable", "", true, ["openwebui"]],
+    ["beta", "", true, []],
+    ["stable", "onboard", true, []],
+    ["stable", "", false, []],
+  ])(
+    "plans Open WebUI for %s lanes=%j included=%s",
+    (releaseProfile, dockerLanes, include, labels) => {
+      const { dockerE2e } = createReleaseWorkflowMatrixPlan({
+        releaseProfile,
+        dockerLanes,
+        includeOpenWebUI: include,
+      });
+      expect(dockerE2e.matrix.include.map((row: MatrixEntry) => row.label)).toEqual(labels);
+      expect(dockerE2e.count).toBe(labels.length);
+    },
+  );
+
   it("keeps package acceptance checks out of release-path chunks except survivor variants", () => {
-    const acceptance = new Set(RELEASE_PACKAGE_ACCEPTANCE_LANES.split(" "));
+    const acceptance = new Set<string>(DOCKER_E2E_CAMPAIGNS.release);
     expect(
       allReleasePathLanes()
         .filter(({ name }) => acceptance.has(name))
@@ -575,13 +463,13 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     };
     const rows: MatrixEntry[] = createReleaseWorkflowMatrixPlan(
       options,
-    ).dockerE2e.matrix.include.filter(
-      (row: MatrixEntry) => row.chunk_id === "package-update-migrations",
+    ).dockerE2e.matrix.include.filter((row: MatrixEntry) =>
+      row.label?.startsWith("package-update-migrations"),
     );
     expect(rows).toHaveLength(4);
-    expect(new Set(rows.map((row) => row.shard_id)).size).toBe(4);
-    const selection = createReleaseSourceSelection(options).docker.filter(
-      (entry) => "chunk" in entry && entry.chunk === "package-update-migrations",
+    expect(new Set(rows.map((row) => row.label)).size).toBe(4);
+    const selection = createReleaseSourceSelection(options).docker.filter((entry) =>
+      entry.lanes.includes("published-upgrade-survivor"),
     );
     const plans = selection.map(
       (entry) =>
@@ -613,113 +501,172 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     );
   });
 
-  it("keeps live Anthropic cache proof in both stable release-core steps", () => {
-    const releaseProfile = "stable";
+  it("plans the live Anthropic cache proof from the stable release-core group", () => {
     const definition = workflow();
-    const job = requiredJob(definition, "validate_docker_e2e");
+    const plan = requiredStep(
+      requiredJob(definition, "validate_docker_lanes").steps,
+      "Plan Docker E2E lanes",
+    );
+    const core = expectDefined(
+      createReleaseWorkflowMatrixPlan({
+        includeReleasePathSuites: true,
+        releaseProfile: "stable",
+      }).dockerE2e.matrix.include.find((row: MatrixEntry) => row.label === "core"),
+      "stable core group",
+    );
     const directory = tempDirs.make("openclaw-release-core-cache-");
     symlinkSync(process.cwd(), path.join(directory, ".release-harness"), "dir");
-    const expressions: Record<string, string> = {
-      "inputs.release_test_profile": releaseProfile,
-      "inputs.include_openwebui": "false",
-      "matrix.chunk_id": "core",
-      "matrix.docker_lanes": "",
-      "steps.plan.outputs.needs_package": "1",
-      "steps.plan.outputs.needs_live_image": "0",
-      "needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id": "",
-    };
-    const render = (value: string) =>
-      value.replace(/\$\{\{\s*(.*?)\s*\}\}/gu, (_, expression: string) =>
-        expectDefined(expressions[expression], `release-core fixture expression ${expression}`),
-      );
-    for (const stepName of ["Plan Docker E2E chunk", "Run Docker E2E chunk"]) {
-      const step = requiredStep(job.steps, stepName);
-      const selectors = Object.fromEntries(
-        Object.entries({ ...definition.env, ...job.env, ...step.env })
-          .filter(([key]) =>
-            /^(?:OPENCLAW_DOCKER_ALL_|DOCKER_E2E_CHUNK$|CHUNK$|INCLUDE_OPENWEBUI$|RELEASE_TEST_PROFILE$)/u.test(
-              key,
-            ),
-          )
-          .map(([key, value]) => [key, render(value)]),
-      );
-      const stdout = runFixture(
-        "bash",
-        ["--noprofile", "--norc", "-c", render(expectDefined(step.run, stepName))],
-        {
-          PATH: process.env.PATH,
-          GITHUB_WORKSPACE: process.cwd(),
-          GITHUB_OUTPUT: path.join(directory, "outputs"),
-          TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
-          OPENCLAW_DOCKER_E2E_REPO_ROOT: process.cwd(),
-          ...selectors,
-          OPENCLAW_DOCKER_ALL_PLAN_JSON: "1",
+    runFixture(
+      "bash",
+      ["--noprofile", "--norc", "-c", expectDefined(plan.run, "plan command")],
+      {
+        PATH: process.env.PATH,
+        GITHUB_OUTPUT: path.join(directory, "outputs"),
+        TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
+        OPENCLAW_DOCKER_E2E_REPO_ROOT: process.cwd(),
+        LANES: core.docker_lanes,
+        GROUP_LABEL: core.label,
+        INCLUDE_OPENWEBUI: "false",
+      },
+      directory,
+    );
+    const planned = JSON.parse(
+      readFileSync(path.join(directory, ".artifacts/docker-tests/targeted-plan.json"), "utf8"),
+    );
+    expect(planned.lanes).toContainEqual(
+      expect.objectContaining({
+        name: "live-anthropic-cache",
+        live: true,
+        imageKind: "functional",
+      }),
+    );
+    expect(planned.credentials).toContain("anthropic-api-key");
+  });
+});
+
+it.each([
+  ["beta", "main", "all", "independent", "beta"],
+  ["stable", "release/2026.12.21", "all", "independent", "stable"],
+  ["beta", "refs/heads/extended-stable/2026.12.33", "all", "independent", "stable"],
+  ["beta", "refs/tags/extended-stable/2026.12.33", "all", "independent", "beta"],
+  ["stable", "main", "qa", "all", "stable"],
+  ["stable", "main", "qa-parity", "independent", ""],
+  ["stable", "main", "all", "candidate", ""],
+  ["full", "main", "all", "independent", ""],
+])(
+  "routes %s at %s (%s, %s) to QA profile %s",
+  (releaseProfile, targetContextRef, rerunGroup, phase, expected) => {
+    expect(
+      createReleaseCheckSelection({ releaseProfile, targetContextRef, rerunGroup, phase })
+        .qa_profile,
+    ).toBe(expected);
+  },
+);
+
+it("requires exact passing evidence for a selected release QA profile", () => {
+  const release = readWorkflow(".github/workflows/openclaw-release-checks.yml");
+  const verify = requiredStep(release.jobs.summary.steps, "Verify release check results");
+  const script = expectDefined(verify.run, "release verifier shell");
+  const sha = "a".repeat(40);
+  const env = {
+    ...process.env,
+    ...Object.fromEntries(Object.keys(verify.env ?? {}).map((key) => [key, "skipped"])),
+    RESOLVE_ADVISORY_EVIDENCE_OUTCOME: "success",
+    VALIDATE_ADVISORY_STATUSES_OUTCOME: "success",
+    RESOLVE_TARGET_RESULT: "success",
+    RELEASE_PHASE: "independent",
+    RELEASE_CHECK_TARGET_SHA: sha,
+    QA_PROFILE_EXPECTED: "stable",
+    QA_PROFILE_RESULT: "success",
+    QA_PROFILE_ATTESTED: "stable",
+    QA_PROFILE_TARGET_SHA: sha,
+    QA_PROFILE_PASSED: "true",
+    QA_PROFILE_EXIT_CODE: "0",
+    QA_PROFILE_ARTIFACT: "qa-profile-evidence-stable-" + sha,
+  };
+  expect(bashRun(script, env).status).toBe(0);
+  for (const patch of [
+    { QA_PROFILE_RESULT: "skipped" },
+    { QA_PROFILE_ATTESTED: "beta" },
+    { QA_PROFILE_TARGET_SHA: "b".repeat(40) },
+    { QA_PROFILE_PASSED: "false" },
+    { QA_PROFILE_EXIT_CODE: "1" },
+    { QA_PROFILE_ARTIFACT: "" },
+  ]) {
+    const failed = bashRun(script, { ...env, ...patch });
+    expect(failed.status, failed.stderr).toBe(1);
+    expect(failed.stdout).toContain(
+      "Required QA Lab profile stable did not produce passing evidence",
+    );
+  }
+});
+
+it("admits only an exact and main-reachable frozen Release Checks bot workflow", async () => {
+  const qa = readWorkflow(".github/workflows/qa-profile-evidence.yml");
+  const script = expectDefined(
+    requiredStep(qa.jobs.authorize_actor.steps, "Require maintainer-level repository access").with
+      ?.script,
+    "authorization script",
+  );
+  const sha = "a".repeat(40);
+  const ref = "refs/heads/release-ci/" + sha.slice(0, 12) + "-123";
+  const root = "openclaw/openclaw/.github/workflows/";
+  async function authorize({
+    caller = "openclaw-release-checks.yml",
+    workflowSha = sha,
+    mergeBase = sha,
+  } = {}) {
+    const outputs: Record<string, string> = {};
+    await runInNewContext("(async () => {" + script + "})()", {
+      process: {
+        env: {
+          CALLER_WORKFLOW_REF: root + caller + "@" + ref,
+          CALLER_WORKFLOW_SHA: sha,
+          JOB_CONTEXT: JSON.stringify({
+            workflow_repository: "openclaw/openclaw",
+            workflow_ref: root + "qa-profile-evidence.yml@" + ref,
+            workflow_sha: workflowSha,
+          }),
         },
-        directory,
-      );
-      const plan = JSON.parse(
-        stepName === "Plan Docker E2E chunk"
-          ? readFileSync(
-              path.join(directory, ".artifacts/docker-tests/release-core-plan.json"),
-              "utf8",
-            )
-          : stdout,
-      );
-      expect(plan.releaseProfile).toBe(releaseProfile);
-      expect(plan.lanes).toContainEqual(
-        expect.objectContaining({
-          name: "live-anthropic-cache",
-          live: true,
-          imageKind: "functional",
-        }),
-      );
-      expect(plan.credentials).toContain("anthropic-api-key");
-    }
-  });
-
-  it("keeps stable and full Anthropic Docker proof blocking", () => {
-    const jobs = workflow().jobs;
-    const dockerLiveJob = expectDefined(
-      jobs.validate_live_docker_provider_suites,
-      "live Docker provider suites job",
-    );
-    const anthropicEntries = ["stable", "full"]
-      .flatMap(
-        (releaseProfile) =>
-          createReleaseWorkflowMatrixPlan({ releaseProfile, includeLiveSuites: true }).liveDocker
-            .matrix.include,
-      )
-      .filter((entry: MatrixEntry) => entry.suite_group === "live-gateway-anthropic-docker")
-      .map((entry: MatrixEntry) => [entry.advisory, entry.label, entry.profiles, entry.suite_id]);
-
-    expect(anthropicEntries).toEqual([
-      [undefined, "Docker live gateway Anthropic", "stable", "live-gateway-anthropic-docker"],
-      [
-        undefined,
-        "Docker live gateway Anthropic (full)",
-        "full",
-        "live-gateway-anthropic-docker-full",
-      ],
-    ]);
-    const conditionalSteps = dockerLiveJob.steps.filter((step: WorkflowStep) => step.if);
-    expect(conditionalSteps.length).toBeGreaterThan(0);
-    for (const step of conditionalSteps) {
-      expect(step.if).toContain("inputs.live_suite_filter == matrix.suite_group");
-    }
-  });
-
-  it("disables live model planning when focused recovery targets another live suite", () => {
-    const plan = createReleaseWorkflowMatrixPlan({
-      includeLiveSuites: true,
-      includeReleasePathSuites: true,
-      liveSuiteFilter: "live-cache",
-      releaseProfile: "full",
+      },
+      context: {
+        eventName: "workflow_dispatch",
+        actor: "github-actions[bot]",
+        repo: { owner: "openclaw", repo: "openclaw" },
+      },
+      github: {
+        rest: {
+          repos: {
+            compareCommits: async () => ({
+              data: { status: "ahead", merge_base_commit: { sha: mergeBase } },
+            }),
+          },
+        },
+      },
+      core: {
+        setOutput: (name: string, value: string) => {
+          outputs[name] = value;
+        },
+      },
     });
+    return outputs;
+  }
+  await expect(authorize()).resolves.toEqual({ authorized: "true" });
+  await expect(authorize({ caller: "other.yml" })).rejects.toThrow("trusted Release Checks caller");
+  await expect(authorize({ workflowSha: "b".repeat(40) })).rejects.toThrow(
+    "trusted Release Checks caller",
+  );
+  await expect(authorize({ mergeBase: "b".repeat(40) })).rejects.toThrow("trusted main history");
+});
 
-    expect(plan.liveModels.count).toBe(0);
-    expect(plan.liveModels.omitted).toHaveLength(10);
-    expect(plan.liveModels.omitted[0]?.reason).toBe(
-      "Docker live model matrix disabled by input selection",
-    );
-  });
+it("routes the entire extended-stable plan, including candidate Docker, through stable", () => {
+  for (const phase of ["independent", "candidate"]) {
+    expect(
+      createReleaseCheckSelection({
+        phase,
+        releaseProfile: "beta",
+        targetContextRef: "refs/heads/extended-stable/2026.12.33",
+      }),
+    ).toEqual(createReleaseCheckSelection({ phase, releaseProfile: "stable" }));
+  }
 });

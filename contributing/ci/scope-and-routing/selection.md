@@ -362,8 +362,7 @@ exception to hourly main coverage, not a new hourly install proof.
 `test/scripts/ci-workflow-planning.capacity.test.ts` checks proof-tier selection for PR,
 main-push, ordinary manual, and PR-fallback events. The Docker scheduler guard in
 `test/scripts/ci-workflow-guards.test.ts`
-asserts that the selected `docker_seed_lanes` inventory reaches
-`pnpm test:docker:all` through `OPENCLAW_DOCKER_ALL_LANES`, and its release-child
+checks that the selected package and upgrade inputs reach QA Lab, and its release-child
 guard verifies that `normal_ci` dispatches `ci.yml` against the exact target.
 `test/scripts/ci-workflow-evidence.test.ts` owns QA protocol, evidence-reader,
 and maturity handoff checks. Fast CI-routing and cache warming include these guards and four planning

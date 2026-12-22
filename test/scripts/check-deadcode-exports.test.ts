@@ -350,7 +350,7 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
     );
     const remaining = compile(withoutConsumer, file);
     expect(remaining).not.toContain("resolvePluginPrereleaseExtensionRuntimes");
-    expect(remaining).toContain("planner.assertPluginPrereleaseTestPlanComplete");
+    expect(remaining).toContain("planner.createPluginPrereleaseTestPlan");
     expect(
       compile(
         replaceFixture(source, 'targetPlanPath("plugin-prerelease-test-plan")', '"other"'),

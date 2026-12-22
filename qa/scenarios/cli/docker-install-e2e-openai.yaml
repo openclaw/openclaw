@@ -1,0 +1,23 @@
+title: Docker installer with live OpenAI
+
+scenario:
+  id: docker-install-e2e-openai
+  surface: cli
+  category: cli.cli-setup
+  coverage:
+    secondary:
+      - cli.installer-scripts
+      - cli.package-manager-installs
+      - agent-runtime.hosted-provider-turns
+  objective: Verify the public installer produces an install that completes real OpenAI agent turns.
+  successCriteria:
+    - The installer script installs the selected release.
+    - Agent turns complete with live OpenAI credentials.
+  docsRefs:
+    - docs/install/installer.md
+  codeRefs:
+    - scripts/test-install-sh-e2e-docker.sh
+    - scripts/docker/install-sh-e2e/run.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

@@ -28,6 +28,3 @@ scenario:
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs exact-candidate hosted-package and dedicated-prefix source-checkout installer proofs in clean Docker containers.
     timeoutMs: 1800000
-    args:
-      - --lane
-      - cli-installer-distribution

@@ -1,0 +1,29 @@
+title: Native live plugins L-N
+
+scenario:
+  id: native-live-extensions-l-n
+  surface: hosted-providers
+  category: hosted-providers.hosted-llm-providers
+  coverage:
+    secondary:
+      - hosted-providers.tool-call-and-streaming-compatibility
+      - hosted-providers.hosted-text-completion
+  objective: Verify the plugins L-N against the real services they integrate with.
+  successCriteria:
+    - Each live plugin file with credentials completes against the real service.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - extensions/levanto/registration.live.test.ts
+    - extensions/llama-cpp/src/external-server/llama-server.live.test.ts
+    - extensions/memory-lancedb/memory-lancedb.live.test.ts
+    - extensions/meta/meta.live.test.ts
+    - extensions/microsoft/microsoft.live.test.ts
+    - extensions/mistral/mistral.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 1800000
+    config:
+      liveRunner: native

@@ -1,0 +1,23 @@
+title: Docker live ACP bind
+
+scenario:
+  id: live-acp-bind-docker
+  surface: app-sdk
+  category: app-sdk.compatibility
+  coverage:
+    secondary:
+      - app-sdk.acp-acpx-harness-sessions
+  objective: Verify ACP agents bind to conversations with real credentials.
+  successCriteria:
+    - Every selected ACP agent binds and replies.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-acp-bind-docker.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 2700000
+    config:
+      liveRunner: docker
+      script: scripts/test-live-acp-bind-docker.sh

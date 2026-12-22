@@ -1,0 +1,30 @@
+title: Native live infra
+
+scenario:
+  id: native-live-src-infra
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+  objective: Verify session wake turns, push service reachability and update runtime checks against live services.
+  successCriteria:
+    - A session event wakes the agent and completes a real turn.
+    - The configured external services are reachable.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - src/cli/update-cli/update-command-node-runtime.live.test.ts
+    - src/commands/doctor-config-preflight.legacy-driver.live.test.ts
+    - src/infra/push-apns-http2.live.test.ts
+    - src/infra/session-event-wake.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 2700000
+    config:
+      liveRunner: native
+      env:
+        OPENCLAW_LIVE_APNS_REACHABILITY: "1"
+        OPENCLAW_LIVE_SESSION_EVENT_WAKE: "1"

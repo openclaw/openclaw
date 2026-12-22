@@ -1,0 +1,26 @@
+title: Native live media music Google
+
+scenario:
+  id: native-live-extensions-media-music-google
+  surface: media
+  category: media.media-generation
+  coverage:
+    secondary:
+      - media.music-generation-tool-invocation
+      - media.music-generation-provider-controls
+  objective: Verify the selected provider generates real music.
+  successCriteria:
+    - The selected provider returns generated audio when credentials are available.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - extensions/music-generation-providers.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 1800000
+    config:
+      liveRunner: media
+      env:
+        OPENCLAW_LIVE_MUSIC_GENERATION_PROVIDERS: google

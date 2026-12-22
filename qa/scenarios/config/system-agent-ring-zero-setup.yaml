@@ -32,6 +32,4 @@ scenario:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs the packaged inference-gate and typed-operation Docker lane, with separate assertions for openclaw.setup and agents.create; interactive channel coverage remains secondary.
-    args:
-      - --lane
-      - system-agent-first-run
+    dockerLane: system-agent-first-run

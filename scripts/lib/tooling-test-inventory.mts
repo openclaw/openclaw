@@ -75,8 +75,12 @@ export const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
   [".github/workflows/docs-agent.yml", ["docs-agent-workflow"]],
   ["scripts/generate-ci-git-owner.mts", ["ci-git-owner"]],
   [
-    ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+    ".github/workflows/openclaw-qa-docker-suites.yml",
     [packageAcceptance, workflowGuards, "release-workflow-matrix-plan", installDocker],
+  ],
+  [
+    ".github/workflows/openclaw-qa-live-suites.yml",
+    [packageAcceptance, "release-no-push-workflow", "release-workflow-matrix-plan"],
   ],
   [
     ".github/workflows/plugin-clawhub-release.yml",
@@ -827,7 +831,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
         "gateway-network|npm-onboard-channel-agent|doctor-install-switch|",
         "update-channel-switch|skill-install|upgrade-survivor|",
         "update-corrupt-plugin|release-(?:plugin-marketplace|typed-onboarding|",
-        "upgrade-user-journey|user-journey)|plugin-binding-command-escape)-docker",
+        "upgrade-user-journey|user-journey))-docker",
         "\\.sh$",
       ].join(""),
       "u",
@@ -853,10 +857,6 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [/^scripts\/e2e\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild, dockerE2e]],
-  [
-    /^scripts\/e2e\/plugin-binding-command-escape\.Dockerfile$/u,
-    [dockerDigests, dockerBuild, dockerE2e],
-  ],
   [
     new RegExp(
       [

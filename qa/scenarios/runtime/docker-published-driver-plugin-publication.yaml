@@ -1,0 +1,23 @@
+title: Published updater plugin publication
+
+scenario:
+  id: docker-published-driver-plugin-publication
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.plugin-convergence
+      - cli.update-status-and-rpc
+  objective: Verify a refused plugin channel write fails its update without damaging a managed configuration link.
+  successCriteria:
+    - The first update succeeds and the Gateway serves the updated core.
+    - The refused channel write fails its update, and the configuration stays linked and unchanged.
+    - A later update succeeds and history stays readable.
+  docsRefs:
+    - docs/ci/scope-and-routing/selection.md
+  codeRefs:
+    - scripts/e2e/published-driver-update-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/published-driver-plugin-publication.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

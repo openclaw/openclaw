@@ -1,0 +1,32 @@
+title: Native live gateway profiles Anthropic smoke
+
+scenario:
+  id: native-live-src-gateway-profiles-anthropic-smoke
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+      - agent-runtime.hosted-tool-use
+  objective: Verify a real Gateway completes agent turns and tool probes with the selected provider models.
+  successCriteria:
+    - The Gateway completes a turn for every selected model that has credentials.
+    - Tool probes return the expected evidence through the Gateway.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - src/gateway/gateway-models.profiles.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 2700000
+    config:
+      liveRunner: native
+      shard: native-live-src-gateway-profiles
+      env:
+        OPENCLAW_LIVE_GATEWAY_SETUP_TIMEOUT_MS: "300000"
+        OPENCLAW_LIVE_GATEWAY_PROVIDERS: anthropic
+        OPENCLAW_LIVE_GATEWAY_MODELS: anthropic/claude-sonnet-4-6,anthropic/claude-haiku-4-5
+        OPENCLAW_LIVE_GATEWAY_SMOKE: "1"
+        OPENCLAW_LIVE_GATEWAY_MAX_MODELS: "2"

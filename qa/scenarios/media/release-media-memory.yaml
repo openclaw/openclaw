@@ -1,0 +1,24 @@
+title: Release media and memory
+
+scenario:
+  id: release-media-memory
+  surface: media
+  category: media.media-generation
+  coverage:
+    secondary:
+      - media.generated-image-persistence-and-delivery
+      - media.image-summary-image-understanding
+      - session-memory.memory-backend-storage
+  objective: Verify a packaged install can describe and generate images and search indexed memory.
+  successCriteria:
+    - Image describe and generate commands return results from the mock provider.
+    - Memory indexing makes a marker searchable, and it is still found on the second search.
+  docsRefs:
+    - docs/tools/media-overview.md
+  codeRefs:
+    - scripts/e2e/release-media-memory-docker.sh
+    - scripts/e2e/lib/release-media-memory/scenario.sh
+    - scripts/e2e/lib/release-scenarios/assertions.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

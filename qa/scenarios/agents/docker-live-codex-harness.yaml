@@ -1,0 +1,22 @@
+title: Docker live Codex harness
+
+scenario:
+  id: docker-live-codex-harness
+  surface: agent-runtime
+  category: agent-runtime.external-runtimes-and-subagents
+  coverage:
+    secondary:
+      - agent-runtime.external-harness-selection-planning
+      - agent-runtime.tool-codex-native-workspace-read
+  objective: Verify Gateway turns run through the real Codex app server.
+  successCriteria:
+    - The Gateway completes real Codex turns with API-key authentication.
+    - The enabled harness probes complete on the same session.
+  docsRefs:
+    - docs/plugins/codex-harness.md
+  codeRefs:
+    - scripts/test-live-codex-harness-docker.sh
+    - src/gateway/gateway-codex-harness.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

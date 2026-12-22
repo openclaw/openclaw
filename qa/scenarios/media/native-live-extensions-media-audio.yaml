@@ -1,0 +1,27 @@
+title: Native live media audio plugins
+
+scenario:
+  id: native-live-extensions-media-audio
+  surface: media
+  category: media.text-to-speech-delivery
+  coverage:
+    secondary:
+      - media.tts
+  objective: Verify speech providers synthesize real audio.
+  successCriteria:
+    - Each speech provider with credentials returns generated audio.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - extensions/minimax/minimax.live.test.ts
+    - extensions/openai/openai-tts.live.test.ts
+    - extensions/tts-local-cli/speech-provider.live.test.ts
+    - extensions/volcengine/tts.live.test.ts
+    - extensions/vydra/vydra.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 1800000
+    config:
+      liveRunner: media

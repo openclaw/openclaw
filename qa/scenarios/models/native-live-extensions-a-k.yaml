@@ -1,0 +1,31 @@
+title: Native live plugins A-K
+
+scenario:
+  id: native-live-extensions-a-k
+  surface: hosted-providers
+  category: hosted-providers.hosted-llm-providers
+  coverage:
+    secondary:
+      - hosted-providers.tool-call-and-streaming-compatibility
+      - hosted-providers.hosted-text-completion
+  objective: Verify the plugins A-K against the real services they integrate with.
+  successCriteria:
+    - Each live plugin file with credentials completes against the real service.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - extensions/abliteration/abliteration.live.test.ts
+    - extensions/agentsapi/agentsapi-harness.live.test.ts
+    - extensions/anthropic/cli-output.compaction.live.test.ts
+    - extensions/apple-fm/apple-fm.live.test.ts
+    - extensions/azure-speech/azure-speech.live.test.ts
+    - extensions/baseten/baseten.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 1800000
+    config:
+      liveRunner: media
+      env:
+        OPENCLAW_LIVE_ANTHROPIC_COMPACTION: "1"

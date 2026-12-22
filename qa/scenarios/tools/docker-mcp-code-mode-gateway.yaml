@@ -1,0 +1,22 @@
+title: Docker MCP code mode
+
+scenario:
+  id: docker-mcp-code-mode-gateway
+  surface: plugins
+  category: plugins.provider-and-tool-plugins
+  coverage:
+    secondary:
+      - plugins.tool-plugin-mcp-tools
+      - app-sdk.mcp-client-registry-transport-oauth-apps
+  objective: Verify a Gateway turn in code mode calls an MCP server through generated API files with a mock provider.
+  successCriteria:
+    - The deterministic provider turn completes in code mode.
+    - The turn reaches the MCP tool through its generated API file.
+  docsRefs:
+    - docs/tools/code-mode.md
+  codeRefs:
+    - scripts/e2e/mcp-code-mode-gateway-docker.sh
+    - scripts/e2e/lib/mcp-code-mode/scenario.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

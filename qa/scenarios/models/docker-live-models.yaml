@@ -1,0 +1,22 @@
+title: Docker live model profiles
+
+scenario:
+  id: docker-live-models
+  surface: models
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+      - agent-runtime.hosted-tool-use
+  objective: Verify real provider credentials complete model turns from the containerized live test runner.
+  successCriteria:
+    - The selected models complete against their real providers with profile credentials.
+    - Responses requests that carry tools produce a tool call.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-models-docker.sh
+    - src/agents/models.profiles.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

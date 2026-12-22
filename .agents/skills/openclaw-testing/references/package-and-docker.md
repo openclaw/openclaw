@@ -48,14 +48,12 @@ built output. Remove temporary probe config and verify cleanup.
 For new or changed Docker lanes, use
 [`$openclaw-docker-e2e-authoring`](../../openclaw-docker-e2e-authoring/SKILL.md).
 
-Prefer the prepared GitHub workflow for Docker/release proof. Select
-`docker_lanes` in `openclaw-live-and-e2e-checks-reusable.yml` and disable unrelated
-live, repository E2E, and release-path suites where the selected lane permits.
-For model selection, use `live_models_only=true` plus a specific
-`live_model_providers` allowlist; verify logs show the selected providers/models.
-For native live shards, `node scripts/test-live-shard.mjs <shard> --list` shows
-exact files. Read workflow inputs for current shard names instead of maintaining
-a separate catalog here.
+Prefer GitHub workflows for Docker and release proof: `docker_lanes` on
+`openclaw-qa-docker-suites.yml` for Docker lanes, and the `scenarios` input on
+`openclaw-qa-live-suites.yml` for live, repository E2E and OpenShell scenarios,
+such as `live-models-openai-docker`. Check that logs show the expected providers
+and models. `node scripts/test-live-shard.mjs <shard> --list` lists a native
+shard's files.
 
 Inspect the scheduler before allocating expensive proof:
 
@@ -94,11 +92,7 @@ The rerun helper prints targeted combined and per-lane workflow commands. Review
 and run the smallest command covering the failure. It repacks the exact artifact
 target SHA; a default-branch workflow definition is a separate identity.
 `OPENCLAW_DOCKER_E2E_WORKFLOW_REF` explicitly selects another trusted definition.
-An explicit target override drops image reuse unless artifacts prove the image
-belongs to that SHA.
-
-Prepared GHCR images permit `shared_image_policy=existing-only` only with their
-explicit image refs. Runner-local artifact images are rebuilt on a fresh rerun.
+Candidate images are rebuilt on a fresh rerun.
 Do not disable build/preflight against arbitrary images to make a command pass.
 A local `rerunCommand` is a starting point when local Docker is explicitly
 requested or GitHub is unusable; it still requires the selected package and

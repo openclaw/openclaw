@@ -1,0 +1,24 @@
+title: Docker release update survivor
+
+scenario:
+  id: release-update-survivor
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.managed-gateway-restart
+      - cli.update-status-and-rpc
+      - cli.config-migration
+  objective: Verify a release update keeps agent data readable by the previous build until it commits.
+  successCriteria:
+    - The previous build can read and write the same agent store after an additive migration.
+    - A crashed candidate leaves the live agent file in place.
+    - The Gateway returns on its recorded route after the update.
+  docsRefs:
+    - docs/install/updating/implementation-background.md
+  codeRefs:
+    - scripts/e2e/upgrade-survivor-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/release-update.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

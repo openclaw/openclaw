@@ -86,7 +86,8 @@ on:
           - install-smoke
           - cross-os
           - windows-node
-          - live-e2e
+          - qa-suites
+          - qa-docker
           - package
           - qualified-package
           - qa
@@ -101,8 +102,8 @@ on:
           - all
           - independent
           - candidate
-      live_suite_filter:
-        description: Optional exact live/E2E suite id, or comma-separated QA live lane ids (qa-live-matrix, qa-live-buzz, qa-live-telegram, qa-live-discord, qa-live-whatsapp, qa-live-slack); blank runs all selected live suites
+      scenario_filter:
+        description: Optional comma-separated QA Lab scenario ids for qa-suites (live-cache checks prompt-cache reuse), or QA live lane ids for qa-live (qa-live-matrix, qa-live-buzz, qa-live-telegram, qa-live-discord, qa-live-whatsapp, qa-live-slack); blank runs every selected scenario
         required: false
         default: ""
         type: string
@@ -182,8 +183,8 @@ jobs:
       skip_package_telegram_e2e: ${{ steps.inputs.outputs.skip_package_telegram_e2e }}
       trusted_qa_tooling_eligible: ${{ steps.trusted_qa_tooling.outputs.eligible }}
       rerun_group: ${{ steps.inputs.outputs.rerun_group }}
-      live_suite_filter: ${{ steps.inputs.outputs.live_suite_filter }}
-      repo_live_suite_filter: ${{ steps.inputs.outputs.repo_live_suite_filter }}
+      scenario_filter: ${{ steps.inputs.outputs.scenario_filter }}
+      suite_scenarios: ${{ steps.inputs.outputs.suite_scenarios }}
       cross_os_suite_filter: ${{ steps.inputs.outputs.cross_os_suite_filter }}
       qa_live_matrix_enabled: ${{ steps.inputs.outputs.qa_live_matrix_enabled }}
       qa_live_buzz_enabled: ${{ steps.inputs.outputs.qa_live_buzz_enabled }}
@@ -199,9 +200,10 @@ jobs:
       codex_plugin_spec: ${{ steps.inputs.outputs.codex_plugin_spec }}
       cross_os_scheduled: ${{ steps.inputs.outputs.cross_os_scheduled }}
       windows_node_scheduled: ${{ steps.inputs.outputs.windows_node_scheduled }}
-      live_e2e_scheduled: ${{ steps.inputs.outputs.live_e2e_scheduled }}
+      qa_suites_scheduled: ${{ steps.inputs.outputs.qa_suites_scheduled }}
       package_acceptance_scheduled: ${{ steps.inputs.outputs.package_acceptance_scheduled }}
       qa_parity_scheduled: ${{ steps.inputs.outputs.qa_parity_scheduled }}
+      qa_profile: ${{ steps.inputs.outputs.qa_profile }}
     steps:
       - name: Report release runner routing
         if: vars.OPENCLAW_CI_RUNNER_BACKEND == 'github'
@@ -390,13 +392,14 @@ jobs:
           RELEASE_MODE_INPUT: ${{ inputs.mode }}
           RELEASE_PHASE_INPUT: ${{ inputs.phase }}
           RELEASE_PROFILE_INPUT: ${{ inputs.release_profile }}
+          RELEASE_TARGET_CONTEXT_REF: ${{ inputs.target_context_ref || inputs.ref }}
           RELEASE_RUN_RELEASE_SOAK_INPUT: ${{ inputs.run_release_soak }}
           RELEASE_FAIL_FAST_INPUT: ${{ inputs.fail_fast }}
           RELEASE_RUN_MATURITY_SCORECARD_INPUT: ${{ inputs.run_maturity_scorecard }}
           RELEASE_ALLOW_UNRELEASED_CHANGELOG_INPUT: ${{ inputs.allow_unreleased_changelog }}
           RELEASE_SKIP_PACKAGE_TELEGRAM_E2E_INPUT: ${{ inputs.skip_package_telegram_e2e }}
           RELEASE_RERUN_GROUP_INPUT: ${{ inputs.rerun_group }}
-          RELEASE_LIVE_SUITE_FILTER_INPUT: ${{ inputs.live_suite_filter }}
+          RELEASE_SCENARIO_FILTER_INPUT: ${{ inputs.scenario_filter }}
           RELEASE_CROSS_OS_SUITE_FILTER_INPUT: ${{ inputs.cross_os_suite_filter }}
           RELEASE_QA_DISCORD_LIVE_CI_ENABLED: ${{ vars.OPENCLAW_RELEASE_QA_DISCORD_LIVE_CI_ENABLED || 'false' }}
           RELEASE_QA_WHATSAPP_LIVE_CI_ENABLED: ${{ vars.OPENCLAW_RELEASE_QA_WHATSAPP_LIVE_CI_ENABLED || 'false' }}
@@ -493,9 +496,6 @@ jobs:
               exit 1
               ;;
           esac
-          if [[ "$release_profile" == "stable" || "$release_profile" == "full" ]]; then
-            run_release_soak=true
-          fi
           allow_unreleased_changelog="$(printf '%s' "$RELEASE_ALLOW_UNRELEASED_CHANGELOG_INPUT" | tr '[:upper:]' '[:lower:]')"
           if [[ "$RELEASE_REF_INPUT" == "main" || "$RELEASE_REF_INPUT" == "refs/heads/main" ]]; then
             allow_unreleased_changelog=true
@@ -507,21 +507,6 @@ jobs:
             allow_unreleased_changelog=false
           fi
           skip_package_telegram_e2e="$(printf '%s' "$RELEASE_SKIP_PACKAGE_TELEGRAM_E2E_INPUT" | tr '[:upper:]' '[:lower:]')"
-          if [[ "$skip_package_telegram_e2e" != "true" && "$skip_package_telegram_e2e" != "1" && "$skip_package_telegram_e2e" != "yes" ]]; then
-            skip_package_telegram_e2e=false
-          else
-            skip_package_telegram_e2e=true
-          fi
-          if [[ "$skip_package_telegram_e2e" == "true" && "$release_profile" != "beta" ]]; then
-            echo "skip_package_telegram_e2e is allowed only for release_profile=beta." >&2
-            exit 1
-          fi
-          # Advisory Telegram confidence must not delay the bounded beta gate.
-          # Soak and explicit package reruns keep their existing Telegram selection.
-          if [[ "$release_profile" == "beta" && "$run_release_soak" == "false" &&
-                "$RELEASE_RERUN_GROUP_INPUT" == "all" ]]; then
-            skip_package_telegram_e2e=true
-          fi
           codex_plugin_spec="$RELEASE_CODEX_PLUGIN_SPEC_INPUT"
           if [[ -z "${codex_plugin_spec// }" && "$release_package_spec" =~ ^openclaw@(.+)$ ]]; then
             codex_plugin_spec="npm:@openclaw/codex@${BASH_REMATCH[1]}"
@@ -529,15 +514,15 @@ jobs:
           source "$RELEASE_FILTER_VALIDATOR"
           validate_release_suite_filters \
             "$RELEASE_RERUN_GROUP_INPUT" \
-            "$RELEASE_LIVE_SUITE_FILTER_INPUT" \
+            "$RELEASE_SCENARIO_FILTER_INPUT" \
             "$RELEASE_CROSS_OS_SUITE_FILTER_INPUT" \
             release-checks
-          live_suite_filter="$RELEASE_FILTER_LIVE_SUITE_FILTER"
+          scenario_filter="$RELEASE_FILTER_SCENARIO_FILTER"
           cross_os_suite_filter="$RELEASE_FILTER_CROSS_OS_SUITE_FILTER"
 
           qa_filter_seen="$RELEASE_FILTER_QA_FILTER_SEEN"
-          filter="$live_suite_filter"
-          repo_live_suite_filter="$RELEASE_FILTER_REPO_LIVE_SUITE_FILTER"
+          filter="$scenario_filter"
+          suite_scenarios="$RELEASE_FILTER_SUITE_SCENARIOS"
           if [[ -n "$filter" ]]; then
             matrix_selected=false
             buzz_selected=false
@@ -603,8 +588,8 @@ jobs:
             done
 
             if [[ "${#disabled_required_lanes[@]}" -gt 0 ]]; then
-              echo "live_suite_filter explicitly requested disabled QA live lane(s): ${disabled_required_lanes[*]}" >&2
-              echo "Enable the matching OPENCLAW_RELEASE_QA_*_LIVE_CI_ENABLED repo variable or remove the lane from live_suite_filter." >&2
+              echo "scenario_filter explicitly requested disabled QA live lane(s): ${disabled_required_lanes[*]}" >&2
+              echo "Enable the matching OPENCLAW_RELEASE_QA_*_LIVE_CI_ENABLED repo variable or remove the lane from scenario_filter." >&2
               exit 1
             fi
 
@@ -621,14 +606,15 @@ jobs:
           while IFS='=' read -r key value; do
             printf -v "$key" '%s' "$value"
           done < <(RUN_RELEASE_SOAK="$run_release_soak" QA_FILTER_SEEN="$qa_filter_seen" \
-            REPO_LIVE_SUITE_FILTER="$repo_live_suite_filter" node --input-type=module <<'NODE'
+            RELEASE_PROFILE="$release_profile" node --input-type=module <<'NODE'
           import { createReleaseCheckSelection } from './workflow/scripts/plan-release-workflow-matrix.mjs';
           const selection = createReleaseCheckSelection({
             phase: process.env.RELEASE_PHASE_INPUT,
             rerunGroup: process.env.RELEASE_RERUN_GROUP_INPUT,
             runReleaseSoak: process.env.RUN_RELEASE_SOAK,
             qaFilterSeen: process.env.QA_FILTER_SEEN,
-            repoLiveSuiteFilter: process.env.REPO_LIVE_SUITE_FILTER,
+            releaseProfile: process.env.RELEASE_PROFILE,
+            targetContextRef: process.env.RELEASE_TARGET_CONTEXT_REF,
           });
           for (const [key, value] of Object.entries(selection)) {
             console.log(`${key}=${value}`);
@@ -637,6 +623,21 @@ jobs:
           )
           # Process substitution does not propagate the selector's failure to the loop.
           wait "$!"
+          if [[ "$skip_package_telegram_e2e" != "true" && "$skip_package_telegram_e2e" != "1" && "$skip_package_telegram_e2e" != "yes" ]]; then
+            skip_package_telegram_e2e=false
+          else
+            skip_package_telegram_e2e=true
+          fi
+          if [[ "$skip_package_telegram_e2e" == "true" && "$release_profile" != "beta" ]]; then
+            echo "skip_package_telegram_e2e is allowed only for release_profile=beta." >&2
+            exit 1
+          fi
+          # Advisory Telegram confidence must not delay the bounded beta gate.
+          # Soak and explicit package reruns keep their existing Telegram selection.
+          if [[ "$release_profile" == "beta" && "$run_release_soak" == "false" &&
+                "$RELEASE_RERUN_GROUP_INPUT" == "all" ]]; then
+            skip_package_telegram_e2e=true
+          fi
           if [[ "$phase" == "candidate" ]]; then run_maturity_scorecard=false; fi
           if [[ "$phase" == "candidate" && -z "$candidate_artifact_json" ]]; then
             candidate_artifact_required=false
@@ -674,8 +675,8 @@ jobs:
             printf 'allow_unreleased_changelog=%s\n' "$allow_unreleased_changelog"
             printf 'skip_package_telegram_e2e=%s\n' "$skip_package_telegram_e2e"
             printf 'rerun_group=%s\n' "$RELEASE_RERUN_GROUP_INPUT"
-            printf 'live_suite_filter=%s\n' "$live_suite_filter"
-            printf 'repo_live_suite_filter=%s\n' "$repo_live_suite_filter"
+            printf 'scenario_filter=%s\n' "$scenario_filter"
+            printf 'suite_scenarios=%s\n' "$suite_scenarios"
             printf 'cross_os_suite_filter=%s\n' "$cross_os_suite_filter"
             printf 'qa_live_matrix_enabled=%s\n' "$qa_live_matrix_enabled"
             printf 'qa_live_buzz_enabled=%s\n' "$qa_live_buzz_enabled"
@@ -691,10 +692,11 @@ jobs:
             printf 'codex_plugin_spec=%s\n' "$codex_plugin_spec"
             printf 'cross_os_scheduled=%s\n' "$cross_os_scheduled"
             printf 'windows_node_scheduled=%s\n' "$windows_node_scheduled"
-            printf 'live_e2e_scheduled=%s\n' "$live_e2e_scheduled"
+            printf 'qa_suites_scheduled=%s\n' "$qa_suites_scheduled"
             printf 'package_acceptance_scheduled=%s\n' "$package_acceptance_scheduled"
             printf 'package_acceptance_lanes=%s\n' "$package_acceptance_lanes"
             printf 'qa_parity_scheduled=%s\n' "$qa_parity_scheduled"
+            printf 'qa_profile=%s\n' "$qa_profile"
           } >> "$GITHUB_OUTPUT"
 
       - name: Resolve source checkout upgrade baseline
@@ -746,7 +748,7 @@ jobs:
           ADMISSION_TOOLING_SHA: ${{ github.sha }}
           ADMISSION_WORKFLOW_REF: ${{ github.workflow_ref }}
           ADMISSION_RELEASE_PROFILE: ${{ steps.inputs.outputs.release_profile }}
-          ADMISSION_REPO_LIVE_SUITE_FILTER: ${{ steps.inputs.outputs.repo_live_suite_filter }}
+          ADMISSION_SUITE_SCENARIOS: ${{ steps.inputs.outputs.suite_scenarios }}
         run: |
           set -euo pipefail
           umask 077
@@ -836,7 +838,7 @@ jobs:
           SKIP_PACKAGE_TELEGRAM_E2E: ${{ steps.inputs.outputs.skip_package_telegram_e2e }}
           ALLOW_UNRELEASED_CHANGELOG: ${{ steps.inputs.outputs.allow_unreleased_changelog }}
           RELEASE_RERUN_GROUP: ${{ inputs.rerun_group }}
-          RELEASE_LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}
+          RELEASE_SCENARIO_FILTER: ${{ inputs.scenario_filter }}
           RELEASE_CROSS_OS_SUITE_FILTER: ${{ inputs.cross_os_suite_filter }}
           RELEASE_PACKAGE_SPEC: ${{ steps.inputs.outputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ steps.inputs.outputs.package_acceptance_package_spec }}
@@ -865,8 +867,8 @@ jobs:
             fi
             echo "- Allow Unreleased changelog packaging: \`${ALLOW_UNRELEASED_CHANGELOG}\`"
             echo "- Rerun group: \`${RELEASE_RERUN_GROUP}\`"
-            if [[ -n "${RELEASE_LIVE_SUITE_FILTER// }" ]]; then
-              echo "- Live suite filter: \`${RELEASE_LIVE_SUITE_FILTER}\`"
+            if [[ -n "${RELEASE_SCENARIO_FILTER// }" ]]; then
+              echo "- Scenario filter: \`${RELEASE_SCENARIO_FILTER}\`"
             fi
             if [[ -n "${RELEASE_CROSS_OS_SUITE_FILTER// }" ]]; then
               echo "- Cross-OS suite filter: \`${RELEASE_CROSS_OS_SUITE_FILTER}\`"
@@ -890,7 +892,7 @@ jobs:
             if [[ "$RUN_RELEASE_SOAK" == "true" ]]; then
               echo "- This run will execute blocking release validation plus exhaustive live/Docker soak coverage."
             else
-              echo "- This run will execute blocking release validation. Exhaustive live/Docker soak lanes are skipped unless \`run_release_soak=true\`, \`release_profile=full\`, or \`rerun_group=live-e2e\` is selected."
+              echo "- This run will execute blocking release validation. Exhaustive live/Docker soak lanes are skipped unless \`run_release_soak=true\`, \`release_profile=full\`, or a focused \`rerun_group=qa-suites\` or \`rerun_group=qa-docker\` is selected."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -910,7 +912,7 @@ jobs:
       artifact_name: ${{ steps.artifact.outputs.name || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageArtifactName }}
       artifact_run_attempt: ${{ steps.artifact.outputs.run_attempt || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageArtifactRunAttempt }}
       artifact_run_id: ${{ steps.artifact.outputs.run_id || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageArtifactRunId }}
-      candidate_artifact_json: ${{ needs.resolve_target.outputs.candidate_artifact_json || format('{{"packagePublished":{0},"packageArtifactName":{1},"packageArtifactId":{2},"packageArtifactDigest":{3},"packageArtifactRunId":{4},"packageArtifactRunAttempt":{5},"packageFileName":{6},"packageSourceSha":{7},"packageSha256":{8},"packageVersion":{9}}}', needs.resolve_target.outputs.candidate_published, toJSON(steps.artifact.outputs.name), toJSON(steps.release_package_upload.outputs.artifact-id), toJSON(steps.release_package_upload.outputs.artifact-digest), toJSON(steps.artifact.outputs.run_id), toJSON(steps.artifact.outputs.run_attempt), toJSON(steps.artifact.outputs.file_name), toJSON(steps.package.outputs.source_sha), toJSON(steps.package.outputs.sha256), toJSON(steps.package.outputs.package_version)) }}
+      candidate_artifact_json: ${{ steps.registry_identity.outputs.candidate_artifact_json }}
       package_file_name: ${{ steps.artifact.outputs.file_name || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageFileName }}
       package_sha256: ${{ steps.package.outputs.sha256 || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageSha256 }}
       package_version: ${{ steps.package.outputs.package_version || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageVersion }}
@@ -1251,7 +1253,7 @@ jobs:
           import { appendFileSync, readFileSync } from "node:fs";
           import { compareReleaseVersions, parseReleaseVersion } from "./scripts/lib/release-version.mjs";
           import { isPackageRecoveryScenario, parseUpgradeSurvivorScenarios } from "./scripts/lib/upgrade-survivor-policy.mjs";
-          import { RELEASE_PACKAGE_ACCEPTANCE_LANES } from "./scripts/plan-release-workflow-matrix.mjs";
+          import { createReleaseCheckSelection } from "./scripts/plan-release-workflow-matrix.mjs";
 
           const candidate = parseReleaseVersion(process.env.CANDIDATE_VERSION);
           const workflow = parseReleaseVersion(JSON.parse(readFileSync("package.json", "utf8")).version);
@@ -1302,7 +1304,7 @@ jobs:
             .join(" ");
           const lanes = process.env.PACKAGE_ACCEPTANCE_LANES;
           const sourceUpdate = supportsReleaseUpdate && process.env.RELEASE_PHASE === "candidate" &&
-            lanes === RELEASE_PACKAGE_ACCEPTANCE_LANES &&
+            lanes === createReleaseCheckSelection().package_acceptance_lanes &&
             ref === process.env.CANDIDATE_SOURCE_SHA && ref === process.env.GITHUB_SHA &&
             (!context || context === `release/${candidate.baseVersion}`) &&
             candidate.version === workflow.version;
@@ -1311,47 +1313,42 @@ jobs:
             `package_acceptance_lanes=${sourceUpdate ? `${lanes} release-update-survivor` : lanes}\n`);
           NODE
 
-      - name: Prepare prerelease plugin registry identity
+      - name: Resolve candidate and prerelease plugin registry identity
         id: registry_identity
         env:
-          CANDIDATE_ARTIFACT_JSON: ${{ needs.resolve_target.outputs.candidate_artifact_json }}
+          CANDIDATE_ARTIFACT_JSON: ${{ needs.resolve_target.outputs.candidate_artifact_json || format('{{"packagePublished":{0},"packageArtifactName":{1},"packageArtifactId":{2},"packageArtifactDigest":{3},"packageArtifactRunId":{4},"packageArtifactRunAttempt":{5},"packageFileName":{6},"packageSourceSha":{7},"packageSha256":{8},"packageVersion":{9}}}', needs.resolve_target.outputs.candidate_published, toJSON(steps.artifact.outputs.name), toJSON(steps.release_package_upload.outputs.artifact-id), toJSON(steps.release_package_upload.outputs.artifact-digest), toJSON(steps.artifact.outputs.run_id), toJSON(steps.artifact.outputs.run_attempt), toJSON(steps.artifact.outputs.file_name), toJSON(steps.package.outputs.source_sha), toJSON(steps.package.outputs.sha256), toJSON(steps.package.outputs.package_version)) }}
           GENERATED_ARTIFACT_DIGEST: ${{ steps.prepublish_plugin_registry_upload.outputs.artifact-digest }}
           GENERATED_ARTIFACT_ID: ${{ steps.prepublish_plugin_registry_upload.outputs.artifact-id }}
           GENERATED_MANIFEST_SHA256: ${{ steps.package.outputs.plugin_registry_manifest_sha256 }}
         run: |
           set -euo pipefail
+          candidate="$CANDIDATE_ARTIFACT_JSON"
           if [[ -n "$GENERATED_ARTIFACT_ID" ]]; then
-            jq -cnr \
+            candidate="$(jq -ce \
               --arg digest "$GENERATED_ARTIFACT_DIGEST" \
               --arg id "$GENERATED_ARTIFACT_ID" \
               --arg manifest "$GENERATED_MANIFEST_SHA256" \
               --arg name "docker-e2e-prepublish-plugin-registry-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
               --arg attempt "$GITHUB_RUN_ATTEMPT" \
               --arg run "$GITHUB_RUN_ID" \
-              '{
+              '. + {
                 prepublishPluginRegistryArtifactName: $name,
                 prepublishPluginRegistryArtifactId: $id,
                 prepublishPluginRegistryArtifactDigest: $digest,
                 prepublishPluginRegistryArtifactRunId: $run,
                 prepublishPluginRegistryArtifactRunAttempt: $attempt,
                 prepublishPluginRegistryManifestSha256: $manifest
-              } | "json=\(.)"' >> "$GITHUB_OUTPUT"
-            exit 0
+              }' <<< "$candidate")"
           fi
-          if [[ -n "$CANDIDATE_ARTIFACT_JSON" ]] &&
-            jq -e 'has("prepublishPluginRegistryArtifactId")' \
-              <<< "$CANDIDATE_ARTIFACT_JSON" >/dev/null; then
-            jq -cr '{
-              prepublishPluginRegistryArtifactName,
-              prepublishPluginRegistryArtifactId,
-              prepublishPluginRegistryArtifactDigest,
-              prepublishPluginRegistryArtifactRunId,
-              prepublishPluginRegistryArtifactRunAttempt,
-              prepublishPluginRegistryManifestSha256
-            } | "json=\(.)"' <<< "$CANDIDATE_ARTIFACT_JSON" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "json=" >> "$GITHUB_OUTPUT"
+          registry="$(jq -cr 'if has("prepublishPluginRegistryArtifactId") then {
+            prepublishPluginRegistryArtifactName,
+            prepublishPluginRegistryArtifactId,
+            prepublishPluginRegistryArtifactDigest,
+            prepublishPluginRegistryArtifactRunId,
+            prepublishPluginRegistryArtifactRunAttempt,
+            prepublishPluginRegistryManifestSha256
+          } else "" end' <<< "$candidate")"
+          printf 'candidate_artifact_json=%s\njson=%s\n' "$candidate" "$registry" >> "$GITHUB_OUTPUT"
 
       - name: Download shared release package for Windows-node
         if: needs.resolve_target.outputs.windows_node_scheduled == 'true' && needs.resolve_target.outputs.package_mode == 'artifact'
@@ -1710,28 +1707,22 @@ jobs:
   live_repo_e2e_release_checks:
     name: Run repo/live E2E validation
     needs: [resolve_target]
-    if: needs.resolve_target.outputs.live_e2e_scheduled == 'true'
+    if: needs.resolve_target.outputs.qa_suites_scheduled == 'true'
     permissions:
       actions: read
       contents: read
       packages: read
       pull-requests: read
-    uses: ./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml
+    uses: ./.github/workflows/openclaw-qa-live-suites.yml
     with:
       runner_group: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}
       allow_unreleased_changelog: ${{ needs.resolve_target.outputs.allow_unreleased_changelog == 'true' }}
       ref: ${{ needs.resolve_target.outputs.revision }}
-      include_repo_e2e: true
-      gateway_repo_e2e_use_github_hosted_runners: false
-      include_release_path_suites: false
-      include_openwebui: false
-      include_live_suites: true
+      gateway_use_github_hosted_runners: false
       release_test_profile: ${{ needs.resolve_target.outputs.release_profile }}
-      live_suite_filter: ${{ needs.resolve_target.outputs.repo_live_suite_filter }}
-      shared_image_artifact_namespace: release-live
-      shared_image_policy: no-push-artifact
-    secrets: &live_e2e_release_secrets
+      scenarios: ${{ needs.resolve_target.outputs.suite_scenarios }}
+    secrets:
       ABLITERATION_API_KEY: ${{ secrets.ABLITERATION_API_KEY }}
       AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY }}
       AZURE_SPEECH_REGION: ${{ secrets.AZURE_SPEECH_REGION }}
@@ -1757,7 +1748,6 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       ANTHROPIC_API_KEY_OLD: ${{ secrets.ANTHROPIC_API_KEY_OLD }}
       ANTHROPIC_API_TOKEN: ${{ secrets.ANTHROPIC_API_TOKEN }}
-      FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
       BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
       CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
       CELERIS_API_KEY: ${{ secrets.CELERIS_API_KEY }}
@@ -1817,45 +1807,70 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-    uses: ./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml
+    uses: ./.github/workflows/openclaw-qa-docker-suites.yml
     with:
       runner_group: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}
       allow_unreleased_changelog: ${{ needs.resolve_target.outputs.allow_unreleased_changelog == 'true' }}
       ref: ${{ needs.resolve_target.outputs.revision }}
-      include_repo_e2e: false
       include_release_path_suites: true
       include_openwebui: ${{ needs.resolve_target.outputs.release_profile != 'beta' }}
-      include_live_suites: false
       release_test_profile: ${{ needs.resolve_target.outputs.release_profile }}
-      package_artifact_digest: ${{ needs.prepare_release_package.outputs.artifact_digest }}
-      package_artifact_id: ${{ needs.prepare_release_package.outputs.artifact_id }}
-      package_artifact_name: ${{ needs.prepare_release_package.outputs.artifact_name }}
-      package_artifact_run_attempt: ${{ needs.prepare_release_package.outputs.artifact_run_attempt }}
-      package_artifact_run_id: ${{ needs.prepare_release_package.outputs.artifact_run_id }}
-      package_file_name: ${{ needs.prepare_release_package.outputs.package_file_name }}
-      package_sha256: ${{ needs.prepare_release_package.outputs.package_sha256 }}
-      package_source_sha: ${{ needs.prepare_release_package.outputs.source_sha }}
-      package_version: ${{ needs.prepare_release_package.outputs.package_version }}
       enable_prepublish_plugin_registry: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).packagePublished != true }}
-      prepublish_plugin_registry_artifact_name: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '' }}
-      prepublish_plugin_registry_artifact_id: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactId || '' }}
-      prepublish_plugin_registry_artifact_digest: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactDigest || '' }}
-      prepublish_plugin_registry_artifact_run_id: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactRunId || '' }}
-      prepublish_plugin_registry_artifact_run_attempt: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactRunAttempt || '' }}
-      prepublish_plugin_registry_manifest_sha256: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryManifestSha256 || '' }}
       codex_plugin_spec: ${{ needs.resolve_target.outputs.codex_plugin_spec }}
       published_upgrade_survivor_baseline: ${{ format('openclaw@{0}', needs.prepare_release_package.outputs.upgrade_baseline) }}
       published_upgrade_survivor_baselines: ${{ inputs.qualification_baselines_json != '' && join(fromJSON(inputs.qualification_baselines_json).upgradeSurvivorBaselines, ' ') || '' }}
       shared_image_artifact_namespace: release-docker
-      shared_image_artifact_name: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactName || '' }}
-      shared_image_artifact_id: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactId || '' }}
-      shared_image_artifact_digest: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactDigest || '' }}
-      shared_image_artifact_run_id: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactRunId || '' }}
-      shared_image_artifact_run_attempt: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactRunAttempt || '' }}
-      shared_image_archive_sha256: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArchiveSha256 || '' }}
-      shared_image_policy: no-push-artifact
-    secrets: *live_e2e_release_secrets
+      candidate_artifact_json: ${{ needs.prepare_release_package.outputs.candidate_artifact_json }}
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_API_KEY_OLD: ${{ secrets.ANTHROPIC_API_KEY_OLD }}
+      ANTHROPIC_API_TOKEN: ${{ secrets.ANTHROPIC_API_TOKEN }}
+      FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
+      BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
+      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+      DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      KIE_API_KEY: ${{ secrets.KIE_API_KEY }}
+      KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
+      MODELSTUDIO_API_KEY: ${{ secrets.MODELSTUDIO_API_KEY }}
+      MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+      MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+      MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      OPENCODE_ZEN_API_KEY: ${{ secrets.OPENCODE_ZEN_API_KEY }}
+      OPENCLAW_LIVE_BROWSER_CDP_URL: ${{ secrets.OPENCLAW_LIVE_BROWSER_CDP_URL }}
+      OPENCLAW_LIVE_SETUP_TOKEN: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN }}
+      OPENCLAW_LIVE_SETUP_TOKEN_MODEL: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_MODEL }}
+      OPENCLAW_LIVE_SETUP_TOKEN_PROFILE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_PROFILE }}
+      OPENCLAW_LIVE_SETUP_TOKEN_VALUE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_VALUE }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
+      FAL_KEY: ${{ secrets.FAL_KEY }}
+      RUNWAY_API_KEY: ${{ secrets.RUNWAY_API_KEY }}
+      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+      TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
+      VYDRA_API_KEY: ${{ secrets.VYDRA_API_KEY }}
+      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+      ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+      Z_AI_API_KEY: ${{ secrets.Z_AI_API_KEY }}
+      BYTEPLUS_ACCESS_KEY_ID: ${{ secrets.BYTEPLUS_ACCESS_KEY_ID }}
+      BYTEPLUS_SECRET_ACCESS_KEY: ${{ secrets.BYTEPLUS_SECRET_ACCESS_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      OPENCLAW_CODEX_AUTH_JSON: ${{ secrets.OPENCLAW_CODEX_AUTH_JSON }}
+      OPENCLAW_CODEX_CONFIG_TOML: ${{ secrets.OPENCLAW_CODEX_CONFIG_TOML }}
+      OPENCLAW_CLAUDE_JSON: ${{ secrets.OPENCLAW_CLAUDE_JSON }}
+      OPENCLAW_CLAUDE_CREDENTIALS_JSON: ${{ secrets.OPENCLAW_CLAUDE_CREDENTIALS_JSON }}
+      OPENCLAW_CLAUDE_SETTINGS_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_JSON }}
+      OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON }}
+      OPENCLAW_GEMINI_SETTINGS_JSON: ${{ secrets.OPENCLAW_GEMINI_SETTINGS_JSON }}
+      FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
 
   package_acceptance_release_checks:
     name: Run package acceptance
@@ -1892,7 +1907,6 @@ jobs:
       telegram_mode: ${{ needs.resolve_target.outputs.skip_package_telegram_e2e == 'true' && 'none' || 'mock-openai' }}
       shared_image_artifact_namespace: release-package
       candidate_artifact_json: ${{ needs.resolve_target.outputs.package_acceptance_package_spec == '' && needs.prepare_release_package.outputs.candidate_artifact_json || '' }}
-      shared_image_policy: no-push-artifact
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
@@ -1902,10 +1916,6 @@ jobs:
       FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
       BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
       CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
-      CELERIS_API_KEY: ${{ secrets.CELERIS_API_KEY }}
-      FASTINO_API_KEY: ${{ secrets.FASTINO_API_KEY }}
-      NACE_API_KEY: ${{ secrets.NACE_API_KEY }}
-      PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
       DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
@@ -1933,7 +1943,6 @@ jobs:
       VYDRA_API_KEY: ${{ secrets.VYDRA_API_KEY }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
       ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
-      ZAI_CODING_API_KEY: ${{ secrets.ZAI_CODING_API_KEY }}
       Z_AI_API_KEY: ${{ secrets.Z_AI_API_KEY }}
       BYTEPLUS_ACCESS_KEY_ID: ${{ secrets.BYTEPLUS_ACCESS_KEY_ID }}
       BYTEPLUS_SECRET_ACCESS_KEY: ${{ secrets.BYTEPLUS_SECRET_ACCESS_KEY }}
@@ -1965,6 +1974,22 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENCLAW_QA_CONVEX_SITE_URL: ${{ secrets.OPENCLAW_QA_CONVEX_SITE_URL }}
       OPENCLAW_QA_CONVEX_SECRET_CI: ${{ secrets.OPENCLAW_QA_CONVEX_SECRET_CI }}
+
+  qa_lab_profile_release_checks:
+    name: Run release QA Lab profile
+    needs: [resolve_target]
+    if: needs.resolve_target.outputs.qa_profile != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/qa-profile-evidence.yml
+    with:
+      runner_group: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP }}
+      ref: ${{ needs.resolve_target.outputs.revision }}
+      expected_sha: ${{ needs.resolve_target.outputs.revision }}
+      trusted_ref: ${{ inputs.target_context_ref || inputs.ref }}
+      qa_profile: ${{ needs.resolve_target.outputs.qa_profile }}
+    secrets:
+      OPENAI_API_KEY: ${{ needs.resolve_target.outputs.qa_profile == 'stable' && secrets.OPENAI_API_KEY || '' }}
 
   qa_lab_parity_lane_release_checks:
     name: Run QA Lab parity lane (${{ matrix.lane }})
@@ -3192,6 +3217,7 @@ jobs:
       - live_repo_e2e_release_checks
       - docker_e2e_release_checks
       - package_acceptance_release_checks
+      - qa_lab_profile_release_checks
       - qa_lab_parity_lane_release_checks
       - maturity_scorecard_release_checks
       - qa_lab_parity_report_release_checks
@@ -3326,6 +3352,13 @@ jobs:
           MATURITY_SCORECARD_RELEASE_CHECKS_RESULT: ${{ needs.maturity_scorecard_release_checks.result }}
           QA_LAB_PARITY_REPORT_RELEASE_CHECKS_RESULT: ${{ needs.qa_lab_parity_report_release_checks.result }}
           QA_LAB_RUNTIME_PARITY_RELEASE_CHECKS_RESULT: ${{ needs.qa_lab_runtime_parity_release_checks.result }}
+          QA_PROFILE_EXPECTED: ${{ needs.resolve_target.outputs.qa_profile }}
+          QA_PROFILE_RESULT: ${{ needs.qa_lab_profile_release_checks.result }}
+          QA_PROFILE_ATTESTED: ${{ needs.qa_lab_profile_release_checks.outputs.qa_profile }}
+          QA_PROFILE_TARGET_SHA: ${{ needs.qa_lab_profile_release_checks.outputs.target_sha }}
+          QA_PROFILE_PASSED: ${{ needs.qa_lab_profile_release_checks.outputs.qa_passed }}
+          QA_PROFILE_EXIT_CODE: ${{ needs.qa_lab_profile_release_checks.outputs.qa_exit_code }}
+          QA_PROFILE_ARTIFACT: ${{ needs.qa_lab_profile_release_checks.outputs.artifact_name }}
           RUNTIME_TOOL_COVERAGE_RELEASE_CHECKS_RESULT: ${{ needs.runtime_tool_coverage_release_checks.result }}
           QA_LIVE_RELEASE_CHECKS_RESULT: ${{ needs.qa_live_release_checks.result }}
           QA_LIVE_BUZZ_RELEASE_CHECKS_RESULT: ${{ needs.qa_live_buzz_release_checks.result }}
@@ -3343,6 +3376,15 @@ jobs:
           set -euo pipefail
           failed=0
           release_check_items=("resolve_target=${RESOLVE_TARGET_RESULT}")
+          if [[ -n "${QA_PROFILE_EXPECTED:-}" ]]; then
+            if [[ "$QA_PROFILE_RESULT" != success || "$QA_PROFILE_ATTESTED" != "$QA_PROFILE_EXPECTED" ||
+                  "$QA_PROFILE_TARGET_SHA" != "$RELEASE_CHECK_TARGET_SHA" || "$QA_PROFILE_PASSED" != true ||
+                  "$QA_PROFILE_EXIT_CODE" != 0 ||
+                  "$QA_PROFILE_ARTIFACT" != "qa-profile-evidence-${QA_PROFILE_EXPECTED}-${RELEASE_CHECK_TARGET_SHA}" ]]; then
+              echo "::error::Required QA Lab profile $QA_PROFILE_EXPECTED did not produce passing evidence for $RELEASE_CHECK_TARGET_SHA."
+              failed=1
+            fi
+          fi
           if [[ "$RELEASE_PHASE" != "candidate" ]]; then
             release_check_items+=(
               "install_smoke_release_checks=${INSTALL_SMOKE_RELEASE_CHECKS_RESULT}"
@@ -3513,6 +3555,7 @@ jobs:
       - docker_e2e_release_checks
       - package_acceptance_release_checks
       - maturity_scorecard_release_checks
+      - qa_lab_profile_release_checks
       - qa_lab_parity_lane_release_checks
       - qa_lab_parity_report_release_checks
       - qa_lab_runtime_pair_lane_release_checks

@@ -13,8 +13,10 @@ import {
 import { isRecord } from "./record-shared.mjs";
 
 const CANDIDATE_MANIFEST_FILE = "full-release-candidate.json";
-const CANDIDATE_PRODUCER_WORKFLOW_PATH =
-  ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
+const CANDIDATE_PRODUCER_WORKFLOW_PATHS = new Set([
+  ".github/workflows/prepare-docker-candidate.yml",
+  ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+]);
 const FULL_RELEASE_WORKFLOW_PATHS = new Set([
   ".github/workflows/full-release-validation.yml",
   ".github/workflows/full-release-artifacts.yml",
@@ -381,8 +383,8 @@ function validateCandidateWorkflowRun(run, binding, options = {}) {
     run.run_attempt !== runAttempt ||
     run.head_sha !== binding.producer.workflowSha ||
     run.event !== "workflow_dispatch" ||
-    binding.producer.workflowPath !== CANDIDATE_PRODUCER_WORKFLOW_PATH ||
-    binding.publisher.workflowPath !== CANDIDATE_PRODUCER_WORKFLOW_PATH ||
+    !CANDIDATE_PRODUCER_WORKFLOW_PATHS.has(binding.producer.workflowPath) ||
+    binding.publisher.workflowPath !== binding.producer.workflowPath ||
     !FULL_RELEASE_WORKFLOW_PATHS.has(workflowPath(run.path)) ||
     run.repository?.full_name !== binding.producer.repository ||
     run.head_repository?.full_name !== binding.producer.repository ||

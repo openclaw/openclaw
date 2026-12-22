@@ -580,6 +580,23 @@ describe("qa cli", () => {
     });
   });
 
+  it.each([
+    ["Agent plugin Gateway E2E", "failure=target lacks the script (report-only)", 0],
+    ["Agent plugin Gateway E2E", "failure=setup did not run", 1],
+    ["Gateway E2E 1/4", "failure=target lacks the script (report-only)", 1],
+  ])("gates an explicitly selected skip of %s (%s)", async (name, details, exitCode) => {
+    await writeSuiteSummary({
+      run: { status: "completed" },
+      counts: { total: 2, passed: 1, failed: 0, skipped: 1 },
+      scenarios: [QA_PASSING_SUITE_SCENARIO, { name, details, status: "skip" as const }],
+    });
+    await runSuite({
+      providerMode: "mock-openai",
+      scenarioIds: ["repo-e2e-agent-plugin-gateway", "repo-e2e-gateway-1"],
+    });
+    expect(process.exitCode).toBe(exitCode);
+  });
+
   it("filters QA-channel-pinned scenarios from an implicit Crabline driver profile", async () => {
     await writeJson(suiteEvidencePath, makeQaEvidence());
     await runProfile({
@@ -615,7 +632,7 @@ describe("qa cli", () => {
     {
       options: { profile: "nightly" },
       error:
-        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, beta, all, got "nightly".',
+        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, stable, beta, all, got "nightly".',
     },
   ])("rejects invalid profile selection $options", async ({ options, error }) => {
     await expect(runQaProfileCommand(options)).rejects.toThrow(error);
@@ -679,6 +696,11 @@ describe("qa cli", () => {
     [
       { scenarioIds: ["channel-chat-baseline"], concurrency: 1.5 },
       "--concurrency must be a positive integer",
+    ],
+    [{ dockerCandidateManifestPath: "" }, "requires an absolute manifest path"],
+    [
+      { runner: "multipass", dockerCandidateManifestPath: path.resolve("manifest.json") },
+      "A prepared Docker candidate requires --runner host.",
     ],
     [{ runner: "multipass", preflight: true }, "--preflight requires --runner host."],
     [

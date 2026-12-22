@@ -1112,6 +1112,9 @@ it("carries the actual prepared Docker receipt through aggregate native delegati
           schema: "openclaw.qa-docker-candidate/v1",
           schemaVersion: 1,
           sourceSha: "a".repeat(40),
+          sourceRoot: repoRoot,
+          images: null,
+          execution: null,
           candidate: {
             package: {
               path: path.join(repoRoot, "candidate.tgz"),

@@ -737,7 +737,6 @@ function publicationKnownBudget(record, evidenceReuse, reusedManifest) {
     coveragePolicy: source.coverage.coverage_policy || undefined,
     releasePackageSpec: source.coverage.release_package_spec,
     npmTelegramPackageSpec: source.coverage.npm_telegram_package_spec,
-    liveSuiteFilter: source.coverage.live_suite_filter,
     candidateRequired: process.env.PUBLICATION_CANDIDATE_REQUIRED === "true",
     resolveTargetResult: "success",
     evidenceReuse: evidenceReuse?.requested === true,

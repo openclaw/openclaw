@@ -1,0 +1,23 @@
+title: Docker ClawHub skill install
+
+scenario:
+  id: docker-skill-install
+  surface: cli
+  category: plugins.installing-and-running-plugins
+  coverage:
+    secondary:
+      - plugins.lifecycle-skills
+      - plugins.install-sources
+  objective: Verify a packaged install finds and installs a skill from live ClawHub with its recorded origin intact.
+  successCriteria:
+    - Live ClawHub search returns the requested skill and the install passes current security checks.
+    - Origin metadata and the lockfile record the installed slug and version.
+    - "`openclaw skills info` reports the installed skill from the workspace directory while uploaded archives stay disabled."
+  docsRefs:
+    - docs/cli/skills.md
+  codeRefs:
+    - scripts/e2e/skill-install-docker.sh
+    - scripts/e2e/lib/skills/clawhub-install-proof.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

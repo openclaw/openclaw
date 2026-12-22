@@ -1,0 +1,22 @@
+title: Docker browser CDP snapshot
+
+scenario:
+  id: docker-browser-cdp-snapshot
+  surface: tools
+  category: tools.browser-automation
+  coverage:
+    secondary:
+      - tools.browser-plugin-service
+      - tools.browser-actions
+  objective: Verify the packaged browser service returns a usable page snapshot over CDP.
+  successCriteria:
+    - The Gateway and fixture page become ready in the container.
+    - The snapshot contains every expected page element and stays within its size limit.
+  docsRefs:
+    - docs/tools/browser.md
+  codeRefs:
+    - scripts/e2e/browser-cdp-snapshot-docker.sh
+    - scripts/e2e/lib/browser-cdp-snapshot/assert-snapshot.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

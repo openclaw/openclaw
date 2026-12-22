@@ -1,0 +1,24 @@
+title: Docker update with a corrupt plugin
+
+scenario:
+  id: docker-update-corrupt-plugin
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.plugin-convergence
+      - plugins.dependency-repair
+  objective: Verify a core update completes when a managed external plugin is corrupt and repairs the plugin without changing user choices.
+  successCriteria:
+    - The core update completes while the corrupt plugin target is unavailable and keeps the plugin record, retained payload, and user choices.
+    - A recoverable corrupt plugin is repaired at its recorded source, selector, and version.
+    - Plugin enablement and other user choices are unchanged after repair.
+  docsRefs:
+    - docs/cli/update.md
+    - contributing/help/testing-updates-plugins.md
+  codeRefs:
+    - scripts/e2e/update-corrupt-plugin-docker.sh
+    - scripts/e2e/lib/plugin-update/corrupt-update-scenario.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

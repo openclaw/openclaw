@@ -1,0 +1,30 @@
+title: Docker live Claude CLI prompt cache
+
+scenario:
+  id: live-cli-cache-docker
+  surface: agent-runtime
+  category: agent-runtime.external-runtimes-and-subagents
+  coverage:
+    secondary:
+      - agent-runtime.cli-runtime-aliases
+  objective: Verify the Claude CLI backend completes real turns from a container.
+  successCriteria:
+    - The CLI backend completes its live turns with the selected credential.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-cli-backend-docker.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 2700000
+    config:
+      liveRunner: docker
+      script: scripts/test-live-cli-backend-docker.sh
+      env:
+        OPENCLAW_LIVE_CLI_BACKEND_MODEL: claude-cli/claude-sonnet-4-6
+        OPENCLAW_LIVE_CLI_BACKEND_AUTH: api-key
+        OPENCLAW_LIVE_CLI_BACKEND_CACHE_PROBE: "1"
+        OPENCLAW_LIVE_CLI_BACKEND_DEBUG: "1"
+        OPENCLAW_CLI_BACKEND_LOG_OUTPUT: "1"
+        OPENCLAW_TEST_CONSOLE: "1"

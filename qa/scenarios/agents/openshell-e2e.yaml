@@ -1,0 +1,31 @@
+title: OpenShell sandbox backend
+
+scenario:
+  id: openshell-e2e
+  surface: tools
+  category: tools.sandbox-and-tool-policy
+  coverage:
+    secondary:
+      - tools.sandbox-backends
+  objective: Verify the OpenShell plugin runs agent sandboxes through a real OpenShell gateway.
+  successCriteria:
+    - An owned OpenShell gateway accepts authenticated requests before the suite starts.
+    - The sandbox backend suite passes against that gateway.
+    - Owned processes, containers, networks, and certificates are removed afterwards.
+  docsRefs:
+    - docs/gateway/openshell.md
+  codeRefs:
+    - scripts/e2e/openshell-e2e.sh
+    - extensions/openshell/src/backend.e2e.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs the OpenShell backend suite against the selected candidate on an owned gateway.
+    timeoutMs: 2700000
+    config:
+      liveRunner: openshell
+      script: scripts/e2e/openshell-e2e.sh
+      providerMode: mock-openai
+      env:
+        OPENCLAW_E2E_WORKERS: "1"
+        OPENCLAW_VITEST_MAX_WORKERS: "1"

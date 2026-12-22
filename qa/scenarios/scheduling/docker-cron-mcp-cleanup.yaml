@@ -1,0 +1,23 @@
+title: Docker cron MCP cleanup
+
+scenario:
+  id: docker-cron-mcp-cleanup
+  surface: automation
+  category: automation.cron-jobs
+  coverage:
+    secondary:
+      - automation.isolated-cron-execution
+      - app-sdk.mcp-client-registry-transport-oauth-apps
+      - agent-runtime.session-subagents
+  objective: Verify MCP server processes started by isolated cron and subagent runs exit when those runs finish.
+  successCriteria:
+    - A scheduled run emits started and finished events and finishes successfully.
+    - MCP processes started by the cron and subagent runs are gone afterwards.
+  docsRefs:
+    - docs/automation/cron-jobs.md
+  codeRefs:
+    - scripts/e2e/cron-mcp-cleanup-docker.sh
+    - scripts/e2e/cron-mcp-cleanup-docker-client.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

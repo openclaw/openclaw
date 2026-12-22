@@ -1,0 +1,24 @@
+title: Docker recovery from an older runtime
+
+scenario:
+  id: docker-package-installed-recovery-older-runtime
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.managed-gateway-restart
+      - cli.drift-and-reinstall-recovery
+  objective: Verify an install whose update stopped after package publication recovers when an older runtime is still serving.
+  successCriteria:
+    - Recovery runs against the older serving runtime and settles the interrupted update.
+    - No sensitive helper file remains after recovery.
+  docsRefs:
+    - docs/install/updating.md
+    - contributing/help/testing-updates-plugins.md
+  codeRefs:
+    - scripts/e2e/upgrade-survivor-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/installed-recovery.sh
+    - scripts/e2e/lib/upgrade-survivor/older-runtime-recovery.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

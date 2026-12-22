@@ -1,0 +1,24 @@
+title: Docker config metadata reload
+
+scenario:
+  id: docker-config-reload
+  surface: config
+  category: gateway.gateway-lifecycle
+  coverage:
+    secondary:
+      - gateway.config-reload-lifecycle
+      - gateway.config-reload-hot-reload
+  objective: Verify a supervised Gateway stays available in the same process when hot-reloadable configuration metadata changes.
+  successCriteria:
+    - The Gateway is ready and answers RPC before and after the metadata write.
+    - The reload is logged without a restart-required path or a container restart.
+    - Conflicting legacy exec approvals are retained with a warning that names the file.
+  docsRefs:
+    - docs/gateway/configuration.md
+  codeRefs:
+    - scripts/e2e/config-reload-source-docker.sh
+    - scripts/e2e/lib/config-reload/assert-log.mjs
+    - scripts/e2e/lib/config-reload/exec-approvals-conflict.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

@@ -1,0 +1,23 @@
+title: Docker live Anthropic prompt cache
+
+scenario:
+  id: docker-live-anthropic-cache
+  surface: models
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.reasoning-and-cache-controls
+      - agent-runtime.hosted-provider-turns
+  objective: Verify the packaged Anthropic transport reuses the prompt cache across a real tool conversation.
+  successCriteria:
+    - The real provider completes a two-step tool conversation through the packaged transport.
+    - The conversation keeps its cache breakpoint ahead of trailing runtime context.
+    - Each turn sends exactly one request, with no retry.
+  docsRefs:
+    - docs/providers/anthropic.md
+  codeRefs:
+    - scripts/e2e/anthropic-cache-live-docker.sh
+    - scripts/e2e/anthropic-cache-live.mts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

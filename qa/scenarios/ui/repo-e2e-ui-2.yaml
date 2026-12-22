@@ -1,0 +1,27 @@
+title: Control UI E2E 2/4
+
+scenario:
+  id: repo-e2e-ui-2
+  surface: control-ui
+  category: control-ui.webchat-conversations
+  coverage:
+    secondary:
+      - control-ui.chat-send-lifecycle-webchat
+  objective: Verify shard 2 of 4 of the Control UI browser suite against the selected candidate.
+  successCriteria:
+    - Every Control UI browser test in the shard passes against the prebuilt candidate.
+  docsRefs:
+    - contributing/help/testing/suites.md
+  codeRefs:
+    - test/vitest/vitest.ui-e2e.config.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs one Control UI browser shard with mocked providers.
+    timeoutMs: 4500000
+    config:
+      liveRunner: runtime
+      packageScript: test:ui:e2e
+      providerMode: mock-openai
+      args:
+        - "--shard=2/4"

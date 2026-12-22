@@ -162,7 +162,10 @@ function addQaDockerRuntimeOptions(command: Command, imageDescription: string) {
     );
 }
 
-export function registerQaLabCli(program: Command) {
+export function registerQaLabCli(
+  program: Command,
+  { dockerCandidateManifestPath }: { dockerCandidateManifestPath?: string } = {},
+) {
   const qa = program
     .command("qa")
     .description("Run private QA automation flows and launch the QA debugger");
@@ -338,6 +341,7 @@ export function registerQaLabCli(program: Command) {
           concurrency: opts.concurrency,
           allowFailures: opts.allowFailures,
           ...(opts.failFast ? { failFast: true } : {}),
+          ...(dockerCandidateManifestPath !== undefined ? { dockerCandidateManifestPath } : {}),
           image: opts.image,
           cpus: opts.cpus,
           memory: opts.memory,

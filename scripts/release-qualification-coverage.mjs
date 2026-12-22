@@ -137,7 +137,7 @@ export function resolveQualificationCoverage(policy, inputs) {
     throw new Error("Candidate-owned stable/full qualification cannot skip Package Telegram E2E");
   }
   for (const key of [
-    "live_suite_filter",
+    "scenario_filter",
     "cross_os_suite_filter",
     "release_package_spec",
     "npm_telegram_package_spec",

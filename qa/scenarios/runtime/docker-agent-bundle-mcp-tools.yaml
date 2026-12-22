@@ -23,6 +23,3 @@ scenario:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs the existing agent-bundle-mcp-tools Docker E2E lane for Docker-backed agent tooling coverage.
-    args:
-      - --lane
-      - agent-bundle-mcp-tools

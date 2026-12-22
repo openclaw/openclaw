@@ -1,0 +1,24 @@
+title: Docker dreaming cron migration
+
+scenario:
+  id: docker-dreaming-cron-doctor
+  surface: automation
+  category: automation.cron-jobs
+  coverage:
+    secondary:
+      - automation.cron-rpcs
+      - cli.config-migration
+  objective: Verify an update migrates legacy dreaming schedules without changing other automations.
+  successCriteria:
+    - Doctor runs as the installed updater's child and repairs the legacy dreaming rows.
+    - Unrelated and authored jobs keep their fields, and paused dreaming has no scheduled run.
+    - The Gateway keeps the canonical dreaming job after startup.
+  docsRefs:
+    - docs/concepts/dreaming.md
+    - contributing/help/testing-updates-plugins.md
+  codeRefs:
+    - scripts/e2e/upgrade-survivor-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

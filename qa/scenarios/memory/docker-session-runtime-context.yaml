@@ -1,0 +1,24 @@
+title: Docker session runtime context
+
+scenario:
+  id: docker-session-runtime-context
+  surface: session-memory
+  category: session-memory.context-engine
+  coverage:
+    secondary:
+      - session-memory.runtime-assembly-openclaw-harness
+      - session-memory.context-visibility-no-meta-leak
+  objective: Verify runtime context reaches the model without appearing in the visible transcript.
+  successCriteria:
+    - The visible prompt is preserved and stored as one user message.
+    - The runtime context message stays hidden and is never stored without its user turn.
+    - Cold transcript storage works when the candidate supports it.
+  docsRefs:
+    - docs/concepts/session.md
+  codeRefs:
+    - scripts/e2e/session-runtime-context-docker.sh
+    - scripts/e2e/session-runtime-context-docker-client.ts
+    - scripts/e2e/lib/session-cold-storage/scenario.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

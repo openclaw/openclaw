@@ -64,7 +64,7 @@ const SHELL_TIMEOUT_KILL_GRACE_MS = 10_000;
 const SHELL_POST_FORCE_KILL_WAIT_MS = 1_000;
 const CLEANUP_FAILURE_EXIT_CODE = 2;
 const DEFAULT_TIMINGS_FILE = path.join(ROOT_DIR, ".artifacts/docker-tests/lane-timings.json");
-const DEFAULT_GITHUB_WORKFLOW = "openclaw-live-and-e2e-checks-reusable.yml";
+const DEFAULT_GITHUB_WORKFLOW = "openclaw-qa-docker-suites.yml";
 const CANDIDATE_ENV_KEYS =
   "OPENCLAW_DOCKER_E2E_SELECTED_SHA OPENCLAW_CURRENT_PACKAGE_TGZ OPENCLAW_CURRENT_PACKAGE_VERSION OPENCLAW_CURRENT_PACKAGE_SHA256".split(
     " ",
@@ -164,12 +164,13 @@ const IS_MAIN = (() => {
 
 function dockerAllUsage() {
   return [
-    "Usage: node scripts/test-docker-all.mjs [--lanes=<names>] [--plan-json | --prepare-only=<manifest> | --prepare-plugin-registry]",
+    "Usage: node scripts/test-docker-all.mjs [--lanes=<names>] [--plan-json | --prepare-only=<manifest> | --candidate-manifest=<manifest> | --prepare-plugin-registry]",
     "",
     "Options:",
     "  --lanes=<names>          Select comma-separated lanes instead of the lane-selection env vars.",
     "  --plan-json              Print the resolved Docker E2E plan as JSON and exit.",
     "  --prepare-only=<manifest> Prepare one immutable candidate manifest and exit.",
+    "  --candidate-manifest=<manifest> Describe the supplied candidate and exit; OPENCLAW_DOCKER_ALL_BUILD=1 leaves its images to the run.",
     "  --prepare-plugin-registry Prepare only the selected lanes' plugin registry.",
     "  -h, --help               Show this help.",
     "",
@@ -181,6 +182,7 @@ export function parseDockerAllCliArgs(argv: readonly string[]) {
   const options: {
     help: boolean;
     lanes?: string;
+    candidateManifest?: string;
     planJson: boolean;
     prepareOnly?: string;
     preparePluginRegistry: boolean;
@@ -202,6 +204,11 @@ export function parseDockerAllCliArgs(argv: readonly string[]) {
       if (!options.prepareOnly) {
         throw new Error(`--prepare-only requires a manifest path\n\n${dockerAllUsage()}`);
       }
+    } else if (arg.startsWith("--candidate-manifest=")) {
+      options.candidateManifest = arg.slice("--candidate-manifest=".length);
+      if (!options.candidateManifest) {
+        throw new Error(`--candidate-manifest requires a manifest path\n\n${dockerAllUsage()}`);
+      }
     } else if (arg === "--prepare-plugin-registry") {
       options.preparePluginRegistry = true;
     } else if (arg === "--help" || arg === "-h") {
@@ -211,8 +218,12 @@ export function parseDockerAllCliArgs(argv: readonly string[]) {
     }
   }
   assert(
-    [options.planJson, Boolean(options.prepareOnly), options.preparePluginRegistry].filter(Boolean)
-      .length <= 1,
+    [
+      options.planJson,
+      Boolean(options.prepareOnly),
+      Boolean(options.candidateManifest),
+      options.preparePluginRegistry,
+    ].filter(Boolean).length <= 1,
     "conflicting plan/prep options",
   );
   return options;
@@ -444,10 +455,6 @@ function shellQuote(value: string) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function maybeGhcrImage(value: unknown) {
-  return typeof value === "string" && value.startsWith("ghcr.io/") ? value : "";
-}
-
 export function githubWorkflowRerunCommand(
   laneNames: readonly string[],
   ref: string,
@@ -456,8 +463,6 @@ export function githubWorkflowRerunCommand(
   const workflowRef = env.OPENCLAW_DOCKER_E2E_WORKFLOW_REF || undefined;
   const releasePath = env.OPENCLAW_DOCKER_ALL_PROFILE === RELEASE_PATH_PROFILE;
   const allowUnreleasedChangelog = env.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG === "true";
-  const bareImage = maybeGhcrImage(env.OPENCLAW_DOCKER_E2E_BARE_IMAGE);
-  const functionalImage = maybeGhcrImage(env.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE);
   const fields = [
     "gh workflow run",
     shellQuote(env.OPENCLAW_DOCKER_E2E_WORKFLOW || DEFAULT_GITHUB_WORKFLOW),
@@ -465,17 +470,11 @@ export function githubWorkflowRerunCommand(
     "-f",
     `ref=${shellQuote(ref)}`,
     "-f",
-    "include_repo_e2e=false",
-    "-f",
     `include_release_path_suites=${releasePath ? "true" : "false"}`,
     "-f",
     "include_openwebui=false",
     "-f",
     `docker_lanes=${shellQuote(laneNames.join(" "))}`,
-    "-f",
-    "include_live_suites=false",
-    "-f",
-    "live_models_only=false",
   ];
   if (allowUnreleasedChangelog) {
     fields.push("-f", "allow_unreleased_changelog=true");
@@ -484,15 +483,10 @@ export function githubWorkflowRerunCommand(
     ["published_upgrade_survivor_baseline", env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC],
     ["published_upgrade_survivor_baselines", env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS],
     ["published_upgrade_survivor_scenarios", env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS],
-    ["docker_e2e_bare_image", bareImage],
-    ["docker_e2e_functional_image", functionalImage],
   ]) {
     if (value) {
       fields.push("-f", `${name}=${shellQuote(value)}`);
     }
-  }
-  if (bareImage || functionalImage) {
-    fields.push("-f", "shared_image_policy=existing-only");
   }
   return fields.join(" ");
 }
@@ -697,7 +691,7 @@ function failureIndexPayload(summary: RunSummary, env: NodeJS.ProcessEnv) {
         : undefined,
     generatedAt: new Date().toISOString(),
     lanes,
-    note: "Targeted GitHub reruns repack the exact selected ref and reuse only GHCR-backed shared images when the generated command includes docker_e2e_*_image inputs.",
+    note: "Targeted GitHub reruns repack the exact selected ref and rebuild its shared images.",
     images: summary.images,
     packageArtifactName: env.OPENCLAW_DOCKER_E2E_PACKAGE_ARTIFACT_NAME || undefined,
     ref,
@@ -1361,13 +1355,116 @@ async function prepareDockerCandidate(
   }
   await mkdir(path.dirname(manifestPath), { recursive: true }).catch(recordPublicationFailure);
   try {
-    fs.writeFileSync(
-      manifestPath,
-      `${JSON.stringify({ schema: "openclaw.qa-docker-candidate/v1", schemaVersion: 1, sourceSha, candidate }, null, 2)}\n`,
-    );
+    writeCandidateManifest(manifestPath, { sourceSha, candidate, images: null, execution: null });
   } catch (error) {
     recordPublicationFailure(error);
   }
+}
+
+function writeCandidateManifest(
+  manifestPath: string,
+  fields: { sourceSha: string; candidate: unknown; images: unknown; execution: unknown },
+) {
+  const manifest = {
+    schema: "openclaw.qa-docker-candidate/v1",
+    schemaVersion: 1,
+    sourceRoot: ROOT_DIR,
+    ...fields,
+  };
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+export function immutableImageReference(
+  image: string,
+  inspected: { Id: string; RepoDigests?: string[] | null },
+) {
+  const repository = image.replace(/@.*$/u, "").replace(/:[^/:]*$/u, "");
+  return (
+    inspected.RepoDigests?.find((digest) => digest.startsWith(`${repository}@sha256:`)) ??
+    inspected.Id
+  );
+}
+
+function describeSuppliedCandidate(
+  plan: DockerCandidatePlan,
+  baseEnv: NodeJS.ProcessEnv,
+  lanes: string[],
+  allowUnsupportedLanes: boolean,
+  manifestPath: string,
+) {
+  assert(lanes.length > 0, "--candidate-manifest requires selected lanes");
+  const sourceSha = gitOutput(ROOT_DIR, ["rev-parse", "HEAD"]);
+  assert.equal(
+    baseEnv.OPENCLAW_DOCKER_E2E_SELECTED_SHA,
+    sourceSha,
+    "selected SHA must equal the candidate source checkout",
+  );
+  let candidate = null;
+  if (plan.needs.package) {
+    assert(
+      baseEnv.OPENCLAW_CURRENT_PACKAGE_VERSION && baseEnv.OPENCLAW_CURRENT_PACKAGE_SHA256,
+      "supplied Docker candidate requires its expected package version and SHA-256",
+    );
+    if (plan.needs.prepublishPluginRegistry && !baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR) {
+      const registry = preparePrepublishPluginRegistry(
+        plan,
+        path.dirname(manifestPath),
+        sourceSha,
+        rootPackageVersion(ROOT_DIR),
+      );
+      baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR = registry.dir;
+      baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION = registry.candidateVersion;
+      baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256 = registry.manifestSha256;
+    }
+    validateDockerCandidateEnvironment(baseEnv, plan);
+    candidate = {
+      package: {
+        path: baseEnv.OPENCLAW_CURRENT_PACKAGE_TGZ,
+        name: "openclaw",
+        version: baseEnv.OPENCLAW_CURRENT_PACKAGE_VERSION,
+        sha256: baseEnv.OPENCLAW_CURRENT_PACKAGE_SHA256,
+      },
+      registry: baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR
+        ? {
+            dir: baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR,
+            candidateVersion: baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION,
+            manifestSha256: baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256,
+          }
+        : null,
+    };
+  }
+  const imageReference = (needed: boolean, image: string | undefined) =>
+    needed
+      ? immutableImageReference(
+          image!,
+          JSON.parse(
+            execFileSync("docker", ["image", "inspect", "-f", "{{json .}}", image!], {
+              encoding: "utf8",
+            }),
+          ),
+        )
+      : null;
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  writeCandidateManifest(manifestPath, {
+    sourceSha,
+    candidate,
+    images: parseBool(process.env.OPENCLAW_DOCKER_ALL_BUILD, false)
+      ? null
+      : {
+          bare: imageReference(plan.needs.bareImage, baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE),
+          functional: imageReference(
+            plan.needs.functionalImage,
+            baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
+          ),
+        },
+    execution: {
+      lanes,
+      allowUnsupportedLanes,
+      upgradeBaseline: process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC || null,
+      upgradeBaselines: process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS || null,
+      upgradeScenarios: process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS || null,
+    },
+  });
 }
 
 function e2eImageForLane(
@@ -2133,6 +2230,16 @@ async function main() {
   }
   if (planJson) {
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+    return;
+  }
+  if (cliOptions.candidateManifest) {
+    describeSuppliedCandidate(
+      plan,
+      baseEnv,
+      selectedLaneNames,
+      allowFrozenTargetScenarioOmissions,
+      path.resolve(cliOptions.candidateManifest),
+    );
     return;
   }
   const failures: LaneResult[] = [];

@@ -1,0 +1,23 @@
+title: Docker Codex media path
+
+scenario:
+  id: docker-codex-media-path
+  surface: media
+  category: media.media-understanding
+  coverage:
+    secondary:
+      - media.image-and-pdf-input-routing
+      - media.local-and-remote-media-references
+  objective: Verify an image sent through the Gateway reaches the Codex app server as native image input.
+  successCriteria:
+    - The candidate Codex plugin installs from the prepared registry.
+    - The fixture app server receives the image bytes in the turn start request.
+  docsRefs:
+    - docs/plugins/codex-harness.md
+  codeRefs:
+    - scripts/e2e/codex-media-path-docker.sh
+    - scripts/e2e/lib/codex-media-path/scenario.sh
+    - scripts/e2e/lib/codex-media-path/client.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

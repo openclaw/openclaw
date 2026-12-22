@@ -1,0 +1,29 @@
+title: Native live OpenAI plugin
+
+scenario:
+  id: native-live-extensions-openai
+  surface: hosted-providers
+  category: hosted-providers.hosted-llm-providers
+  coverage:
+    secondary:
+      - hosted-providers.tool-call-and-streaming-compatibility
+      - hosted-providers.hosted-text-completion
+  objective: Verify the OpenAI plugin against its real service.
+  successCriteria:
+    - Each live plugin file with credentials completes against the real service.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - extensions/openai/openai-provider.live.test.ts
+    - extensions/openai/openai.live.test.ts
+    - extensions/openai/realtime-meeting.live.test.ts
+    - extensions/openai/realtime-quicksilver-gateway-bridge.live.test.ts
+    - extensions/openai/realtime-quicksilver.live.test.ts
+    - extensions/openai/realtime-talk-defaults.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 3600000
+    config:
+      liveRunner: native

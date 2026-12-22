@@ -59,6 +59,35 @@ printf '%s\\n' "$CRON_REQUESTER_IMAGE" >"$UNIT_ROOT/owned"
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "names the browser image the same for a tagged and an ID-pinned base",
+  () => {
+    const root = tempDirs.make("cron-requester-identity-");
+    const name = (base: string, id: string) => {
+      const result = runProcess(
+        "/bin/bash",
+        [
+          "-c",
+          'set -eu; source "$ROOT_DIR/scripts/lib/docker-e2e-image.sh"; docker_e2e_cron_requester_image_definition "$1" "$2" "$3"',
+          "bash",
+          base,
+          id,
+          root,
+        ],
+        { ...process.env, ROOT_DIR: process.cwd() },
+        10_000,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(path.join(root, "Dockerfile"), "utf8")).toContain(`FROM ${base}\n`);
+      return result.stdout.trim();
+    };
+    const id = `sha256:${"a".repeat(64)}`;
+    const tagged = name("openclaw-docker-e2e-functional:candidate", id);
+    expect(name(id, id)).toBe(tagged);
+    expect(name(id, `sha256:${"b".repeat(64)}`)).not.toBe(tagged);
+  },
+);
+
 it.skipIf(process.platform === "win32").each([true, false])(
   "validates the selected candidate through the package owner (matching source: %s)",
   (matching) => {

@@ -92,8 +92,8 @@ Normal releases follow these validation requirements.
   cold-transport requests—not Gateway process restart or retained HTTP continuation.
   [Offline proof](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#offline-regression-ci-safe) separately compares
   authenticated chat, child completion, in-process server stop/start, and subsequent
-  same-session chat (not OS-process restart). Focus: `rerun_group=live-e2e`,
-  `live_suite_filter=live-cache`; `provider`/`mode` do not narrow it.
+  same-session chat (not OS-process restart). Focus: `rerun_group=qa-suites`,
+  `scenario_filter=live-cache`; `provider`/`mode` do not narrow it.
 - Selected official npm plugins qualify exact publishable tarballs with immutable
   descriptors; publication uses those bytes. Unpacked fixtures participate only
   if shipped in the tarball.

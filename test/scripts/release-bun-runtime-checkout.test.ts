@@ -15,10 +15,10 @@ type Step = {
 };
 
 it("keeps the Bun action's staging helper and pin in its trusted sparse checkout", () => {
-  const workflow = parse(
-    readFileSync(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml", "utf8"),
-  ) as { jobs: { validate_selected_ref: { steps: Step[] } } };
-  const steps = workflow.jobs.validate_selected_ref.steps;
+  const workflow = parse(readFileSync(".github/workflows/openclaw-qa-live-suites.yml", "utf8")) as {
+    jobs: { plan: { steps: Step[] } };
+  };
+  const steps = workflow.jobs.plan.steps;
   const requiredStep = (name: string) => {
     const step = steps.find((entry) => entry.name === name);
     if (!step) {
@@ -29,7 +29,7 @@ it("keeps the Bun action's staging helper and pin in its trusted sparse checkout
   const checkout = requiredStep("Checkout workflow repository for Bun");
   const setup = requiredStep("Setup Bun test runtime");
   const identity = requiredStep("Resolve job workflow identity");
-  const selectedSource = requiredStep("Materialize selected-source contract resolver");
+  const selectedSource = requiredStep("Checkout trusted release harness");
 
   expect(steps.indexOf(identity)).toBeLessThan(steps.indexOf(checkout));
   expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(setup));

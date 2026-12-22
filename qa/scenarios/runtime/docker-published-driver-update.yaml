@@ -1,0 +1,22 @@
+title: Published updater installs the candidate
+
+scenario:
+  id: docker-published-driver-update
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.update-status-and-rpc
+      - cli.managed-gateway-restart
+  objective: Verify the published release's own updater installs the candidate and serves it.
+  successCriteria:
+    - The published updater completes and status reports this update's run and the selected candidate.
+    - Durable session content survives while incognito content does not survive the restart.
+  docsRefs:
+    - docs/ci/scope-and-routing/selection.md
+  codeRefs:
+    - scripts/e2e/published-driver-update-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/published-driver.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

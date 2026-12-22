@@ -1,0 +1,33 @@
+title: Native live gateway core
+
+scenario:
+  id: native-live-src-gateway-core
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-tool-use
+      - agent-runtime.hosted-provider-turns
+  objective: Verify Gateway scheduling, authority, node and Codex workflows with real model turns.
+  successCriteria:
+    - Gateway cron, steering, sharing and transcript workflows complete with real turns.
+    - Every enabled live file in the shard executes.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - src/gateway/android-node.capabilities.live.test.ts
+    - src/gateway/gateway-acp-spawn-defaults.live.test.ts
+    - src/gateway/gateway-codex-subagent-shell.live.test.ts
+    - src/gateway/gateway-cron-placement.live.test.ts
+    - src/gateway/gateway-cron-scheduler.live.test.ts
+    - src/gateway/gateway-cron-tools-allow.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 3600000
+    config:
+      liveRunner: native
+      env:
+        OPENCLAW_LIVE_CODEX_HARNESS: "1"
+        OPENCLAW_LIVE_CODEX_HARNESS_AUTH: api-key

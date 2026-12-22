@@ -1,0 +1,30 @@
+title: Native live gateway backends
+
+scenario:
+  id: native-live-src-gateway-backends
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+      - agent-runtime.hosted-tool-use
+  objective: Verify Gateway turns through the Codex harness and the other opt-in CLI and ACP backends.
+  successCriteria:
+    - Each enabled backend completes Gateway turns with real credentials.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - src/gateway/gateway-acp-bind.live.test.ts
+    - src/gateway/gateway-cli-backend.live.test.ts
+    - src/gateway/gateway-codex-bind.live.test.ts
+    - src/gateway/gateway-codex-harness.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 3600000
+    config:
+      liveRunner: native
+      env:
+        OPENCLAW_LIVE_CODEX_HARNESS: "1"
+        OPENCLAW_LIVE_CODEX_HARNESS_AUTH: api-key

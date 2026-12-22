@@ -126,6 +126,20 @@ pnpm openclaw qa run \
   --output-dir .artifacts/qa-e2e/smoke-ci-profile-dispatch
 ```
 
+Docker scenarios pack the current checkout, except in release workflows, which
+use the prepared candidate and stop if its package or plugin registry digest
+differs. A Docker scenario runs the lane named by `execution.dockerLane`, or its
+id without the `docker-` prefix.
+
+Live provider, Gateway and Control UI end-to-end, and OpenShell suites are
+scenarios too, for example
+`pnpm openclaw qa suite --scenario repo-e2e-agent-plugin-gateway`. Their
+`execution.config` sets `liveRunner` and one of `shard` (default: the scenario
+id), `script` or `packageScript`, plus optional `env`, `args`,
+`requiredCredentials` and `providerMode`. Live provider scenarios call paid
+providers and fail without their credentials. `openshell-e2e` needs Linux,
+Docker and the OpenShell CLI.
+
 Use `smoke-ci` for repeatable profile proof with mock model providers and
 Crabline local provider servers. Use `release` for Stable/LTS proof against
 live channels. Use `all` only for explicit full-taxonomy evidence runs; it

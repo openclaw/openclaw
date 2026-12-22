@@ -1,0 +1,725 @@
+name: QA Lab Docker Suites
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Exact commit SHA to validate
+        required: true
+        type: string
+      include_release_path_suites:
+        description: Whether to run the Docker release-path scenarios
+        required: false
+        default: true
+        type: boolean
+      include_openwebui:
+        description: Whether to run the Open WebUI Docker scenario
+        required: false
+        default: true
+        type: boolean
+      docker_lanes:
+        description: Comma or space separated Docker lanes to run against the prepared candidate
+        required: false
+        default: ""
+        type: string
+      targeted_docker_lane_group_size:
+        description: Number of targeted Docker lanes to batch into one runner job
+        required: false
+        default: 1
+        type: number
+      published_upgrade_survivor_baseline:
+        description: Published OpenClaw package baseline for the published-upgrade-survivor and update-migration lanes
+        required: false
+        default: openclaw@latest
+        type: string
+      published_upgrade_survivor_baselines:
+        description: Optional exact baseline list for published-upgrade-survivor and update-migration expansion
+        required: false
+        default: ""
+        type: string
+      published_upgrade_survivor_scenarios:
+        description: Optional scenario list for published-upgrade-survivor and update-migration expansion
+        required: false
+        default: ""
+        type: string
+      allow_frozen_target_scenario_omissions:
+        description: Trusted opt-in to omit survivor scenarios absent from a canonical frozen target
+        required: false
+        default: false
+        type: boolean
+      allow_unreleased_changelog:
+        description: Allow packaging with Unreleased notes when no exact version section exists
+        required: false
+        default: false
+        type: boolean
+      shared_image_artifact_namespace:
+        description: Unique artifact namespace for the Docker images
+        required: false
+        default: direct
+        type: string
+      release_test_profile:
+        description: Release coverage profile
+        required: false
+        default: stable
+        type: choice
+        options:
+          - beta
+          - stable
+          - full
+      use_github_hosted_runners:
+        description: Use GitHub-hosted runners where supported
+        required: false
+        default: false
+        type: boolean
+      codex_plugin_spec:
+        description: Optional Codex plugin install spec for the live package lane; blank packs extensions/codex from ref
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        description: Exact commit SHA to validate
+        required: true
+        type: string
+      include_release_path_suites:
+        description: Whether to run the Docker release-path scenarios
+        required: false
+        default: false
+        type: boolean
+      include_openwebui:
+        description: Whether to run the Open WebUI Docker scenario
+        required: false
+        default: false
+        type: boolean
+      docker_lanes:
+        description: Comma or space separated Docker lanes to run against the prepared candidate
+        required: false
+        default: ""
+        type: string
+      targeted_docker_lane_group_size:
+        description: Number of targeted Docker lanes to batch into one runner job
+        required: false
+        default: 1
+        type: number
+      published_upgrade_survivor_baseline:
+        description: Published OpenClaw package baseline for the published-upgrade-survivor and update-migration lanes
+        required: false
+        default: openclaw@latest
+        type: string
+      published_upgrade_survivor_baselines:
+        description: Optional exact baseline list for published-upgrade-survivor and update-migration expansion
+        required: false
+        default: ""
+        type: string
+      published_upgrade_survivor_scenarios:
+        description: Optional scenario list for published-upgrade-survivor and update-migration expansion
+        required: false
+        default: ""
+        type: string
+      allow_frozen_target_scenario_omissions:
+        description: Trusted opt-in to omit survivor scenarios absent from a canonical frozen target
+        required: false
+        default: false
+        type: boolean
+      allow_unreleased_changelog:
+        description: Allow packaging with Unreleased notes when no exact version section exists
+        required: false
+        default: false
+        type: boolean
+      shared_image_artifact_namespace:
+        description: Unique artifact namespace for the Docker images
+        required: false
+        default: direct
+        type: string
+      release_test_profile:
+        description: Release coverage profile
+        required: false
+        default: stable
+        type: string
+      use_github_hosted_runners:
+        description: Use GitHub-hosted runners where supported
+        required: false
+        default: true
+        type: boolean
+      published_upgrade_survivor_baseline_scope:
+        description: Which survivor scenarios use every baseline; all-scenarios or legacy-operator-state
+        required: false
+        default: all-scenarios
+        type: string
+      runner_group:
+        description: Optional dedicated release runner group; empty retains the current labels
+        required: false
+        default: ""
+        type: string
+      candidate_artifact_json:
+        description: Immutable package, plugin registry and Docker image artifacts to reuse; blank builds them from ref
+        required: false
+        default: ""
+        type: string
+      enable_prepublish_plugin_registry:
+        description: Build the prerelease plugin registry when a selected lane needs it and none is supplied
+        required: false
+        default: false
+        type: boolean
+      codex_plugin_spec:
+        description: Optional Codex plugin install spec for the live package lane; blank packs extensions/codex from ref
+        required: false
+        default: ""
+        type: string
+    secrets:
+      OPENAI_API_KEY:
+        required: false
+      OPENAI_BASE_URL:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      ANTHROPIC_API_KEY_OLD:
+        required: false
+      ANTHROPIC_API_TOKEN:
+        required: false
+      FACTORY_API_KEY:
+        required: false
+      BYTEPLUS_API_KEY:
+        required: false
+      CEREBRAS_API_KEY:
+        required: false
+      DEEPINFRA_API_KEY:
+        required: false
+      DEEPSEEK_API_KEY:
+        required: false
+      DASHSCOPE_API_KEY:
+        required: false
+      GROQ_API_KEY:
+        required: false
+      KIE_API_KEY:
+        required: false
+      KIMI_API_KEY:
+        required: false
+      MODELSTUDIO_API_KEY:
+        required: false
+      MOONSHOT_API_KEY:
+        required: false
+      MISTRAL_API_KEY:
+        required: false
+      MINIMAX_API_KEY:
+        required: false
+      OPENCODE_API_KEY:
+        required: false
+      OPENCODE_ZEN_API_KEY:
+        required: false
+      OPENCLAW_LIVE_BROWSER_CDP_URL:
+        required: false
+      OPENCLAW_LIVE_SETUP_TOKEN:
+        required: false
+      OPENCLAW_LIVE_SETUP_TOKEN_MODEL:
+        required: false
+      OPENCLAW_LIVE_SETUP_TOKEN_PROFILE:
+        required: false
+      OPENCLAW_LIVE_SETUP_TOKEN_VALUE:
+        required: false
+      GEMINI_API_KEY:
+        required: false
+      GOOGLE_API_KEY:
+        required: false
+      OPENROUTER_API_KEY:
+        required: false
+      QWEN_API_KEY:
+        required: false
+      FAL_KEY:
+        required: false
+      RUNWAY_API_KEY:
+        required: false
+      DEEPGRAM_API_KEY:
+        required: false
+      TOGETHER_API_KEY:
+        required: false
+      VYDRA_API_KEY:
+        required: false
+      XAI_API_KEY:
+        required: false
+      ZAI_API_KEY:
+        required: false
+      Z_AI_API_KEY:
+        required: false
+      BYTEPLUS_ACCESS_KEY_ID:
+        required: false
+      BYTEPLUS_SECRET_ACCESS_KEY:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      OPENCLAW_CODEX_AUTH_JSON:
+        required: false
+      OPENCLAW_CODEX_CONFIG_TOML:
+        required: false
+      OPENCLAW_CLAUDE_JSON:
+        required: false
+      OPENCLAW_CLAUDE_CREDENTIALS_JSON:
+        required: false
+      OPENCLAW_CLAUDE_SETTINGS_JSON:
+        required: false
+      OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON:
+        required: false
+      OPENCLAW_GEMINI_SETTINGS_JSON:
+        required: false
+      FIREWORKS_API_KEY:
+        required: false
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+  pull-requests: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  NODE_VERSION: "24.24.0"
+  OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog }}
+  OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: ${{ inputs.allow_frozen_target_scenario_omissions && '1' || '0' }}
+  OPENCLAW_UPGRADE_SURVIVOR_TARGET_ROOT: ${{ github.workspace }}
+
+jobs:
+  candidate:
+    name: Docker candidate
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      pull-requests: read
+    uses: ./.github/workflows/prepare-docker-candidate.yml
+    with:
+      runner_group: ${{ inputs.runner_group }}
+      ref: ${{ inputs.ref }}
+      include_release_path_suites: ${{ inputs.include_release_path_suites }}
+      include_openwebui: ${{ inputs.include_openwebui }}
+      docker_lanes: ${{ inputs.docker_lanes }}
+      targeted_docker_lane_group_size: ${{ inputs.targeted_docker_lane_group_size }}
+      published_upgrade_survivor_baseline: ${{ inputs.published_upgrade_survivor_baseline }}
+      published_upgrade_survivor_baselines: ${{ inputs.published_upgrade_survivor_baselines }}
+      published_upgrade_survivor_baseline_scope: ${{ inputs.published_upgrade_survivor_baseline_scope || 'all-scenarios' }}
+      published_upgrade_survivor_scenarios: ${{ inputs.published_upgrade_survivor_scenarios }}
+      allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}
+      allow_unreleased_changelog: ${{ inputs.allow_unreleased_changelog }}
+      shared_image_artifact_namespace: ${{ inputs.shared_image_artifact_namespace }}
+      release_test_profile: ${{ inputs.release_test_profile }}
+      use_github_hosted_runners: ${{ inputs.use_github_hosted_runners }}
+      candidate_artifact_json: ${{ inputs.candidate_artifact_json }}
+      enable_prepublish_plugin_registry: ${{ inputs.enable_prepublish_plugin_registry || false }}
+
+  plan_docker_lane_groups:
+    needs: candidate
+    runs-on: ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
+    timeout-minutes: 90
+    outputs:
+      groups_json: ${{ steps.groups.outputs.groups_json || steps.plan.outputs.docker_e2e_groups }}
+      max_parallel: ${{ steps.groups.outputs.max_parallel || '32' }}
+    steps:
+      - name: Checkout trusted release harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ needs.candidate.outputs.workflow_repository }}
+          ref: ${{ needs.candidate.outputs.workflow_sha }}
+          fetch-depth: 1
+
+      - name: Setup planning Node runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Plan release workflow matrices
+        if: inputs.docker_lanes == ''
+        id: plan
+        env:
+          INCLUDE_OPENWEBUI: ${{ inputs.include_openwebui }}
+          INCLUDE_RELEASE_PATH_SUITES: ${{ inputs.include_release_path_suites }}
+          RELEASE_TEST_PROFILE: ${{ inputs.release_test_profile }}
+          PUBLISHED_UPGRADE_SURVIVOR_BASELINES: ${{ needs.candidate.outputs.upgrade_baselines }}
+        run: node scripts/plan-release-workflow-matrix.mjs >> "$GITHUB_OUTPUT"
+
+      - name: Build targeted Docker lane groups
+        if: inputs.docker_lanes != ''
+        id: groups
+        shell: bash
+        env:
+          LANES: ${{ fromJSON(needs.candidate.outputs.execution_lanes) }}
+          GROUP_SIZE: ${{ inputs.targeted_docker_lane_group_size }}
+          # Share the existing capacity decision with ordering and matrix admission.
+          MAX_PARALLEL: ${{ inputs.use_github_hosted_runners && inputs.runner_group == '' && fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactId && contains(inputs.docker_lanes, 'published-upgrade-survivor') && !contains(inputs.docker_lanes, 'update-migration') && inputs.published_upgrade_survivor_scenarios != '' && 64 || 32 }}
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: ${{ needs.candidate.outputs.upgrade_baseline }}
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE: ${{ needs.candidate.outputs.upgrade_baseline_scope }}
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ needs.candidate.outputs.upgrade_baselines }}
+          OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: ${{ inputs.published_upgrade_survivor_scenarios }}
+        run: |
+          set -euo pipefail
+          echo "artifact_name=upgrade-baseline-checks-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(node -p 'crypto.randomUUID()')" >> "$GITHUB_OUTPUT"
+          groups_json="$(node scripts/plan-targeted-docker-lane-groups.mjs --check-baselines .artifacts/upgrade-baseline-checks)"
+          echo "groups_json=${groups_json}" >> "$GITHUB_OUTPUT"
+          echo "max_parallel=${MAX_PARALLEL}" >> "$GITHUB_OUTPUT"
+
+      - name: Summarize published baseline checks
+        if: always() && inputs.docker_lanes != ''
+        run: cat .artifacts/upgrade-baseline-checks/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload published baseline evidence
+        if: always() && inputs.docker_lanes != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.groups.outputs.artifact_name }}
+          path: .artifacts/upgrade-baseline-checks/
+          if-no-files-found: error
+
+  validate_docker_lanes:
+    needs: [candidate, plan_docker_lane_groups]
+    if: needs.plan_docker_lane_groups.outputs.groups_json != '[]'
+    name: Docker E2E (${{ matrix.group.label }})
+    runs-on: >-
+      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
+    timeout-minutes: ${{ matrix.group.timeout_minutes || 60 }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan_docker_lane_groups.outputs.max_parallel) }}
+      matrix:
+        group: ${{ fromJson(needs.plan_docker_lane_groups.outputs.groups_json) }}
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_API_TOKEN: ${{ secrets.ANTHROPIC_API_TOKEN }}
+      ANTHROPIC_API_KEY_OLD: ${{ secrets.ANTHROPIC_API_KEY_OLD }}
+      FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
+      BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
+      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+      DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      KIE_API_KEY: ${{ secrets.KIE_API_KEY }}
+      KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
+      MODELSTUDIO_API_KEY: ${{ secrets.MODELSTUDIO_API_KEY }}
+      MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+      MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+      MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      OPENCODE_ZEN_API_KEY: ${{ secrets.OPENCODE_ZEN_API_KEY }}
+      OPENCLAW_LIVE_BROWSER_CDP_URL: ${{ secrets.OPENCLAW_LIVE_BROWSER_CDP_URL }}
+      OPENCLAW_LIVE_SETUP_TOKEN: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN }}
+      OPENCLAW_LIVE_SETUP_TOKEN_MODEL: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_MODEL }}
+      OPENCLAW_LIVE_SETUP_TOKEN_PROFILE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_PROFILE }}
+      OPENCLAW_LIVE_SETUP_TOKEN_VALUE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_VALUE }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
+      FAL_KEY: ${{ secrets.FAL_KEY }}
+      RUNWAY_API_KEY: ${{ secrets.RUNWAY_API_KEY }}
+      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+      TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
+      VYDRA_API_KEY: ${{ secrets.VYDRA_API_KEY }}
+      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+      ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+      Z_AI_API_KEY: ${{ secrets.Z_AI_API_KEY }}
+      BYTEPLUS_ACCESS_KEY_ID: ${{ secrets.BYTEPLUS_ACCESS_KEY_ID }}
+      BYTEPLUS_SECRET_ACCESS_KEY: ${{ secrets.BYTEPLUS_SECRET_ACCESS_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      OPENCLAW_CODEX_AUTH_JSON: ${{ secrets.OPENCLAW_CODEX_AUTH_JSON }}
+      OPENCLAW_CODEX_CONFIG_TOML: ${{ secrets.OPENCLAW_CODEX_CONFIG_TOML }}
+      OPENCLAW_CLAUDE_JSON: ${{ secrets.OPENCLAW_CLAUDE_JSON }}
+      OPENCLAW_CLAUDE_CREDENTIALS_JSON: ${{ secrets.OPENCLAW_CLAUDE_CREDENTIALS_JSON }}
+      OPENCLAW_CLAUDE_SETTINGS_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_JSON }}
+      OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON }}
+      OPENCLAW_GEMINI_SETTINGS_JSON: ${{ secrets.OPENCLAW_GEMINI_SETTINGS_JSON }}
+      FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+      OPENCLAW_DOCKER_E2E_BARE_IMAGE: ${{ needs.candidate.outputs.bare_image }}
+      OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE: ${{ needs.candidate.outputs.functional_image }}
+      OPENCLAW_FS_SAFE_NATIVE_CONTRACT: ${{ needs.candidate.outputs.fs_safe_native_contract }}
+      OPENCLAW_DOCKER_E2E_PACKAGE_ARTIFACT_NAME: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').packageArtifactName || 'docker-e2e-package' }}
+      OPENCLAW_DOCKER_E2E_REPO_ROOT: ${{ github.workspace }}
+      OPENCLAW_DOCKER_E2E_SELECTED_SHA: ${{ needs.candidate.outputs.selected_sha }}
+      OPENCLAW_SELECTED_SHA: ${{ needs.candidate.outputs.selected_sha }}
+      OPENCLAW_CODEX_NPM_PLUGIN_SPEC: ${{ inputs.codex_plugin_spec }}
+      OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').packageVersion }}
+      OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryManifestSha256 }}
+      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: ${{ needs.candidate.outputs.upgrade_baseline }}
+      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ matrix.group.published_upgrade_survivor_baselines || needs.candidate.outputs.upgrade_baselines }}
+      OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: ${{ matrix.group.published_upgrade_survivor_scenarios || inputs.published_upgrade_survivor_scenarios }}
+      OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1"
+      OPENCLAW_SKIP_DOCKER_BUILD: "1"
+      OPENCLAW_TOOLING_SHA: ${{ needs.candidate.outputs.workflow_sha }}
+      INCLUDE_OPENWEBUI: ${{ inputs.include_openwebui }}
+      DOCKER_E2E_LANES: ${{ matrix.group.docker_lanes }}
+    steps:
+      - name: Checkout selected ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.candidate.outputs.selected_sha }}
+          fetch-depth: 1
+
+      # Hosted release workers have exhausted disk during dependency/image setup.
+      # Reclaim unused toolchains before the checkouts and installs grow further.
+      - name: Reclaim hosted runner disk
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Checkout trusted release harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ needs.candidate.outputs.workflow_repository }}
+          ref: ${{ needs.candidate.outputs.workflow_sha }}
+          fetch-depth: 1
+          path: .release-harness
+
+      - name: Setup trusted release harness
+        uses: ./.release-harness/.github/actions/setup-release-harness
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          node-version: ${{ env.NODE_VERSION }}
+          install-bun: "true"
+
+      - name: Hydrate live auth/profile inputs
+        run: bash scripts/ci-hydrate-live-auth.sh
+
+      - name: Plan Docker E2E lanes
+        id: plan
+        shell: bash
+        env:
+          LANES: ${{ matrix.group.docker_lanes }}
+          GROUP_LABEL: ${{ matrix.group.label }}
+          INCLUDE_OPENWEBUI: ${{ inputs.include_openwebui }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$LANES" ]]; then
+            echo "lanes input is required for Docker E2E targeted planning." >&2
+            exit 1
+          fi
+
+          mkdir -p .artifacts/docker-tests
+          export OPENCLAW_DOCKER_ALL_LANES="$LANES"
+          export OPENCLAW_DOCKER_ALL_INCLUDE_OPENWEBUI="$INCLUDE_OPENWEBUI"
+
+          plan_path=".artifacts/docker-tests/targeted-plan.json"
+          node .release-harness/scripts/test-docker-all.mjs --plan-json > "$plan_path"
+          node .release-harness/scripts/docker-e2e.mjs github-outputs "$plan_path" >> "$GITHUB_OUTPUT"
+          suffix="$(printf '%s' "${GROUP_LABEL:-$LANES}" | tr ',[:space:]' '-' | tr -cd 'A-Za-z0-9._-' | sed -E 's/-+/-/g; s/^-//; s/-$//')"
+          echo "artifact_suffix=${suffix:-targeted}" >> "$GITHUB_OUTPUT"
+          echo "plan_json=$plan_path" >> "$GITHUB_OUTPUT"
+
+      - name: Download OpenClaw Docker E2E package
+        if: steps.plan.outputs.needs_package == '1'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').packageArtifactId }}
+          path: .artifacts/docker-e2e-package
+          run-id: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').packageArtifactRunId }}
+          github-token: ${{ github.token }}
+
+      - name: Validate prerelease plugin registry artifact binding
+        if: steps.plan.outputs.needs_package == '1' && fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId != ''
+        env:
+          ARTIFACT_DIGEST: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactDigest }}
+          ARTIFACT_ID: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId }}
+          ARTIFACT_NAME: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactName }}
+          ARTIFACT_RUN_ATTEMPT: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunAttempt }}
+          ARTIFACT_RUN_ID: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunId }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .release-harness/scripts/docker/shared-image-artifact.sh \
+            verify-upload "Prerelease plugin registry" \
+            "$ARTIFACT_ID" "$ARTIFACT_NAME" "$ARTIFACT_DIGEST" \
+            "$ARTIFACT_RUN_ID" "$ARTIFACT_RUN_ATTEMPT"
+
+      - name: Download prerelease plugin registry artifact
+        if: steps.plan.outputs.needs_package == '1' && fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId }}
+          path: .artifacts/prepublish-plugin-registry
+          run-id: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunId }}
+          github-token: ${{ github.token }}
+
+      - name: Validate prerelease plugin registry contents
+        if: steps.plan.outputs.needs_package == '1' && fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId != ''
+        env:
+          CANDIDATE_VERSION: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').packageVersion }}
+          EXPECTED_MANIFEST_SHA256: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryManifestSha256 }}
+          REQUIRED_PACKAGES_JSON: ${{ steps.plan.outputs.required_prepublish_plugin_packages }}
+          SELECTED_SHA: ${{ needs.candidate.outputs.selected_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node .release-harness/scripts/prepublish-plugin-registry-artifact.mjs verify \
+            --artifact-dir .artifacts/prepublish-plugin-registry \
+            --source-sha "$SELECTED_SHA" \
+            --candidate-version "$CANDIDATE_VERSION" \
+            --manifest-sha256 "$EXPECTED_MANIFEST_SHA256" \
+            --required-packages-json "$REQUIRED_PACKAGES_JSON"
+
+      - name: Validate Docker E2E image artifact binding
+        if: needs.candidate.outputs.needs_e2e_image == '1'
+        env:
+          ARTIFACT_DIGEST: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArtifactDigest }}
+          ARTIFACT_ID: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArtifactId }}
+          ARTIFACT_NAME: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArtifactName }}
+          ARTIFACT_RUN_ATTEMPT: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArtifactRunAttempt }}
+          ARTIFACT_RUN_ID: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArtifactRunId }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .release-harness/scripts/docker/shared-image-artifact.sh \
+            verify-upload "Docker E2E image" \
+            "$ARTIFACT_ID" "$ARTIFACT_NAME" "$ARTIFACT_DIGEST" \
+            "$ARTIFACT_RUN_ID" "$ARTIFACT_RUN_ATTEMPT"
+
+      - name: Download Docker E2E image artifact
+        if: needs.candidate.outputs.needs_e2e_image == '1'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArtifactId }}
+          path: .artifacts/docker-e2e-images
+          run-id: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArtifactRunId }}
+          github-token: ${{ github.token }}
+
+      - name: Verify and load Docker E2E image artifact
+        if: needs.candidate.outputs.needs_e2e_image == '1'
+        env:
+          BARE_IMAGE: ${{ needs.candidate.outputs.bare_image }}
+          FUNCTIONAL_IMAGE: ${{ needs.candidate.outputs.functional_image }}
+          CRON_REQUESTER_IMAGE: ${{ needs.candidate.outputs.cron_requester_image }}
+          NEEDS_BARE_IMAGE: ${{ needs.candidate.outputs.needs_bare_image }}
+          NEEDS_FUNCTIONAL_IMAGE: ${{ needs.candidate.outputs.needs_functional_image }}
+          PACKAGE_SHA256: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').packageSha256 }}
+          ARCHIVE_SHA256: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArchiveSha256 }}
+          OPENCLAW_SHARED_IMAGE_RUN_ATTEMPT: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArtifactRunAttempt }}
+          OPENCLAW_SHARED_IMAGE_RUN_ID: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').imageArtifactRunId }}
+          TARGET_SHA: ${{ needs.candidate.outputs.selected_sha }}
+          WORKFLOW_SHA: ${{ needs.candidate.outputs.workflow_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          images=()
+          if [[ "$NEEDS_BARE_IMAGE" == "1" ]]; then
+            images+=("$BARE_IMAGE")
+          fi
+          if [[ "$NEEDS_FUNCTIONAL_IMAGE" == "1" ]]; then
+            images+=("$FUNCTIONAL_IMAGE")
+          fi
+          if [[ -n "$CRON_REQUESTER_IMAGE" ]]; then
+            images+=("$CRON_REQUESTER_IMAGE")
+          fi
+          OPENCLAW_SHARED_IMAGE_ARCHIVE_SHA256="$ARCHIVE_SHA256" \
+            OPENCLAW_SHARED_IMAGE_PACKAGE_SHA256="$PACKAGE_SHA256" \
+            bash .release-harness/scripts/docker/shared-image-artifact.sh \
+            load .artifacts/docker-e2e-images docker-e2e "$TARGET_SHA" "$WORKFLOW_SHA" "${images[@]}"
+
+      - name: Validate Docker E2E credentials
+        id: validate_credentials
+        shell: bash
+        env:
+          CREDENTIALS: ${{ steps.plan.outputs.credentials }}
+        run: |
+          set -euo pipefail
+          credentials=",$CREDENTIALS,"
+          require_any() {
+            local label="$1"
+            shift
+            local key
+            for key in "$@"; do
+              if [[ -n "${!key:-}" ]]; then
+                return 0
+              fi
+            done
+            echo "Missing credential for ${label}: expected one of $*" >&2
+            exit 1
+          }
+          if [[ "$credentials" == *",openai,"* ]]; then
+            require_any OpenAI OPENAI_API_KEY
+          fi
+          if [[ "$credentials" == *",codex,"* ]]; then
+            require_any Codex OPENCLAW_CODEX_AUTH_JSON
+          fi
+          if [[ "$credentials" == *",anthropic,"* ]]; then
+            require_any Anthropic ANTHROPIC_API_TOKEN ANTHROPIC_API_KEY OPENCLAW_CLAUDE_CREDENTIALS_JSON OPENCLAW_CLAUDE_JSON
+          fi
+          if [[ "$credentials" == *",anthropic-api-key,"* ]]; then
+            require_any "Anthropic API key" ANTHROPIC_API_KEY
+          fi
+          if [[ "$credentials" == *",factory,"* ]]; then
+            require_any Factory FACTORY_API_KEY
+          fi
+          if [[ "$credentials" == *",gemini,"* ]]; then
+            require_any Gemini GEMINI_API_KEY GOOGLE_API_KEY OPENCLAW_GEMINI_SETTINGS_JSON
+          fi
+          if [[ "$credentials" == *",opencode,"* ]]; then
+            require_any OpenCode OPENCODE_API_KEY OPENCODE_ZEN_API_KEY
+          fi
+
+      - name: Run Docker E2E lanes
+        if: ${{ !cancelled() && (success() || steps.validate_credentials.outcome == 'failure') }}
+        shell: bash
+        env:
+          NEEDS_LIVE_IMAGE: ${{ steps.plan.outputs.needs_live_image }}
+          PACKAGE_SHA256: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').packageSha256 }}
+          PACKAGE_VERSION: ${{ fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').packageVersion }}
+          PREPUBLISH_PLUGIN_REGISTRY_ENABLED: ${{ steps.plan.outputs.needs_package == '1' && fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId != '' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          export OPENCLAW_DOCKER_ALL_LANES="${DOCKER_E2E_LANES}"
+          export OPENCLAW_CURRENT_PACKAGE_TGZ="$GITHUB_WORKSPACE/.artifacts/docker-e2e-package/openclaw-current.tgz"
+          export OPENCLAW_CURRENT_PACKAGE_VERSION="$PACKAGE_VERSION"
+          export OPENCLAW_CURRENT_PACKAGE_SHA256="$PACKAGE_SHA256"
+          if [[ "$PREPUBLISH_PLUGIN_REGISTRY_ENABLED" == "1" ]]; then
+            export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR="$GITHUB_WORKSPACE/.artifacts/prepublish-plugin-registry"
+          else
+            unset OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256
+          fi
+          if [[ "$NEEDS_LIVE_IMAGE" == "1" ]]; then
+            OPENCLAW_SKIP_DOCKER_BUILD=0 OPENCLAW_LIVE_DOCKER_REPO_ROOT="$GITHUB_WORKSPACE" bash .release-harness/scripts/test-live-build-docker.sh
+          fi
+          manifest="$RUNNER_TEMP/qa-docker-candidate/manifest.json"
+          node .release-harness/scripts/test-docker-all.mjs --candidate-manifest="$manifest"
+          cd .release-harness
+          OPENCLAW_QA_DOCKER_CANDIDATE_MANIFEST="$manifest" \
+            node --import tsx scripts/qa-lab.mts suite --output-dir .artifacts/qa-e2e/docker
+
+      - name: Summarize Docker E2E lanes
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          output=".release-harness/.artifacts/qa-e2e/docker"
+          if [[ -d "$output" ]]; then
+            mkdir -p .artifacts/docker-tests
+            cp -R "$output" .artifacts/docker-tests/qa
+          fi
+          if [[ ! -f "$output/qa-evidence.json" || ! -f "$output/qa-suite-report.md" ]]; then
+            echo "Docker E2E summary missing: \`$output/qa-evidence.json\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          cat "$output/qa-suite-report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Docker E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-e2e-${{ steps.plan.outputs.artifact_suffix }}
+          path: .artifacts/docker-tests/
+          if-no-files-found: error

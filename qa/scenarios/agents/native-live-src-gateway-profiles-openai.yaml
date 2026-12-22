@@ -1,0 +1,33 @@
+title: Native live gateway profiles OpenAI
+
+scenario:
+  id: native-live-src-gateway-profiles-openai
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+      - agent-runtime.hosted-tool-use
+  objective: Verify a real Gateway completes agent turns and tool probes with the selected provider models.
+  successCriteria:
+    - The Gateway completes a turn for every selected model that has credentials.
+    - Tool probes return the expected evidence through the Gateway.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - src/gateway/gateway-models.profiles.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    timeoutMs: 3600000
+    config:
+      liveRunner: native
+      shard: native-live-src-gateway-profiles
+      env:
+        OPENCLAW_LIVE_GATEWAY_SETUP_TIMEOUT_MS: "300000"
+        OPENCLAW_LIVE_GATEWAY_THINKING: off
+        OPENCLAW_LIVE_GATEWAY_PROVIDERS: openai
+        OPENCLAW_LIVE_GATEWAY_MODELS: openai/gpt-5.6-luna
+        OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS: "180000"
+        OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS: "600000"

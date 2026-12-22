@@ -5,6 +5,7 @@ import YAML from "yaml";
 import { z } from "zod";
 import { qaCoverageIdSchema } from "./coverage-id.js";
 import { parseQaYamlWithContext } from "./qa-yaml.js";
+import { qaTaxonomyReleasePartition } from "./release-profiles.js";
 import { isRepoRootRelativeRef, resolveQaRepoPath } from "./repo-path.js";
 import type { QaSeedScenarioWithSource } from "./scenario-catalog.js";
 
@@ -638,6 +639,7 @@ export function qaMaturityTaxonomyIdentity(
         {
           id: profile.id,
           description: profile.description,
+          release: qaTaxonomyReleasePartition(profile.id),
           includeAllCategories: profile.includeAllCategories,
           categoryIds: refs(profile.categoryIds),
           coverageIds: refs(profile.coverageIds),
@@ -1000,6 +1002,9 @@ function buildQaScorecardTaxonomyReport(params: {
             );
       return {
         id: profile.id,
+        ...(qaTaxonomyReleasePartition(profile.id)
+          ? { release: qaTaxonomyReleasePartition(profile.id) }
+          : {}),
         evidenceMode: profile.evidenceMode ?? ("full" as const),
         channelDriver: profile.channelDriver,
         categoryIds: uniqueSorted(validCategoryIds),

@@ -26,6 +26,3 @@ scenario:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs the existing update-migration Docker E2E lane and records QA Lab evidence for plugin convergence coverage.
-    args:
-      - --lane
-      - update-migration
