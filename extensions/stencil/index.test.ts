@@ -134,7 +134,7 @@ it("maps the pass plan and its 5-hour and weekly windows", async () => {
 
 it("lists models and usage for a signed-in pass without an API key", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    expect(String(input)).toBe("https://cloud.stencil.so/v1/models");
+    expect(input).toBe("https://cloud.stencil.so/v1/models");
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer oauth-access");
     return Response.json({
       data: [{ id: "deepseek/deepseek-v4.1-flash", capabilities: ["tools"] }],
