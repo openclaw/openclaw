@@ -203,17 +203,28 @@ suite.define(() => {
       if (reloadActive) {
         const retry = page.getByRole("button", { name: "Try again", exact: true });
         if (nativeGuidance) {
-          await failure.getByText(summary, { exact: true }).waitFor();
-          expect(await retry.count()).toBe(0);
-          expect(await draft.inputValue()).toBe("Keep this unsent draft");
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          const notice = page
+            .locator("openclaw-chat-run-failure-notice")
+            .locator(".chat-run-failure");
+          const guidance = notice.locator(".chat-run-failure__description");
           const copyText = page.getByRole("button", { name: "Copy message text", exact: true });
           await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
             origin: new URL(suite.server.baseUrl).origin,
           });
           const copyAndCheck = async () => {
+            await guidance.waitFor();
+            expect(await guidance.textContent()).toBe(summary);
+            expect(await notice.locator(".chat-run-failure__title").textContent()).toBe(
+              "Couldn’t finish this reply",
+            );
+            expect(await notice.locator("details, .chat-run-failure__details").count()).toBe(0);
+            expect(await notice.getByRole("button").count()).toBe(0);
+            expect(await retry.count()).toBe(0);
             expect(await copyText.count()).toBe(0);
-            expect((await failure.textContent())?.trim()).toBe(summary);
+            await attachment.waitFor();
+            expect(await draft.inputValue()).toBe("Keep this unsent draft");
+            await page.evaluate(() => navigator.clipboard.writeText(""));
             await page
               .locator(".chat-group.user")
               .getByText("Summarize the project status.", { exact: true })
@@ -227,10 +238,7 @@ suite.define(() => {
           };
           await copyAndCheck();
           await page.reload();
-          await failure.getByText(summary, { exact: true }).waitFor();
-          await attachment.waitFor();
           await copyAndCheck();
-          expect(await draft.inputValue()).toBe("Keep this unsent draft");
           const next = message("user", "New turn in the same chat.", now + 2, {
             id: "new-input",
             seq: 3,
