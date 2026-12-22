@@ -216,15 +216,39 @@ it("anchors the reading line when locking scrolling at the end without moving", 
   expect(row.getBoundingClientRect().top).toBe(before);
 });
 
-it("skips DOM anchor selector scans while following growing streaming rows", async () => {
-  const { host, row, distance } = await mountFollowingFixture();
+it.each([false, true])("anchors after scrolling code sideways (smooth: %s)", async (smooth) => {
+  const { host, thread, row } = await mountFollowingFixture(true);
+  const code = row.firstElementChild!.appendChild(document.createElement("pre"));
+  code.style.cssText = "margin:600px 0 0;line-height:20px;overflow-x:auto";
+  code.textContent = `${"code".repeat(60)}\n`.repeat(10);
+  const line = thread.getBoundingClientRect().top + thread.clientHeight / 3;
+  const before = code.getBoundingClientRect().top;
+  expect(before).toBeLessThan(line);
+  expect(code.getBoundingClientRect().bottom).toBeGreaterThan(line);
+  if (smooth) {
+    host.transcript.scrollToEnd({ behavior: "smooth" });
+  }
+  code.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaX: 240, deltaY: 0 }));
+  code.scrollLeft = 240;
+  expect(code.scrollLeft).toBe(240);
+  host.earlierRowHeight += 120;
+  host.requestRender();
+  await host.settleUpdates();
+  await settleFrames();
+  expect(code.getBoundingClientRect().top).toBe(before);
+});
+
+it.each([false, true])("skips anchor scans during follow (smooth wheel: %s)", async (smooth) => {
+  const { host, thread, row, distance } = await mountFollowingFixture();
   for (let index = 0; index < 8; index++) {
-    const paragraph = document.createElement("p");
-    paragraph.textContent = `Chunk ${index}`;
-    row.append(paragraph);
+    row.firstElementChild!.appendChild(document.createElement("p")).textContent = `Chunk ${index}`;
   }
   const matchesSpy = vi.spyOn(Element.prototype, "matches");
   onTestFinished(() => matchesSpy.mockRestore());
+  if (smooth) {
+    host.transcript.scrollToEnd({ behavior: "smooth" });
+    thread.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
+  }
   host.lastRowHeight += 180;
   host.requestRender();
   await host.settleUpdates();

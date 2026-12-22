@@ -632,7 +632,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.offsetState.scrollCommand = null;
     this.offsetState.pendingScrollOffset = null;
     cancelLayout(this.#scrollRestoreHost);
-    if (!preserveEnd && (measureSkippedRows || !this.canFollowEnd)) {
+    if (!preserveEnd && !this.canFollowEnd) {
       this.#position.ensureAnchor();
     }
     if (measureSkippedRows) {

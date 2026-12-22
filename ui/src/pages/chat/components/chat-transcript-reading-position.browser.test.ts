@@ -37,13 +37,13 @@ function readingPosition(offset: number, presented = () => true) {
   const queued: (() => void)[] = [];
   const elements = new Map<string, HTMLElement>();
   const rowIndexes = new Map(rows.map((_, index) => [String(index), index]));
-  const position = new TranscriptReadingPosition({
+  const host = {
     virtualizer,
     layout: new TranscriptLayoutOwner(() => {}),
     offsetState: new TranscriptOffsetState(),
     renderer: {
       columnElement: column,
-      queueAfterCommit: (effect) => presented() && queued.push(effect),
+      queueAfterCommit: (effect: () => void) => presented() && queued.push(effect),
     },
     messageElements: { elements },
     initialRange: {
@@ -55,10 +55,21 @@ function readingPosition(offset: number, presented = () => true) {
     scrollElement: viewport,
     contentElement: content,
     followsEnd: false,
-  });
+  };
+  const position = new TranscriptReadingPosition(host);
   position.capture();
   const distanceFromEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-  return { viewport, rows, position, virtualizer, rowIndexes, queued, elements, distanceFromEnd };
+  return {
+    host,
+    viewport,
+    rows,
+    position,
+    virtualizer,
+    rowIndexes,
+    queued,
+    elements,
+    distanceFromEnd,
+  };
 }
 
 it("queues reconciliation again after a hidden pane dropped the last request", () => {
@@ -444,11 +455,7 @@ it("renders around the remapped message when a prepend absorbs the tall top row"
 });
 
 it("skips DOM anchor scans only while following end and anchors on no-movement handoff", () => {
-  const { viewport, rows, position } = readingPosition(800);
-  const host = position["host"] as {
-    followsEnd: boolean;
-    initialRange: { pending: boolean };
-  };
+  const { host, viewport, rows, position } = readingPosition(800);
   const row = rows[5]!;
   row.style.height = "auto";
   const image = row.appendChild(document.createElement("img"));
