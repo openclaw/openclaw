@@ -6,7 +6,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { drainPendingDeliveries as drainPluginPendingDeliveries } from "../../plugin-sdk/delivery-queue-runtime.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
-import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
+import { OutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
   type DeliverFn,
   drainPendingDeliveriesCore,
@@ -180,22 +180,39 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
     expect(deliver).toHaveBeenCalledTimes(channels.length);
   });
 
-  it.each(["offline", "transient"] as const)(
+  it.each(["offline", "transient", "ambiguous final text"] as const)(
     "keeps a correction in order on %s failure without delaying another recipient",
     async (failure) => {
       vi.useFakeTimers({ toFake: ["Date"] });
-      const first = await enqueue({}, { retryCount: 0, enqueuedAt: 1 });
+      const first = await enqueue(
+        failure === "ambiguous final text"
+          ? { retryAmbiguousFinalText: true, requiresProducerClaim: true }
+          : {},
+        { retryCount: 0, enqueuedAt: 1 },
+      );
       const correction = await enqueue({}, { retryCount: 0, enqueuedAt: 2 });
       const independent = await enqueue({ to: "+1666" }, { retryCount: 0, enqueuedAt: 3 });
-      const offline = failure === "offline";
-      deliver.mockRejectedValueOnce(
-        offline
-          ? new PlatformMessageNotDispatchedError("offline", {
-              cause: undefined,
-              retryable: "when_connected",
-            })
-          : new Error("temporary connection failure"),
-      );
+      deliver.mockImplementationOnce(async (params) => {
+        if (failure === "offline") {
+          throw new PlatformMessageNotDispatchedError("offline", {
+            cause: undefined,
+            retryable: "when_connected",
+          });
+        }
+        if (failure === "ambiguous final text") {
+          await markDeliveryPlatformSendAttemptStarted(
+            first,
+            tmpDir,
+            undefined,
+            params.deliveryProducerClaimId,
+          );
+          throw new OutboundDeliveryError("socket reset", {
+            cause: Object.assign(new Error("socket reset"), { code: "ECONNRESET" }),
+            sentBeforeError: true,
+          });
+        }
+        throw new Error("temporary connection failure");
+      });
       const attempts = () => deliver.mock.calls.map(([entry]) => entry.deliveryQueueId);
 
       await recover();

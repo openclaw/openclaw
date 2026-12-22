@@ -134,6 +134,7 @@ type RecoveryOptions = {
 };
 
 type EntryRecoveryOptions = RecoveryOptions & {
+  order?: ReturnType<typeof createRecoveryOrder>;
   entry: QueuedDelivery;
   onRecovered?: (entry: QueuedDelivery) => void;
   onFailed?: (entry: QueuedDelivery, errMsg: string) => void;
@@ -1007,6 +1008,8 @@ async function drainQueuedEntry(
     );
     if (!pending) {
       await releaseSpoolArtifacts(recoverySpoolPaths, opts.stateDir);
+    } else if (isAmbiguousFinalTextCandidate(pending)) {
+      opts.order?.defer(entry);
     }
     if (attemptError) {
       if (!pending) {
@@ -1045,7 +1048,7 @@ function createRecoveryOrder(cfg: OpenClawConfig, stateDir: string) {
 }
 
 async function processQueuedRecovery(
-  opts: EntryRecoveryOptions & { order?: ReturnType<typeof createRecoveryOrder> },
+  opts: EntryRecoveryOptions,
   context: QueuedRecoveryContext,
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
