@@ -1,5 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { createTestCronOperatorSource } from "../cron/execution-context.test-support.js";
+import { createReloadCronJob } from "../cron/store.test-support.js";
+import type { CronStoredJob } from "../cron/types.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import {
   approveNodePairing,
@@ -188,6 +191,47 @@ describe("pruneSupersededSilentPairingsAfterApproval", () => {
     } finally {
       releaseRun?.();
     }
+  });
+
+  test.each(["operatorSource", "streamOperatorSource"] as const)(
+    "keeps a pairing a saved automation runs on (%s)",
+    async (field) => {
+      const baseDir = await makeStateDir();
+      for (const deviceId of ["cli-automation", "cli-idle", "cli-anchor"]) {
+        await pairSilentDevice(baseDir, deviceId);
+      }
+      const operatorSource = createTestCronOperatorSource("agent:main:main");
+      operatorSource.source.snapshot.device = { deviceId: "cli-automation", key: "a".repeat(64) };
+      const job: CronStoredJob = {
+        ...createReloadCronJob({ id: "job-1" }),
+        ...(field === "operatorSource"
+          ? { operatorSource }
+          : { streamOperatorSource: operatorSource.source.snapshot }),
+      };
+      const cron: NonNullable<PruneContext["cron"]> = {
+        list: async () => [job],
+        getJob: (id) => (id === job.id ? job : undefined),
+      };
+      const context = Object.assign(createPruneContext(), { cron });
+
+      const pruned = await prune(context);
+
+      expect(pruned.map((entry) => entry.deviceId)).toEqual(["cli-idle"]);
+      const paired = (await listDevicePairing(baseDir)).paired.map((device) => device.deviceId);
+      expect(paired.toSorted()).toEqual(["cli-anchor", "cli-automation"]);
+    },
+  );
+
+  test("does not wait for the automation list when no pairing can be removed", async () => {
+    const baseDir = await makeStateDir();
+    await pairSilentDevice(baseDir, "cli-anchor");
+    const list = vi.fn<NonNullable<PruneContext["cron"]>["list"]>(async () => []);
+    const context = Object.assign(createPruneContext(), {
+      cron: { list, getJob: () => undefined },
+    });
+
+    expect(await prune(context)).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
   });
 
   test("retires stale node siblings across both pairing stores", async () => {
