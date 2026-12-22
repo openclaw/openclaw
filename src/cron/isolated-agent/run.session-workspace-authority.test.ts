@@ -329,9 +329,11 @@ it.each([
               ? "COMMITTED_WORKSPACE"
               : "OWN_WORKSPACE",
         );
-        expect(params.prompt.includes("workspace was recreated")).toBe(
-          scenario === "managed-removed-fresh",
-        );
+        expect(
+          JSON.stringify([params.prompt, params.currentInboundContext]).includes(
+            "workspace was recreated",
+          ),
+        ).toBe(scenario === "managed-removed-fresh");
         if (worktree) {
           await expect(
             read.execute("outside", { path: path.join(foreignWorkspace, "sentinel.txt") }),
