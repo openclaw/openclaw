@@ -17,6 +17,7 @@ import {
   resolveOpenClawPluginToolInputs,
   type OpenClawPluginToolOptions,
 } from "./openclaw-tools.plugin-context.js";
+import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
 
 vi.mock("../config/sessions/session-delivery-generation.js", async () => {
   const { fakeSessionGenerationModule } =
@@ -30,6 +31,14 @@ function resolve(options: OpenClawPluginToolOptions) {
     resolvedConfig: options.config,
   }).context;
 }
+
+it("gives plugin tools the prepared sandbox workspace access", () => {
+  const sandbox = createAgentToolsSandboxContext({
+    workspaceDir: "/workspace",
+    workspaceAccess: "ro",
+  });
+  expect(resolve({ sandboxed: true, sandbox }).sandboxWorkspaceAccess).toBe("ro");
+});
 
 it("forwards one host-minted memory audience and its currency assertion", async () => {
   const sessionId = randomUUID();

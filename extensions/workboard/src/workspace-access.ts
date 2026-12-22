@@ -184,24 +184,14 @@ export function resolveCommandWorkboardWorkspaceAccess(params: {
 
 function resolveToolWorkboardWorkspaceAccess(
   context: OpenClawPluginToolContext | undefined,
-  resolveSandboxWorkspaceAuthority?: ResolveSandboxWorkspaceAuthority,
 ): WorkboardWorkspaceAccess {
   if (!context?.sandboxed && context?.fsPolicy?.workspaceOnly !== true) {
     return { unrestricted: true };
   }
-  const config = context.runtimeConfig ?? context.getRuntimeConfig?.() ?? context.config;
-  const sandboxRuntime =
-    context.sandboxed && config && context.sessionKey && resolveSandboxWorkspaceAuthority
-      ? resolveSandboxWorkspaceAuthority({
-          config,
-          agentId: context.agentId,
-          sessionKey: context.sessionKey,
-        })
-      : undefined;
   return {
     unrestricted: false,
     roots: context.workspaceDir ? [context.workspaceDir] : [],
-    writable: sandboxRuntime ? sandboxRuntime.workspaceAccess === "rw" : !context.sandboxed,
+    writable: !context.sandboxed || context.sandboxWorkspaceAccess === "rw",
   };
 }
 
@@ -387,12 +377,8 @@ export async function assertWorkboardWorkspaceSourceAccess(
 export function guardWorkboardToolsForWorkspaceAccess(
   tools: AnyAgentTool[],
   context: OpenClawPluginToolContext | undefined,
-  resolveSandboxWorkspaceAuthority?: ResolveSandboxWorkspaceAuthority,
 ): AnyAgentTool[] {
-  const workspaceAccess = resolveToolWorkboardWorkspaceAccess(
-    context,
-    resolveSandboxWorkspaceAuthority,
-  );
+  const workspaceAccess = resolveToolWorkboardWorkspaceAccess(context);
   return tools.map((tool) => ({
     ...tool,
     execute: async (toolCallId, rawParams, signal, onUpdate) => {

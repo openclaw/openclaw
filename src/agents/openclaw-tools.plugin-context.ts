@@ -215,6 +215,9 @@ export function resolveOpenClawPluginToolInputs(params: {
         options?.conversationReadOrigin,
       ),
       sandboxed: options?.sandboxed,
+      sandboxWorkspaceAccess: options?.sandbox?.enabled
+        ? options.sandbox.workspaceAccess
+        : undefined,
       oneShotCliRun: options?.oneShotCliRun,
     },
     allowGatewaySubagentBinding: options?.allowGatewaySubagentBinding,
