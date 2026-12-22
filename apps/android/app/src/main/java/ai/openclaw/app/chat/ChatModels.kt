@@ -653,6 +653,8 @@ data class ChatHistory(
   val olderComplete: Boolean = false,
   // Local paging evidence belongs to the accepted rows, not to the session ID.
   internal val loadedOlder: Boolean = false,
+  internal val pendingInputIds: Set<String> = emptySet(),
+  internal val consumedInputIds: Set<String> = emptySet(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {
     val first = messages.firstOrNull() ?: return null

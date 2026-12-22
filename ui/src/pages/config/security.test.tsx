@@ -277,6 +277,9 @@ describe("extractQuickSettingsSecurity", () => {
     [{ mode: "deny" }, { security: "full", ask: "off" }, "deny"],
     [{ mode: "auto" }, { security: "full", ask: "off" }, "auto"],
     [{ mode: "auto" }, { security: "deny", ask: "off" }, "deny"],
+    [{ security: "site-policy" }, { security: "deny", ask: "always" }, "site-policy"],
+    [{ mode: "full" }, { security: "site-policy", ask: "custom" }, "full"],
+    [{ security: "allowlist", ask: "custom" }, { security: "full", ask: "off" }, "allowlist"],
   ])("resolves tools.exec %j under host approvals %j to %s", (exec, approvals, expected) => {
     expect(
       extractQuickSettingsSecurity(

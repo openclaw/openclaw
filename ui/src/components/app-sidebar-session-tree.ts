@@ -85,6 +85,21 @@ export function isIndependentSessionRoot(
   );
 }
 
+/**
+ * Tree nodes from earlier projections, keyed by the node's own projected row. That row is
+ * already memoized on every input of its own presentation, so a node is reused when it and
+ * every input of its subtree summary are unchanged: one changed row rebuilds its node and
+ * its ancestors only.
+ */
+export type SidebarSessionNodeCache = WeakMap<
+  SidebarRecentSession,
+  { inputs: readonly unknown[]; node: SidebarRecentSession }
+>;
+
+function sameInputs(a: readonly unknown[], b: readonly unknown[]) {
+  return a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+}
+
 export function projectSessionTree(params: {
   roots: readonly GatewaySessionRow[];
   grouping?: SidebarSessionsGrouping;
@@ -98,6 +113,7 @@ export function projectSessionTree(params: {
   compareSessions?: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
   resolveAttention: (row: Pick<GatewaySessionRow, "key" | "agentId">) => SidebarSessionAttention;
   toSidebarSession: (row: GatewaySessionRow, isChild?: boolean) => SidebarRecentSession;
+  nodes?: SidebarSessionNodeCache;
 }): SidebarRecentSession[] {
   const {
     roots,
@@ -166,6 +182,24 @@ export function projectSessionTree(params: {
         agentId: parseAgentSessionKey(key)?.agentId ?? projected.agentId,
       }),
     }));
+    const loadingChildren = [...childLoadParentKeys].some((key) => loadingChildKeys.has(key));
+    const inputs = params.nodes
+      ? [
+          row,
+          loadingChildren,
+          childSessionKeys.length,
+          ...childSessionKeys,
+          descendants.length,
+          ...descendants,
+          ...children,
+          ...unloadedAttention.map((entry) => entry.attention),
+        ]
+      : [];
+    const reused = params.nodes?.get(projected);
+    if (reused && sameInputs(reused.inputs, inputs)) {
+      sourceRows.set(reused.node, row);
+      return reused.node;
+    }
     const summary = summarizeChildren(
       descendants,
       unloadedAttention.map((entry) => entry.attention),
@@ -198,19 +232,17 @@ export function projectSessionTree(params: {
       childSessionKeys: navigationChildKeys,
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
       children,
-      loadingChildren: [...childLoadParentKeys].some((key) => loadingChildKeys.has(key)),
+      loadingChildren,
       hasRunningDescendant: descendants.some(
         (child) =>
           child.hasRunningDescendant ||
           (child.status !== "queued" && childShowsParentWorking(child)),
       ),
-      containsActiveDescendant: children.some(
-        (child) => child.active || child.visuallyActive || child.containsActiveDescendant,
-      ),
       workspaceConflictCount: workspaceConflictCount || undefined,
       runningChildCount: Math.max(summary.runningChildCount, hasUnloadedDescendantRun ? 1 : 0),
     };
     sourceRows.set(session, row);
+    params.nodes?.set(projected, { inputs, node: session });
     return session;
   };
 

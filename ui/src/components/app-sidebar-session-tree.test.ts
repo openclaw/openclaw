@@ -21,7 +21,6 @@ function present(row: GatewaySessionRow, isChild = false): SidebarRecentSession 
     hasActiveRun: row.hasActiveRun === true,
     backgroundProcessCount: row.backgroundProcessCount,
     subagentRunState: row.subagentRunState,
-    active: row.key === conversationKey,
     unread: row.unread === true,
     status: row.status,
   };
@@ -66,7 +65,6 @@ it("reattaches a persistent session through hidden runs and reveals its visible 
   expect(tree[0]?.children.map((row) => row.key)).toEqual([conversationKey]);
   expect(tree[0]).toMatchObject({
     childSessionKeys: [conversationKey],
-    containsActiveDescendant: true,
     runningChildCount: 2,
     unreadChildCount: 1,
     subagentSummary: { runningChildCount: 1, unreadChildCount: 0 },

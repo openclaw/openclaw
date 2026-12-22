@@ -106,7 +106,7 @@ const enDevices = {
       openclawIdOpen: "Open Access",
       versionDrift: "Version drift",
       versionDriftTitle:
-        "Device {nodeVersion}; Gateway {gatewayVersion}. Update the older version to match.",
+        "Device {nodeVersion}; Gateway {gatewayVersion}. A matching release may not be available.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
       backgroundStopUnavailable: "Can’t confirm command stops",

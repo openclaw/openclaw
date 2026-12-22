@@ -223,6 +223,45 @@ describe("workspace catalog demand", () => {
     expect(getSessionWorkspace(state).artifacts?.loaded).toBe(true);
   });
 
+  it.each(["before", "after"] as const)(
+    "refreshes invalidated Outputs only when Details reopens %s the stale read settles",
+    async (reopen) => {
+      const { state, listFiles } = await fixture({ loadInitialListing: false });
+      const pending = createDeferred<ArtifactResult>();
+      const request = vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({ artifacts: [artifact("fresh")] });
+      state.client = createGatewayBrowserClientFixture({ request });
+
+      const release = retainSessionWorkspaceArtifacts(state, "assistant");
+      const reading = loadSessionWorkspaceArtifacts(state, false, "assistant");
+      refreshSessionWorkspaceState(state, false);
+      release();
+      const workspace = getSessionWorkspace(state);
+      let close =
+        reopen === "before" ? retainSessionWorkspaceArtifacts(state, "assistant") : undefined;
+      expect(request).toHaveBeenCalledTimes(1);
+      pending.resolve({ artifacts: [artifact("stale")] });
+      await reading;
+
+      if (!close) {
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(workspace.assistantArtifacts).toMatchObject({
+          items: [],
+          loaded: false,
+          loading: false,
+        });
+        close = retainSessionWorkspaceArtifacts(state, "assistant");
+      }
+      await workspace.assistantArtifacts?.readResult;
+      close();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(workspace.assistantArtifacts?.items).toEqual([artifact("fresh")]);
+      expect(listFiles).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps assistant Outputs separate from Files and retains resolved data during refresh errors", async () => {
     const { state, listFiles } = await fixture({ loadInitialListing: false });
     const request = vi
