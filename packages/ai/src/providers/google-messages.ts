@@ -1,6 +1,12 @@
 import type { Part } from "@google/genai";
 import { isImageWithMediaPayload } from "../media-payload.js";
-import type { ProviderContext, ProviderModel, VideoContent } from "../provider-types.js";
+import { AUDIO_OMISSION, invalidAudioReason } from "../provider-transcript-transform.js";
+import {
+  isMediaUserMessage,
+  type ProviderContext,
+  type ProviderModel,
+  type VideoContent,
+} from "../provider-types.js";
 import {
   coerceTransportToolCallArguments,
   sanitizeTransportPayloadText,
@@ -63,9 +69,14 @@ export function projectGoogleMessages(params: {
   tools?: Tool[];
   replay: "signed-parts" | "managed";
   requiresToolCallSignature: boolean;
+  historicalAudio?: WeakSet<object>;
   videoPart?: (video: VideoContent) => GoogleContentPart;
 }): GoogleContent[] {
   const { model, messages: transformedMessages } = params;
+  const activeUser = params.historicalAudio
+    ? transformedMessages.findLast(isMediaUserMessage)
+    : undefined;
+  const requiresCallId = requiresGoogleToolCallId(model.id);
   const managed = params.replay === "managed";
   const sanitizeText = managed ? sanitizeTransportPayloadText : sanitizeSurrogates;
   const signature = managed ? sanitizeGeminiThoughtSignature : resolveThoughtSignature;
@@ -93,21 +104,29 @@ export function projectGoogleMessages(params: {
         if (item.type === "text") {
           return { text: sanitizeText(item.text) || " " };
         }
+        if (item.type === "audio") {
+          const reason =
+            model.api === "google-generative-ai" && model.input.includes("audio")
+              ? invalidAudioReason(item)
+              : AUDIO_OMISSION;
+          if (reason) {
+            return { text: reason };
+          }
+        }
         if (managed && item.type === "video") {
           return (
             params.videoPart?.(item) ?? { text: "(video omitted: native video slot unavailable)" }
           );
         }
-        return {
-          inlineData: {
-            mimeType: item.mimeType,
-            data: item.data,
-          },
-        };
+        const part = { inlineData: { mimeType: item.mimeType, data: item.data } };
+        if (item.type === "audio" && activeUser && msg !== activeUser && isMediaUserMessage(msg)) {
+          params.historicalAudio?.add(part);
+        }
+        return part;
       });
       const visibleParts =
         managed && !model.input.includes("image")
-          ? parts.filter((part) => !part.inlineData)
+          ? parts.filter((_, index) => sourceContent[index]?.type !== "image")
           : parts;
       if (visibleParts.length === 0) {
         visibleParts.push({ text: " " });
@@ -180,7 +199,7 @@ export function projectGoogleMessages(params: {
               name: block.name,
               args,
               ...((managed ? isSameProviderAndModel : sameRouteToolCallIds.has(block.id)) ||
-              requiresGoogleToolCallId(model.id)
+              requiresCallId
                 ? { id: block.id }
                 : {}),
             },
@@ -225,8 +244,7 @@ export function projectGoogleMessages(params: {
         },
       }));
 
-      const includeId =
-        sameRouteToolCallIds.has(msg.toolCallId) || requiresGoogleToolCallId(model.id);
+      const includeId = sameRouteToolCallIds.has(msg.toolCallId) || requiresCallId;
       const functionResponsePart: GoogleContentPart = {
         functionResponse: {
           name: msg.toolName,

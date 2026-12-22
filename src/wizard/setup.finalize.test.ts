@@ -469,7 +469,7 @@ describe("finalizeSetupWizard", () => {
     );
   });
 
-  it("advertises LAN Control UI links while probing the local gateway", async () => {
+  it("advertises LAN Control UI links but uses loopback for probes and terminal chat", async () => {
     probeGatewayReachable.mockResolvedValue({ ok: true });
     resolveAdvertisedControlUiLinks.mockResolvedValueOnce({
       httpUrl: "http://10.211.55.3:18789/",
@@ -483,7 +483,7 @@ describe("finalizeSetupWizard", () => {
     await finalize("advanced", {
       opts: { skipHealth: false, skipUi: false },
       nextConfig: { gateway: { bind: "lan" } },
-      settings: { bind: "lan" },
+      settings: { bind: "lan", gatewayToken: "test-token" },
       prompter,
     });
 
@@ -493,6 +493,7 @@ describe("finalizeSetupWizard", () => {
     expect(probeGatewayReachable).toHaveBeenCalledWith(
       expect.objectContaining({ url: "ws://127.0.0.1:18789" }),
     );
+    expect(runTui).toHaveBeenCalledWith(expect.objectContaining(sessionGatewayTuiTarget));
     expectNoteContains(prompter, "http://10.211.55.3:18789/", "Control UI");
     expectNoteContains(prompter, "ws://10.211.55.3:18789", "Control UI");
     expect(inspectWindowsGatewayFirewall).not.toHaveBeenCalled();

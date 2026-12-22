@@ -263,6 +263,10 @@ describe("model fallback transcript dividers", () => {
         notice,
         {
           ...mirror,
+          openclawDeliveryMirror: { ...mirror.openclawDeliveryMirror, runId: " run-1 " },
+        },
+        {
+          ...mirror,
           openclawDeliveryMirror: { ...mirror.openclawDeliveryMirror, runId: "other" },
           __openclaw: { ...mirror["__openclaw"], runId: "other" },
         },

@@ -80,6 +80,7 @@ export async function admitWorkerStopChat(params: {
       backingSessionId: sessionId,
       agentId,
       resolvedSessionModel: { provider: "openai", model: "gpt-5.6-luna" },
+      physicalStorePath: readSource.path,
       activeRunScopeKey: sessionKey,
       timeoutMs: 600000,
       now,

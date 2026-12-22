@@ -65,6 +65,7 @@ describe("one-shot CLI engine selection", () => {
     ["tui", "--local"],
     ["chat"],
     ["terminal"],
+    ["triage", "--non-interactive"],
   ])("selects the config-directed target for %j without opening a database", async (...args) => {
     await withState(
       async (state) => {
@@ -157,16 +158,17 @@ describe("one-shot CLI engine selection", () => {
     });
   });
 
-  it.each(recoveryOwnerCommands.map((args) => ({ args })))(
-    "keeps malformed source diagnostics with the $args owner",
-    async ({ args }) => {
-      await withState(async (state) => {
-        await fs.writeFile(state.configPath, '{"database":{"engine":"postgres"}, broken');
-        expect(await prepare(...args)).toBe(false);
-        await expectUnselected(state);
-      });
-    },
-  );
+  it.each(
+    recoveryOwnerCommands
+      .concat(commands("triage|triage --non-interactive|triage --json|triage --agent codex"))
+      .map((args) => ({ args })),
+  )("keeps malformed source diagnostics with the $args owner", async ({ args }) => {
+    await withState(async (state) => {
+      await fs.writeFile(state.configPath, '{"database":{"engine":"postgres"}, broken');
+      expect(await prepare(...args)).toBe(false);
+      await expectUnselected(state);
+    });
+  });
 
   it.each(
     commands(

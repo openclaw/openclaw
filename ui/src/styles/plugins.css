@@ -992,14 +992,12 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   margin-block: -7px;
 }
 .plugin-catalog-detail__security-score {
-  --plugin-security-score-bleed: 8px;
-
   display: grid;
   grid-template-columns: 1fr repeat(3, 26px);
   align-items: center;
   gap: 6px;
-  margin-inline: calc(-1 * var(--plugin-security-score-bleed));
-  padding: 6px var(--plugin-security-score-bleed);
+  margin-inline: -8px;
+  padding: 6px 8px;
   border-radius: var(--radius-md);
   color: inherit;
   text-decoration: none;
@@ -1544,7 +1542,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 .plugin-draft-reference {
   position: absolute;
   visibility: hidden;
-  pointer-events: none;
 }
 
 .plugin-draft-reference::before {
@@ -1554,12 +1551,8 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 .agent-chat__composer-prediction.agent-chat__plugin-draft-overlay {
   position: absolute;
   inset: 0;
-  overflow: hidden;
   max-height: none;
-  padding-inline: calc(
-      var(--chat-composer-editor-inset-inline) - var(--chat-composer-editor-scroll-inset)
-    )
-    var(--chat-composer-editor-inset-inline);
+  padding-inline-end: var(--chat-composer-editor-inset-inline);
   color: var(--text-strong);
 }
 
@@ -1582,7 +1575,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 
 .plugin-catalog-results--rows {
   --catalog-row-columns: 2;
-  --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
 .plugin-catalog-results--rows .plugin-catalog-search input.settings-input,
@@ -1648,7 +1640,7 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 
 .plugin-catalog-results--rows .plugin-catalog-card:hover {
   border-color: transparent;
-  background: var(--plugin-row-tone);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
   box-shadow: none;
   transform: none;
 }

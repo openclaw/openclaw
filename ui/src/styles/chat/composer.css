@@ -2650,6 +2650,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   line-height: 1;
 }
 
+.chat-controls__model-state-label--audio,
 .chat-controls__model-state-label--default {
   margin-inline-start: 6px;
 }
@@ -4081,6 +4082,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__model-cooldown,
 .chat-controls__provider-heading > .chat-controls__auth-meta,
+.chat-controls__model-state-label--audio,
 .chat-controls__model-state-label--default {
   flex: 0 0 auto;
   height: 18px;

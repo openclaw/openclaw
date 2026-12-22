@@ -130,8 +130,6 @@ None of these override `plugins.deny` or `plugins.enabled: false`.
 
 ## Multiple bots
 
-Each account uses its own bot token and realtime connection.
-
 ```json5
 {
   channels: {
@@ -232,11 +230,10 @@ for the agent's identity name, `"[{model}]"` for its model, or `""` to disable a
 inherited prefix. For explicit sends, see
 [shared prefix behavior](/concepts/messages#prefixes-threading-and-replies).
 
-For request tracing, `agent` mode uses the run id `clickclack:<message-id>`.
-Model calls appear as `clickclack:<message-id>:model:<n>` and are sent to
-ClawRouter as `X-Request-ID`. A valid realtime `payload.correlation_id` (`A-Z`,
-`a-z`, `0-9`, `.`, `_`, `:`, `-`, up to 128 characters) is forwarded as
-`X-Correlation-ID`.
+For request tracing, `agent` mode uses the run id `clickclack:<message-id>`, and model
+calls send `clickclack:<message-id>:model:<n>` as `X-Request-ID` to ClawRouter.
+A valid `payload.correlation_id` on the incoming event (up to 128 letters, digits, or
+`.`, `_`, `:`, `-`) is forwarded as `X-Correlation-ID`.
 
 ## Command menu
 
