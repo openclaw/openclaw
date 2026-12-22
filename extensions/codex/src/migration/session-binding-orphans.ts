@@ -236,9 +236,27 @@ export const codexOrphanedSessionBindingMigration: PluginDoctorStateMigration = 
         overflowPolicy: "reject-new",
       });
       for (const { row, key } of restorable) {
-        if (await store.registerIfAbsent(key, row.value)) {
-          restored += 1;
-          changed += remove(CODEX_APP_SERVER_BINDING_NAMESPACE, [row]).changed;
+        try {
+          if (await store.registerIfAbsent(key, row.value)) {
+            restored += 1;
+            changed += remove(CODEX_APP_SERVER_BINDING_NAMESPACE, [row]).changed;
+          }
+        } catch (error) {
+          if (asOptionalRecord(error)?.code !== "PLUGIN_STATE_LIMIT_EXCEEDED") {
+            throw error;
+          }
+          const removal = remove(CODEX_APP_SERVER_BINDING_NAMESPACE, [row]);
+          changed += removal.changed;
+          if (removal.deleted === 0) {
+            continue;
+          }
+          try {
+            await store.register(key, row.value);
+            restored += 1;
+          } catch (moveError) {
+            await store.register(row.key, row.value);
+            throw moveError;
+          }
         }
       }
     }
