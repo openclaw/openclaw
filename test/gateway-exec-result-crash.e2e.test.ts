@@ -26,13 +26,15 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 const START = "START_BACKGROUND_SERVICE";
 const NOTICE = /Exec (?:completed|failed) \(/g;
 
+// The test environment replaces the runtime directory, but the user manager lives in the real one.
 const managerEnv = {
-  XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
-  DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+  XDG_RUNTIME_DIR: `/run/user/${process.getuid?.()}`,
+  DBUS_SESSION_BUS_ADDRESS: undefined,
 };
 const systemctl = (...args: string[]) =>
   spawnSync("systemctl", ["--user", "--no-ask-password", ...args], {
     encoding: "utf8",
+    env: { ...process.env, ...managerEnv },
     timeout: 15_000,
   });
 const hasUserManager =
