@@ -19,16 +19,49 @@ const OPENCODE_UPSTREAM_CATALOG_ENDPOINT = "https://models.opencode.ai/api.json"
 const OPENCODE_ZEN_MODELS_TIMEOUT_MS = 5_000;
 const OPENCODE_ZEN_MODELS_CACHE_TTL_MS = 60_000;
 
+const ENDPOINT_INPUT_SYMBOL = Symbol.for("openclaw.internal.endpoint-input.v1");
+
+function toOpencodeZenRuntimeModel(
+  model: OpencodeZenModelDefinition | undefined,
+): ProviderRuntimeModel | undefined {
+  if (!model) {
+    return undefined;
+  }
+  const runtime: ProviderRuntimeModel = {
+    ...model,
+    input: model.input.filter(
+      (entry): entry is "text" | "image" => entry === "text" || entry === "image",
+    ),
+  };
+  return Object.assign(runtime, {
+    [ENDPOINT_INPUT_SYMBOL]: {
+      api: model.api,
+      baseUrl: model.baseUrl,
+      modalities: model.input,
+    },
+  });
+}
+
 const OPENCODE_ZEN_MANIFEST_PROVIDER = manifest.modelCatalog.providers.opencode;
 const OPENCODE_ZEN_SEED_CATALOG: ProviderCatalogSnapshot = new Map(
   OPENCODE_ZEN_MANIFEST_PROVIDER.models.map((row) => {
-    // SAFETY: Bundled rows and inherited transport supply the complete runtime model shape.
-    const model = normalizeModelCompat({
+    const base = {
       ...row,
       provider: PROVIDER_ID,
       api: row.api ?? OPENCODE_ZEN_MANIFEST_PROVIDER.api,
       baseUrl: row.baseUrl ?? OPENCODE_ZEN_MANIFEST_PROVIDER.baseUrl,
-    } as OpencodeZenModelDefinition) as OpencodeZenModelDefinition;
+    } as OpencodeZenModelDefinition;
+    const normalized = normalizeModelCompat({
+      ...base,
+      input: base.input.filter(
+        (entry): entry is "text" | "image" => entry === "text" || entry === "image",
+      ),
+    });
+    const model: OpencodeZenModelDefinition = {
+      ...base,
+      baseUrl: normalized.baseUrl,
+      ...(normalized.compat !== undefined ? { compat: normalized.compat } : {}),
+    };
     return [
       model.id,
       {
@@ -59,9 +92,11 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
     ...buildOpenAICompatibleLiveModels(rows, { ...OPENCODE_ZEN_PROVIDER_ROUTE, models: [] })
       .filter((model) => !snapshot.has(model.id.toLowerCase()))
       .map((model): OpencodeZenModelDefinition => {
-        const input: OpencodeZenModelDefinition["input"] = model.input.includes("image")
-          ? ["text", "image"]
-          : ["text"];
+        const input: OpencodeZenModelDefinition["input"] = [
+          "text",
+          ...(model.input.includes("image") ? (["image"] as const) : []),
+          ...(model.input.includes("audio") ? (["audio"] as const) : []),
+        ];
         return Object.assign(model, OPENCODE_ZEN_PROVIDER_ROUTE, {
           provider: PROVIDER_ID,
           input,
@@ -93,7 +128,7 @@ export async function prepareOpencodeZenModel(params: {
   modelId: string;
 }): Promise<ProviderRuntimeModel | undefined> {
   const snapshot = await opencodeZenCatalog.refreshMetadata({});
-  return snapshot?.get(params.modelId.trim().toLowerCase())?.model;
+  return toOpencodeZenRuntimeModel(snapshot?.get(params.modelId.trim().toLowerCase())?.model);
 }
 
 export const {
@@ -107,7 +142,9 @@ export function listOpencodeZenModelCatalogEntries() {
 }
 
 export function resolveOpencodeZenModel(modelId: string): ProviderRuntimeModel | undefined {
-  return opencodeZenCatalog.getSnapshot().get(modelId.trim().toLowerCase())?.model;
+  return toOpencodeZenRuntimeModel(
+    opencodeZenCatalog.getSnapshot().get(modelId.trim().toLowerCase())?.model,
+  );
 }
 
 export function normalizeOpencodeZenBaseUrl(params: {

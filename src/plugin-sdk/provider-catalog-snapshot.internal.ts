@@ -40,8 +40,17 @@ export function projectUpstreamProviderCatalogSnapshot(params: {
       continue;
     }
     const decorated = params.decorateModel ? params.decorateModel(projected) : projected;
-    // SAFETY: Normalization preserves the projector's validated transport and model shape.
-    const model = normalizeModelCompat(decorated) as ProjectedUpstreamProviderCatalogModel;
+    const normalized = normalizeModelCompat({
+      ...decorated,
+      input: decorated.input.filter(
+        (kind): kind is "text" | "image" => kind === "text" || kind === "image",
+      ),
+    });
+    const model: ProjectedUpstreamProviderCatalogModel = {
+      ...decorated,
+      baseUrl: normalized.baseUrl,
+      ...(normalized.compat !== undefined ? { compat: normalized.compat } : {}),
+    };
     snapshot.set(model.id.toLowerCase(), {
       model,
       ...(upstreamModel.status === "deprecated" ? { status: "deprecated" } : {}),

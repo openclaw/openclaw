@@ -2,6 +2,12 @@ import OpenAI, { AzureOpenAI } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import { supportsResponsesAudioInput } from "../provider-transcript-transform.js";
+import {
+  PROVIDER_MODEL_INPUT,
+  resolveProviderContext,
+  type ProviderContext,
+} from "../provider-types.js";
 import { buildGuardedModelFetch } from "../transports/host-policy.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
 import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
@@ -48,6 +54,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
   const stream = new AssistantMessageEventStream();
   const output = createResponsesAssistantOutput(model, "azure-openai-responses");
 
+  let requestContext: ProviderContext | undefined;
   void runResponsesStreamLifecycle({
     stream,
     model,
@@ -90,18 +97,30 @@ export const streamAzureOpenAIResponses: StreamFunction<
         ? new OpenAI(clientOptions)
         : new AzureOpenAI({ ...clientOptions, apiVersion });
     },
-    buildParams: (requestModel, replayMode) => {
+    buildParams: async (requestModel, replayMode) => {
       const deploymentName = options?.azureDeploymentName
         ? options.azureDeploymentName
         : resolveAzureDeploymentNameFromMap({
             modelId: model.id,
             deploymentMap: process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP,
           });
-      const messages = convertResponsesMessages(requestModel, context, AZURE_TOOL_CALL_PROVIDERS, {
-        sessionId: options?.sessionId,
-        mutableInput: Boolean(options?.onPayload),
-        replayMode,
-      });
+      requestContext ??= supportsResponsesAudioInput(
+        requestModel.api,
+        options?.[PROVIDER_MODEL_INPUT],
+      )
+        ? await resolveProviderContext(context, options)
+        : context;
+      const messages = convertResponsesMessages(
+        requestModel,
+        requestContext,
+        AZURE_TOOL_CALL_PROVIDERS,
+        {
+          providerInput: options?.[PROVIDER_MODEL_INPUT],
+          sessionId: options?.sessionId,
+          mutableInput: Boolean(options?.onPayload),
+          replayMode,
+        },
+      );
 
       const params: ResponseCreateParamsStreaming & OpenAIResponsesRequestParams = {
         model: deploymentName,

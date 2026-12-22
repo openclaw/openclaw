@@ -105,7 +105,8 @@ export function projectGoogleMessages(params: {
         }
         if (item.type === "audio") {
           const reason =
-            model.api === "google-generative-ai" && model.input.includes("audio")
+            (model.api === "google-generative-ai" || model.api === "google-vertex") &&
+            model.input.includes("audio")
               ? invalidAudioReason(item)
               : AUDIO_OMISSION;
           if (reason) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildOpenAICompatibleLiveModels,
   readLiveModelCatalogBooleanField,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
@@ -40,5 +41,56 @@ describe("live model catalog primitive fields", () => {
     [{ value: 1 }, "value", undefined],
   ])("accepts only strict Boolean fields from %j", (row, keys, expected) => {
     expect(readLiveModelCatalogBooleanField(row, keys)).toBe(expected);
+  });
+
+  it("preserves advertised audio input modalities across OpenAI-compatible and Mistral live listings", () => {
+    const fallback = {
+      api: "openai-completions" as const,
+      baseUrl: "https://api.example.com/v1",
+      models: [
+        {
+          id: "seeded-voice",
+          name: "Seeded Voice",
+          reasoning: false,
+          input: ["text", "image"] as Array<"text" | "image" | "audio">,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 8192,
+        },
+      ],
+    };
+    const models = buildOpenAICompatibleLiveModels(
+      [
+        {
+          id: "seeded-voice",
+          architecture: { input_modalities: ["text", "image", "audio"] },
+        },
+        {
+          id: "voxtral-small-latest",
+          capabilities: { completion_chat: true, audio: true },
+        },
+        {
+          id: "voxtral-transcribe-only",
+          capabilities: { completion_chat: false, audio: true, audio_transcription: true },
+        },
+        {
+          id: "omni-cap-object",
+          capabilities: { audio_input: { supported: true }, image_input: { supported: true } },
+        },
+      ],
+      fallback,
+    );
+    const byId = new Map(models.map((model) => [model.id, model]));
+    expect(byId.get("seeded-voice")?.input).toEqual(["text", "image", "audio"]);
+    expect(byId.get("voxtral-small-latest")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("voxtral-transcribe-only")?.inference?.chat).toBe(false);
+    expect(byId.get("voxtral-transcribe-only")?.input).toEqual(["text"]);
+    expect(byId.get("omni-cap-object")?.input).toEqual(["text", "audio"]);
+
+    const anthropicModels = buildOpenAICompatibleLiveModels(
+      [{ id: "claude-audio", input_modalities: ["text", "image", "audio"] }],
+      { api: "anthropic-messages", baseUrl: "https://api.example.com", models: [] },
+    );
+    expect(anthropicModels[0]?.input).toEqual(["text", "image"]);
   });
 });

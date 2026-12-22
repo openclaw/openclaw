@@ -400,8 +400,10 @@ it("does not borrow recording support from the only case variant in a partial ca
 it.each([
   { api: "anthropic-messages", supported: false },
   { api: "google-generative-ai", supported: true },
+  { api: "google-vertex", supported: true },
   { api: "google-interactions", supported: true },
   { api: "openai-completions", supported: true },
+  { api: "azure-openai-responses", supported: true },
 ] as const)(
   "requires both declared audio and a compatible API ($api)",
   async ({ api, supported }) => {
@@ -666,23 +668,64 @@ it.each([false, true])("projects cooldown only when unavailable (%s)", async (av
 });
 
 it.each([
-  { id: "gemini-2.5-flash", api: undefined, plan: false, recording: true },
-  { id: "gemini-2.5-flash", api: "google-interactions", plan: false, recording: true },
-  { id: "gemini-2.5-flash", api: "google-generative-ai", plan: false, recording: false },
-  { id: "gemini-3.5-flash-lite", api: "google-generative-ai", plan: true, recording: true },
-  { id: "gemini-3.5-flash-lite", api: "google-generative-ai", plan: false, recording: false },
+  {
+    provider: "google",
+    id: "gemini-2.5-flash",
+    api: undefined,
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    plan: false,
+    recording: true,
+  },
+  {
+    provider: "google",
+    id: "gemini-2.5-flash",
+    api: "google-interactions",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    plan: false,
+    recording: true,
+  },
+  {
+    provider: "google",
+    id: "gemini-2.5-flash",
+    api: "google-generative-ai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    plan: false,
+    recording: true,
+  },
+  {
+    provider: "google",
+    id: "gemini-2.5-flash",
+    api: "google-generative-ai",
+    baseUrl: "https://proxy.example.com/v1beta",
+    plan: false,
+    recording: false,
+  },
+  {
+    provider: "google-vertex",
+    id: "gemini-2.5-flash",
+    api: "google-vertex",
+    baseUrl: "https://us-central1-aiplatform.googleapis.com",
+    plan: false,
+    recording: true,
+  },
+  {
+    provider: "google-vertex",
+    id: "gemini-2.5-flash",
+    api: "google-vertex",
+    baseUrl: "https://proxy.example.com/vertex",
+    plan: false,
+    recording: false,
+  },
 ] as const)(
-  "uses the selected Gemini route for $id with $api (plan: $plan)",
-  async ({ id, api, plan, recording }) => {
-    const provider = "google";
-    const baseUrl = "https://generativelanguage.googleapis.com/v1beta";
+  "uses the selected native audio policy for $provider/$id with $api ($baseUrl)",
+  async ({ provider, id, api, baseUrl, plan, recording }) => {
     const context = createModelsListTestContext({
-      cfg: { models: { providers: { google: { api, baseUrl, models: [] } } } },
+      cfg: { models: { providers: { [provider]: { api, baseUrl, models: [] } } } },
       catalog: [
         {
           provider,
           id,
-          name: "Gemini",
+          name: id,
           api: api ?? "google-generative-ai",
           baseUrl,
           input: ["text", "image", "video"],
@@ -690,8 +733,8 @@ it.each([
       ],
       catalogComplete: true,
       preparedAuthStore: modelAuthStore({
-        "google:key": { type: "api_key", provider, key: "fixture" },
-        ...(plan ? { "google:plan": { ...oauth("google"), provider } } : {}),
+        [`${provider}:key`]: { type: "api_key", provider, key: "fixture" },
+        ...(plan ? { [`${provider}:plan`]: { ...oauth(provider), provider } } : {}),
       }),
     });
     const response = await requestModelsList(context, { agentId: "main", provider });
@@ -705,6 +748,93 @@ it.each([
     }
   },
 );
+
+it("offers native audio for direct OpenAI gpt-6.3-astra on the OpenClaw Platform route only", async () => {
+  const provider = "openai";
+  const id = "gpt-6.3-astra";
+  const platformContext = createModelsListTestContext({
+    cfg: {
+      agents: {
+        defaults: {
+          models: { [`${provider}/${id}`]: { agentRuntime: { id: "openclaw" } } },
+        },
+      },
+      models: {
+        providers: {
+          openai: { api: "openai-responses", baseUrl: "https://api.openai.com/v1", models: [] },
+        },
+      },
+    },
+    catalog: [
+      {
+        provider,
+        id,
+        name: "GPT-6.3 Astra",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        input: ["text", "image"],
+      },
+    ],
+    catalogComplete: true,
+    preparedAuthStore: modelAuthStore({
+      "openai:key": { type: "api_key", provider, key: "fixture" },
+    }),
+  });
+  const platformResponse = await requestModelsList(platformContext, { agentId: "main", provider });
+  expect(platformResponse.mock.calls[0]?.[1]).toMatchObject({
+    models: [
+      {
+        provider,
+        id,
+        available: true,
+        agentRuntime: { id: "openclaw" },
+        input: expect.arrayContaining(["audio"]),
+      },
+    ],
+  });
+
+  const subscriptionContext = createModelsListTestContext({
+    cfg: {
+      agents: {
+        defaults: {
+          models: { [`${provider}/${id}`]: { agentRuntime: { id: "openclaw" } } },
+        },
+      },
+    },
+    catalog: [
+      {
+        provider,
+        id,
+        name: "GPT-6.3 Astra",
+        api: "openai-chatgpt-responses",
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        input: ["text", "image"],
+      },
+    ],
+    catalogComplete: true,
+    preparedAuthStore: modelAuthStore({
+      "openai:sub": { ...oauth(provider), provider },
+    }),
+  });
+  const subscriptionResponse = await requestModelsList(subscriptionContext, {
+    agentId: "main",
+    provider,
+  });
+  const subscriptionResult = subscriptionResponse.mock.calls[0]?.[1];
+  expect(subscriptionResult).toMatchObject({
+    models: [
+      {
+        provider,
+        id,
+        available: true,
+        agentRuntime: { id: "openclaw" },
+      },
+    ],
+  });
+  expect(subscriptionResult).not.toMatchObject({
+    models: [{ input: expect.arrayContaining(["audio"]) }],
+  });
+});
 
 it("publishes discovered audio inputs in models.list without widening runtime inputs", async () => {
   const provider = "clawrouter";

@@ -83,9 +83,11 @@ export async function discoverChutesModels(
           id,
           name: id,
           reasoning: entry.supported_features?.includes("reasoning") === true,
-          input: (entry.input_modalities || ["text"]).filter(
-            (item): item is "text" | "image" => item === "text" || item === "image",
-          ),
+          input: [
+            "text",
+            ...(entry.input_modalities?.includes("image") ? (["image"] as const) : []),
+            ...(entry.input_modalities?.includes("audio") ? (["audio"] as const) : []),
+          ],
           cost: normalizeChutesModelPricing(entry.pricing) ?? {
             input: 0,
             output: 0,

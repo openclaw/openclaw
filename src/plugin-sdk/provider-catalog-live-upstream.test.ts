@@ -295,3 +295,25 @@ it("preserves a standalone feed's zero timer without sharing a finite pending lo
   expect(await noTimer).toMatchObject({ id: "opencode" });
   expect(await bounded).toMatchObject({ id: "opencode" });
 });
+
+it("preserves upstream audio input only on audio-compatible transports", () => {
+  const compatible = project(
+    {
+      id: "omni-model",
+      modalities: { input: ["text", "image", "audio"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/openai-compatible"),
+  );
+  expect(compatible?.input).toEqual(["text", "image", "audio"]);
+
+  const anthropic = project(
+    {
+      id: "claude-model",
+      modalities: { input: ["text", "image", "audio"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/anthropic"),
+  );
+  expect(anthropic?.input).toEqual(["text", "image"]);
+});

@@ -373,3 +373,23 @@ it.each([
   await vi.advanceTimersByTimeAsync(1);
   await outcome;
 });
+
+it("preserves advertised audio input modalities for discovered and static Hugging Face models", async () => {
+  const bundled = HUGGINGFACE_MODEL_CATALOG[0]!;
+  stubModels([
+    {
+      id: "vendor/omni-audio",
+      architecture: { input_modalities: ["text", "image", "audio"] },
+      providers: [{ context_length: 64000 }],
+    },
+    {
+      id: bundled.id,
+      architecture: { input_modalities: ["text", "audio"] },
+      providers: [{ context_length: 64000 }],
+    },
+  ]);
+  const models = await discoverHuggingfaceModels("hf_test_token");
+  const byId = new Map(models.map((model) => [model.id, model]));
+  expect(byId.get("vendor/omni-audio")?.input).toEqual(["text", "image", "audio"]);
+  expect(byId.get(bundled.id)?.input).toContain("audio");
+});

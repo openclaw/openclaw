@@ -163,3 +163,14 @@ it("keeps a later valid duplicate when an earlier entry is malformed", async () 
     cost: { input: expect.closeTo(0.325) },
   });
 });
+
+it("preserves audio input modalities advertised by the gateway catalog", async () => {
+  const models = await discoverModels([
+    {
+      ...chatModel,
+      id: "vendor/omni-audio",
+      architecture: { input_modalities: ["text", "image", "audio"] },
+    },
+  ]);
+  expect(modelById(models, "vendor/omni-audio")?.input).toEqual(["text", "image", "audio"]);
+});

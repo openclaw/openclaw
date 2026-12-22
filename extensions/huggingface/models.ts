@@ -197,22 +197,34 @@ export async function discoverHuggingfaceModels(
                 !provider.supported_parameters.includes("reasoning_effort"),
             )
           : entry.reasoning !== undefined && entry.reasoning !== null;
-        const model: ModelDefinitionConfig = catalogById.get(id) ?? {
-          id,
-          name: displayNameFromApiEntry(entry),
-          reasoning,
-          ...(reasoning && defaults ? listedThinking(entry, defaults) : {}),
-          input: defaults
-            ? evidence.input
-            : Array.isArray(modalities) && modalities.includes("image")
-              ? ["text", "image"]
-              : ["text"],
-          cost: HUGGINGFACE_DEFAULT_COST,
-          contextWindow: HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
-          maxTokens: resolveDefaultModelMaxTokens(
-            servedContextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
-          ),
-        };
+        const staticModel = catalogById.get(id);
+        const advertisedAudio =
+          evidence.input.includes("audio") ||
+          (Array.isArray(modalities) && modalities.includes("audio"));
+        const model: ModelDefinitionConfig = staticModel
+          ? advertisedAudio && !staticModel.input.includes("audio")
+            ? { ...staticModel, input: [...staticModel.input, "audio"] }
+            : staticModel
+          : {
+              id,
+              name: displayNameFromApiEntry(entry),
+              reasoning,
+              ...(reasoning && defaults ? listedThinking(entry, defaults) : {}),
+              input: defaults
+                ? evidence.input
+                : [
+                    "text",
+                    ...(Array.isArray(modalities) && modalities.includes("image")
+                      ? (["image"] as const)
+                      : []),
+                    ...(advertisedAudio ? (["audio"] as const) : []),
+                  ],
+              cost: HUGGINGFACE_DEFAULT_COST,
+              contextWindow: HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
+              maxTokens: resolveDefaultModelMaxTokens(
+                servedContextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
+              ),
+            };
         const contextWindow =
           servedContextWindow ?? model.contextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW;
         models.push({

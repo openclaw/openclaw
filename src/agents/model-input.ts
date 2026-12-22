@@ -6,7 +6,7 @@ import {
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
-import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
+import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
@@ -160,7 +160,7 @@ export function supportsRecordingInput(
   }
   return (
     model.input?.includes("audio") === true ||
-    resolveDirectBundledProviderPolicySurface(model.provider)?.supportsNativeAudioInput?.({
+    resolveBundledProviderPolicySurface(model.provider)?.supportsNativeAudioInput?.({
       provider: model.provider,
       modelId: model.id,
       api: route.api,

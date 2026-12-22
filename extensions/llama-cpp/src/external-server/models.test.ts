@@ -123,14 +123,21 @@ it("ignores invalid totals and never derives size from quantization, context or 
   }
 });
 
-it("preserves image input advertised by router rows or runtime properties", () => {
+it("preserves image and audio input advertised by router rows or runtime properties", () => {
   expect(
     mapLlamaServerModel({
       ...row("router-vision"),
       architecture: { input_modalities: ["text", "image"] },
     })?.config.input,
   ).toEqual(["text", "image"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("router-omni"),
+      architecture: { input_modalities: ["text", "image", "audio"] },
+    })?.config.input,
+  ).toEqual(["text", "image", "audio"]);
   expect(mapProps({ modalities: { vision: true } })?.config.input).toEqual(["text", "image"]);
+  expect(mapProps({ modalities: { audio: true } })?.config.input).toEqual(["text", "audio"]);
 });
 
 it("uses the tool-call capability for fallback tool descriptions", () => {

@@ -129,3 +129,14 @@ it("does not replace rejected account discovery with an anonymous catalog", asyn
   const authorizations = mockFetch.mock.calls.map(([, init]) => authorization(init));
   expect(authorizations).toEqual(["Bearer failed", "Bearer failed", ""]);
 });
+
+it("preserves advertised audio input modalities", async () => {
+  const models = await discoverRows([
+    { id: "vendor/omni-audio", input_modalities: ["text", "image", "audio"] },
+    { id: "vendor/audio-only-input", input_modalities: ["text", "audio"] },
+  ]);
+  expect(models.map(({ id, input }) => [id, input])).toEqual([
+    ["vendor/omni-audio", ["text", "image", "audio"]],
+    ["vendor/audio-only-input", ["text", "audio"]],
+  ]);
+});

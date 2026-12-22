@@ -49,7 +49,10 @@ export function supportsResponsesAudioInput(
   input: ProviderModel["input"] | undefined,
 ): boolean {
   return (
-    (api === "openai-responses" || api === "openclaw-openai-responses-transport") &&
+    (api === "openai-responses" ||
+      api === "openclaw-openai-responses-transport" ||
+      api === "azure-openai-responses" ||
+      api === "openclaw-azure-openai-responses-transport") &&
     input?.includes("audio") === true
   );
 }

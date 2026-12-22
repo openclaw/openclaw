@@ -758,3 +758,63 @@ it.each([
     expect(contents[2]?.parts?.[0]?.functionResponse?.parts).toEqual([image]);
   }
 });
+
+it("resolves PROVIDER_CONTEXT_HANDOFF for Google Vertex SDK streams when audio is admitted", async () => {
+  const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } = await import("../provider-types.js");
+  const { createGoogleGenerateContentStreams } = await import("./google-provider-stream.js");
+  let captured: unknown;
+  const { stream } = createGoogleGenerateContentStreams("google-vertex", () => ({
+    models: {
+      generateContentStream: async (params) => {
+        captured = params;
+        return (async function* () {
+          yield {
+            candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: FinishReason.STOP }],
+          } as Awaited<
+            ReturnType<import("@google/genai").GoogleGenAI["models"]["generateContentStream"]>
+          > extends AsyncIterable<infer TChunk>
+            ? TChunk
+            : never;
+        })();
+      },
+    },
+  }));
+  const handoff = vi.fn(async () => ({
+    messages: [
+      {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: "vertex sdk" },
+          { type: "audio" as const, mimeType: "audio/wav", data: "UklGRg==" },
+        ],
+        timestamp: 1,
+      },
+    ],
+  }));
+  const vertexModel = {
+    ...model,
+    api: "google-vertex" as const,
+    provider: "google-vertex",
+  };
+  const streamResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+    } as Parameters<typeof stream>[2],
+  ).result();
+  expect(streamResult.stopReason).toBe("stop");
+  expect(handoff).toHaveBeenCalledTimes(1);
+  expect(captured).toMatchObject({
+    contents: [
+      {
+        role: "user",
+        parts: [
+          { text: "vertex sdk" },
+          { inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+        ],
+      },
+    ],
+  });
+});

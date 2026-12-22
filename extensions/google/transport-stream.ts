@@ -458,7 +458,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
         const requestModel = input === model.input ? model : { ...model, input };
         const providerContext =
           supportsGoogleNativeVideo(requestModel) ||
-          (kind === "google-generative-ai" && input.includes("audio"))
+          ((kind === "google-generative-ai" || kind === "google-vertex") && input.includes("audio"))
             ? await resolveProviderContext(context, options)
             : context;
         const videoSlots: GoogleVideoSlots = new Map();

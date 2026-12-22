@@ -53,7 +53,7 @@ type LlamaServerPropsWire = Record<string, unknown> & {
 };
 
 export type LlamaServerDiscoveredModel = {
-  config: ModelDefinitionConfig & { input: Array<"text" | "image"> };
+  config: ModelDefinitionConfig;
   status: LlamaServerModelStatus;
   failed: boolean;
 };
@@ -80,12 +80,22 @@ function resolveMaxTokens(props: LlamaServerPropsWire | undefined, contextWindow
 function resolveInput(
   row: LlamaServerModelWire,
   props: LlamaServerPropsWire | undefined,
-): Array<"text" | "image"> {
+): ModelDefinitionConfig["input"] {
   const advertised = row.architecture?.input_modalities;
   const supportsImage =
     (Array.isArray(advertised) && advertised.includes("image")) ||
     props?.modalities?.vision === true;
-  return supportsImage ? ["text", "image"] : ["text"];
+  const supportsAudio =
+    (Array.isArray(advertised) && advertised.includes("audio")) ||
+    props?.modalities?.audio === true;
+  const input: ModelDefinitionConfig["input"] = ["text"];
+  if (supportsImage) {
+    input.push("image");
+  }
+  if (supportsAudio) {
+    input.push("audio");
+  }
+  return input;
 }
 
 function buildCompat(

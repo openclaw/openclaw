@@ -73,15 +73,24 @@ function toPricePerMillion(perToken: string | undefined, fallback = 0): number {
   return Number.isFinite(num) && num >= 0 ? num * 1_000_000 : fallback;
 }
 
-function parseModality(entry: GatewayModelEntry): Array<"text" | "image"> {
+function parseModality(entry: GatewayModelEntry): ModelDefinitionConfig["input"] {
   const modalities = entry.architecture?.input_modalities;
   if (!Array.isArray(modalities)) {
     return ["text"];
   }
-  const hasImage = modalities.some(
-    (m) => typeof m === "string" && normalizeLowercaseStringOrEmpty(m) === "image",
+  const normalized = new Set(
+    modalities
+      .filter((m): m is string => typeof m === "string")
+      .map((m) => normalizeLowercaseStringOrEmpty(m)),
   );
-  return hasImage ? ["text", "image"] : ["text"];
+  const input: ModelDefinitionConfig["input"] = ["text"];
+  if (normalized.has("image")) {
+    input.push("image");
+  }
+  if (normalized.has("audio")) {
+    input.push("audio");
+  }
+  return input;
 }
 
 function parseReasoning(entry: GatewayModelEntry): boolean {

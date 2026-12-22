@@ -30,7 +30,7 @@ export type ProjectedUpstreamProviderCatalogModel = ModelDefinitionConfig & {
   provider: string;
   api: NonNullable<ModelDefinitionConfig["api"]>;
   baseUrl: string;
-  input: Array<"text" | "image">;
+  input: ModelDefinitionConfig["input"];
 };
 
 export function readLiveModelCatalogId(row: unknown): string | undefined {
@@ -410,6 +410,30 @@ export function projectLiveCatalogRow({
   return selected;
 }
 
+function readLiveModelAudioCapability(
+  capabilities: Record<string, unknown> | undefined,
+): boolean | undefined {
+  return (
+    readLiveModelCatalogBooleanField(capabilities?.audio_input, "supported") ??
+    readLiveModelCatalogBooleanField(capabilities, ["audio_input", "audioInput", "audio"])
+  );
+}
+
+function applyAudioInputModality(
+  base: ModelDefinitionConfig["input"],
+  allowAudio: boolean,
+  stripAudio = false,
+): ModelDefinitionConfig["input"] {
+  if (allowAudio) {
+    return base.includes("audio") ? base : [...base, "audio"];
+  }
+  if (stripAudio && base.includes("audio")) {
+    const filtered = base.filter((modality) => modality !== "audio");
+    return filtered.length > 0 ? filtered : ["text"];
+  }
+  return base;
+}
+
 export function resolveListedModelDefaults(id: string, record: Record<string, unknown>) {
   const defaults = resolveOpenAICompatibleModelDefaults(id);
   if (!defaults) {
@@ -425,11 +449,14 @@ export function resolveListedModelDefaults(id: string, record: Record<string, un
     ],
     ["input_modalities", "inputModalities", "input"],
   );
-  const input: ModelDefinitionConfig["input"] =
+  const baseInput: ModelDefinitionConfig["input"] =
     readLiveModelCatalogBooleanField(capabilities?.image_input, "supported") === false ||
     (modalities.length && !modalities.includes("image"))
       ? ["text"]
       : defaults.input;
+  const listedAudio = readLiveModelAudioCapability(capabilities);
+  const hasListedAudio = modalities.length ? modalities.includes("audio") : listedAudio === true;
+  const input = applyAudioInputModality(baseInput, hasListedAudio && listedAudio !== false);
   const disabled =
     (Array.isArray(record.supported_parameters) &&
       !record.supported_parameters.some(
@@ -478,16 +505,30 @@ function buildOpenAICompatibleLiveModel(
       NON_TEXT_MODEL_ID_PATTERN.test(id) ||
       unknownModelChatEvidence === "unlikely");
 
+  const inputModalities = readLiveModelStringArray(
+    [record, architecture, capabilities, modelInfo],
+    ["input_modalities", "inputModalities", "input"],
+  );
+  const listedAudio = readLiveModelAudioCapability(capabilities);
+  const hasListedAudio =
+    inputModalities.length > 0 ? inputModalities.includes("audio") : listedAudio;
+  const routeAllowsAudio = (exact?.api ?? fallback.api) !== "anthropic-messages";
+  const allowListedAudio =
+    chat !== false && routeAllowsAudio && hasListedAudio === true && listedAudio !== false;
+
   let configured: ModelDefinitionConfig | undefined;
   if (exact && metadataPolicy !== "account") {
     const contextWindow = exact.contextWindow ?? readLiveModelContextWindow(record);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
+    const exactInput = applyAudioInputModality(exact.input, allowListedAudio);
     const classified =
       chat !== (exact.inference?.chat ?? true) ||
       contextWindow !== exact.contextWindow ||
-      resolvedParameterCount !== exact.parameterCount
+      resolvedParameterCount !== exact.parameterCount ||
+      exactInput !== exact.input
         ? {
             ...exact,
+            input: exactInput,
             inference: { ...exact.inference, chat },
             ...(contextWindow !== undefined ? { contextWindow } : {}),
             ...(resolvedParameterCount !== undefined
@@ -514,10 +555,6 @@ function buildOpenAICompatibleLiveModel(
       : undefined;
   const template =
     exact ?? (metadataPolicy || defaults ? undefined : findLiveModelTemplate(id, fallback.models));
-  const inputModalities = readLiveModelStringArray(
-    [record, architecture, capabilities, modelInfo],
-    ["input_modalities", "inputModalities", "input"],
-  );
   const contextWindow =
     configured?.contextWindow ??
     readLiveModelContextWindow(record) ??
@@ -555,13 +592,18 @@ function buildOpenAICompatibleLiveModel(
         template?.reasoning === true ||
         (metadataPolicy !== "account" && resolveVendorModelFacts({ id })?.reasoning === true)));
   const hasListedImage = inputModalities.length ? inputModalities.includes("image") : listedImage;
-  const input: ModelDefinitionConfig["input"] =
+  const baseInput: ModelDefinitionConfig["input"] =
     defaults?.input ??
     (hasListedImage === true && listedImage !== false
       ? ["text", "image"]
       : metadataPolicy === "account" && (hasListedImage === false || listedImage === false)
         ? ["text"]
         : (template?.input ?? ["text"]));
+  const input = applyAudioInputModality(
+    baseInput,
+    allowListedAudio,
+    metadataPolicy === "account" && (hasListedAudio === false || listedAudio === false),
+  );
 
   const discovered = {
     reasoning: configured?.reasoning ?? reasoning,
@@ -711,6 +753,13 @@ export function projectUpstreamProviderCatalogModel(params: {
   const input: ProjectedUpstreamProviderCatalogModel["input"] = ["text"];
   if (Array.isArray(modalities?.input) && modalities.input.includes("image")) {
     input.push("image");
+  }
+  if (
+    api !== "anthropic-messages" &&
+    Array.isArray(modalities?.input) &&
+    modalities.input.includes("audio")
+  ) {
+    input.push("audio");
   }
   const reasoningOptions = Array.isArray(model.reasoning_options)
     ? model.reasoning_options

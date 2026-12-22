@@ -99,10 +99,20 @@ export async function prepareLlamaServerDynamicModel(
   if (!model) {
     return undefined;
   }
+  const route = {
+    api: ctx.providerConfig?.api ?? ("openai-completions" as const),
+    baseUrl: resolveLlamaServerEndpoint(ctx.providerConfig?.baseUrl, server).inferenceBaseUrl,
+  };
   return {
     ...model.config,
+    ...route,
     provider: server.id,
-    api: ctx.providerConfig?.api ?? "openai-completions",
-    baseUrl: resolveLlamaServerEndpoint(ctx.providerConfig?.baseUrl, server).inferenceBaseUrl,
+    [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+      ...route,
+      modalities: model.config.input,
+    },
+    input: model.config.input.filter(
+      (entry): entry is "text" | "image" => entry === "text" || entry === "image",
+    ),
   };
 }

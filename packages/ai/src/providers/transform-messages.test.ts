@@ -133,11 +133,17 @@ it.each<[ProviderModel, ModelInputContent[]]>([
 it.each([
   ["openai-responses", true],
   ["openclaw-openai-responses-transport", true],
+  ["azure-openai-responses", true],
+  ["openclaw-azure-openai-responses-transport", true],
   ["openai-completions", true],
   ["google-interactions", true],
   ["google-generative-ai", true],
+  ["openclaw-google-generative-ai-transport", true],
+  ["google-vertex", true],
+  ["mistral-conversations", true],
   ["anthropic-messages", false],
-  ["google-vertex", false],
+  ["bedrock-converse-stream", false],
+  ["openai-chatgpt-responses", false],
 ] as const)("projects audio only on admitted %s routes", (api, supported) => {
   const audio = { type: "audio" as const, data: "audio-sentinel", mimeType: "audio/wav" };
   const omitted = text("(audio omitted: provider does not support audio input)");

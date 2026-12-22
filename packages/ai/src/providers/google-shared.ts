@@ -13,6 +13,7 @@ import {
 } from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
+import type { ProviderContext, ProviderModel } from "../provider-types.js";
 import {
   googleModelSupportsMinimalThinking,
   googleSupportsXHighThinking,
@@ -74,14 +75,14 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
   tools?: Context["tools"];
   options?: Pick<StreamOptions, "signal" | "onPayload">;
   createClient: () => GoogleGenerateContentClient;
-  buildParams: () => GenerateContentParameters;
+  buildParams: () => GenerateContentParameters | Promise<GenerateContentParameters>;
   nextToolCallId: (name: string | undefined) => string;
 }): Promise<void> {
   const { stream, model, output, options } = params;
 
   try {
     const client = params.createClient();
-    let requestParams = params.buildParams();
+    let requestParams = await params.buildParams();
     const nextParams = await awaitProviderLifecycleCallback(
       options?.onPayload ? () => options.onPayload?.(requestParams, model) : undefined,
       options?.signal,
@@ -113,8 +114,8 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
 }
 
 export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
-  model: Model<T>,
-  context: Context,
+  model: ProviderModel<T>,
+  context: Context | ProviderContext,
   options: GoogleProviderOptions = {},
 ): Omit<GenerateContentParameters, "contents"> & { contents: Content[] } {
   const contents: Content[] = projectGoogleMessages({
