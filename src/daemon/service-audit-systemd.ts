@@ -397,7 +397,7 @@ export async function auditSystemdUnit(
       hostTimeout < SYSTEMD_DEFAULT_STOP_TIMEOUT_MS
     ) {
       const wslAdvice = (await isWSL())
-        ? " On WSL, also set initTimeout under [boot] in /etc/wsl.conf to at least the same time in milliseconds (default 10000); WSL powers off the distro when it expires."
+        ? " On WSL 2.6.2+, also set initTimeout under [boot] in /etc/wsl.conf to match TimeoutStopSec in milliseconds (default 10000). Windows may stop the VM sooner."
         : "";
       issues.push({
         code: SYSTEMD_SERVICE_AUDIT_CODES.systemdUserManagerStopTimeout,

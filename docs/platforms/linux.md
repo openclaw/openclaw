@@ -332,15 +332,16 @@ In custom units:
 - Set an explicit heap limit with native-memory headroom. Only the managed
   installer sizes the heap for you.
 
-Doctor and Gateway status flag shutdown limits below 90s (Ubuntu 24.04: 5s).
-Check `systemctl show user@$(id -u).service -p TimeoutStopUSec`.
+Doctor and Gateway status flag `user@<uid>.service` timeouts under 90s
+(Ubuntu 24.04: 5s):
+`systemctl show user@$(id -u).service -p TimeoutStopUSec`.
 
 In `/etc/systemd/system/user@<uid>.service.d/zz-openclaw-stop-timeout.conf`,
-set `TimeoutStopSec=90` under `[Service]`. Use `330` for a full 5-minute
+set `TimeoutStopSec=90` under `[Service]`. Use `330` for a 5-minute
 drain (slower shutdown). Run `sudo systemctl daemon-reload`.
 
-WSL: set `systemd=true` and `initTimeout=90000` under `[boot]` in
-`/etc/wsl.conf` (default 10000ms; 330000 for 330s). Restart WSL.
+WSL 2.6.2+, `/etc/wsl.conf`, `[boot]`: `systemd=true` and
+`initTimeout=90000` (default 10000ms; 330000 for 330s). Restart WSL.
 Windows may stop the VM early.
 
 ### distrobox and Toolbx
