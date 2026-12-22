@@ -7,6 +7,7 @@ import { createHistogram, performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { runSessionReadWithCapacityWait } from "../src/config/sessions/session-transcript-worker-resources.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../src/infra/worker-cpu.js";
 import {
   captureRetainedNativeWorkerSource,
@@ -225,13 +226,10 @@ async function runPhase(
   count: number,
   concurrency: number,
   exchanges: number,
+  waitForCapacity?: typeof runSessionReadWithCapacityWait,
 ) {
-  const waitForCapacity =
-    options.scenario === "session-capacity"
-      ? (await import("../src/config/sessions/session-transcript-worker-resources.js"))
-          .runSessionReadWithCapacityWait
-      : undefined;
   let submissions = 0;
+  let preparedInputs = 0;
   const latency = createHistogram({ lowest: 1, highest: 3_600_000_000, figures: 3 });
   const threads = new Set<number>();
   const receipts = { inputs: 0, executions: 0, requests: 0, responses: 0 };
@@ -272,7 +270,10 @@ async function runPhase(
           ? await waitForCapacity(
               () => {
                 submissions++;
-                return pool.run(() => inputFor(id, options, exchanges), taskOptions);
+                return pool.run(() => {
+                  preparedInputs++;
+                  return inputFor(id, options, exchanges);
+                }, taskOptions);
               },
               undefined,
               signal,
@@ -305,9 +306,13 @@ async function runPhase(
   const processCpuMs = cpuDelta(cpuBefore);
   const memoryAfter = process.memoryUsage();
   assert.equal(completed, count);
+  if (waitForCapacity) {
+    assert.equal(preparedInputs, count, "capacity retries prepared extra inputs");
+  }
   assert.deepEqual(receipts, {
     inputs: exchanges > 0 ? count : 0,
-    executions: count,
+    // Refused submissions also receive an execution settlement.
+    executions: waitForCapacity ? submissions : count,
     requests: count * exchanges,
     responses: count * exchanges,
   });
@@ -317,7 +322,7 @@ async function runPhase(
   return {
     tasks: count,
     concurrency,
-    ...(waitForCapacity ? { submissions } : {}),
+    ...(waitForCapacity ? { submissions, preparedInputs } : {}),
     exchangesPerTask: exchanges,
     workersUsed: threads.size,
     elapsedMs,
@@ -406,6 +411,15 @@ async function measureEmptyService(pool: Pool, options: Options) {
 }
 
 async function runSample(options: Options, transport: Transport, scenario: Scenario, run: number) {
+  const waitForCapacity =
+    scenario === "session-capacity"
+      ? (await import("../src/config/sessions/session-transcript-worker-resources.js"))
+          .runSessionReadWithCapacityWait
+      : undefined;
+  if (waitForCapacity) {
+    // Let Node report any TypeScript loader worker before measuring pool ownership.
+    await setImmediate();
+  }
   const source =
     transport === "retained"
       ? captureRetainedNativeWorkerSource({ runtimeGeneration: undefined })
@@ -426,11 +440,13 @@ async function runSample(options: Options, transport: Transport, scenario: Scena
   );
   const exchanges = scenario === "host-exchange" ? options.exchanges : 0;
   const concurrency = scenario === "roundtrip" ? 1 : options.concurrency;
+  const measure = (count: number, width: number) =>
+    measurePhase(pool, options, count, width, exchanges, waitForCapacity);
   const baselineWorkers = getTrackedWorkerLifecycleSnapshot().workerCount;
   const sample = await withJoinedCleanup(
     async () => {
       const coldWave = scenario === "session-capacity" ? concurrency : options.workers;
-      const cold = await measurePhase(pool, options, coldWave, coldWave, exchanges);
+      const cold = await measure(coldWave, coldWave);
       assert.equal(
         cold.workersUsed,
         options.workers,
@@ -441,8 +457,8 @@ async function runSample(options: Options, transport: Transport, scenario: Scena
         options.workers,
         "cold wave replaced workers",
       );
-      await measurePhase(pool, options, options.warmup, concurrency, exchanges);
-      const warm = await measurePhase(pool, options, options.tasks, concurrency, exchanges);
+      await measure(options.warmup, concurrency);
+      const warm = await measure(options.tasks, concurrency);
       const emptyService =
         source && options.servicePasses > 0 ? await measureEmptyService(pool, options) : undefined;
       assert.equal(
