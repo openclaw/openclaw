@@ -52,6 +52,25 @@ describe("Codex native skill reads", () => {
     expect(recordNativeSkillUse.mock.calls).toEqual([nativeRead(skillPath, "cmd-1")]);
   });
 
+  it.each([
+    `true || cat ${skillPath}`,
+    `false && cat ${skillPath}; true`,
+    `bash -lc 'true || cat ${skillPath}'`,
+    `if false; then cat ${skillPath}; fi`,
+  ])("ignores a reported read that may have been skipped: %s", async (command) => {
+    const { events, recordNativeSkillUse } = await createSkillReadProjection();
+    await events.completed(skillReadItem({ id: "cmd-skipped", command }));
+    expect(recordNativeSkillUse).not.toHaveBeenCalled();
+  });
+
+  it("records a read in a successful AND chain", async () => {
+    const { events, recordNativeSkillUse } = await createSkillReadProjection();
+    await events.completed(
+      skillReadItem({ id: "cmd-and", command: `cd /workspace && cat ${skillPath}` }),
+    );
+    expect(recordNativeSkillUse.mock.calls).toEqual([nativeRead(skillPath, "cmd-and")]);
+  });
+
   it("records each distinct path a command reads", async () => {
     const { events, recordNativeSkillUse } = await createSkillReadProjection();
     const other = "/workspace/skills/weekly-review/SKILL.md";

@@ -85,6 +85,14 @@ function toolApprovalReviewOutcome(state: ToolApprovalReviewState): ToolApproval
       : "approved";
 }
 
+function canConfirmNativeReads(command: unknown): boolean {
+  return (
+    typeof command === "string" &&
+    command.trim().length > 0 &&
+    !/[|;\r\n&]/.test(command.replaceAll("&&", ""))
+  );
+}
+
 export class CodexToolTranscriptProjection {
   private readonly messages: AgentMessage[] = [];
   private readonly resultIds = new Set<string>();
@@ -577,6 +585,7 @@ export class CodexToolTranscriptProjection {
       item.type !== "commandExecution" ||
       item.status !== "completed" ||
       item.exitCode !== 0 ||
+      !canConfirmNativeReads(item.command) ||
       this.nativeSkillReadItemIds.has(item.id)
     ) {
       return;
