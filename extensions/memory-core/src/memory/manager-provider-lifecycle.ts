@@ -120,7 +120,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
   ): Promise<void>;
 
   protected async syncBackground(params: MemorySyncParams): Promise<void> {
-    if (this.closing || this.closed) {
+    if (this.isBackgroundWorkRetired()) {
       return;
     }
     return await this.withManagerOperation(() =>

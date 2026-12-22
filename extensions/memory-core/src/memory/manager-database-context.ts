@@ -68,6 +68,8 @@ export class MemoryIndexDatabase {
   private nativeWriterActive = false;
   private publicationWorker?: Promise<PublicationWorker>;
   private terminalSignal?: AbortSignal;
+  private terminalSignalCleanup?: () => void;
+  private readonly closeListeners = new Set<() => void>();
   private schemaAdmission?: Promise<void>;
   private factsToken?: string;
   private shadow?: {
@@ -113,7 +115,7 @@ export class MemoryIndexDatabase {
         admission,
       );
       if (initialized) {
-        database.terminalSignal = initialized.worker.terminalSignal;
+        database.bindTerminalSignal(initialized.worker.terminalSignal);
         database.publicationWorker = Promise.resolve({
           store: initialized.worker,
         });
@@ -252,9 +254,53 @@ export class MemoryIndexDatabase {
     return this.nativeDb;
   }
 
+  onClose(listener: () => void): () => void {
+    if (!this.isOpen) {
+      listener();
+      return () => {};
+    }
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
+  }
+
+  private bindTerminalSignal(signal: AbortSignal): void {
+    this.terminalSignalCleanup?.();
+    this.terminalSignalCleanup = undefined;
+    if (this.closed || this.terminalSignal?.aborted) {
+      return;
+    }
+    this.terminalSignal = signal;
+    if (signal.aborted) {
+      this.notifyClosed();
+      return;
+    }
+    const onAbort = () => {
+      this.terminalSignalCleanup = undefined;
+      this.notifyClosed();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    this.terminalSignalCleanup = () => signal.removeEventListener("abort", onAbort);
+  }
+
+  private notifyClosed(): void {
+    if (this.closeListeners.size === 0) {
+      return;
+    }
+    const listeners = Array.from(this.closeListeners);
+    this.closeListeners.clear();
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+
   release(): void {
     this.nativeRelease?.();
     this.closed = true;
+    this.terminalSignalCleanup?.();
+    this.terminalSignalCleanup = undefined;
+    this.notifyClosed();
   }
 
   private writeToken(): string | undefined {
@@ -398,7 +444,7 @@ export class MemoryIndexDatabase {
             input: { kind: "agent", stageId: this.postgresStageId },
           },
         );
-        this.terminalSignal = store.terminalSignal;
+        this.bindTerminalSignal(store.terminalSignal);
         return { store };
       }
       const pragmas = this.shadow!.pragmas;
