@@ -859,7 +859,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       ) {
         return { offer, onApply: () => apply() };
       }
-      if (!job.canTakeOwnershipForReview) {
+      if (
+        job.ownerProfileId !== GATEWAY_OWNER_PROFILE_ID ||
+        job.pendingOwnerProfileId ||
+        !job.canAcceptTransfer
+      ) {
         return { offer };
       }
       const scope = gateway.capture();

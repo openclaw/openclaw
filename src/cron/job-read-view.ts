@@ -62,7 +62,6 @@ export function cronJobDefinitionFromReadView(
     effectiveAgentId?: string | null;
     canManage?: boolean;
     canAcceptTransfer?: boolean;
-    canTakeOwnershipForReview?: true;
     transferBlockedBySuspension?: true;
   },
 ) {
@@ -70,7 +69,6 @@ export function cronJobDefinitionFromReadView(
     effectiveAgentId: _effectiveAgentId,
     canManage: _canManage,
     canAcceptTransfer: _canAcceptTransfer,
-    canTakeOwnershipForReview: _canTakeOwnershipForReview,
     transferBlockedBySuspension: _transferBlockedBySuspension,
     configRevision: _configRevision,
     reauthorizationRequired: _reauthorizationRequired,

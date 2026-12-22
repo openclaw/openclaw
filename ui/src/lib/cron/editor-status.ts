@@ -136,7 +136,6 @@ export async function loadCronStatus(
             if (
               fresh.canManage !== selectedJob.canManage ||
               fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
-              fresh.canTakeOwnershipForReview !== selectedJob.canTakeOwnershipForReview ||
               fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
               fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
               fresh.pendingOwnerProfileId !== selectedJob.pendingOwnerProfileId
@@ -145,7 +144,6 @@ export async function loadCronStatus(
                 ...selectedJob,
                 canManage: fresh.canManage,
                 canAcceptTransfer: fresh.canAcceptTransfer,
-                canTakeOwnershipForReview: fresh.canTakeOwnershipForReview,
                 reauthorizationRequired: fresh.reauthorizationRequired,
                 transferBlockedBySuspension: fresh.transferBlockedBySuspension,
                 pendingOwnerProfileId: fresh.pendingOwnerProfileId,

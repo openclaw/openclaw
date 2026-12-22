@@ -558,7 +558,6 @@ const CronJobResultSchema = closedObject({
 export const CronJobSchema = closedObject({
   ...CronJobResultSchema.properties,
   canAcceptTransfer: Type.Optional(Type.Boolean()),
-  canTakeOwnershipForReview: Type.Optional(Type.Literal(true)),
   transferBlockedBySuspension: Type.Optional(Type.Literal(true)),
 });
 

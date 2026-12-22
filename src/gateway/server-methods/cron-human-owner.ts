@@ -157,7 +157,7 @@ export function cronViewerAccess(
     !hasSeparateCronAuthorization(current) &&
     resolveCronJobConfigRevision(current) === view.configRevision
   ) {
-    return { canManage, canTakeOwnershipForReview: true };
+    return { canManage, canAcceptTransfer: true };
   }
   const shared = pending === GATEWAY_OWNER_PROFILE_ID;
   if (!pending || (!shared && !current?.openClawIdSuspension)) {

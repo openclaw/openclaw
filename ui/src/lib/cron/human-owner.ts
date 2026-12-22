@@ -41,16 +41,10 @@ export async function isSharedCronOwnerConnection(client: GatewayBrowserClient) 
 }
 
 export function retireSharedTransferAccess(job: CronJob): CronJob {
-  const pending =
-    job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID && job.canAcceptTransfer !== false;
-  if (!pending && !job.canTakeOwnershipForReview) {
-    return job;
-  }
-  return {
-    ...job,
-    canTakeOwnershipForReview: undefined,
-    ...(pending ? { canAcceptTransfer: false } : {}),
-  };
+  return job.canAcceptTransfer === true ||
+    (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID && job.canAcceptTransfer === undefined)
+    ? { ...job, canAcceptTransfer: false }
+    : job;
 }
 
 export function canAcceptCronTransfer(
