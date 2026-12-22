@@ -32,6 +32,15 @@ function isPosixShellStdinOption(token: string): boolean {
   );
 }
 
+export function isAmbiguousShellScriptPath(token: string): boolean {
+  if (token !== token.trim()) {
+    return true;
+  }
+  const parts = token.split("/");
+  const parent = parts.lastIndexOf("..");
+  return parent > 0 && parts.slice(0, parent).some((part) => part && part !== "." && part !== "..");
+}
+
 export function resolvePosixShellScriptOperand(
   argv: string[],
   executable: string,
@@ -58,7 +67,7 @@ export function resolvePosixShellScriptOperand(
     }
     const next = i + advancePosixInlineOptionScan(token, executable);
     if (isShellOptionTerminator(token, executable, supportsPlusOptions)) {
-      return next < argv.length ? { index: next, shellTerminator: token !== "--" } : null;
+      return next < argv.length ? { index: next, shellTerminator: true } : null;
     }
     if (token === "-") {
       return null;

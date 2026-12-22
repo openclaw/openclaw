@@ -401,25 +401,27 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32")(
-    "refuses ambiguous script snapshots after lone dash",
-    async () => {
-      await withTempDir("openclaw-shell-operand-", async (cwd) => {
-        fs.writeFileSync(path.join(cwd, "-x"), "");
-        fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
-        fs.writeFileSync(path.join(cwd, "sub", "-x"), "# other");
-        fs.symlinkSync("sub/dir", path.join(cwd, "-link"));
-        for (const operand of [" -x", "-link/../-x"]) {
-          await expect(
-            prepareSystemRunMutableFileBinding({
-              cwd,
-              command: { kind: "argv", argv: ["sh", "-", operand] },
-            }),
-          ).resolves.toMatchObject({ ok: false });
-        }
-      });
-    },
-  );
+  it.runIf(process.platform !== "win32")("refuses ambiguous shell script snapshots", async () => {
+    await withTempDir("openclaw-shell-operand-", async (cwd) => {
+      fs.writeFileSync(path.join(cwd, "-x"), "");
+      fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+      fs.writeFileSync(path.join(cwd, "sub", "-x"), "# other");
+      fs.symlinkSync("sub/dir", path.join(cwd, "-link"));
+      for (const argv of [
+        ["sh", "-", " -x"],
+        ["sh", "-", "-link/../-x"],
+        ["bash", "-x", "--", "-link/../-x", "report"],
+        ["bash", "-x", "./-link/../-x", "report"],
+      ]) {
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            cwd,
+            command: { kind: "argv", argv },
+          }),
+        ).resolves.toMatchObject({ ok: false });
+      }
+    });
+  });
 
   it("binds every script in a compound command and detects drift", async () => {
     await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {

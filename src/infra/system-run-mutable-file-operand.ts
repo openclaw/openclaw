@@ -46,6 +46,7 @@ import {
 import {
   hasPosixShellCodeLoadingOption,
   hasPosixShellStartupEnvironment,
+  isAmbiguousShellScriptPath,
   resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
 
@@ -660,9 +661,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   if (
     !rawOperand ||
     (POSIX_SHELL_WRAPPERS.has(executable) &&
-      (rawOperand !== params.argv[argvIndex] ||
-        (rawOperand.split("/").includes("..") &&
-          resolvePosixShellScriptOperand(unwrapped.argv, executable)?.shellTerminator)))
+      isAmbiguousShellScriptPath(params.argv[argvIndex] ?? ""))
   ) {
     return {
       ok: false,

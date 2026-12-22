@@ -376,13 +376,9 @@ function hasPosixStartupModeBeforeInlineCommand(
   const normalizeOption = createPosixShellOptionNormalizer(argv);
   let sawStartupMode = false;
   for (let i = 1; i < argv.length;) {
-    const token = normalizeOption(argv[i]?.trim() ?? "", i);
-    if (!token) {
-      i += 1;
-      continue;
-    }
-    if (token === "--") {
-      return false;
+    const token = normalizeOption(argv[i] ?? "", i);
+    if (!token.startsWith("-") && !token.startsWith("+")) {
+      return sawStartupMode;
     }
     const short = token.startsWith("-") && !token.startsWith("--") ? token.slice(1) : "";
     const named = shell === "zsh" ? short.indexOf("o") : -1;
@@ -401,9 +397,6 @@ function hasPosixStartupModeBeforeInlineCommand(
       isShellOptionTerminator(token, shell, true)
     ) {
       return sawStartupMode;
-    }
-    if (!token.startsWith("-") && !token.startsWith("+")) {
-      return false;
     }
     i += advancePosixInlineOptionScan(token, shell);
   }

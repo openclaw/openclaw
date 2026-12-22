@@ -404,12 +404,51 @@ it.skipIf(process.platform === "win32")(
   async () => {
     const f = systemShellFixture();
     const rules = [{ pattern: f.write("-x") }];
-    for (const prefix of ["sh -i -", "sh -l -", "zsh -l-", "zsh -o login -"]) {
+    for (const prefix of [
+      "sh -i -",
+      "sh -l -",
+      "zsh -l-",
+      "zsh -o login -",
+      "sh -l --",
+      "sh -i --",
+    ]) {
       const command = `${prefix} -x later.sh`;
       await f.reject(command, rules);
       expect((await f.persist(command)).entries).toEqual([]);
     }
     await f.expectAllowed("sh - -x -i", rules, true);
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  ["sh -l -- -l report", "-l"],
+  ["sh -i -- -i report", "-i"],
+  ["bash -l -o pipefail pipefail report", "pipefail"],
+  ["./env /bin/sh - -x report", "-x"],
+  ["./env /bin/bash -o pipefail pipefail report", "pipefail"],
+])(
+  "does not let a script rule cover startup or an extra executable in %s",
+  async (command, name) => {
+    const f = systemShellFixture();
+    f.exe("env");
+    const pattern = f.write(name);
+    await f.reject(command, [{ pattern, argPattern: "^report$" }]);
+    expect((await f.persist(command)).entries).toEqual([]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "refuses a lexical sibling of a shell script across a symlink",
+  async () => {
+    const f = systemShellFixture();
+    const pattern = f.write("-x");
+    fs.mkdirSync(path.join(f.dir, "sub", "dir"), { recursive: true });
+    f.write("sub/-x");
+    fs.symlinkSync("sub/dir", path.join(f.dir, "-link"));
+    const command = "sh -x -- -link/../-x report";
+    await f.reject(command, [{ pattern, argPattern: "^report$" }]);
+    expect((await f.persist(command)).entries).toEqual([]);
+    await f.expectAllowed("sh -x -- -x report", [{ pattern, argPattern: "^report$" }], true);
   },
 );
 
@@ -422,6 +461,7 @@ it.skipIf(process.platform === "win32")(
     await f.reject("bash - -x", rule);
     expect((await f.persist("bash - -x")).entries).toEqual([]);
     await f.expectAllowed("bash ./-x", rule, true);
+    await f.expectAllowed("bash -e ./-x", rule, true);
     await f.expectAllowed("bash - -x", [{ pattern: shell, argPattern: "^- -x$" }], true);
   },
 );
