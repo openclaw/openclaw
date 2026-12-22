@@ -12,6 +12,7 @@ import {
 import { recoverConfigFromLastKnownGoodCore } from "./io.observe-recovery.js";
 import { createConfigHealthFingerprint, readConfigHealthEntry } from "./io.observe-state.js";
 import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.js";
+import { hashConfigRaw } from "./io.read-helpers.js";
 import { recoverConfigFromJsonRootSuffixWithContext } from "./io.recovery.js";
 import {
   prepareConfigRecoveryFromContext,
@@ -35,7 +36,7 @@ import type { ConfigFileSnapshot } from "./types.js";
 import { withConfigWriteLock } from "./write-lock.js";
 
 async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFileSnapshot) {
-  const { path: configPath, raw, parsed, resolved } = snapshot;
+  const { path: configPath, exists, valid, raw, parsed, resolved } = snapshot;
   const health = captureConfigHealthStateStore(deps, configPath);
   const healthSnapshot = await health.read();
   const stat = await deps.fs.promises.stat(configPath).catch(() => null);
@@ -53,14 +54,14 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
   const suspicious = resolveConfigObserveSuspiciousReasons({ ...entry, ...current, parsed });
   const before = entry.lastKnownGood?.bytes ?? 0;
   const notice =
-    !snapshot.valid || !suspicious.length || (current.gatewayMode && lastGoodRaw === raw)
+    !exists || !valid || !suspicious.length || (current.gatewayMode && lastGoodRaw === raw)
       ? null
       : `Your config ${current.bytes < before ? "shrank" : "changed"} from ${before} to ${current.bytes} bytes: ${configPath}.${
-          lastGoodRaw
+          lastGoodRaw && hashConfigRaw(lastGoodRaw) === entry.lastPromotedGood?.hash
             ? ` To go back, stop the Gateway and copy ${lastGoodPath} over it. If the current file is right, copy it over ${lastGoodPath} and restart the Gateway.`
             : ""
         }`;
-  return { health, healthSnapshot, stat, current, lastGoodPath, notice };
+  return { health, healthSnapshot, stat, current, lastGoodPath, suspicious, notice };
 }
 
 export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
@@ -112,11 +113,13 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
         );
         return false;
       }
-      const { health, healthSnapshot, stat, current, lastGoodPath, notice } =
+      const { health, healthSnapshot, stat, current, lastGoodPath, suspicious, notice } =
         await inspectConfigHealth(context, snapshot);
       health.assertCurrent();
       if (notice) {
-        deps.logger.warn(`Config last-known-good promotion skipped: ${notice}`);
+        deps.logger.warn(
+          `Config last-known-good promotion skipped (${suspicious.join(", ")}): ${notice}`,
+        );
         return false;
       }
       const raw = snapshot.raw;

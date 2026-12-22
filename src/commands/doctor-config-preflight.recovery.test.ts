@@ -614,9 +614,9 @@ it.for(
   }
 });
 
-it.for([false, true])(
-  "accepts a smaller edited file only once it is copied over the good copy (copy missing: %s)",
-  async (copyMissing, { configPath }) => {
+it.for(["intact", "missing", "changed"] as const)(
+  "accepts a smaller edited file only once it is copied over the good copy: %s copy",
+  async (goodCopyState, { configPath }) => {
     note.mockClear();
     const io = createConfigIO({ configPath, logger: { warn: vi.fn(), error: vi.fn() } });
     const full = {
@@ -641,18 +641,22 @@ it.for([false, true])(
     const small = '{"gateway":{"mode":"local"}}\n';
     await fs.writeFile(configPath, small);
     const goodCopy = `${configPath}.last-good`;
-    if (copyMissing) {
+    if (goodCopyState === "missing") {
       await fs.rm(goodCopy);
+    } else if (goodCopyState === "changed") {
+      await fs.writeFile(goodCopy, JSON.stringify({ ...full, agents: agentEntries("main") }));
     }
     const shrank = `Your config shrank from ${before} to ${small.length} bytes: ${configPath}.`;
     for (const repair of [false, true]) {
       expect(await start()).toBe(false);
       const notice = await doctor(repair);
       expect(notice).toContain(shrank);
-      expect(notice.includes(`copy it over ${goodCopy}`)).toBe(!copyMissing);
+      expect(notice.includes(`copy it over ${goodCopy}`)).toBe(goodCopyState === "intact");
       await expectFiles({ [configPath]: small });
     }
-    if (copyMissing) {
+    if (goodCopyState !== "intact") {
+      await fs.rm(configPath);
+      expect(await doctor(false)).not.toContain("Your config");
       return;
     }
 
