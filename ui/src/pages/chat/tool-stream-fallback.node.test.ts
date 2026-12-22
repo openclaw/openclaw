@@ -205,6 +205,27 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     },
   );
 
+  it("matches the native route without repeating the provider in the progress label", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", {
+      ...fallback,
+      activeProvider: "openrouter",
+      activeModel: "openrouter/auto",
+      reason: "rate_limit",
+    });
+    expect(host.chatRunStartup).toMatchObject({ fallbackModel: "openrouter/auto" });
+    emitEvent(host, "run-1", 2, "lifecycle", {
+      phase: "model",
+      provider: "openrouter",
+      model: "openrouter/auto",
+      contextHandoff: { previousModel: "fixture/a", omitted: 1 },
+    });
+    expect(host.chatContextHandoff).toMatchObject({
+      route: "openrouter/openrouter/auto",
+      reason: "rate_limit",
+    });
+  });
+
   it("uses the completed transition's classification, not its error text, without a step", () => {
     const host = createTimedHost({ chatRunId: "run-1" });
     emitEvent(host, "run-1", 1, "lifecycle", {

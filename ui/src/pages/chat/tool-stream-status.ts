@@ -1,8 +1,5 @@
 import { asNullableObjectRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  normalizeNullableString as toTrimmedString,
-  normalizeLowercaseStringOrEmpty,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeNullableString as toTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionOperationEvent } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import { readContextHandoff } from "../../../../src/shared/context-handoff-fact.js";
 import {
@@ -18,22 +15,12 @@ import type {
   ToolStreamHost,
 } from "./tool-stream-contract.ts";
 
-function resolveModelLabel(provider: unknown, model: unknown): string | null {
-  const modelValue = toTrimmedString(model);
-  if (!modelValue) {
-    return null;
-  }
-  const providerValue = toTrimmedString(provider);
-  if (providerValue) {
-    const prefix = `${providerValue}/`;
-    const trimmedModel = normalizeLowercaseStringOrEmpty(modelValue).startsWith(
-      normalizeLowercaseStringOrEmpty(prefix),
-    )
-      ? modelValue.slice(prefix.length).trim()
-      : modelValue;
-    return `${providerValue}/${trimmedModel || modelValue}`;
-  }
-  return modelValue;
+function resolveModelLabel(provider: unknown, model: unknown) {
+  const id = toTrimmedString(model);
+  const name = toTrimmedString(provider);
+  return id && name && !id.toLowerCase().startsWith(`${name}/`.toLowerCase())
+    ? `${name}/${id}`
+    : id;
 }
 
 const COMPACTION_ACTIVE_STALE_TIMEOUT_MS = 5 * 60_000;
@@ -212,6 +199,7 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     return;
   }
 
+  const route = data.activeProvider ? `${data.activeProvider}/${data.activeModel}` : active;
   const completed = isCompletedModelFallback(data);
   if (!completed && host.fallbackClearTimer != null) {
     window.clearTimeout(host.fallbackClearTimer);
@@ -223,7 +211,7 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
       state: "status",
       phase: "fallback",
       fallbackModel: active,
-      fallbackCause: applyHandoffCause(host, payload.runId, active, data.reason),
+      fallbackCause: applyHandoffCause(host, payload.runId, route, data.reason),
       runId: payload.runId,
       seq: payload.seq,
     });
@@ -238,7 +226,7 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
 
   if (completed) {
     if (Array.isArray(data.attempts)) {
-      applyHandoffCause(host, payload.runId, active, readRecord(data.attempts.at(-1))?.reason);
+      applyHandoffCause(host, payload.runId, route, readRecord(data.attempts.at(-1))?.reason);
     }
     return;
   }
