@@ -42,6 +42,7 @@ import * as updateRunWrites from "../infra/update-run-write.async.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { defaultRuntime } from "../runtime.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
@@ -140,8 +141,10 @@ function verifyHealthy(runId: string) {
     { env },
   );
 }
-async function recoveryFixture() {
-  const fixture = await createVerifiedRecoveryStore();
+async function recoveryFixture(
+  beforeImport?: Parameters<typeof createVerifiedRecoveryStore>[1],
+) {
+  const fixture = await createVerifiedRecoveryStore(undefined, beforeImport);
   env = fixture.store.env;
   stateDir = fixture.store.stateDir;
   return fixture;
@@ -945,19 +948,25 @@ it.each([false, true])(
   },
 );
 
-it.each(["automatic", "explicit"])(
-  "keeps imported chats that a rollback removed from the database: %s cleanup",
-  async (mode) => {
-    const fixture = await recoveryFixture();
+const openAgentDatabase = async () => {
+  openOpenClawAgentDatabase({ agentId: "main", env });
+};
+const addChat = (sessionKey: string, sessionId: string) => async () => {
+  await upsertSessionEntryCore({ agentId: "main", sessionKey, env }, { sessionId, updatedAt: now });
+};
+it.each([
+  { state: "an empty database", rebuild: openAgentDatabase },
+  { state: "only a new chat", rebuild: addChat("agent:main:main", "chat-after-rollback") },
+  { state: "only some of the chats", rebuild: addChat("agent:main:main", "session-1") },
+])("keeps every imported original when a rollback leaves $state", async ({ rebuild }) => {
+  for (const mode of ["automatic", "explicit"]) {
+    const fixture = await recoveryFixture(addSecondLegacyChat);
     const originals = originalBytes(fixture);
     await closeOpenClawAgentDatabasesAsync();
     for (const suffix of ["", "-wal", "-shm"]) {
       fs.rmSync(`${fixture.target.sqlitePath}${suffix}`, { force: true });
     }
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey: "agent:main:main", env },
-      { sessionId: "chat-after-rollback", updatedAt: now },
-    );
+    await rebuild();
     await closeOpenClawAgentDatabasesAsync();
 
     if (mode === "automatic") {
@@ -965,7 +974,9 @@ it.each(["automatic", "explicit"])(
       verifyHealthy(runId);
       await complete(runId, now + 1);
     } else {
-      const item = (await cleanUp())(fixture.archivePath);
+      const item = (await cleanUp())(
+        fixture.target.completedMoves.find((move) => move.kind === "legacy-store")!.archivePath,
+      );
       expect(item).toMatchObject({ outcome: "protected", reason: "chats-not-in-database" });
       expect(item?.detail).toContain("openclaw doctor --session-sqlite restore");
     }
@@ -975,5 +986,32 @@ it.each(["automatic", "explicit"])(
     const restored = await runPublicSessionSqlite(fixture.store, "restore");
     expect(restored.exitCode, JSON.stringify(restored.report.targets)).toBe(0);
     expect(fs.existsSync(fixture.store.transcriptPath)).toBe(true);
-  },
-);
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+  }
+});
+it("keeps imported originals when the agent database cannot be read", async () => {
+  const fixture = await recoveryFixture();
+  const originals = originalBytes(fixture);
+  await closeOpenClawAgentDatabasesAsync();
+  for (const suffix of ["-wal", "-shm"]) {
+    fs.rmSync(`${fixture.target.sqlitePath}${suffix}`, { force: true });
+  }
+  fs.writeFileSync(fixture.target.sqlitePath, "not a database");
+  expect((await cleanUp())(fixture.archivePath)?.outcome).not.toBe("removed");
+  expectOriginals(originals);
+});
+function addSecondLegacyChat(store: RecoveryFixture["store"]) {
+  const entries = JSON.parse(fs.readFileSync(store.storePath, "utf8"));
+  entries["agent:main:second"] = {
+    ...entries["agent:main:main"],
+    sessionId: "session-2",
+    sessionFile: "session-2.jsonl",
+  };
+  fs.writeFileSync(store.storePath, JSON.stringify(entries));
+  fs.writeFileSync(
+    path.join(path.dirname(store.storePath), "session-2.jsonl"),
+    fs.readFileSync(store.transcriptPath, "utf8").replaceAll("session-1", "session-2"),
+    { mode: 0o600 },
+  );
+}

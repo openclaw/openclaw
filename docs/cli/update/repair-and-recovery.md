@@ -517,6 +517,7 @@ It deletes only files that the updater recorded. It keeps:
 | `awaiting-later-completed-update`, `awaiting-later-verified-update` | Removed after a later successful update.                             |
 | `unfinished-update-run`, `pending-update-recovery`                  | An update or rollback is not finished. Run `openclaw update repair`. |
 | `unresolved-failed-update`                                          | You may need it to recover a failed update.                          |
+| `chats-not-in-database`                                             | Chats in it are missing from the database. See the restore command.  |
 | `retained-doctor-capture`                                           | The newest Doctor copy.                                              |
 | `superseded-unsealed-capture`, `orphan-update-capture`              | No matching update. Select it by path, as shown below.               |
 | `unmanifested-update-capture`, `unreadable-update-history`          | The copy or the update history cannot be read.                       |
