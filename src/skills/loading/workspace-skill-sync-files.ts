@@ -60,8 +60,7 @@ async function runWithNfsRetry(
       if (readRetryableNfsRemoveErrno(error) && attempt < maxAttempts) {
         assertCurrent?.();
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, NFS_REMOVE_BASE_DELAY_MS * attempt);
-          timer.unref?.();
+          setTimeout(resolve, NFS_REMOVE_BASE_DELAY_MS * attempt);
         });
         continue;
       }
