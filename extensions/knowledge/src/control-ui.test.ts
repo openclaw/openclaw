@@ -723,10 +723,18 @@ it("lets Browse follow every returned page beyond offset 500", async () => {
     [...document.querySelectorAll<HTMLButtonElement>(".knowledge-pagination button")].find(
       (button) => button.textContent === "Next",
     )!;
+  const content = $(".knowledge-content")!;
+  const reveal = vi.fn();
+  content.scrollIntoView = reveal;
   for (let offset = 0; offset <= 550; offset += 50) {
     await shows(`${offset + 1}–${Math.min(offset + 50, 551)} of 551`);
     expect(next().disabled).toBe(offset === 550);
+    if (offset > 0) {
+      expect(document.activeElement).toBe(content);
+      expect(reveal).toHaveBeenCalledTimes(offset / 50);
+    }
     if (offset < 550) {
+      next().focus();
       next().click();
     }
   }
