@@ -4,7 +4,7 @@ import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Menu, type MenuHandle } from "../../../components/solid/menu.tsx";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
-import { registerChatOutboxRecoveryEnglish } from "../../../i18n/locales/en-chat-outbox-recovery.ts";
+import { registerChatUnsentEnglish } from "../../../i18n/locales/en-chat-unsent.ts";
 import {
   chatQueueMovableSegments,
   isMovableChatQueueItem,
@@ -30,7 +30,7 @@ import { ChatQueueCopyAction } from "./chat-composer-queue-copy.tsx";
 import { QueueMessageText } from "./chat-composer-queue-text.tsx";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
 
-registerEnglishCatalog(registerChatOutboxRecoveryEnglish);
+registerEnglishCatalog(registerChatUnsentEnglish);
 
 type ChatQueueProps = {
   queue: ChatQueueItem[];

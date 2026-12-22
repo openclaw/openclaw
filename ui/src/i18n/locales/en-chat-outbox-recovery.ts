@@ -4,45 +4,6 @@ import { en } from "./en.ts";
 
 const catalog = {
   chat: {
-    queue: {
-      steerQueuedMessage: "Steer queued message",
-      resume: "Resume",
-      resumePaused: "Resume paused",
-      clearPaused: "Clear paused",
-      clearPausedQueue: "Clear paused messages",
-      removeQueuedMessage: "Remove queued message",
-      reorderQueuedMessage: "Reorder queued message with the arrow keys",
-      reorderUnavailable: "This message holds its place and cannot be reordered",
-      editQueuedMessage: "Edit queued message",
-      moreActions: "More queued message actions",
-      cancelEdit: "Cancel editing and keep the queued message",
-      states: {
-        followup: "Queued",
-        blockedByReview:
-          "Queue paused. Review or discard the earlier held message in the conversation.",
-        pausedByStop: "Queue paused",
-        somePausedByStop: "{count} paused",
-        paused: "Paused",
-        pausedByStopReason: "You requested a stop",
-        runningCommand: "Running command",
-      },
-    },
-    privateDraftReload: {
-      title: "Unsent Incognito draft",
-      description:
-        "This draft stays only in this tab. Copy its text or download its attachments before discarding it to refresh. Keeping this tab open leaves the draft unchanged.",
-      text: "Draft text",
-      copy: "Copy text",
-      goal: "This draft includes an unsent goal change.",
-      reading:
-        "Some attachments are still being read. Keep this tab open, then review the draft again when they finish.",
-      copyFailed: "Couldn’t copy the text. Select it in the text field and copy it manually.",
-      attachmentUnavailable:
-        "This attachment is no longer available to download. Keep the draft open and recover the original file before discarding it.",
-      download: "Download {name}",
-      discard: "Discard this draft and refresh",
-      keep: "Keep in this tab",
-    },
     outboxRecoveryReviewTitle: "Review in this session?",
     outboxRecoveryConfirm: "Add this saved copy to “{chat}” for review? Nothing will be sent.",
     outboxRecoveryRestore: "Restore",

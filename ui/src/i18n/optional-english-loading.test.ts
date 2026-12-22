@@ -539,6 +539,7 @@ it("loads optional chat copy with its view while keeping admission errors synchr
   expect(manager.t("chat.privateDraftReload.keep")).toBe("chat.privateDraftReload.keep");
   await import("../pages/chat/components/chat-composer-queue.tsx");
   expect(manager.t("chat.queue.clearPaused")).toBe("Clear paused");
+  expect(manager.t("chat.outboxRecoveryRestore")).toBe("chat.outboxRecoveryRestore");
   expect(manager.t("chat.queue.states.waitingToSend")).toBe("Waiting to send");
   expect(manager.t("chat.privateDraftReload.keep")).toBe("Keep in this tab");
 

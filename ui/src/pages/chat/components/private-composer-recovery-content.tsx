@@ -1,12 +1,12 @@
 import { For, createSignal } from "solid-js";
-import { registerChatOutboxRecoveryEnglish } from "../../../i18n/locales/en-chat-outbox-recovery.ts";
+import { registerChatUnsentEnglish } from "../../../i18n/locales/en-chat-unsent.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import { downloadBlobFile } from "../../../lib/download.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { getChatAttachmentBlob } from "../attachment-payload-store.ts";
 import type { PrivateComposerDraft } from "./private-composer-recovery-dialog.tsx";
 
-registerEnglishCatalog(registerChatOutboxRecoveryEnglish);
+registerEnglishCatalog(registerChatUnsentEnglish);
 
 export function PrivateComposerRecoveryDialog(
   props: PrivateComposerDraft & { finish: (discard: boolean) => void },
