@@ -96,6 +96,14 @@ describe("markdownToTelegramRichBlocks", () => {
         paragraph("Tail"),
       ],
     ],
+    [
+      "literal type placeholder before a separator",
+      "Type | Meaning\n---|---\nList<T> | Collection\nTail",
+      [
+        { type: "table", cells: [row("Type", "Meaning"), row("List<T>", "Collection")] },
+        paragraph("Tail"),
+      ],
+    ],
     ["adjacent tables", table + "\n" + table, [grid, grid]],
     [
       "autolink and line break before separators",
@@ -145,6 +153,15 @@ describe("markdownToTelegramRichBlocks", () => {
       [grid, paragraph({ type: "code", text: "x|y z" })],
     ],
     ["formatted pipe", table + "\n<b>x|y</b>", [grid, paragraph(bold("x|y"))]],
+    [
+      "unclosed tag before a separator and a literal closer in a fence",
+      table + "\n<sup>open | 2\nTail\n\n```\n</sup>\n```",
+      [
+        { type: "table", cells: [...grid.cells, row("<sup>open", "2")] },
+        paragraph("Tail"),
+        { type: "pre", text: "</sup>" },
+      ],
+    ],
     [
       "bold section between lists",
       "- One\n- Two\n**Section**\n- A\n- B",
