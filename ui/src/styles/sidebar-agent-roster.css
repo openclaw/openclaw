@@ -232,13 +232,18 @@ openclaw-sidebar-agent-roster {
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 4px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
+}
+
+.sidebar-agent-roster__action > .oc-menu-item__label {
+  display: flex;
+  justify-content: center;
 }
 
 .sidebar-agent-roster__action:hover {
@@ -287,7 +292,7 @@ openclaw-sidebar-agent-roster {
 .sidebar-agent-roster__actions {
   position: absolute;
   top: 50%;
-  inset-inline-end: 4px;
+  inset-inline-end: 8px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -336,6 +341,7 @@ openclaw-sidebar-agent-roster {
 }
 @media (hover: none), (pointer: coarse) {
   .sidebar-agent-roster__actions {
+    inset-inline-end: 4px;
     opacity: 1;
     pointer-events: auto;
   }

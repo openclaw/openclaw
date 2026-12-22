@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { AgentsListResult } from "../api/types.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
 import type { ControlUiSessionFixture } from "../test-helpers/control-ui-session-fixtures.ts";
 import { polledAttribute, polledCount, polledVisible } from "./chat-presentation.test-support.ts";
@@ -154,6 +155,61 @@ suite.define(() => {
             await waitForControlUiRoute(page, { routeId: "chat" });
             await polledCount(groups).toBe(2);
           }
+        }
+      },
+    );
+  });
+  it("lines agent header actions up with pinned session actions", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, locale: "en-US" },
+      async ({ page }) => {
+        const sessions: ControlUiSessionFixture[] = [
+          { key: "agent:main:pinned", kind: "direct", displayName: "Pinned plan", updatedAt: 2 },
+          {
+            key: "agent:research:notes",
+            kind: "direct",
+            displayName: "Research notes",
+            updatedAt: 1,
+          },
+        ];
+        await installMockGateway(page, {
+          sessions,
+          methodResponses: { "agents.list": agentsList },
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await waitForControlUiRoute(page, { routeId: "chat" });
+        await evaluateControlUiContext(
+          page,
+          ({ navigation }, entries) => navigation.update({ sidebarEntries: entries }),
+          ["session:agent:main:pinned"],
+        );
+        const sidebar = page.locator("openclaw-app-sidebar");
+        await sidebar.locator(".sidebar-agent-card__main").click();
+        await page.getByRole("menuitem", { name: "Show all", exact: true }).click();
+        const pinned = sidebar.locator(
+          '[data-session-section="pinned"] .sidebar-recent-session[data-session-key="agent:main:pinned"]',
+        );
+        await pinned.hover();
+        const rowIcons = [/^Unpin session/, /^Archive session/].map((name) =>
+          pinned.getByRole("button", { name }).locator("svg"),
+        );
+        await polledVisible(rowIcons[1]).toBe(true);
+        const header = sidebar.locator(
+          '[data-agent-group="research"] .sidebar-agent-roster__header',
+        );
+        const headerIcons = [
+          header.getByRole("button", { name: "Options for Research" }).locator("svg"),
+          header.getByRole("button", { name: "Sessions for Research" }).locator("svg"),
+        ];
+        const box = async (locator: typeof header) => (await locator.boundingBox())!;
+        const headerBox = await box(header);
+        for (const index of [0, 1]) {
+          const rowIcon = await box(rowIcons[index]);
+          const headerIcon = await box(headerIcons[index]);
+          expect(Math.abs(headerIcon.x - rowIcon.x)).toBeLessThanOrEqual(0.5);
+          expect(
+            Math.abs(headerIcon.y + headerIcon.height / 2 - (headerBox.y + headerBox.height / 2)),
+          ).toBeLessThanOrEqual(0.5);
         }
       },
     );
