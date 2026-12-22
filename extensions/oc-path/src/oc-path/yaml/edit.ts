@@ -43,6 +43,9 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   const { doc: cloned, lineCounter, numericSources } = cloneDoc(ast);
   const previous = cloned.getIn(segments, true);
   if (isScalar(previous)) {
+    if (previous.tag === "tag:yaml.org,2002:int" && !Number.isSafeInteger(newValue)) {
+      throw new OcPathEditError("parse-error", "an explicit YAML integer requires a safe integer");
+    }
     numericSources.delete(previous);
   }
   cloned.setIn(segments, newValue);

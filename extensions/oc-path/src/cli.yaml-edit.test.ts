@@ -7,6 +7,32 @@ import { createTestRuntime, pathSetCommand, stderrText, stdoutText } from "./cli
 describe("openclaw path set YAML byte fidelity", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+  it.each(["1.5", "1e-2", "1e21"])(
+    "refuses %s for an explicit integer without writing",
+    async (value) => {
+      const file = join(tempDirs.make("oc-path-yaml-edit-"), "job.yaml");
+      const before = "count: !!int 5 # workers\n";
+      writeFileSync(file, before);
+      const runtime = createTestRuntime();
+      await pathSetCommand("oc://job.yaml/count", value, { file, json: true }, runtime);
+      expect(runtime.exitCode).toBe(1);
+      expect(JSON.parse(stdoutText(runtime))).toMatchObject({ ok: false, reason: "parse-error" });
+      expect(readFileSync(file, "utf8")).toBe(before);
+    },
+  );
+
+  it.each([
+    ["!!int 5", "6", "!!int 6"],
+    ["5", "1.5", "1.5"],
+  ])("keeps compatible numeric edits for %s", async (initial, value, expected) => {
+    const file = join(tempDirs.make("oc-path-yaml-edit-"), "job.yaml");
+    writeFileSync(file, `count: ${initial}\n`);
+    const runtime = createTestRuntime();
+    await pathSetCommand("oc://job.yaml/count", value, { file, json: true }, runtime);
+    expect(runtime.exitCode, stderrText(runtime)).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(`count: ${expected}\n`);
+  });
+
   it.each([
     { encoding: "BOM", bom: "\uFEFF", separator: "LF", eol: "\n" },
     { encoding: "BOM", bom: "\uFEFF", separator: "CRLF", eol: "\r\n" },
