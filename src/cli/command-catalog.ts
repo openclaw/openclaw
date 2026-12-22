@@ -569,11 +569,15 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     exact: true,
     policy: { configGuard: "skip", ownsProtocolStdout: true, networkProxy: "bypass" },
   },
-  {
-    commandPath: ["plugins", "update"],
+  ...["plugins", "hooks"].map((command): CliCommandCatalogEntry => ({
+    commandPath: [command, "update"],
     exact: true,
-    policy: { hideBanner: true },
-  },
+    policy: {
+      hideBanner: command === "plugins",
+      configGuard: ({ argv, options }) =>
+        options?.dryRun === true || hasFlag(argv, "--dry-run") ? "defer" : "run",
+    },
+  })),
   {
     commandPath: ["plugins", "list"],
     exact: true,

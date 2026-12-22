@@ -3,7 +3,7 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import {
   assertConfigWriteAllowedInCurrentMode,
-  captureRuntimeConfigAsyncReader,
+  readConfigFileSnapshot,
   readConfigFileSnapshotForWrite,
   replaceConfigFile,
 } from "../config/config.js";
@@ -15,6 +15,7 @@ import { readHookInstalls } from "../hooks/installs.js";
 import { updateNpmInstalledHookPacks } from "../hooks/update.js";
 import { readDeferredPluginMigrationsAsync } from "../infra/deferred-plugin-migrations.js";
 import { normalizeUpdateChannel, resolveRegistryUpdateChannel } from "../infra/update-channels.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { resolveSourceCheckoutBundledPluginIds } from "../plugins/bundled-sources.js";
 import {
   assertRecordsOnlyUpdateConfigFresh,
@@ -65,6 +66,7 @@ import {
 } from "../plugins/update.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { VERSION } from "../version.js";
 import { formatCliCommand } from "./command-format.js";
 import { resolveInstallPolicyWarningAcknowledgementCliOptions } from "./install-policy-warning-acknowledgement.js";
@@ -192,7 +194,9 @@ export async function runPluginUpdateCommand(params: RunPluginUpdateCommandParam
     return;
   }
   if (params.opts.dryRun) {
-    const exitCode = await runPluginUpdateCommandUnlocked(params);
+    const exitCode = await withoutFileLogging(() =>
+      withArtifactPreservingStateReads(() => runPluginUpdateCommandUnlocked(params)),
+    );
     if (exitCode !== 0) {
       defaultRuntime.exit(exitCode);
     }
@@ -238,35 +242,43 @@ async function runPluginUpdateCommandUnlocked(
 
   const deferredPluginMigrations = await readDeferredPluginMigrationsAsync();
   assertOwned();
-  const sourceSnapshotPromise = readConfigFileSnapshotForWrite({ deferredPluginMigrations })
-    .then((prepared) => {
-      const writeOptions = selectInstallMutationWriteOptions(prepared.writeOptions);
-      return {
-        ...prepared,
-        writeOptions: {
-          ...writeOptions,
-          assertConfigPathForWrite: () => {
-            assertOwned?.();
-            writeOptions.assertConfigPathForWrite?.();
-          },
-        },
-      };
-    })
-    .catch(() => null);
-  const mutationSnapshot = params.opts.dryRun ? null : await sourceSnapshotPromise;
+  const mutationSnapshot = params.opts.dryRun
+    ? null
+    : await readConfigFileSnapshotForWrite({ deferredPluginMigrations })
+        .then((prepared) => {
+          const writeOptions = selectInstallMutationWriteOptions(prepared.writeOptions);
+          return {
+            ...prepared,
+            writeOptions: {
+              ...writeOptions,
+              assertConfigPathForWrite: () => {
+                assertOwned?.();
+                writeOptions.assertConfigPathForWrite?.();
+              },
+            },
+          };
+        })
+        .catch(() => null);
   if (!params.opts.dryRun && !mutationSnapshot) {
     defaultRuntime.error("Could not inspect config ownership before updating plugins or hooks.");
     return 1;
   }
-  if (mutationSnapshot && !mutationSnapshot.snapshot.valid) {
+  const snapshot =
+    mutationSnapshot?.snapshot ??
+    (await readConfigFileSnapshot({ observe: false, deferredPluginMigrations }));
+  if (!snapshot.valid) {
     defaultRuntime.error("Cannot update plugins or hooks while the config is invalid.");
+    if (params.opts.dryRun) {
+      const { renderConfigValidationIssueLines } = await import("../config/issue-location.js");
+      defaultRuntime.error(terminalText`Config: ${snapshot.path}`);
+      for (const issue of renderConfigValidationIssueLines(snapshot)) {
+        defaultRuntime.error(terminalText`  ${issue}`);
+      }
+    }
     return 1;
   }
-  // Bind selection, updater input, ownership checks, and persistence to one
-  // mutation-start snapshot so concurrent config changes cannot be resurrected.
-  const cfg =
-    mutationSnapshot?.snapshot.runtimeConfig ?? (await captureRuntimeConfigAsyncReader()());
-  const sourceCfg = mutationSnapshot?.snapshot.sourceConfig ?? cfg;
+  const cfg = snapshot.runtimeConfig ?? snapshot.config;
+  const sourceCfg = snapshot.sourceConfig;
   const pluginInstallRecords = await loadInstalledPluginIndexInstallRecords();
   const cfgWithPluginInstallRecords = withPluginInstallRecords(cfg, pluginInstallRecords);
   const sourceCfgWithPluginInstallRecords = withPluginInstallRecords(
@@ -569,7 +581,6 @@ async function runPluginUpdateCommandUnlocked(
         : { config: pluginResult.config, changed: false, outcomes: [] };
 
     if (!params.opts.dryRun) {
-      const sourceSnapshot = mutationSnapshot ?? (await sourceSnapshotPromise);
       if (pluginResult.changed) {
         const currentInstallRecords = await loadInstalledPluginIndexInstallRecords();
         const currentSnapshot = capturePluginPackageUpdateSnapshot({
@@ -602,12 +613,12 @@ async function runPluginUpdateCommandUnlocked(
       // empty plugins section so include ownership does not become a false mutation.
       let nextConfig = withoutPluginInstallRecords(sourceShapedUpdateConfig, {
         preserveEmptyPlugins: shouldPreserveEmptyPlugins({
-          parsed: sourceSnapshot?.snapshot.parsed,
-          sourceConfig: sourceSnapshot?.snapshot.sourceConfig ?? {},
+          parsed: mutationSnapshot?.snapshot.parsed,
+          sourceConfig: mutationSnapshot?.snapshot.sourceConfig ?? {},
         }),
       });
       const writeOptions = {
-        ...sourceSnapshot?.writeOptions,
+        ...mutationSnapshot?.writeOptions,
         deferredPluginMigrations,
         afterWrite: {
           mode: "none" as const,
@@ -621,15 +632,15 @@ async function runPluginUpdateCommandUnlocked(
         .filter((outcome) => outcome.status === "updated" || outcome.status === "unchanged")
         .map((outcome) => installOwnerMigrations?.[outcome.pluginId] ?? outcome.pluginId);
       await using migration =
-        sourceSnapshot && migrationOwners.length > 0
+        mutationSnapshot && migrationOwners.length > 0
           ? await preparePluginUpdateConfigMigration({
               config: nextConfig,
-              snapshot: sourceSnapshot.snapshot,
+              snapshot: mutationSnapshot.snapshot,
               installRecords: nextPluginInstallRecords,
               installOwners: migrationOwners,
               assertCurrent: () => {
                 assertOwned?.();
-                sourceSnapshot.writeOptions.assertConfigPathForWrite?.();
+                mutationSnapshot.writeOptions.assertConfigPathForWrite?.();
               },
             })
           : undefined;
@@ -644,7 +655,7 @@ async function runPluginUpdateCommandUnlocked(
         if (shouldPersistPluginInstallIndex) {
           if (
             !migration?.changed &&
-            isDeepStrictEqual(nextConfig, sourceSnapshot?.snapshot.sourceConfig ?? sourceCfg)
+            isDeepStrictEqual(nextConfig, mutationSnapshot?.snapshot.sourceConfig ?? sourceCfg)
           ) {
             await commitPluginInstallRecordsOnly({
               previousInstallRecords: pluginInstallRecords,
@@ -652,7 +663,7 @@ async function runPluginUpdateCommandUnlocked(
               nextConfig,
               verifyConfigFresh: async () => {
                 await assertRecordsOnlyUpdateConfigFresh({
-                  baseHash: sourceSnapshot?.snapshot.hash,
+                  baseHash: mutationSnapshot?.snapshot.hash,
                   writeOptions,
                 });
               },
@@ -662,14 +673,14 @@ async function runPluginUpdateCommandUnlocked(
               previousInstallRecords: pluginInstallRecords,
               nextInstallRecords: nextPluginInstallRecords,
               nextConfig,
-              baseHash: sourceSnapshot?.snapshot.hash,
+              baseHash: mutationSnapshot?.snapshot.hash,
               writeOptions,
             });
           }
         } else {
           await replaceConfigFile({
             nextConfig,
-            baseHash: sourceSnapshot?.snapshot.hash,
+            baseHash: mutationSnapshot?.snapshot.hash,
             writeOptions,
           });
         }
@@ -685,7 +696,7 @@ async function runPluginUpdateCommandUnlocked(
       );
       if (pluginResult.changed) {
         await refreshPluginRegistryAfterConfigMutation({
-          configPath: sourceSnapshot?.writeOptions.ownedConfigPathForWrite,
+          configPath: mutationSnapshot?.writeOptions.ownedConfigPathForWrite,
           reason: "source-changed",
           installRecords: nextPluginInstallRecords,
           invalidateRuntimeCache: false,

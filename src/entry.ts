@@ -5,7 +5,7 @@ import { format } from "node:util";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { watchCliRespawnParent } from "../node-runtime-recovery.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
-import { isRootHelpInvocation } from "./cli/argv.js";
+import { hasFlag, isRootHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
@@ -322,6 +322,10 @@ export async function tryHandlePrecomputedCommandHelpFastPath(argv: string[]): P
 async function prepareCliFailureHandler(argv: string[], commandStarted: () => boolean) {
   const { commandPath, hasHelpOrVersion } = resolveCliArgvInvocation(argv);
   const nodeRun = commandPath[0] === "node" && commandPath[1] === "run" && !hasHelpOrVersion;
+  const pluginUpdatePreview =
+    (commandPath[0] === "plugins" || commandPath[0] === "hooks") &&
+    commandPath[1] === "update" &&
+    hasFlag(argv, "--dry-run");
   const [
     { loadCliDotEnvForEarlyDiagnostic },
     { enableConsoleCapture },
@@ -355,7 +359,7 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
         console.error(line);
       }
     };
-    if (error instanceof CliArgumentError) {
+    if (error instanceof CliArgumentError || pluginUpdatePreview) {
       withoutFileLogging(report);
     } else {
       report();
