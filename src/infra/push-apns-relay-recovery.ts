@@ -119,7 +119,6 @@ export async function captureRelayRejection(
         const current = await loadApnsRegistration(registration.nodeId, source.stateDir);
         if (
           current?.transport === "relay" &&
-          current.updatedAtMs === registration.updatedAtMs &&
           current.sendGrant === registration.sendGrant &&
           destination(current, gatewayId, relayBaseUrl) === fingerprint &&
           currentPairing()

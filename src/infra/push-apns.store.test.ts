@@ -316,26 +316,68 @@ describe("push APNs registration store", () => {
     },
   );
 
-  it("discards late relay rejection after a replacement commits", async () => {
-    const { nodeId, publish, push } = await pairedRelay();
-    const entered = Promise.withResolvers<void>();
-    const response = Promise.withResolvers<Response>();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => {
+  it.each([
+    {
+      change: "identical enrollment",
+      relayHandle: relayParams.relayHandle,
+      sendGrant: relayParams.sendGrant,
+      identical: true,
+    },
+    {
+      change: "different handle, same grant",
+      relayHandle: "new-handle",
+      sendGrant: relayParams.sendGrant,
+      identical: false,
+    },
+    {
+      change: "same handle, different grant",
+      relayHandle: relayParams.relayHandle,
+      sendGrant: "new-grant",
+      identical: false,
+    },
+  ])(
+    "settles an in-flight relay rejection after republication: $change",
+    async ({ relayHandle, sendGrant, identical }) => {
+      const { nodeId, publish, push } = await pairedRelay();
+      const original = await load(nodeId);
+      if (original?.transport !== "relay") {
+        throw new Error("expected stored relay registration");
+      }
+      const entered = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const send = vi.fn(() => {
         entered.resolve();
         return response.promise;
-      }),
-    );
-    const pending = push();
-    await entered.promise;
-    const replacement = { relayHandle: "new" };
-    await expect(publish(replacement)).resolves.toBe("registered");
-    response.resolve(Response.json({ ok: false, status: 410, reason: "Unregistered" }));
-    await pending;
-    await expect(publish(replacement)).resolves.toBe("registered");
-    await expect(load(nodeId)).resolves.toMatchObject(replacement);
-  });
+      });
+      vi.stubGlobal("fetch", send);
+      const pending = push();
+      await entered.promise;
+      const enrollment = { relayHandle, sendGrant };
+      await expect(publish(enrollment)).resolves.toBe("registered");
+      const refreshed = await load(nodeId);
+      if (refreshed?.transport !== "relay") {
+        throw new Error("expected republished relay registration");
+      }
+      expect(refreshed.updatedAtMs).toBeGreaterThan(original.updatedAtMs);
+      expect(refreshed).toEqual({ ...original, ...enrollment, updatedAtMs: refreshed.updatedAtMs });
+      const rejection = { ok: false, status: 410, reason: "Unregistered" };
+      response.resolve(Response.json(rejection));
+      await expect(pending).resolves.toMatchObject(rejection);
+      expect(send).toHaveBeenCalledOnce();
+      await expect(load(nodeId)).resolves.toEqual(refreshed);
+      if (identical) {
+        await expect(publish(enrollment)).resolves.toBe("relay_renew_once");
+        await expect(publish(enrollment)).resolves.toBe("relay_registration_stale");
+        await expect(load(nodeId)).resolves.toEqual(refreshed);
+      } else {
+        await expect(publish(enrollment)).resolves.toBe("registered");
+        await expect(load(nodeId)).resolves.toMatchObject(enrollment);
+        const healthy = mockApnsRelayFetch({ ok: true, status: 200 });
+        await expect(push()).resolves.toMatchObject({ ok: true, status: 200 });
+        expect(healthy).toHaveBeenCalledOnce();
+      }
+    },
+  );
 
   it("does not transfer a relay rejection across account or pairing replacement", async () => {
     const { nodeId, publish, reject } = await pairedRelay();
