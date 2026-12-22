@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { text as readRequestText } from "node:stream/consumers";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installPrivateUpdateHandoffStore } from "../../test/helpers/private-update-handoff-store.js";
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
@@ -62,19 +63,22 @@ function withFallbackFixture(
         res.writeHead(429, { "content-type": "application/json" });
         res.end(QUOTA_EXHAUSTED_BODY);
       });
-      const backup = await listenLoopbackProvider(async (req, res) => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) {
-          if (backupResponse) {
-            chunks.push(Buffer.from(chunk));
-          }
-        }
-        hits.backup.push(String(req.headers.authorization));
-        res.writeHead(200, { "content-type": "text/event-stream" });
-        res.end(
-          backupResponse?.(Buffer.concat(chunks).toString()) ??
-            completedSse("gpt-4.1", "served by backup provider"),
-        );
+      const backup = await listenLoopbackProvider((req, res) => {
+        const close = () => res.destroy();
+        res.once("error", close);
+        void readRequestText(req)
+          .then((body) => {
+            if (!req.complete || res.destroyed) {
+              close();
+              return;
+            }
+            hits.backup.push(String(req.headers.authorization));
+            const reply =
+              backupResponse?.(body) ?? completedSse("gpt-4.1", "served by backup provider");
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.end(reply);
+          })
+          .catch(close);
       });
       const cfg: OpenClawConfig = {
         plugins: { allow: ["openai"], slots: { memory: "none" } },
