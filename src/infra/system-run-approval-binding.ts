@@ -14,7 +14,6 @@ import {
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
 } from "./exec-command-resolution.js";
-import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import {
@@ -25,7 +24,7 @@ import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   isSystemRunCommandTextBoundInterpreterInvocation,
-  resolveMutablePosixShellArgv,
+  resolveMutablePosixShell,
   resolveSystemRunMutableFileOperandTarget,
   unwrapArgvForMutableOperand,
   unwrapSystemRunMutableFileOperandArgv,
@@ -352,17 +351,10 @@ async function prepareMutableFileBindingsForSegments(params: {
   }
   const ordinaryCommands: string[][] = [];
   for (const [index, segment] of params.segments.entries()) {
-    const effective = segment.resolution?.effectiveArgv ?? segment.argv;
-    const shell = params.shellCommand !== false && resolveMutablePosixShellArgv(effective);
-    const scriptArgv = shell ? effective : segment.argv;
-    const effectiveArgv = shell || unwrapSystemRunMutableFileOperandArgv(scriptArgv);
-    if (
-      shell &&
-      !hasLiteralShellWords(segment, {
-        argv: shell,
-        executable: normalizeExecutableToken(shell[0] ?? ""),
-      })
-    ) {
+    const shell =
+      params.shellCommand === false ? undefined : resolveMutablePosixShell(segment.argv);
+    const effectiveArgv = shell?.argv ?? unwrapSystemRunMutableFileOperandArgv(segment.argv);
+    if (shell && !hasLiteralShellWords(segment, shell)) {
       return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
     }
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
@@ -404,7 +396,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
       };
     }
-    ordinaryCommands.push(scriptArgv);
+    ordinaryCommands.push(shell?.policyArgv ?? segment.argv);
   }
   const ordinary = await prepareMutableFileBindingsForArgv({
     commands: ordinaryCommands,

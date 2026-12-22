@@ -120,7 +120,11 @@ export async function hardenApprovedExecutionPaths(params: {
   };
 
   if (await isAmbiguousShellScriptPath(params.argv[0] ?? "", hardened.cwd)) {
-    return { ok: false, message: "SYSTEM_RUN_DENIED: approval requires a stable executable path" };
+    return {
+      ok: false,
+      message:
+        "SYSTEM_RUN_DENIED: the executable path is ambiguous. Retry with the intended absolute executable path and an explicit working directory.",
+    };
   }
   const resolution = await resolveCommandResolutionFromArgv(params.argv, hardened.cwd);
   if (

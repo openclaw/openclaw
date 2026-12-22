@@ -559,6 +559,7 @@ describe("hardenApprovedExecutionPaths", () => {
       fs.writeFileSync(path.join(cwd, "-x"), "# inert");
       for (const command of [
         "command /bin/sh - -x report",
+        "! /bin/sh - -x report",
         "exec /bin/sh - -x report",
         "echo ok\n/bin/sh - -x report",
         "LANG=C /bin/sh - -x report",
@@ -573,6 +574,9 @@ describe("hardenApprovedExecutionPaths", () => {
         expect(await shellPlan(command, cwd), command).toEqual(DENIED_RUNTIME_APPROVAL);
       }
       expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("! false", cwd)).ok).toBe(true);
+      expect((await shellPlan("! /bin/sh -c 'exit 1'", cwd)).ok).toBe(true);
+      expect((await shellPlan('echo "$HOME"', cwd)).ok).toBe(true);
       expect((await shellPlan("echo 'ok\n/bin/sh - -x report'", cwd)).ok).toBe(true);
       expect((await shellPlan("LANG=C /bin/echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("LANG=C sh -c 'echo okay'", cwd)).ok).toBe(true);
@@ -597,12 +601,21 @@ describe("hardenApprovedExecutionPaths", () => {
         ["env", "--block-signal=INT", "-C", "sub", "/bin/sh", "./job.sh"],
         ["env", "--", "PATH=.", "/bin/sh", "./job.sh"],
         ["env", "env", "-C", "sub", "/bin/sh", "./job.sh"],
-        ["./link/../sh", "./job.sh"],
       ]) {
         expect((await buildSystemRunApprovalPlan({ command, cwd })).ok, command.join(" ")).toBe(
           false,
         );
       }
+      expect(
+        await buildSystemRunApprovalPlan({ command: ["./link/../sh", "./job.sh"], cwd }),
+      ).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(/ambiguous.*absolute executable path.*working directory/i),
+      });
+      expect(
+        (await buildSystemRunApprovalPlan({ command: [path.join(cwd, "sub/sh"), "./job.sh"], cwd }))
+          .ok,
+      ).toBe(true);
       for (const options of [[], ["--"]]) {
         const command = ["env", ...options, "LANG=C", "/bin/sh", "./job.sh"];
         expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({

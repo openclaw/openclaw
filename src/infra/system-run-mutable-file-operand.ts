@@ -7,8 +7,9 @@ import {
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
+import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
-import { planShellAuthorization } from "./exec-authorization-plan.js";
+import { hasBlockingRisk } from "./exec-authorization-risks.js";
 import { isPosixScriptShell } from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
@@ -153,9 +154,11 @@ export function unwrapSystemRunMutableFileOperandArgv(argv: string[]): string[] 
   return unwrapArgvForMutableOperand(argv).argv;
 }
 
-export function resolveMutablePosixShellArgv(argv: string[]): string[] | undefined {
-  const inner = unwrapSystemRunMutableFileOperandArgv(argv);
-  return isPosixScriptShell(inner[0] ?? "") ? inner : undefined;
+export function resolveMutablePosixShell(command: string[]) {
+  const { policyArgv } = resolveExecWrapperTrustPlan(command);
+  const argv = unwrapSystemRunMutableFileOperandArgv(policyArgv);
+  const executable = normalizeExecutableToken(argv[0] ?? "");
+  return isPosixScriptShell(executable) ? { argv, executable, policyArgv } : undefined;
 }
 
 async function resolveOptionFilteredFileOperandIndex(params: {
@@ -447,34 +450,25 @@ async function resolveMutableFileOperandIndex(
   return genericIndex === null ? null : unwrapped.baseIndex + genericIndex;
 }
 
-async function hasUnboundShellScript(
-  command: string,
-  cwd: string | undefined,
-  depth = 0,
-): Promise<boolean> {
-  if (depth >= MAX_DISPATCH_WRAPPER_DEPTH) {
+async function hasUnboundShellScript(command: string): Promise<boolean> {
+  const parsed = await explainShellCommand(command).catch(() => null);
+  if (!parsed?.ok) {
     return true;
   }
-  const plan = await planShellAuthorization({ command, cwd });
-  if (!plan.ok) {
-    return true;
-  }
-  for (const group of plan.groups) {
-    for (const { sourceSegment } of group.candidates) {
-      const shell = resolveMutablePosixShellArgv(
-        sourceSegment.resolution?.effectiveArgv ?? sourceSegment.argv,
-      );
-      if (!shell) {
-        continue;
-      }
-      const operand = resolvePosixShellOperand(shell, normalizeExecutableToken(shell[0] ?? ""));
-      if (
-        operand &&
-        (!operand.inline ||
-          (await hasUnboundShellScript(shell[operand.index] ?? "", cwd, depth + 1)))
-      ) {
-        return true;
-      }
+  const parsedWrappers = new Set(
+    parsed.nestedCommands
+      .filter((step) => step.context === "wrapper-payload")
+      .map((step) => step.parentCommandId),
+  );
+  const blocked = hasBlockingRisk(parsed);
+  for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
+    const shell = resolveMutablePosixShell(step.argv);
+    if (!shell) {
+      continue;
+    }
+    const operand = resolvePosixShellOperand(shell.argv, shell.executable);
+    if (operand && (!operand.inline || blocked || !parsedWrappers.has(step.id))) {
+      return true;
     }
   }
   return false;
@@ -491,6 +485,9 @@ async function shellPayloadNeedsStableBinding(
   if (needsLiteralCheck && shellExecutable !== "sh") {
     return true;
   }
+  if (isPosixScriptShell(shellExecutable) && (await hasUnboundShellScript(shellCommand))) {
+    return true;
+  }
   const globIndexes: number[] = [];
   let argv = splitShellArgs(shellCommand, {
     rejectShellSyntax: needsLiteralCheck,
@@ -502,8 +499,8 @@ async function shellPayloadNeedsStableBinding(
   if (argv.length === 0) {
     return false;
   }
-  const plan = resolveExecWrapperTrustPlan(argv);
   if (needsLiteralCheck) {
+    const plan = resolveExecWrapperTrustPlan(argv);
     const executableIndex = argv.length - plan.argv.length;
     const firstToken = readTrimmedArgToken(plan.argv, 0);
     if (
@@ -534,14 +531,6 @@ async function shellPayloadNeedsStableBinding(
       return true;
     }
     argv = plan.argv;
-  } else {
-    const shell = resolveMutablePosixShellArgv(plan.argv);
-    if (shell || isEnvAssignmentToken(argv[0] ?? "")) {
-      if (await hasUnboundShellScript(shellCommand, cwd)) {
-        return true;
-      }
-      argv = plan.argv;
-    }
   }
   if (
     (await resolveMutableFileOperandIndex(argv, cwd)) !== null ||
