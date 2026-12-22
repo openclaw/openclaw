@@ -7,6 +7,14 @@ import { requiresExecApproval } from "../infra/exec-approvals-policy.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
+import {
+  type MockAllowlistSegment,
+  type MockAllowlistResult,
+  buildAllowlistEvalResult,
+  analysis,
+  segment,
+  matchAnalysis,
+} from "./bash-tools.exec-node-policy.test-support.js";
 import { captureProcessUnhandledRejections } from "./bash-tools.exec-runtime.test-support.js";
 
 const pathWarning =
@@ -21,19 +29,6 @@ type MockAllowAlwaysPersistenceInput = Parameters<
 >[0];
 type MockAllowAlwaysPersistenceDecision =
   import("../infra/exec-approvals.js").AllowAlwaysPersistenceDecision;
-type MockAllowlistSegment = {
-  raw?: string;
-  resolution: null;
-  argv: string[];
-};
-type MockAllowlistResult = {
-  allowlistMatches: unknown[];
-  analysisOk: boolean;
-  allowlistSatisfied: boolean;
-  segments: MockAllowlistSegment[];
-  segmentAllowlistEntries: unknown[];
-  segmentSatisfiedBy?: unknown[];
-};
 type MockExecAllowlistEntry = {
   pattern: string;
   argPattern?: string;
@@ -366,20 +361,6 @@ function expectCall(mock: unknown, fields: object) {
   expect(mock).toHaveBeenCalledWith(expect.objectContaining(fields));
 }
 
-function buildAllowlistEvalResult(params?: {
-  allowlistSatisfied?: boolean;
-  segmentAllowlistEntry?: { pattern: string } | null;
-}) {
-  const matched = params?.allowlistSatisfied === true;
-  const entries = matched && params?.segmentAllowlistEntry ? [params.segmentAllowlistEntry] : [];
-  return analysis([segment(["tool", "--version"])], {
-    allowlistMatches: entries,
-    allowlistSatisfied: matched,
-    segmentAllowlistEntries: entries.length ? entries : [null],
-    segmentSatisfiedBy: [matched ? "allowlist" : null],
-  });
-}
-
 const fullNodePolicy: MockExecApprovalsResolved["agent"] = {
   security: "full",
   ask: "off",
@@ -400,33 +381,6 @@ function allowReviewer(risk: "low" | "medium" = "low") {
     risk,
     rationale: "safe command",
   }));
-}
-
-function analysis(
-  segments: MockAllowlistSegment[],
-  overrides: Partial<Omit<MockAllowlistResult, "segments">> = {},
-): MockAllowlistResult {
-  return {
-    allowlistMatches: [],
-    analysisOk: true,
-    allowlistSatisfied: false,
-    segments,
-    segmentAllowlistEntries: [],
-    ...overrides,
-  };
-}
-
-function segment(argv: string[], raw?: string): MockAllowlistSegment {
-  return { resolution: null, argv, ...(raw === undefined ? {} : { raw }) };
-}
-
-function matchAnalysis(matched: boolean, selected: MockAllowlistSegment) {
-  const entries = matched ? [{}] : [];
-  return analysis([selected], {
-    allowlistMatches: entries,
-    allowlistSatisfied: matched,
-    segmentAllowlistEntries: entries,
-  });
 }
 
 function nodeInfo(
@@ -1222,6 +1176,33 @@ describe("executeNodeHostCommand", () => {
     expect(evalEnvs.length).toBeGreaterThanOrEqual(2);
     expect(evalEnvs.every((env) => env?.PATH === "" && env?.Path === "")).toBe(true);
     await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("withholds node command markers and reusable coverage after a directory change", async () => {
+    const command = "cd /tmp && /bin/pwd";
+    mockGateway({ approvals: { version: 1, agents: {} } });
+    nodeApprovalsMock.mockReturnValue(
+      createNodeApprovals([
+        { pattern: nodeCommandMarker, source: "allow-always" },
+        { pattern: "/bin/pwd", source: "allow-always" },
+      ]),
+    );
+    allowlistMock.mockReturnValue({
+      ...analysis([segment(["cd", "/tmp"]), segment(["/bin/pwd"])], {
+        segmentAllowlistEntries: [null, null],
+      }),
+      uncertainCwd: true,
+    });
+    patternCoverageMock.mockReturnValue({ complete: true, patterns: [{ pattern: "/bin/pwd" }] });
+    setHostPolicy("allowlist", "on-miss");
+    approvalDecisionMock.mockRejectedValue(new Error("approval request failed"));
+    await expect(runNode({ command, security: "allowlist", ask: "on-miss" })).rejects.toThrow(
+      "exec denied: request-failed",
+    );
+    expect(commandMarkerMock).not.toHaveBeenCalled();
+    expect(persistenceMock).toHaveBeenCalledWith(expect.objectContaining({ uncertainCwd: true }));
+    expect(registerApprovalMock).toHaveBeenCalledTimes(1);
+    expectNoSystemRun();
   });
 
   it("reuses exact node allow-always command entries for prechecks", async () => {

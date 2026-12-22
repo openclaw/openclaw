@@ -38,7 +38,6 @@ import {
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
-import { LruCache } from "../infra/lru-cache.js";
 import {
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -63,6 +62,11 @@ import {
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
 import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
+import {
+  recordAutoReviewDenial,
+  clearAutoReviewDenials,
+  MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS,
+} from "./bash-tools.exec-gateway-review-denials.js";
 import {
   buildGatewayExecApprovalFollowupSummary,
   buildGatewayExecAllowlistDeniedMessage,
@@ -92,22 +96,6 @@ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
 };
 // Keep compound reviews bounded independently of the serialized prompt cap.
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
-const MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS = 3;
-const MAX_AUTO_REVIEW_SESSIONS = 256;
-const consecutiveAutoReviewDenials = new LruCache<number>(MAX_AUTO_REVIEW_SESSIONS);
-
-function recordAutoReviewDenial(sessionKey: string | undefined): number {
-  if (!sessionKey) {
-    return 1;
-  }
-  const count = Math.min(
-    (consecutiveAutoReviewDenials.get(sessionKey) ?? 0) + 1,
-    MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS,
-  );
-  consecutiveAutoReviewDenials.set(sessionKey, count);
-  return count;
-}
-
 /** Processes gateway exec policy and returns execution/approval/denial outcome. */
 export async function processGatewayAllowlist(
   params: ProcessGatewayAllowlistParams,
@@ -164,7 +152,7 @@ export async function processGatewayAllowlist(
     analysisOk,
     segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: params.command,
+    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
   const hasAllowlistMiss =
     hostSecurity === "allowlist" &&
@@ -225,11 +213,12 @@ export async function processGatewayAllowlist(
     commandText: params.command,
     strictInlineEval: params.strictInlineEval === true,
     authorizationPlan: allowlistEval.authorizationPlan,
+    uncertainCwd: allowlistEval.uncertainCwd,
     runtimePayload: inlineEvalHit !== null,
   });
   const exactCommandDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
     allowlist: approvals.allowlist,
-    commandText: params.command,
+    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
   const allowlistAuthorizationSatisfied = analysisOk && allowlistEval.allowlistSatisfied;
   const shouldPrepareAllowlistExecution =
@@ -697,7 +686,7 @@ export async function processGatewayAllowlist(
             break;
           }
           if (params.sessionKey) {
-            consecutiveAutoReviewDenials.delete(params.sessionKey);
+            clearAutoReviewDenials(params.sessionKey);
           }
           const deniedResult = await revalidateGatewayExecApprovalBinding({
             binding: approvalMutableFileBinding,
@@ -922,7 +911,7 @@ export async function processGatewayAllowlist(
 
       const { decision, state: resolvedDecision } = approvalOutcome;
       if (decision !== null && params.sessionKey) {
-        consecutiveAutoReviewDenials.delete(params.sessionKey);
+        clearAutoReviewDenials(params.sessionKey);
       }
       const { approvedByAsk } = resolvedDecision;
       let { deniedReason } = resolvedDecision;

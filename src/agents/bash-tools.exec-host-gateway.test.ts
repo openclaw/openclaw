@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,17 +10,10 @@ import { makeExecutable, makeExecApprovalsTempDir } from "../infra/exec-approval
 import type {
   ExecAllowlistEntry,
   ExecApprovalDecision,
-  ExecApprovalsDefaults,
-  ExecApprovalsFile,
-  ExecAsk,
-  ExecCommandSegment,
   ExecSecurity,
   ExecSegmentSatisfiedBy,
 } from "../infra/exec-approvals.js";
-import {
-  planShellAuthorization,
-  type ExecAuthorizationPlan,
-} from "../infra/exec-authorization-plan.js";
+import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
 import { buildAuthorizedShellCommandFromPlan } from "../infra/exec-authorization-render.js";
 import {
   buildCwdBoundHashedArgPattern,
@@ -38,6 +30,12 @@ import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import {
+  type MockAllowlistResult,
+  type MockExecHostApprovalContext,
+  INLINE_EVAL_HIT,
+  exactCommandMarker,
+} from "./bash-tools.exec-gateway-policy.test-support.js";
 import type { ExecApprovalFollowupOutcome } from "./bash-tools.exec-result.types.js";
 import { captureProcessUnhandledRejections } from "./bash-tools.exec-runtime.test-support.js";
 import type { ExecApprovalFollowupFactory } from "./bash-tools.exec-types.js";
@@ -46,38 +44,6 @@ import { captureSecurityEvents } from "./test-helpers/security-events.js";
 type SendExecApprovalFollowupResult =
   typeof import("./bash-tools.exec-host-shared.js").sendExecApprovalFollowupResult;
 type ExecAutoReviewer = typeof import("../infra/exec-auto-review.js").defaultExecAutoReviewer;
-type MockAllowlistSegment = Omit<ExecCommandSegment, "raw"> & { raw?: string };
-type MockAllowlistResult = {
-  allowlistMatches: unknown[];
-  analysisOk: boolean;
-  allowlistSatisfied: boolean;
-  segments: MockAllowlistSegment[];
-  segmentAllowlistEntries: unknown[];
-  segmentSatisfiedBy?: ExecSegmentSatisfiedBy[];
-  authorizationPlan?: ExecAuthorizationPlan;
-};
-type MockExecHostApprovalContext = {
-  approvals: {
-    allowlist: ExecAllowlistEntry[];
-    file: ExecApprovalsFile;
-    agent?: Required<ExecApprovalsDefaults>;
-  };
-  hostSecurity: ExecSecurity;
-  hostAsk: ExecAsk;
-  askFallback?: ExecSecurity;
-};
-
-const INLINE_EVAL_HIT = {
-  executable: "python3",
-  normalizedExecutable: "python3",
-  flag: "-c",
-  argv: ["python3", "-c", "print(1)"],
-};
-
-function exactCommandMarker(command: string): string {
-  return `=command:${crypto.createHash("sha256").update(command.trim()).digest("hex").slice(0, 16)}`;
-}
-
 const pendingResultMock = vi.hoisted(() => vi.fn());
 const allowlistMock = vi.hoisted(() => vi.fn<() => MockAllowlistResult>());
 const durableApprovalMock = vi.hoisted(() => vi.fn(() => true));
@@ -1089,6 +1055,36 @@ describe("processGatewayAllowlist", () => {
       requireExactCommandApproval: true,
     });
   });
+
+  it.skipIf(process.platform === "win32").each(["cd /tmp && /bin/pwd", "sh -c '/bin/pwd'"])(
+    "withholds Gateway exact approval for uncertain scope: %s",
+    async (command) => {
+      const actual = await vi.importActual<typeof import("../infra/exec-approvals.js")>(
+        "../infra/exec-approvals.js",
+      );
+      const result = await actual.evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd: "/",
+        allowlist: [],
+        safeBins: new Set(),
+      });
+      expect(result.uncertainCwd).toBe(true);
+      mockAllowlist(result);
+      mockExactTrust(command);
+      durableApprovalMock.mockReturnValue(false);
+      exactApprovalMock.mockReturnValue(false);
+      await expect(runGatewayAllowlist({ command, workdir: "/" })).rejects.toThrow(
+        "exec denied: allowlist miss",
+      );
+      expect(durableApprovalMock).toHaveBeenCalledWith(
+        expect.objectContaining({ commandText: undefined }),
+      );
+      expect(exactApprovalMock).toHaveBeenCalledWith(
+        expect.objectContaining({ commandText: undefined }),
+      );
+      expect(commitAuthorizationMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps denying allowlist misses when durable trust does not match", async () => {
     mockAllowlist({

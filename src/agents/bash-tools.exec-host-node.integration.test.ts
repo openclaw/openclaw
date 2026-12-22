@@ -263,6 +263,16 @@ it.each([
   },
 );
 
+it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
+  resolveDecision({ decision: "deny" });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  await expect(executeWithApproval({ command: "cd /tmp && /bin/pwd" })).rejects.toThrow(
+    "cannot safely bind",
+  );
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
+});
+
 it("prepares managed GitHub exec with the node's own sanitized environment", async () => {
   const environment = withEnv(
     { GH_TOKEN: "gateway-token", GITHUB_TOKEN: "gateway-fallback", GATEWAY_ONLY: "private" },
@@ -822,10 +832,19 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
   ]);
 });
 
+// Use the same physical executable for the request and its exact policy binding.
+// Some distributions install /usr/bin/printf as a symlink.
+async function preparePolicyCommand() {
+  const printf = await fs.realpath("/usr/bin/printf");
+  request.command = `${printf} node-policy-proof`;
+  return printf;
+}
+
 it("uses prepared node policy without administrator access", async () => {
+  const printf = await preparePolicyCommand();
   rawPolicyReadable = false;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf", argPattern: "^node-policy-proof$" }], {
+  saveRules([{ pattern: printf, argPattern: "^node-policy-proof$" }], {
     security: "allowlist",
     ask: "on-miss",
     askFallback: "deny",
@@ -845,9 +864,10 @@ it("uses prepared node policy without administrator access", async () => {
 it.each(["empty", "always", "deny"] as const)(
   "keeps prepared %s policy restrictive without fetching raw settings",
   async (mode) => {
+    const printf = await preparePolicyCommand();
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
-    saveRules(mode === "empty" ? [] : [{ pattern: "/usr/bin/printf" }], {
+    saveRules(mode === "empty" ? [] : [{ pattern: printf }], {
       security: mode === "deny" ? "deny" : "allowlist",
       ask: mode === "always" ? "always" : "on-miss",
     });
@@ -861,22 +881,20 @@ it.each(["empty", "always", "deny"] as const)(
 it.each(["hit", "argv-miss", "cwd-miss"] as const)(
   "uses prepared cwd-bound rules for an exact %s",
   async (match) => {
+    const printf = await preparePolicyCommand();
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
     saveRules([
       {
-        pattern: "/usr/bin/printf",
+        pattern: printf,
         source: "allow-always",
-        argPattern: buildCwdBoundHashedArgPattern(
-          ["/usr/bin/printf", "node-policy-proof"],
-          request.workdir,
-        ),
+        argPattern: buildCwdBoundHashedArgPattern([printf, "node-policy-proof"], request.workdir),
       },
     ]);
     const other = path.join(request.workdir, "other-cwd");
     await fs.mkdir(other);
     const execution = executeWithApproval({
-      ...(match === "argv-miss" ? { command: "/usr/bin/printf changed" } : {}),
+      ...(match === "argv-miss" ? { command: `${printf} changed` } : {}),
       ...(match === "cwd-miss" ? { workdir: other } : {}),
     });
     if (match === "hit") {
@@ -896,6 +914,7 @@ it.each(["hit", "argv-miss", "cwd-miss"] as const)(
 it.each(["exact-command", "patterns"] as const)(
   "preserves prepared durable %s markers without raw policy access",
   async (kind) => {
+    const printf = await preparePolicyCommand();
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
     const commandText = formatExecCommand(buildNodeShellCommand(request.command, "darwin"));
@@ -910,9 +929,9 @@ it.each(["exact-command", "patterns"] as const)(
               commandText,
               patterns: [
                 {
-                  pattern: "/usr/bin/printf",
+                  pattern: printf,
                   argPattern: buildCwdBoundHashedArgPattern(
-                    ["/usr/bin/printf", "node-policy-proof"],
+                    [printf, "node-policy-proof"],
                     request.workdir,
                   ),
                 },
@@ -934,10 +953,11 @@ it.each(["exact-command", "patterns"] as const)(
 );
 
 it.each([true, false])("preserves snapshot-absent legacy policy access=%s", async (readable) => {
+  const printf = await preparePolicyCommand();
   legacyPrepare = true;
   rawPolicyReadable = readable;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printf }]);
   const execution = execute({ security: "allowlist", ask: "on-miss" });
   if (readable) {
     expect((await execution).details.status).toBe("completed");
@@ -950,8 +970,9 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
 });
 
 it("does not let prepared allowlist facts survive policy revocation", async () => {
+  const printf = await preparePolicyCommand();
   rawPolicyReadable = false;
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printf }]);
   afterPrepare = async () => {
     savePolicy({ security: "deny", ask: "off" });
   };
