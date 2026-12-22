@@ -16,7 +16,6 @@ export async function openMemoryHistoryReader(
     { resolveMemorySearchSourceConfig },
     { racePromiseWithAbortSignal },
     { assertMemoryCallerCurrent },
-    { waitForMemoryCallerRead },
     {
       filterMemorySearchHitsBySessionVisibility,
       listMemorySessionCorpusEntries,
@@ -29,7 +28,6 @@ export async function openMemoryHistoryReader(
     import("../agents/memory-search.js"),
     import("../infra/abort-signal.js"),
     import("../plugins/memory-audience.js"),
-    import("../plugins/memory-provider-open.js"),
     import("./memory-core-bundled-runtime.js"),
     import("../gateway/server-plugin-in-process-authority.js"),
     import("../gateway/server-methods/memory-provider.js"),
@@ -66,11 +64,9 @@ export async function openMemoryHistoryReader(
     ...admitted.context,
     signal: signals.length ? AbortSignal.any(signals) : undefined,
   };
-  const assertCurrent = () => context.assertCurrent();
-  const readCurrent = async () => {
-    assertCurrent();
-    await waitForMemoryCallerRead(context);
-    assertCurrent();
+  const assertCurrent = () => {
+    context.signal?.throwIfAborted();
+    context.assertCurrent();
   };
   const pathOf = (entry: Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number]) =>
     entry.transcriptSource === "sqlite"
@@ -82,7 +78,7 @@ export async function openMemoryHistoryReader(
     return config.enabled && config.sources.includes("sessions");
   };
   const selected = async (sourcePath?: string, onExcluded?: (entry: Source) => void) => {
-    await readCurrent();
+    assertCurrent();
     if (!historyEnabled()) {
       return [];
     }
@@ -90,7 +86,6 @@ export async function openMemoryHistoryReader(
       await listMemorySessionCorpusEntries({
         config: cfg,
         agentId,
-        readOnly: true,
         onExcluded,
         ...(sourcePath
           ? {
@@ -116,7 +111,7 @@ export async function openMemoryHistoryReader(
         snippet: "",
       })),
     });
-    await readCurrent();
+    assertCurrent();
     const allowed = new Set(visible.map((entry) => entry.path));
     return sources.filter((entry) => allowed.has(pathOf(entry)));
   };
@@ -127,7 +122,7 @@ export async function openMemoryHistoryReader(
     ) {
       throw new Error("Memory provider reads require operator.read scope.");
     }
-    await readCurrent();
+    assertCurrent();
   } catch (error) {
     admitted.close();
     throw error;
@@ -137,14 +132,10 @@ export async function openMemoryHistoryReader(
     signal: context.signal,
     assertCurrent,
     async listSources() {
-      return (await selected()).map((entry) => ({
-        providerId: "memory-core",
-        id: pathOf(entry),
-        revision: entry.contentRevision,
-      }));
+      return (await selected()).map(pathOf);
     },
     async open(sourcePath) {
-      await readCurrent();
+      assertCurrent();
       if (!historyEnabled()) {
         return null;
       }
@@ -181,8 +172,6 @@ export async function openMemoryHistoryReader(
           id: sourcePath,
           revision: source.contentRevision,
         }),
-        ...(source.updatedAtMs !== undefined ? { updatedAt: source.updatedAtMs } : {}),
-        assertCurrent,
         assertUnchanged,
         async read(onPage) {
           await assertUnchanged();

@@ -129,10 +129,8 @@ export async function importMemoryHistorySource(params: {
   };
   const call = <T>(work: () => Promise<T>) =>
     runtime.enqueue(assertCurrent, work, { signal: access.signal });
-  const progress = async (sourcePath?: string) => {
-    let saved = await call(() =>
-      runtime.client.call("historyImportProgress", access, { sourcePath }),
-    );
+  const progress = async () => {
+    let saved = await call(() => runtime.client.call("historyImportProgress", access, {}));
     if (saved.pendingRequestId) {
       const requestId = saved.pendingRequestId;
       const receipt = await call(() => runtime.client.call("resume", access, { requestId }));
@@ -141,9 +139,7 @@ export async function importMemoryHistorySource(params: {
           "The original history publication is still pending; retry its original receipt.",
         );
       }
-      saved = await call(() =>
-        runtime.client.call("historyImportProgress", access, { sourcePath }),
-      );
+      saved = await call(() => runtime.client.call("historyImportProgress", access, {}));
       if (saved.pendingRequestId) {
         throw new Error("History publication is still pending; retry its original receipt.");
       }
@@ -170,13 +166,13 @@ export async function importMemoryHistorySource(params: {
   const importSource = async (selectedPath: string) => {
     const source = await reader.open(selectedPath);
     if (!source) {
-      return { complete: true, covered: true };
+      return { complete: true };
     }
     const sourceCall = <T>(work: () => Promise<T>) =>
       runtime.enqueue(
         () => {
           assertCurrent();
-          source.assertCurrent();
+          reader.assertCurrent();
         },
         work,
         { signal: access.signal },
@@ -208,17 +204,16 @@ export async function importMemoryHistorySource(params: {
     });
     assertCurrent();
     if (validationRead === null) {
-      return { complete: true, covered: true };
+      return { complete: true };
     }
     if (!verified) {
       throw changed();
     }
     if (validationRead.lineCount === 0) {
-      return { complete: true, covered: true };
+      return { complete: true };
     }
-    await source.assertUnchanged();
     if (saved?.sourceWindow.complete && scanned === saved.sourceWindow.end) {
-      return { complete: true, covered: true };
+      return { complete: true };
     }
     const prefix = historyPrefix();
     let start = saved?.sourceWindow.end ?? 0;
@@ -227,7 +222,7 @@ export async function importMemoryHistorySource(params: {
     let fragments: HistoryLine[] = [];
     const publish = async (complete: boolean) => {
       assertCurrent();
-      source.assertCurrent();
+      reader.assertCurrent();
       const input: FinishConversationInput = {
         sessionKey: source.reference.id,
         through,
@@ -320,7 +315,6 @@ export async function importMemoryHistorySource(params: {
           input,
           sourceWindow: window,
           lessonAttributions,
-          listedAt: source.updatedAt,
           recoverOnly: false,
         }),
       );
@@ -332,7 +326,6 @@ export async function importMemoryHistorySource(params: {
       saved = { through, sourceWindow: { end, prefixHash: window.prefixHash, complete } };
       start = end;
       fragments = [];
-      return receipt;
     };
     try {
       const read = await source.read(async (page) => {
@@ -363,34 +356,31 @@ export async function importMemoryHistorySource(params: {
           "The selected history source changed or was not completely read; completion was not published.",
         );
       }
-      const receipt = await publish(true);
-      return { complete: true, receipt };
+      await publish(true);
+      return { complete: true };
     } catch (error) {
       if (
         error instanceof Error &&
         error.message === "History continuation changed; refresh saved progress."
       ) {
-        await progress(source.reference.id);
         return { complete: false };
       }
       throw error;
     }
   };
-  const references = new Map(
-    (await reader.listSources()).map((reference) => [reference.id, reference]),
-  );
+  const sources = new Set(await reader.listSources());
   for (const [id, saved] of Object.entries(imported.sources ?? {})) {
-    if (!saved.sourceWindow.complete && !references.has(id)) {
-      references.set(id, { providerId: "memory-core", id });
+    if (!saved.sourceWindow.complete) {
+      sources.add(id);
     }
   }
-  for (const reference of references.values()) {
+  for (const sourcePath of sources) {
     reader.assertCurrent();
-    const result = await importSource(reference.id);
+    const result = await importSource(sourcePath);
     if (!result.complete) {
       return result;
     }
   }
   reader.assertCurrent();
-  return { complete: true, covered: true };
+  return { complete: true };
 }

@@ -69,8 +69,6 @@ export type MemoryHistoryPage = Pick<
 
 export type MemoryHistorySource = {
   reference: MemoryReference;
-  updatedAt?: number;
-  assertCurrent(): void;
   assertUnchanged(): Promise<void>;
   read(onPage: (page: MemoryHistoryPage) => Promise<void>): Promise<{ lineCount: number } | null>;
 };
@@ -84,7 +82,7 @@ export type MemoryHistoryReader = {
   readonly signal?: AbortSignal;
   assertCurrent(): void;
   close(): void;
-  listSources(): Promise<MemoryReference[]>;
+  listSources(): Promise<string[]>;
   open(sourcePath: string): Promise<MemoryHistorySource | null>;
 };
 

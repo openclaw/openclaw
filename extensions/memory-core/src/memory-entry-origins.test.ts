@@ -177,7 +177,6 @@ describe("memory entry origins", () => {
       listMemorySessionCorpusEntries({
         config: {},
         agentId: "main",
-        readOnly: true,
         selectTargets: (entries) => entries.filter((entry) => entry.sessionId === "session-1"),
         onExcluded: (entry) => excluded.push(entry.sessionId),
       });

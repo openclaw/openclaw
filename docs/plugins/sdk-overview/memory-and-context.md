@@ -336,7 +336,7 @@ Memory Core workers, not third-party SDK entrypoints.
 
 `openMemoryHistoryReader` reads configured, agent-wide Memory Core history through
 existing operator-memory admission. Pass the destination agent and
-`MemoryCallerContext`. Use `listSources()`, then `open(id)`.
+`MemoryCallerContext`. Use `listSources()` for source IDs, then `open(id)`.
 
 Pages preserve provenance, timestamps, and source coordinates. Validate final
 eligibility before publication, including exclusions and Forget. A completed read

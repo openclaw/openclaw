@@ -28,7 +28,6 @@ type RuntimeFacadeModule = {
   listMemorySessionCorpusEntries: (params: {
     config: OpenClawConfig;
     agentId: string;
-    readOnly?: boolean;
     selectTargets?: (entries: SessionTranscriptCorpusEntry[]) => SessionTranscriptCorpusEntry[];
     onExcluded?: (entry: SessionTranscriptCorpusEntry) => void;
   }) => Promise<SessionTranscriptCorpusEntry[]>;

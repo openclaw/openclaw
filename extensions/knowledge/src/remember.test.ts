@@ -181,9 +181,7 @@ async function historyFixture(
   const sourceReader: memoryHistory.MemoryHistoryReader = {
     close() {},
     assertCurrent: () => access.signal.throwIfAborted(),
-    listSources: async () => [
-      { providerId: "memory-core", id: sourcePath, revision: state.revision },
-    ],
+    listSources: async () => [sourcePath],
     open: async (sourceId) => {
       const revision = state.revision;
       const assertUnchanged = async () => {
@@ -193,7 +191,6 @@ async function historyFixture(
       };
       return {
         reference: { providerId: "memory-core", id: sourceId, revision },
-        assertCurrent: () => access.signal.throwIfAborted(),
         assertUnchanged,
         read: async (onPage) => {
           await assertUnchanged();

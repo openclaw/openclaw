@@ -109,9 +109,7 @@ it("reads selected raw history without embedding secrets while honoring source s
           (search.rememberAcrossConversations ||
             search.sources.some((source) => source === "sessions"))
         ) {
-          expect(await reader.listSources()).toContainEqual(
-            expect.objectContaining({ id: sourcePath }),
-          );
+          expect(await reader.listSources()).toContain(sourcePath);
           const source = await reader.open(sourcePath);
           const lines: string[] = [];
           await expect(
@@ -259,7 +257,7 @@ it("imports both independent configured histories under self visibility without 
       );
     }
     const before = (
-      await memoryCore.listMemorySessionCorpusEntries({ config, agentId: "main", readOnly: true })
+      await memoryCore.listMemorySessionCorpusEntries({ config, agentId: "main" })
     ).map((entry) => [entry.sessionId, entry.contentRevision]);
     const f = await historyImport(admitted.audience);
     f.api.runtime.config.current = () => config;
@@ -283,7 +281,6 @@ it("imports both independent configured histories under self visibility without 
           await memoryCore.listMemorySessionCorpusEntries({
             config,
             agentId: "main",
-            readOnly: true,
           })
         ).map((entry) => [entry.sessionId, entry.contentRevision]),
       ).toEqual(before);
@@ -320,8 +317,8 @@ it("rejects closed and disconnected history readers", () =>
       );
     const reader = await open();
     try {
-      await expect(reader.listSources()).resolves.toContainEqual(
-        expect.objectContaining({ id: sessionPathForSessionIdentity("main", root.sessionId) }),
+      await expect(reader.listSources()).resolves.toContain(
+        sessionPathForSessionIdentity("main", root.sessionId),
       );
     } finally {
       reader.close();
