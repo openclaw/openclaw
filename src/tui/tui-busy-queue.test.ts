@@ -188,7 +188,10 @@ it("asks for shell consent when the line is typed and drops a refused line", asy
   const harness = createHarness();
   let answer: (allowed: boolean) => void = () => {};
   harness.allowLocalShell.mockImplementationOnce(
-    () => new Promise((resolve) => void (answer = resolve)),
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
   );
   harness.enter("!rm build");
   harness.enter("next");

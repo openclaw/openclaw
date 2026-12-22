@@ -138,9 +138,10 @@ export function createTuiBusyQueue(context: TuiBusyQueueContext) {
   return {
     schedule,
     refresh,
-    count: queue.count,
-    takeAll: queue.takeAll,
-    migrateSession: queue.migrateSession,
+    count: () => queue.count(),
+    takeAll: () => queue.takeAll(),
+    migrateSession: (from: TuiQueuedSessionScope, to: TuiQueuedSessionScope) =>
+      queue.migrateSession(from, to),
     directQueueMode: (): QueueMode | undefined =>
       state.activeChatRunId ? policy().queueMode : undefined,
 

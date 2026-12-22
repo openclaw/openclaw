@@ -59,7 +59,7 @@ import {
   type TuiChatSubmitSnapshot,
   type TuiEditorSubmit,
 } from "./tui-submit-state.js";
-import type { GatewayStatusSummary, TuiBusyEnterMode, TuiHistoryLoadResult } from "./tui-types.js";
+import type { GatewayStatusSummary, TuiHistoryLoadResult } from "./tui-types.js";
 
 const TERMINAL_CHAT_SEND_FAILURE_MESSAGE = "Chat failed before the run started; try again.";
 
@@ -430,8 +430,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           state.emojiShortcodesEnabled = value === "on";
           onEmojiShortcodesChanged?.();
         }
-        if (id === "busyEnter") {
-          state.busyEnterMode = value as TuiBusyEnterMode;
+        if (id === "busyEnter" && (value === "auto" || value === "steer" || value === "queue")) {
+          state.busyEnterMode = value;
         }
         tui.requestRender();
       },

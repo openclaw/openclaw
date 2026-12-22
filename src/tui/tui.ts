@@ -2065,8 +2065,8 @@ async function runTuiUnlocked(
       await abortActive(params);
     },
     cancelQueuedStartupSubmit: () => restoreQueuedStartupSubmit("canceled queued message"),
-    clearMessageQueue: busyQueue.clear,
-    pauseMessageQueue: busyQueue.pause,
+    clearMessageQueue: () => busyQueue.clear(),
+    pauseMessageQueue: (scope) => busyQueue.pause(scope),
     setActivityStatus,
     onEmojiShortcodesChanged: applyAutocompleteProvider,
     noteLocalRunId: localRunIds.note,
@@ -2100,7 +2100,7 @@ async function runTuiUnlocked(
     handleCommand: (value, input) => handleCommand(value, input).finally(busyQueue.schedule),
     sendMessage: (value) =>
       sendMessage(value, opts.timeoutMs, { queueMode: busyQueue.directQueueMode() }),
-    onBusyQueueSubmit: busyQueue.submit,
+    onBusyQueueSubmit: (entry) => busyQueue.submit(entry),
     handleBangLine: localShell.runLocalShellLine,
     onSubmitError: notifySubmitError,
     hasPendingAttachments: () => getPendingImages(editor).length > 0,
