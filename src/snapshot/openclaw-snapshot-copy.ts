@@ -6,6 +6,7 @@ import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-s
 import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import {
   createVerifiedSqliteSnapshot,
+  mayHaveSqliteVecTable,
   type SqliteSnapshotValidator,
 } from "../infra/sqlite-snapshot.js";
 import { assertNotUpdateCapturePath } from "../infra/update-capture-paths.js";
@@ -101,18 +102,11 @@ export async function createOpenClawSnapshotCopy(params: {
         }
         if (pathname === params.targetPath) {
           buildSnapshotValidator(identity)(database, pathname);
-          canReuseIntegrity = !database
-            .prepare(
-              "SELECT 1 FROM sqlite_schema WHERE type='table' AND rootpage=0 AND instr(lower(sql),'vec')>0 LIMIT 1",
-            )
-            .get();
+          canReuseIntegrity = !mayHaveSqliteVecTable(database);
         }
       },
     }),
   );
-  return {
-    identity,
-    ...result,
-    canReuseIntegrity: canReuseIntegrity && !result.deferredContentCheck,
-  };
+  canReuseIntegrity &&= !result.deferredContentCheck;
+  return { identity, ...result, canReuseIntegrity };
 }

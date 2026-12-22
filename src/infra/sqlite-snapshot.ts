@@ -59,6 +59,12 @@ import { configureSqliteSnapshotPragmas } from "./sqlite-wal.js";
 
 export type { SqliteSnapshotValidator } from "./sqlite-snapshot.types.js";
 
+export function mayHaveSqliteVecTable(database: DatabaseSync): boolean {
+  const sql =
+    "SELECT 1 FROM sqlite_schema WHERE type='table' AND rootpage=0 AND instr(lower(sql),'vec')>0 LIMIT 1";
+  return database.prepare(sql).get() !== undefined;
+}
+
 export function configureSqliteSnapshotReadCache(database: DatabaseSync): void {
   database.exec("PRAGMA cache_size = -16384; PRAGMA mmap_size = 268435456;");
 }
