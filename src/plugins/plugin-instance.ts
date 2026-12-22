@@ -631,7 +631,7 @@ export class PluginInstance {
       this.quiesce();
       const terminalFailures = (this.disposalFailures = new Set<unknown>());
       const work = new AsyncWorkScope(terminalFailures);
-      let phase = "call drain";
+      let phase = "waiting for tasks to finish";
       const physical = pluginInvocationContext.exit(
         async (): Promise<PluginInstanceDisposalResult> => {
           const cleanupCompletion = trackAsyncWork(async (): Promise<DisposalCleanup> => {
@@ -655,7 +655,7 @@ export class PluginInstance {
                 ),
               );
             }
-            phase = "consumer drain";
+            phase = "waiting for other parts of OpenClaw to stop using it";
             this.callsExpired = true;
             await waitForPluginInstanceSettlement(
               this.pluginId,
@@ -664,14 +664,14 @@ export class PluginInstance {
               new AbortController().signal,
             );
             if (beforeCleanup) {
-              phase = "host cleanup";
+              phase = "cleaning up in the Gateway";
               try {
                 await runCleanup(beforeCleanup);
               } catch (error) {
                 hostFailure = { error };
               }
             }
-            phase = "plugin cleanup";
+            phase = "running the plugin’s cleanup steps";
             const deadline = performance.now() + SHUTDOWN_TIMEOUT_MS;
             this.abortDisposal(work);
             const moduleCleanups: Array<() => void | Promise<void>> = [];
@@ -692,14 +692,14 @@ export class PluginInstance {
                 failures.push(error);
               }
             }
-            phase = "cleanup settlement";
+            phase = "waiting for cleanup to finish";
             await work.drain();
             return { failures, hostFailure, moduleCleanups };
           });
           const { failures, hostFailure, moduleCleanups } = await cleanupCompletion;
-          phase = "final call settlement";
+          phase = "waiting for the plugin to finish its last steps";
           await this.waitForCalls(() => false, new AbortController().signal);
-          phase = "module cleanup";
+          phase = "unloading the plugin";
           this.moduleSourceExists &&= false;
           this.resolveModuleSource = undefined;
           for (const cleanup of moduleCleanups) {
@@ -769,8 +769,15 @@ export class PluginInstance {
             }
           }
           this.abortDisposal(work);
+          const details = [
+            `Running tasks: ${fact.activeCallCount - cleanupCount}`,
+            admissionCount && `Permissions still open for background work: ${admissionCount}`,
+            cleanupCount && `Cleanup tasks: ${cleanupCount}`,
+            fact.retainedConsumerCount &&
+              `Other parts of OpenClaw still using this plugin: ${fact.retainedConsumerCount}`,
+          ].filter(Boolean);
           const error = new PluginInstanceDrainTimeoutError(
-            `Plugin ${this.pluginId} forced retirement after ${SHUTDOWN_TIMEOUT_MS}ms during ${phase}: ${fact.activeCallCount - cleanupCount} still-running call(s), ${admissionCount} owner admission lease(s), ${cleanupCount} cleanup call(s), ${fact.retainedConsumerCount} retained consumer(s); resource cleanup remains pending.`,
+            `The ${this.pluginId} plugin is still stopping after ${SHUTDOWN_TIMEOUT_MS / 1000} seconds. OpenClaw is ${phase}. ${details.join(". ")}.`,
             settled,
             {},
             fact,
