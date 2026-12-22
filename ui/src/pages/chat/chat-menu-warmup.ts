@@ -1,4 +1,5 @@
 import { SidebarMenuRenderer } from "../../components/sidebar-menus.tsx";
+import { menuNavigation } from "../../components/solid/menu-machine.ts";
 import { ComposerPlusMenuContent } from "./components/chat-composer-plus-menu.tsx";
 import { ChatEffortPickerPanel } from "./components/chat-effort-picker.tsx";
 import { HeaderSessionMenuContent } from "./components/chat-header-session-menu.tsx";
@@ -15,6 +16,6 @@ export async function warmChatMenus(openClawId: boolean) {
     ComposerPlusMenuContent.preload().then(({ ChatComposerCapabilityInitializer }) =>
       ChatComposerCapabilityInitializer.preload(),
     ),
-    import("../../components/solid/menu-navigation.ts"),
+    menuNavigation.preload(),
   ]);
 }
