@@ -339,7 +339,10 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       event.preventDefault();
       return;
     }
-    if (!isModelPickerOptionSelected(entry, selectedModelValue(), selectedAgentRuntime())) {
+    if (
+      entry.resetsHiddenModel ||
+      !isModelPickerOptionSelected(entry, selectedModelValue(), selectedAgentRuntime())
+    ) {
       void panel.params.onModelSelect(
         entry.commitValue,
         panel.params.sessionKey,
