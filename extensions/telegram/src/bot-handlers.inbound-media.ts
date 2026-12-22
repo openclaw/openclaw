@@ -20,7 +20,6 @@ import { danger, logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramAccountConfig } from "./accounts.js";
-import { withTelegramApiErrorLogging } from "./api-logging.js";
 import type { NormalizedAllowFrom } from "./bot-access.js";
 import { hasInboundMedia } from "./bot-handlers.media.js";
 import {
@@ -48,11 +47,10 @@ import {
   MEDIA_GROUP_TIMEOUT_MS,
   type MediaGroupEntry,
 } from "./bot-updates.js";
-import { projectTelegramCommandText, type TelegramMediaKind } from "./bot/body-helpers.js";
+import { projectTelegramCommandText } from "./bot/body-helpers.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
-  buildTelegramThreadParams,
   getTelegramTextParts,
   joinTelegramTextParts,
   hasBotMention,
@@ -98,22 +96,6 @@ type BufferedMediaGroupEntry = MediaGroupEntry &
 
 type TelegramGroupMediaDisposition = "process" | "skip" | "silent-ingest";
 
-const ALBUM_MEDIA_NOUNS: Record<TelegramMediaKind, string> = {
-  image: "images",
-  video: "videos",
-  audio: "audio",
-  document: "files",
-  sticker: "stickers",
-};
-
-function resolveAlbumMediaNoun(kinds: ReadonlySet<TelegramMediaKind>): string {
-  if (kinds.size !== 1) {
-    return "attachments";
-  }
-  const [kind] = kinds;
-  return kind ? ALBUM_MEDIA_NOUNS[kind] : "attachments";
-}
-
 export function createTelegramInboundMedia({
   params,
   message,
@@ -122,7 +104,6 @@ export function createTelegramInboundMedia({
     RegisterTelegramHandlerParams,
     | "accountId"
     | "ownerAgentId"
-    | "bot"
     | "opts"
     | "runtime"
     | "logger"
@@ -134,7 +115,6 @@ export function createTelegramInboundMedia({
   const {
     accountId,
     ownerAgentId,
-    bot,
     opts,
     runtime,
     logger,
@@ -319,23 +299,6 @@ export function createTelegramInboundMedia({
     return "process";
   };
 
-  const sendMediaWarning = (
-    warning: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec" | "msg">,
-    text: string,
-  ) =>
-    withTelegramApiErrorLogging({
-      operation: "sendMessage",
-      runtime,
-      fn: () =>
-        bot.api.sendMessage(warning.chatId, text, {
-          ...buildTelegramThreadParams(warning.threadSpec),
-          reply_parameters: {
-            message_id: warning.msg.message_id,
-            allow_sending_without_reply: true,
-          },
-        }),
-    }).catch(() => {});
-
   const processMediaGroup = async (entry: BufferedMediaGroupEntry) => {
     try {
       const finalIngressMessageId = entry.messages.at(-1)?.msg.message_id;
@@ -406,12 +369,9 @@ export function createTelegramInboundMedia({
       const mediaRuntime = resolveMediaRuntime(
         ...entry.spooledReplayParticipants.map((participant) => participant.abortSignal),
       );
-      let skippedCount = 0;
-      const albumMediaKinds = new Set<TelegramMediaKind>();
       for (const { ctx, msg } of entry.messages) {
         const sourceMessageId = String(msg.message_id);
         const nativeKind = resolveTelegramPrimaryMedia(msg)?.kind ?? "document";
-        albumMediaKinds.add(nativeKind);
         let media;
         try {
           media = await resolveMedia({
@@ -446,15 +406,7 @@ export function createTelegramInboundMedia({
             unavailable: { reason: "download-failed" },
           });
           selection.set(sourceMessageId, "exclude");
-          skippedCount++;
         }
-      }
-      if (skippedCount > 0 && mediaDisposition !== "silent-ingest") {
-        const verb = skippedCount === 1 ? "was" : "were";
-        await sendMediaWarning(
-          { ...entry, ...primary, chatId: primary.msg.chat.id },
-          `⚠️ Received ${allMedia.length - skippedCount} of ${entry.messages.length} ${resolveAlbumMediaNoun(albumMediaKinds)} — ${skippedCount} could not be fetched and ${verb} skipped.`,
-        );
       }
       const result = await processMessageWithReplyChain({
         ctx: primary.ctx,
@@ -658,6 +610,5 @@ export function createTelegramInboundMedia({
     handleMediaGroup,
     pendingMediaGroups,
     resolveUnaddressedGroupMediaDisposition,
-    sendMediaWarning,
   };
 }

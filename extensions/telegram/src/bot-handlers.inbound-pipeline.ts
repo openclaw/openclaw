@@ -83,15 +83,11 @@ export function createTelegramInboundPipeline({
   const { cancelPending, inboundDebouncer, resolveTelegramDebounceLane } =
     createTelegramInboundBuffers({ params: handlerParams, message: messageRuntime });
 
-  const {
-    handleMediaGroup,
-    pendingMediaGroups,
-    resolveUnaddressedGroupMediaDisposition,
-    sendMediaWarning,
-  } = createTelegramInboundMedia({
-    params: handlerParams,
-    message: messageRuntime,
-  });
+  const { handleMediaGroup, pendingMediaGroups, resolveUnaddressedGroupMediaDisposition } =
+    createTelegramInboundMedia({
+      params: handlerParams,
+      message: messageRuntime,
+    });
   const getChat: TelegramGetChat = bot.api.getChat.bind(bot.api);
   const resolveForumFlag = (msg: Message, isGroup: boolean) =>
     resolveTelegramForumFlag({
@@ -356,15 +352,15 @@ export function createTelegramInboundPipeline({
                 fractionDigits: (value) => (Number.isInteger(value) ? 0 : 2),
               },
             );
-            unavailable = { reason: "oversize", limit };
-            if (!isChannelPost && mediaDisposition !== "silent-ingest") {
-              await sendMediaWarning(
-                mediaInput,
-                botApiRefusal
-                  ? `⚠️ ${botApiRefusal.message}${mediaLimit.maxBytes < botApiRefusal.limitMb * 1024 * 1024 ? `; the current limit is ${limit}` : ""}. Send a smaller file or share it another way.`
-                  : `⚠️ File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`,
-              );
-            }
+            unavailable = {
+              reason: "oversize",
+              limit,
+              detail: isChannelPost
+                ? undefined
+                : botApiRefusal
+                  ? `${botApiRefusal.message}${mediaLimit.maxBytes < botApiRefusal.limitMb * 1024 * 1024 ? `; the current limit is ${limit}` : ""}. Send a smaller file or share it another way.`
+                  : `File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`,
+            };
             mediaLog.warn(
               `${isChannelPost ? "channel post media exceeds size limit" : "media exceeds size limit"}: ${String(mediaErr)}`,
               { chatId },
@@ -372,9 +368,6 @@ export function createTelegramInboundPipeline({
           } else {
             mediaLog.warn(`media fetch failed: ${String(mediaErr)}`, { chatId });
             unavailable = { reason: "download-failed" };
-            if (mediaDisposition !== "silent-ingest") {
-              await sendMediaWarning(mediaInput, "⚠️ Failed to download media. Please try again.");
-            }
           }
         }
         const allMedia: TelegramMediaRef[] = nativeMedia

@@ -412,6 +412,7 @@ export const dispatchTelegramMessage = async (
     await settleTelegramReplyNotice(turn, false);
     deliverySummary = turn.deliveryState.snapshot();
   }
+  const { mediaDownloadNotice } = dispatchContext;
   let sentFallback = false;
   const terminalFailure = turn.dispatchError || turn.agentRunFailed;
   const shouldSendFailureFallback =
@@ -422,7 +423,8 @@ export const dispatchTelegramMessage = async (
     (!suppressFailureFallback || turn.agentRunFailed) &&
     !turn.previewLifecycle.finalDelivered &&
     (terminalFailure ||
-      (turn.finalHandoff === undefined &&
+      (!mediaDownloadNotice &&
+        turn.finalHandoff === undefined &&
         (deliverySummary.failedNonSilent > 0 ||
           (deliverySummary.skippedNonSilent > 0 && !turn.suppressSilentReplyFallback))));
   if (shouldSendFailureFallback) {
@@ -439,6 +441,7 @@ export const dispatchTelegramMessage = async (
   }
 
   if (
+    !mediaDownloadNotice &&
     !sentFallback &&
     !turn.previewLifecycle.finalSuppressed &&
     !turn.sendPolicyDenied &&
@@ -468,7 +471,7 @@ export const dispatchTelegramMessage = async (
     turn.previewLifecycle.finalDelivered ||
     turn.finalHandoff !== undefined ||
     sentFallback;
-  const hasVisibleResponse = deliverySummary.delivered || sentFallback;
+  let hasVisibleResponse = deliverySummary.delivered || sentFallback;
   const deliveryFailureWithoutFinalResponse =
     !intentionalNoResponse &&
     !turn.previewLifecycle.finalDelivered &&
@@ -484,18 +487,39 @@ export const dispatchTelegramMessage = async (
         )
       : null);
 
-  if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {
-    finalizeStatusInBackground("error", "error finalize");
-  }
   const shouldReturnRetryableDispatchFailure =
     retryDispatchErrors &&
     !turn.finalDispatchClaimed &&
     ((turn.dispatchError != null && !hasFinalResponse) ||
       (turn.dispatchError == null && deliveryFailureWithoutFinalResponse && !hasVisibleResponse));
   if (retryableDispatchFailure && shouldReturnRetryableDispatchFailure) {
+    if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {
+      finalizeStatusInBackground("error", "error finalize");
+    }
     return { kind: "failed-retryable", error: retryableDispatchFailure };
   }
+  if (
+    mediaDownloadNotice &&
+    !hasVisibleResponse &&
+    !isRoomEvent &&
+    !turn.sendPolicyDenied &&
+    !turn.finalDispatchClaimed &&
+    turn.finalHandoff === undefined &&
+    !turn.deferredToActiveRun &&
+    !isDispatchSuperseded()
+  ) {
+    const reply = {
+      text: mediaDownloadNotice,
+      replyToId: String(dispatchContext.msg.message_id),
+      replyToCurrent: true,
+    };
+    sentFallback = (await deliverFallback(turn, reply, false)).delivered;
+    hasVisibleResponse = sentFallback;
+  }
   if (!hasVisibleResponse && !intentionalNoResponse) {
+    if (statusReactionController) {
+      finalizeStatusInBackground("error", "error finalize");
+    }
     return { kind: "completed" };
   }
 

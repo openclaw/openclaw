@@ -182,6 +182,7 @@ export async function runTelegramDispatchTurn(turn: Turn) {
       turnResult.dispatchResult.queuedFinal ||
       (turnResult.dispatchResult.settledReceipt?.counts.final.failedAfterSend ?? 0) > 0;
     turn.agentRunFailed = readAgentRunTerminalOutcome(turnResult.dispatchResult) === "failed";
+    turn.deferredToActiveRun = turnResult.dispatchResult.deferredToActiveRun;
     turn.sendPolicyDenied = turnResult.dispatchResult.sendPolicyDenied === true;
     turn.noVisibleReplyFallbackEligible =
       turnResult.dispatchResult.noVisibleReplyFallbackEligible === true;
