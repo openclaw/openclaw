@@ -370,6 +370,7 @@ If you allowlist interpreters such as `python3` or `node`, also set `tools.exec.
 
 `tools.exec.safeBins` lets stdin-only filters run without allowlist entries. They reject file arguments
 and path-like tokens. POSIX names match exactly. Profile keys ignore case.
+After upgrade failures, check the path and spelling in `safeBins`. Keep restrictive profiles.
 
 <Warning>
 Do **not** add interpreters or runtimes (`python3`, `node`, `ruby`, `bash`,

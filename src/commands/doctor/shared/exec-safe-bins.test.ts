@@ -63,18 +63,15 @@ it.each([
 
 it("flags safeBins that resolve outside trusted directories", async () => {
   const tempDir = tempDirs.make("openclaw-safe-bin-");
-  const binPath = join(tempDir, "custom-safe-bin");
+  const bin = process.platform === "win32" ? "custom-safe-bin" : "Custom-Safe-Bin";
+  const binPath = join(tempDir, bin);
   writeFileSync(binPath, "#!/bin/sh\nexit 0\n");
   chmodSync(binPath, 0o755);
   process.env.PATH = [tempDir, originalPath].filter((entry) => entry.length > 0).join(delimiter);
-  const hits = await scanExecSafeBinTrustedDirHints(
-    binConfig(["custom-safe-bin"], { "custom-safe-bin": {} }),
-  );
-  expect(hits).toStrictEqual([
-    { scopePath: "tools.exec", bin: "custom-safe-bin", resolvedPath: binPath },
-  ]);
+  const hits = await scanExecSafeBinTrustedDirHints(binConfig([bin], { "custom-safe-bin": {} }));
+  expect(hits).toStrictEqual([{ scopePath: "tools.exec", bin, resolvedPath: binPath }]);
   expect(collectExecSafeBinTrustedDirHintWarnings(hits)).toStrictEqual([
-    `- tools.exec.safeBins entry 'custom-safe-bin' resolves to '${binPath}' outside trusted safe-bin dirs.`,
+    `- tools.exec.safeBins entry '${bin}' resolves to '${binPath}' outside trusted safe-bin dirs.`,
     "- If intentional, add the binary directory to tools.exec.safeBinTrustedDirs (global or agent scope).",
   ]);
 });

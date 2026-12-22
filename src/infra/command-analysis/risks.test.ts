@@ -30,6 +30,24 @@ function expectShellCarrier(argv: string[], expected: string | null) {
 }
 
 describe("command-analysis risks", () => {
+  it.each(["@", "*", "1"])(
+    "requires inspection when repeated $%s exceeds the source budget",
+    (slot) => {
+      const command = (count: number) => [
+        "sh",
+        "-c",
+        '"$0" ' +
+          Array(count)
+            .fill('"$' + slot + '"')
+            .join(" "),
+        "echo",
+        "x".repeat(1024),
+      ];
+      expectNoInlineEval(command(1));
+      expectInlineEval(command(129), "$" + slot);
+    },
+  );
+
   it("detects inline eval through transparent carriers", () => {
     const find = ["find", ".", "-exec", "id", "{}", ";"];
     const trampoline = ["sh", "-lc", '$0 "$@"', "find", "."];

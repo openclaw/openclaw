@@ -5,7 +5,7 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
-import { resolveProgramFile } from "./command-analysis/inline-eval.js";
+import { detectInterpreterInlineEvalArgv, resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
@@ -421,7 +421,7 @@ async function resolveMutableFileOperand(
   cwd: string | undefined,
   env?: NodeJS.ProcessEnv,
   unwrapped = unwrapArgvForMutableOperand(argv),
-): Promise<ShellFileOperand> {
+): Promise<ShellFileOperand | "unsupported-forwarding"> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
@@ -444,13 +444,28 @@ async function resolveMutableFileOperand(
     const mutable = await pathLooksMutableForShellPayload(operand.filePath);
     const executableOperand = mutable ? { argvIndex, filePath: operand.filePath } : null;
     const forwarded = argv.slice(argvIndex);
-    const runner = unwrapArgvForMutableOperand(forwarded);
-    const target = normalizeExecutableToken(runner.argv[0] ?? "");
-    if (forwarded.length === 1 || (!isMutableScriptRunner(target) && runner.baseIndex === 0)) {
+    const plan = resolveExecWrapperTrustPlan(forwarded);
+    const target = normalizeExecutableToken(plan.argv[0] ?? "");
+    if (
+      !plan.dispatchChain ||
+      POSIX_SHELL_WRAPPERS.has(target) ||
+      unwrapKnownPackageManagerExecInvocation(plan.argv)
+    ) {
+      return "unsupported-forwarding";
+    }
+    if (
+      forwarded.length === 1 ||
+      (plan.wrapperChain.length === 0 && !isMutableScriptRunner(target))
+    ) {
       return executableOperand;
     }
-    if (!operand.exactTail || POSIX_SHELL_WRAPPERS.has(target) || runner.opaqueMultiplexerSeen) {
+    if (!operand.exactTail) {
       return "unstable";
+    }
+    for (const [file] of plan.dispatchChain.slice(1)) {
+      if (!file || !path.isAbsolute(file) || (await pathLooksMutableForShellPayload(file))) {
+        return "unsupported-forwarding";
+      }
     }
     const script = await resolveSystemRunMutableFileOperandTarget({
       argv: forwarded,
@@ -459,15 +474,20 @@ async function resolveMutableFileOperand(
       shellCommand: null,
     });
     if (!script.ok) {
+      const flag = plan.argv[1];
+      const inline =
+        flag?.startsWith("-") &&
+        detectInterpreterInlineEvalArgv(plan.argv.slice(0, 2))?.flag === flag;
       return script.reason === "unsupported-command-shape" &&
-        isSystemRunCommandTextBoundInterpreterInvocation(forwarded)
+        (inline || plan.argv.length === 2) &&
+        isSystemRunCommandTextBoundInterpreterInvocation(plan.argv)
         ? executableOperand
-        : "unstable";
+        : "unsupported-forwarding";
     }
     if (script.argvIndex === null) {
       return executableOperand;
     }
-    return mutable ? "unstable" : { argvIndex: argvIndex + script.argvIndex };
+    return mutable ? "unsupported-forwarding" : { argvIndex: argvIndex + script.argvIndex };
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];
@@ -833,7 +853,18 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
   const operand = await resolveMutableFileOperand(params.argv, params.cwd, params.env, unwrapped);
-  if (operand === "unstable" || (operand === null && hasUnstableShellTarget(params.argv, params.firstExpansion))) {
+  if (operand === "unsupported-forwarding") {
+    return {
+      ok: false,
+      reason: "unsupported-command-shape",
+      message:
+        "SYSTEM_RUN_DENIED: approval cannot bind this forwarded command. Pass the interpreter and script directly as separate arguments without the forwarding shell.",
+    };
+  }
+  if (
+    operand === "unstable" ||
+    (operand === null && hasUnstableShellTarget(params.argv, params.firstExpansion))
+  ) {
     return { ok: false, message: UNSTABLE_SHELL_TARGET };
   }
   if (operand === null) {

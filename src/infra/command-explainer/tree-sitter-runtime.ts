@@ -16,7 +16,8 @@ export class CommandExplanationSourceSizeLimitError extends Error {}
 export class CommandExplanationParseTimeoutError extends Error {}
 
 let parserPromise: Promise<BashCommandParser> | null = null;
-const MAX_COMMAND_EXPLANATION_SOURCE_CHARS = 128 * 1024;
+export const MAX_COMMAND_EXPLANATION_NODES = 50_000;
+export const MAX_COMMAND_EXPLANATION_SOURCE_CHARS = 128 * 1024;
 const MAX_COMMAND_EXPLANATION_PARSE_MS = 500;
 
 async function loadParser(): Promise<BashCommandParser> {

@@ -1040,6 +1040,34 @@ describe("mutable file operand binding", () => {
     });
   });
   it.runIf(process.platform !== "win32").each([
+    ["/usr/bin/python3", "-u", "./job.py", "-c", "./config.json"],
+    ["/usr/bin/env", "/work/venv/bin/python3", "./job.py"],
+    ["/usr/bin/env", "python3", "./job.py"],
+    ["/usr/bin/env", "/bin/sh", "/work/job.sh"],
+    ["/usr/bin/mksh", "./job.sh"],
+    ["/usr/bin/yash", "./job.sh"],
+  ])("refuses unbound forwarding with a direct retry for %s %s %s", async (...tail) => {
+    await withTempDir("forwarded-script-", async (cwd) => {
+      await fsp.writeFile(path.join(cwd, "job.py"), "first");
+      await fsp.writeFile(path.join(cwd, "config.json"), "{}");
+      vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockImplementation(
+        async (file) => file.startsWith("/work/"),
+      );
+      const shellCommand = '"$0" "$@"';
+      const argv = ["/bin/sh", "-c", shellCommand, ...tail];
+      const result = await prepareSystemRunMutableFileBinding({
+        command: { kind: "argv", argv, shellCommand },
+        cwd,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "unsupported-command-shape",
+        message: expect.stringContaining("interpreter and script directly"),
+      });
+    });
+  });
+
+  it.runIf(process.platform !== "win32").each([
     ["/usr/bin/python3", "./job.py"],
     ["/usr/bin/python3", "./job.py", "-c", "pass"],
     ["/usr/bin/env", "/usr/bin/python3", "./job.py"],

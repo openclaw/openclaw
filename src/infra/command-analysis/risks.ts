@@ -5,6 +5,10 @@ import {
   resolveCarrierCommandArgv,
   SOURCE_EXECUTABLES,
 } from "../command-carriers.js";
+import {
+  MAX_COMMAND_EXPLANATION_NODES,
+  MAX_COMMAND_EXPLANATION_SOURCE_CHARS,
+} from "../command-explainer/tree-sitter-runtime.js";
 import { unwrapKnownDispatchWrapperInvocation } from "../dispatch-wrapper-resolution.js";
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
@@ -109,27 +113,45 @@ function detectShellPositionalCarrierInlineEvalArgvInternal(
   if (!slots) {
     return null;
   }
-  const positionalArgv = executableArgv.slice(inlineMatch.valueTokenIndex + 1);
+  const start = inlineMatch.valueTokenIndex + 1;
   const carriedArgv: string[] = [];
+  let remaining = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
   for (const slot of slots) {
-    const tail =
-      slot.position === "*" || slot.position === "@"
-        ? positionalArgv.slice(1)
-        : [positionalArgv[Number(slot.position)] ?? ""];
-    if (slot.quoted) {
-      carriedArgv.push(...(slot.position === "*" ? [tail.join(" ")] : tail));
-    } else {
-      for (const word of tail) {
-        if (/[*?[]/u.test(word)) {
-          return {
-            executable: executableArgv[0] ?? executable,
-            normalizedExecutable: executable,
-            flag: "$" + slot.position,
-            argv: executableArgv,
-          };
-        }
-        carriedArgv.push(...word.split(/[ \t\n]+/u).filter(Boolean));
+    const uncertain = (): InterpreterInlineEvalHit => ({
+      executable: executableArgv[0] ?? executable,
+      normalizedExecutable: executable,
+      flag: "$" + slot.position,
+      argv: executableArgv,
+    });
+    const all = slot.position === "*" || slot.position === "@";
+    const first = start + (all ? 1 : Number(slot.position));
+    const end = all ? executableArgv.length : first + 1;
+    const offset = carriedArgv.length;
+    for (let i = first; i < end; i++) {
+      const word = executableArgv[i] ?? "";
+      remaining -= word.length + 1;
+      if (remaining < 0 || carriedArgv.length >= MAX_COMMAND_EXPLANATION_NODES) {
+        return uncertain();
       }
+      if (slot.quoted) {
+        carriedArgv.push(word);
+      } else {
+        if (/[*?[]/u.test(word)) {
+          return uncertain();
+        }
+        for (const [part] of word.matchAll(/[^ \t\n]+/gu)) {
+          if (carriedArgv.length >= MAX_COMMAND_EXPLANATION_NODES) {
+            return uncertain();
+          }
+          carriedArgv.push(part);
+        }
+      }
+    }
+    if (slot.quoted && slot.position === "*") {
+      if (offset >= MAX_COMMAND_EXPLANATION_NODES) {
+        return uncertain();
+      }
+      carriedArgv.push(carriedArgv.splice(offset).join(" "));
     }
   }
   return detectInlineEvalArgvInternal(carriedArgv, seenArgv);

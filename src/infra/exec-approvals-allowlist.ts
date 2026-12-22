@@ -740,14 +740,12 @@ async function evaluateSegments(
       segmentSatisfiedBy.push(null);
       return result;
     }
-    const startupPayload =
-      hasPosixShellStartupBeforeInlineCommand(segment.argv) &&
-      extractShellWrapperInlineCommand(segment.argv);
-    if (startupPayload) {
+    const payload = extractShellWrapperInlineCommand(segment.argv);
+    if (payload && !segment.nestedInlineEval) {
       segment.nestedInlineEval =
         detectInlineEvalInSegments(
           await explainShellPolicySegments({
-            command: startupPayload,
+            command: payload,
             cwd: params.cwd,
             env: params.env,
             platform: params.platform,

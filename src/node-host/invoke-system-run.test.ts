@@ -2552,11 +2552,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "checks forwarded argv in strict mode even under full/off",
-    async () => {
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      { command: ["/bin/sh", "-c", '"$0" "$@"', "python3", "-c", "pass"] },
+      { command: ["/tmp/BASH", "-c", "python3 -c pass"] },
+    ])(
+    "checks nested commands in strict mode even under full/off: $command",
+    async ({ command }) => {
       approvalsStore.saveExecApprovals(policy("full", "off", "deny"));
-      const command = ["/bin/sh", "-c", '"$0" "$@"', "python3", "-c", "pass"];
       setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
       const strict = await runLocal({ command });
       expect(strict.runCommand).not.toHaveBeenCalled();

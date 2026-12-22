@@ -41,6 +41,7 @@ import {
 import {
   assertExplainableShellSource,
   CommandExplanationUnsupportedControlCharacterError,
+  MAX_COMMAND_EXPLANATION_NODES,
   SHELL_CONTROL_CHARACTERS,
   getBashParserForCommandExplanation,
   type BashCommandParser,
@@ -162,7 +163,6 @@ type WalkFrame = {
 };
 
 const MAX_WRAPPER_PAYLOAD_DEPTH = 2;
-const MAX_COMMAND_EXPLANATION_NODES = 50_000;
 
 export class CommandExplanationWorkLimitError extends Error {}
 
