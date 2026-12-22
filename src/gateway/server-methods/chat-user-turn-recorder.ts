@@ -468,6 +468,11 @@ export function createGatewayChatUserTurnController(params: {
       if (submittedInput) {
         return submittedInput.promise.then(() => committedInput.promise);
       }
+      const anchor = recorder.getAdmissionReceipt();
+      const message = recorder.getPersistedMessage?.();
+      if (anchor && message) {
+        return Promise.resolve({ anchor, message });
+      }
       return requiresRuntimeApproval ||
         !admission.admittedSessionEntry ||
         (!admission.admittedSessionEntry.titleFallbackReady && recorder.getPendingInputMessage?.())

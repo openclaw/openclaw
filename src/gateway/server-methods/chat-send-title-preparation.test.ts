@@ -1,6 +1,7 @@
 import { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
@@ -356,8 +357,15 @@ it("uses the start of a streamed answer when there is no final delivery", async 
     await append("Review this");
     const dispatch = createReplyDispatch("stream-title");
     const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
-    dispatcher.sendBlockReply({ text: "Duplicate reminders" });
-    dispatcher.sendBlockReply({ text: "Tests passed" });
+    dispatcher.sendBlockReply(
+      setReplyPayloadMetadata({ text: "Reading the change" }, { assistantMessageIndex: 0 }),
+    );
+    dispatcher.sendBlockReply(
+      setReplyPayloadMetadata({ text: "Duplicate reminders" }, { assistantMessageIndex: 1 }),
+    );
+    dispatcher.sendBlockReply(
+      setReplyPayloadMetadata({ text: "Tests passed" }, { assistantMessageIndex: 1 }),
+    );
     await dispatcher.waitForIdle();
     dispatcher.markComplete();
     await start("Review this", Promise.resolve(dispatch.deliveredReplies));

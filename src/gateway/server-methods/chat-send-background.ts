@@ -1,5 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { isHostNoticePayload } from "../../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, isHostNoticePayload } from "../../auto-reply/reply-payload.js";
 import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -80,6 +80,7 @@ export function scheduleCreatedDashboardSessionTitle(
 
 function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
   let text = "";
+  let blockIndex: number | undefined;
   for (const { input, kind } of replies ?? []) {
     const payload = readChatSendReplyPayload(input);
     if (payload.isReasoning || isHostNoticePayload(payload)) {
@@ -90,10 +91,12 @@ function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
       { maxChars: 800 },
     );
     if (message?.role === "assistant" && message.text) {
+      const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
       text =
-        kind === "block" && text
+        kind === "block" && index === blockIndex && text
           ? truncateUtf16Safe(`${text}\n${message.text}`, 800)
           : message.text;
+      blockIndex = index;
     }
   }
   return text || undefined;

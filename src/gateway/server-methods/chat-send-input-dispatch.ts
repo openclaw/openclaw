@@ -82,7 +82,7 @@ export async function handleChatSendWithStorage(
   onAdmissionOwned?: () => Promise<boolean>,
   externalAuthorityAdmission?: ChatSendExternalAuthorityAdmission,
   options?: ChatSendInternalOptions,
-  storage?: { release(): void; retain(): void },
+  storage?: { release(): void; retain(sessionId: string): void },
 ): Promise<void> {
   const { req, respond, context, client, hasCurrentClientAuthority, sessionMutationCommitGuard } =
     handlerOptions;
@@ -113,7 +113,7 @@ export async function handleChatSendWithStorage(
     releaseSessionAuthorization?.();
     return;
   }
-  storage?.retain();
+  storage?.retain(setup.admission.admittedSessionId);
   const { request, session, admission } = setup;
   const requestAuthority = readGatewayRequestMutationAuthority(handlerOptions);
   admission.setPendingInputCleanup(() => releaseSessionAuthorization?.());

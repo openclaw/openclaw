@@ -6,7 +6,6 @@ import {
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import * as entries from "../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
-import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -15,6 +14,8 @@ import {
   maybeGenerateDashboardSessionTitle,
   maybeGenerateSessionTitle,
 } from "./dashboard-session-title.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { runChatSendWithStorage } from "./server-methods/chat-send-storage.js";
 
 const generate = vi.hoisted(() => vi.fn());
 // mock-isolation: Supply inference results without loading model runtimes; title persistence uses the real memory actor.
@@ -26,7 +27,10 @@ const cfg: OpenClawConfig = {
   agents: { entries: { main: {} }, defaults: { model: { primary: "openai/gpt-5.5" } } },
 };
 const env = { OPENCLAW_STATE_DIR: "/synthetic/dashboard-title" };
-afterEach(() => memorySessionActorOwners.reset());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  memorySessionActorOwners.reset();
+});
 
 async function fixture() {
   const sessionKey = "agent:main:dashboard:incognito-title";
@@ -95,19 +99,26 @@ it("retains incognito storage through naming after chat dispatch releases its ac
     entered.resolve();
     return resume.promise;
   });
-  const result = await withSessionActorStorage(
-    target.scope,
+  vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+  const params = { sessionKey: target.scope.sessionKey };
+  let pending: Promise<boolean> | undefined;
+  await runChatSendWithStorage(
     {
-      authority,
-      lifetime: { assertCurrent() {}, assertReadable() {} },
+      req: { type: "req", id: "title", method: "chat.send", params },
+      params,
+      client: null,
+      respond: vi.fn(),
+      context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+      isWebchatConnect: () => true,
     },
-    async () => {
-      const pending = target.generate(Promise.resolve("Plan a workspace layout"));
+    async (storage) => {
+      storage?.retain("title");
+      pending = target.generate(Promise.resolve("Plan a workspace layout"));
       await awaitGateBeforeSettlement(entered.promise, pending, "title inference was skipped");
-      return { pending };
+      storage?.release();
     },
   );
   resume.resolve("Workspace layout");
-  expect(await result?.pending).toBe(true);
+  expect(await pending).toBe(true);
   expect(target.title()).toBe("Workspace layout");
 });

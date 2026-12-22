@@ -11,7 +11,6 @@ import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
-import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
@@ -455,23 +454,7 @@ export async function maybeGenerateDashboardSessionTitle(
   if (!isDashboardSessionTitleCandidate(params)) {
     return false;
   }
-  const generate = () => maybeGenerateSessionTitle({ ...params, retryFailedJoin: true });
-  const binding = params.openingReply && captureSessionActorStorageOwner(params)?.binding;
-  if (!binding) {
-    return await generate();
-  }
-  const { authority } = binding;
-  const assertCurrent = () => authority.assertCurrent();
-  return (
-    (await withSessionActorStorage(
-      params,
-      {
-        authority,
-        lifetime: { assertCurrent, assertReadable: assertCurrent },
-      },
-      generate,
-    )) ?? false
-  );
+  return await maybeGenerateSessionTitle({ ...params, retryFailedJoin: true });
 }
 
 export async function maybeGenerateSessionTitle(params: SessionTitleParams): Promise<boolean> {
