@@ -504,7 +504,11 @@ async function resolveMutableFileOperand(
     }
     return {
       argvIndex: unwrapped.baseIndex + entry.argvIndex,
-      filePath: resolveExecFilePath(unwrapped.argv[entry.argvIndex] ?? "", cwd, "lexical"),
+      filePath: resolveExecFilePath(
+        unwrapped.argv[entry.argvIndex] ?? "",
+        cwd,
+        powerShell ? "powershell" : "lexical",
+      ),
     };
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
@@ -692,12 +696,14 @@ async function requiresStableInterpreterBinding(
   ) {
     return true;
   }
+  const directExecutable = readTrimmedArgToken(unwrapped.argv, 0);
   if (
     looksLikeExplicitPathToken(directExecutable) &&
     !(await resolvesToExistingFile(directExecutable, cwd))
   ) {
     return true;
   }
+  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   return (
     Boolean(executable) &&
     !POSIX_SHELL_WRAPPERS.has(executable) &&

@@ -65,7 +65,6 @@ import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
 import {
   extractBindableShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
-  hasPosixShellStartupBeforeInlineCommand,
   isShellWrapperExecutable,
   normalizeExecutableToken,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -373,7 +372,7 @@ function scriptArgvAt(
     absoluteOnly?: boolean;
     platform?: string | null;
   },
-): string[] | null {
+): [string, ...string[]] | null {
   const token = argv[index];
   if (
     !token ||
@@ -384,8 +383,17 @@ function scriptArgvAt(
     return null;
   }
   const file = isPowerShell && isWindowsPlatform(params.platform) ? expandHomePrefix(token) : token;
-  const script = resolveExecFilePath(file, params.cwd, isPowerShell ? "lexical" : "physical");
+  const script = resolveExecFilePath(file, params.cwd, isPowerShell ? "powershell" : "physical");
   return [script, ...argv.slice(index + 1)];
+}
+
+async function canDelegateLocalShell(segment: ExecCommandSegment, platform?: string | null): Promise<boolean> {
+  const receiver = segment.resolution?.execution;
+  if (isWindowsPlatform(platform)) {
+    return !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(segment.argv[0] ?? "")) ||
+      isInstalledGitShell(receiver);
+  }
+  return canDelegateShell(segment.argv, receiver?.resolvedRealPath, receiver?.resolvedPath);
 }
 
 function powerShellFileInvocation(argv: string[]) {
@@ -647,14 +655,7 @@ async function resolveSegmentAllowlistMatch(params: {
   const delegate =
     isShellWrapperInvocation &&
     (carrier || inlineCommand === null) &&
-    (remote
-      ? shellIdentity
-      : isWindowsPlatform(params.context.platform) ||
-        canDelegateShell(
-          allowlistSegment.argv,
-          resolution?.execution.resolvedRealPath,
-          resolution?.execution.resolvedPath,
-        ));
+    (remote ? shellIdentity : await canDelegateLocalShell(allowlistSegment, params.context.platform));
   const shellPositionalArgvCandidate =
     carrier && delegate
       ? await resolveShellWrapperPositionalArgvCandidate({
@@ -1312,7 +1313,8 @@ async function resolveShellScriptCandidate(
     posix &&
     ((operand.terminator !== undefined && operand.terminator !== "--") ||
       segment.argv.some(
-        (arg, i) => !arg.trim() || (i < index && path.resolve(base, arg) === candidate),
+        (arg, i) => (!arg.trim() && (i <= index || !isWindowsPlatform(context.platform))) ||
+          (i < index && path.resolve(base, arg) === candidate),
       ));
   const realPath = await resolveExecutableRealPath(candidate);
   if (
@@ -1508,14 +1510,7 @@ async function collectAllowAlwaysPatterns(
     segment,
     cwd: params.cwd,
   });
-  if (
-    !isWindowsPlatform(params.platform) &&
-    !canDelegateShell(
-      segment.argv,
-      segment.resolution?.execution.resolvedRealPath,
-      segment.resolution?.execution.resolvedPath,
-    )
-  ) {
+  if (!(await canDelegateLocalShell(segment, params.platform))) {
     return;
   }
   const inlineCommand = powerShellFileScriptArgv ? null : trustPlan.shellInlineCommand;

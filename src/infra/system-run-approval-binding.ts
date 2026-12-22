@@ -289,7 +289,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
     argvIndex: target.argvIndex,
     filePath,
   });
-  return !result.ok && isNodeRuntime(unwrapSystemRunMutableFileOperandArgv(params.argv)[0] ?? "")
+  return !result.ok && isNodeRuntime(unwrapArgvForMutableOperand(params.argv).argv[0] ?? "")
     ? { ...result, requiresReview: true }
     : result;
 }

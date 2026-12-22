@@ -1259,6 +1259,7 @@ describe("mutable file operand binding", () => {
       "node24 ./link/../job",
       "node24 --no-warnings ./link/../job",
       "pwsh -NoProfile -File ./link/../job",
+      "pwsh -NoProfile -File .\\link\\..\\job",
       "sh ./link/../job",
       "sh -c '\"$0\"' ./link/../job",
       "sh -c '\"$0\"' job",

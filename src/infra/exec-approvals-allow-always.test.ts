@@ -44,14 +44,14 @@ it("preserves script grants for physical installed Git for Windows shells", asyn
   }
   const rule = {
     pattern: script,
-    argPattern: buildCwdBoundHashedArgPattern([script, "report"], root, "win32"),
+    argPattern: buildCwdBoundHashedArgPattern([script, "", "report", " ", ""], root, "win32"),
     source: "allow-always" as const,
   };
   using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
   roots.mockReturnValue([root]);
   await withMockedPlatform("win32", async () => {
     for (const shell of [...shells, substitute]) {
-      const argv = [shell, script, "report"];
+      const argv = [shell, script, "", "report", " ", ""];
       const execution = makeMockExecutableResolution({
         rawExecutable: shell,
         resolvedPath: shell,
@@ -73,6 +73,16 @@ it("preserves script grants for physical installed Git for Windows shells", asyn
         allowlist: [rule],
       });
       expect(result.allowlistSatisfied, shell).toBe(allowed);
+      if (allowed) {
+        for (const changed of [[shell, script, "report"], [...argv, ""]]) {
+          const replay = await evaluateExecAllowlist({
+            ...context,
+            analysis: { ok: true, segments: [{ ...segments[0]!, argv: changed, raw: changed.join(" ") }] },
+            allowlist: [rule],
+          });
+          expect(replay.allowlistSatisfied, shell).toBe(false);
+        }
+      }
     }
   });
 });
@@ -442,6 +452,11 @@ it.skipIf(process.platform === "win32")(
     const entries = [{ pattern: script, argPattern: f.hash([script, "tail"]) }];
     expect(await f.patterns(analysis)).toEqual(entries);
     expect(await f.allowed(analysis, entries)).toBe(true);
+    const other = f.write("~\\job.ps1");
+    const alternate = await f.analyze([pwsh, "-NoProfile", "-File", "~\\job.ps1", "tail"]);
+    expect(await f.patterns(alternate)).toEqual(entries);
+    expect(await f.allowed(alternate, entries)).toBe(true);
+    expect(await f.allowed(alternate, [{ pattern: other }])).toBe(false);
     await f.expectAllowed("pwsh -NoProfile -File '~/job.ps1' tail", entries, true);
     for (const flag of ["-WorkingDirectory", "-wd", "-ConfigurationFile", "-SettingsFile"]) {
       const switched = [pwsh, "-NoProfile", flag, "/other", ...file];
@@ -1390,20 +1405,46 @@ it("does not save a script through an interactive zsh option", async () => {
   }
 });
 
-it("replays Windows Bash file approvals with the saved arguments", async () => {
+it.skipIf(process.platform === "win32")(
+  "distinguishes zsh command clusters from a script after option termination",
+  async () => {
+    const f = scriptFixture();
+    const script = f.write("fixture command");
+    for (const option of ["-bc", "-cb", "-b"]) {
+      const analysis = mockSystemShell(["zsh", option, script]);
+      expect(await f.allowed(analysis, [{ pattern: script }])).toBe(option === "-b");
+      expect(await f.patterns(analysis)).toHaveLength(option === "-b" ? 1 : 0);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps Bash login startup outside a script grant",
+  async () => {
+    const f = scriptFixture();
+    for (const flags of [["--login"], ["-l", "--"], ["+l"]]) {
+      const argv = ["bash", ...flags, f.script];
+      const analysis = mockSystemShell(argv);
+      expect(await f.allowed(analysis, [{ pattern: f.script }])).toBe(false);
+      expect(await f.patterns(analysis)).toEqual([]);
+      expect(await f.allowed(analysis, [{ pattern: "/bin/bash", argPattern: f.hash(argv) }])).toBe(
+        true,
+      );
+    }
+  },
+);
+
+it("requires exact approval for a portable Windows Bash executable", async () => {
   const f = scriptFixture();
   const bash = f.exe(process.platform === "win32" ? "bash" : "bash.exe");
-  const argv = [bash, f.script, "ok"];
-  const analysis = await f.analyze(argv, "win32");
-  const entries = await f.patterns(analysis, "win32");
-  expect(entries).toEqual([{ pattern: f.script, argPattern: f.hash(argv.slice(1), "win32") }]);
-  expect(await f.allowed(analysis, entries, "win32")).toBe(true);
-  for (const changed of [
-    [bash, f.script, "other"],
-    [...argv, ""],
-  ]) {
-    expect(await f.allowed(await f.analyze(changed, "win32"), entries, "win32")).toBe(false);
-  }
+  const argv = [bash, f.script, "", "ok"];
+  const entries = [{ pattern: f.script, argPattern: f.hash(argv.slice(1), "win32") }];
+  const local = await f.analyze(argv, "win32");
+  expect(await f.patterns(local, "win32")).toEqual([]);
+  expect(await f.allowed(local, entries, "win32")).toBe(false);
+  const exact = [{ pattern: fs.realpathSync(bash), argPattern: f.hash(argv, "win32") }];
+  expect(await f.allowed(local, exact, "win32")).toBe(true);
+  expect(await f.allowed(await f.analyze([...argv, ""], "win32"), exact, "win32")).toBe(false);
 });
 
 it("persists the script zsh runs after an attached -o option value", async () => {

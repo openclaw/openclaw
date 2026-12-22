@@ -2563,6 +2563,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     .skipIf(process.platform === "win32")
     .each([
       { command: ["/bin/sh", "-c", '"$0" "$@"', "python3", "-c", "pass"] },
+      { command: ["/bin/zsh", "-c", "--", "python3 -c pass"] },
       { command: ["env=dev/python3", "-c", "pass"] },
       { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "'env=dev/python3' -c pass"] },
       { command: ["/bin/sh", "-c", "--", "python3 -c pass"] },
@@ -2589,6 +2590,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: false } } });
       const ordinary = await runLocal({ command });
       expect(ordinary.runCommand).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "requires independent approval for Bash login after the command flag",
+    async () => {
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny"));
+      const invoke = await runLocal({ command: ["/bin/bash", "-c", "+l", "true"] });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "allowlist miss");
     },
   );
 

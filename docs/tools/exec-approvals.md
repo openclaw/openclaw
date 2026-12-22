@@ -294,8 +294,8 @@ Unanalyzable commands never match automatically. [Some always fail](/tools/exec#
 
 ### Restricting arguments with argPattern
 
-Manual `argPattern` rules test a JavaScript regular expression against the parsed arguments after the executable,
-joined with single spaces. Anchor matches with `^` and `$`.
+Manual `argPattern` rules match a JavaScript regular expression against parsed arguments joined with single spaces.
+Exclude the executable. Anchor matches with `^` and `$`.
 
 ```json
 {
@@ -311,15 +311,17 @@ joined with single spaces. Anchor matches with `^` and `$`.
 Replace broader `python3` entries so only `python3 safe.py` matches.
 
 **Always allow here** saves exact arguments and the working directory.
-If an older Windows Bash rule omitted empty or whitespace-only arguments, including a trailing `""`,
-the complete command needs fresh approval. Unattended jobs can stop. The rule still allows the shorter command.
-To revoke it, choose the host and agent in the Control UI, remove the rule, and save.
-Check all arguments and the directory before reapproving.
+OpenClaw verifies the interpreter for these script-only rules.
 
-POSIX PowerShell script rules require `-NoProfile` without startup or directory switches.
-Stored rules with unverified interpreters or missing arguments require fresh approval. Unattended jobs can stop.
-Approve once if safe, or save a complete rule for a verified installation.
-For portable PowerShell, authorize the exact executable, working directory, and arguments.
+- Git for Windows `bash.exe` or `sh.exe` must resolve inside `Git/bin` or `Git/usr/bin` under Program Files.
+- On POSIX, PowerShell requires `-NoProfile` without startup or directory switches.
+
+Unverified interpreters (including PortableGit and portable PowerShell) and rules missing arguments require fresh approval.
+Unattended jobs can stop. Approve once if safe or authorize the exact executable, working directory, script and all arguments.
+On verified installations, save a complete script rule.
+
+Stored rules remain. Windows Bash rules missing empty or whitespace-only arguments (including trailing `""`)
+can still allow shorter commands. To revoke one, select the host and agent in the Control UI, remove it and save.
 
 Approve filenames containing `*` or `?` once. Generated absolute POSIX paths match them literally.
 Manual globs still work.

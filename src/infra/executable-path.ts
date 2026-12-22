@@ -10,13 +10,16 @@ import { resolveEnvironmentValue } from "./process-env.js";
 export function resolveExecFilePath(
   file: string,
   cwd?: string,
-  traversal: "physical" | "lexical" = "physical",
+  traversal: "physical" | "lexical" | "powershell" = "physical",
 ): string {
   const base = cwd?.trim() ? cwd : process.cwd();
   if (traversal === "physical" && process.platform !== "win32" && file.split("/").includes("..")) {
     return path.isAbsolute(file) ? file : `${base}/${file}`;
   }
-  return path.resolve(base, file);
+  return path.resolve(
+    base,
+    traversal === "powershell" && process.platform !== "win32" ? file.replaceAll("\\", "/") : file,
+  );
 }
 
 export function resolveExecutablePathCandidate(
