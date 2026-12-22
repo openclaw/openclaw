@@ -465,7 +465,21 @@ describe("private node runtime installation", () => {
     await fs.access(path.join(recovered.packageRoot, "node-host-launcher.mjs"));
   });
 
-  it.each(["integrity", "state", "agent"] as const)(
+  it("installs a release that only changes the agent database schema", async () => {
+    mocks.resolve.mockResolvedValue({
+      ok: true,
+      metadata: {
+        ...metadata,
+        packageOpenClaw: {
+          schemaVersions: { ...nodeUpdateMetadata.packageOpenClaw.schemaVersions, agent: 999 },
+        },
+      },
+    });
+    const candidate = await prepare(tempDirs.make("openclaw-node-agent-schema-"));
+    expect(candidate.version).toBe(VERSION);
+  });
+
+  it.each(["integrity", "state"] as const)(
     "rejects changed %s before installing anything",
     async (changed) => {
       const stateDir = tempDirs.make("openclaw-node-rejected-");
