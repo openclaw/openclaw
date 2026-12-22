@@ -137,8 +137,9 @@ wait inline. After restarting, resend any opening brief that never started.
 Stopping the coordinator cancels unaccepted opening messages. After acceptance,
 stop the worker in its own chat.
 
-If you steer the coordinator in dashboard chat, existing workers see your
-profile only if OpenClaw verifies you started the turn and sent every correction.
+Existing workers see your dashboard corrections under your profile only with
+`--dangerously-allow-worker-messages-as-user <agent-id>`. OpenClaw must verify
+you started the turn and sent every correction.
 
 Sandboxed, steered, and relayed requests create children by default.
 Set `asUser: true` to require a top-level chat or `asUser: false` for a child.
