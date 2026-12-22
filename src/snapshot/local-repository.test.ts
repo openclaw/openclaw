@@ -6,6 +6,8 @@ import * as directoryDurability from "@openclaw/fs-safe/durability";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLargeDirectoryId } from "../../test/helpers/fs-large-directory-id.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { loadSqliteVecExtension } from "../infra/database-engine/sqlite-vec.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runExec } from "../process/exec.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db.js";
 import { OPENCLAW_AGENT_SCHEMA_V25_SQL } from "../state/openclaw-agent-schema-v25.test-support.js";
@@ -597,6 +599,56 @@ describe("local SQLite snapshot repository", () => {
     await expect(fs.readFile(path.join(racedPath!, "keep"), "utf8")).resolves.toBe("racer");
   });
 
+  it("only makes a validation copy for standalone verification of a fresh ordinary snapshot", async () => {
+    const { provider, create } = await repositoryFixture();
+    let copied = false;
+    interceptOpen(async (file, flags) => {
+      if (flags === "wx+" && path.basename(path.dirname(file)).startsWith(".tmp-verify-")) {
+        copied = true;
+      }
+    });
+    const snapshot = await create();
+    expect(copied).toBe(false);
+    await expect(provider.verify(snapshot.ref)).resolves.toEqual(success(snapshot));
+    expect(copied).toBe(true);
+  });
+
+  it.each([128, 127])(
+    "checks vec0 declarations before committing (chunk_size=%i)",
+    async (chunkSize) => {
+      const { sourcePath, provider, create, repositoryPath } = await repositoryFixture();
+      {
+        using db = openNodeSqliteDatabase(sourcePath, { allowExtension: true });
+        expect(await loadSqliteVecExtension({ db })).toMatchObject({ ok: true });
+        db.exec("CREATE VIRTUAL TABLE vectors USING vec0(x float[4], chunk_size=128)");
+      }
+      if (chunkSize === 128) {
+        const snapshot = await create();
+        await expect(provider.verify(snapshot.ref)).resolves.toEqual(success(snapshot));
+        return;
+      }
+      const bytes = await fs.readFile(sourcePath);
+      bytes.write("chunk_size=127", bytes.indexOf("chunk_size=128"));
+      await fs.writeFile(sourcePath, bytes);
+      await expect(create()).rejects.toThrow(/chunk_size/u);
+      await expect(fs.readdir(repositoryPath)).resolves.toEqual([]);
+    },
+  );
+
+  it("rejects a same-size change to the verified staging image", async () => {
+    const { create, repositoryPath } = await repositoryFixture();
+    interceptPublication(async ({ sourcePath, targetPath }) => {
+      if (
+        path.basename(targetPath) === SNAPSHOT_SQLITE_FILENAME &&
+        path.basename(path.dirname(sourcePath)).startsWith(".tmp-")
+      ) {
+        withDatabase(sourcePath, (db) => db.exec("UPDATE entries SET value = 'two'"));
+      }
+    });
+    await expect(create()).rejects.toThrow(/hash mismatch/u);
+    await expect(fs.readdir(repositoryPath)).resolves.toEqual([]);
+  });
+
   it("rejects an artifact changed after entering the final directory", async () => {
     const { provider, create } = await repositoryFixture();
     interceptPublication(async (options) => {
@@ -752,6 +804,16 @@ describe("local SQLite snapshot repository", () => {
     await expect(
       provider.create({ path: wrongRolePath, identity: { role: "global" } }),
     ).rejects.toThrow(/expected global/u);
+
+    withDatabase(sourcePath, (db) => {
+      db.exec(`PRAGMA user_version = 0;
+        UPDATE schema_meta SET schema_version = 0;
+        INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+        VALUES ('state.schema.contentVersion', '${OPENCLAW_STATE_SCHEMA_VERSION}', 1);`);
+    });
+    await expect(
+      provider.create({ path: sourcePath, identity: { role: "global" } }),
+    ).rejects.toThrow(/Invalid snapshot schema version/u);
   });
 
   it("enforces the exact agent owner and canonical agent id", async () => {

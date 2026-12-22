@@ -680,6 +680,9 @@ async function verifyAndPublishSqliteSnapshot(
               assertSqliteIntegrity(published, options.targetPath, options.integrity);
               options.onStage?.("published-integrity", "done", publishedBytes);
               options.validate?.(published, options.targetPath);
+              if (readSqliteUserVersion(published) !== userVersion) {
+                throw new Error(`SQLite user_version mismatch: ${options.targetPath}`);
+              }
             } finally {
               published.close();
             }

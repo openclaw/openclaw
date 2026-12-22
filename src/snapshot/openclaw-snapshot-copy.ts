@@ -30,7 +30,7 @@ export function normalizeSnapshotIdentity(
   identity: SnapshotDatabaseIdentity,
 ): SnapshotDatabaseIdentity {
   if (identity.role === "global") {
-    return identity;
+    return { role: "global" };
   }
   if (identity.role === "agent") {
     const agentId = normalizeAgentId(identity.agentId);
@@ -68,13 +68,14 @@ export function buildSnapshotValidator(
 export async function createOpenClawSnapshotCopy(params: {
   database: SnapshotDatabaseRef;
   targetPath: string;
-}): Promise<{ identity: SnapshotDatabaseIdentity; path: string; userVersion: number }> {
+}) {
   assertNotUpdateCapturePath(params.database.path, resolveStateDir());
   const identity = normalizeSnapshotIdentity(params.database.identity);
   await using embed = await prepareSessionArchiveSnapshot(
     params.database.path,
     path.dirname(params.targetPath),
   );
+  let canReuseIntegrity = false;
   const result = await withSessionColdBackupCustody(() =>
     createVerifiedSqliteSnapshot({
       sourcePath: params.database.path,
@@ -89,18 +90,29 @@ export async function createOpenClawSnapshotCopy(params: {
         }
         await embed.embed(database);
       },
-      validate:
-        identity.role === "global"
-          ? (database, pathname) =>
-              assertOpenClawStateDatabaseForMaintenance(database, { pathname })
-          : identity.role === "agent"
-            ? (database, pathname) =>
-                assertOpenClawAgentDatabaseForMaintenance(database, {
-                  pathname,
-                  agentId: identity.agentId,
-                })
-            : undefined,
+      validate(database, pathname) {
+        if (identity.role === "global") {
+          assertOpenClawStateDatabaseForMaintenance(database, { pathname });
+        } else if (identity.role === "agent") {
+          assertOpenClawAgentDatabaseForMaintenance(database, {
+            pathname,
+            agentId: identity.agentId,
+          });
+        }
+        if (pathname === params.targetPath) {
+          buildSnapshotValidator(identity)(database, pathname);
+          canReuseIntegrity = !database
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type='table' AND rootpage=0 AND instr(lower(sql),'vec')>0 LIMIT 1",
+            )
+            .get();
+        }
+      },
     }),
   );
-  return { identity, ...result };
+  return {
+    identity,
+    ...result,
+    canReuseIntegrity: canReuseIntegrity && !result.deferredContentCheck,
+  };
 }

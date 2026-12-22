@@ -75,7 +75,6 @@ import {
   SNAPSHOT_MANIFEST_FILENAME,
   SNAPSHOT_SQLITE_FILENAME,
   type SnapshotDatabaseIdentity,
-  type SnapshotDatabaseManifest,
   type SnapshotDatabaseRef,
   type SnapshotManifest,
   type SnapshotRef,
@@ -246,7 +245,6 @@ class LocalSqliteSnapshotProvider {
       this.#repositoryPath,
     );
     const sourcePath = path.resolve(database.path);
-    const identity = normalizeSnapshotIdentity(database.identity);
     const now = this.#now();
     if (!Number.isFinite(now.getTime())) {
       throw new Error("SQLite snapshot timestamp is invalid.");
@@ -271,22 +269,18 @@ class LocalSqliteSnapshotProvider {
       applyPrivateModeSync(stagingDir, SNAPSHOT_DIRECTORY_MODE);
       await assertPrivateStagingDirectory(stagingIdentity, stagingDir);
       await assertDirectoryIdentity(trustedRepositoryPath, repositoryIdentity);
-      const result = await createOpenClawSnapshotCopy({
-        database: { path: sourcePath, identity },
-        targetPath: artifactPath,
-      });
+      const { identity, userVersion, sha256, sizeBytes, canReuseIntegrity } =
+        await createOpenClawSnapshotCopy({
+          database: { path: sourcePath, identity: database.identity },
+          targetPath: artifactPath,
+        });
       applyPrivateModeSync(artifactPath, SNAPSHOT_FILE_MODE);
-      const artifact = await hashSnapshotArtifact(stagingDir);
       const manifest: SnapshotManifest = {
         schemaVersion: 1,
         snapshotId,
         createdAt: now.toISOString(),
-        database: buildDatabaseManifest(identity, sourcePath, result.userVersion),
-        artifact: {
-          path: SNAPSHOT_SQLITE_FILENAME,
-          sha256: artifact.sha256,
-          sizeBytes: artifact.sizeBytes,
-        },
+        database: { ...identity, basename: path.basename(sourcePath), userVersion },
+        artifact: { path: SNAPSHOT_SQLITE_FILENAME, sha256, sizeBytes },
       };
       await writeSnapshotManifest(stagingDir, manifest);
       applyPrivateModeSync(path.join(stagingDir, SNAPSHOT_MANIFEST_FILENAME), SNAPSHOT_FILE_MODE);
@@ -340,7 +334,7 @@ class LocalSqliteSnapshotProvider {
         snapshotPath: snapshotDir,
         snapshotDirectory: publishedDirectory,
         validationRootPath: trustedRepositoryPath,
-        expected: { manifest, pendingIdentity },
+        expected: { manifest, pendingIdentity, canReuseIntegrity },
       });
       publishedEntries.delete(SNAPSHOT_PENDING_FILENAME);
       await publishedDirectory.close();
@@ -694,21 +688,6 @@ async function verifySnapshotDatabaseFile(
   assertArtifactMatchesManifest(artifactPath, verifiedArtifact, manifest);
 }
 
-function buildDatabaseManifest(
-  identity: SnapshotDatabaseIdentity,
-  sourcePath: string,
-  userVersion: number,
-): SnapshotDatabaseManifest {
-  const basename = path.basename(sourcePath);
-  if (identity.role === "global") {
-    return { role: "global", basename, userVersion };
-  }
-  if (identity.role === "agent") {
-    return { role: "agent", agentId: identity.agentId, basename, userVersion };
-  }
-  return { role: "generic", id: identity.id, basename, userVersion };
-}
-
 async function ensurePrivateDirectory(directoryPath: string, scopeLabel: string) {
   let expectedExistingIdentity: BigIntStats | undefined;
   if (process.platform !== "win32") {
@@ -888,7 +867,11 @@ type PendingSnapshotCommitParams = {
   snapshotPath: string;
   validationRootPath: string;
   snapshotDirectory: PinnedDirectory;
-  expected?: { manifest: SnapshotManifest; pendingIdentity: BigIntStats };
+  expected?: {
+    manifest: SnapshotManifest;
+    pendingIdentity: BigIntStats;
+    canReuseIntegrity: boolean;
+  };
 };
 
 async function recoverCompletePendingSnapshot(
@@ -932,12 +915,14 @@ async function commitPendingSnapshot(
   const artifact = await hashSnapshotArtifact(snapshotPath);
   const artifactPath = path.join(snapshotPath, SNAPSHOT_SQLITE_FILENAME);
   assertArtifactMatchesManifest(artifactPath, artifact, manifest);
-  await verifySnapshotDatabaseFile(
-    artifactPath,
-    artifact.identity,
-    manifest,
-    params.validationRootPath,
-  );
+  if (!expected?.canReuseIntegrity) {
+    await verifySnapshotDatabaseFile(
+      artifactPath,
+      artifact.identity,
+      manifest,
+      params.validationRootPath,
+    );
+  }
   if (!expected) {
     requireDirectorySync(await snapshotDirectory.sync(), scopeLabel);
   }
