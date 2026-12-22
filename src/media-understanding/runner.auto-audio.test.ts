@@ -307,7 +307,8 @@ describe("runCapability provider options", () => {
   it.each([
     ["keeps a configured detection list", ["en", "es"], { detect_language: ["en", "es"] }],
     ["drops disabled detection", false, undefined],
-  ] satisfies [string, boolean | string[], AudioTranscriptionRequest["query"]][])(
+    ["drops detection disabled with a string", "false", undefined],
+  ] satisfies [string, boolean | string | string[], AudioTranscriptionRequest["query"]][])(
     "%s for a per-file auto Deepgram language",
     async (_name, detectLanguage, query) => {
       const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();

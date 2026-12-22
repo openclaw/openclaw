@@ -120,7 +120,7 @@ function resolveProviderQuery(
   }
   const requestLanguage = params.request?.language?.trim();
   if (providerId === "deepgram" && requestLanguage) {
-    if (requestLanguage !== "auto" || query.detect_language === false) {
+    if (requestLanguage !== "auto" || String(query.detect_language) === "false") {
       delete query.detect_language;
     }
     delete query.language;
