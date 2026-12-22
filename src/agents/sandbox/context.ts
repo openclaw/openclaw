@@ -373,6 +373,14 @@ async function resolveSandboxContextWithAuthority(
                 "Sandbox backend changed during documentation preparation; retry setup.",
               );
             }
+            const temporarySkills =
+              layout.temporarySkills && documentation && layout.temporarySkills.finalizeMountPlan
+                ? {
+                    ...layout.temporarySkills,
+                    mountPlan:
+                      await layout.temporarySkills.finalizeMountPlan(readOnlyResourceMounts),
+                  }
+                : layout.temporarySkills;
             return createSandboxBackend(
               {
                 sessionKey: rawSessionKey,
@@ -396,7 +404,7 @@ async function resolveSandboxContextWithAuthority(
               operatorAuthority,
               githubIdentity,
               guard,
-              preparedDocker && { ...preparedDocker, temporarySkills: layout.temporarySkills },
+              preparedDocker && { ...preparedDocker, temporarySkills },
             );
           };
 

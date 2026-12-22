@@ -387,3 +387,117 @@ it("does not give automatic docs to a custom backend with resource-mount support
     }
   });
 });
+
+it("includes offline docs in the finalized temporary-exec Docker mount plan", async () => {
+  const root = roots.make("sandbox-docs-temp-exec-");
+  const packageRoot = path.join(root, "installed");
+  await fsp.mkdir(path.join(packageRoot, "docs"), { recursive: true });
+  await fsp.writeFile(
+    path.join(packageRoot, "package.json"),
+    JSON.stringify({ name: "openclaw", files: ["docs/"] }),
+  );
+  await fsp.writeFile(
+    path.join(packageRoot, "docs/docs.json"),
+    '{"name":"installed-release-docs"}\n',
+  );
+  const stateDir = path.join(root, "temp-state");
+  const reusableRoot = path.join(root, "reusable-state");
+  const workspaceDir = path.join(root, "workspace");
+  await Promise.all([
+    fsp.mkdir(stateDir, { recursive: true }),
+    fsp.mkdir(reusableRoot, { recursive: true }),
+    fsp.mkdir(workspaceDir, { recursive: true }),
+  ]);
+
+  const paths = await import("../../config/paths.js");
+  const persistentTarget = await import("./docker-persistent-target.js");
+  const mountSource = await import("./docker-mount-source.js");
+  const lifetime = new AsyncDisposableStack();
+  using fixtureResources = new DisposableStack();
+  fixtureResources.use(
+    vi.spyOn(packageRoots, "resolveOpenClawPackageRoot").mockResolvedValue(packageRoot),
+  );
+  fixtureResources.use(
+    vi.spyOn(persistentTarget, "captureDockerPersistentTarget").mockResolvedValue({
+      kind: "docker",
+      endpoint: "unix:///var/run/docker.sock",
+      daemonId: "daemon-fixture",
+    }),
+  );
+  fixtureResources.use(
+    vi.spyOn(mountSource, "resolveDockerSourceNamespace").mockResolvedValue(undefined),
+  );
+  let capturedMountPlanBinds: string[] | undefined;
+  let capturedDocsHostPath: string | undefined;
+  builtinFactories.docker.mockImplementation(
+    async (
+      params: CreateSandboxBackendParams,
+      _authority?: unknown,
+      _githubIdentity?: unknown,
+      _guard?: unknown,
+      preparedDocker?: { temporarySkills?: { mountPlan?: { binds: string[] } } },
+    ) => {
+      const documentation = params.readOnlyResourceMounts?.find(
+        (mount) =>
+          mount.containerPath ===
+          path.posix.join(params.cfg.docker.workdir, ".openclaw/sandbox-docs"),
+      );
+      capturedDocsHostPath = documentation?.hostPath;
+      capturedMountPlanBinds = preparedDocker?.temporarySkills?.mountPlan?.binds;
+      return {
+        id: "docker",
+        runtimeId: "synthetic-temp-exec-docs",
+        runtimeLabel: "Synthetic temporary exec sandbox",
+        workdir: "/workspace",
+        buildExecSpec: vi.fn(),
+        runShellCommand: vi.fn(),
+      };
+    },
+  );
+
+  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+    paths.pinRuntimePaths(
+      { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      {
+        stateDir: reusableRoot,
+        lifetime,
+      },
+    );
+    try {
+      using stateOwner = new DisposableStack();
+      stateOwner.use(custody.acquireOwner(stateDir));
+      const config = custody.createConfig(
+        {
+          backend: "docker",
+          scope: "agent",
+          workspaceAccess: "rw",
+          workspaceRoot: path.join(root, "sandboxes"),
+          browser: { enabled: false },
+        },
+        {
+          agents: { defaults: { skipBootstrap: true } },
+          skills: { load: { watch: false } },
+        },
+      );
+      const context = await custody.prepareContext(
+        config,
+        "agent:main:temp-exec-docs",
+        workspaceDir,
+      );
+      try {
+        expect(capturedDocsHostPath).toBeTruthy();
+        expect(capturedMountPlanBinds).toBeDefined();
+        expect(
+          capturedMountPlanBinds?.some((bind) =>
+            bind.startsWith(`${capturedDocsHostPath}:/workspace/.openclaw/sandbox-docs:ro`),
+          ),
+        ).toBe(true);
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+    } finally {
+      await lifetime.disposeAsync();
+      paths.pinRuntimePaths();
+    }
+  });
+});
