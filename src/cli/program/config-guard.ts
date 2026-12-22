@@ -313,8 +313,11 @@ export async function ensureConfigReady(params: {
       subcommandName === "start" ||
       subcommandName === "restart");
   const mustBlockInvalid = !allowInvalid || (isGatewayStartup && params.allowInvalid !== true);
+  const includeFailed = snapshot.issues.some(
+    (issue) => issue.errorCode === "CONFIG_SOURCE_INVALID" && issue.source !== snapshot.path,
+  );
   const manualRepairHint =
-    snapshot.raw && findJsonRootSuffix(snapshot.raw)
+    !includeFailed && snapshot.raw && findJsonRootSuffix(snapshot.raw)
       ? undefined
       : formatConfigSourceRepairHint(snapshot);
   const shouldOfferRecovery =

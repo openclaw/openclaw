@@ -51,15 +51,22 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
   const lastGoodPath = `${configPath}.last-good`;
   const lastGoodRaw = await deps.fs.promises.readFile(lastGoodPath, "utf-8").catch(() => null);
   const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
-  const suspicious = resolveConfigObserveSuspiciousReasons({ ...entry, ...current, parsed });
-  const before = entry.lastKnownGood?.bytes ?? 0;
+  const before = entry.lastKnownGood?.bytes ?? Buffer.byteLength(lastGoodRaw ?? "");
+  const lastKnownGood = { gatewayMode: null, ...entry.lastKnownGood, bytes: before };
+  const suspicious = resolveConfigObserveSuspiciousReasons({
+    ...entry,
+    ...current,
+    parsed,
+    lastKnownGood,
+  });
+  const canKeep = current.gatewayMode && collectPollutedSecretPlaceholders(parsed).length === 0;
   const notice =
-    !exists || !valid || !suspicious.length || (current.gatewayMode && lastGoodRaw === raw)
+    !exists || !valid || !suspicious.length || (canKeep && lastGoodRaw === raw)
       ? null
       : `Your config ${current.bytes < before ? "shrank" : "changed"} from ${before} to ${current.bytes} bytes: ${configPath}.${
           lastGoodRaw && hashConfigRaw(lastGoodRaw) === entry.lastPromotedGood?.hash
-            ? ` To go back, stop the Gateway and copy ${lastGoodPath} over it. If the current file is right, copy it over ${lastGoodPath} and restart the Gateway.`
-            : ""
+            ? ` To go back, stop the Gateway and copy ${lastGoodPath} over it.${canKeep ? ` If the current file is right, copy it over ${lastGoodPath} and restart the Gateway.` : ""}`
+            : " Compare it with the backups beside it."
         }`;
   return { health, healthSnapshot, stat, current, lastGoodPath, suspicious, notice };
 }

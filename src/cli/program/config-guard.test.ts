@@ -514,6 +514,25 @@ describe("ensureConfigReady", () => {
     }
   });
 
+  it("points at a broken include even when a comment precedes the root", async () => {
+    recoveryMocks.isInteractive.mockReturnValue(true);
+    const snapshot = setInvalidSnapshot({
+      raw: '// main config\n{"$include":"broken.json"}\n',
+      issues: [
+        {
+          path: "",
+          message: "JSON5 parse failed",
+          errorCode: "CONFIG_SOURCE_INVALID",
+          source: "/tmp/broken.json",
+        },
+      ],
+    });
+    expect(snapshot.path).not.toBe("/tmp/broken.json");
+    const commandRuntime = await runGuard("gateway run");
+    expect(errorOutput(commandRuntime)).toContain("Fix the include error shown above.");
+    expect(recoveryMocks.confirm).not.toHaveBeenCalled();
+  });
+
   it("runs doctor and retries the config guard once after consent", async () => {
     const invalidSnapshot = setInvalidSnapshot();
     const validSnapshot = makeSnapshot({ gateway: { mode: "local" } });

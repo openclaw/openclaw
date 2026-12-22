@@ -671,3 +671,45 @@ it.for(["intact", "missing", "changed"] as const)(
     await expectFiles({ [configPath]: small });
   },
 );
+
+it.for([
+  { edit: "a missing gateway mode", config: { gateway: { port: 19202 } }, recorded: true },
+  {
+    edit: "a redacted secret",
+    config: { gateway: { mode: "local", auth: { mode: "token", token: "***" } } },
+    recorded: true,
+  },
+  { edit: "no recorded history", config: { gateway: { mode: "local" } }, recorded: false },
+])("never offers to replace the good copy after $edit", async (row, { configPath }) => {
+  note.mockClear();
+  const io = createConfigIO({ configPath, logger: { warn: vi.fn(), error: vi.fn() } });
+  const healthy = JSON.stringify({
+    gateway: { mode: "local" },
+    agents: agentEntries("main", ...editedAgents),
+  });
+  const goodCopy = `${configPath}.last-good`;
+  if (row.recorded) {
+    await fs.writeFile(configPath, healthy);
+    expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
+      true,
+    );
+  } else {
+    await fs.writeFile(goodCopy, healthy);
+    await fs.writeFile(`${configPath}.bak`, healthy);
+  }
+  const small = JSON.stringify(row.config);
+  await fs.writeFile(configPath, small);
+  expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
+    false,
+  );
+  await runDoctorConfigPreflight({
+    ...repairOptions,
+    repairPrefixedConfig: false,
+    invocationPurpose: "doctor",
+  });
+  const notice = note.mock.calls.map(([message]) => String(message)).join("\n");
+  expect(notice).toContain(`Your config shrank from ${healthy.length} to ${small.length} bytes`);
+  expect(notice.includes(`copy ${goodCopy} over it`)).toBe(row.recorded);
+  expect(notice).not.toContain(`over ${goodCopy}`);
+  await expectFiles({ [configPath]: small, [goodCopy]: healthy });
+});
