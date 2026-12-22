@@ -1,3 +1,4 @@
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import {
   buildMediaGenerationNormalizationMetadata,
   resolveMediaGeometryOverrides,
@@ -364,18 +365,6 @@ async function runVideoGeneration(
         } else if (durationSeconds !== undefined && supportedDurations) {
           durationSeconds = selectSupportedVideoDuration(durationSeconds, supportedDurations);
         }
-        if (
-          typeof requestedDurationSeconds === "number" &&
-          typeof durationSeconds === "number" &&
-          requestedDurationSeconds !== durationSeconds
-        ) {
-          normalization.durationSeconds = {
-            requested: requestedDurationSeconds,
-            applied: durationSeconds,
-            ...(supportedDurations?.length ? { supportedValues: supportedDurations } : {}),
-          };
-        }
-        const appliedNormalization = Object.keys(normalization).length ? normalization : undefined;
         const generationRequest: Parameters<typeof provider.generateVideo>[0] & {
           [SUPPORTED_DURATIONS_HINT]?: readonly number[];
         } = {
@@ -401,6 +390,20 @@ async function runVideoGeneration(
           generationRequest[SUPPORTED_DURATIONS_HINT] = supportedDurations;
         }
         const result: VideoGenerationResult = await provider.generateVideo(generationRequest);
+        const appliedDurationSeconds =
+          asFiniteNumber(result.metadata?.normalizedDurationSeconds) ?? durationSeconds;
+        if (
+          typeof requestedDurationSeconds === "number" &&
+          typeof appliedDurationSeconds === "number" &&
+          requestedDurationSeconds !== appliedDurationSeconds
+        ) {
+          normalization.durationSeconds = {
+            requested: requestedDurationSeconds,
+            applied: appliedDurationSeconds,
+            ...(supportedDurations?.length ? { supportedValues: supportedDurations } : {}),
+          };
+        }
+        const appliedNormalization = Object.keys(normalization).length ? normalization : undefined;
         if (!Array.isArray(result.videos) || result.videos.length === 0) {
           throw new Error("Video generation provider returned no videos.");
         }

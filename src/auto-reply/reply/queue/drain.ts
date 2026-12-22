@@ -5,6 +5,7 @@ import { runWithoutSessionActorStorage } from "../../../config/sessions/session-
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
+import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { PluginInstanceUnavailableError } from "../../../plugins/plugin-instance-error.js";
 import {
   getGatewayRestartDrainSignal,
@@ -13,7 +14,10 @@ import {
   runWithGatewayDetachedWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
 import { defaultRuntime } from "../../../runtime.js";
-import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
+import {
+  type ReplyOperation,
+  ReplyRunLifecycleAdmissionBlockedError,
+} from "../../../sessions/session-controller.contracts.js";
 import { deferSessionControllerClaimBeforeExecution } from "../../../sessions/session-controller.mailbox-claim.js";
 import { detachSessionControllerSummarySources } from "../../../sessions/session-controller.mailbox-cleanup.js";
 import { isSessionControllerSourceQueued } from "../../../sessions/session-controller.mailbox-source.js";
@@ -110,6 +114,30 @@ function resolveCollectedRun(items: readonly FollowupRun[], source: FollowupRun[
   };
   bindCommandOwnerAuthority(collected, { isCurrent: () => false });
   return collected;
+}
+
+function reportClaimError(claim: SessionControllerMailboxClaim, error: unknown): void {
+  const fail = () =>
+    defaultRuntime.error?.(
+      "mailbox execution failed for " + claim.mailbox.key + ": " + String(error),
+    );
+  if (
+    !(error instanceof ReplyRunLifecycleAdmissionBlockedError) ||
+    !claim.retryBeforeExecution ||
+    claim.operation
+  ) {
+    fail();
+    return;
+  }
+  void claim.settlement.promise.then(() => {
+    if (claim.inputs.every((input) => input.claim !== claim)) {
+      diagnosticLogger.warn("mailbox turn admission deferred after a session change", {
+        queuedInputs: claim.inputs.length,
+      });
+    } else {
+      fail();
+    }
+  }, fail);
 }
 
 async function executeClaim(
@@ -228,7 +256,7 @@ async function executeClaim(
       (error instanceof AgentDatabaseExecutionAdmissionClosedError ||
         isOperatorAuthorityUnavailable(error) ||
         (error instanceof GatewayDispatchUnavailableError && error.retryable));
-    defaultRuntime.error?.("mailbox execution failed for " + queue.key + ": " + String(error));
+    reportClaimError(claim, error);
   } finally {
     const preparationRefused = claim.retryBeforeExecution === true;
     if (preparationRefused && !pluginUnavailable && !waitForFreshKick) {

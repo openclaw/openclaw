@@ -71,7 +71,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     this.imports.push(createCliHistoryRow(message, this.imports.length));
   }
 
-  finish(): void {
+  finish(covered?: ReadonlyMap<number, number>): void {
     const external = new Map<string, HistoryRow>();
     const media = new Map<string, HistoryRow[]>();
     const textGroups = new Map<string, HistoryRow[]>();
@@ -181,7 +181,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     };
     let expanded = false;
     for (const imported of this.imports) {
-      if (!mergeCliHistoryRow(imported, store)) {
+      if (!mergeCliHistoryRow(imported, store, covered?.get(imported.id))) {
         if (hasStopped) {
           noteCoverage(imported);
         }

@@ -32,12 +32,14 @@ import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
+import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
+import { transferRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { captureSessionEventConfigPolicy } from "./session-event-policy.js";
 import {
   getSessionEventRuntimeConfig,
+  readSessionEventInteraction,
   readSessionEventTargetCommandOwner,
   readSessionEventTargetEnvironment,
   readSessionEventTargetOperatorAuthority,
@@ -132,10 +134,15 @@ export async function stageSessionEventInput(
   runId: string,
   assertCurrent: SessionSourceAssertion,
   readmissionAttempt: number,
+  recovery?: Pick<
+    Parameters<NonNullable<UserTurnTranscriptRecorder["stageApproved"]>>[0],
+    "scriptWakeOrigin" | "recoverQueuedInput"
+  >,
 ): Promise<void> {
   if (
     !recorder.stageApproved ||
     !(await recorder.stageApproved({
+      ...recovery,
       runId,
       assertCurrent,
       retryCancelled: readmissionAttempt > 0,
@@ -180,7 +187,9 @@ export function claimSessionEventOccurrenceInput(params: {
           execRequestOwners,
         ),
         {
-          occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
+          occurrenceId:
+            options.recoverScriptWake?.row.run_id ??
+            (options.source === "plugin" ? options.sourceTurnId : undefined),
           allowDuplicate:
             (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
             (options.source !== "plugin" && options.source !== "tool_handoff") ||
@@ -237,6 +246,7 @@ export function buildSessionEventContext(params: {
     | "completedToolCall"
     | "scheduledAutomation"
     | "memoryImport"
+    | "recoverScriptWake"
     | "groupSpace"
     | "groupParentId"
     | "groupChannel"
@@ -303,6 +313,42 @@ export function buildSessionEventContext(params: {
       ? `${occurrenceId}:readmission-${params.readmissionAttempt}`
       : occurrenceId,
   };
+  const captured = readSessionEventInteraction(target);
+  if (captured) {
+    const interaction = captured.context;
+    if (
+      options.source !== "plugin" ||
+      !channelRouteTargetsMatchExact({
+        left: deliveryContext,
+        right: {
+          channel: interaction.OriginatingChannel,
+          accountId: interaction.AccountId,
+          to: interaction.To || undefined,
+          threadId: interaction.MessageThreadId,
+        },
+      })
+    ) {
+      throw new Error("Session event does not match the captured channel interaction");
+    }
+    ctx.SenderId = interaction.SenderId;
+    ctx.SenderName = captured.senderName;
+    ctx.ChatType = interaction.ChatType;
+    ctx.ChatId = interaction.ChatId;
+    if (interaction.To) {
+      ctx.NativeChannelId = interaction.NativeChannelId;
+    } else {
+      ctx.OriginatingTo = "";
+    }
+    ctx.From = interaction.From;
+    ctx.GroupSpace = interaction.GroupSpace;
+    ctx.GroupChannel = interaction.GroupSubject;
+    ctx.ThreadParentId = interaction.ThreadParentId;
+    transferRequesterProfile(interaction, ctx);
+    const owner = getCommandOwnerAuthority(interaction);
+    if (owner) {
+      bindCommandOwnerAuthority(ctx, owner);
+    }
+  }
   const creatorSandbox =
     automation &&
     resolveCronCreatorSandbox(params.cfg, {
@@ -413,6 +459,9 @@ export function buildSessionEventContext(params: {
   ) {
     ctx.SenderId = restartSender.senderId;
   }
-  setChannelSourceTurnId(ctx, options.sourceTurnId);
+  setChannelSourceTurnId(
+    ctx,
+    options.recoverScriptWake?.row.idempotency_key ?? options.sourceTurnId,
+  );
   return ctx;
 }

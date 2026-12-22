@@ -666,6 +666,78 @@ const unrelatedArgs = [
     }
   });
 
+  it("models audio caption exports only through their live promise consumers", () => {
+    const consumer = path.resolve("src/gateway/server-methods/chat-send-user-turn.ts");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const targets = [
+      "../src/gateway/talk/session-config.js",
+      "../src/media-understanding/audio-preflight.js",
+    ];
+    const project = (value = source) =>
+      compile(new Map([[consumer, value]]))
+        .split("\n")
+        .filter((line) =>
+          targets.some((target) => line.endsWith(`from ${JSON.stringify(target)};`)),
+        )
+        .join("\n");
+    const members = ["resolveLocalRecordingCaptionModel", "transcribeAudioWithCaptions"] as const;
+    const projected = project();
+    for (const member of members) {
+      expect(projected).toContain(`${member} as __dynamic`);
+    }
+    for (const [member, from, to] of [
+      [members[0], 'import("../talk/session-config.js")', 'import("./other-config.js")'],
+      [members[0], "resolveLocalRecordingCaptionModel(request.cfg, params.agentId)", "undefined"],
+      [
+        members[1],
+        'import("../../media-understanding/audio-preflight.js")',
+        'import("./other-preflight.js")',
+      ],
+      [members[1], "preflight.transcribeAudioWithCaptions(", "preflight.other("],
+    ] as const) {
+      const removed = project(replaceFixture(source, from, to));
+      expect(removed).not.toContain(`${member} as __dynamic`);
+      expect(removed).toContain(`${members.find((other) => other !== member)} as __dynamic`);
+    }
+  });
+
+  it("resolves promise callback aliases without following shadowed or unrelated bindings", () => {
+    const consumer = path.resolve("src/gateway/server-methods/chat-send-user-turn.ts");
+    const compile = createDynamicConsumerCompiler();
+    const imported =
+      'import { createLazyImportLoader as lazy } from "../../shared/lazy-promise.js";';
+    const loader =
+      'const audio = lazy(() => import("../../media-understanding/audio-preflight.js"));';
+    const call = "audio.load().then((preflight) => preflight.transcribeAudioWithCaptions({}));";
+    const direct =
+      'import("../talk/session-config.js").then(({ resolveLocalRecordingCaptionModel: resolve }) => resolve({}));';
+    const project = (source: string) => compile(new Map([[consumer, source]]));
+    const live = project(`${imported}\n${loader}\n${call}\n${direct}`);
+    expect(live).toContain("resolveLocalRecordingCaptionModel as __dynamic");
+    expect(live).toContain("transcribeAudioWithCaptions as __dynamic");
+
+    for (const source of [
+      `${imported}\n${loader}\n/* ${call}\n${direct} */\nconst example = ${JSON.stringify(call + direct)};`,
+      'import("../talk/session-config.js").then(({ resolveLocalRecordingCaptionModel: resolve }) => undefined);',
+      'import("../talk/session-config.js").then(({ resolveLocalRecordingCaptionModel: resolve }) => { function other(resolve) { resolve({}); } });',
+      `${imported}\n${loader}\naudio.load().then((preflight) => { function other(preflight) { preflight.transcribeAudioWithCaptions({}); } });`,
+      `${imported}\n${loader}\naudio.load().then((preflight) => { preflight = other; preflight.transcribeAudioWithCaptions({}); });`,
+      'import("../talk/session-config.js").then(({ resolveLocalRecordingCaptionModel: resolve }) => { resolve = other; resolve({}); });',
+      `${imported}\n${loader}\nfunction other(audio) { ${call} }`,
+      `${imported}\nfunction other(lazy) { ${loader}\n${call} }`,
+      "Promise.resolve({}).then((preflight) => preflight.transcribeAudioWithCaptions({}));",
+      'import("../talk/session-config.js").then();',
+      `${imported}\n${loader}\naudio.load().then();`,
+      `${imported}\nconst audio = lazy(() => import(modulePath));\n${call}`,
+      imported.replace("../../shared/lazy-promise.js", "./unrelated.js") + loader + call,
+    ]) {
+      const projected = project(source);
+      expect(projected).not.toContain("resolveLocalRecordingCaptionModel as __dynamic");
+      expect(projected).not.toContain("transcribeAudioWithCaptions as __dynamic");
+    }
+  });
+
   it("models optional anchor imports only through their bound runtime calls", () => {
     const consumerPath = path.resolve("src/process/supervisor/service-child-group-anchor.ts");
     const source = fs.readFileSync(consumerPath, "utf8");
@@ -785,6 +857,48 @@ function other(lineageCompletion: typeof lineageWriter) {
     expect(withoutCall).toContain("run-mock-sut-user-e2e.mjs");
     expect(withoutCall).toContain("runtimeProcessDeployManifest");
     expect(withoutCall).toContain("observeNativeMcpProbe");
+  });
+
+  it("tracks the PR lifetime export through its cached preload consumer", () => {
+    const consumerPath = path.resolve("scripts/pr-lib/cache-lifetime.mjs");
+    const consumer = fs.readFileSync(consumerPath, "utf8");
+    const compileWithSources = createDynamicConsumerCompiler();
+    const compile = (source: string) => {
+      const output = compileWithSources(new Map([[consumerPath, source]]));
+      expect(output).toContain("runtimeProcessDeployManifest");
+      return (
+        output.match(
+          /import \{([^}\n]+)\} from "\.\.\/scripts\/pr-lib\/dependency-lifetime-inherit\.cjs";/u,
+        )?.[1] ?? ""
+      )
+        .split(",")
+        .map((binding) => binding.trim().split(/\s+as\s+/u)[0])
+        .filter(Boolean);
+    };
+    expect(compile(consumer)).toEqual(["release"]);
+    expect(
+      compile(replaceFixture(consumer, ".exports.release(path)", ".exports.other(path)")),
+    ).toEqual(["other"]);
+    for (const disconnected of [
+      replaceFixture(
+        consumer,
+        "    createRequire(import.meta.url).cache[preload]",
+        "    // createRequire(import.meta.url).cache[preload]",
+      ),
+      replaceFixture(
+        consumer,
+        ".cache[preload].exports.release(path)",
+        ".cache[other].exports.release(path)",
+      ),
+      replaceFixture(
+        consumer,
+        '"scripts/pr-lib/dependency-lifetime-inherit.cjs"',
+        '"scripts/pr-lib/other.cjs"',
+      ),
+      replaceFixture(consumer, "    const preload = join(", "    // const preload = join("),
+    ]) {
+      expect(compile(disconnected)).toEqual([]);
+    }
   });
 
   it("follows PR cache named imports only through their supplying heredoc argument", () => {
