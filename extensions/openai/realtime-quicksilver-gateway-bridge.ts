@@ -16,6 +16,7 @@ import {
   OpenAIQuicksilverPendingAudio,
 } from "./realtime-quicksilver-audio-buffer.js";
 import { OpenAIQuicksilverDelegationController } from "./realtime-quicksilver-delegation-controller.js";
+import { buildOpenAIQuicksilverInstructions } from "./realtime-quicksilver-instructions.js";
 import type {
   OpenAIQuicksilverAudioPeerCallbacks,
   OpenAIQuicksilverAudioPeerContract,
@@ -322,6 +323,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
       this.peer.createOffer(),
       connectSignal,
     );
+    const history = auth.type === "oauth" ? this.config.talkHistory : undefined;
     const call = await waitForOpenAIQuicksilverConnectStep(
       createOpenAIQuicksilverCall(
         {
@@ -331,7 +333,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
           session: buildOpenAIQuicksilverSession({
             model: this.config.model,
             hostControlsInput: Boolean(this.config.handleDelegationInput),
-            instructions: this.config.instructions,
+            instructions: history
+              ? buildOpenAIQuicksilverInstructions(this.config.model, history.baseInstructions)
+              : this.config.instructions,
+            relayHistory: history?.items,
             voice: this.config.voice,
           }),
           signal: connectSignal,
