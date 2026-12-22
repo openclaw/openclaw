@@ -37,7 +37,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
     label: "New session",
     name: "sessions_create",
     description: orchestrator
-      ? "Start a top-level worker session as the owner with the worker's own permissions. Omit user. If owner authorization is unavailable, creation is refused."
+      ? "Create an idle top-level worker session as the owner with the worker's own permissions. Send the brief with sessions_send using the returned sessionKey. If owner authorization is unavailable, creation is refused."
       : spawn.description,
     parameters: orchestrator ? WorkerCreateSchema : SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {

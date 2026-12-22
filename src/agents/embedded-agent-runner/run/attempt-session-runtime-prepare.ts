@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
@@ -26,6 +25,7 @@ import {
 } from "../../tool-usage-ranking.js";
 import { decayToolUsage } from "../../tool-usage.js";
 import type { AnyAgentTool } from "../../tools/common.js";
+import { getInProcessGatewayToolContext } from "../../tools/in-process-gateway.js";
 import { log } from "../logger.js";
 import {
   declarePromptSystemPromptRebuild,
@@ -176,15 +176,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             "exact-grant"
           : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
-  const ownerWorkerTools = uncompactedEffectiveTools.some(
-    (tool) =>
-      (tool.name === "sessions_send" || tool.name === "sessions_create") &&
-      "properties" in tool.parameters &&
-      isRecord(tool.parameters.properties) &&
-      (tool.name === "sessions_send"
-        ? Object.hasOwn(tool.parameters.properties, "revisionOf")
-        : !Object.hasOwn(tool.parameters.properties, "user")),
-  );
+  const orchestrator = getInProcessGatewayToolContext()?.startupRequiredAgentId === sessionAgentId;
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
@@ -193,7 +185,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}`,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${orchestrator ? ":session-orchestrator" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&

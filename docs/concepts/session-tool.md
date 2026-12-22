@@ -99,8 +99,8 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 ```
 
 - Workers start with their own tools, model, and [default permissions](/gateway/permission-modes#session-root-and-defaults). They see your profile but cannot pass on your authority.
-- If [visibility](#visibility) prevents later sends, include the `message` when you create the worker. A [narrower coordinator](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session) also limits later sends.
-- A worker's answer stays in its own chat, unless the coordinator waits with a positive timeout.
+- The coordinator creates an idle worker and sends the brief with `sessions_send` using the returned `sessionKey`. Check [visibility](#visibility) and [coordinator permissions](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session) if the worker stays idle.
+- The worker answers in its own chat. Older calls can still include a brief at creation or wait for a reply with a positive timeout.
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
 - For the named agent, `sessions_create` starts a top-level worker as you or refuses the request. The agent cannot choose a child session instead.

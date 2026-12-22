@@ -32,4 +32,6 @@ export const SessionsCreateToolSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export const WorkerCreateSchema = Type.Omit(SessionsCreateToolSchema, ["user"]);
+export const WorkerCreateSchema = Type.Object(
+  Type.Omit(SessionsCreateToolSchema, ["user", "message"]).properties,
+);
