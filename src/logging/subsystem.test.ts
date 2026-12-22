@@ -470,9 +470,15 @@ describe("createSubsystemLogger().isEnabled", () => {
       `Object.assign(new Error("VM lifecycle failure"), { code: "EVM_FAIL", stack: ${JSON.stringify(stack)} })`,
     ) as Error;
     const vmPlain = runInNewContext(`new Error("VM plain failure")`) as Error;
+    const vmFrames: unknown = runInNewContext(`
+      Error.prepareStackTrace = (_, frames) => frames;
+      new Error("VM frame failure");
+    `);
+    const expectedFrames = { name: "Error", message: "VM frame failure" };
     createSubsystemLogger("agents/subagent-registry").warn("vm failure", {
       error: vmCoded,
       plain: vmPlain,
+      frames: vmFrames,
     });
     await flushLogger();
     const record = JSON.parse(fs.readFileSync(file, "utf8").trim());
@@ -489,6 +495,7 @@ describe("createSubsystemLogger().isEnabled", () => {
         errorCode: undefined,
         stack: vmPlain.stack,
       },
+      frames: expectedFrames,
     });
     const consoleRecord = JSON.parse(consoleLine(warn));
     expect(consoleRecord.error).toEqual({
@@ -501,6 +508,7 @@ describe("createSubsystemLogger().isEnabled", () => {
       name: "Error",
       message: "VM plain failure",
     });
+    expect(consoleRecord.frames).toEqual(expectedFrames);
     expect(consoleRecord.error.stack).not.toContain("omitted");
   });
   it("masks key-aware sensitive fields in the console tail", () => {
