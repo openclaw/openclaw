@@ -34,6 +34,21 @@ describeNonWin("carryShellScript", () => {
     expect(run.stdout).toBe("0\n");
   });
 
+  it("preserves a caller's variable named script", () => {
+    const env: Record<string, string | undefined> = {
+      PATH: process.env.PATH,
+      script: "deploy.sh",
+    };
+    const wrapped = carryShellScript("/bin/bash", 'printf "%s\\n" "$script"; exit 0', env);
+    const run = spawnSync("/bin/bash", ["-c", wrapped], { env, encoding: "utf8" });
+    expect(run.stdout).toBe("deploy.sh\n");
+  });
+
+  it("does not leak the carrier variable to the command environment", () => {
+    const { run } = runCarried('env | grep -c "^OPENCLAW_EXEC_SCRIPT_CARRIER="; exit 0');
+    expect(run.stdout).toBe("0\n");
+  });
+
   it("reports the script's own syntax error without the carrier prefix", () => {
     const { run } = runCarried("echo hello<");
     expect(run.stderr).toContain("`echo hello<'");
