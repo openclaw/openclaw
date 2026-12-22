@@ -323,7 +323,6 @@ async function runCliChannelPickerProducer(options: ProducerOptions) {
 }
 
 export const cliChannelPickerTestApi = {
-  assertPickerConfig,
   sanitizePickerTranscript,
   testBotToken: TEST_BOT_TOKEN,
 };

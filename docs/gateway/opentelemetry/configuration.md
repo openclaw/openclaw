@@ -192,6 +192,25 @@ exported as their own traces.
   within 250 ms. Each request becomes a `gateway.rpc <method>` client span whose
   W3C `traceparent` rides on the WebSocket request frame, so the Gateway's
   request spans join the same trace.
+- **Browser spans.**
+  - `ui.click`, `ui.keydown`, `ui.submit`: the interaction. It ends when its
+    last request ends. In Chromium, main-thread long tasks (over 50 ms) that
+    run before that or within 250 ms after it extend the span to their end, and
+    the span carries `ui.longtask.count`, `ui.longtask.total_ms` and
+    `ui.longtask.max_ms`.
+  - `gateway.rpc <method>`: one Gateway request. Failures and timeouts have
+    error status and `rpc.error_code`. Requests the Control UI cancels itself,
+    such as a superseded history load, have `rpc.outcome=aborted` and no error
+    status.
+  - `ui.chat.reply`: the wait after sending a chat message, in the same trace
+    as the send. It ends when the reply starts to stream, or when the run ends
+    first, and records `ui.chat.outcome` (`first_output`, `final`, `error`,
+    `aborted`, or `timeout` after 120 s). An `accepted` event marks when the
+    Gateway accepted the message.
+  - `ui.gateway.connect`: one trace per reconnect, from losing the Gateway
+    connection to connected again, with `ui.gateway.reconnect`,
+    `ui.gateway.retries` (scheduled reconnect attempts) and the last
+    `ui.gateway.error_code`.
 - **One exporter.** The browser sends its spans and records to the Gateway over
   the authenticated WebSocket (method `diagnostics.otel.controlUi.export`). The
   Gateway exports them through the same OTLP endpoint, headers and batching as

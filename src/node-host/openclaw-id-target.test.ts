@@ -49,7 +49,7 @@ test("saved freshness keeps the K_gw its snapshot order belongs to", () => {
     kind: "openclaw-id",
     openclawId: { ...target, freshness: { claw_id: target.pin.claw_id, snapshot: marker } },
   })?.openclawId;
-  expect(saved?.freshness?.snapshot).toEqual(marker);
+  expect(saved?.v !== 2 && saved?.freshness?.snapshot).toEqual(marker);
   expect(() =>
     normalizeGatewayConfig({
       kind: "openclaw-id",
@@ -72,5 +72,5 @@ test("a saved high-water above the pinned binding is capped on load (J5)", () =>
       },
     },
   })?.openclawId;
-  expect(saved?.freshness?.snapshot?.binding_seq).toBe(1);
+  expect(saved?.v !== 2 && saved?.freshness?.snapshot?.binding_seq).toBe(1);
 });

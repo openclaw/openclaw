@@ -52,6 +52,7 @@ import * as agentExecutions from "../../state/openclaw-agent-execution.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { readAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { captureEnv } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -98,6 +99,9 @@ function deletionClient(
     delete: (options?: Parameters<typeof rpc>[2]) =>
       rpc("agents.delete", { agentId, deleteFiles: true }, options),
     async recreate() {
+      expect(process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS).toBe(
+        deletionGatewayEnv.OPENCLAW_DISABLE_BUNDLED_PLUGINS,
+      );
       await expect(rpc("agents.create", { name: agentId, workspace })).resolves.toMatchObject({
         ok: true,
         agentId,
@@ -541,6 +545,13 @@ it.for(["active", "restart-draining"] as const)(
                     },
                   },
                 };
+                // The real Memory fixture enables bundled plugins only for the held scan.
+                using memoryEnv = new DisposableStack();
+                const selectors = captureEnv([
+                  "OPENCLAW_DISABLE_BUNDLED_PLUGINS",
+                  "OPENCLAW_BUNDLED_PLUGINS_DIR",
+                ]);
+                memoryEnv.defer(() => selectors.restore());
                 const createMemory = createGatewayMemoryCloseRegistryFactory(memoryConfig);
                 const memory = createMemory(async () => {});
                 const priorMemoryCapabilities = [...registry.memoryCapabilities];
@@ -615,7 +626,6 @@ it.for(["active", "restart-draining"] as const)(
                   expect(readAgentDeletionJournal(agentId)?.cleanupCompleted).toBe(true);
                   expect(readMemoryLeases()).toEqual([]);
                   await expectDeletedStorage(state, agentId, workspace, databasePath);
-                  await operations.recreate();
                 } finally {
                   releaseScan.resolve();
                   await Promise.allSettled([deletingRecreated]);
@@ -625,6 +635,8 @@ it.for(["active", "restart-draining"] as const)(
                   await memory.runtime.closeAllMemorySearchManagers?.();
                   await disposePluginRegistryInstances(memory.registry);
                 }
+                memoryEnv.dispose();
+                await operations.recreate();
                 await exerciseLateSessionWritesDuringDeletion({
                   state,
                   client: operations,

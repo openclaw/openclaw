@@ -1340,7 +1340,7 @@ it("waits for activation of an old pending trial instead of expiring its prepara
   expect(readTrial).toHaveBeenCalledTimes(2);
 });
 
-it("logs deduplicated preparation progress before a tagged update finishes preparing", async () => {
+it("logs phases once and deduplicates preparation progress across the restart", async () => {
   install.kind = "package";
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
@@ -1349,7 +1349,7 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
   vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(
     createUpdateRunRecordFixture("run-cli", {
       ...localRun,
-      steps: [{ step: "prepare:install", status: "completed" }],
+      steps: [{ step: "activating", status: "in_progress" }],
       after: { version: VERSION },
     }),
   );
@@ -1361,12 +1361,15 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
       params.onProgress?.(
         createUpdateRunRecordFixture(params.runId, { status: "running", phase, steps }),
       );
+    emit("requested", [{ step: "requested", status: "in_progress" }]);
     emit("staging");
+    emit("staging", [{ step: "staging", status: "in_progress" }]);
     emit("staging", [{ step: "prepare:install", status: "in_progress" }]);
     emit("staging", [{ step: "prepare:install", status: "completed" }]);
     emit("staging", [{ step: "notice:ack", status: "completed" }]);
-    emit("validating", [{ step: "prepare:install", status: "completed" }]);
-    emit("activating", [{ step: "prepare:install", status: "completed" }]);
+    emit("validating", [{ step: "validating", status: "in_progress" }]);
+    emit("validating", [{ step: "candidate-release-check", status: "completed" }]);
+    emit("activating", [{ step: "activating", status: "in_progress" }]);
     loggedDuringPrepare.push(...log.mock.calls.map(([message]) => String(message)));
     return { status: "pending" };
   });
@@ -1375,7 +1378,7 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
       run: {
         status: "running",
         phase: "activating",
-        steps: [{ step: "prepare:install", status: "completed" }],
+        steps: [{ step: "activating", status: "in_progress" }],
       },
     }),
     () => ({
@@ -1393,14 +1396,16 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
 
   expect(loggedDuringPrepare).toEqual([
     `Update run: ${observedRunId}`,
-    "staging: staging",
+    "requested",
+    "staging",
     "staging: prepare:install",
     "staging",
-    "validating: prepare:install",
-    "activating: prepare:install",
+    "validating",
+    "validating: candidate-release-check",
+    "activating",
   ]);
   const allLogged = log.mock.calls.map(([message]) => String(message));
-  expect(allLogged.filter((line) => line === "activating: prepare:install")).toHaveLength(1);
+  expect(allLogged.filter((line) => line === "activating")).toHaveLength(1);
   expect(json).not.toHaveBeenCalled();
 });
 

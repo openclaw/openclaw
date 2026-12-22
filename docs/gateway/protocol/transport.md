@@ -114,18 +114,18 @@ authentication policy violations use their explicit policy close codes and reaso
 A failed hello transport write closes with `1011` and reason
 `gateway hello delivery failed`.
 
-Live text uses append deltas after an initial recipient snapshot. The
-`chat.history` field `inFlightRun.text` restores only the current run's unpersisted
-assistant tail. After a transcript handoff, an optional snapshot field
-`textThroughEventSeq` gives the connection's WebSocket event sequence when
-the Gateway projects the complete tail. A pane can replace this run's live
-text from a frame at or before that sequence. The Gateway sends any queued
-frames for that run to the requesting connection before recording the
-sequence. Later frames keep their text
-even if an execution reuses the run ID, restarts its own sequence, and repeats
-the same words.
-If a pending send would exceed the connection's buffer budget, history omits
-the sequence and the queued text waits for its normal delivery.
+For diagnostic `chat.send_timing` events, opt in with `chat-send-timing` in
+`connect.params.caps`. This grants no additional access.
+
+Live text starts with a recipient snapshot. Unsent appends can combine, and
+newer replacements supersede buffered text before event numbering.
+`chat.history.inFlightRun.text` contains only the current run's unpersisted
+assistant tail. After transcript handoff, `textThroughEventSeq` identifies
+which WebSocket events it covers. Replace text through that sequence; keep
+later frames even if the run ID, internal sequence or words repeat. The Gateway
+flushes queued run frames to that connection before capturing the sequence.
+If that would exceed the buffer budget, history omits the sequence and queued
+text waits for normal delivery.
 Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
 When durable history or a keyed
 commentary item takes ownership of live text, the Gateway sends an existing

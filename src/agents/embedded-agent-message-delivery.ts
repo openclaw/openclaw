@@ -7,7 +7,10 @@ import {
   resolveMessageReceiptPrimaryId,
 } from "../channels/message/receipt.js";
 import type { MessageReceipt } from "../channels/message/types.js";
-import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
+import {
+  isQueuedMessageActionPayload,
+  type MessageActionResult,
+} from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
 import {
   readSourceReplyProgress,
@@ -507,18 +510,22 @@ export function projectEmbeddedMessageDeliveryFact(
   }
   const entries = result.payload.results.map((entry) => ({
     entry,
-    fact: entry.result
-      ? projectSend(entry.result)
-      : entry.sentBeforeError
-        ? { status: "settled" as const, partialDelivery: true, createdThreadIds: [] }
-        : entry.ok
-          ? projectPluginMessageDeliveryFact(entry.payload)
-          : undefined,
+    fact:
+      entry.ok && isQueuedMessageActionPayload(entry.payload)
+        ? undefined
+        : entry.result
+          ? projectSend(entry.result)
+          : entry.sentBeforeError
+            ? { status: "settled" as const, partialDelivery: true, createdThreadIds: [] }
+            : entry.ok
+              ? projectPluginMessageDeliveryFact(entry.payload)
+              : undefined,
   }));
   const facts = entries.flatMap(({ fact }) => (fact ? [fact] : []));
   const settled = facts.find((fact) => fact.status === "settled");
   if (settled) {
-    return entries.some(({ entry }) => !entry.ok) && !settled.partialDelivery
+    return entries.some(({ entry }) => !entry.ok || isQueuedMessageActionPayload(entry.payload)) &&
+      !settled.partialDelivery
       ? { ...settled, partialDelivery: true }
       : settled;
   }

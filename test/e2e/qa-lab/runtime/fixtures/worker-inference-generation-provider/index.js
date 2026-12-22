@@ -66,9 +66,7 @@ export default definePluginEntry({
     const trace = createTraceWriter(tracePath, generation);
     const sourceCredential = `qa-worker-source-${generation}`;
     trace("registered", { registrationMode: api.registrationMode });
-    api.registerReload({
-      hotPrefixes: [`plugins.entries.${PLUGIN_ID}.config`],
-    });
+    // Generation is captured at registration, so config changes must replace the provider.
     api.registerProvider({
       id: PROVIDER_ID,
       label: "QA worker generation provider",

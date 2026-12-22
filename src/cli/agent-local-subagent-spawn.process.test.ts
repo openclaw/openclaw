@@ -25,7 +25,7 @@ const childResult = "CHILD-RESULT-323";
 it(
   "agent --local spawns a subagent, continues with its result, and exits with an MCP server configured",
   { timeout: 120_000 },
-  async () => {
+  async ({ onTestFailed }) => {
     const root = tempDirs.make("openclaw-local-subagent-spawn-");
     const fixture = createCliProcessFixture(root, {
       TMPDIR: root,
@@ -36,6 +36,16 @@ it(
     let childRequests = 0;
     let spawnResult = "";
     let continuationSawChildResult = false;
+    const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
+    const progress: Record<string, number> = {};
+    let mcpInitializations = 0;
+    let mcpDeletes = 0;
+    onTestFailed(() => {
+      process.stderr.write(
+        `[local-subagent] ${JSON.stringify({ elapsedMs: elapsed(), milestonesMs: progress, parentRequests, childRequests, continuationSawChildResult, mcpInitializations, mcpDeletes })}\n`,
+      );
+    });
     const server = await startOpenAiResponsesModelServer({
       modelId: "gpt-5.2",
       bindError: "spawn probe provider did not bind",
@@ -46,6 +56,7 @@ it(
         if (input.includes(childTask) && !input.includes(parentTask)) {
           childRequests++;
           reply(childResult);
+          progress.childReply ??= elapsed();
           return;
         }
         if (!input.includes(parentTask)) {
@@ -54,6 +65,7 @@ it(
         }
         parentRequests++;
         if (parentRequests === 1) {
+          progress.spawnRequest = elapsed();
           toolCall(response, "dispatch_action", {
             id: "sessions_spawn",
             args: { task: `${childTask}: reply with 323.`, runtime: "subagent" },
@@ -66,6 +78,9 @@ it(
           );
         }
         continuationSawChildResult ||= input.includes(childResult);
+        if (continuationSawChildResult) {
+          progress.parentSawResult ??= elapsed();
+        }
         reply("parent complete");
       },
     });
@@ -75,12 +90,18 @@ it(
         response.flushHeaders();
         return;
       }
+      if (request.method === "DELETE") {
+        mcpDeletes++;
+        progress.lastMcpDelete = elapsed();
+      }
       if (request.method !== "POST") {
         response.writeHead(200).end();
         return;
       }
       const message = await readMcpFixtureMessage(request);
       if (message.method === "initialize") {
+        mcpInitializations++;
+        progress.lastMcpInitialize = elapsed();
         response.setHeader("mcp-session-id", randomUUID());
         replyMcpFixtureResult(response, message, {
           protocolVersion: message.params?.protocolVersion,
@@ -98,7 +119,9 @@ it(
     try {
       const config = localAgentModelConfig(root, server.baseUrl, ["openai"]);
       config.mcp = { servers: { probe: { url: `${mcp.url}/mcp`, transport: "streamable-http" } } };
+      progress.launch = elapsed();
       const result = await runLocalAgent(fixture, config, parentTask);
+      progress.exit = elapsed();
       expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
       expect(spawnResult, result.stderr).toContain("accepted");
       expect(childRequests, result.stderr).toBe(1);

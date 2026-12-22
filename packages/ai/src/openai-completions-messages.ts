@@ -143,6 +143,15 @@ export function convertMessages(
                 text: sanitizeSurrogates(item.text),
               } satisfies ChatCompletionContentPartText;
             }
+            if (item.type === "audio") {
+              return {
+                type: "input_audio",
+                input_audio: {
+                  data: item.data,
+                  format: item.mimeType === "audio/wav" ? "wav" : "mp3",
+                },
+              } satisfies ChatCompletionContentPart;
+            }
             if (item.type === "video") {
               return {
                 type: "video_url",

@@ -22,6 +22,7 @@ import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
 import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
@@ -29,19 +30,12 @@ import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authoriza
 it("keeps admitted lineage through policy changes and checks fresh work once", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg: OpenClawConfig = {
-      gateway: {
-        roles: {
-          default: "writer",
-          definitions: {
-            writer: {
-              scopes: ["operator.read", "operator.write"],
-              agents: "*",
-              sessions: { others: "none" },
-              accessPolicyPlugin: "lineage-policy",
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("writer", {
+        scopes: ["operator.read", "operator.write"],
+        agents: "*",
+        sessions: { others: "none" },
+        accessPolicyPlugin: "lineage-policy",
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     const profile = await ensureCanonicalUserProfileForEmail("lineage@example.test");

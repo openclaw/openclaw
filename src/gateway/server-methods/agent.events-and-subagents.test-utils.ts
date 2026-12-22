@@ -72,9 +72,7 @@ describe("gateway agent handler", () => {
       { reqId: "public-provenance-accounting", client: localOwnerCliClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      preserveUserFacingSessionModelState?: boolean;
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.preserveUserFacingSessionModelState).toBe(false);
     expect(callArgs).toMatchObject({
       senderIsOwner: true,
@@ -218,7 +216,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ sessionId?: string; sessionKey?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.sessionKey).toBe(sessionKey);
     expect(callArgs.sessionId).toEqual(expect.any(String));
     expect(mocks.updateSessionStore).not.toHaveBeenCalled();
@@ -238,10 +236,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    expect(
-      (await waitForAgentCommandCall<{ allowGatewaySubagentBinding?: boolean }>())
-        .allowGatewaySubagentBinding,
-    ).toBe(true);
+    expect((await waitForAgentCommandCall()).allowGatewaySubagentBinding).toBe(true);
   });
 
   it("rejects public transcriptMessage overrides", async () => {
@@ -338,11 +333,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      message?: string;
-      modelRun?: boolean;
-      promptMode?: string;
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expectRecordFields(callArgs, {
       message: "Reply exactly: pong",
       modelRun: true,
@@ -453,7 +444,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ deliver?: boolean; channel?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     const accepted = respond.mock.calls.find(
       (call: unknown[]) =>
         call[0] === true && (call[1] as Record<string, unknown>)?.status === "accepted",
@@ -583,12 +574,7 @@ describe("gateway agent handler", () => {
       { reqId: "exec-approval-followup-voice-1", client: backendGatewayClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      channel?: string;
-      deliver?: boolean;
-      messageChannel?: string;
-      runContext?: { messageChannel?: string };
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.channel).toBe("voice");
     expect(callArgs.deliver).toBe(false);
     expect(callArgs.messageChannel).toBe("voice");
@@ -648,7 +634,7 @@ describe("gateway agent handler", () => {
     await invokeAgent(sessionParams("spawned run", "agent:main:main", "workspace-forwarded"), {
       reqId: "workspace-forwarded-1",
     });
-    const spawnedCall = await waitForAgentCommandCall<{ workspaceDir?: string }>();
+    const spawnedCall = await waitForAgentCommandCall();
     expect(spawnedCall.workspaceDir).toBe("/tmp/inherited");
   });
 
@@ -674,7 +660,7 @@ describe("gateway agent handler", () => {
     await invokeAgent(sessionParams("spawned run", "agent:main:main", "cwd-forwarded"), {
       reqId: "cwd-forwarded-1",
     });
-    const spawnedCall = await waitForAgentCommandCall<{ cwd?: string; workspaceDir?: string }>();
+    const spawnedCall = await waitForAgentCommandCall();
     expect(spawnedCall.workspaceDir).toBe("/tmp/inherited");
     expect(spawnedCall.cwd).toBe("/tmp/task-repo");
   });
@@ -696,10 +682,7 @@ describe("gateway agent handler", () => {
       sessionParams("worktree run", "agent:main:main", "worktree-workspace-forwarded"),
       { reqId: "worktree-workspace-forwarded-1" },
     );
-    const worktreeCall = await waitForAgentCommandCall<{
-      cwd?: string;
-      workspaceDir?: string;
-    }>();
+    const worktreeCall = await waitForAgentCommandCall();
     expect(worktreeCall.workspaceDir).toBe("/tmp/session-worktree");
     expect(worktreeCall.cwd).toBe("/tmp/session-worktree");
   });
@@ -717,7 +700,7 @@ describe("gateway agent handler", () => {
       client: backendGatewayClient(),
     });
 
-    const callArgs = await waitForAgentCommandCall<{ bashElevated?: unknown }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.bashElevated).toEqual(bashElevated);
   });
 
@@ -794,13 +777,7 @@ describe("gateway agent handler", () => {
       { reqId: "exec-followup-output", client: backendGatewayClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      message?: string;
-      execApprovalContinuationPromptRange?: { start: number; end: number };
-      execApprovalContinuationTranscriptPromptRange?: { start: number; end: number };
-      inputProvenance?: unknown;
-      preserveUserFacingSessionModelState?: boolean;
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     const message = callArgs.message ?? "";
     const range = callArgs.execApprovalContinuationPromptRange;
     expect(message).not.toBe(EXEC_APPROVAL_FOLLOWUP_HANDOFF_MESSAGE);
@@ -1141,11 +1118,7 @@ describe("gateway agent handler", () => {
       { reqId: "exec-followup-forged", client: backendGatewayClient() },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      message?: string;
-      bashElevated?: unknown;
-      execApprovalContinuationPromptRange?: unknown;
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.message).toContain("retained fallback");
     expect(callArgs).not.toHaveProperty("bashElevated");
     expect(callArgs).not.toHaveProperty("execApprovalContinuationPromptRange");

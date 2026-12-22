@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build synthetic agent fixtures for transcript-active-facts.ts.
+"""Build synthetic agent fixtures for active transcript facts measurements.
 
 Requires Python 3.14+ (compression.zstd) and SQLite with STRICT/FTS5 support.
 Example from the repository root, using a schema exported from the pinned base:

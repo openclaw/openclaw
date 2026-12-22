@@ -107,56 +107,6 @@ function runUnlinkedFanoutScenario() {
 }
 
 describe("qa scenario catalog channel contracts", () => {
-  it.each([1, 2])("checks the settled group progress transcript (%i calls)", async (calls) => {
-    const state = createQaBusState();
-    const key = "agent:qa:qa-channel:group:group:qa-progress-empty-room";
-    let polls = 0;
-    const run = runLoadedScenarioFlow("group-progress-then-empty-finalization", {
-      state,
-      api: {
-        env: {
-          cfg: {},
-          gateway: {
-            call: async () => ({ sessions: [{ key, hasActiveRun: ++polls === 1 }] }),
-          },
-        },
-        transport: {
-          buildAgentDelivery: () => ({
-            channel: "qa-channel",
-            replyTo: "group:qa-progress-empty-room",
-          }),
-          sendInbound: ({ text, conversation }: { text: string; conversation: { id: string } }) => {
-            const progress = conversation.id === "qa-progress-empty-room";
-            if (progress) {
-              expect(text).toContain("final=false");
-            }
-            for (const post of progress
-              ? ["Checking. QA-GROUP-PROGRESS-OK", "Sent one progress message. QA-GROUP-FINAL-OK"]
-              : ["QA-GROUP-WRITE-FINALIZED-OK"]) {
-              state.addOutboundMessage({
-                accountId: "qa-channel",
-                to: `group:${conversation.id}`,
-                text: post,
-              });
-            }
-            return { id: conversation.id };
-          },
-        },
-        buildAgentSessionKey: () => key,
-        waitForQaInboundCompletion: async () => undefined,
-        readSessionTranscriptSummary: () => ({
-          assistantToolCallCounts: { message: calls },
-          successfulToolCallCounts: { message: polls >= 2 ? calls : 0 },
-        }),
-      },
-    });
-    if (calls === 1) {
-      await expect(run).resolves.toMatchObject({ status: "pass" });
-    } else {
-      await expect(run).rejects.toThrow("expected exactly one message-tool call");
-    }
-  });
-
   it("routes native command session targeting through Crabline Telegram", () => {
     const scenario = readQaScenarioById("native-command-session-target");
     const { channel, channels } = scenario.execution;

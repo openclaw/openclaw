@@ -271,7 +271,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         sessionMutationAuthorization?.participationCeiling ??
         readParticipantPublicationAuthority("sessions.github.publish", params)
           ?.participationCeiling;
-      if (participant && params.selection !== undefined) {
+      if (participant && params.selection && params.selection.source !== "shared") {
         throw new Error(
           "Participant publication uses the shared publisher; account selection is unavailable.",
         );
@@ -408,6 +408,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
                 source: source.value!,
                 idempotencyKey: params.idempotencyKey,
                 pullRequestUrl: params.pullRequestUrl,
+                expectedPublisher:
+                  params.selection?.source === "shared" ? params.selection.expected : undefined,
                 policy: caller.workspacePublicationPolicy,
                 assertCurrent: () => {
                   selectedSession.readCurrent();
@@ -457,6 +459,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         respond(true, result);
         return;
       }
+      selectedSession.readCurrent();
+      selectedSession.release();
       const result = await coordinator.requestForSessionV2({
         ...params,
         ...session,
@@ -466,7 +470,6 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
           : {}),
       });
       admitted.requester.assertCurrent();
-      selectedSession.readCurrent();
       respond(true, result);
     },
   ),
