@@ -1,7 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
-import { runOutsideSetupCredentialAccess } from "../agents/auth-profiles/setup-access.js";
 import type { ConfigRuntimeEnvPublication } from "../config/config-env-vars.js";
 import {
   configSnapshotAuditRecordMatchesPath,
@@ -9,12 +7,7 @@ import {
   readLatestConfigSnapshotAuditRecordAsync,
   upsertConfigSnapshotAuditRecordAsync,
 } from "../config/config-journal-snapshot.js";
-import {
-  appendConfigAuditRecord,
-  capConfigAuditIssues,
-  capConfigAuditPaths,
-  type ConfigExternalChangeAuditRecord,
-} from "../config/io.audit.js";
+import { capConfigAuditIssues, capConfigAuditPaths } from "../config/io.audit.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { hashRuntimeConfigValue, resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
@@ -23,17 +16,13 @@ import { getRuntimeConfigWriteApplication } from "../config/runtime-write-applic
 import { createConfigSource, configSourceSnapshotsMatch } from "../config/source.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduledJob } from "../infra/gateway-scheduler.js";
-import {
-  loadInstalledPluginIndexInstallRecords,
-  withPluginInstallRecords,
-} from "../plugins/installed-plugin-index-records.js";
+import { withPluginInstallRecords } from "../plugins/installed-plugin-index-records.js";
 import {
   getPluginRuntimeGeneration,
   PluginRuntimeApplicationError,
   type PluginLifecycleRuntimeApply,
   type PluginRuntimeApplication,
 } from "../plugins/lifecycle.js";
-import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import {
   runAfterPluginLifecycleCommit,
   runOutsidePluginLifecycleLease,
@@ -54,6 +43,7 @@ import {
   transferCandidateApplications,
 } from "./config-reload-candidates.js";
 import { reconcileInitialConfigSource } from "./config-reload-initial-source.js";
+import { createReloadOperations } from "./config-reload-operations.js";
 import {
   buildGatewayReloadPlan,
   isNoopGatewayReloadPlan,
@@ -164,27 +154,13 @@ export function startGatewayConfigReloader(
       }
     | undefined;
 
+  const { appendExternalAudit, readCurrentInstallRecords, runAcceptedTransaction } =
+    createReloadOperations(opts);
   const assertSourceLive = () => {
     if (stopped) {
       throw new GatewayConfigReloadSupersededError();
     }
   };
-  const appendExternalAudit = async (
-    record: Omit<ConfigExternalChangeAuditRecord, "ts" | "source" | "event" | "configPath">,
-  ) => {
-    await appendConfigAuditRecord({
-      env: process.env,
-      homedir,
-      record: {
-        ts: new Date().toISOString(),
-        source: "config-io",
-        event: "config.external",
-        configPath: opts.watchPath,
-        ...record,
-      },
-    });
-  };
-
   // CAS token is the unfiltered slot: a slot owned by another config path must
   // still be the expected value so this path can take the slot over. Only a
   // path-matched slot may seed reconcile baselines.
@@ -218,9 +194,6 @@ export function startGatewayConfigReloader(
     }
   };
 
-  // An observed source must compare against current ledger rows, not a frozen caller cache.
-  const readCurrentInstallRecords = () =>
-    withPluginCache(createPluginCache(), loadInstalledPluginIndexInstallRecords);
   let currentPluginInstallRecords: PluginInstallRecords = {};
   let pluginDrainRetry: AbortController | undefined;
   let deferredPluginApplication:
@@ -255,6 +228,12 @@ export function startGatewayConfigReloader(
   };
   const schedule = () => {
     scheduleAfter(pendingInProcessConfig ? 0 : settings.debounceMs);
+  };
+  const retryAfterPluginDrain = () => {
+    pluginDrainRetry = undefined;
+    deferredPluginApplication = undefined;
+    acceptedSourceSnapshot = undefined;
+    schedule();
   };
   const handleMissingSnapshot = (snapshot: ConfigFileSnapshot): boolean => {
     if (snapshot.exists) {
@@ -659,19 +638,6 @@ export function startGatewayConfigReloader(
     return completeApplication(runtime);
   };
 
-  const runAcceptedTransaction = async (
-    run: () => Promise<void>,
-    candidate?: GatewayConfigReloadCandidate,
-  ) => {
-    // Writer continuations identify roots waiting for this receipt, not the reload's
-    // lifecycle owner. Always restore the Gateway context before borrowing those roots.
-    const runTransaction = opts.runTransaction;
-    const transaction = () => runWithCandidateWaitingRoots(run, candidate);
-    await runOutsideSetupCredentialAccess(() =>
-      runTransaction ? runTransaction(transaction) : transaction(),
-    );
-  };
-
   const acceptCurrentRuntimeEcho = async (
     transactionEpoch: number,
     snapshot: ConfigFileSnapshot,
@@ -964,11 +930,7 @@ export function startGatewayConfigReloader(
           candidate: attemptedCandidate,
           retry: pluginDrainRetry,
           signal: lifecycle.signal,
-          onIdle: () => {
-            pluginDrainRetry = undefined;
-            deferredPluginApplication = undefined;
-            schedule();
-          },
+          onIdle: retryAfterPluginDrain,
           log: opts.log,
         });
       }
@@ -1081,6 +1043,8 @@ export function startGatewayConfigReloader(
       const retriedCandidate = retryCandidate;
       let candidate = pendingInProcessConfig ?? retriedCandidate;
       let committed = false;
+      let reloadOff = settings.mode === "off";
+      const earlierPending = pluginDrainRetry !== undefined;
       try {
         const expectedSourceConfig = params.write
           ? params.write.persistedSourceConfig
@@ -1093,6 +1057,7 @@ export function startGatewayConfigReloader(
         if (!snapshot.valid || !snapshot.exists) {
           throw new Error("Plugin runtime application requires a valid persisted config.");
         }
+        reloadOff = resolveSettings(snapshot.sourceConfig).mode === "off";
         if (
           !expectedSourceConfig ||
           (params.write &&
@@ -1159,7 +1124,29 @@ export function startGatewayConfigReloader(
         if (candidate === retriedCandidate && !pendingInProcessConfig && !retryCandidate) {
           retryCandidate = candidate;
         }
-        settleCandidateApplications(candidate, "failed");
+        if (isDeferredPluginApplication(error)) {
+          if (reloadOff) {
+            settleCandidateApplications(candidate, "failed");
+            throw new PluginRuntimeApplicationError(
+              `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${params.pluginIds.join(" ")}\` after that work finishes.`,
+              error.details,
+              { cause: error },
+            );
+          }
+          pluginDrainRetry = reportConfigReloadFailure({
+            error,
+            candidate,
+            retry: pluginDrainRetry,
+            signal: lifecycle.signal,
+            onIdle: retryAfterPluginDrain,
+            log: opts.log,
+          });
+        } else {
+          settleCandidateApplications(candidate, "failed");
+          if (earlierPending && !committed && !pluginDrainRetry && !reloadOff) {
+            retryAfterPluginDrain();
+          }
+        }
         if (error instanceof PluginRuntimeApplicationError) {
           throw error;
         }

@@ -287,6 +287,130 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         expect(harness.onRestart).not.toHaveBeenCalled();
       });
 
+      const createDrainBudgetHarness = async (mode: "hybrid" | "off") => {
+        let config: OpenClawConfig = {
+          ...codexConfig("read-only"),
+          gateway: { reload: { mode } },
+        };
+        const builder = createTestPluginRegistry();
+        const record = createPluginRecord({ id: "codex", source: "/synthetic/codex.ts" });
+        builder.registry.plugins.push(record);
+        builder.createApi(record, { config: {} });
+        setActivePluginRegistry(builder.registry);
+        const owner = createPluginRegistryOwner(builder.registry);
+        const instance = getPluginInstance(record);
+        assert(instance);
+        const original = { source: "npm" as const, version: "1.0.0" };
+        let installed = original;
+        const harness = await createReadyReloader(async () => snapshotOf(config), {
+          initialConfig: config,
+          initialPluginInstallRecords: { codex: original },
+          readPluginInstallRecords: async () => ({ codex: installed }),
+          onHotReload: async (plan) => {
+            const drainSignal = plan.pluginLifecycle?.drainSignal;
+            if (drainSignal?.aborted) {
+              throw new PluginRuntimeApplicationError(
+                "plugin reload wait cancelled",
+                { ...codexRuntime("held"), phase: "drain", committed: false },
+                { cause: drainSignal.reason },
+              );
+            }
+            if (instance.retainedWorkCount) {
+              throw new PluginRuntimeApplicationError(
+                "admitted work did not settle",
+                { ...codexRuntime("held"), phase: "drain", committed: false },
+                {
+                  cause: new PluginAdmittedWorkDeferredError("busy", [instance]),
+                },
+              );
+            }
+            return { status: "applied", runtime: codexRuntime("installed") };
+          },
+        });
+        await applyPluginChange(harness, config, { pluginIds: ["codex"], reason: "install" });
+        const releaseTurn = instance.retainWork("prepared-generation-lease");
+        installed = { ...original, version: "2.0.0" };
+        return {
+          harness,
+          get config() {
+            return config;
+          },
+          set config(next) {
+            config = next;
+          },
+          releaseTurn,
+          close: async () => {
+            releaseTurn();
+            await harness.reloader.stop();
+            await owner.close();
+          },
+        };
+      };
+
+      it.each([
+        ["applies", "hybrid", "hybrid"],
+        ["leaves explicit recovery for", "off", "off"],
+        ["leaves explicit recovery for", "hybrid", "off"],
+      ] as const)(
+        "%s an installed update refused by the drain budget when reload mode %s becomes %s",
+        async (_, initial, persisted) => {
+          const test = await createDrainBudgetHarness(initial);
+          const { harness } = test;
+          try {
+            if (persisted !== initial) {
+              test.config = { ...test.config, gateway: { reload: { mode: persisted } } };
+              await flushWatcherChange(harness);
+            }
+            await expect(
+              applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+            ).rejects.toThrow(
+              persisted === "off" ? "gateway.reload.mode is off" : "admitted work did not settle",
+            );
+            expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+            test.releaseTurn();
+            await flushReload(harness.reloader, 1_000);
+            if (persisted === "off") {
+              expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+              return;
+            }
+            expect(harness.onHotReload).toHaveBeenCalledTimes(3);
+            expect(harness.onHotReload.mock.lastCall?.[0].pluginLifecycle).toBeUndefined();
+            await expect(harness.onHotReload.mock.results[2]?.value).resolves.toMatchObject({
+              status: "applied",
+            });
+          } finally {
+            await test.close();
+          }
+        },
+      );
+
+      it("keeps a queued installed update after a later explicit wait is cancelled", async () => {
+        const test = await createDrainBudgetHarness("hybrid");
+        const { harness } = test;
+        try {
+          await expect(
+            applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+          ).rejects.toThrow("admitted work did not settle");
+          await expect(
+            applyPluginChange(harness, test.config, {
+              pluginIds: ["codex"],
+              waitForDrain: true,
+              drainSignal: AbortSignal.abort(),
+            }),
+          ).rejects.toThrow("plugin reload wait cancelled");
+          const attempts = harness.onHotReload.mock.calls.length;
+          test.releaseTurn();
+          await flushReload(harness.reloader, 1_000);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 1);
+          expect(harness.onHotReload.mock.lastCall?.[0].pluginLifecycle).toBeUndefined();
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
+            status: "applied",
+          });
+        } finally {
+          await test.close();
+        }
+      });
+
       it("reports a saved replacement as deferred and retries only after work and cleanup settle", async () => {
         const initialConfig: OpenClawConfig = {
           ...codexConfig("read-only"),
