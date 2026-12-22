@@ -287,7 +287,7 @@ room and sender tool policy of the calling tool. The capability expires when
 the turn ends.
 
 A tool can retrieve the original wording of a quote with `toolContext.resolveUserMessageExcerpt?.(excerpt)`.
-It returns the matching passage from the authored input for the active model step, including consumed steering. Punctuation and whitespace can differ in the submitted excerpt. Unmatched text returns `undefined`.
+It returns the matching passage from the messages the current speaker has sent during the active turn, including consumed steering. Whitespace and punctuation can differ in the submitted excerpt, except punctuation between digits: `$1200` does not match `$1,200`. An excerpt that covers only part of a number or date is unmatched. Unmatched text returns `undefined`.
 During a tools-based memory flush, the check uses the user messages from the
 prepared conversation.
 
