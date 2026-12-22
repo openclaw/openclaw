@@ -94,6 +94,10 @@ function createTerminalTracker(runId: string) {
 
 const memoryArgs = { memoryId: "9e107d9d-3729-4ff5-a8c0-01d29c61f49d" };
 const directConfig = { tools: { toolSearch: false } };
+const coreToolFixtureConfig = {
+  plugins: { enabled: false },
+  tools: { web: { search: { enabled: false } } },
+};
 const searchAttempt = {
   config: { tools: { toolSearch: true } },
   runId: "run-tool-search",
@@ -227,7 +231,14 @@ describe("createCopilotToolBridge", () => {
           sessionId,
           workspaceDir,
           attemptParams: {
-            config: { tools: { fs: { workspaceOnly: true }, toolSearch: false } },
+            config: {
+              ...coreToolFixtureConfig,
+              tools: {
+                ...coreToolFixtureConfig.tools,
+                fs: { workspaceOnly: true },
+                toolSearch: false,
+              },
+            },
             onToolOutcome,
             isTurnTainted,
             runId: sessionId,
@@ -333,7 +344,7 @@ describe("createCopilotToolBridge", () => {
     await withTempDir("openclaw-copilot-policy-", async (workspaceDir) => {
       const result = await createBridge({
         attemptParams: {
-          config: {},
+          config: coreToolFixtureConfig,
           conversationToolPolicy: { deny: ["exec", "process", "write", "edit", "ask_user"] },
           runId: "policy-run",
           sessionKey: "agent:agent-1:policy-session",
@@ -387,8 +398,9 @@ describe("createCopilotToolBridge", () => {
           agentId: "marketing",
           attemptParams: {
             config: {
+              ...coreToolFixtureConfig,
               agents: { entries: { main: { tools: { deny: ["write"] } }, marketing: {} } },
-              tools: { codeMode: false, toolSearch: false },
+              tools: { ...coreToolFixtureConfig.tools, codeMode: false, toolSearch: false },
             },
             sandboxAgentId,
             sandboxSessionKey: "global",
