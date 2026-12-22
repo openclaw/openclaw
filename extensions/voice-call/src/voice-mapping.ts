@@ -10,12 +10,12 @@ export function escapeXml(text: string): string {
 }
 
 const OPENAI_TO_POLLY_MAP = new Map<string, string>([
-  ["alloy", "Polly.Joanna"], // neutral, warm
-  ["echo", "Polly.Matthew"], // male, warm
-  ["fable", "Polly.Amy"], // British, expressive
-  ["onyx", "Polly.Brian"], // deep male
-  ["nova", "Polly.Salli"], // female, friendly
-  ["shimmer", "Polly.Kimberly"], // female, clear
+  ["alloy", "Polly.Joanna"],
+  ["echo", "Polly.Matthew"],
+  ["fable", "Polly.Amy"],
+  ["onyx", "Polly.Brian"],
+  ["nova", "Polly.Salli"],
+  ["shimmer", "Polly.Kimberly"],
 ]);
 
 const DEFAULT_POLLY_VOICE = "Polly.Joanna";
@@ -29,8 +29,5 @@ export function mapVoiceToPolly(voice: string | undefined): string {
     return voice;
   }
 
-  // Voice names are caller-controlled (Twilio playTts / notify TwiML), so a
-  // name such as "constructor" or "__proto__" must not read through to
-  // Object.prototype and interpolate Function/Object into <Say voice="...">.
   return OPENAI_TO_POLLY_MAP.get(normalizeLowercaseStringOrEmpty(voice)) ?? DEFAULT_POLLY_VOICE;
 }

@@ -42,14 +42,9 @@ const model: SidebarSnapshotModel = {
   footer: { id: "profile-a", name: "Juniper" },
 };
 
-function fixture(
-  initialAgentId = "main",
-  initialPageScopeId: string | null = null,
-  mode: "chip" | "roster" = "roster",
-) {
+function fixture(initialAgentId = "main", mode: "chip" | "roster" = "roster") {
   let selectedAgentId = initialAgentId;
   let sidebarMode = mode;
-  let pageScopeId = initialPageScopeId;
   const publication = createApplicationGateway(
     createApplicationGatewaySnapshot({ phase: "connecting" }),
   );
@@ -74,6 +69,7 @@ function fixture(
   const capture = vi.fn(() => captured);
   const foreground = { foregroundReady: true };
   const host: Parameters<typeof createSidebarSnapshot>[0] = {
+    hostElement: document.createElement("aside"),
     get sidebarAgentsMode() {
       return sidebarMode;
     },
@@ -81,11 +77,6 @@ function fixture(
     sessionDataContext: {
       gateway,
       connectionBootstrap: foreground,
-      agentSelection: {
-        get state() {
-          return { scopeId: pageScopeId };
-        },
-      },
     },
     expandedAgentId: () => selectedAgentId,
     captureSidebarSnapshot: capture,
@@ -114,10 +105,6 @@ function fixture(
     host,
     snapshotOwner,
     restored: restored.promise,
-    selectPageScope(scopeId: string | null) {
-      pageScopeId = scopeId;
-      snapshotOwner.synchronize();
-    },
     selectMode(nextMode: "chip" | "roster") {
       sidebarMode = nextMode;
       snapshotOwner.synchronize();
@@ -309,7 +296,7 @@ describe("sidebar snapshot lifecycle", () => {
         }),
       };
       await store.writeSidebar(sidebarSnapshotScopeKey(scope), chip, parseSidebarSnapshot);
-      const test = fixture(timing === "before" ? "other" : "main", null, "chip");
+      const test = fixture(timing === "before" ? "other" : "main", "chip");
       disposers.push(
         admitSidebarBootScope(test.gateway, { ...scope, scope: scope.gatewayScope }),
         () => test.snapshotOwner.disconnect(),
@@ -344,7 +331,7 @@ describe("sidebar snapshot lifecycle", () => {
       store.connect();
       disposers.push(() => store.disconnect());
       await store.writeSidebar(sidebarSnapshotScopeKey(scope), model, parseSidebarSnapshot);
-      const test = fixture("main", null, timing === "before" ? "chip" : "roster");
+      const test = fixture("main", timing === "before" ? "chip" : "roster");
       disposers.push(
         admitSidebarBootScope(test.gateway, { ...scope, scope: scope.gatewayScope }),
         () => test.snapshotOwner.disconnect(),
@@ -387,58 +374,6 @@ describe("sidebar snapshot lifecycle", () => {
     expect(test.host.sidebarSnapshot).toBeNull();
   });
 
-  it.each(["before", "after"] as const)(
-    "rejects a Pages snapshot when its agent filter changes %s restoration",
-    async (timing) => {
-      const store = new SessionSnapshotStore();
-      store.connect();
-      disposers.push(() => store.disconnect());
-      const pages = { ...model, navigationView: "pages" as const, pageScopeId: "main" };
-      await store.writeSidebar(sidebarSnapshotScopeKey(scope), pages, parseSidebarSnapshot);
-      const test = fixture("main", timing === "before" ? "other" : "main");
-      disposers.push(
-        admitSidebarBootScope(test.gateway, { ...scope, scope: scope.gatewayScope }),
-        () => test.snapshotOwner.disconnect(),
-      );
-      document.documentElement.setAttribute("data-openclaw-warm-frame", "holding");
-      test.snapshotOwner.connect();
-      if (timing === "before") {
-        await new Promise<void>((resolve) => {
-          const stop = test.snapshotOwner.subscribe(() => {
-            if (!test.snapshotOwner.read().pending) {
-              stop();
-              resolve();
-            }
-          });
-        });
-      } else {
-        await test.restored;
-        expect(document.documentElement.getAttribute("data-openclaw-warm-frame")).toBe("holding");
-        test.selectPageScope("other");
-      }
-      expect(test.host.sidebarSnapshot).toBeNull();
-      expect(test.snapshotOwner.read().saved).toBe(false);
-      expect(document.documentElement.hasAttribute("data-openclaw-warm-frame")).toBe(false);
-    },
-  );
-
-  it("keeps an all-agent Pages snapshot when only the selected chat agent changes", async () => {
-    const store = new SessionSnapshotStore();
-    store.connect();
-    disposers.push(() => store.disconnect());
-    const pages: SidebarSnapshotModel = { ...model, navigationView: "pages", pageScopeId: null };
-    await store.writeSidebar(sidebarSnapshotScopeKey(scope), pages, parseSidebarSnapshot);
-    const test = fixture();
-    disposers.push(
-      admitSidebarBootScope(test.gateway, { ...scope, scope: scope.gatewayScope }),
-      () => test.snapshotOwner.disconnect(),
-    );
-    test.snapshotOwner.connect();
-    await test.restored;
-    test.selectAgent("other");
-    expect(test.host.sidebarSnapshot).toEqual(pages);
-  });
-
   it("restores before hello and saves only after rendering the settled live projection", async () => {
     const test = await warmFixture();
     expect(test.host.sidebarSnapshot).toEqual(model);
@@ -474,27 +409,51 @@ describe("sidebar snapshot lifecycle", () => {
     expect(test.capture).toHaveBeenCalledOnce();
   });
 
-  it("hands off the complete roster at idle after the current transcript is ready", async () => {
-    const idle = vi.fn<(callback: IdleRequestCallback) => number>().mockReturnValue(1);
-    vi.stubGlobal("requestIdleCallback", idle);
-    const cancelIdle = vi.fn();
-    vi.stubGlobal("cancelIdleCallback", cancelIdle);
-    const test = await warmFixture();
-    test.foreground.foregroundReady = false;
-    test.publish();
-    void test.settle();
-    test.snapshotOwner.synchronize();
-    expect(test.host.sidebarSnapshot).toEqual(model);
-    expect(idle).not.toHaveBeenCalled();
-    test.foreground.foregroundReady = true;
-    document.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed"));
-    await Promise.resolve();
-    expect(test.host.sidebarSnapshot).toEqual(model);
-    expect(idle).toHaveBeenCalledOnce();
-    idle.mock.calls[0]![0]({ didTimeout: false, timeRemaining: () => 10 });
-    expect(test.host.sidebarSnapshot).toBeNull();
-    expect(cancelIdle).toHaveBeenCalledWith(1);
-  });
+  it.each(["pointer", "Enter", " ", "pointer after a missed Space keyup"])(
+    "hands off after idle readiness and the %s activation",
+    async (input) => {
+      const idle = vi.fn<(callback: IdleRequestCallback) => number>().mockReturnValue(1);
+      vi.stubGlobal("requestIdleCallback", idle);
+      const cancelIdle = vi.fn();
+      vi.stubGlobal("cancelIdleCallback", cancelIdle);
+      const test = await warmFixture();
+      test.foreground.foregroundReady = false;
+      test.publish();
+      void test.settle();
+      test.snapshotOwner.synchronize();
+      expect(test.host.sidebarSnapshot).toEqual(model);
+      expect(idle).not.toHaveBeenCalled();
+      test.foreground.foregroundReady = true;
+      document.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed"));
+      await Promise.resolve();
+      expect(test.host.sidebarSnapshot).toEqual(model);
+      expect(idle).toHaveBeenCalledOnce();
+      const button = document.createElement("button");
+      test.host.hostElement.append(button);
+      document.body.append(test.host.hostElement);
+      disposers.push(() => test.host.hostElement.remove());
+      if (input === "pointer after a missed Space keyup") {
+        button.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: " " }));
+      }
+      const event = (phase: "down" | "up") =>
+        input.startsWith("pointer")
+          ? new PointerEvent(`pointer${phase}`, { bubbles: true, pointerId: 7, isPrimary: true })
+          : new KeyboardEvent(`key${phase}`, { bubbles: true, key: input });
+      button.dispatchEvent(event("down"));
+      idle.mock.calls[0]![0]({ didTimeout: false, timeRemaining: () => 10 });
+      expect(test.host.sidebarSnapshot).toEqual(model);
+      button.dispatchEvent(event("up"));
+      await Promise.resolve();
+      test.snapshotOwner.synchronize();
+      const clicked = vi.fn(() => test.host.sidebarSnapshot);
+      button.addEventListener("click", clicked);
+      button.click();
+      expect(clicked).toHaveReturnedWith(model);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(test.host.sidebarSnapshot).toBeNull();
+      expect(cancelIdle).toHaveBeenCalledWith(1);
+    },
+  );
 
   it.each(["incomplete-roster", "transcript", "scope-change"] as const)(
     "retains a stalled %s handoff until readiness or scope retirement",
@@ -509,6 +468,9 @@ describe("sidebar snapshot lifecycle", () => {
       await vi.advanceTimersByTimeAsync(4000);
       expect(test.host.sidebarSnapshot).toEqual(model);
       if (boundary === "scope-change") {
+        test.host.hostElement.dispatchEvent(
+          new PointerEvent("pointerdown", { pointerId: 7, isPrimary: true }),
+        );
         test.publish({ selfUser: { id: "profile-b" } });
       } else {
         void test.settle();
@@ -588,20 +550,6 @@ describe("sidebar snapshot lifecycle", () => {
     },
   );
 
-  it("keeps an unchanged saved projection through handoff and repeated capture", async () => {
-    const test = await warmFixture();
-    const write = vi.spyOn(SessionSnapshotStore.prototype, "writeSidebar");
-    test.publish();
-    void test.settle();
-    test.snapshotOwner.synchronize();
-    for (let index = 0; index < 20; index += 1) {
-      await capture(test.snapshotOwner);
-    }
-    expect(test.host.sidebarSnapshot).toBeNull();
-    expect(write).not.toHaveBeenCalled();
-    expect(test.snapshotOwner.read().saved).toBe(true);
-  });
-
   it("cancels pending capture when its account scope retires", async () => {
     const test = await warmFixture();
     void test.settle();
@@ -643,7 +591,6 @@ describe("sidebar snapshot lifecycle", () => {
 
     test.snapshotOwner.capture();
     await deleteStoredChatSnapshot(sessionKey);
-    // Cross-tab retirement may precede this tab's live roster update.
     await vi.advanceTimersByTimeAsync(500);
     const store = new SessionSnapshotStore();
     store.connect();

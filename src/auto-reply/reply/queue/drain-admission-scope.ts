@@ -1,10 +1,9 @@
-// Detached queue work re-admits on the generation current at execution time.
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../../agents/prepared-model-runtime-generation-scope.js";
+import { runWithAgentWorkspaceReadiness } from "../../../agents/workspace-readiness.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../../plugins/runtime/generation-scope.js";
 
-/** Drop both inherited generations without dropping the original Gateway caller. */
-export function runOutsideAdmittedGenerationScopes<T>(run: () => T): T {
+export function runOutsideAdmittedTurnScopes<T>(run: () => Promise<T>): Promise<T> {
   return runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-    runOutsidePluginRuntimeGenerationScope(run),
+    runOutsidePluginRuntimeGenerationScope(() => runWithAgentWorkspaceReadiness(undefined, run)),
   );
 }

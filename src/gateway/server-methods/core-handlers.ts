@@ -1,4 +1,3 @@
-// Lazy core handler families keep gateway startup metadata-only until first use.
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import {
   listCoreGatewayHandlerMethodNames,
@@ -16,6 +15,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "agent-identity": () =>
     import("./agent-identity.js").then((module) => module.agentIdentityHandlers),
   agents: () => import("./agents.js").then((module) => module.agentsHandlers),
+  "agents-list": () => import("./agents-list.js").then((module) => module.agentListHandlers),
   templates: () => import("./templates.js").then((module) => module.templatesHandlers),
   "templates-drafts": () =>
     import("./templates-drafts.js").then((module) => module.templatesDraftsHandlers),
@@ -37,7 +37,6 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./chat-send-external-entry.js").then((module) => ({
       "chat.send": module.handleDirectExternalChatSend,
     })),
-  // Cancellation must not wait for unrelated chat history and send workflows to load.
   "chat-abort": () =>
     import("./chat-abort-handler.js").then((module) => ({
       "chat.abort": module.handleChatAbortRequest,
@@ -82,6 +81,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./mcp-auth-login.js").then((module) => module.mcpAuthLoginHandlers),
   "mcp-auth-logout": () =>
     import("./mcp-auth-logout.js").then((module) => module.mcpAuthLogoutHandlers),
+  "mcp-auth-status": () =>
+    import("./mcp-auth-status.js").then((module) => module.mcpAuthStatusHandlers),
   "models-auth-order": () =>
     import("./models-auth-order.js").then((module) => module.modelsAuthOrderHandlers),
   models: () => import("./models.js").then((module) => module.modelsHandlers),
@@ -98,6 +99,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "plugins-mutations": () =>
     import("./plugins-mutations.js").then((module) => module.pluginMutationHandlers),
   projects: () => import("./projects.js").then((module) => module.projectsHandlers),
+  "projects-session-move": () =>
+    import("./projects-session-move.js").then((module) => module.projectsSessionMoveHandlers),
   portals: () => import("./portals.js").then((module) => module.portalHandlers),
   "progress-card": () => import("./progress-card.js").then((module) => module.progressCardHandlers),
   migrations: () => import("./migrations.js").then((module) => module.migrationsHandlers),
@@ -118,6 +121,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./sessions-abort.js").then((module) => module.sessionAbortHandlers),
   "sessions-compact": () =>
     import("./sessions-compact.js").then((module) => module.sessionCompactHandlers),
+  "sessions-trajectory-archive": () =>
+    import("./sessions-trajectory-archive.js").then((module) => module.trajectoryArchiveHandlers),
   "sessions-create": () =>
     import("./sessions-create.js").then((module) => module.sessionCreateHandlers),
   "sessions-title": () =>
@@ -163,10 +168,10 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   system: () => import("./system.js").then((module) => module.systemHandlers),
   presence: () => import("./presence.js").then((module) => module.presenceHandlers),
   talk: () => import("../talk/handlers/index.js").then((module) => module.talkHandlers),
-  // Mode synchronization does not depend on loading speech or realtime providers.
   "talk-mode": () => import("../talk/handlers/mode.js").then((module) => module.talkModeHandlers),
   "task-suggestions": () =>
     import("./task-suggestions.js").then((module) => module.taskSuggestionsHandlers),
+  "tool-usage": () => import("./tool-usage.js").then((module) => module.toolUsageHandlers),
   "tools-catalog": () => import("./tools-catalog.js").then((module) => module.toolsCatalogHandlers),
   "tools-github": () => import("./tools-github.js").then((module) => module.toolsGitHubHandlers),
   "tools-effective": () =>
@@ -179,7 +184,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./mcp-app-extensions.js").then((module) => module.mcpAppExtensionHandlers),
   canvas: () => import("./canvas.js").then((module) => module.canvasHandlers),
   tts: () => import("./tts.js").then((module) => module.ttsHandlers),
-  update: () => import("./update.js").then((module) => module.updateHandlers),
+  update: () => import("./update-run.js").then((module) => module.routedUpdateHandlers),
   "update-handoff-sentinel": () =>
     import("./update-handoff-sentinel.js").then((module) => module.updateHandoffSentinelHandlers),
   usage: () => import("./usage.js").then((module) => module.usageHandlers),
@@ -200,7 +205,6 @@ export const coreGatewayHandlers: GatewayRequestHandlers = Object.fromEntries(
     Object.entries(
       createLazyCoreHandlers({
         methods,
-        // Failed family imports stay cached until restart, just like successful loads.
         loadHandlers: createLazyPromise(CORE_GATEWAY_HANDLER_MODULES[family], {
           cacheRejections: true,
         }),
@@ -209,8 +213,6 @@ export const coreGatewayHandlers: GatewayRequestHandlers = Object.fromEntries(
   ),
 );
 
-// Canonical receipt owners distinguish replay from new input after authorization.
-// Overrides retain both router fences; a method name alone cannot delegate admission.
 export function gatewayRouterUploadPolicyError(
   params: Parameters<typeof gatewayClientUploadPolicyError>[0],
   registry: Pick<GatewayMethodRegistryView, "getHandler">,

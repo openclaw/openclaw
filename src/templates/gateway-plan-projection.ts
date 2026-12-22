@@ -18,7 +18,12 @@ import {
   projectTemplateConfiguredAccess,
 } from "./gateway-disclosure.js";
 import { projectTemplateManifestDisclosure } from "./gateway-manifest-disclosure.js";
-import { digestTemplateMcpServer } from "./mcp.js";
+import {
+  digestTemplateMcpServer,
+  templateMcpServerConfig,
+  templateMcpServerCollisionMessage,
+} from "./mcp.js";
+import { templatePluginAllowlistReviewMessage } from "./plugin-allowlist-blocker.js";
 import { isSafeTemplateRelativePath } from "./schema-portability.js";
 import { mcpServerSchema } from "./schema.js";
 import { collectTemplateSkillWarningReviews } from "./skill-warning-review.js";
@@ -106,12 +111,13 @@ function sourceLabel(action: TemplateAddPlanAction, sourceRoot: string): string 
   return `package/${relative.split(path.sep).join("/")}`;
 }
 
-function mcpDeclaration(details: Record<string, unknown>) {
+function mcpDeclaration(details: Record<string, unknown>, headerInputs?: string[]) {
   const fields = [
     "command",
     "transport",
     "args",
     "env",
+    "headerInputs",
     "url",
     "auth",
     "toolFilter",
@@ -157,11 +163,12 @@ function mcpDeclaration(details: Record<string, unknown>) {
     declaration: {
       transport: server.transport,
       url: safeUrl.toString(),
+      ...(headerInputs?.length ? { headerInputs } : {}),
       urlDigest: digestTemplateValue(server.url),
       ...(queryParameterNames.length ? { queryParameterNames } : {}),
       ...common,
     },
-    digest: digestTemplateMcpServer(server),
+    digest: digestTemplateValue(templateMcpServerConfig(server)),
   };
 }
 
@@ -233,6 +240,18 @@ export function plansMatchAcrossSourceRoots(params: {
   );
 }
 
+function projectPlanBlockerMessage(diagnostic: TemplateAddPlan["blockers"][number]): string {
+  if (diagnostic.code === "mcp_server_collision" && diagnostic.mcpServerName) {
+    return templateMcpServerCollisionMessage(diagnostic.mcpServerName);
+  }
+  if (diagnostic.code !== "plugin_disabled") {
+    return "Resolve this OpenClaw state conflict before continuing.";
+  }
+  return diagnostic.allowlistPluginId
+    ? templatePluginAllowlistReviewMessage(diagnostic.allowlistPluginId)
+    : "This plugin is disabled. Enable it in Plugins; reinstall it there first if needed.";
+}
+
 export function projectTemplateAddPlan(
   plan: TemplateAddPlan,
   sourceRoot: string,
@@ -241,6 +260,14 @@ export function projectTemplateAddPlan(
   source?: Extract<TemplateReadResult, { ok: true }>,
 ): TemplateLifecyclePlanResult {
   const effectBlockers: Array<{ code: string; path: string; message: string }> = [];
+  const missingHeaders = new Map<string, string[]>();
+  for (const item of plan.readiness.requirements) {
+    if (item.kind === "mcp-header") {
+      const names = missingHeaders.get(item.mcpServer) ?? [];
+      names.push(item.name);
+      missingHeaders.set(item.mcpServer, names);
+    }
+  }
   const projectedActions = plan.actions.map((action) => {
     const safe = Object.assign(
       {
@@ -279,7 +306,10 @@ export function projectTemplateAddPlan(
           desiredDigest: action.digest,
         };
       } else if (action.kind === "mcpServer") {
-        const { declaration, digest } = mcpDeclaration(action.details ?? {});
+        const { declaration, digest } = mcpDeclaration(
+          action.details ?? {},
+          missingHeaders.get(action.id),
+        );
         effect = { type: "mcp-server", desiredDigest: digest, proposed: declaration };
       } else if (action.kind === "package" && action.id.startsWith("skill:")) {
         if (action.details?.kind !== "skill") {
@@ -363,10 +393,7 @@ export function projectTemplateAddPlan(
         ...plan.blockers.map((diagnostic) => ({
           code: diagnostic.code,
           path: diagnostic.path,
-          message:
-            diagnostic.code === "plugin_disabled"
-              ? "This plugin is disabled. Enable it in Plugins; reinstall it there first if needed."
-              : "Resolve this OpenClaw state conflict before continuing.",
+          message: projectPlanBlockerMessage(diagnostic),
         })),
         ...effectBlockers,
         ...requestedPolicyBlockers(plan.agent.config, configuredAccess),

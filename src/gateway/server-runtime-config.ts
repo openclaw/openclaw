@@ -42,18 +42,10 @@ type GatewayRuntimeConfig = {
 
 const GATEWAY_EFFECTIVE_CONFIG_CONFLICT_CODE = "GATEWAY_EFFECTIVE_CONFIG_CONFLICT";
 
-// Legacy env warnings are process-wide and intentionally one-shot so normal
-// gateway startup is noisy enough to notice but not spammed by repeated imports.
 const LEGACY_ENV_PREFIXES = ["CLAWDBOT_", "MOLTBOT_"] as const;
 type LegacyEnvPrefix = (typeof LEGACY_ENV_PREFIXES)[number];
 let warned = false;
 
-/**
- * The effective bind/auth/Tailscale combination (after CLI and service overrides are
- * applied) is invalid. A supervisor restart cannot fix this without operator action, so
- * callers must classify it the same as a persisted-config validation failure rather than
- * a transient startup error eligible for restart.
- */
 class GatewayEffectiveConfigConflictError extends Error {
   readonly code = GATEWAY_EFFECTIVE_CONFIG_CONFLICT_CODE;
 
@@ -73,7 +65,6 @@ export function isGatewayEffectiveConfigConflictError(error: unknown): boolean {
   );
 }
 
-/** Startup and reload validate the same security policy against the serving listener. */
 export function assertGatewayRuntimeSecurityConfig(
   params: Pick<
     GatewayRuntimeConfig,
@@ -121,8 +112,6 @@ export function assertGatewayRuntimeSecurityConfig(
     !hasControlUiAllowedOrigins &&
     !dangerouslyAllowHostHeaderOriginFallback
   ) {
-    // Remote Control UI must use explicit origins unless the operator deliberately accepts
-    // Host-header fallback; otherwise any reachable host name can become a browser origin.
     throw new GatewayEffectiveConfigConflictError(
       "non-loopback Control UI requires gateway.controlUi.allowedOrigins or gateway.publicOrigin when the allowlist is omitted, or set gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true to use Host-header origin fallback mode",
     );
@@ -146,8 +135,6 @@ export async function resolveGatewayRuntimeConfig(params: {
   if (!warned && !isVitestRuntimeEnv(process.env)) {
     const prefixCounts = new Map<LegacyEnvPrefix, number>();
     for (const key of Object.keys(process.env)) {
-      // Count by prefix only; never print env names or values because some legacy
-      // names may still encode account/provider secrets.
       const prefix = LEGACY_ENV_PREFIXES.find((candidate) => key.startsWith(candidate));
       if (prefix) {
         prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
@@ -169,10 +156,6 @@ export async function resolveGatewayRuntimeConfig(params: {
     }
   }
 
-  // Tailscale serve/funnel hard-requires loopback.  When bind is not
-  // explicitly set, we must resolve Tailscale mode *before* choosing the
-  // bind default so that container auto-detection does not override the
-  // Tailscale loopback constraint.
   const tailscaleModeEarly =
     (params.tailscale?.mode ?? params.cfg.gateway?.tailscale?.mode) || "off";
   const bindExplicit = params.bind ?? params.cfg.gateway?.bind;
@@ -225,8 +208,6 @@ export async function resolveGatewayRuntimeConfig(params: {
   try {
     hooksConfig = resolveHooksConfig(params.cfg);
   } catch (err) {
-    // Startup has no previous hooks generation to preserve. Disable only this
-    // ingress; reload still rejects invalid candidates and keeps its active generation.
     if (!(err instanceof UnresolvedHooksTokenError)) {
       throw err;
     }

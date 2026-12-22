@@ -1,12 +1,9 @@
-// Private local-only SQLite lifecycle helpers for first-party tests.
-
 import {
   appendTranscriptEvent,
   type SessionTranscriptAccessScope,
   type TranscriptEvent,
 } from "../config/sessions/session-accessor.js";
 
-/** Appends a raw SQLite transcript event for first-party tests only. */
 export async function appendSqliteSessionTranscriptEventForTest(
   params: SessionTranscriptAccessScope & { event: TranscriptEvent },
 ): Promise<void> {
@@ -42,6 +39,8 @@ export {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 export { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
+export { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+export { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 
 export { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 export { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";

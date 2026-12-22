@@ -8,18 +8,14 @@ read_when:
   - You are deciding between optional tools, exec approvals, and plugin approvals
 ---
 
-Plugin permission requests let plugin code pause a tool call or plugin-owned
-operation until a user approves or denies it. They use the Gateway
-`plugin.approval.*` flow and the same approval UI surfaces that handle chat
-approval buttons and `/approve` commands.
+Plugin permission requests pause a tool call or plugin-owned operation until a
+user approves or denies it. Prompts use the same approval buttons and `/approve`
+commands as other OpenClaw approvals.
 
-Use plugin permission requests for plugin/app permissions. They do not replace
-host exec approvals, optional tool allowlists, or Codex's native permission
-review.
+They do not replace host exec approvals, optional tool allowlists, or Codex's
+native permission review.
 
 ## Choose the right gate
-
-Pick the gate that matches the decision point you need:
 
 | Gate                             | Use it when                                                              | What it controls                                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
@@ -29,14 +25,13 @@ Pick the gate that matches the decision point you need:
 | Codex native permission requests | Codex asks before native shell, file, MCP, or app-server actions.        | Codex app-server or native hook approval handling, routed through plugin approvals when OpenClaw owns the prompt. |
 | MCP approval elicitations        | A Codex MCP server requests approval for a tool call.                    | MCP approval responses bridged through OpenClaw plugin approvals.                                                 |
 
-Optional tools are a discovery-time gate. Plugin permission requests are a
-per-call gate. Use both when a sensitive tool should require explicit opt-in
-before the model can see it and approval before the action runs.
+Use optional tools and permission requests together when a sensitive tool needs
+opt-in before the model can see it and approval before each action.
 
 ## Request approval before a tool call
 
-Most plugin-authored prompts should start in a `before_tool_call` hook. The hook
-runs after the model selects a tool and before OpenClaw executes it:
+Most prompts should start in a `before_tool_call` hook, which runs after the
+model selects a tool and before OpenClaw executes it:
 
 ```typescript
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -92,9 +87,8 @@ Write prompt text for the person who will approve the action:
 
 Set `requireApproval.scope` when your plugin knows the consequences of an
 operation. Scope is typed, optional, and display-only: it helps reviewers
-understand the action but never grants permission or changes the approval
-decision. The plugin declaring the approval supplies these facts. Channels never
-infer scope from commands, titles, or message text.
+understand the action but never grants permission. Channels never infer scope
+from commands, titles, or message text.
 
 For an email to three external recipients, include the destination, total
 recipient count, an optional preview, and the audience:
@@ -142,10 +136,9 @@ requireApproval: {
 
 Message audiences can be `internal` or `external`. External-post visibility can
 be `public` or `restricted`. Recipient previews contain at most five identities.
-All strings are sanitized and bounded before display: targets and recipient
-identities are limited to 128 characters, payment amounts to 40, and currencies
-to 12. If sanitization would exceed a bound, OpenClaw omits the scope while
-preserving the normal approval prompt.
+Targets and recipient identities are limited to 128 characters, payment amounts
+to 40, and currencies to 12. If a sanitized value exceeds its limit, OpenClaw
+omits the scope and still shows the prompt.
 
 ## Decision behavior
 
@@ -161,21 +154,16 @@ available approval surfaces, and waits for a decision.
 | Cancellation      | The call is blocked when the run is aborted.                              |
 | No approval route | The call is blocked because no connected approval surface can resolve it. |
 
-Only the exact `allow-once` and `allow-always` decisions permitted by the
-request allow execution. Unknown, malformed, mismatched, missing, and timed-out
-decisions block execution.
+Any other decision value blocks execution.
 
-`allow-always` is only durable when the requesting plugin or runtime implements
-that persistence. For ordinary `before_tool_call.requireApproval` hooks,
-OpenClaw treats `allow-once` and `allow-always` as approval decisions for the
-current call and passes the resolved value to `onResolution`. If your plugin
-offers `allow-always`, document and implement exactly what future calls it
-trusts.
+OpenClaw does not persist `allow-always` for `before_tool_call.requireApproval`
+hooks: it approves the current call and passes the value to `onResolution`. If
+your plugin offers `allow-always`, store that trust yourself and document exactly
+which future calls it covers.
 
-If the hook also returns `params`, OpenClaw snapshots the base parameters and
-those overrides when approval is requested, then applies the overrides only
-after approval succeeds. A lower-priority hook can still block, but cannot
-rewrite the parameters covered by the pending approval.
+If the hook also returns `params`, OpenClaw applies those overrides only after
+approval. A lower-priority hook can still block the call, but cannot rewrite the
+parameters under approval.
 
 `allowedDecisions` limits the buttons and commands shown to the user. The
 Gateway rejects a resolve attempt for any decision the request did not offer.
@@ -199,9 +187,8 @@ targets, configure `approvals.plugin`:
 }
 ```
 
-`approvals.plugin` is independent from `approvals.exec`. Enabling exec approval
-forwarding does not route plugin approval prompts, and enabling plugin approval
-forwarding does not change host exec policy.
+`approvals.plugin` and `approvals.exec` are independent. Enabling one does not
+route prompts for the other.
 
 For Slack decisions, `approvals.plugin.slack` can restrict reviewers without
 changing the bot's message access list. The default `approvers` list applies to
@@ -231,38 +218,36 @@ list for one exact tool:
 }
 ```
 
-For native OpenClaw tools, use the tool registration's plugin ID and a tool key
-of `encodeURIComponent(rawToolName)`. Only the exact matching list applies:
-tool, then plugin, then default. Slack reviewers accept raw `U…`/`W…` user IDs
-within the selected Slack account, or workspace-qualified IDs as shown above.
-Decisions are bound to the bot's authenticated workspace; qualified reviewers
-from a different workspace do not receive approval DMs. An explicit empty list denies
-Slack decisions at that level. If the default `approvers` field is omitted,
-requests with a known selected owner and no matching override retain the existing
-Slack account `allowFrom` or `defaultTo` authorization. A missing selected owner
-denies Slack decisions when plugin overrides exist. These lists authorize Slack
-card buttons and `/approve`, while authenticated Gateway approval clients still
-use their own scopes. The card buttons work for a listed reviewer even without
-ordinary bot DM access; typed `/approve` still requires that access. A tool
-card can show the plugin-provided request title and description even when the
-reviewer cannot read the source DM or private channel; choose reviewers with
-that visibility in mind. A tool override requires an exact selected tool match;
-the request cannot inherit a broader reviewer list when that identity is unavailable.
-An effective nonempty reviewer list enables native Slack delivery for that
-request, independently of native exec approvals and plugin forwarding. Native
-tool lists apply only when a policy or hook requests approval for that tool;
-setting reviewers does not itself prompt for approval.
-When a Slack reviewer list is selected, Slack delivers the card only through
-native reviewer DMs. Generic `approvals.plugin.targets` Slack forwarding cannot
-enforce that recipient list, even when the target names a reviewer. If the
-native Slack handler is unavailable, generic forwarding will not send a card;
-connect the bot or an approval-capable Gateway client and retry.
+Only the most specific matching list applies: tool, then plugin, then default.
 
-Reviewer lists are checked when routing a new request and again when accepting
-an approval decision. Changing the list does not retract existing cards or
-cancel messages already queued for delivery. A former reviewer may still see
-such a card, but cannot approve it after losing access. Cards for expired or
-cancelled requests cannot authorize an action.
+- **Keys**: use the tool registration's plugin ID, and
+  `encodeURIComponent(rawToolName)` for the tool.
+- **Reviewer IDs**: use raw `U…`/`W…` user IDs within the selected Slack
+  account, or workspace-qualified IDs as shown above. Reviewers from a different
+  workspace do not receive approval DMs.
+- **Empty list**: denies Slack decisions at that level.
+- **No default list**: requests with no matching override use the Slack account's
+  `allowFrom` or `defaultTo` authorization. If plugin overrides exist and
+  OpenClaw cannot identify the tool's plugin, Slack decisions are denied.
+
+These lists authorize Slack card buttons and `/approve`. Authenticated Gateway
+approval clients still use their own scopes. Card buttons work for a listed
+reviewer without ordinary bot DM access; typed `/approve` still requires it.
+
+A nonempty list makes Slack deliver the card as a DM to each reviewer, even when
+exec approvals and plugin forwarding are off. `approvals.plugin.targets` does not
+send Slack cards for those requests. If no card arrives, connect the bot or an
+approval-capable Gateway client and retry. Setting reviewers does not itself make
+a tool ask for approval.
+
+<Warning>
+A tool card can show the plugin-provided title and description even when the
+reviewer cannot read the source DM or private channel. Choose reviewers with
+that visibility in mind.
+</Warning>
+
+Reviewer lists are checked again when a decision arrives. A removed reviewer may
+still see an old card but cannot approve it.
 
 When a prompt includes manual approval text, resolve it with one of the offered
 decisions:
@@ -273,23 +258,17 @@ decisions:
 /approve <id> deny
 ```
 
-See [Advanced exec approvals](/tools/exec-approvals-advanced#plugin-approval-forwarding)
+See [Advanced exec approvals](/tools/exec-approvals#plugin-approval-forwarding)
 for the full forwarding model, same-chat approval behavior, native channel
 delivery, and channel-specific approver rules.
 
 ## Codex native permissions
 
-Codex native permission prompts can also travel through plugin approvals, but
-they have different ownership than plugin-authored hooks.
-
-- Codex app-server approval requests route through OpenClaw after Codex review.
-- The native hook `permission_request` relay can ask through
-  `plugin.approval.request` when that relay is enabled.
-- MCP tool approval elicitations route through plugin approvals when Codex marks
-  `_meta.codex_approval_kind` as `"mcp_tool_call"`.
-
-See [Codex harness runtime](/plugins/codex-harness-runtime#native-permissions-and-mcp-elicitations)
-for the Codex-specific behavior and fallback rules.
+Codex native permission prompts can also appear as plugin approvals, including
+app-server approval requests, the `permission_request` hook relay when enabled,
+and MCP tool approvals. See
+[Codex native permissions and elicitations](/plugins/codex-harness/permissions#native-permissions-and-mcp-elicitations)
+for behavior and fallback rules.
 
 ## Troubleshooting
 
@@ -297,23 +276,21 @@ for the Codex-specific behavior and fallback rules.
 approval route accepted the request. Connect an approval-capable client, use a
 channel that supports same-chat `/approve`, or configure `approvals.plugin`.
 
-**`allow-always` appears but the next call prompts again.** The generic plugin
-approval flow does not automatically persist trust for arbitrary hooks. Persist
-plugin-owned trust in your plugin after `onResolution("allow-always")`, or
-offer only `allow-once` and `deny`.
+**`allow-always` appears but the next call prompts again.** OpenClaw does not
+store that trust for hooks. Persist it in your plugin after
+`onResolution("allow-always")`, or offer only `allow-once` and `deny`.
 
 **`/approve` rejects the decision.** The request restricted
 `allowedDecisions`. Use one of the decisions printed in the prompt.
 
 **A Discord, Matrix, Slack, or Telegram prompt routes differently from exec
-approvals.** Plugin approvals and exec approvals use separate config and may use
-different authorization checks. Verify `approvals.plugin` and the channel's
-plugin approval support instead of only checking `approvals.exec`.
+approvals.** The two use separate config and may use different authorization
+checks. Verify `approvals.plugin` and the channel's plugin approval support.
 
 ## Related
 
 - [Plugin hooks](/plugins/hooks/tool-policy#tool-call-policy)
 - [Building plugins](/plugins/building-plugins#registering-tools)
-- [Advanced exec approvals](/tools/exec-approvals-advanced#plugin-approval-forwarding)
+- [Advanced exec approvals](/tools/exec-approvals#plugin-approval-forwarding)
 - [Gateway protocol](/gateway/protocol)
-- [Codex harness runtime](/plugins/codex-harness-runtime#native-permissions-and-mcp-elicitations)
+- [Codex native permissions and elicitations](/plugins/codex-harness/permissions#native-permissions-and-mcp-elicitations)

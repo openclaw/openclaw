@@ -1,134 +1,3 @@
-/**
- * Canonical checkpoint contention through the real projection/store owner.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-checkpoint-measure.ts
- *   --output .local/checkpoint-candidate --mode owner --requests 2048 --burst 64
- * Add --revision <base-sha> to load the original owner/callers without changing
- * the checkout. Run fresh processes in AB/BA order; each owns synthetic state.
- * --mode turn-loop runs ten real sandbox finalizations per turn, with eight unchanged
- * commands and two synthetic guest edits. Only engine I/O is faked at execContainer.
- * Use --requests 5 --burst 1 --files 62000 --file-bytes 19050 --transcript-mib 35840;
- * --reuse-fixture reopens it for A/A and interleaved A/B runs. Each changed command
- * must publish its bytes before finalization returns. This is owner proof, not
- * native Podman/btrfs or model/Gateway latency. Engine pause delays are not simulated.
- * --native-turns --sandbox-backend podman replaces that seam with native Podman,
- * writes through podman exec, and verifies canonical plus subsequent guest reads.
- * --all-mutating writes on all ten commands per turn. Requires an existing local
- * --guest-image and task-private Podman store supplied by its normal environment.
- * Run on a btrfs fixture for native filesystem proof; pause durations conservatively
- * include pause/unpause CLI latency. Reports command latency plus finalization,
- * per-command main-process CPU and main-isolate allocation, and raw pause samples.
- * --mode reconcile instead calls the ordinary projection synchronization owner once
- * per request. --reconcile-target canonical|projection selects guest export or host
- * import; --reconcile-changed-files N changes N existing files at their original size.
- * Freeze complete source arms for this mode so real worker entrypoints match the owner.
- * --mode file-read uses the same Gateway with a real Docker guest continuously
- * writing its private projection. Use --requests 30 --burst 1 --read-interval-ms 2000
- * --files 62000 --file-bytes 19050 for a minute of Control UI file reads. Reports
- * actual pause counts, guest heartbeat stalls, read latency, CPU and allocation.
- * --guest-image must already exist. The host filesystem is reported; a macOS
- * run is not btrfs/Podman evidence. No model or production state is involved.
- * Reuse the same owned fixture with --reuse-fixture --report <arm>.json; each
- * fresh process starts its own Gateway and guest and resets the freshness sentinel.
- * --mode gateway adds 10k session rows, 40 fixture plugins and 64 WebSocket
- * clients, then exercises sessions.files.list on the same managed workspace.
- * This is a focused source-Gateway reproduction, not the ten-minute dist stress
- * campaign. There are no model turns or operator/Team services in this workload.
- * Count lease acquisitions and manifest scans first; timing and main-thread
- * allocation include real storage dispatch. Every burst must have identical
- * results; a later guest write must be present after the next request.
- * The synthetic checkout uses a relative Git pointer and fixed file mtimes so
- * independently rooted fixtures return identical Files metadata.
- * --mode maintenance measures idle artifact sweeps through the real allocation
- * lease owner; --mode publication measures settled-workspace custody. Use
- * --lease-sources for a separate caller-stack census (never for timing).
- * --mode heartbeat retains one independent worker lease across the warm run;
- * each operation verifies and renews it. Acquisition and release are outside
- * its warm counts, as they are outside recurring heartbeat ticks.
- * Maintenance also holds this sibling lease so recurring sweeps share a warm
- * heartbeat carrier, as they do with other active owners on a busy Gateway.
- * --instrument retention samples main memory after GC and unforced heap statistics
- * from observed direct workers, outside timing measurements. Use identical-code controls
- * to separate retained memory from different natural-GC/worker-idle schedules.
- * --retention-ms 120000 gives both revisions the same minimum elapsed time
- * after warmup before collection, including their normal idle-worker retirement.
- * These modes report 16 operations per simulated minute, not production rates.
- * --mode preparation calls prepareLocalSandboxWorkspace for concurrent turns on
- * one session-owned workspace, with 10k unrelated session rows. --files 62000
- * --file-bytes 19050 creates a ~1.1 GiB synthetic checkout. It measures the real
- * preparation owner, not Docker or a model. --transcript-mib seeds genuine
- * synthetic transcript payloads using the shared Team fixture; report DB bytes
- * separately because compression changes physical size. Filesystem is host-owned.
- * --source-authority captures a new operator authority for each preparation, revokes
- * one during reconciliation, and proves later admissions reuse the same workspace.
- * This calls the real authority and preparation owners, not WS or model transport.
- * Compare --requests 8 --burst 8 in fresh-process A/A and interleaved A/B runs;
- * allocation is a separate instrumented pass. Later writes must still reconcile.
- * After the first preparation fixture, --reuse-fixture --report <name>.json
- * reopens that synthetic workspace in a fresh process. It resets the freshness
- * sentinel through canonical reconciliation before warmup; never run concurrently.
- * --serial-turns --mode preparation --burst 1 --requests 3 measures first creation,
- * three unchanged turns, one guest edit, an unchanged turn, 200 mixed guest edits,
- * and a final unchanged turn. Simple generated serial fixtures reset their mutations
- * after validation; --reuse-fixture reopens them with a separate first-reuse sample.
- * Serial allocation profiles surround each owner call, excluding correctness reads.
- * --fixture-source <directory> imports a retained
- * synthetic deep workspace into a new owned Git repository. Original files stay untouched.
- * --freeze-source <new-directory> freezes all tracked source plus working changes;
- * add --revision <sha> for an exact committed source. Both arms use this benchmark.
- * --source-root <frozen-directory> executes there, including real worker entrypoints.
- * Installed dependencies are shared and must stay unchanged throughout comparison.
- * --owner-switch adds a second-worktree A/B/A ownership check after serial turns.
- * Serial reports include per-turn wall/CPU/allocation, phases, and compressed manifest
- * snapshot bytes. Physical SQLite read accounting is Linux-only; unavailable is null.
- * --agent-storage-dir puts only the fixture's agent database on another volume;
- * canonical and projected workspaces remain under --output. Report that topology.
- * --agent-db-fixture clones a closed, checkpointed synthetic session database before
- * preparation. Reuse one seed across fresh A/B workspaces; never pass production data.
- * --acceleration --sandbox-backend podman --sandbox-image <local-image> exercises
- * real dependency-template preparation on a supported filesystem. The image must
- * already exist; its offline pnpm install may fail and exercise source-only fallback.
- * --sibling-worktrees 2000 adds real, empty sibling checkouts and Git registrations.
- * --fresh-only skips guest edits; combine with --owner-switch for a second fresh
- * projection using the first preparation's template. Both creations are timed.
- * A public repository fixture should be exported with git archive at a pinned
- * revision before passing --fixture-source; never import a live operator workspace.
- * First creation has cold owner/template state, not an evicted OS page cache.
- * --fake-builder-removal-ms 36000 substitutes a process-backed Podman fixture:
- * creation, termination and removal have persistent engine state. The builder
- * ignores SIGTERM: stop waits its default ten-second grace (or --time), while
- * kill terminates immediately. Calls record argv and start/completion timestamps.
- * Use with --acceleration --sandbox-backend podman --serial-turns --fresh-only.
- * Installation takes the real source-only fallback. Registry/housekeeping and
- * filesystem preparation remain real; this does not qualify Podman or btrfs.
- * Run separate fresh processes in A/A then ABAB order, at least five per arm.
- * Retirement is nested inside template.build; never add those durations together.
- * --owner-switch checks that another session at the same commit reuses the template.
- * --restart-stage prepare|resume splits owner-switch proof across two actual processes.
- * Run prepare to build the original template and close its owners; resume reuses that
- * fixture and times other-first with empty process caches. Both use identical arguments.
- *
- * --head-advance cold|prewarm advances HEAD with identical source before that second
- * session. The prewarm arm runs the existing background preparation owner first;
- * its cost is reported separately. Compare two cold controls then five interleaved
- * pairs: request-path template builds must change from one to zero, checkout HEAD
- * must match, and prewarm plus request total cost must remain within measured spread.
- * --head-change source|lockfile makes that advance change a tracked source file or
- * the frozen lockfile. --expected-head-builds 0|1 checks incremental reuse versus
- * full rebuild. Compare fresh baseline and candidate dependency fingerprints outside
- * timing. --partial-clone uses a local blob:none origin for the fixture checkout.
- * --source-dependent-install adds a postinstall that copies the changed source
- * into node_modules: its marker must differ when an unsafe refresh skips hooks.
- * --crash-builder interrupts the fixture's outstanding rm after the first prepare,
- * then exits without finalizers. Reopen that same --output with --recover-builder
- * --fake-builder-removal-ms 36000 to prove startup cleanup from persisted state.
- * --creation-contender starts an unrelated real managed checkout when the first
- * cold template build begins. Its latency/phases and the combined owner cost
- * expose global allocation head-of-line blocking. Use --serial-turns --fresh-only
- * --acceleration with a native dependency fixture; run two identical controls
- * and five counterbalanced baseline/candidate pairs. Child CPU is excluded.
- * Add --owner-switch --head-advance cold to start the contender on other-first,
- * after warming both creation owners, while a new commit still needs a cold template.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -139,15 +8,16 @@ import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { createConnection } from "node:net";
-import { loadavg } from "node:os";
+import { homedir, loadavg } from "node:os";
 import path from "node:path";
 import { monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { getHeapStatistics } from "node:v8";
+import { deserialize, getHeapStatistics } from "node:v8";
 import type { Worker } from "node:worker_threads";
-import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { inflateRawSync, zstdDecompressSync } from "node:zlib";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { transformSync } from "esbuild";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.ts";
 import type { LocalWorkspaceOwner } from "../../src/gateway/worker-environments/local-workspace-types.ts";
@@ -157,6 +27,7 @@ import {
   createGatewayBenchEnv,
   writePluginFixtures,
 } from "../lib/gateway-bench-runtime.ts";
+import { observeLocalWorkspaceMutations } from "./local-workspace-mutation-measure.ts";
 
 const { values } = parseArgs({
   options: {
@@ -164,6 +35,7 @@ const { values } = parseArgs({
     "freeze-source": { type: "string" },
     "source-root": { type: "string" },
     "fixture-source": { type: "string" },
+    "filesystem-worker": { type: "string" },
     "serial-turns": { type: "boolean", default: false },
     "fingerprint-import": { type: "boolean", default: false },
     "source-authority": { type: "boolean", default: false },
@@ -190,11 +62,22 @@ const { values } = parseArgs({
     "native-turns": { type: "boolean", default: false },
     "settlement-socket": { type: "string" },
     "all-mutating": { type: "boolean", default: false },
+    "checkpoint-changed-files": { type: "string", default: "1" },
+    "checkpoint-seed": { type: "string" },
+    "tools-per-turn": { type: "string", default: "10" },
+    "mutation-segments": { type: "boolean", default: false },
+    "reconcile-traffic": { type: "boolean", default: false },
+    "reconcile-caller-stop": { type: "boolean", default: false },
+    "reconcile-base-refresh": { type: "boolean", default: false },
+    "reconcile-pending-preparation": { type: "boolean", default: false },
+    "reconcile-profile": { type: "boolean", default: false },
     "reconcile-target": { type: "string", default: "canonical" },
     "reconcile-changed-files": { type: "string", default: "1" },
+    "reconcile-random-bytes": { type: "string", default: "0" },
     requests: { type: "string", default: "2048" },
     burst: { type: "string", default: "64" },
     files: { type: "string", default: "1000" },
+    "build-input-files": { type: "string", default: "0" },
     "file-bytes": { type: "string", default: "0" },
     "transcript-mib": { type: "string", default: "0" },
     "agent-storage-dir": { type: "string" },
@@ -209,13 +92,12 @@ const { values } = parseArgs({
     "retention-ms": { type: "string", default: "0" },
   },
 });
-const processInstance = randomUUID();
+const processInstance = values["checkpoint-seed"] ?? randomUUID();
 const harnessSha256 = createHash("sha256")
   .update(fs.readFileSync(fileURLToPath(import.meta.url)))
   .digest("hex");
 const sourceRoot = fileURLToPath(new URL("../../", import.meta.url));
 const scriptRelative = "scripts/perf/local-workspace-checkpoint-measure.ts";
-// Only frozen proof sources receive these counters; no memo, extra message, or await is added.
 function installFingerprintObservers(destination: string) {
   const rewrite = (relative: string, edits: Array<[string, string]>) => {
     const filename = path.join(destination, relative);
@@ -231,7 +113,8 @@ function installFingerprintObservers(destination: string) {
       "  async (command, channel, control) => {",
       `  async (command, channel, control) => {
     const fingerprintMetrics = { contentHashCount: 0, contentReadBytes: 0,
-      fingerprintHitCount: 0, fingerprintMissCount: 0 };
+      fingerprintHitCount: 0, fingerprintMissCount: 0, packedRecords: 0,
+      hostIndexDiscoveryCount: 0, ignoreDiscoveryCount: 0 };
     Reflect.set(globalThis, "__workspaceFingerprintMetrics", fingerprintMetrics);`,
     ],
     [
@@ -243,21 +126,44 @@ function installFingerprintObservers(destination: string) {
       '      Reflect.deleteProperty(globalThis, "__workspaceFingerprintMetrics");\n      /(?:)/.test("");',
     ],
   ]);
-  rewrite("src/gateway/worker-environments/workspace-actual-manifest.ts", [
-    [
-      "      if (metrics) {\n        metrics.contentHashCount += 1;\n      }",
-      `      const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
+  const scanner = "src/gateway/worker-environments/workspace-actual-manifest.ts";
+  const scannerSource = fs.readFileSync(path.join(destination, scanner), "utf8");
+  const reuse = scannerSource.includes("params.reuseFile?.(relative, stats)")
+    ? "      const reusable = params.reuseFile?.(relative, stats);"
+    : "      const reusable = params.reuseFile?.(relative, identity, stats);";
+  const contentHashHook: [string, string] = scannerSource.includes("function recordContentHash(")
+    ? [
+        "  if (metrics) {\n    metrics.contentHashCount += 1;\n  }",
+        `  const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
+  if (measured) { measured.contentHashCount++; measured.contentReadBytes += size; }
+  if (metrics) { metrics.contentHashCount += 1; }`,
+      ]
+    : [
+        "      if (metrics) {\n        metrics.contentHashCount += 1;\n      }",
+        `      const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
       if (measured) { measured.contentHashCount++; measured.contentReadBytes += size; }
       if (metrics) { metrics.contentHashCount += 1; }`,
-    ],
+      ];
+  rewrite(scanner, [
+    contentHashHook,
     [
-      "      const reusable = params.reuseFile?.(relative, identity, stats);",
-      `      const reusable = params.reuseFile?.(relative, identity, stats);
+      reuse,
+      `${reuse}
       const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
       if (measured) {
         if (reusable) { measured.fingerprintHitCount++; }
         else { measured.fingerprintMissCount++; }
       }`,
+    ],
+  ]);
+  rewrite("src/gateway/worker-environments/local-workspace-inventory.ts", [
+    [
+      '    const listed = await requireGitBuffer(params.root, ["ls-files", "--cached", "-z"], {',
+      '    const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics"); if (measured) measured.hostIndexDiscoveryCount++;\n    const listed = await requireGitBuffer(params.root, ["ls-files", "--cached", "-z"], {',
+    ],
+    [
+      "  const listed = await requireGitBuffer(root, [",
+      '  const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics"); if (measured) measured.ignoreDiscoveryCount++;\n  const listed = await requireGitBuffer(root, [',
     ],
   ]);
   rewrite("src/gateway/worker-environments/workspace-manifest-computation.runtime.ts", [
@@ -269,6 +175,14 @@ function installFingerprintObservers(destination: string) {
         measured.target = "target" in action ? action.target : null;
       }
       const result = await executeLocalWorkspaceManifestRead(snapshot, action, records);`,
+    ],
+  ]);
+  rewrite("src/gateway/worker-environments/local-workspace-cas.ts", [
+    [
+      "  const batches: Uint8Array[] = [];",
+      `  const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
+  if (measured) { measured.packedRecords += packs.reduce((sum, pack) => sum + pack.records.length, 0); }
+  const batches: Uint8Array[] = [];`,
     ],
   ]);
   rewrite("src/infra/git-worker.ts", [
@@ -295,7 +209,6 @@ if (values["freeze-source"]) {
   }).trim();
   const archive = execFileSync("git", ["archive", oid], { cwd: sourceRoot, maxBuffer: 1024 ** 3 });
   execFileSync("tar", ["-xf", "-", "-C", destination], { input: archive });
-  // A candidate may be frozen before commit; only tracked working changes overlay HEAD.
   if (!values.revision) {
     const changed = execFileSync("git", ["diff", "--name-only", "-z", "HEAD"], { cwd: sourceRoot })
       .toString()
@@ -312,7 +225,10 @@ if (values["freeze-source"]) {
       }
     }
   }
-  // Both arms execute this same measurement program, including its worker instrumentation.
+  fs.copyFileSync(
+    new URL("./local-workspace-mutation-measure.ts", import.meta.url),
+    path.join(destination, "scripts/perf/local-workspace-mutation-measure.ts"),
+  );
   fs.copyFileSync(fileURLToPath(import.meta.url), path.join(destination, scriptRelative));
   fs.copyFileSync(
     new URL("./sandbox-builder-engine-fixture.ts", import.meta.url),
@@ -428,12 +344,41 @@ assert(
 assert(!values.absent || values.mode !== "owner");
 const fileReads = values.mode === "file-read";
 const reconcile = values.mode === "reconcile";
+assert(!values["reconcile-base-refresh"] || (reconcile && values["reconcile-traffic"]));
 const turnLoop = values.mode === "turn-loop" || reconcile;
+const toolsPerTurn = Number(values["tools-per-turn"]);
+assert(Number.isSafeInteger(toolsPerTurn) && toolsPerTurn > 0 && toolsPerTurn % 10 === 0);
 const reconcileTarget = values["reconcile-target"];
 assert(reconcileTarget === "canonical" || reconcileTarget === "projection");
+assert(
+  !(values["reconcile-caller-stop"] || values["reconcile-pending-preparation"]) ||
+    (reconcile && reconcileTarget === "projection" && values["reconcile-traffic"]),
+);
+assert(
+  [
+    values["reconcile-caller-stop"],
+    values["reconcile-base-refresh"],
+    values["reconcile-pending-preparation"],
+  ].filter(Boolean).length <= 1,
+);
+let checkpointCaller = new AbortController();
+let checkpointInterruption: "stage" | "stop" | undefined;
+const followingPreparations: unknown[] = [];
 const reconcileChangedFiles = Number(values["reconcile-changed-files"]);
+const reconcileRandomBytes = Number(values["reconcile-random-bytes"]);
+assert(Number.isSafeInteger(reconcileRandomBytes) && reconcileRandomBytes >= 0);
+assert(!reconcileRandomBytes || reconcile);
 assert(Number.isSafeInteger(reconcileChangedFiles) && reconcileChangedFiles > 0);
 assert(!reconcile || reconcileChangedFiles < Number(values.files));
+const checkpointChangedFiles = values["checkpoint-changed-files"].split(",").map(Number);
+if (turnLoop) {
+  console.log(JSON.stringify({ checkpointSeed: processInstance, hostLoad: loadavg() }));
+}
+assert(
+  checkpointChangedFiles.every(
+    (count) => Number.isSafeInteger(count) && count > 0 && count < Number(values.files),
+  ),
+);
 const nativeTurns = values["native-turns"];
 assert(!nativeTurns || (turnLoop && values["sandbox-backend"] === "podman"));
 assert(!values["settlement-socket"] || nativeTurns);
@@ -518,8 +463,16 @@ const reusableSerial =
   !values["agent-db-fixture"] &&
   siblingWorktrees === 0;
 assert(
-  !fingerprintImport || reusableSerial,
-  "Fingerprint import requires the simple serial fixture",
+  !fingerprintImport ||
+    reusableSerial ||
+    reconcile ||
+    (serialTurns &&
+      values.acceleration &&
+      !values["owner-switch"] &&
+      !values["restart-stage"] &&
+      !values["fresh-only"] &&
+      !values["reuse-fixture"]),
+  "Fingerprint counters require serial reuse, fresh template reuse, or reconcile mode",
 );
 if (fingerprintImport) {
   const frozen = path.join(sourceRoot, "checkpoint-source.json");
@@ -537,15 +490,24 @@ const requests = Number(values.requests),
   worktrees = Number(values.worktrees);
 const fileBytes = Number(values["file-bytes"]);
 assert(Number.isSafeInteger(fileBytes) && fileBytes >= 0);
+const buildInputFiles = Number(values["build-input-files"]);
+assert(Number.isSafeInteger(buildInputFiles) && buildInputFiles >= 0);
 const transcriptMiB = Number(values["transcript-mib"]);
 assert(Number.isSafeInteger(transcriptMiB) && transcriptMiB >= 0);
-assert(!values["agent-db-fixture"] || (serialTurns && !transcriptMiB));
+assert(!values["agent-db-fixture"] || ((serialTurns || reconcile) && !transcriptMiB));
 assert(!transcriptMiB || values.mode === "preparation" || fileReads || turnLoop);
 for (const value of [requests, burst, files, port, worktrees]) {
   assert(Number.isSafeInteger(value) && value > 0);
 }
 assert(port >= 40000 && port <= 65535);
 assert(["timing", "allocation", "retention"].includes(values.instrument!));
+assert(
+  !values["reconcile-profile"] ||
+    (reconcile &&
+      values.instrument === "allocation" &&
+      Number(process.versions.node.split(".")[0]) >= 26),
+  "Reconcile profiles require reconcile allocation mode and Node 26+",
+);
 const retentionMs = Number(values["retention-ms"]);
 assert(Number.isSafeInteger(retentionMs) && retentionMs >= 0);
 const workers = new Set<Worker>();
@@ -614,7 +576,7 @@ const summarizeWorkerAllocation = (
       "Samples are outside CPU/latency timing. Delta covers only workers sampled at both boundaries; new-worker values are lifetime totals. Exited or unavailable workers are unmeasured.",
   };
 };
-const startSerialWorkerProfiles = async () => {
+const startSerialWorkerProfiles = async (allWorkers = false) => {
   const { sampleTrackedWorkerMemory } = await import("../../src/infra/worker-cpu.js");
   const snapshot = sampleTrackedWorkerMemory({ refresh: false });
   const identities = new Map(
@@ -625,7 +587,7 @@ const startSerialWorkerProfiles = async () => {
   );
   const existing = new Set(workers);
   const selected = [...existing].filter(
-    (worker) => identities.get(worker.threadId) === "git-operation.worker.js",
+    (worker) => allWorkers || identities.get(worker.threadId) === "git-operation.worker.js",
   );
   assert(selected.length <= 16, "Allocation proof supports at most 16 existing Git workers");
   const captures: {
@@ -644,7 +606,16 @@ const startSerialWorkerProfiles = async () => {
         cpu: await worker.startCpuProfile(),
       };
       captures.push(capture);
-      captures.at(-1)!.heap = await worker.startHeapProfile();
+      captures.at(-1)!.heap = await worker.startHeapProfile(
+        allWorkers
+          ? {
+              sampleInterval: 32_768,
+              stackDepth: 32,
+              includeObjectsCollectedByMajorGC: true,
+              includeObjectsCollectedByMinorGC: true,
+            }
+          : undefined,
+      );
       captures.at(-1)!.cpuBefore = await worker.cpuUsage().catch(() => undefined);
     }
   } catch (error) {
@@ -670,7 +641,7 @@ const startSerialWorkerProfiles = async () => {
         const heap = await capture.heap!.stop().catch(failed);
         const cpu = await capture.cpu.stop().catch(failed);
         const exited = !workers.has(capture.worker);
-        const prefix = `${values.report}.${phase}.git-worker-${capture.threadId}`;
+        const prefix = `${values.report}.${phase}.${allWorkers ? "worker" : "git-worker"}-${capture.threadId}`;
         if (!discard && heap) {
           fs.writeFileSync(path.join(output, `${prefix}.heapprofile`), heap);
         }
@@ -679,14 +650,20 @@ const startSerialWorkerProfiles = async () => {
         }
         const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
           node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-        const parsedCpu = cpu ? JSON.parse(cpu) : undefined;
+        let parsedCpu;
+        try {
+          parsedCpu = cpu ? JSON.parse(cpu) : undefined;
+        } catch (error) {
+          failed(error);
+        }
         profiles.push({
           threadId: capture.threadId,
-          script: "git-operation.worker.js",
-          sourcePath: path.join(sourceRoot, "src/infra/git-operation.worker.ts"),
+          script: identities.get(capture.threadId),
           exited,
           errors,
-          sampledLiveAllocationBytes: !exited && heap ? sum(JSON.parse(heap).head) : null,
+          ...(allWorkers
+            ? { sampledAllocationBytes: !exited && heap ? sum(JSON.parse(heap).head) : null }
+            : { sampledLiveAllocationBytes: !exited && heap ? sum(JSON.parse(heap).head) : null }),
           workerCpuMs:
             !exited && cpuAfter && capture.cpuBefore
               ? (cpuAfter.user +
@@ -717,8 +694,9 @@ const startSerialWorkerProfiles = async () => {
         newWorkerThreadIds: [...workers]
           .filter((worker) => !existing.has(worker))
           .map((worker) => worker.threadId),
-        accounting:
-          "Existing Git workers only, at most 16, using native profiler defaults. Qualified Node 24 uses 512 KiB heap sampling, depth 16 and no sampling flags: GC-sensitive live allocations only, not total allocation or native memory. CPU starts before heap sampling; heap stops before CPU. Profiles include owner and boundary/setup idle work, exclude correctness/reset. Worker CPU counters span the profiled window; CPU profile duration is elapsed coverage, not consumed CPU. New/exited workers and child processes are unmeasured; failed/exited samples are null. Process CPU remains the separately measured owner counter.",
+        accounting: allWorkers
+          ? "All existing workers, 32 KiB sampling, depth 32, includes minor/major collected objects. Diagnostic pass only. New/exited workers and child processes are unmeasured."
+          : "Existing Git workers only, at most 16, using native profiler defaults. Qualified Node 24 uses 512 KiB heap sampling, depth 16 and no sampling flags: GC-sensitive live allocations only, not total allocation or native memory. CPU starts before heap sampling; heap stops before CPU. Profiles include owner and boundary/setup idle work, exclude correctness/reset. Worker CPU counters span the profiled window; CPU profile duration is elapsed coverage, not consumed CPU. New/exited workers and child processes are unmeasured; failed/exited samples are null. Process CPU remains the separately measured owner counter.",
       };
     } finally {
       clearInterval(stopKeepAlive);
@@ -727,7 +705,6 @@ const startSerialWorkerProfiles = async () => {
 };
 const collectRetainedMemory = async () => {
   assert(globalThis.gc, "Retention samples require --expose-gc");
-  // Worker inspection promises do not retain the event loop after these pools unref their workers.
   const keepAlive = setInterval(() => {}, 1_000);
   try {
     const workerHeaps = [];
@@ -772,7 +749,7 @@ if (values["agent-storage-dir"] && !reuseFixture) {
   fs.mkdirSync(path.join(output, "state"), { recursive: true });
   fs.symlinkSync(agentStorage, path.join(output, "state", "agents"), "dir");
 }
-if (values["agent-db-fixture"] && !resumeOwnerSwitch) {
+if (values["agent-db-fixture"] && !resumeOwnerSwitch && !reuseFixture) {
   const destination = path.join(
     output,
     "state",
@@ -805,6 +782,8 @@ const owners = [
   "src/gateway/worker-environments/local-workspace-state.ts",
   "src/gateway/worker-environments/local-workspace-checkpoint.ts",
   "src/gateway/worker-environments/local-workspace-manifest-scan.ts",
+  "src/gateway/worker-environments/local-workspace-cas.ts",
+  "src/gateway/worker-environments/local-workspace-cas.kernel.ts",
   "src/gateway/worker-environments/local-workspace-fingerprints.ts",
   "src/gateway/worker-environments/workspace-actual-manifest.ts",
   "src/agents/worktrees/filesystem-native.ts",
@@ -818,6 +797,8 @@ const owners = [
   "src/gateway/control-ui-assistant-media-read.ts",
   "src/gateway/worker-environments/local-workspace-checkout.ts",
   "src/gateway/worker-environments/local-workspace-store.kernel.ts",
+  "src/gateway/worker-environments/local-workspace-store.ts",
+  "src/gateway/worker-environments/local-workspace-publication.ts",
   ...(!values.revision ? ["src/gateway/worker-environments/local-workspace-read.ts"] : []),
   "src/agents/worktrees/gc-artifacts.ts",
   "src/state/openclaw-state-lease-acquisition.ts",
@@ -842,6 +823,7 @@ const custodyDurationsMs: number[] = [];
 const containerCommands: string[] = [];
 const finalizations: Array<{
   changed: boolean;
+  changedFiles?: number;
   durationMs: number;
   commandDurationMs: number;
   processCpuMs: number;
@@ -888,15 +870,108 @@ type FingerprintMetrics = {
   contentReadBytes: number;
   fingerprintHitCount: number;
   fingerprintMissCount: number;
+  packedRecords: number;
+  hostIndexDiscoveryCount: number;
+  ignoreDiscoveryCount: number;
 };
 const fingerprintMetrics: FingerprintMetrics[] = [];
+const mutationObserver = values["mutation-segments"] ? observeLocalWorkspaceMutations() : undefined;
+const reconcileTraffic: Array<{
+  phase: string;
+  operation: string;
+  bytes: number;
+  action?: string;
+  fieldBytes?: Record<string, number>;
+  journalCounts?: Record<string, number>;
+}> = [];
+const reconcilePhases: Array<{ phase: string; durationMs: number }> = [];
+let reconcilePhase = "idle";
+let reconcilePhaseStarted = performance.now();
+const markReconcilePhase = (phase: string) => {
+  const now = performance.now();
+  reconcilePhases.push({ phase: reconcilePhase, durationMs: now - reconcilePhaseStarted });
+  reconcilePhase = phase;
+  reconcilePhaseStarted = now;
+};
 const leaseSources = new Map<string, { scope: string; stack: string; calls: number }>();
 Object.assign(globalThis, {
+  __mutationObserver: mutationObserver,
+  __reconcilePhase: markReconcilePhase,
+  __reconcileTraffic: (
+    operation: string,
+    input: { action?: { kind?: string }; mutation?: unknown },
+    bytes: number,
+    transferredPackBytes: number,
+  ) => {
+    if (operation.startsWith("localWorkspace.")) {
+      const mutation: unknown =
+        input.mutation instanceof Uint8Array
+          ? deserialize(
+              input.mutation[0] === 0x28 &&
+                input.mutation[1] === 0xb5 &&
+                input.mutation[2] === 0x2f &&
+                input.mutation[3] === 0xfd
+                ? zstdDecompressSync(input.mutation)
+                : inflateRawSync(input.mutation),
+            )
+          : input.mutation;
+      const patch = isRecord(mutation) ? (mutation.patch ?? mutation.row) : undefined;
+      const fieldBytes = isRecord(patch)
+        ? Object.fromEntries(
+            Object.entries(patch).map(([key, value]) => [
+              key,
+              typeof value === "string"
+                ? Buffer.byteLength(value)
+                : value instanceof Uint8Array
+                  ? value.byteLength
+                  : 0,
+            ]),
+          )
+        : undefined;
+      if (fieldBytes && transferredPackBytes) {
+        fieldBytes.journal_pack = transferredPackBytes;
+      }
+      const journal: unknown =
+        isRecord(patch) && typeof patch.journal_json === "string"
+          ? JSON.parse(patch.journal_json)
+          : undefined;
+      const journalCounts = isRecord(journal)
+        ? Object.fromEntries(
+            [
+              "baseEntries",
+              "appliedEntries",
+              "baseDirectories",
+              "appliedDirectories",
+              "baseTree",
+            ].map((key) => [
+              key,
+              Array.isArray(journal[key])
+                ? journal[key].length
+                : typeof journal[key] === "string"
+                  ? Buffer.byteLength(journal[key])
+                  : 0,
+            ]),
+          )
+        : undefined;
+      reconcileTraffic.push({
+        phase: reconcilePhase,
+        operation,
+        bytes: bytes + transferredPackBytes,
+        action: input.action?.kind,
+        fieldBytes,
+        journalCounts,
+      });
+    }
+  },
   __recordWorkspaceFingerprintMetrics: (metrics: FingerprintMetrics) =>
     fingerprintMetrics.push(metrics),
   __containerCommandMeasure: (command: string) => containerCommands.push(command),
   __nativeCommandFinished: nativeCommandFinished,
   __checkpointPhase: async (name: string, operation: () => Promise<unknown>) => {
+    if (name === "prepareWorkspacePatch" && checkpointInterruption === "stage") {
+      checkpointInterruption = undefined;
+      throw new Error("synthetic staged receipt interruption");
+    }
     const started = performance.now();
     const pausedAtStart = pauseBegan !== undefined;
     const cpu = process.cpuUsage();
@@ -906,7 +981,12 @@ Object.assign(globalThis, {
       nativeRemovals.add(completion);
     }
     try {
-      return await completion;
+      const result = await completion;
+      if (name === "prepareWorkspacePatch" && checkpointInterruption === "stop") {
+        checkpointInterruption = undefined;
+        checkpointCaller.abort(new DOMException("synthetic caller stop", "AbortError"));
+      }
+      return result;
     } finally {
       nativeRemovals.delete(completion);
       const used = process.cpuUsage(cpu);
@@ -971,9 +1051,75 @@ registerHooks({
   load(url, context, nextLoad) {
     const relative = url.startsWith("file:") ? path.relative(root, fileURLToPath(url)) : "";
     let code = source.get(relative);
+    if (values["filesystem-worker"] && relative === "src/agents/worktrees/filesystem-native.ts") {
+      assert(code);
+      const anchor = "return resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy);";
+      assert(code.includes(anchor));
+      code = code.replace(
+        anchor,
+        `return new URL(${JSON.stringify(values["filesystem-worker"])});`,
+      );
+    }
+    if (
+      values["mutation-segments"] &&
+      relative === "src/gateway/worker-environments/local-workspace-store.ts"
+    ) {
+      code = fs.readFileSync(path.join(root, relative), "utf8");
+      code = code.replace("const mutate = async (", "const mutateImpl = async (");
+      const anchor = 'const readManifest: LocalWorkspaceStore["manifest"]';
+      assert(code.includes(anchor));
+      code = code.replace(
+        anchor,
+        `const mutate = (...args) => globalThis.__mutationObserver.run(args[0].patch?.journal_pack?.byteLength ?? 0, () => mutateImpl(...args)); ${anchor}`,
+      );
+      code = code.replace(
+        "serializedBytes = serialized.byteLength;",
+        "serializedBytes = serialized.byteLength; globalThis.__mutationObserver.serialized(serialized.byteLength);",
+      );
+    }
+    if (values["mutation-segments"] && relative === "src/infra/sqlite-worker-broker-reply.ts") {
+      code = fs.readFileSync(path.join(root, relative), "utf8");
+      assert(code.includes("slot.worker.postMessage("));
+      code = code.replaceAll(
+        "slot.worker.postMessage(",
+        "globalThis.__mutationObserver.postMessage(slot.worker, ",
+      );
+    }
+    if (values["mutation-segments"] && relative === "src/infra/sqlite-worker-client.ts") {
+      code = fs.readFileSync(path.join(root, relative), "utf8");
+      const anchor = "payload = v8.serialize({ type: commandType, input: command.input });";
+      assert(code.includes(anchor));
+      code = code.replace(
+        anchor,
+        anchor + " globalThis.__mutationObserver.serialized(payload.byteLength);",
+      );
+    }
+    if (values["reconcile-traffic"] && relative === "src/infra/sqlite-worker-client.ts") {
+      code ??= fs.readFileSync(path.join(root, relative), "utf8");
+      const anchor = "payload = v8.serialize({ type: commandType, input: command.input });";
+      assert(code.includes(anchor));
+      code = code.replace(
+        anchor,
+        anchor +
+          "\nglobalThis.__reconcileTraffic(commandType, command.input, payload.byteLength, options.transferredInput?.journalPack?.byteLength ?? 0);",
+      );
+    }
+    if (
+      (values["reconcile-traffic"] || values["reconcile-profile"]) &&
+      relative === "src/gateway/worker-environments/local-workspace-projection-operation.ts"
+    ) {
+      code = fs.readFileSync(path.join(root, relative), "utf8");
+      code = code.replaceAll(
+        /options\.onPhase\?\.\(([^;]+)\);/g,
+        "globalThis.__reconcilePhase($1); $&",
+      );
+    }
     const phaseFunctions: Record<string, string[]> = {
       "src/agents/worktrees/filesystem-native.ts": ["read", "write"],
-      "src/gateway/worker-environments/workspace-manifest-worker.ts": ["computeWorkspaceManifest"],
+      "src/gateway/worker-environments/workspace-manifest-worker.ts": [
+        "computeWorkspaceManifest",
+        "prepareWorkspacePatch",
+      ],
       "src/gateway/worker-environments/workspace-result-staging.ts": [
         "stageWorkerWorkspaceResult",
         "withStagedWorkerWorkspaceManifest",
@@ -1038,7 +1184,7 @@ ${anchor}
       );
     }
     if (relative === "src/gateway/worker-environments/local-workspace-store.ts") {
-      code = fs.readFileSync(path.join(root, relative), "utf8");
+      code ??= fs.readFileSync(path.join(root, relative), "utf8");
       const anchor =
         'const readManifest: LocalWorkspaceStore["manifest"] = async (previous, action) => {';
       assert(code.includes(anchor));
@@ -1087,8 +1233,8 @@ process.env = createGatewayBenchEnv(path.join(output, "home"), configPath, {
   startupTrace: false,
   caseEnv: {
     ...(dockerHost ? { DOCKER_HOST: dockerHost } : {}),
+    ...(nativeTurns ? { HOME: homedir() } : {}),
     OPENCLAW_STATE_DIR: path.join(output, "state"),
-    TMPDIR: path.join(output, "tmp"),
     OPENCLAW_SKIP_CHANNELS: "1",
     DEVELOPER_DIR: "/Applications/Xcode.app/Contents/Developer",
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -1148,7 +1294,7 @@ const git = (...args: string[]) =>
 if (reuseFixture && !resumeOwnerSwitch) {
   assert.equal(
     fs.readdirSync(repo).length - 1,
-    files,
+    files + (buildInputFiles ? 1 : 0),
     "Reused fixture must have the requested file count",
   );
 } else if (!resumeOwnerSwitch) {
@@ -1179,7 +1325,13 @@ if (reuseFixture && !resumeOwnerSwitch) {
       fs.writeFileSync(path.join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
     }
   }
-  // An exported repository may contain deliberately tracked ignored fixtures.
+  if (buildInputFiles) {
+    const inputs = path.join(repo, ".artifacts", "build-cache-inputs");
+    fs.mkdirSync(inputs, { recursive: true });
+    for (let index = 0; index < buildInputFiles; index++) {
+      fs.writeFileSync(path.join(inputs, `input-${index}.json`), `{"synthetic":${index}}\n`);
+    }
+  }
   git("add", ...(values["fixture-source"] ? ["--force"] : []), ".");
   if (values["source-dependent-install"]) {
     const input = git("ls-files", "src/").trim().split("\n")[0];
@@ -1197,8 +1349,6 @@ if (reuseFixture && !resumeOwnerSwitch) {
   }
   git("commit", "--quiet", "-m", "Synthetic workspace");
   if (values["fixture-source"]) {
-    // Compare checkout bytes after Git's committed attributes have normalized the import.
-    // Remove stat-clean imports too: checkout-index otherwise keeps their pre-filter bytes.
     for (const name of fs.readdirSync(repo).filter((entry) => entry !== ".git")) {
       fs.rmSync(path.join(repo, name), { recursive: true, force: true });
     }
@@ -1293,7 +1443,6 @@ const settleCheckpointCleanup = async () => {
   await withLocalWorkspaceStore({ ...owner, worktreeId: owner.worktree.id }, async () => {});
   await Promise.all(nativeRemovals);
   if (fs.statfsSync(output).type === 0x9123683e) {
-    // Native subvolume deletion defers extent retirement to kernel threads.
     const settlementSocket = values["settlement-socket"];
     if (settlementSocket) {
       await new Promise<void>((resolve, reject) => {
@@ -1358,8 +1507,6 @@ const checkpoint = () =>
 const { collectRetiredWorktreeArtifacts } =
   await import("../../src/agents/worktrees/gc-artifacts.js");
 const { WorktreeGcProgress } = await import("../../src/agents/worktrees/gc-progress.js");
-const { withWorktreeAllocationLease } = await import("../../src/agents/worktrees/allocation.js");
-// A populated default root with only registered checkouts is the recurring idle case.
 const maintained: LocalWorkspaceOwner["worktree"][] = [];
 if (values.mode === "maintenance") {
   const { insertRegistryWorktree } = await import("../../src/agents/worktrees/registry.js");
@@ -1422,14 +1569,19 @@ measurement: try {
     if (transcriptMiB) {
       const { seedTeamShapeSessions } = await import("./team-shape-sessions.ts");
       const database = agent.openOpenClawAgentDatabase({ agentId: "main" });
+      const sharedState = state.openOpenClawStateDatabase();
+      const { retainOpenClawStateDatabaseForIdle } =
+        await import("../../src/state/openclaw-state-db-cache.js");
+      const releaseState = retainOpenClawStateDatabaseForIdle(sharedState);
       const progress = setInterval(() => {
-        // Offline fixture writes use the existing owner to bound WAL growth, outside timing.
         database.walMaintenance.checkpoint();
         console.error(
           `Seeding synthetic transcript database: ${fs.statSync(database.path).size} bytes`,
         );
       }, 30_000);
       try {
+        await database.walMaintenance.stop();
+        await sharedState.walMaintenance.stop();
         await seedTeamShapeSessions({
           stateDir: process.env.OPENCLAW_STATE_DIR!,
           sessions: 10_000,
@@ -1440,6 +1592,7 @@ measurement: try {
         });
       } finally {
         clearInterval(progress);
+        releaseState();
       }
     }
     const db = agent.openOpenClawAgentDatabase({ agentId: "main" });
@@ -1465,7 +1618,7 @@ measurement: try {
     );
     await agent.closeOpenClawAgentDatabasesAsync();
   }
-  let runTurn: (() => Promise<void>) | undefined;
+  let runTurn: ((tools?: number) => Promise<void>) | undefined;
   if (turnLoop) {
     assert(workspace);
     const { bindLocalSandboxWorkspace } =
@@ -1490,6 +1643,7 @@ measurement: try {
           guestName,
           "--user",
           `${process.getuid()}:${process.getgid()}`,
+          "--userns=keep-id",
           "--network",
           "none",
           "--cap-drop",
@@ -1553,23 +1707,46 @@ measurement: try {
       lastUsedAtMs: 1,
     });
     let edit = 0;
-    runTurn = async () => {
+    runTurn = async (turnTools = toolsPerTurn) => {
       if (reconcile) {
+        if (values["reconcile-caller-stop"]) {
+          checkpointCaller = new AbortController();
+          turnProjection?.[Symbol.dispose]();
+          turnProjection = await prepareLocalSandboxWorkspace({
+            cfg: config,
+            agentId: owner.agentId,
+            sessionKey,
+            workspaceDir: canonical,
+            sandbox,
+            signal: checkpointCaller.signal,
+            assertCurrent: () => checkpointCaller.signal.throwIfAborted(),
+          });
+          assert(turnProjection);
+        }
         const commandBegan = performance.now();
-        const commandCpu = process.cpuUsage();
-        const commandAllocated = getHeapStatistics().total_allocated_bytes;
+        let commandCpu = process.cpuUsage();
+        let commandAllocated = getHeapStatistics().total_allocated_bytes;
         const seed = `synthetic reconcile ${++edit}`;
-        const writeRoot = reconcileTarget === "canonical" ? workspace! : canonical;
+        const beforeTree = values["reconcile-base-refresh"]
+          ? git("rev-parse", "HEAD").trim()
+          : undefined;
+        const writeRoot = values["reconcile-base-refresh"]
+          ? repo
+          : reconcileTarget === "canonical"
+            ? workspace!
+            : canonical;
         const writeFiles = `
           const fs = require("node:fs");
-          const [root, seed, count, bytes] = process.argv.slice(1);
+          const [root, seed, count, bytes, randomBytes] = process.argv.slice(1);
           for (let i = 1; i <= Number(count); i++) {
             fs.writeFileSync(root + "/file-" + i + ".txt",
-              (seed + " file-" + i + "\\n").padEnd(Number(bytes), "."));
+              Number(randomBytes)
+                ? require("node:crypto").createHash("shake256", { outputLength: Number(randomBytes) }).update(seed + " file-" + i).digest()
+                : (seed + " file-" + i + "\\n").padEnd(Number(bytes), "."));
           }
         `;
         assert(pauseBegan === undefined, "Fixture mutation must begin with the guest running");
-        if (nativeTurns && reconcileTarget === "canonical") {
+        if (nativeTurns && reconcileTarget === "canonical" && !values["reconcile-base-refresh"]) {
           execFileSync("podman", [
             "exec",
             turnRuntime,
@@ -1580,6 +1757,7 @@ measurement: try {
             seed,
             String(reconcileChangedFiles),
             String(fileBytes),
+            String(reconcileRandomBytes),
           ]);
         } else {
           execFileSync(process.execPath, [
@@ -1589,16 +1767,99 @@ measurement: try {
             seed,
             String(reconcileChangedFiles),
             String(fileBytes),
+            String(reconcileRandomBytes),
           ]);
+        }
+        if (values["reconcile-caller-stop"] || values["reconcile-pending-preparation"]) {
+          checkpointInterruption = "stage";
+          await assert.rejects(
+            projection.withLocalWorkspaceProjection(owner, (operations) =>
+              operations.synchronize("projection"),
+            ),
+            /synthetic staged receipt interruption/,
+          );
+          checkpointInterruption = values["reconcile-caller-stop"] ? "stop" : undefined;
+          commandCpu = process.cpuUsage();
+          commandAllocated = getHeapStatistics().total_allocated_bytes;
+        }
+        let refreshedCommit: string | undefined;
+        if (values["reconcile-base-refresh"]) {
+          git("add", "--update");
+          git("commit", "--quiet", "--allow-empty", "-m", seed);
+          refreshedCommit = git("rev-parse", "HEAD").trim();
+          commandCpu = process.cpuUsage();
+          commandAllocated = getHeapStatistics().total_allocated_bytes;
         }
         const began = performance.now();
         const beforePauses = pauseDurationsMs.length;
-        await projection.withLocalWorkspaceProjection(owner, (operations) =>
-          operations.synchronize(reconcileTarget),
-        );
+        const beforeTraffic = reconcileTraffic.length;
+        if (refreshedCommit) {
+          const nextCommit = refreshedCommit;
+          const { prepareWorkspaceBaseRefresh } =
+            await import("../../src/gateway/worker-environments/workspace-manifest-worker.js");
+          const { localWorkspaceBaseRefreshRef } =
+            await import("../../src/gateway/worker-environments/workspace-result-inventory.js");
+          const { workerWorkspaceResultStaging } =
+            await import("../../src/gateway/worker-environments/workspace-result-staging.js");
+          const temporaryRoot = fs.mkdtempSync(path.join(output, "refresh-"));
+          try {
+            await projection.withLocalWorkspaceProjection(owner, async (operations) => {
+              const baseline = await operations.baselineDocument();
+              const refreshed = await prepareWorkspaceBaseRefresh({
+                root: canonical,
+                beforeTree: beforeTree!,
+                afterTree: nextCommit,
+                temporaryRoot,
+                baseCommit: nextCommit,
+                baseRaw: baseline.rawManifest,
+                baseRef: baseline.manifestRef,
+                buildCacheInputs: await operations.buildCacheInputs(),
+                action: "refresh_base",
+              });
+              const stagedResultRef = localWorkspaceBaseRefreshRef(
+                createHash("sha256").update(randomUUID()).digest("hex"),
+              );
+              await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
+                root: canonical,
+                stagingRoot: path.join(temporaryRoot, "after"),
+                stagedResultRef,
+                baseManifestRef: baseline.manifestRef,
+                baseManifestRaw: baseline.rawManifest,
+                currentManifestRef: refreshed.manifestRef,
+                currentManifestRaw: refreshed.rawManifest,
+                buildCacheInputs: refreshed.buildCacheInputs,
+                assertCurrent: owner.assertCurrent,
+              });
+              await operations.applyBaseRefresh(stagedResultRef);
+            });
+          } finally {
+            fs.rmSync(temporaryRoot, { recursive: true, force: true });
+          }
+        } else if (values["reconcile-pending-preparation"]) {
+          await prepareWorkspace();
+          assert.equal(
+            reconcileTraffic.slice(beforeTraffic).filter((request) => request.journalCounts).length,
+            1,
+            "Pending preparation must apply its journal once",
+          );
+        } else if (values["reconcile-caller-stop"]) {
+          await turnProjection!.checkpoint();
+          assert(
+            checkpointCaller.signal.aborted,
+            "Caller must stop during projection patch preparation",
+          );
+        } else {
+          await projection.withLocalWorkspaceProjection(owner, (operations) =>
+            operations.synchronize(reconcileTarget),
+          );
+        }
         const ended = performance.now();
         const usedCpu = process.cpuUsage(commandCpu);
         const paused = pauseDurationsMs.slice(beforePauses);
+        assert(
+          !nativeTurns || paused.length > 0,
+          "Native reconcile must pause its registered guest",
+        );
         finalizations.push({
           changed: true,
           durationMs: ended - began,
@@ -1609,51 +1870,90 @@ measurement: try {
           pausedDurationMs: paused.reduce((sum, duration) => sum + duration, 0),
           maxPauseDurationMs: Math.max(0, ...paused),
         });
+        if (values["reconcile-caller-stop"] || values["reconcile-base-refresh"]) {
+          const nextStarted = performance.now();
+          const nextCpu = process.cpuUsage();
+          const nextAllocated = getHeapStatistics().total_allocated_bytes;
+          const nextPauses = pauseDurationsMs.length;
+          const nextTraffic = reconcileTraffic.length;
+          await prepareWorkspace();
+          const cpu = process.cpuUsage(nextCpu);
+          const journals = (start: number, end: number) =>
+            reconcileTraffic.slice(start, end).filter((request) => request.journalCounts).length;
+          if (values["reconcile-caller-stop"]) {
+            assert.equal(journals(beforeTraffic, nextTraffic), 1);
+          }
+          assert.equal(journals(nextTraffic, reconcileTraffic.length), 0);
+          followingPreparations.push({
+            durationMs: performance.now() - nextStarted,
+            processCpuMs: (cpu.user + cpu.system) / 1000,
+            allocatedBytes: getHeapStatistics().total_allocated_bytes - nextAllocated,
+            pausedDurationMs: pauseDurationsMs
+              .slice(nextPauses)
+              .reduce((sum, value) => sum + value, 0),
+            checkpointJournals: journals(beforeTraffic, nextTraffic),
+            preparationJournals: 0,
+          });
+        }
         assert(pauseBegan === undefined, "Reconciliation must resume the guest");
         for (let i = 1; i <= reconcileChangedFiles; i++) {
-          const expected = `${seed} file-${i}\n`.padEnd(fileBytes, ".");
+          const expected = reconcileRandomBytes
+            ? createHash("shake256", { outputLength: reconcileRandomBytes })
+                .update(`${seed} file-${i}`)
+                .digest()
+            : Buffer.from(`${seed} file-${i}\n`.padEnd(fileBytes, "."));
           for (const directory of [canonical, workspace!]) {
-            assert.equal(fs.readFileSync(path.join(directory, `file-${i}.txt`), "utf8"), expected);
+            assert.deepEqual(fs.readFileSync(path.join(directory, `file-${i}.txt`)), expected);
           }
         }
         if (nativeTurns) {
-          assert.equal(
-            execFileSync("podman", ["exec", turnRuntime, "cat", "/workspace/file-1.txt"], {
-              encoding: "utf8",
-            }),
-            `${seed} file-1\n`.padEnd(fileBytes, "."),
+          assert.deepEqual(
+            execFileSync("podman", ["exec", turnRuntime, "cat", "/workspace/file-1.txt"]),
+            fs.readFileSync(path.join(canonical, "file-1.txt")),
           );
         }
         return;
       }
-      for (let tool = 0; tool < 10; tool++) {
+      for (let tool = 0; tool < turnTools; tool++) {
         const commandBegan = performance.now();
         const commandCpu = process.cpuUsage();
         const commandAllocated = getHeapStatistics().total_allocated_bytes;
         const beforePauses = containerCommands.filter((command) => command === "pause").length;
         const spec = await backend.buildExecSpec({ command: "synthetic", env: {}, usePty: false });
-        const editedFile = Math.floor((files * (tool === 4 ? 1 : 2)) / 3);
-        const relative = `file-${editedFile}.txt`;
-        const content =
-          values["all-mutating"] || tool === 4 || tool === 9
-            ? `synthetic edit ${++edit}\n`
-            : undefined;
-        if (content) {
+        const changed = values["all-mutating"] || tool % 10 === 4 || tool % 10 === 9;
+        const changedFiles = changed
+          ? checkpointChangedFiles[edit % checkpointChangedFiles.length]!
+          : 0;
+        const seed = `${processInstance} synthetic edit ${++edit}`;
+        const content = (index: number) =>
+          createHash("shake256", { outputLength: Math.max(64, fileBytes) })
+            .update(`${seed} file-${index}`)
+            .digest();
+        if (changed) {
           assert(!fakePaused, "Guest command cannot write while frozen");
           if (nativeTurns) {
             execFileSync("podman", [
               "exec",
               turnRuntime,
-              "sh",
-              "-c",
-              'printf "%s" "$1" > "$2"',
-              "sh",
-              content,
-              `/workspace/${relative}`,
+              "node",
+              "-e",
+              `
+              const fs = require("node:fs"), crypto = require("node:crypto");
+              const [seed, count, bytes] = process.argv.slice(1);
+              for (let i = 1; i <= Number(count); i++) fs.writeFileSync("/workspace/file-" + i + ".txt",
+                crypto.createHash("shake256", { outputLength: Number(bytes) }).update(seed + " file-" + i).digest());
+            `,
+              seed,
+              String(changedFiles),
+              String(Math.max(64, fileBytes)),
             ]);
           } else {
-            fs.writeFileSync(path.join(workspace!, relative), content);
+            for (let i = 1; i <= changedFiles; i++) {
+              fs.writeFileSync(path.join(workspace!, `file-${i}.txt`), content(i));
+            }
           }
+        } else if (nativeTurns) {
+          execFileSync("podman", ["exec", turnRuntime, "cat", "/workspace/file-1.txt"]);
         }
         const began = performance.now();
         const beforePauseSamples = pauseDurationsMs.length;
@@ -1667,7 +1967,8 @@ measurement: try {
         const usedCpu = process.cpuUsage(commandCpu);
         const paused = pauseDurationsMs.slice(beforePauseSamples);
         finalizations.push({
-          changed: Boolean(content),
+          changed,
+          changedFiles,
           durationMs: finalizationEnded - began,
           commandDurationMs: finalizationEnded - commandBegan,
           processCpuMs: (usedCpu.user + usedCpu.system) / 1000,
@@ -1677,14 +1978,13 @@ measurement: try {
           maxPauseDurationMs: Math.max(0, ...paused),
         });
         assert(!fakePaused, "Finalization must resume the guest");
-        if (content) {
-          assert.equal(fs.readFileSync(path.join(canonical, relative), "utf8"), content);
+        for (let i = 1; i <= changedFiles; i++) {
+          const expected = content(i);
+          assert.deepEqual(fs.readFileSync(path.join(canonical, `file-${i}.txt`)), expected);
           if (nativeTurns) {
-            assert.equal(
-              execFileSync("podman", ["exec", turnRuntime, "cat", `/workspace/${relative}`], {
-                encoding: "utf8",
-              }),
-              content,
+            assert.deepEqual(
+              execFileSync("podman", ["exec", turnRuntime, "cat", `/workspace/file-${i}.txt`]),
+              expected,
               "The next guest read must see the completed command's saved bytes",
             );
           }
@@ -1804,8 +2104,9 @@ measurement: try {
       records: maintained,
       expiresBefore: 0,
       progress,
-      orphanFailures: new Map(),
-      withAllocationLease: (run) => withWorktreeAllocationLease({ env: process.env }, run),
+      orphanCleanup: { failures: new Map() },
+      reserveForSnapshots: false,
+      guard: {},
     });
     assert.equal(
       progress.result.outcome,
@@ -1837,7 +2138,7 @@ measurement: try {
       () => true,
     );
     try {
-      const captured = await authorityRuntime.captureGatewayOperatorRunAuthority({
+      const captured = await authorityRuntime.prepareGatewayOperatorRunAuthority({
         client: {
           connId: `synthetic-${++admissions}`,
           connect: {
@@ -1867,7 +2168,6 @@ measurement: try {
       sessionKey,
       workspaceDir: canonical,
       sandbox,
-      assertCurrent: authority?.assertCurrent,
       signal: authority?.signal,
     });
     assert(prepared, "Preparation must resolve the selected session-owned workspace");
@@ -1887,54 +2187,6 @@ measurement: try {
       captured?.release();
     }
   };
-  let sourceAuthorityProof: unknown;
-  if (values["source-authority"]) {
-    const original = await captureSource();
-    let revoked = false;
-    const errors: string[] = [];
-    const recordRevocation = (error: unknown) => {
-      const causes = collectNestedErrorCandidates(error);
-      errors.push(...causes.map(String));
-      return (
-        original.authority.signal?.aborted === true &&
-        causes.includes(original.authority.signal.reason)
-      );
-    };
-    try {
-      await assert.rejects(
-        withDiagnosticsTimelineObserver(
-          (name) => {
-            if (!revoked && name === "attempt.setup.sandbox.workspace_selection.reuse.reconcile") {
-              revoked = true;
-              deviceRuntime!.invalidateGatewayDeviceRevocation(
-                authorityContext,
-                "synthetic-source",
-                "operator",
-              );
-            }
-            return undefined;
-          },
-          () => prepareWithAuthority(original.authority),
-        ),
-        recordRevocation,
-      );
-      assert(revoked, "Revocation must occur inside real workspace reconciliation");
-      for (let attempt = 0; attempt < 3; attempt++) {
-        assert.throws(original.authority.assertCurrent, recordRevocation);
-        await prepareWorkspace();
-      }
-      sourceAuthorityProof = {
-        revokedDuring: "attempt.setup.sandbox.workspace_selection.reuse.reconcile",
-        staleAssertionsRejected: 3,
-        freshPreparationsCompleted: 3,
-        errors,
-        abortReason: String(original.authority.signal?.reason),
-        boundary: "real operator/source and sandbox preparation owners; no WS or model",
-      };
-    } finally {
-      original.release();
-    }
-  }
   const runOne = (i: number) =>
     turnLoop
       ? runTurn!()
@@ -2023,7 +2275,9 @@ measurement: try {
       const workerStartsBefore = workerStarts,
         workerExitsBefore = workerExits;
       const workerAllocationBefore =
-        values.instrument === "allocation" ? await sampleWorkerAllocation() : undefined;
+        values.instrument === "allocation" || fingerprintImport
+          ? await sampleWorkerAllocation()
+          : undefined;
       const gitOperations: Record<string, number> = {};
       const gitDiagnostics = channel("openclaw.git.operation");
       const observeGitOperation = (message: unknown) => {
@@ -2054,7 +2308,6 @@ measurement: try {
       const started = performance.now();
       const buildStarted = Promise.withResolvers<void>();
       let contenderStarted = false;
-      // Construct this continuation outside preparation's closure-bound authority.
       const contender =
         phase === (values["owner-switch"] ? "other-first" : "first") && createContender
           ? buildStarted.promise.then(createContender)
@@ -2291,7 +2544,6 @@ measurement: try {
       await measureTurn("guest-export");
       restoreCanonical(true);
       await measureTurn("host-import");
-      // No whole-tree validation or extra reconciliation may warm this next probe.
       await measureTurn("post-import-reuse");
       await measureTurn("post-import-steady");
     } else if (!values["fresh-only"]) {
@@ -2310,7 +2562,6 @@ measurement: try {
       await measureTurn("changed-200");
       await measureTurn("post-edit-200");
     }
-    // Validate every retained/changed byte after all timing; no full-content validation warms later turns.
     const fingerprint = createHash("sha256");
     for (const entry of [...new Set([...inventory, ...mutations.keys()])].toSorted()) {
       if (mutations.get(entry) === null) {
@@ -2511,7 +2762,6 @@ measurement: try {
               : fs.readFileSync(target);
             dependencyFiles++;
             dependencyBytes += content.length;
-            // pnpm's install/validation times are metadata, not dependency-tree content.
             if (entry === ".modules.yaml" || entry === ".pnpm-workspace-state-v1.json") {
               content = Buffer.from(
                 content
@@ -2543,7 +2793,6 @@ measurement: try {
     }
     const sourceFile = path.join(root, "checkpoint-source.json");
     if (reusableSerial) {
-      // Restore only this scenario's own edits through the real acceptance owner, after timing.
       if (!fingerprintImport) {
         restoreCanonical();
         await prepareWorkspace();
@@ -2573,6 +2822,7 @@ measurement: try {
         files: inventory.length,
         bytes: initialBytes,
         source: values["fixture-source"] ?? null,
+        filesystemWorker: values["filesystem-worker"] ?? null,
         agentDatabase: values["agent-db-fixture"] ?? null,
         siblingWorktrees,
         acceleration: values.acceleration,
@@ -2623,14 +2873,17 @@ measurement: try {
     );
     break measurement;
   }
-  await runOne(0);
+  if (nativeTurns && runTurn) {
+    await runTurn(10);
+  } else {
+    await runOne(0);
+  }
   if (nativeTurns) {
     await settleCheckpointCleanup();
   }
   if (fileReads) {
     await delay(5_000);
     await runOne(0);
-    // Drain the warmup pause interval before opening the measured heartbeat window.
     await nextGuestHeartbeat();
   }
   if (nativeTurns) {
@@ -2639,7 +2892,6 @@ measurement: try {
   if (gatewayMode) {
     const rpcDiagnostics = channel("openclaw.gateway.rpc");
     const observeHandler = (message: unknown) => {
-      // This native channel publishes the Gateway diagnostic owner's event contract.
       const event = message as Extract<DiagnosticEventInput, { type: "gateway.rpc" }>;
       if (
         event.phase === "handler" &&
@@ -2661,15 +2913,45 @@ measurement: try {
   custodyDurationsMs.length = 0;
   containerCommands.length = 0;
   finalizations.length = 0;
+  followingPreparations.length = 0;
   pauseDurationsMs.length = 0;
   checkpointPhases.length = 0;
+  fingerprintMetrics.length = 0;
+  reconcileTraffic.length = 0;
+  if (mutationObserver) {
+    mutationObserver.samples.length = 0;
+  }
+  reconcilePhases.length = 0;
+  reconcilePhase = "idle";
+  reconcilePhaseStarted = performance.now();
   leaseSources.clear();
   const { onInternalDiagnosticEvent, waitForDiagnosticEventsDrained } =
     await import("../../src/infra/diagnostic-events.js");
   await waitForDiagnosticEventsDrained();
   const leaseRequests: Record<string, number> = {};
+  const workspaceRequests: Array<{
+    requestClass: string;
+    durationMs?: number;
+    executionMs?: number;
+  }> = [];
   stopLeaseDiagnostics = onInternalDiagnosticEvent(
     (event) => {
+      if (
+        values["reconcile-traffic"] &&
+        event.type === "worker.request" &&
+        event.phase === "completed" &&
+        event.requestClass.startsWith("localWorkspace")
+      ) {
+        const timing = event.timing;
+        workspaceRequests.push({
+          requestClass: event.requestClass,
+          durationMs: event.durationMs,
+          executionMs:
+            timing?.executeStarted !== undefined && timing.executeFinished !== undefined
+              ? timing.executeFinished - timing.executeStarted
+              : undefined,
+        });
+      }
       if (
         event.type === "worker.request" &&
         event.phase === "completed" &&
@@ -2712,7 +2994,27 @@ measurement: try {
   });
   observer.observe({ entryTypes: ["gc"] });
   const nativeWorkerAllocationBefore =
-    nativeTurns && values.instrument === "allocation" ? await sampleWorkerAllocation() : undefined;
+    (nativeTurns || reconcile) && values.instrument === "allocation"
+      ? await sampleWorkerAllocation()
+      : undefined;
+  const stopReconcileProfiles = values["reconcile-profile"]
+    ? await startSerialWorkerProfiles(true)
+    : undefined;
+  const allocationTimeline: unknown[] = [];
+  let timelinePending = Promise.resolve();
+  const timelineStart = performance.now();
+  const timelineTimer = values["reconcile-profile"]
+    ? setInterval(() => {
+        timelinePending = timelinePending.then(async () => {
+          allocationTimeline.push({
+            elapsedMs: performance.now() - timelineStart,
+            phase: reconcilePhase,
+            main: getHeapStatistics(),
+            workers: await sampleWorkerAllocation(),
+          });
+        });
+      }, 1000)
+    : undefined;
   const nativeWorkerStartsBefore = workerStarts,
     nativeWorkerExitsBefore = workerExits;
   const readCgroupCpuUs = () => {
@@ -2751,6 +3053,7 @@ measurement: try {
   const spans: Record<string, { count: number; totalMs: number }> = {};
   const latencies: number[] = [];
   const allocatedBefore = getHeapStatistics().total_allocated_bytes;
+  const memoryBefore = process.memoryUsage();
   let resultHash: string | undefined;
   let semanticResultHash: string | undefined;
   let representativeResult: unknown;
@@ -2796,15 +3099,15 @@ measurement: try {
       }),
     );
   }
+  if (values["reconcile-traffic"]) {
+    markReconcilePhase("idle");
+  }
   const cleanupSettlementStarted = performance.now();
   if (nativeTurns) {
-    // Settle the instrumented native removals and deferred kernel cleanup after acceptance.
-    // Include their CPU without adding the tail to individual command latency.
     await settleCheckpointCleanup();
   }
   const cleanupSettlementMs = performance.now() - cleanupSettlementStarted;
   if (fileReads || nativeTurns) {
-    // Include the last operation's resumed heartbeat, not just intervals arriving mid-request.
     await nextGuestHeartbeat();
   }
   const allocatedBytes = getHeapStatistics().total_allocated_bytes - allocatedBefore;
@@ -2835,6 +3138,9 @@ measurement: try {
           workerExits - nativeWorkerExitsBefore,
         )
       : undefined;
+  clearInterval(timelineTimer);
+  await timelinePending;
+  const reconcileProfiles = await stopReconcileProfiles?.("reconcile");
   await waitForDiagnosticEventsDrained();
   stopLeaseDiagnostics();
   stopRpcDiagnostics();
@@ -2847,6 +3153,12 @@ measurement: try {
     fs.writeFileSync(
       path.join(output, `${values.report}.cpuprofile`),
       JSON.stringify(cpuProfile.profile),
+    );
+  }
+  if (profile && values["reconcile-profile"]) {
+    fs.writeFileSync(
+      path.join(output, `${values.report}.heapprofile`),
+      JSON.stringify(profile.profile),
     );
   }
   inspector?.disconnect();
@@ -2863,23 +3175,41 @@ measurement: try {
     return {
       count: ordered.length,
       median: percentile(0.5),
+      p90: percentile(0.9),
       p95: percentile(0.95),
       max: ordered.at(-1) ?? null,
     };
   };
+  if (mutationObserver && reconcileRandomBytes * reconcileChangedFiles >= 1024 * 1024) {
+    assert(mutationObserver.samples.length > 0, "Expected a measured oversized journal mutation");
+    assert(
+      mutationObserver.samples.every((sample) => sample.transferredBytes + sample.clonedBytes > 0),
+      "Expected worker transport byte accounting",
+    );
+  }
   const report = {
     mode: values.mode,
-    sourceAuthorityProof,
+    workspaceRequests: values["reconcile-traffic"] ? [...workspaceRequests] : undefined,
+    fingerprintMetrics: fingerprintImport ? [...fingerprintMetrics] : undefined,
+    reconcileTraffic: values["reconcile-traffic"] ? [...reconcileTraffic] : undefined,
+    mutationSamples: mutationObserver ? [...mutationObserver.samples] : undefined,
+    reconcilePhases: values["reconcile-traffic"] ? [...reconcilePhases] : undefined,
     operatorAdmissions: values["source-authority"] ? admissions : undefined,
     harnessSha256,
     turn: turnLoop
       ? {
-          tools: reconcile ? 1 : 10,
-          changed: reconcile ? 1 : values["all-mutating"] ? 10 : 2,
-          unchanged: reconcile || values["all-mutating"] ? 0 : 8,
-          ...(reconcile ? { reconcileTarget, reconcileChangedFiles } : {}),
+          tools: reconcile ? 1 : toolsPerTurn,
+          changed: reconcile ? 1 : values["all-mutating"] ? toolsPerTurn : toolsPerTurn / 5,
+          unchanged: reconcile || values["all-mutating"] ? 0 : (toolsPerTurn * 4) / 5,
+          ...(reconcile ? { reconcileTarget, reconcileChangedFiles, reconcileRandomBytes } : {}),
           pauses: containerCommands.filter((command) => command === "pause").length,
           unpauses: containerCommands.filter((command) => command === "unpause").length,
+          checkpointChangedFiles,
+          checkpointSeed: processInstance,
+          snapshotCaptures: checkpointPhases.filter(
+            (phase) => phase.name === "nativeWorktreeFilesystem:copy",
+          ).length,
+          frozenDurationMs: pauseDurationsMs.reduce((sum, duration) => sum + duration, 0),
           filesystemType: fs.statfsSync(output).type,
           engine: nativeTurns ? "native Podman" : "synthetic execContainer seam; no injected delay",
           pauseDurationsMs: [...pauseDurationsMs],
@@ -2920,6 +3250,7 @@ measurement: try {
           commandAccounting:
             "command execution plus awaited finalization; subsequent correctness read excluded; CPU and allocation exclude child processes",
           finalizations,
+          ...(followingPreparations.length ? { followingPreparations } : {}),
         }
       : undefined,
     guest:
@@ -2947,12 +3278,15 @@ measurement: try {
       ? "main-isolate V8 total allocated bytes, including background work; excludes workers"
       : "V8 total allocation counter unavailable; use separate sampled allocation pass",
     workerAllocation: nativeWorkerAllocation,
+    reconcileProfiles,
+    allocationTimeline: values["reconcile-profile"] ? allocationTimeline : undefined,
     reusedFixture: reuseFixture,
     revision: values.revision ?? "candidate",
     instrument: values.instrument,
     requests,
     burst,
     files,
+    buildInputFiles,
     fileBytes,
     transcriptMiB,
     separateAgentStorage: Boolean(values["agent-storage-dir"]),
@@ -3001,6 +3335,7 @@ measurement: try {
     sampledBytesPerRequest: sampledBytes === undefined ? null : sampledBytes / requests,
     sampledBytesPerSecond: sampledBytes === undefined ? null : (sampledBytes * 1000) / elapsedMs,
     eventLoopP99Ms: loop.percentile(99) / 1e6,
+    eventLoopMaxMs: loop.max / 1e6,
     eventLoopSamples: loop.count,
     requestLatenciesMs: latencies,
     requestP50Ms: latencies[Math.floor((latencies.length - 1) * 0.5)],
@@ -3015,6 +3350,7 @@ measurement: try {
     gcMs,
     gcByKind,
     gcMsPerMinute: (gcMs * 60_000) / elapsedMs,
+    memoryBefore,
     memory: process.memoryUsage(),
     resultHash,
     semanticResultHash,
@@ -3039,8 +3375,6 @@ measurement: try {
         (refreshed as { file?: { content?: string } }).file?.content,
         "fresh later guest write\n",
       );
-      // Freshness proof must not change the next arm's input. Reconcile the restored
-      // sentinel outside measurement, including when the read itself did not publish it.
       fs.writeFileSync(path.join(workspace, "file-0.txt"), initial);
       await projection.checkpointLocalWorkspace(owner);
       assert.equal(fs.readFileSync(path.join(canonical, "file-0.txt"), "utf8"), initial);
@@ -3098,7 +3432,6 @@ measurement: try {
     ).removeRegistryEntry("synthetic-turn");
   }
   if (guestName) {
-    // Only the named task fixture is stopped, including if an interrupted read left it paused.
     const engine = nativeTurns ? "podman" : "docker";
     spawnSync(engine, ["unpause", guestName], { stdio: "ignore" });
     execFileSync(engine, ["rm", "--force", guestName], { stdio: ["ignore", "ignore", "inherit"] });

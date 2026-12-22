@@ -1,6 +1,3 @@
-// Version negotiation (docs/versioning.md, "Choosing a version"): the Gateway advertises the
-// versions it accepts in its K_gw-signed snapshot, and clients only use a list that passed
-// assessFreshness, so Discovery can neither strip a version nor replay an older list.
 import { describe, expect, it } from "vitest";
 import { snapshotBody } from "./authority/state.js";
 import { generateEd25519Signer } from "./crypto.js";
@@ -42,8 +39,6 @@ describe("advertised versions in the snapshot", () => {
     const fresh = await assessFreshness({ snapshot }, ctx);
     expect(fresh.verdict).toMatchObject({ ok: true, fresh: true, protocols: body.protocols });
 
-    // Discovery edits the list (to add or drop a version): the K_gw signature no
-    // longer verifies, so no list reaches the client.
     const edited = {
       ...snapshot,
       body: { ...body, protocols: { statement: [1, 2], descriptor: [1] } },
@@ -53,7 +48,6 @@ describe("advertised versions in the snapshot", () => {
       code: "freshness_unavailable",
     });
 
-    // Replaying an older list fails freshness once a newer snapshot was seen.
     const newer = await signStatement(
       "MembershipSnapshot",
       { ...body, issued_at: WORLD_NOW + 60 },

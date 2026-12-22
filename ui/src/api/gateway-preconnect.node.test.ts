@@ -6,6 +6,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as remoteIngress from "../app/remote-ingress.ts";
 import * as nodes from "../lib/nodes/index.ts";
+import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { getLatestWebSocket, MockWebSocket, wsInstances } from "./gateway-socket.test-support.ts";
 import { GatewayBrowserClient } from "./gateway.ts";
@@ -67,12 +68,9 @@ it("opens without auth work and adopts the canonical owner once on the same sock
   expect(nodes.signDevicePayload).toHaveBeenCalledOnce();
   expect(onHello).not.toHaveBeenCalled();
   expect(onEvent).not.toHaveBeenCalled();
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   socket.emitMessage({ type: "event", event: "presence", payload: [], seq: 2 });
   expect(onHello).toHaveBeenCalledOnce();

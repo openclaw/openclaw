@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Condvar, Mutex};
@@ -337,21 +337,34 @@ pub(crate) fn validate_ssh_target(raw: &str) -> Result<(String, Option<u16>), St
     {
         return Err(invalid());
     }
-    let (host, port) = if let Some((host, raw_port)) = host_port.rsplit_once(':') {
-        if host.is_empty() || raw_port.is_empty() {
-            return Err(invalid());
-        }
-        let port = raw_port.parse::<u16>().map_err(|_| invalid())?;
-        if port == 0 {
-            return Err(invalid());
-        }
-        (host, Some(port))
-    } else {
+    let (host, raw_port) = if let Some(bracketed) = host_port.strip_prefix('[') {
+        let (host, suffix) = bracketed.split_once(']').ok_or_else(invalid)?;
+        host.parse::<Ipv6Addr>().map_err(|_| invalid())?;
+        let port = if suffix.is_empty() {
+            None
+        } else {
+            Some(suffix.strip_prefix(':').ok_or_else(invalid)?)
+        };
+        (host, port)
+    } else if host_port.matches(':').count() > 1 {
+        host_port.parse::<Ipv6Addr>().map_err(|_| invalid())?;
         (host_port, None)
+    } else {
+        host_port
+            .split_once(':')
+            .map_or((host_port, None), |(host, port)| (host, Some(port)))
     };
-    if host.starts_with('-') || host.starts_with(':') || host.ends_with(':') || host.contains('@') {
+    if host.is_empty() || host.starts_with('-') || host.contains(['[', ']', '@']) {
         return Err(invalid());
     }
+    let port = raw_port
+        .map(|port| {
+            port.parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)
+                .ok_or_else(invalid)
+        })
+        .transpose()?;
     let target = user.map_or_else(|| host.to_string(), |user| format!("{user}@{host}"));
     Ok((target, port))
 }
@@ -1113,7 +1126,7 @@ pub(crate) fn dashboard_url(gateway_url: &Url) -> Result<Url, String> {
         "http"
     };
     url.set_scheme(scheme)
-        .map_err(|_| "Could not construct Gateway dashboard URL.".to_string())?;
+        .map_err(|_| "Could not construct the Gateway URL.".to_string())?;
     Ok(url)
 }
 
@@ -1263,6 +1276,13 @@ mod tests {
             "operator@@studio",
             "operator@studio:0",
             "operator@studio:65536",
+            "operator@[2001:db8::beef",
+            "operator@2001:db8::beef]",
+            "operator@[studio]:22",
+            "operator@[2001:db8::beef]:",
+            "operator@[2001:db8::beef]:0",
+            "operator@[2001:db8::beef]:65536",
+            "operator@2001:db8::invalid",
             "operator@studio\n-oControlPath=bad",
         ] {
             assert!(

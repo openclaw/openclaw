@@ -13,6 +13,7 @@ import { expect } from "vitest";
 import {
   assertStableProviderPrefix,
   snapshotProviderPrefix,
+  omitResponsesReplayEnvelopes,
   type ProviderPrefixSnapshot,
 } from "../../scripts/e2e/lib/anthropic-cache/prefix-stability.mjs";
 import type { OpenClawConfig } from "../config/config.js";
@@ -54,8 +55,6 @@ const positiveInteger = (value: unknown, fallback: number) =>
   typeof value === "number" && Number.isFinite(value) ? Math.max(1, Math.trunc(value)) : fallback;
 
 function buildEmbeddedModelDefinition(model: LiveResolvedModel["model"]) {
-  // Live model discovery can return partial metadata; embedded runner tests need
-  // a complete config model definition.
   const { input: inputCandidate, reasoning } = model;
   const input: Array<"text" | "image"> =
     Array.isArray(inputCandidate) &&
@@ -109,7 +108,6 @@ export function buildEmbeddedRunnerConfig(
   params: LiveResolvedModel & {
     agentDir: string;
     cacheRetention: "none" | "short" | "long";
-    compactionModel?: string;
     modelAlias?: string;
     transport?: "sse" | "websocket";
   },
@@ -136,7 +134,6 @@ export function buildEmbeddedRunnerConfig(
       entries: { main: { agentDir: params.agentDir } },
       defaults: {
         models: { [modelKey]: modelConfig },
-        ...(params.compactionModel ? { compaction: { model: params.compactionModel } } : {}),
       },
     },
   };
@@ -252,21 +249,8 @@ export async function runEmbeddedReleasePrefixScenario(
             } else {
               effectiveInput = payload.input;
             }
-            effectivePayload = {
-              ...payload,
-              input: effectiveInput.map((item) => {
-                // Responses may omit provider item envelopes during replay; call IDs
-                // and function-call-output envelopes remain part of the input contract.
-                return isRecord(item) &&
-                  (item.type === "function_call" ||
-                    (item.type === "message" && item.role === "assistant"))
-                  ? omitWireFields(item, ["id", "status"])
-                  : item;
-              }),
-            };
+            effectivePayload = { ...payload, input: omitResponsesReplayEnvelopes(effectiveInput) };
           }
-          // Stored outputs have provider-owned object key order. Canonicalize the
-          // effective context only; the captured wire and every content byte stay intact.
           const prefix = snapshotProviderPrefix(api, JSON.parse(stableStringify(effectivePayload)));
           const atMs = Date.now();
           const previous = requests.at(-1);
@@ -297,8 +281,6 @@ export async function runEmbeddedReleasePrefixScenario(
         const response = await fetchModel(input, init);
         if (effectiveInput) {
           const inheritedInput = effectiveInput;
-          // The stored-response API appends the completed output before the next delta.
-          // Capture alongside the original stream without delaying its first event.
           const capture = (async () => {
             const reader = response.clone().body?.getReader();
             assert(reader, "provider response has an event stream");
@@ -316,8 +298,6 @@ export async function runEmbeddedReleasePrefixScenario(
                   assert(isRecord(event.response));
                   const completed = event.response;
                   assert(typeof completed.id === "string" && Array.isArray(completed.output));
-                  // Completion status and log probabilities are response envelopes,
-                  // not replay input. Keep every model-visible field in the inherited context.
                   const output = completed.output.map((item: unknown) => {
                     if (!isRecord(item)) {
                       return item;
@@ -342,7 +322,6 @@ export async function runEmbeddedReleasePrefixScenario(
               }
               assert.fail("provider stream ended before response.completed");
             } finally {
-              // Tee cancellation can await the transport branch; terminal capture must not.
               void reader.cancel().catch(() => {});
               reader.releaseLock();
             }
@@ -357,7 +336,6 @@ export async function runEmbeddedReleasePrefixScenario(
   });
   try {
     await withPluginCache(cache, async () => {
-      // Direct runner callers need the same hook activation owned by Gateway startup.
       await loadAndActivateRootPluginRegistry({ config, workspaceDir, throwOnLoadError: true });
       for (turn = 0; turn < 4; turn += 1) {
         const revision = turn < 2 ? "initial" : "updated";
@@ -366,7 +344,6 @@ export async function runEmbeddedReleasePrefixScenario(
           `${instructions}\n\n## Skills\nSynthetic skill ${revision}.\n## Temporal Context\nSynthetic day ${revision}.\n## Runtime\nSynthetic runtime ${revision}.\n`,
         );
         if (turn === 3) {
-          // Rehydrate the persisted prompt projection instead of retaining its warm cache.
           clearEmbeddedSessionPromptStates([sessionId]);
         }
         if (provider !== "openai" || turn === 3) {

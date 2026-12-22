@@ -10,14 +10,11 @@ type ImageResolution = {
 };
 type ImageDecision = {
   media: Map<number, MediaFact>;
-  /** Hashes of the sanitized images the model received, per media part. */
   hashes: Map<number | null, Set<string>>;
   includedCount: number;
   failedMediaCount: number;
 };
 
-// Only identities and hashes survive a request, never image bytes. Restarting the
-// Gateway or LRU eviction recomputes decisions once; disappearing sources can still miss cache.
 const MAX_IMAGE_DECISION_SESSIONS = 1_000;
 const sessions = new Map<string, Map<string, ImageDecision>>();
 
@@ -39,7 +36,6 @@ function imageHash(image: ImageContent): string {
   return sha256Hex(`${image.mimeType}\0${image.data}`);
 }
 
-/** Pin inclusion per session, user identity, and media part without transcript writes. */
 export async function resolvePromptImageDecisions(params: {
   sessionKey: string;
   message: UserMessage;
@@ -76,8 +72,6 @@ export async function resolvePromptImageDecisions(params: {
             : fact,
         )
       : params.media,
-    // Inline blocks can be resized again on every request, so pinned output
-    // hashes cannot filter these raw inputs. The comparison below owns replay.
     params.existingImages,
   );
   if (!previous) {
@@ -110,16 +104,12 @@ export async function resolvePromptImageDecisions(params: {
       imageFactIndexes.push(part);
     }
   });
-  // Once an included source is unavailable or changed, pin its omission too.
-  // Otherwise both context hydration and provider replay retry it on every call.
   const retainedParts = new Set(imageFactIndexes);
   for (const part of previous.hashes.keys()) {
     if (!retainedParts.has(part)) {
       previous.hashes.delete(part);
     }
   }
-  // Pinned omissions are already counted; only a previously included image that
-  // is now missing or changed is a new failure.
   return {
     images,
     imageFactIndexes,

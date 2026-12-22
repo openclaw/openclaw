@@ -40,10 +40,6 @@ afterEach(async () => {
   admission.resetGatewayWorkAdmission();
 });
 
-/**
- * Loads the skill-workshop plugin and starts its maintenance service on a Gateway scheduler
- * whose host timer the test fires, so `settle` returns once scheduled maintenance finished.
- */
 async function startWorkshopService(config: OpenClawConfig, { service = true } = {}) {
   const plugin = await activateWorkshopPluginForTest(config);
   const clock = createGatewaySchedulerClock(Date.now());
@@ -196,7 +192,6 @@ it("L6/Y1/Y2: Gateway usage protects read skills, and post-turn cleanup is daily
       ],
     });
     workshop = await startWorkshopService(config);
-    // Advancing only Date makes real on-disk ctime old too, without mocking fs.stat.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(now);
     setRuntimeConfigSnapshot(config);
@@ -208,7 +203,6 @@ it("L6/Y1/Y2: Gateway usage protects read skills, and post-turn cleanup is daily
       runId: "usage-contract",
       workspaceDir: state.workspaceDir,
       skillsSnapshot: snapshot,
-      loopDetection: { enabled: false },
     });
     const result = await read.execute("read-used", { path: path.join(root, "used", "SKILL.md") });
     expect(result.content).toContainEqual(
@@ -218,7 +212,6 @@ it("L6/Y1/Y2: Gateway usage protects read skills, and post-turn cleanup is daily
       }),
     );
     await nextTurn();
-    // Disposal must flush accepted usage before the RPC reads the database.
     await timers.skillUsageCleanup();
     expect(await dispatch(config, "skills.workshop.list", { agentId })).toMatchObject({
       mode: "auto",
@@ -342,7 +335,6 @@ it.each([
         getRuntimeConfig: () => config,
       });
     }
-    // An untracked process is not a Gateway: the plugin loads, but its service never starts.
     workshop = await startWorkshopService(config, { service: reason !== "untracked" });
     await awaitAgentEndSideEffects({
       event: { messages: [], success: true },
@@ -424,7 +416,6 @@ it("Y3: daily maintenance diets one oversized learned skill as a restorable cura
       (request, response) => {
         void readText(request).then((body) => {
           requests.push(body);
-          // The reviewer gets a clean audit; the rewrite call gets the plan.
           const text = body.includes("strict reviewer") ? '{"findings":[]}' : plan;
           writeOpenAiResponsesText(response, {
             text,

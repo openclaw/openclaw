@@ -13,9 +13,6 @@ import {
 } from "./gateway-request-scope.js";
 import { runOutsidePluginRuntimeGenerationRegistryScope } from "./generation-state.js";
 
-export { getPluginRuntimeGenerationRegistry } from "./generation-state.js";
-
-/** Carries one prepared plugin generation through all nested runtime lookups. */
 export function withPluginRuntimeGenerationScope<T>(
   generation: {
     metadataSnapshot: PluginMetadataSnapshot;
@@ -24,11 +21,9 @@ export function withPluginRuntimeGenerationScope<T>(
   run: () => T,
 ): T {
   const pluginRegistry = generation.pluginRegistry ?? createEmptyPluginRegistry();
-  const frame = createPluginMetadataSnapshotFrame(
-    generation.metadataSnapshot,
-    // The prepared generation already owns discovery and policy compatibility.
-    { trustConfigIdentity: true },
-  );
+  const frame = createPluginMetadataSnapshotFrame(generation.metadataSnapshot, {
+    trustConfigIdentity: true,
+  });
   return runWithPluginExecutionFrame(
     new PluginRuntimeExecutionFrame(
       frame,
@@ -43,7 +38,6 @@ export function withPluginRuntimeGenerationScope<T>(
   );
 }
 
-/** Re-admission drops the old generation while retaining the exact Gateway caller. */
 export function runOutsidePluginRuntimeGenerationScope<T>(run: () => T): T {
   return runOutsidePluginRuntimeGenerationRegistryScope(() =>
     runOutsidePluginMetadataSnapshotScope(() => runOutsidePluginRuntimeRegistryScope(run)),

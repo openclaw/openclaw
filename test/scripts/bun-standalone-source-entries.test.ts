@@ -5,14 +5,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { UserConfig } from "tsdown";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 import { createStandaloneSourceEntries } from "../../scripts/lib/bun-standalone-source-entries.mjs";
 import {
   createPluginNpmRuntimeBuildOptions,
   resolvePluginNpmRuntimeBuildPlan,
 } from "../../scripts/lib/plugin-npm-runtime-build.mts";
+import type { createStandaloneRuntimeProcessEntrypoints } from "../../src/infra/runtime-process-manifest.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeJsonFile } from "../helpers/temp-repo.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -26,6 +28,8 @@ function fixture() {
 }
 
 describe("standalone original-source entries", () => {
+  expectTypeOf<ReturnType<typeof createStandaloneRuntimeProcessEntrypoints>>().not.toBeAny();
+
   it("assigns package-owned worker wrappers to their isolated plugin build", () => {
     const loader = pathToFileURL(path.resolve("scripts/lib/bun-standalone-source-entries.mjs"));
     const env = { ...process.env };
@@ -56,11 +60,7 @@ console.log(JSON.stringify(["catalog-page", "session-history"].map((name) => {
 
   it("loads original JavaScript workers through the public manifest projection", () => {
     const { root } = fixture();
-    const write = (name: string, contents: string) => {
-      const filename = path.join(root, name);
-      fs.mkdirSync(path.dirname(filename), { recursive: true });
-      fs.writeFileSync(filename, contents);
-    };
+    const { write } = fixtureFiles(root);
     write("tsdown.config.ts", "export default [];\n");
     write("tsdown.ai.config.ts", "export default { entry: {} };\n");
     write(

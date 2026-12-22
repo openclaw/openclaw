@@ -1,9 +1,3 @@
-/**
- * Top-level `openclaw onboard` command entrypoint.
- *
- * It validates global setup flags, performs optional reset handling, and then
- * routes to interactive or non-interactive onboarding.
- */
 import path from "node:path";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -23,6 +17,7 @@ import { resolveProviderInstallCatalogEntries } from "../plugins/provider-instal
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveUserPath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
 import { withSetupMigrationTargetLock } from "../wizard/setup.migration-snapshot.js";
@@ -142,13 +137,15 @@ function validatePreflightOptions(opts: OnboardOptions, runtime: RuntimeEnv): bo
       return reject(remoteUrlError);
     }
   }
-  if (
-    opts.nonInteractive &&
-    (opts.flow === "import" || opts.importSource || opts.importSecrets) &&
-    !opts.importFrom?.trim()
-  ) {
+  if (opts.importSource?.trim() === "") {
+    return reject("Provide a source directory for --import-source or omit the flag.");
+  }
+  const requiresProvider =
+    opts.importFrom !== undefined ||
+    (opts.nonInteractive && (opts.flow === "import" || opts.importSource || opts.importSecrets));
+  if (requiresProvider && !opts.importFrom?.trim()) {
     return reject(
-      `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
+      `--import-from is required for migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
     );
   }
   return true;
@@ -164,7 +161,7 @@ async function validateResetAuthChoice(params: {
 }): Promise<boolean> {
   const reject = (message: string) => rejectOption(params.opts, params.runtime, message);
   const inferredAuthChoice =
-    params.opts.authChoice ||
+    params.opts.authChoice !== undefined ||
     params.opts.mode === "remote" ||
     (!params.opts.nonInteractive && !wantsClassicInteractiveSetup(params.opts))
       ? undefined
@@ -186,7 +183,7 @@ async function validateResetAuthChoice(params: {
     return true;
   }
   const authChoice = params.opts.authChoice ?? inferredAuthChoice?.choice;
-  if (!authChoice) {
+  if (authChoice === undefined) {
     return true;
   }
   const availableChoices = new Set(
@@ -420,16 +417,6 @@ async function validateResetAuthChoice(params: {
   return true;
 }
 
-/**
- * Interactive onboarding defaults to guided setup. Any explicit
- * setup flag beyond this allowlist keeps the classic wizard — those flags are
- * a public automation contract and guided setup does not honor them.
- * Most false booleans mean "not passed" because the command layer normalizes
- * them with Boolean(). False-valued explicit choices preserve undefined when
- * omitted, so daemon, Tailscale-reset, and custom-model input overrides are
- * special-cased. `--modern` never reaches this dispatch; the command layer
- * routes it through the inference-gated OpenClaw.
- */
 const GUIDED_SAFE_ONBOARD_KEYS = new Set([
   "workspace",
   "acceptRisk",
@@ -465,8 +452,6 @@ export async function setupWizardCommand(
     { env: process.env },
   );
   if (opts.nonInteractive && deprecated) {
-    // Non-interactive output must be deterministic; reject deprecated aliases
-    // instead of printing prompts or compatibility guidance mid-flow.
     rejectOption(opts, runtime, deprecated.nonInteractiveError);
     return;
   }
@@ -548,12 +533,10 @@ export async function setupWizardCommand(
   }
 
   if (normalizedOpts.nonInteractive && normalizedOpts.acceptRisk !== true) {
-    // Non-interactive setup can write credentials and daemon config without a
-    // prompt, so the operator must acknowledge the security docs explicitly.
     reject(
       [
         "Non-interactive setup requires explicit risk acknowledgement.",
-        "Read: https://docs.openclaw.ai/security",
+        "Read: https://docs.openclaw.ai/gateway/security",
         `Re-run with: ${formatCliCommand("openclaw onboard --non-interactive --accept-risk ...")}`,
       ].join("\n"),
     );
@@ -561,8 +544,6 @@ export async function setupWizardCommand(
   }
 
   if (!normalizedOpts.nonInteractive && !hasInteractiveOnboardingTty()) {
-    // Reset is destructive, so prove the selected interactive surface can run
-    // before reading or moving any operator state.
     reject(t("wizard.guided.ttyRequired"));
     return;
   }
@@ -573,22 +554,51 @@ export async function setupWizardCommand(
         "Windows detected - OpenClaw runs great on WSL2!",
         "Native Windows might be trickier.",
         "Quick setup: wsl --install (one command, one reboot)",
-        "Guide: https://docs.openclaw.ai/windows",
+        "Guide: https://docs.openclaw.ai/platforms/windows",
       ].join("\n"),
     );
   }
 
+  if (
+    normalizedOpts.nonInteractive &&
+    (normalizedOpts.mode ?? "local") === "local" &&
+    normalizedOpts.installDaemon === true &&
+    process.platform === "linux"
+  ) {
+    const { isSystemdUserServiceAvailable } = await import("../daemon/systemd.js");
+    if (!(await isSystemdUserServiceAvailable())) {
+      reject(
+        "Cannot install the Gateway service: systemd user services are unavailable. " +
+          "Rerun with --skip-daemon for setup without a background service, " +
+          "or retry from a working user-systemd session.",
+      );
+      return;
+    }
+  }
+
+  let foregroundGateway: Promise<void> | undefined;
   const runSetup = normalizedOpts.nonInteractive
     ? (await import("./onboard-non-interactive.js")).runNonInteractiveSetup
     : wantsClassicInteractiveSetup(normalizedOpts)
       ? (await import("./onboard-interactive.js")).runInteractiveSetup
-      : (await import("./onboard-guided.js")).runGuidedOnboarding;
+      : async (setupOpts: OnboardOptions, setupRuntime: RuntimeEnv) => {
+          const { runGuidedOnboarding } = await import("./onboard-guided.js");
+          const ready = createDeferredCore();
+          const guided = runGuidedOnboarding(setupOpts, setupRuntime, {
+            onForegroundGatewayReady: () => {
+              foregroundGateway = guided;
+              ready.resolve();
+              return setupFinished;
+            },
+          });
+          await Promise.race([guided, ready.promise]);
+        };
 
   const runSetupAfterOptionalReset = async () => {
     if (normalizedOpts.reset) {
       const [{ readConfigSnapshotBeforeEngineSelection }, { resolveDatabaseFamilyEngines }] =
         await Promise.all([
-          import("./config-preflight-snapshot.js"),
+          import("../config/io.factory.js"),
           import("../infra/database-engine/registry.js"),
         ]);
       const snapshot = await readConfigSnapshotBeforeEngineSelection(process.env, {
@@ -611,8 +621,6 @@ export async function setupWizardCommand(
         return;
       }
       const baseConfig = snapshot.sourceConfig ?? (snapshot.valid ? snapshot.config : {});
-      // Every reset scope removes the config file. Validate setup against the
-      // empty config and requested/default workspace that dispatch will see.
       const setupBaseConfig: OpenClawConfig = {};
       const setupWorkspaceDir = resolveUserPath(normalizedOpts.workspace ?? DEFAULT_WORKSPACE);
       const configuredWorkspace: unknown =
@@ -627,8 +635,6 @@ export async function setupWizardCommand(
         );
         return;
       }
-      // Non-full scopes never touch the workspace, so the fallback is only an
-      // inert handleReset argument when an invalid config contains bad data.
       const workspaceDir = resolveUserPath(
         typeof configuredWorkspace === "string" && configuredWorkspace.trim()
           ? configuredWorkspace
@@ -669,15 +675,20 @@ export async function setupWizardCommand(
         );
         return;
       }
-      // Reset is deliberately the final pre-dispatch step: no rejectable option
-      // checks may run after user state has moved to Trash.
       await handleReset(resetScope, workspaceDir, runtime);
-      // Reset retains SQLite state; select it from the fresh config before setup resumes.
       const { prepareCliDatabaseEngine } = await import("../cli/database-engine-selection.js");
       await prepareCliDatabaseEngine(["node", "openclaw", "onboard"]);
     }
 
     await runSetup(normalizedOpts, runtime);
   };
-  await withSetupMigrationTargetLock(resolveStateDir(), runSetupAfterOptionalReset);
+  const setupFinished: Promise<void> = withSetupMigrationTargetLock(
+    resolveStateDir(),
+    runSetupAfterOptionalReset,
+  );
+  try {
+    await setupFinished;
+  } finally {
+    await foregroundGateway;
+  }
 }

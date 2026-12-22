@@ -9,6 +9,9 @@ import {
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
+import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
@@ -33,13 +36,18 @@ import type { GatewayRequestContext } from "./types.js";
 export type GatewayAssistantInjection = {
   sessionKey: string;
   agentId?: string;
+  expectedTarget?: {
+    agentId: string;
+    storePath: string;
+    sessionId: string;
+    lifecycleRevision?: string;
+  };
   message: string;
-  /** Trusted in-process display content; never accepted from chat.inject wire params. */
   content?: Array<Record<string, unknown>>;
   label?: string;
   idempotencyKey?: string;
   humanMentions?: readonly HumanMention[];
-  /** Keep host-authored text as written instead of parsing model delivery directives. */
+  notificationHash?: string;
   literal?: true;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
 };
@@ -49,37 +57,10 @@ export type GatewayAssistantInjectionContext = Pick<
   "getRuntimeConfig" | "broadcast" | "nodeSendToSession"
 >;
 
-/** Append and publish one Gateway-authored assistant message in an existing session. */
 export async function injectGatewayAssistantMessage(
   context: GatewayAssistantInjectionContext,
   params: GatewayAssistantInjection,
   sessionMutationCommitGuard?: () => void,
-): Promise<Result<{ messageId: string; replayed?: true }, ErrorShape>> {
-  return await injectGatewayMessage(context, params, sessionMutationCommitGuard);
-}
-
-/** System notices share session custody, durable append and live projection with injections. */
-export async function injectGatewaySystemNotice(
-  context: GatewayAssistantInjectionContext,
-  params: Pick<
-    GatewayAssistantInjection,
-    "agentId" | "sessionKey" | "message" | "idempotencyKey"
-  > & { sourceTool: string },
-  sessionMutationCommitGuard: () => void,
-): Promise<Result<{ messageId: string; replayed?: true }, ErrorShape>> {
-  return await injectGatewayMessage(
-    context,
-    { ...params, literal: true },
-    sessionMutationCommitGuard,
-    { sourceTool: params.sourceTool },
-  );
-}
-
-async function injectGatewayMessage(
-  context: GatewayAssistantInjectionContext,
-  params: GatewayAssistantInjection,
-  sessionMutationCommitGuard?: () => void,
-  systemNotice?: { sourceTool: string },
 ): Promise<Result<{ messageId: string; replayed?: true }, ErrorShape>> {
   const rawSessionKey = params.sessionKey;
   const agentIdOverride = normalizeOptionalString(params.agentId);
@@ -93,6 +74,7 @@ async function injectGatewayMessage(
   const {
     agentId,
     storePath,
+    readSource,
     entry,
     canonicalKey: sessionKey,
   } = isIncognitoSessionKey(rawSessionKey)
@@ -119,6 +101,16 @@ async function injectGatewayMessage(
         throw error;
       });
   const sessionId = entry?.sessionId;
+  const expected = params.expectedTarget;
+  if (
+    expected &&
+    (agentId !== expected.agentId ||
+      !captureSessionEntryView(expected, ["sessionId", "lifecycleRevision"]).matches(entry) ||
+      !sameSessionTranscriptStorePath(readSource?.path ?? storePath, expected.storePath))
+  ) {
+    retained?.release();
+    return err(errorShape(ErrorCodes.INVALID_REQUEST, "session changed"));
+  }
   if (!sessionId || !storePath) {
     retained?.release();
     return err(errorShape(ErrorCodes.INVALID_REQUEST, "session not found"));
@@ -127,9 +119,11 @@ async function injectGatewayMessage(
   let appended: Awaited<ReturnType<typeof appendInjectedAssistantMessageToTranscript>>;
   try {
     const admission = await beginSessionEffect({
+      producer: "chat-inject",
       agentId,
       target: captureSessionTarget({
         storeScope: storePath,
+        physicalStorePath: readSource?.path,
         sessionKey,
         agentId,
         incarnation: sessionId,
@@ -139,13 +133,18 @@ async function injectGatewayMessage(
         sessionMutationCommitGuard?.();
         const current = retained?.readCurrent();
         if (retained && !current) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw new Error(formatSessionWorkStartChange(sessionKey, "session replaced or removed"));
         }
         const latestEntry = isIncognitoSessionKey(sessionKey)
           ? loadIncognitoGatewaySessionEntryReadOnly(rawSessionKey, sessionLoadOptions).entry
           : (current?.entry ?? entry);
         if (latestEntry?.sessionId !== sessionId) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw new Error(
+            formatSessionWorkStartChange(
+              sessionKey,
+              latestEntry ? "session replaced" : "session removed",
+            ),
+          );
         }
         const archivedError = resolveSessionWorkStartError(sessionKey, latestEntry);
         if (archivedError) {
@@ -161,11 +160,10 @@ async function injectGatewayMessage(
           message: params.message,
           content: params.content,
           label: params.label,
-          systemNotice,
           idempotencyKey: params.idempotencyKey,
           humanMentions: params.humanMentions,
+          notificationHash: params.notificationHash,
           ...(params.literal ? { literal: true as const } : {}),
-          // Authority can end while the write waits for its target or queue.
           ...(sessionMutationCommitGuard ? { assertCurrent: sessionMutationCommitGuard } : {}),
           onMessageCommitted: params.onMessageCommitted,
           sessionId,
@@ -186,12 +184,11 @@ async function injectGatewayMessage(
     return err(
       errorShape(
         ErrorCodes.UNAVAILABLE,
-        `failed to write transcript: ${appended.error ?? "unknown error"}`,
+        `failed to write chat history: ${appended.error ?? "unknown error"}`,
       ),
     );
   }
   if (appended.replayed) {
-    // The original append already published this message.
     return ok({ messageId: appended.messageId, replayed: true });
   }
 

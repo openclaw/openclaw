@@ -1,4 +1,7 @@
-// WebSocket auth messages format client-specific handshake failures without exposing secret material.
+import {
+  ConnectErrorDetailCodes,
+  resolveAuthConnectErrorDetailCode,
+} from "../../../../packages/gateway-protocol/src/connect-error-details.js";
 import {
   isGatewayCliClient,
   isOperatorUiClient,
@@ -12,7 +15,37 @@ export type AuthProvidedKind = "token" | "bootstrap-token" | "device-token" | "p
 const SETUP_CODE_REJECTED_MESSAGE =
   "unauthorized: setup code invalid, expired, revoked, or already used (create a new code; review `openclaw devices list`)";
 
-/** Formats a client-specific auth failure message without exposing secret values. */
+export function trustedProxyRejectionReasons(
+  reason: string | undefined,
+  requiredHeaders?: readonly string[],
+) {
+  if (
+    resolveAuthConnectErrorDetailCode(reason) ===
+    ConnectErrorDetailCodes.AUTH_IDENTITY_HEADER_REQUIRED
+  ) {
+    const client = "trusted_proxy_missing_header";
+    const header = requiredHeaders?.find(
+      (name) => `${client}_${name}` === reason && /^[!#$%&'*+.^_`|~\w-]+$/u.test(name),
+    );
+    return { client, log: header ? `${client}_${header}` : client };
+  }
+  switch (reason) {
+    case "trusted_proxy_config_missing":
+    case "trusted_proxy_no_proxies_configured":
+    case "trusted_proxy_no_request":
+    case "trusted_proxy_untrusted_source":
+    case "trusted_proxy_loopback_source":
+    case "trusted_proxy_local_interface_check_failed":
+    case "trusted_proxy_local_interface_source":
+    case "trusted_proxy_user_missing":
+    case "trusted_proxy_user_not_allowed":
+    case "trusted_proxy_origin_not_allowed":
+      return { client: reason, log: reason };
+    default:
+      return undefined;
+  }
+}
+
 export function formatGatewayAuthFailureMessage(params: {
   authMode: ResolvedGatewayAuth["mode"];
   authProvided: AuthProvidedKind;
@@ -27,11 +60,9 @@ export function formatGatewayAuthFailureMessage(params: {
   if (client?.mode === "node" && reason?.startsWith("trusted_proxy_missing_header_")) {
     return "gateway rejected this node: trusted-proxy identity-header authentication is required and no usable machine credential was accepted; run `openclaw doctor` on the Gateway";
   }
-  const uiHint = "open the dashboard URL and paste the token in Control UI settings";
+  const uiHint = "open the OpenClaw URL and paste the token in OpenClaw settings";
   const missingUiTokenHint =
-    "paste in Control UI settings or openclaw doctor --generate-gateway-token; restart";
-  // Local CLI clients share this gateway's config and have no gateway.remote
-  // block; pointing them at gateway.remote.* would be a dead end.
+    "run openclaw dashboard on the Gateway host for a one-time sign-in link";
   const tokenHint = isCli
     ? isLocalClient
       ? "use this gateway's gateway.auth.token or pair the device"
@@ -44,7 +75,7 @@ export function formatGatewayAuthFailureMessage(params: {
       ? "use this gateway's gateway.auth.password"
       : "set gateway.remote.password to match gateway.auth.password"
     : isControlUi || isWebchat
-      ? "enter the password in Control UI settings"
+      ? "enter the password in OpenClaw settings"
       : "provide gateway auth password";
   switch (reason) {
     case "token_missing":
@@ -78,6 +109,10 @@ export function formatGatewayAuthFailureMessage(params: {
       return "unauthorized: this device no longer has access to this claw (ask the owner to invite you again)";
     case PROXY_ATTRIBUTION_REQUIRED_REASON:
       return "unauthorized: proxy client attribution is required (configure gateway.trustedProxies narrowly and make the proxy overwrite or safely rebuild forwarded client headers)";
+    case "issuer-generation-stale":
+      return "The Gateway secret changed. Pair this browser again.";
+    case "legacy-browser-token":
+      return "This browser’s pairing is out of date. Pair this browser again.";
     case "device_token_mismatch":
       return "unauthorized: device token mismatch (rotate/reissue device token)";
     case "scope_mismatch":

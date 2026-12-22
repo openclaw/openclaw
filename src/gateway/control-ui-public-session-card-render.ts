@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
+import type { AgentConfig } from "../config/types.agents.js";
 import { escapeHtml } from "../shared/html-escape.js";
 
 export type PublicSessionCard = {
   title: string;
   quote?: string;
+  publicCard?: AgentConfig["publicCard"];
   agentName?: string;
   messageCount: number;
   status?: "Done" | "Running" | "Failed";
@@ -34,8 +36,6 @@ const COLORS = {
 
 type CardFont = { family: string; path: string; measure: (text: string, size: number) => number };
 
-// These are fixed, bundled TrueType faces. Use their cmap/hmtx advances for
-// wrapping so neither the host's installed fonts nor a browser changes layout.
 function readFont(url: URL, family: string): CardFont {
   const data = readFileSync(url);
   const tables = new Map<string, number>();
@@ -226,61 +226,6 @@ function pill(label: string, x: number, y: number, color: string, icon = ""): st
   return `<rect x="${x}" y="${y}" width="${width}" height="40" rx="20" fill="${color}" fill-opacity=".12" stroke="${color}" stroke-opacity=".3"/>${icon}${textLine(label, x + 16 + (icon ? 28 : 0), y + 27, regular, 20, { color })}`;
 }
 
-function headline(card: PublicSessionCard): string {
-  const { regular, bold, serif } = cardFonts();
-  const quote = cappedText(card.quote ?? "", 500);
-  const title = cappedText(card.title, 280);
-  const host = cappedText(card.host, 120);
-  const hostLine = lines(host, regular, 19, 350, 1)[0] ?? "";
-  const status = card.status;
-  let svg = `${mark(68, 57)}${textLine("OpenClaw · Public session", 114, 81, regular, 22, { color: COLORS.muted })}`;
-  if (status) {
-    const color =
-      status === "Done" ? COLORS.green : status === "Failed" ? COLORS.red : COLORS.muted;
-    svg += pill(status, 1132 - regular.measure(status, 20) - 32, 53, color);
-  }
-  const titleY = quote ? 171 : 213;
-  const titleLines = lines(title, bold, 56, 1064, 3);
-  svg += titleLines
-    .map((line, index) => textLine(line, 68, titleY + index * 65, bold, 56, { bold: true }))
-    .join("");
-  if (quote) {
-    const quoteY = titleY + (titleLines.length - 1) * 65 + 40;
-    const quoteLines = lines(quote, serif, 29, 1015, 3);
-    svg += `<rect x="69" y="${quoteY}" width="4" height="${quoteLines.length * 36 + 4}" rx="2" fill="${COLORS.red}"/>`;
-    svg += quoteLines
-      .map((line, index) =>
-        textLine(line, 94, quoteY + 26 + index * 36, serif, 29, { color: COLORS.muted }),
-      )
-      .join("");
-  }
-  svg += `<path d="M68 516H1132" stroke="${COLORS.line}"/>`;
-  const agent = cappedText(card.agentName ?? "", 100);
-  let footerX = 68;
-  if (agent) {
-    svg += `<circle cx="88" cy="559" r="20" fill="${COLORS.red}" fill-opacity=".16"/>`;
-    svg += textLine(Array.from(agent)[0]?.toLocaleUpperCase("en-US") ?? "", 88, 566, bold, 21, {
-      bold: true,
-      anchor: "middle",
-      color: COLORS.red,
-    });
-    footerX = 121;
-  }
-  const footer = [
-    agent,
-    cappedText(card.repoSlug ?? "", 120),
-    `${integer(card.messageCount)} messages`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const footerWidth = 1132 - footerX - (hostLine ? regular.measure(hostLine, 19) + 36 : 0);
-  svg += textBlock(footer, footerX, 566, regular, 20, footerWidth, 1, 24, { color: COLORS.muted });
-  if (hostLine) {
-    svg += textLine(hostLine, 1132, 566, regular, 19, { anchor: "end", color: COLORS.muted });
-  }
-  return svg;
-}
-
 function receipt(
   card: PublicSessionCard,
   worktree: NonNullable<PublicSessionCard["worktree"]>,
@@ -348,6 +293,125 @@ function receipt(
   return svg;
 }
 
+function cardForeground(background: string): string {
+  const linear = (start: number) => {
+    const value = Number.parseInt(background.slice(start, start + 2), 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+  return luminance > 0.179 ? "#000000" : "#ffffff";
+}
+
+function publicImage(source?: string): string | undefined {
+  if (!source) {
+    return undefined;
+  }
+  const uri = escapeHtml(source);
+  const sample = new Resvg(
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64"><image width="64" height="64" xlink:href="${uri}"/></svg>`,
+    { font: { loadSystemFonts: false } },
+  ).render();
+  return sample.pixels.some((byte) => byte !== 0) ? uri : undefined;
+}
+
+function headlineBackground(background?: string): string {
+  if (background) {
+    return `<rect width="1200" height="630" fill="${escapeHtml(background)}"/>`;
+  }
+  return [
+    "<defs>",
+    '<radialGradient id="coral"><stop stop-color="#ad3922" stop-opacity=".33"/><stop offset="1" stop-color="#a8341e" stop-opacity="0"/></radialGradient>',
+    '<radialGradient id="mist"><stop stop-color="#e0ded5" stop-opacity=".18"/><stop offset="1" stop-color="#dfd6c9" stop-opacity="0"/></radialGradient>',
+    '<pattern id="texture" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(24)"><circle cx="3" cy="3" r="2" fill="#0c0d0d" opacity=".29"/></pattern>',
+    '</defs><rect width="1200" height="630" fill="#0c0d0d"/>',
+    '<ellipse cx="997" cy="131" rx="505" ry="191" fill="url(#coral)"/>',
+    '<ellipse cx="807" cy="109" rx="520" ry="107" transform="rotate(-21 807 109)" fill="url(#mist)"/>',
+    '<rect width="1200" height="630" fill="url(#texture)"/>',
+  ].join("");
+}
+
+function headline(card: PublicSessionCard): string {
+  const { regular, bold } = cardFonts();
+  const background = card.publicCard?.backgroundColor;
+  const color = background ? cardForeground(background) : "#f1f1f2";
+  const muted = background ? color : "#c5c8cb";
+  const artwork = publicImage(card.publicCard?.artwork);
+  const name = cappedText(card.agentName ?? "", 100) || "OpenClaw · Public session";
+  const width = artwork ? 550 : 1072;
+  const title = cappedText(card.title, 280);
+  const quote = cappedText(card.quote ?? "", 500);
+  const x = artwork ? 64 : 600;
+  const alignment = artwork ? {} : { anchor: "middle" as const };
+  const titleWidth = artwork ? width : 800;
+  let size = artwork ? 86 : quote ? 92 : 108;
+  let rows = lines(title, bold, size, titleWidth, 3);
+  while (size > 56 && (rows.length > 2 || rows.join(" ") !== title)) {
+    size = Math.max(56, size - 4);
+    rows = lines(title, bold, size, titleWidth, 3);
+  }
+  const quoteFont = artwork ? cardFonts().serif : regular;
+  const quotes = lines(quote, quoteFont, 33, width, 3);
+  const leading = Math.round(size * 1.06);
+  const quoteHeight = quotes.length ? 72 + 39 * (quotes.length - 1) : 0;
+  const lastBaseline = Math.max(
+    Math.ceil(138 + size * 0.78 + (rows.length - 1) * leading),
+    Math.round(324 + (size * 0.67 + (rows.length - 1) * leading - quoteHeight) / 2),
+  );
+  const footer = [
+    `${integer(card.messageCount)} ${card.messageCount === 1 ? "message" : "messages"}`,
+    cappedText(card.repoSlug ?? "", 120),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const host = lines(cappedText(card.host, 120), regular, 24, artwork ? width : 350, 1)[0] ?? "";
+  const footerWidth = artwork ? width : width - regular.measure(host, 24) - 36;
+  let svg = headlineBackground(background);
+  if (artwork) {
+    svg += `<image x="632" y="122" width="568" height="508" preserveAspectRatio="xMaxYMax meet" xlink:href="${artwork}"/>`;
+  }
+  svg += textBlock(name, 64, 97, bold, 39, 860, 1, 42, { color, bold: true });
+  if (card.status) {
+    const dot = background
+      ? color
+      : card.status === "Done"
+        ? "#81d8ae"
+        : card.status === "Failed"
+          ? "#ff795e"
+          : "#9ccfff";
+    svg += `<circle cx="${1114 - regular.measure(card.status, 32)}" cy="84" r="6" fill="${dot}"/>`;
+    svg += textLine(card.status, 1136, 94, regular, 32, { color, anchor: "end" });
+  }
+  svg += rows
+    .map((line, i) =>
+      textLine(line, x, lastBaseline - (rows.length - 1 - i) * leading, bold, size, {
+        ...alignment,
+        color,
+        bold: true,
+      }),
+    )
+    .join(" ");
+  svg += quotes
+    .map((line, i) =>
+      textLine(line, x, lastBaseline + 72 + i * 39, quoteFont, 33, { ...alignment, color: muted }),
+    )
+    .join(" ");
+  svg += textLine(
+    regular.measure(footer, 24) > footerWidth
+      ? ellipsize(footer, regular, 24, footerWidth)
+      : footer,
+    64,
+    artwork ? 546 : 575,
+    regular,
+    24,
+    { color: muted },
+  );
+  svg += textLine(host, artwork ? 64 : 1136, artwork ? 581 : 575, regular, 24, {
+    color: muted,
+    anchor: artwork ? undefined : "end",
+  });
+  return svg;
+}
+
 function renderPublicSessionCardSvg(card: PublicSessionCard): string {
   const worktree = card.worktree;
   const hasChanges =
@@ -355,10 +419,10 @@ function renderPublicSessionCardSvg(card: PublicSessionCard): string {
     [worktree.additions, worktree.deletions, worktree.files].some(
       (value) => value !== undefined && value > 0,
     );
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630"><rect width="1200" height="630" fill="${COLORS.background}"/><g font-kerning="none">${hasChanges ? receipt(card, worktree) : headline(card)}</g></svg>`;
+  const content = hasChanges ? receipt(card, worktree) : headline(card);
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="630" viewBox="0 0 1200 630"><rect width="1200" height="630" fill="${COLORS.background}"/><g font-kerning="none">${content}</g></svg>`;
 }
 
-/** Called only by the card-rendering worker; font parsing and rasterization stay off the Gateway thread. */
 export function renderPublicSessionCardPng(card: PublicSessionCard): Buffer {
   const svg = renderPublicSessionCardSvg(card);
   return new Resvg(svg, {

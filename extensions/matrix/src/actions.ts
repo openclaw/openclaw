@@ -109,8 +109,6 @@ function describeMatrixMessageTool(
     const cursor =
       "Matrix read: pagination token from a previous read's nextBatch/prevBatch, not an event id;";
     schema.push({
-      // The shared before/after parameters keep read valid across channels; this
-      // contribution only adds Matrix cursor guidance for those parameters.
       actions: [],
       properties: {
         before: Type.Optional(
@@ -118,6 +116,12 @@ function describeMatrixMessageTool(
         ),
         after: Type.Optional(
           Type.String({ description: `${cursor} pages toward newer messages.` }),
+        ),
+        pageToken: Type.Optional(
+          Type.String({
+            description:
+              "Matrix read: pass a previous read's nextPageToken unchanged to page toward older messages; keep the same target and threadId. Do not combine with before/after.",
+          }),
         ),
       },
     });

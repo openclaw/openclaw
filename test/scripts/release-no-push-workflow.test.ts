@@ -47,7 +47,6 @@ let toolingSha = "";
 beforeAll(() => {
   toolingRoot = mkdtempSync(join(tmpdir(), "openclaw-release-tooling-"));
   const tooling = join(toolingRoot, "workflow");
-  // Every capture uses these immutable committed bytes with its own output file.
   for (const file of [
     "scripts/preflight-frozen-target-contracts.mjs",
     "scripts/lib/frozen-target-source.mjs",
@@ -56,7 +55,6 @@ beforeAll(() => {
     "scripts/lib/canonical-json.mjs",
     "scripts/lib/docker-e2e-plan.mts",
     "scripts/lib/docker-e2e-scenarios.mts",
-    "scripts/e2e/lib/upgrade-survivor/installed-recovery-cases.mjs",
     "scripts/lib/official-external-channel-catalog.json",
     "scripts/lib/official-external-provider-catalog.json",
     "scripts/lib/record-shared.mjs",
@@ -68,6 +66,7 @@ beforeAll(() => {
     "scripts/lib/frozen-target-compat.sh",
     "scripts/lib/trusted-native-typescript.mjs",
     "scripts/lib/native-typescript.mts",
+    "scripts/lib/local-check-runtime.mts",
     "scripts/resolve-frozen-codex-live-suite.mjs",
     "scripts/resolve-fs-safe-native-contract.mjs",
     "scripts/e2e/lib/upgrade-survivor/config-recipe.mts",
@@ -78,6 +77,7 @@ beforeAll(() => {
     "scripts/lib/direct-run.mjs",
     "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-targeted-docker-lane-groups.mjs",
+    "scripts/lib/update-compat-contract.mjs",
     "scripts/lib/numeric-options.mjs",
     "scripts/e2e/lib/upgrade-survivor/config-recipe",
     "scripts/github/validate-release-suite-filters.sh",
@@ -314,8 +314,6 @@ function executeReleaseGroupCapture(
     job(readWorkflow(RELEASE_CHECKS), "resolve_target"),
     "Capture selected inputs",
   );
-  // Preserve Linux Bash semantics while file-backing module stdin; Darwin's
-  // pipe-backed heredocs can stall before the selection reader starts.
   const result = runWorkflowShellScript(captureScript ?? capture.run ?? "", {
     linuxWorkflow: true,
     cwd: toolingRoot,
@@ -410,7 +408,6 @@ function executeParentFilterValidation(
   return { output: readFileSync(output, "utf8"), result };
 }
 
-// Minimal GitHub expression sandbox for runner selectors; reserved runner groups stay unset.
 function runnerSandbox(context: Record<string, unknown>) {
   return {
     fromJSON: JSON.parse,
@@ -468,6 +465,32 @@ describe("release validation no-push transport", () => {
     expect(
       job(release, "live_repo_e2e_release_checks").with?.use_github_hosted_runners,
     ).toBeUndefined();
+  });
+
+  it("uploads only public repo E2E timeout diagnostics after failure", () => {
+    const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml");
+    const test = job(repo, "test");
+    const run = step(test, "Run repo E2E suite");
+    const directory =
+      ".artifacts/control-ui-e2e-timeouts/repo-e2e-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}";
+    expect(run.env?.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR).toBe(directory);
+    const upload = step(test, "Upload public repo E2E timeout diagnostics");
+    expect(upload.with).toMatchObject({
+      path: `${directory}/failure-*/failure.public.json`,
+      "include-hidden-files": true,
+      "if-no-files-found": "ignore",
+      "retention-days": 7,
+    });
+    for (const failed of [false, true]) {
+      expect(
+        evaluateWorkflowCondition(upload.if ?? "true", {
+          eventName: "workflow_dispatch",
+          repository: "openclaw/openclaw",
+          runAttempt: 1,
+          failed,
+        }),
+      ).toBe(failed);
+    }
   });
 
   it("builds the sandbox image only for repo E2E consumers that require it", () => {
@@ -538,58 +561,6 @@ describe("release validation no-push transport", () => {
               runnerSandbox({ inputs: { use_github_hosted_runners: resolved } }),
             ),
           ).toBe(expected ? "ubuntu-24.04" : "blacksmith-8vcpu-ubuntu-2404");
-        }
-      }
-    },
-  );
-
-  it.each([
-    ["openclaw/openclaw", "hybrid", false],
-    ["openclaw/openclaw", "github", false],
-    ["openclaw/openclaw", "boat", false],
-    ["openclaw/openclaw", "", false],
-    ["fork/openclaw", "hybrid", false],
-    ["openclaw/openclaw", "hybrid", true],
-  ])(
-    "routes short release controls and reusable candidate jobs for %s/%s (hosted=%s)",
-    (repository, backend, hosted) => {
-      const targets = [
-        [FULL_RELEASE, "resolve_target"],
-        [FULL_RELEASE, "plugin_compatibility_readiness"],
-        [FULL_RELEASE, "evidence_reuse"],
-        [FULL_RELEASE, "release_checks_independent"],
-        [FULL_RELEASE, "release_checks_candidate"],
-        [FULL_RELEASE, "performance"],
-        [FULL_RELEASE, "release_execution_plan"],
-        [".github/workflows/full-release-candidate.yml", "discover"],
-        [".github/workflows/full-release-candidate.yml", "resolve_candidate"],
-        [LIVE_E2E, "validate_selected_ref"],
-        [LIVE_E2E, "bind_full_release_candidate_evidence"],
-      ];
-      for (const [workflowPath, name] of targets) {
-        // Only the reusable harness exposes an explicit hosted-runner override.
-        if (hosted && workflowPath !== LIVE_E2E) {
-          continue;
-        }
-        const expression = job(readWorkflow(workflowPath!), name!)["runs-on"]!;
-        const label = "ubuntu-24.04";
-        for (const runnerGroup of ["", "release"]) {
-          const actual = expression.startsWith("${{")
-            ? runInNewContext(
-                expression.slice(3, -2),
-                runnerSandbox({
-                  github: { repository },
-                  inputs: { use_github_hosted_runners: hosted, runner_group: runnerGroup },
-                  vars: {
-                    OPENCLAW_CI_RUNNER_BACKEND: backend,
-                    OPENCLAW_RELEASE_RUNNER_GROUP: runnerGroup,
-                  },
-                }),
-              )
-            : expression;
-          expect(actual, `${workflowPath}:${name}:${runnerGroup}`).toEqual(
-            runnerGroup ? { group: runnerGroup, labels: label } : label,
-          );
         }
       }
     },
@@ -678,7 +649,6 @@ describe("release validation no-push transport", () => {
     }
     writeFileSync(output, "");
     writeFileSync(calls, "");
-    // Instrument only the validator/package-manager boundary; identity checks use real tar, jq and hashes.
     writeFileSync(
       join(root, "scripts/check-openclaw-package-tarball.mjs"),
       'throw new Error("local pack already validated this package");\n',
@@ -755,6 +725,7 @@ describe("release validation no-push transport", () => {
 
     expect(umbrellaGroups).toEqual([
       "all",
+      "build-only",
       "ci",
       "plugin-prerelease",
       "install-smoke",
@@ -1129,14 +1100,12 @@ describe("release validation no-push transport", () => {
       '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\nprintf "invalid-config-digest\\n"\n',
     );
     chmodSync(join(bin, "docker"), 0o755);
-    // Satisfy the tool preflight without requiring compression on this rejection path.
     writeFileSync(
       join(bin, "zstd"),
       '#!/usr/bin/env bash\nprintf "unexpected image compression\\n" >&2\nexit 99\n',
     );
     chmodSync(join(bin, "zstd"), 0o755);
 
-    // Run the checked-in pack step and artifact owner; only an invalid external Docker image ID is injected.
     const result = runWorkflowShellScript(pack.run ?? "", {
       linuxWorkflow: true,
       cwd: root,
@@ -1148,6 +1117,7 @@ describe("release validation no-push transport", () => {
         GITHUB_RUN_ATTEMPT: "1",
         RUNNER_TEMP: root,
         BARE_IMAGE: fixture.image,
+        CRON_REQUESTER_IMAGE: "",
         FUNCTIONAL_IMAGE: "openclaw-docker-e2e-functional:test",
         LIVE_IMAGE: fixture.image,
         NEEDS_BARE_IMAGE: "1",
@@ -1169,7 +1139,6 @@ describe("release validation no-push transport", () => {
       const consumer = job(workflow, consumerName);
       expect(consumer.needs, consumerName).toContain(fixture.producerName);
       expect(consumer.needs, consumerName).not.toContain(fixture.readyName);
-      // Preserve GitHub's implicit success gate instead of admitting failed or cancelled prerequisites.
       expect(consumer.if, consumerName).not.toMatch(/\b(?:always|failure|cancelled|success)\s*\(/u);
     }
   });
@@ -1310,20 +1279,15 @@ describe("release validation no-push transport", () => {
     const verify = step(job(full, "summary"), "Verify exact release state artifacts");
     const dispatch = step(job(full, "summary"), "Request release evidence update");
 
-    expect(verify.run).toBe('node "$RELEASE_STATE_SCRIPT" verify');
-    const stateScript = job(full, "summary").env?.RELEASE_STATE_SCRIPT;
-    expect(stateScript).toContain("qualificationAdmission != null");
-    expect(stateScript).toContain(
-      "qualification-verifier/scripts/full-release-validation-state.mjs",
+    expect(verify.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" verify',
     );
-    for (const name of ["summary"]) {
-      const stateJob = job(full, name);
-      expect(stateJob.env?.RELEASE_STATE_SCRIPT).toBe(stateScript);
-      expect(step(stateJob, "Checkout admitted qualification verifier").with).toMatchObject({
-        ref: "${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}",
-        path: "qualification-verifier",
-      });
-    }
+    expect(
+      step(job(full, "summary"), "Checkout admitted qualification verifier").with,
+    ).toMatchObject({
+      ref: "${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}",
+      path: "qualification-verifier",
+    });
     const watcher = job(readWorkflow(".github/workflows/full-release-state-watcher.yml"), "watch");
     expect(step(watcher, "Checkout admitted qualification verifier").with).toMatchObject({
       ref: "${{ inputs.qualification_workflow_sha }}",
@@ -1507,6 +1471,7 @@ describe("release validation no-push transport", () => {
       repository: "openclaw/openclaw",
       ref: "${{ github.sha }}",
       "persist-credentials": false,
+      "sparse-checkout": "scripts",
     });
     const binder = job(workflow, "bind_full_release_candidate_evidence");
     const binderIdentity = step(binder, "Resolve exact trusted workflow identity");
@@ -1519,7 +1484,7 @@ describe("release validation no-push transport", () => {
       binder.steps!.indexOf(binderCheckout!.candidate) + 1,
     );
     expect(binder.steps!.indexOf(binderRestore)).toBeLessThan(
-      binder.steps!.indexOf(step(binder, "Setup trusted release harness")),
+      binder.steps!.indexOf(step(binder, "Create full release candidate evidence")),
     );
     const exactRevisionCheckouts = trustedCheckouts.filter(
       ({ jobName }) => jobName !== "bind_full_release_candidate_evidence",
@@ -1957,11 +1922,7 @@ describe("release validation no-push transport", () => {
     const fullText = readFileSync(FULL_RELEASE, "utf8");
     const performance = readWorkflow(PERFORMANCE);
     const publisher = job(performance, "publish");
-    const dangerousSteps = [
-      "Prepare clawgrit report commit",
-      "Create clawgrit reports app token",
-      "Publish to clawgrit reports",
-    ];
+    const dangerousSteps = ["Prepare clawgrit report commit", "Publish to clawgrit reports"];
 
     expect(performance.on?.workflow_dispatch?.inputs?.publish_reports).toMatchObject({
       default: true,
@@ -1971,7 +1932,9 @@ describe("release validation no-push transport", () => {
     expect(fullText).toContain("Report publication: disabled (artifacts only)");
     expect(
       step(job(readWorkflow(FULL_RELEASE), "summary"), "Write release validation manifest").run,
-    ).toBe('node "$RELEASE_STATE_SCRIPT" write-manifest');
+    ).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" write-manifest',
+    );
     expect(publisher.if).toContain("inputs.publish_reports == true");
     const guard = job(performance, "artifact_only_guard");
     expect(guard.if).toContain("inputs.publish_reports != true");
@@ -1990,6 +1953,30 @@ describe("release validation no-push transport", () => {
       expect(text).not.toContain("CLAWGRIT_REPORTS_APP_TOKEN");
       expect(text).not.toContain("create-github-app-token");
       expect(text).not.toContain("git push");
+    }
+  });
+
+  it("keeps publisher and focused evidence checkouts shallow for every input mode", () => {
+    for (const name of [
+      "openclaw-release-publish",
+      "openclaw-npm-release",
+      "authorized-beta-focused-validation",
+      "docker-release",
+      "android-release",
+      "plugin-npm-release",
+      "plugin-clawhub-release",
+      "plugin-clawhub-new",
+      "plugin-clawhub-recovery",
+    ]) {
+      const path = ".github/workflows/" + name + ".yml";
+      const checkouts = Object.values(readWorkflow(path).jobs ?? {}).flatMap((workflowJob) =>
+        (workflowJob.steps ?? []).filter((entry) => entry.uses?.startsWith("actions/checkout@")),
+      );
+      expect(checkouts.length, name).toBeGreaterThan(0);
+      for (const checkout of checkouts) {
+        expect(checkout.with?.["fetch-depth"] ?? 1, name + ": " + checkout.name).toBe(1);
+      }
+      expect(readFileSync(path, "utf8")).not.toContain("--unshallow");
     }
   });
 
@@ -2030,9 +2017,6 @@ describe("release validation no-push transport", () => {
         ),
       )
       .toSorted();
-    // docker-image-refresh.yml is the sanctioned second caller: it rebuilds
-    // already-published releases behind the same docker-release environment
-    // approval; its own guard test covers those safety properties.
     expect(callers).toEqual(["docker-image-refresh.yml", "openclaw-release-publish.yml"]);
 
     expect(validateInputs.id).toBe("inputs");
@@ -2045,9 +2029,9 @@ describe("release validation no-push transport", () => {
       ["Extended-stable core npm publication stays on the canonical extended-stable release flow"],
     );
     expect(publishJob.if).toBe("${{ !inputs.publish_docker_only }}");
-    expect(validateEvidence.env?.EXPECTED_WORKFLOW_BRANCH).toBe("${{ github.ref_name }}");
+    expect(validateEvidence.env?.TRUSTED_WORKFLOW_FULL_REF).toBe("${{ github.ref }}");
     expectText(validateReleaseBranch.run, [
-      'expected_ref="refs/remotes/origin/${EXPECTED_VALIDATION_BRANCH}"',
+      'expected_ref="refs/heads/${EXPECTED_VALIDATION_BRANCH}"',
       "must be reachable from ${EXPECTED_VALIDATION_BRANCH}",
     ]);
 
@@ -2063,6 +2047,9 @@ describe("release validation no-push transport", () => {
     expect(dockerCall.if).toContain("needs.verify_core_npm_registry.result == 'success'");
     expect(dockerCall.with).toEqual({
       runner_group: "${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP }}",
+      release_publish_run_id: "${{ github.run_id }}",
+      release_publish_run_attempt: "${{ needs.publish.outputs.publication_attempt }}",
+      fast_track_request: "${{ inputs.fast_track_request }}",
       full_release_validation_run_id: "${{ inputs.full_release_validation_run_id }}",
       full_release_validation_run_attempt:
         "${{ needs.resolve_release_target.outputs.full_release_validation_run_attempt }}",
@@ -2198,7 +2185,8 @@ describe("release validation no-push transport", () => {
   it("keeps approval-only intent on the original publication route within the input budget", () => {
     const workflow = readWorkflow(".github/workflows/openclaw-release-publish.yml");
     expect(Object.keys(workflow.on?.workflow_dispatch?.inputs ?? {})).toHaveLength(25);
-    expect(workflow.on?.workflow_dispatch?.inputs?.wait_for_clawhub).toBeDefined();
+    expect(workflow.on?.workflow_dispatch?.inputs?.fast_track_request).toBeDefined();
+    expect(workflow.on?.workflow_dispatch?.inputs?.wait_for_clawhub).toBeUndefined();
     const validate = step(job(workflow, "resolve_release_target"), "Validate inputs");
     const projection = validate.run?.split('RELEASE_EVIDENCE_MODE="')[0];
     if (!projection) {

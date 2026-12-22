@@ -2,7 +2,9 @@ import path from "node:path";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { registerOpenClawAgentDatabaseReadCandidateResource } from "../../state/openclaw-agent-db-resources.js";
 import type { SessionPhysicalDiskUsage } from "./disk-budget-files.js";
+import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
 
 const measurements = resolveGlobalSingleton<{
   pool: WorkerTaskPool<string, SessionPhysicalDiskUsage>;
@@ -20,9 +22,7 @@ const measurements = resolveGlobalSingleton<{
   () => drainSessionDiskBudgetWorkers(),
 );
 
-/** Join admitted scans before retiring workers; later measurements reuse the pool. */
 export function drainSessionDiskBudgetWorkers(): Promise<void> {
-  // A second teardown must join this rotation, not retire its successor worker.
   return (measurements.draining ??= Promise.resolve()
     .then(async () => {
       while (measurements.pending.size > 0) {
@@ -35,16 +35,39 @@ export function drainSessionDiskBudgetWorkers(): Promise<void> {
     }));
 }
 
-/** Measures physical session artifacts without running per-file synchronous work on the caller. */
 export async function measureSessionPhysicalDiskUsage(
   storePath: string,
 ): Promise<SessionPhysicalDiskUsage> {
-  // Capture the locator before queueing; only byte totals cross back to the caller.
-  const pending = measurements.pool.run(path.resolve(storePath), {});
-  measurements.pending.add(pending);
+  const releases: Array<() => void> = [];
+  let pending: Promise<SessionPhysicalDiskUsage> | undefined;
+  const close = async () => {
+    try {
+      await pending;
+    } catch {
+      await measurements.pool.retryFailedRetirements();
+    }
+    releases.splice(0).forEach((release) => release());
+  };
   try {
+    for (const candidate of captureSessionStoreReadCandidates(storePath)) {
+      for (const pathname of new Set([candidate.path, candidate.physicalPath])) {
+        releases.push(
+          registerOpenClawAgentDatabaseReadCandidateResource({
+            path: pathname,
+            scope: candidate.scope,
+            revoke: () => {},
+            close,
+          }),
+        );
+      }
+    }
+    pending = measurements.pool.run(path.resolve(storePath), {});
+    measurements.pending.add(pending);
     return await pending;
   } finally {
-    measurements.pending.delete(pending);
+    if (pending) {
+      measurements.pending.delete(pending);
+    }
+    await close();
   }
 }

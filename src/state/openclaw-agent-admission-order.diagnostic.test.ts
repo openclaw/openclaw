@@ -1,4 +1,3 @@
-// Synthetic canonical admission ordering and lifecycle proof; checks use real native SQLite.
 import { fork } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,14 +25,13 @@ import {
   runOpenClawAgentWriteTransaction,
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.js";
+import { stampAgentSchemaForTest } from "./openclaw-agent-db.test-support.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 
-// Most cases inspect one returned handle after the scoped operation, without
-// competing opens. Retention tests keep their work inside the actual owner.
 function openOpenClawAgentDatabaseAsync(
   options: Parameters<typeof openOpenClawAgentDatabase>[0],
   integrityCheck?: "full",
@@ -86,7 +84,6 @@ function seed(freshIdentity = false) {
   expect(database.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   const pathname = database.path;
   closeOpenClawAgentDatabasesForTest();
-  // Independent fixture writers revoke prior facts; scan-dependent cases request full verification.
   if (freshIdentity) {
     fs.copyFileSync(pathname, `${pathname}.replacement`);
     fs.renameSync(`${pathname}.replacement`, pathname);
@@ -202,23 +199,21 @@ describe("physical-open admission ordering", () => {
   });
 
   it.each(["agent-id", "role", "version"] as const)(
-    "rejects %s replacement before exposure, with version drift after physical checks",
+    "rejects %s replacement before exposure",
     (replacement) => {
-      const { options, pathname, writer } = seed(replacement !== "version");
-      // Ownership is immutable once admitted; reject incompatible replacement files on load.
+      const { options, pathname, writer } = seed(true);
       if (replacement === "agent-id") {
         writer.exec("UPDATE schema_meta SET agent_id='replacement' WHERE meta_key='primary'");
       } else if (replacement === "role") {
         writer.exec("UPDATE schema_meta SET role='global' WHERE meta_key='primary'");
+      } else {
+        writer.exec("PRAGMA user_version=9999;");
       }
-      const trace = tracePhysicalChecks(pathname, () => writer.exec("PRAGMA user_version=9999;"));
+      const trace = tracePhysicalChecks(pathname);
       expect(() => withFullIntegrity(() => openOpenClawAgentDatabase(options))).toThrow(
         /belongs to agent replacement|schema role global|schema version 9999/,
       );
-      expect(trace.didCommit()).toBe(replacement === "version");
-      if (replacement !== "version") {
-        expect(trace.events).toEqual([]);
-      }
+      expect(trace.events).toEqual([]);
       expect(
         writer.prepare("SELECT count(*) AS n FROM cache_entries WHERE scope='synthetic'").get(),
       ).toEqual({ n: 0 });
@@ -487,7 +482,7 @@ describe("asynchronous canonical admission", () => {
     }
   });
 
-  it("publishes a registered replacement database after full checks and before yielding", async () => {
+  it("publishes a registered replacement database without integrity checks before yielding", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-open-empty-"));
     roots.push(root);
     const options = { agentId: "synthetic-new", env: { OPENCLAW_STATE_DIR: root } };
@@ -503,7 +498,7 @@ describe("asynchronous canonical admission", () => {
     };
     const database = await opening;
     expect(beforeYield).toEqual({
-      checks: ["integrity-completed", "foreign-key-completed"],
+      checks: [],
       owner: { status: "owned", agentId: options.agentId },
     });
     expect(database.db.prepare("SELECT agent_id FROM schema_meta").get()).toEqual({
@@ -536,19 +531,19 @@ describe("asynchronous canonical admission", () => {
     writer.close();
     const check = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
     const database = await openOpenClawAgentDatabaseAsync(options);
-    expect(check).toHaveBeenCalledOnce();
+    expect(check).not.toHaveBeenCalled();
     expect(database.agentId).toBe(options.agentId);
     expect(ordinaryWrite(options)).toEqual({ n: 1 });
   });
 
-  it("checks an older schema before the unchanged doctor migration refusal", async () => {
+  it("refuses an older schema for doctor migration without an integrity scan", async () => {
     const { options, writer } = seed();
-    writer.exec("PRAGMA user_version=18; UPDATE schema_meta SET schema_version=18;");
+    stampAgentSchemaForTest(writer, options.agentId, 18);
     const check = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
     await expect(openOpenClawAgentDatabaseAsync(options)).rejects.toThrow(
       /uses schema version 18; stop active agents/,
     );
-    expect(check).toHaveBeenCalledOnce();
+    expect(check).not.toHaveBeenCalled();
     expect(writer.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
   });
 
@@ -567,25 +562,21 @@ describe("asynchronous canonical admission", () => {
   });
 
   it.each(["agent-id", "role", "version"] as const)(
-    "rejects %s replacement before async exposure, with version drift after Worker completion",
+    "rejects %s replacement before async exposure",
     async (replacement) => {
-      const { options, writer } = seed(replacement !== "version");
+      const { options, writer } = seed(true);
       if (replacement === "agent-id") {
         writer.exec("UPDATE schema_meta SET agent_id='replacement'");
       } else if (replacement === "role") {
         writer.exec("UPDATE schema_meta SET role='global'");
+      } else {
+        writer.exec("PRAGMA user_version=9999;");
       }
-      const check = integrityWorker.assertSqliteIntegrityInWorker;
-      const worker = vi
-        .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
-        .mockImplementation(async (...args) => {
-          await check(...args);
-          writer.exec("PRAGMA user_version=9999;");
-        });
+      const worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
       await expect(openOpenClawAgentDatabaseAsync(options, "full")).rejects.toThrow(
         /belongs to agent replacement|schema role global|schema version 9999/,
       );
-      expect(worker).toHaveBeenCalledTimes(replacement === "version" ? 1 : 0);
+      expect(worker).not.toHaveBeenCalled();
       expect(() =>
         assertNoOpenClawAgentDatabaseLeases(options.agentId, { env: options.env }),
       ).not.toThrow();

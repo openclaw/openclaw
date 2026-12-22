@@ -11,18 +11,19 @@ how it matched, confidence). Reuse that map; don't search the same name again.
 Run in order and stop at the first clear answer. Never ask the user "who is X?"
 when Knowledge or the source already says.
 
-1. Exact lookup first. If the source has a stable account ID, `knowledge_lookup`
+1. Use `knowledge_lookup` for a known record ID, stored title or declared alias.
+   If the source has a stable account ID, look up
    its namespaced alias (`email:<address>`, `github:<login>`, `discord:<user id>`,
-   `slack:<user id>`); one key on two pages means a duplicate. Otherwise
-   `knowledge_lookup` the full name or known alias. `found` is a candidate:
+   `slack:<user id>`); one key on two pages means a duplicate. `found` is a candidate:
    confirm it with `knowledge_record({id, maxChars: 1000})`.
-2. Only on `missing` or `ambiguous`, `knowledge_grep` with the expected `type`
+2. For a name without an exact key, or on `missing` or `ambiguous`,
+   use `knowledge_grep` with the expected `type`
    and a small `limit` (about 5); try spelling variants and synonyms. A hit
    count is not an answer; confirm candidates with a summary read. Read a full
    body only for a page you will update, once.
 3. Check retained sources and context: `knowledge_connections` (`claims`,
-   `incoming`, `outgoing`, `dependents`), `knowledge_timeline({entity: id})` and
-   `knowledge_chronicle_last_seen`.
+   `incoming`, `outgoing`, `dependents`). Use `knowledge_timeline({entity: id})`
+   for dated records, or add `mode: "last_seen"` for the latest dated context.
 4. Web research only when needed to settle identity or spelling, with public
    hints from steps 1–3. Never send
    private context to public search. Fold what you learn back into the page.
@@ -39,9 +40,13 @@ assertion, an invite list. Keep ambiguous candidates separate.
 
 - A handle or mononym can be a complete identity. For a genuinely unresolved one,
   set `identity: {status: "partial", context: "..."}`. Candidates need an
-  observed page ID, basis and evidence; they do not merge pages.
-- Add spelling variants as aliases only after identity is confirmed. Keep
-  existing aliases.
+  observed page ID, basis and evidence, and are added to the saved page with
+  `knowledge_annotate`; they do not merge pages.
+- Add spelling variants and identity keys as aliases only after identity is
+  confirmed. On an existing page, use `knowledge_annotate` with
+  `aliases: {add: [...]}` and `addEvidence` citing the source; it keeps the other
+  aliases and the body, so don't rewrite the page to add one. A rejection naming
+  another page that has the key means a duplicate: merge, don't force it.
 - Two pages confirmed as one entity: `knowledge_merge` (see `knowledge-correct`).
   A lookup with `redirectedFrom` found a merged page; use the returned ID.
 - For chat authors, use provider-scoped stable author IDs across display-name
@@ -79,7 +84,7 @@ attention and degrades search.
   `entities` or `dependencies`.
 - An authored source → entity link gives the entity a derived backlink. The
   entity's way back to the source is its source note
-  ([profiles](profiles.md#source-notes)), not a page link.
+  ([source notes](source-notes.md)), not a page link.
 - Link the source to every identified entity that has a page. Never
   link a garbled name or a low-confidence guess: a wrong link pollutes the graph
   more than a missing one.

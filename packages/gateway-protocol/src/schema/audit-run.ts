@@ -1,6 +1,5 @@
 import { type Static, Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-// Versioned exact-execution identity and run-discovery projections.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 const ExecutionIdentityRefSchema = Type.String({ minLength: 1, maxLength: 256 });
@@ -292,8 +291,6 @@ export const AuditRunInspectParamsSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    // Keep exact selection and run discovery mutually exclusive in the exported
-    // wire schema so generated clients cannot construct server-rejected requests.
     oneOf: [
       { required: ["runId"], not: { required: ["executionId"] } },
       {

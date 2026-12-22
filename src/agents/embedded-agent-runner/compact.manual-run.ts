@@ -3,7 +3,6 @@ import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
 import type { EmbeddedAgentQueueHandle } from "./run-state.js";
 import { detachActiveEmbeddedRun, attachActiveEmbeddedRun } from "./runs.js";
 
-/** Keep manual compaction attached until its raw work and disposal settle. */
 export function attachManualCompactionRun(
   params: CompactEmbeddedAgentSessionParams,
   operation: ReplyOperation | undefined,

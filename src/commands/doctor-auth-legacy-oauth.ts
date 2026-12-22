@@ -18,12 +18,6 @@ function sanitizePromptLabel(label: string | undefined): string | undefined {
   return sanitized || undefined;
 }
 
-/**
- * Applies provider-declared OAuth profile id repairs to config after prompting.
- *
- * Providers own the legacy id mapping; doctor only loads setup-time provider metadata and asks
- * before writing config so stale provider-specific ids do not silently shadow current profiles.
- */
 export async function maybeRepairLegacyOAuthProfileIds(
   cfg: OpenClawConfig,
   prompter: DoctorPrompter,
@@ -37,8 +31,6 @@ export async function maybeRepairLegacyOAuthProfileIds(
       profiles: loadPersistedAuthProfileStore(agentDir)?.profiles ?? {},
     }),
   );
-  // runAuthProfileHealth migrates stores before this step. Without profiles or
-  // config references, loading provider runtimes cannot produce a repair.
   if (
     Object.keys(cfg.auth?.profiles ?? {}).length === 0 &&
     !Object.values(cfg.auth?.order ?? {}).some((order) => order.length > 0) &&
@@ -99,8 +91,6 @@ export async function maybeRepairLegacyOAuthProfileIds(
               return separator > 0 && selectedProviderIds.has(value.slice(0, separator));
             })
           ) {
-            // Preserve a selected provider's runtime routing before removing the
-            // retired profile that still identifies its native CLI migration.
             nextCfg = applyProviderConfigDefaultsForConfig({
               provider: provider.id,
               config: nextCfg,

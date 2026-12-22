@@ -1,13 +1,3 @@
-// Direct sessions.list timing against two isolated, built model-policy-load Gateways.
-// Start each scripts/perf/operator-model-policy-load.mjs with its own synthetic state,
-// entry, port and --start-file, then leave both start files absent after "ready": true.
-// This retains 64 subscribed clients but holds the mixed workload during direct timing.
-// Verify each Gateway resolves its own pinned runtime artifacts before measuring.
-// node --import ./scripts/tsx.mjs scripts/perf/operator-model-policy-list-probe.mjs \
-//   --base-port 41736 --candidate-port 41738 --output .local/policy-list-direct.json
-// Default: 50 warmup calls then 1,000 measured calls per variant per side. AB/BA order
-// alternates within each variant. Every raw round-trip sample is retained; no trimming.
-// Maintenance remains enabled. This isolates list RPCs; it does not replace mixed load.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";

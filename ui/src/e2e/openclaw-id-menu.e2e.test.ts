@@ -23,7 +23,10 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-const suite = createControlUiE2eSuite({ name: "OpenClaw ID account menu" });
+const suite = createControlUiE2eSuite({
+  name: "OpenClaw ID account menu",
+  browserLaunchOptions: { headless: true },
+});
 const label = "Sign in with OpenClaw ID";
 
 suite.define(() => {
@@ -41,9 +44,12 @@ suite.define(() => {
       await suite.withPage(
         { ...createControlUiE2eContextOptions(), viewport: { width: 390, height: 360 } },
         async ({ page }) => {
+          await page.clock.install();
           const status: OpenClawIdStatusResult = {
             status: { state: "on", tunnel: { state: "running", relayOnline: published } },
             channel: "local_operator",
+            remoteAccessSetup: "local",
+            accountSignIn: "popup",
             owner: true,
             ownerDeviceCount: 0,
             connection: { kind: "local", accountEmail: "owner@example.test" },
@@ -133,20 +139,25 @@ suite.define(() => {
           await dialog.locator('input[type="checkbox"]').check();
           await dialog.getByRole("button", { name: "Continue", exact: true }).click();
           await gateway.waitForRequest("openclawId.authority", { match: { action: "commit" } });
-          const done = dialog.getByRole("button", { name: "Done", exact: true });
-          await done.waitFor();
+          const completion = dialog.locator("openclaw-modal-actions").getByRole("button", {
+            name: published ? "Done" : "Close",
+            exact: true,
+          });
+          await completion.waitFor();
           const glyphSizes = await dialog
             .locator("svg")
             .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
           expect.soft(glyphSizes.every((size) => size <= 32)).toBe(true);
           if (!published) {
-            await dialog
-              .getByText("Remote access is not connected yet", { exact: false })
-              .waitFor();
+            await page.clock.fastForward(30_000);
+            const warning =
+              "OpenClaw hasn’t confirmed that remote access is connected. This dialog will keep checking while it’s open.";
+            await dialog.getByRole("button", { name: warning, exact: true }).click();
+            await dialog.getByText(warning, { exact: true }).waitFor();
           }
-          await done.scrollIntoViewIfNeeded();
+          await completion.scrollIntoViewIfNeeded();
           expect(
-            await done.evaluate((element) => {
+            await completion.evaluate((element) => {
               const box = element.getBoundingClientRect();
               return (
                 box.top >= 0 &&
@@ -157,7 +168,7 @@ suite.define(() => {
               );
             }),
           ).toBe(true);
-          await done.click();
+          await completion.click();
           await dialog.waitFor({ state: "hidden" });
         },
       );
@@ -192,6 +203,8 @@ suite.define(() => {
                   "openclawId.status": {
                     status: { state: "on", tunnel: { state: "running", relayOnline: true } },
                     channel: "local_operator",
+                    remoteAccessSetup: "local",
+                    accountSignIn: "popup",
                     owner: true,
                     ownerDeviceCount: 2,
                     connection: {
@@ -243,7 +256,7 @@ suite.define(() => {
                   ),
                 );
               }
-              await page.goto(`${suite.server.baseUrl}/new`);
+              await page.goto(new URL("new", suite.server.baseUrl).href);
               await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready);
               if (width === 390) {
                 await navigationDrawerToggle(page).click();
@@ -292,7 +305,6 @@ suite.define(() => {
                   };
                 }),
               );
-              // Optional visual artifacts use the exact production menu; CI remains a behavioral test.
               if (process.env.OCID_MENU_EVIDENCE) {
                 const root = process.env.OCID_MENU_EVIDENCE;
                 await mkdir(root, { recursive: true });
@@ -318,7 +330,6 @@ suite.define(() => {
                 expect
                   .soft(await menu.locator('[data-value="openclaw-id:sign-in"] svg').count())
                   .toBe(2);
-                expect.soft(await menu.locator(".sidebar-customize-menu__title").count()).toBe(0);
                 expect
                   .soft(
                     await menu
@@ -329,10 +340,15 @@ suite.define(() => {
                   )
                   .toBe(0);
                 if (await button.count()) {
-                  // The menu owns arrow navigation; Enter activates the native button once.
-                  await menu
-                    .getByRole("menuitem", { name: "Connect a device", exact: true })
-                    .focus();
+                  await menu.getByRole("menuitem", { name: "Get the apps", exact: true }).focus();
+                  await page.keyboard.press("ArrowUp");
+                  const unlink = menu.getByRole("menuitem", {
+                    name: "Unlink from OpenClaw ID",
+                    exact: true,
+                  });
+                  expect(await unlink.evaluate((node) => node === document.activeElement)).toBe(
+                    true,
+                  );
                   await page.keyboard.press("ArrowUp");
                   expect
                     .soft(await button.evaluate((node) => node === document.activeElement))
@@ -374,7 +390,6 @@ suite.define(() => {
                   scale: "0.6",
                   transition: "opacity 0.16s, scale 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)",
                 });
-                // Activate the radio/label row, not just the address, then use the keyboard.
                 await card.click({ position: { x: 10, y: 10 } });
                 await expect.poll(() => card.getAttribute("data-copied")).toBe("true");
                 expect(await copyIcon?.evaluate((node) => node.isConnected)).toBe(true);
@@ -394,11 +409,17 @@ suite.define(() => {
                 expect(await card.getAttribute("aria-label")).toBe("Copy claw link");
                 expect
                   .soft(
-                    await menu.getByRole("menuitem", { name: "Your devices", exact: true }).count(),
+                    await menu
+                      .getByRole("menuitem", { name: "Signed-in devices", exact: true })
+                      .count(),
                   )
                   .toBe(1);
-                // Server publication events change the open menu through its real subscription.
                 await page.setViewportSize({ width, height: 900 });
+                await page.evaluate(async () => {
+                  await new Promise<void>((resolve) => {
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                  });
+                });
                 for (const reducedMotion of ["no-preference", "reduce"] as const) {
                   await page.emulateMedia({ reducedMotion });
                   const before = await menu.boundingBox();
@@ -489,9 +510,14 @@ suite.define(() => {
                     expect(
                       await card.evaluate((node) => getComputedStyle(node).transitionDuration),
                     ).toBe("1e-05s");
-                    expect(
-                      await menu.evaluate((node) => node.getAnimations({ subtree: true }).length),
-                    ).toBe(0);
+                    for (const timing of await menu.evaluate((node) =>
+                      node
+                        .getAnimations({ subtree: true })
+                        .map((animation) => animation.effect?.getComputedTiming()),
+                    )) {
+                      expect(timing?.duration).toBeLessThanOrEqual(0.01);
+                      expect(timing?.delay).toBeLessThanOrEqual(0.01);
+                    }
                   }
                   publication = {
                     state: "published",

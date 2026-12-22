@@ -1,8 +1,10 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveTelegramAccount } from "../accounts.js";
 import { parseTelegramTarget } from "../targets.js";
+import { buildTelegramConversationId } from "../topic-conversation.js";
 import {
   measureTelegramWidgetHtml,
   TELEGRAM_WIDGET_DATA_MAX_BYTES,
@@ -43,6 +45,8 @@ type TelegramWidgetRoute = {
   chatId: string;
 };
 
+const WIDGET_NOT_ALLOWED_PATTERN = /\bINPUT_MEDIA_WIDGET_NOT_ALLOWED\b/u;
+
 const unavailable = (message: string) => ({
   ok: false as const,
   error: { code: "unavailable" as const, message },
@@ -52,7 +56,6 @@ const presentationError = (message: string) => ({
   error: { code: "presentation_error" as const, message },
 });
 
-// Production Telegram delivers widgets only in private chats with the bot.
 function resolveTelegramWidgetRoute(
   context: WidgetPresenterContext,
   cfg: OpenClawConfig,
@@ -68,25 +71,41 @@ function resolveTelegramWidgetRoute(
     return undefined;
   }
   const target = parseTelegramTarget(to);
-  // Taps are routed back without a thread, so topics (bot-created or DM topics) stay unrouted.
-  const threadId = context.deliveryContext?.threadId;
+  const deliveryThread = context.deliveryContext?.threadId;
+  const deliveryThreadId =
+    deliveryThread == null || String(deliveryThread) === ""
+      ? undefined
+      : parseStrictPositiveInteger(deliveryThread);
   if (
     target.chatType !== "direct" ||
     target.directMessagesTopicId !== undefined ||
-    target.messageThreadId !== undefined ||
-    (threadId !== undefined && threadId !== null && String(threadId) !== "")
+    (deliveryThread != null && String(deliveryThread) !== "" && deliveryThreadId === undefined) ||
+    (target.messageThreadId !== undefined &&
+      deliveryThreadId !== undefined &&
+      target.messageThreadId !== deliveryThreadId)
   ) {
     return undefined;
   }
+  const messageThreadId = target.messageThreadId ?? deliveryThreadId;
   const account = resolveTelegramAccount({
     cfg,
     accountId: context.accountId ?? context.deliveryContext?.accountId,
   });
-  // Opt-in: older Telegram clients cannot render Bot API 10.4 widgets.
   if (!account.enabled || account.tokenStatus !== "available" || account.config.widgets !== true) {
     return undefined;
   }
-  return { cfg, accountId: account.accountId, to, chatId: target.chatId };
+  return {
+    cfg,
+    accountId: account.accountId,
+    chatId: target.chatId,
+    to:
+      messageThreadId === undefined
+        ? to
+        : buildTelegramConversationId({
+            chatId: target.chatId,
+            thread: { scope: "forum", id: messageThreadId },
+          }),
+  };
 }
 
 function widgetReceipt(messageId: number | string) {
@@ -118,17 +137,13 @@ async function presentTelegramWidget(
           messageId: tap.messageId,
         })
       : undefined;
-  // A tap turn updates the tapped widget while its code is unchanged; anything else is a new message.
-  // The tap names its widget; models often re-derive a different name, so only the code must match.
   const updatesTapped =
     tap && tapped && (!source || tapped.sourceHash === hashTelegramWidgetSource(source));
   if (updatesTapped) {
-    // Replay the widget's own code with its old state, then deliver the new one.
     const code = source || tapped.source;
     const check = code
       ? await checkTelegramWidget({
           source: code,
-          // Telegram exposes an empty or missing state to widget code as null.
           state: tapped.state || null,
           nextState: params.state || null,
           tapAll: false,
@@ -193,7 +208,6 @@ async function presentTelegramWidget(
     name: params.name,
     ...(params.state !== undefined ? { state: params.state } : {}),
   });
-  // The widget is already visible here; a missing receipt must not invite a duplicate send.
   return {
     ok: true,
     value: {
@@ -233,7 +247,12 @@ export function registerTelegramWidgetPresenter(api: OpenClawPluginApi): void {
       try {
         return await presentTelegramWidget(route, params);
       } catch (error) {
-        return presentationError(`Telegram widget delivery failed: ${formatErrorMessage(error)}`);
+        const detail = formatErrorMessage(error);
+        return presentationError(
+          WIDGET_NOT_ALLOWED_PATTERN.test(detail)
+            ? `Telegram widget delivery failed: ${detail}. Telegram refused widgets for this bot or chat, so editing the card or sending it again will not help. Answer the current request in plain text instead.`
+            : `Telegram widget delivery failed: ${detail}`,
+        );
       }
     },
   });

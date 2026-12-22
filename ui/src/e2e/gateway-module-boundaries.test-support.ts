@@ -26,11 +26,8 @@ export function defineGatewayModuleBoundaryTests(
               Infinity,
             );
             const gateway = await installMockGateway(page, {
-              // The sidebar module is deliberately unavailable, so no roster can render.
               awaitInitialRoster: false,
             });
-            // Failed production imports trigger the one-shot document reload.
-            // Finish that replacement before testing a later Gateway disconnect.
             await Promise.all([
               page.waitForEvent("framenavigated", {
                 predicate: (frame) =>
@@ -56,7 +53,7 @@ export function defineGatewayModuleBoundaryTests(
                 : ".sidebar-shell__footer .gateway-status:visible",
             );
             await connectionStatus
-              .getByText("Reconnecting…", { exact: true })
+              .getByText("Reconnecting", { exact: true })
               .waitFor({ state: "visible" });
             expect(await connectionStatus.getByRole("button").count()).toBe(0);
             await gateway.setOnline(true);

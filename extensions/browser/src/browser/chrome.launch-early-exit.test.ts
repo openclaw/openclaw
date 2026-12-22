@@ -1,6 +1,7 @@
 import type * as ChildProcessModule from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import type * as TimerPromises from "node:timers/promises";
 import type * as SecurityRuntime from "openclaw/plugin-sdk/security-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +31,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 }));
 vi.mock("node:timers/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof TimerPromises>()),
-  // Promise-based polling must share the fake clock installed before each test.
   setTimeout: (delayMs = 0, value?: unknown, options?: { signal?: AbortSignal }) => {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const signal = options?.signal;
@@ -73,23 +73,17 @@ vi.mock("./chrome.executables.js", async (importOriginal) => ({
   processCommandUsesHeadlessChrome: () => false,
   resolveBrowserExecutableForPlatform: () => ({ kind: "custom", path: "/synthetic/chrome" }),
 }));
-vi.mock("./output-directories.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./output-directories.js")>()),
-  ensureOutputDirectory: vi.fn(),
+vi.mock("../../profile-filesystem.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../profile-filesystem.js")>()),
+  prepareProfileFilesystem: vi.fn(async () => ({})),
 }));
-vi.mock("./chrome.profile-decoration.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./chrome.profile-decoration.js")>()),
-  usesOpenClawMockKeychain: () => false,
-  prepareOpenClawProfile: vi.fn(),
-}));
-// Keep process-discovery timing independent of cross-process profile-lock I/O.
 vi.mock("./chrome.profile-lifecycle-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./chrome.profile-lifecycle-lock.js")>()),
   withChromeProfileLifecycleLock: <T>(_profile: string, run: () => Promise<T>) => run(),
 }));
 
+import { prepareProfileFilesystem } from "../../profile-filesystem.js";
 import { launchOpenClawChrome, ManagedChromeCleanupError } from "./chrome.js";
-import { prepareOpenClawProfile } from "./chrome.profile-decoration.js";
 
 function makeProc() {
   const proc = Object.assign(new EventEmitter(), {
@@ -142,8 +136,9 @@ beforeEach(() => {
   proc = makeProc();
   spawnMock.mockReturnValue(proc);
   vi.spyOn(fs, "existsSync").mockReturnValue(true);
-  vi.spyOn(fs, "mkdirSync").mockReturnValue(undefined);
-  vi.spyOn(fs, "readlinkSync").mockImplementation(() => {
+  vi.spyOn(fsp, "mkdir").mockResolvedValue(undefined);
+  vi.spyOn(fsp, "access").mockResolvedValue(undefined);
+  vi.spyOn(fsp, "readlink").mockImplementation(async () => {
     throw Object.assign(new Error("synthetic missing profile lock"), { code: "ENOENT" });
   });
   readVersionMock.mockRejectedValue(new Error("synthetic unavailable CDP"));
@@ -252,11 +247,20 @@ describe("managed Chrome early child exit", () => {
 
   it("does not spawn after cancellation while preparing the profile", async () => {
     const preparation = Promise.withResolvers<void>();
-    vi.mocked(prepareOpenClawProfile).mockReturnValueOnce(preparation.promise);
+    vi.mocked(prepareProfileFilesystem).mockImplementation(async (command) => {
+      if (command.type === "decorate") {
+        await preparation.promise;
+      }
+      return {};
+    });
     const controller = new AbortController();
     const reason = new Error("synthetic profile preparation cancellation");
     const outcome = launchFailure(controller.signal);
-    await vi.waitFor(() => expect(prepareOpenClawProfile).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(prepareProfileFilesystem).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "decorate" }),
+      ),
+    );
     controller.abort(reason);
     preparation.resolve();
     expect(await outcome).toBe(reason);
@@ -335,7 +339,6 @@ describe("managed Chrome early child exit", () => {
   });
 
   it("rejects a child that exits while the final diagnostic succeeds", async () => {
-    // Expire discovery before polling so this case owns only the final diagnostic race.
     let now = performance.now();
     vi.spyOn(performance, "now").mockImplementation(() => {
       now += 15_000;

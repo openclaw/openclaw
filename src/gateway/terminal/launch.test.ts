@@ -280,7 +280,6 @@ describe("createTerminalLaunchPolicy", () => {
 
       policy.prepareConfig(disabledConfig, hot);
       expectDisabled(policy);
-      // A failed disable cannot grant access through an uncommitted relaxation.
       policy.prepareConfig(enabledConfig, hot);
       expectDisabled(policy);
       policy.commitConfig();

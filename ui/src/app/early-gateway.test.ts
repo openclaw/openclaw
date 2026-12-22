@@ -9,6 +9,8 @@ import {
   useNodeFakeTimers,
   wsInstances,
 } from "../api/gateway-socket.test-support.ts";
+import { readInitialChatDraft } from "../lib/chat/composer-draft-store.ts";
+import * as composerDatabase from "../lib/chat/control-ui-database.runtime.ts";
 import type { startControlUi } from "../main.runtime.ts";
 import {
   discardPrewarmedChatSnapshot,
@@ -19,6 +21,7 @@ import {
   CHAT_SNAPSHOT_PROJECTION_VERSION,
   type SessionSnapshotRecord,
 } from "../pages/chat/session-snapshot-record.ts";
+import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import { makeBootRecord } from "./bootstrap.test-support.ts";
@@ -125,16 +128,13 @@ it("prepares credentials once at adoption before starting New", async () => {
     method: "connect",
     params: { auth: { token: "synthetic-token" } },
   });
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: {
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, {
       type: "hello-ok",
       protocol: PROTOCOL_VERSION,
       auth: { role: "operator", scopes: [] },
-    },
-  });
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   expect(runtime.context.gateway.snapshot.phase).toBe("connected");
   expect(socket.sent.map((frame) => JSON.parse(frame).method)).not.toContain(
@@ -194,7 +194,7 @@ it.each(["/dashboard/main", "/dashboard/main/abcdef12"])(
   },
 );
 
-it("starts literal dashboard history on the early transport after hello", async () => {
+it("requests a small first dashboard page with expandable tool output", async () => {
   window.history.replaceState({}, "", "/dashboard/main/dashboard/proof");
   early = startEarlyApplicationGateway(prepareApplicationStartup());
   expect(early).toBeDefined();
@@ -205,19 +205,22 @@ it("starts literal dashboard history on the early transport after hello", async 
   await vi.advanceTimersByTimeAsync(0);
   expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual(["connect"]);
   const connect = JSON.parse(socket.sent[0]!);
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+  );
+  await vi.dynamicImportSettled();
   await vi.advanceTimersByTimeAsync(0);
   expect(socket.sent.map((frame) => JSON.parse(frame))).toContainEqual(
     expect.objectContaining({
       method: "sessions.messages.subscribe",
       params: expect.objectContaining({
         key: "agent:main:dashboard:proof",
-        initialHistory: { limit: 80, knownState: {}, maxBytes: 262144, toolResultMaxChars: 2000 },
+        initialHistory: {
+          limit: 8,
+          knownState: {},
+          maxBytes: 262144,
+          toolResultMaxChars: 512,
+        },
       }),
     }),
   );
@@ -273,19 +276,50 @@ async function connectWarmGateway() {
   socket.emitConnectChallenge({ nonce: "warm-early", ts: 1_800_000_000_000 });
   await vi.advanceTimersByTimeAsync(0);
   const connect = JSON.parse(socket.sent[0]!);
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: {
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, {
       type: "hello-ok",
       protocol: PROTOCOL_VERSION,
       auth: { method: "token", role: "operator", scopes: [], recoveryScope: "account-a" },
-    },
-  });
+    }),
+  );
+  await vi.dynamicImportSettled();
   await vi.advanceTimersByTimeAsync(0);
   return socket;
 }
+
+it("honors a draft cleared in another tab while the shell loads", async () => {
+  const gatewayOwner = loadSettings().gatewayUrl;
+  const recoveryScope = "account-a";
+  const scopeKey = "chat:v3:agent:main:warm\u0000agent:main";
+  const key = JSON.stringify([gatewayOwner, recoveryScope, scopeKey]);
+  const record = {
+    gatewayOwner,
+    recoveryScope,
+    scopeKey,
+    key,
+    ownerKey: JSON.stringify([gatewayOwner, recoveryScope]),
+    updatedAt: Date.now(),
+    attachments: [],
+    text: "Visit the market",
+    revision: 1,
+    writeId: "saved",
+  };
+  const read = vi.spyOn(composerDatabase, "readStoredComposerRecord").mockResolvedValue(record);
+  document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+  try {
+    const warm = prepareWarmSnapshot();
+    read.mockResolvedValue({ ...record, text: "", revision: 2, writeId: "cleared" });
+    await warm.resolve();
+    expect(await readInitialChatDraft(key)).toEqual({
+      status: "not-found",
+      revision: 2,
+      writeId: "cleared",
+    });
+  } finally {
+    document.documentElement.removeAttribute("data-openclaw-boot-chat");
+  }
+});
 
 it.each(["before", "after"])(
   "requests warm cursor history prepared %s hello before mounting the pane",
@@ -298,6 +332,7 @@ it.each(["before", "after"])(
     const socket = await connectWarmGateway();
     if (timing === "after") {
       await warm.resolve();
+      await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
     }
     expect(socket.sent.map((frame) => JSON.parse(frame))).toContainEqual(
@@ -344,6 +379,7 @@ it.each(["different route cache", "foreground handoff", "retired recovery scope"
       warm.transport.client.retireOfflineRecoveryScope();
     }
     await warm.resolve();
+    await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
     expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual(["connect"]);
   },

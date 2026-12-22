@@ -37,7 +37,6 @@ import {
   resolveVisibleMessagePositions,
   resolveTranscriptBoundaryWindow,
 } from "./session-accessor.sqlite-reset-window.js";
-import { readActivePathEntryRelationFromProjection } from "./session-accessor.sqlite-transcript-anchor.js";
 import {
   createVisibleMessageCursor,
   encodeVisibleMessageCursor,
@@ -58,7 +57,6 @@ export {
 } from "./session-transcript-projection-error.js";
 export type { SessionTranscriptMessageEvent } from "./session-accessor.sqlite-projection-read.js";
 
-/** Reads every message event on the active path. Full callers remain intentionally O(output). */
 export function readSessionTranscriptMessageEvents(
   scope: SessionTranscriptReadScope,
 ): SessionTranscriptMessageEvent[] {
@@ -68,7 +66,6 @@ export function readSessionTranscriptMessageEvents(
   });
 }
 
-/** Reads the last active-path message without hydrating its historical ancestors. */
 export function readLatestSessionTranscriptMessageEvent(
   scope: SessionTranscriptReadScope,
   options?: Parameters<typeof withCurrentProjectionSnapshot>[2],
@@ -91,20 +88,6 @@ export function readLatestSessionTranscriptMessageEvent(
   );
 }
 
-/** Classifies one entry against the authoritative active path and leaf. */
-export function readSessionTranscriptActivePathEntryRelation(
-  scope: SessionTranscriptReadScope,
-  entryId: string | null,
-  options: { readOnly?: boolean } = {},
-): "exact" | "ancestor" | "off-path" {
-  return withCurrentProjectionSnapshot(
-    scope,
-    (projection) => readActivePathEntryRelationFromProjection(projection, entryId),
-    options,
-  );
-}
-
-/** Reads a bounded context tail, preserving control facts but excluding display-only messages. */
 export function readRecentSessionTranscriptActiveEvents(
   scope: SessionTranscriptReadScope,
   maxEvents: number,
@@ -132,10 +115,8 @@ type VisibleDeltaPage = Extract<SessionTranscriptVisibleMessageDeltaResult, { ki
 
 type LatestResetBoundary = NonNullable<ReturnType<typeof readLatestActiveResetBoundary>>;
 
-/** Unread positions after a validated cursor: a retained reset tail, then a contiguous range. */
 type VisibleDeltaRange = { kept: number[]; start: number };
 
-/** Reads one append-stable forward page from the materialized active-message projection. */
 export function readSessionTranscriptVisibleMessageDeltaCore(
   scope: SessionTranscriptReadScope,
   limits: SessionTranscriptVisibleMessageDeltaLimits = {},
@@ -154,8 +135,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
         return { kind: "missing" };
       }
 
-      // Read the latest reset row at most once per snapshot, and only for reset-window
-      // cursors. The fence hides resets admitted after the current turn's user entry.
       let latestReset: LatestResetBoundary | null | undefined;
       const readLatestReset = () => {
         if (latestReset === undefined) {
@@ -166,7 +145,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
       };
       const cursor =
         limits.cursor !== undefined ? parseVisibleMessageCursor(limits.cursor) : undefined;
-      // Fresh cursors keep the caller's start mode; a reset-window cursor implies it.
       const freshCursor = (): VisibleMessageCursor => {
         const initial = createVisibleMessageCursor({
           agentId: projection.resolved.agentId,
@@ -192,8 +170,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
       ) {
         return reset("scope_mismatch");
       }
-      // A newer same-session reset outranks generation and anchor discontinuities: the
-      // engine must retire the old window, not reconcile it into the new one.
       const sameGeneration = current.generation === generation;
       const resetChanged =
         current.resetBoundarySeq !== undefined &&
@@ -201,8 +177,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
       if (!sameGeneration) {
         return reset(resetChanged ? "session_reset" : "generation_mismatch");
       }
-      // A cursor that returned the admitted entry, or saw a reset after it, was read
-      // outside this turn's fence.
       if (
         transcriptFence !== undefined &&
         (current.lastMessagePosition >= transcriptFence.beforeActiveMessagePosition ||
@@ -233,11 +207,6 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
   );
 }
 
-/**
- * Validates a cursor's anchor, then returns the unread positions. A reset-window
- * cursor (already checked against the latest reset) first drains that reset's
- * retained tail, then every message after the reset row.
- */
 function resolveVisibleDeltaRange(
   projection: CurrentTranscriptProjection,
   cursor: VisibleMessageCursor,
@@ -267,7 +236,6 @@ function resolveVisibleDeltaRange(
     return { kept: [], start: next };
   }
   const latest = resets.readLatestReset();
-  // Steady-state cursors already past the reset row skip retained-tail resolution.
   if (!latest || anchorActivePosition > latest.active_position) {
     return { kept: [], start: next };
   }
@@ -275,21 +243,18 @@ function resolveVisibleDeltaRange(
   if (!window) {
     return { kept: [], start: next };
   }
-  // Retained positions precede the reset row, so a cursor past them reads only the suffix.
   return {
     kept: window.keptMessagePositions.filter((position) => position >= next),
     start: Math.max(next, window.postBoundaryMessagePosition),
   };
 }
 
-/** Selects a byte- and count-bounded page from a validated range and advances the cursor. */
 function readVisibleDeltaPage(
   projection: CurrentTranscriptProjection,
   cursor: VisibleMessageCursor,
   range: VisibleDeltaRange,
   bounds: { endExclusive: number; maxBytes: number; maxMessages: number },
 ): VisibleDeltaPage {
-  // Read one row past the count bound so hasMore needs no second query.
   const metadata = readVisibleDeltaMetadata(projection, range, bounds);
   let serializedBytes = 0;
   let selectedCount = 0;
@@ -308,7 +273,6 @@ function readVisibleDeltaPage(
   const lastEventSeq = lastSelected?.event_seq ?? cursor.lastEventSeq;
   const lastMessagePosition = lastSelected?.message_position ?? cursor.lastMessagePosition;
   const keptSelected = selected.filter((row) => row.message_position < range.start);
-  // Contiguous suffixes keep the range scan; a retained tail selects exact positions.
   const events =
     selectedCount === 0
       ? []
@@ -330,7 +294,6 @@ function readVisibleDeltaPage(
   };
 }
 
-/** Reads ordered size metadata for at most maxMessages + 1 unread positions. */
 function readVisibleDeltaMetadata(
   projection: CurrentTranscriptProjection,
   range: VisibleDeltaRange,
@@ -338,8 +301,6 @@ function readVisibleDeltaMetadata(
 ) {
   const limit = bounds.maxMessages + 1;
   const keptHead = range.kept.slice(0, limit);
-  // One ordered scan from the first retained position: retained positions precede the
-  // reset row, so excluding unretained pre-reset rows leaves the tail, then the suffix.
   const rows = selectMessageRows(projection.database, projection.resolved.sessionId, {
     start: keptHead[0] ?? range.start,
     endExclusive: bounds.endExclusive,
@@ -364,7 +325,6 @@ function readVisibleDeltaMetadata(
   ).rows;
 }
 
-/** Reads selected message payloads with their active-path predecessor ids. */
 function readVisibleDeltaPayload(
   projection: CurrentTranscriptProjection,
   selection: MessageRangeSelection,
@@ -393,17 +353,15 @@ function readVisibleDeltaPayload(
   });
 }
 
-/** Reads a bounded active-path tail while preserving transcript line and byte caps. */
 export function readRecentSessionTranscriptMessageEvents(
   scope: SessionTranscriptReadScope,
-  options: { maxBytes: number; maxLines: number; maxMessages: number },
+  options: Parameters<typeof readRecentSessionTranscriptMessageEventsFromProjection>[1],
 ): SessionTranscriptMessageEventPage {
   return withCurrentProjectionSnapshot(scope, (projection) =>
     readRecentSessionTranscriptMessageEventsFromProjection(projection, options),
   );
 }
 
-/** Reads a message page from either end with index range predicates, never OFFSET scanning. */
 export function readSessionTranscriptMessageEventPage(
   scope: SessionTranscriptReadScope,
   options: {
@@ -436,7 +394,6 @@ export function readSessionTranscriptMessageEventPage(
   );
 }
 
-/** Reads a tail page whose materialized event payloads fit a hard byte budget. */
 export function readSessionTranscriptBoundedMessageTailPage(
   scope: SessionTranscriptReadScope,
   options: SessionTranscriptBoundedMessageTailOptions,

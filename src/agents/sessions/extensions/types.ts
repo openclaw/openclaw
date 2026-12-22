@@ -1,13 +1,3 @@
-/**
- * Extension system types.
- *
- * Extensions are TypeScript modules that can:
- * - Subscribe to agent lifecycle events
- * - Register LLM-callable tools
- * - Register commands, keyboard shortcuts, and CLI flags
- * - Interact with the user via UI primitives
- */
-
 import type {
   AutocompleteItem,
   AutocompleteProvider,
@@ -29,11 +19,10 @@ import type {
   AgentTool,
   AgentToolResult,
   AgentToolUpdateCallback,
-  StreamFn,
   ThinkingLevel,
 } from "../../runtime/index.js";
 import type { BashResult } from "../bash-executor.js";
-import type { CompactionPreparation, CompactionResult } from "../compaction/compaction.js";
+import type { CompactionResult } from "../compaction/compaction.js";
 import type { EventBus } from "../event-bus.js";
 import type { ExecOptions, ExecResult } from "../exec.js";
 import type { ReadonlyFooterDataProvider } from "../footer-data-provider.js";
@@ -43,7 +32,6 @@ import type { ModelRegistry } from "../model-registry.js";
 import type { ProviderConfig } from "../provider-config.js";
 import type {
   BranchSummaryEntry,
-  CompactionEntry,
   ReadonlySessionManager,
   SessionEntry,
   SessionManager,
@@ -67,6 +55,7 @@ import type {
   ReadToolInput,
   WriteToolInput,
 } from "../tools/tool-contracts.js";
+import type { SessionBeforeCompactEvent, SessionCompactEvent } from "./compaction-events.types.js";
 
 export type { ProviderConfig, OAuthLoginCallbacks } from "../provider-config.js";
 export type {
@@ -75,25 +64,19 @@ export type {
   OAuthPrompt,
   OAuthSelectOption,
   OAuthSelectPrompt,
-} from "../../../plugin-sdk/provider-oauth-runtime.js";
+} from "../../../llm/utils/oauth/types.js";
 
 interface ExtensionUIDialogOptions {
-  /** AbortSignal to programmatically dismiss the dialog. */
   signal?: AbortSignal;
-  /** Timeout in milliseconds. Dialog auto-dismisses with live countdown display. */
   timeout?: number;
 }
 
 interface ExtensionWidgetOptions {
-  /** Where the widget is rendered. Defaults to "aboveEditor". */
   placement?: "aboveEditor" | "belowEditor";
 }
 
-/** Working indicator configuration for the interactive streaming loader. */
 interface WorkingIndicatorOptions {
-  /** Animation frames. Use an empty array to hide the indicator entirely. Custom frames are rendered verbatim. */
   frames?: string[];
-  /** Frame interval in milliseconds for animated indicators. */
   intervalMs?: number;
 }
 
@@ -103,10 +86,6 @@ type EditorFactory = (
   keybindings: KeybindingsManager,
 ) => EditorComponent;
 
-/**
- * UI context for extensions to request interactive UI.
- * Each mode (interactive, RPC, print) provides its own implementation.
- */
 export interface ExtensionUIContext {
   select(
     title: string,
@@ -124,34 +103,20 @@ export interface ExtensionUIContext {
 
   notify(message: string, type?: "info" | "warning" | "error"): void;
 
-  /** Listen to raw terminal input (interactive mode only). Returns an unsubscribe function. */
   onTerminalInput(
     handler: (data: string) => { consume?: boolean; data?: string } | undefined,
   ): () => void;
 
-  /** Set status text in the footer/status bar. Pass undefined to clear. */
   setStatus(key: string, text: string | undefined): void;
 
-  /** Set the working/loading message shown during streaming. Call with no argument to restore default. */
   setWorkingMessage(message?: string): void;
 
-  /** Show or hide the built-in interactive working loader row during streaming. */
   setWorkingVisible(visible: boolean): void;
 
-  /**
-   * Configure the interactive working indicator shown during streaming.
-   *
-   * - Omit the argument to restore the default animated spinner.
-   * - Use `frames: ["●"]` for a static indicator.
-   * - Use `frames: []` to hide the indicator entirely.
-   * - Custom frames are rendered as provided, so extensions must add their own colors.
-   */
   setWorkingIndicator(options?: WorkingIndicatorOptions): void;
 
-  /** Set the label shown for hidden thinking blocks. Call with no argument to restore default. */
   setHiddenThinkingLabel(label?: string): void;
 
-  /** Set a widget to display above or below the editor. Accepts string array or component factory. */
   setWidget(key: string, content: string[] | undefined, options?: ExtensionWidgetOptions): void;
   setWidget(
     key: string,
@@ -159,12 +124,6 @@ export interface ExtensionUIContext {
     options?: ExtensionWidgetOptions,
   ): void;
 
-  /** Set a custom footer component, or undefined to restore the built-in footer.
-   *
-   * The factory receives a FooterDataProvider for data not otherwise accessible:
-   * git branch and extension statuses from setStatus(). Token stats, model info,
-   * etc. are available via ctx.sessionManager and ctx.model.
-   */
   setFooter(
     factory:
       | ((
@@ -175,15 +134,12 @@ export interface ExtensionUIContext {
       | undefined,
   ): void;
 
-  /** Set a custom header component (shown at startup, above chat), or undefined to restore the built-in header. */
   setHeader(
     factory: ((tui: TUI, theme: Theme) => Component & { dispose?(): void }) | undefined,
   ): void;
 
-  /** Set the terminal window/tab title. */
   setTitle(title: string): void;
 
-  /** Show a custom component with keyboard focus. */
   custom<T>(
     factory: (
       tui: TUI,
@@ -193,69 +149,29 @@ export interface ExtensionUIContext {
     ) => (Component & { dispose?(): void }) | Promise<Component & { dispose?(): void }>,
     options?: {
       overlay?: boolean;
-      /** Overlay positioning/sizing options. Can be static or a function for dynamic updates. */
       overlayOptions?: OverlayOptions | (() => OverlayOptions);
-      /** Called with the overlay handle after the overlay is shown. Use to control visibility. */
       onHandle?: (handle: OverlayHandle) => void;
     },
   ): Promise<T>;
 
-  /** Paste text into the editor, triggering paste handling (collapse for large content). */
   pasteToEditor(text: string): void;
 
   setEditorText(text: string): void;
 
   getEditorText(): string;
 
-  /** Show a multi-line editor for text editing. */
   editor(title: string, prefill?: string): Promise<string | undefined>;
 
-  /** Stack additional autocomplete behavior on top of the built-in provider. */
   addAutocompleteProvider(factory: (current: AutocompleteProvider) => AutocompleteProvider): void;
 
-  /**
-   * Set a custom editor component via factory function.
-   * Pass undefined to restore the default editor.
-   *
-   * The factory receives:
-   * - `theme`: EditorTheme for styling borders and autocomplete
-   * - `keybindings`: KeybindingsManager for app-level keybindings
-   *
-   * For full app keybinding support (escape, ctrl+d, model switching, etc.),
-   * extend `CustomEditor` from `openclaw/plugin-sdk/agent-sessions` and call
-   * `super.handleInput(data)` for keys you don't handle.
-   *
-   * @example
-   * ```ts
-   * import { CustomEditor } from "openclaw/plugin-sdk/agent-sessions";
-   *
-   * class VimEditor extends CustomEditor {
-   *   private mode: "normal" | "insert" = "insert";
-   *
-   *   handleInput(data: string): void {
-   *     if (this.mode === "normal") {
-   *       // Handle vim normal mode keys...
-   *       if (data === "i") { this.mode = "insert"; return; }
-   *     }
-   *     super.handleInput(data);  // App keybindings + text editing
-   *   }
-   * }
-   *
-   * ctx.ui.setEditorComponent((tui, theme, keybindings) =>
-   *   new VimEditor(tui, theme, keybindings)
-   * );
-   * ```
-   */
   setEditorComponent(factory: EditorFactory | undefined): void;
 
-  /** Get the currently configured custom editor factory, or undefined when using the default editor. */
   getEditorComponent(): EditorFactory | undefined;
 
   readonly theme: Theme;
 
   getAllThemes(): { name: string; path: string | undefined }[];
 
-  /** Load a theme by name without switching to it. Returns undefined if not found. */
   getTheme(name: string): Theme | undefined;
 
   setTheme(theme: string | Theme): { success: boolean; error?: string };
@@ -266,10 +182,8 @@ export interface ExtensionUIContext {
 }
 
 export interface ContextUsage {
-  /** Estimated context tokens, or null if any (e.g. right after compaction, before next LLM response). */
   tokens: number | null;
   contextWindow: number;
-  /** Context usage as percentage of context window, or null if tokens is unknown. */
   percent: number | null;
 }
 
@@ -281,43 +195,30 @@ export interface CompactOptions {
 
 export interface ExtensionContext {
   ui: ExtensionUIContext;
-  /** Whether UI is available (false in print/RPC mode) */
   hasUI: boolean;
   cwd: string;
   sessionManager: ReadonlySessionManager;
-  /** Model registry for API key resolution */
   modelRegistry: ModelRegistry;
   model: Model | undefined;
-  /** Whether the agent is idle (not streaming) */
   isIdle(): boolean;
-  /** The current abort signal, or undefined when the agent is not streaming. */
   signal: AbortSignal | undefined;
   abort(): void;
   hasPendingMessages(): boolean;
-  /** Gracefully shut down OpenClaw and exit. Available in all contexts. */
   shutdown(): void;
   getContextUsage(): ContextUsage | undefined;
-  /** Trigger compaction without awaiting completion. */
   compact(options?: CompactOptions): void;
   getSystemPrompt(): string;
 }
 
-/**
- * Extended context for command handlers.
- * Includes session control methods only safe in user-initiated commands.
- */
 export interface ExtensionCommandContext extends ExtensionContext {
-  /** Wait for the agent to finish streaming */
   waitForIdle(): Promise<void>;
 
-  /** Start a new session, optionally with initialization. */
   newSession(options?: {
     parentSession?: string;
     setup?: (sessionManager: SessionManager) => Promise<void>;
     withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
   }): Promise<{ cancelled: boolean }>;
 
-  /** Fork from a specific entry, creating a new session file. */
   fork(
     entryId: string,
     options?: {
@@ -326,7 +227,6 @@ export interface ExtensionCommandContext extends ExtensionContext {
     },
   ): Promise<{ cancelled: boolean }>;
 
-  /** Navigate to a different point in the session tree. */
   navigateTree(
     targetId: string,
     options?: {
@@ -337,21 +237,14 @@ export interface ExtensionCommandContext extends ExtensionContext {
     },
   ): Promise<{ cancelled: boolean }>;
 
-  /** Switch to a different session file. */
   switchSession(
     sessionPath: string,
     options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
   ): Promise<{ cancelled: boolean }>;
 
-  /** Reload extensions, skills, prompts, and themes. */
   reload(): Promise<void>;
 }
 
-/**
- * Fresh command-capable context bound to the replacement session after a session switch.
- *
- * This is passed to `withSession()` callbacks on `newSession()`, `fork()`, and `switchSession()`.
- */
 export interface ReplacedSessionContext extends ExtensionCommandContext {
   sendMessage<T = unknown>(
     message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
@@ -366,7 +259,6 @@ export interface ReplacedSessionContext extends ExtensionCommandContext {
 
 export interface ToolRenderResultOptions {
   expanded: boolean;
-  /** Whether this is a partial/streaming result */
   isPartial: boolean;
 }
 
@@ -374,20 +266,14 @@ export interface ToolRenderContext<
   TState = unknown,
   TArgs = unknown,
 > extends ToolRenderResultOptions {
-  /** Current tool call arguments. Shared across call/result renders for the same tool call. */
   args: TArgs;
-  /** Unique id for this tool execution. Stable across call/result renders for the same tool call. */
   toolCallId: string;
-  /** Invalidate just this tool execution component for redraw. */
   invalidate: () => void;
-  /** Previously returned component for this render slot, if any. */
   lastComponent: Component | undefined;
-  /** Shared renderer state for this tool row. Initialized by tool-execution.ts. */
   state: TState;
   cwd: string;
   executionStarted: boolean;
   argsComplete: boolean;
-  /** Whether inline images are currently shown in the TUI. */
   showImages: boolean;
   isError: boolean;
 }
@@ -414,11 +300,8 @@ export interface ToolDefinition<
   | "interruptible"
   | "executionMode"
 > {
-  /** Optional one-line snippet for the Available tools section in the default system prompt. Custom tools are omitted from that section when this is not provided. */
   promptSnippet?: string;
-  /** Optional guideline bullets appended to the default system prompt Guidelines section when this tool is active. */
   promptGuidelines?: string[];
-  /** Controls whether ToolExecutionComponent renders the standard colored shell or the tool renders its own framing. */
   renderShell?: "default" | "self";
 
   execute(
@@ -445,7 +328,6 @@ export interface ToolDefinition<
   >;
 }
 
-/** Fired after session_start to allow extensions to provide additional resource paths. */
 export interface ResourcesDiscoverEvent {
   type: "resources_discover";
   cwd: string;
@@ -458,53 +340,27 @@ export interface ResourcesDiscoverResult {
   themePaths?: string[];
 }
 
-/** Fired when a session is started, loaded, or reloaded */
 export interface SessionStartEvent {
   type: "session_start";
   reason: "startup" | "reload" | "new" | "resume" | "fork";
-  /** Previously active session file. Present for "new", "resume", and "fork". */
   previousSessionFile?: string;
 }
 
-/** Fired before switching to another session (can be cancelled) */
 interface SessionBeforeSwitchEvent {
   type: "session_before_switch";
   reason: "new" | "resume";
   targetSessionFile?: string;
 }
 
-/** Fired before forking a session (can be cancelled) */
 interface SessionBeforeForkEvent {
   type: "session_before_fork";
   entryId: string;
   position: "before" | "at";
 }
 
-/** Fired before context compaction (can be cancelled or customized) */
-interface SessionBeforeCompactEvent {
-  type: "session_before_compact";
-  preparation: CompactionPreparation;
-  branchEntries: SessionEntry[];
-  customInstructions?: string;
-  signal: AbortSignal;
-  /** Prepared reasoning level for extension-owned summarization. */
-  thinkingLevel?: ThinkingLevel;
-  /** Prepared provider stream for extension-owned summarization. */
-  streamFn?: StreamFn;
-}
-
-/** Fired after context compaction */
-interface SessionCompactEvent {
-  type: "session_compact";
-  compactionEntry: CompactionEntry;
-  fromExtension: boolean;
-}
-
-/** Fired before an extension runtime is torn down due to quit, reload, or session replacement. */
 export interface SessionShutdownEvent {
   type: "session_shutdown";
   reason: "quit" | "reload" | "new" | "resume" | "fork";
-  /** Destination session file when shutting down due to session replacement. */
   targetSessionFile?: string;
 }
 
@@ -515,20 +371,16 @@ export interface TreePreparation {
   entriesToSummarize: SessionEntry[];
   userWantsSummary: boolean;
   customInstructions?: string;
-  /** If true, customInstructions replaces the default prompt instead of being appended */
   replaceInstructions?: boolean;
-  /** Label to attach to the branch summary entry */
   label?: string;
 }
 
-/** Fired before navigating in the session tree (can be cancelled) */
 interface SessionBeforeTreeEvent {
   type: "session_before_tree";
   preparation: TreePreparation;
   signal: AbortSignal;
 }
 
-/** Fired after navigating in the session tree */
 interface SessionTreeEvent {
   type: "session_tree";
   newLeafId: string | null;
@@ -537,33 +389,27 @@ interface SessionTreeEvent {
   fromExtension?: boolean;
 }
 
-/** Fired before each LLM call. Can modify messages. */
 export interface ContextEvent {
   type: "context";
   messages: AgentMessage[];
 }
 
-/** Fired before a provider request is sent. Can replace the payload. */
 export interface BeforeProviderRequestEvent {
   type: "before_provider_request";
   payload: unknown;
 }
 
-/** Fired after a provider response is received and before the response stream is consumed. */
 interface AfterProviderResponseEvent {
   type: "after_provider_response";
   status: number;
   headers: Record<string, string>;
 }
 
-/** Fired after user submits prompt but before agent loop. */
 export interface BeforeAgentStartEvent {
   type: "before_agent_start";
-  /** The raw user prompt text (after expansion). */
   prompt: string;
   images?: ImageContent[];
   systemPrompt: string;
-  /** Structured options used to build the system prompt. Extensions can inspect this without re-discovering resources. */
   systemPromptOptions: BuildSystemPromptOptions;
 }
 
@@ -573,7 +419,6 @@ interface AgentStartEvent extends RuntimeAgentEvent<"agent_start"> {}
 
 interface AgentEndEvent extends RuntimeAgentEvent<"agent_end"> {}
 
-/** Fired once the session has no automatic retry, compaction, or queued continuation left. */
 interface AgentSettledEvent {
   type: "agent_settled";
 }
@@ -587,10 +432,8 @@ export interface TurnEndEvent extends RuntimeAgentEvent<"turn_end"> {
   turnIndex: number;
 }
 
-/** Fired when a message starts (user, assistant, or toolResult) */
 export interface MessageStartEvent extends RuntimeAgentEvent<"message_start"> {}
 
-/** Fired during assistant message streaming with token-by-token updates */
 export interface MessageUpdateEvent extends RuntimeAgentEvent<"message_update"> {}
 
 export interface MessageEndEvent extends RuntimeAgentEvent<"message_end"> {}
@@ -600,7 +443,6 @@ export interface ToolExecutionStartEvent extends Omit<
   "hideFromChannelProgress"
 > {}
 
-/** Fired during tool execution with partial/streaming output */
 export interface ToolExecutionUpdateEvent extends Omit<
   RuntimeAgentEvent<"tool_execution_update">,
   "hideFromChannelProgress"
@@ -624,18 +466,15 @@ export interface ThinkingLevelSelectEvent {
   previousLevel: ThinkingLevel;
 }
 
-/** Fired when user executes a bash command via ! or !! prefix */
 export interface UserBashEvent {
   type: "user_bash";
   command: string;
-  /** True if !! prefix was used (excluded from LLM context) */
   excludeFromContext: boolean;
   cwd: string;
 }
 
 export type InputSource = "interactive" | "rpc" | "extension";
 
-/** Fired when user input is received, before agent processing */
 export interface InputEvent {
   type: "input";
   text: string;
@@ -655,12 +494,6 @@ interface ToolCallEventBase<TName extends string, TInput> {
   input: TInput;
 }
 
-/**
- * Fired before a tool executes. Can block.
- *
- * `event.input` is mutable. Mutate it in place to patch tool arguments before execution.
- * Later `tool_call` handlers see earlier mutations. No re-validation is performed after mutation.
- */
 export type ToolCallEvent =
   | ToolCallEventBase<"bash", BashToolInput>
   | ToolCallEventBase<"read", ReadToolInput>
@@ -682,7 +515,6 @@ interface ToolResultEventBase<TName extends string, TDetails> {
   terminate?: boolean;
 }
 
-/** Fired after a tool executes. Can modify result. */
 export type ToolResultEvent =
   | ToolResultEventBase<"bash", BashToolDetails | undefined>
   | ToolResultEventBase<"read", ReadToolDetails | undefined>
@@ -732,28 +564,23 @@ export interface ContextEventResult {
 }
 
 export interface ToolCallEventResult {
-  /** Block tool execution. To modify arguments, mutate `event.input` in place instead. */
   block?: boolean;
   reason?: string;
 }
 
 export interface UserBashEventResult {
-  /** Custom operations to use for execution */
   operations?: BashOperations;
-  /** Full replacement: extension handled execution, use this result */
   result?: BashResult;
 }
 
 export interface ToolResultEventResult extends AfterToolCallResult {}
 
 export interface MessageEndEventResult {
-  /** Replace the finalized message. The replacement must keep the original message role. */
   message?: AgentMessage;
 }
 
 export interface BeforeAgentStartEventResult {
   message?: Pick<CustomMessage, "customType" | "content" | "display" | "details">;
-  /** Replace the system prompt for this turn. If multiple extensions return this, they are chained. */
   systemPrompt?: string;
 }
 
@@ -777,11 +604,8 @@ export interface SessionBeforeTreeResult {
     summary: string;
     details?: unknown;
   };
-  /** Override custom instructions for summarization */
   customInstructions?: string;
-  /** Override whether customInstructions replaces the default prompt */
   replaceInstructions?: boolean;
-  /** Override label to attach to the branch summary entry */
   label?: string;
 }
 
@@ -883,19 +707,13 @@ export interface ExtensionAPI {
 
   getFlag(name: string): boolean | string | undefined;
 
-  /** Register a custom renderer for CustomMessageEntry. */
   registerMessageRenderer<T = unknown>(customType: string, renderer: MessageRenderer<T>): void;
 
-  /** Send a custom message to the session. */
   sendMessage<T = unknown>(
     message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
     options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
   ): void;
 
-  /**
-   * Send a user message to the agent. Always triggers a turn.
-   * When the agent is streaming, use deliverAs to specify how to queue the message.
-   */
   sendUserMessage(
     content: string | (TextContent | ImageContent)[],
     options?: { deliverAs?: "steer" | "followUp" },
@@ -904,13 +722,11 @@ export interface ExtensionAPI {
   /** @deprecated Await appendEntryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   appendEntry(customType: string, data?: unknown): void;
 
-  /** Persist a custom entry and return its id after the worker commits. */
   appendEntryAsync(customType: string, data?: unknown): Promise<string>;
 
   /** @deprecated Await setSessionNameAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   setSessionName(name: string): void;
 
-  /** Set the display name and publish the change after the worker commits. */
   setSessionNameAsync(name: string): Promise<void>;
 
   getSessionName(): string | undefined;
@@ -918,97 +734,28 @@ export interface ExtensionAPI {
   /** @deprecated Await setLabelAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   setLabel(entryId: string, label: string | undefined): void;
 
-  /** Set or clear an entry label after the worker commits. */
   setLabelAsync(entryId: string, label: string | undefined): Promise<void>;
 
   exec(command: string, args: string[], options?: ExecOptions): Promise<ExecResult>;
 
   getActiveTools(): string[];
 
-  /** Get all configured tools with parameter schema and source metadata. */
   getAllTools(): ToolInfo[];
 
   setActiveTools(toolNames: string[]): void;
 
-  /** Get available slash commands in the current session. */
   getCommands(): SlashCommandInfo[];
 
-  /** Set the current model. Returns false if no API key available. */
   setModel(model: Model): Promise<boolean>;
 
   getThinkingLevel(): ThinkingLevel;
 
-  /** Set thinking level (clamped to model capabilities). */
   setThinkingLevel(level: ThinkingLevel): Promise<void>;
 
-  /**
-   * Register a model provider.
-   *
-   * If `models` is provided: replaces all existing models for this provider.
-   * If `oauth` is provided: registers OAuth provider for /login support.
-   * If `streamSimple` is provided: registers a custom API stream handler.
-   *
-   * During initial extension load this call is queued and applied once the
-   * runner has bound its context. After that it takes effect immediately, so
-   * it is safe to call from command handlers or event callbacks without
-   * requiring a `/reload`.
-   *
-   * @example
-   * // Register a new provider with custom models
-   * api.registerProvider("my-proxy", {
-   *   baseUrl: "https://proxy.example.com",
-   *   apiKey: "PROXY_API_KEY",
-   *   api: "anthropic-messages",
-   *   models: [
-   *     {
-   *       id: "claude-sonnet-4-20250514",
-   *       name: "Claude 4 Sonnet (proxy)",
-   *       reasoning: false,
-   *       input: ["text", "image"],
-   *       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-   *       contextWindow: 200000,
-   *       maxTokens: 16384
-   *     }
-   *   ]
-   * });
-   *
-   * @example
-   * // Override baseUrl for an existing provider
-   * api.registerProvider("anthropic", {
-   *   baseUrl: "https://proxy.example.com"
-   * });
-   *
-   * @example
-   * // Register provider with OAuth support
-   * api.registerProvider("corporate-ai", {
-   *   baseUrl: "https://ai.corp.com",
-   *   api: "openai-responses",
-   *   models: [...],
-   *   oauth: {
-   *     name: "Corporate AI (SSO)",
-   *     async login(callbacks) { ... },
-   *     async refreshToken(credentials) { ... },
-   *     getApiKey(credentials) { return credentials.access; }
-   *   }
-   * });
-   */
   registerProvider(name: string, config: ProviderConfig): void;
 
-  /**
-   * Unregister a previously registered provider.
-   *
-   * Removes all models belonging to the named provider and reloads the configured
-   * model registry. Has no effect if the provider is not currently registered.
-   *
-   * Like `registerProvider`, this takes effect immediately when called after
-   * the initial load phase.
-   *
-   * @example
-   * api.unregisterProvider("my-proxy");
-   */
   unregisterProvider(name: string): void;
 
-  /** Shared event bus for extension communication. */
   events: EventBus;
 }
 
@@ -1042,28 +789,15 @@ export type ToolInfo = Pick<ToolDefinition, "name" | "description" | "parameters
   sourceInfo: SourceInfo;
 };
 
-/**
- * Shared state created by loader, used during registration and runtime.
- * Contains flag values (defaults set during registration, CLI values set after).
- */
 export interface ExtensionRuntimeState {
   flagValues: Map<string, boolean | string>;
-  /** Provider registrations queued during extension loading, processed when runner binds */
   pendingProviderRegistrations: Array<{
     name: string;
     config: ProviderConfig;
     extensionPath: string;
   }>;
-  /** Throws when this extension instance is stale after runtime replacement. */
   assertActive: () => void;
-  /** Marks this extension instance as stale after runtime replacement or reload. */
   invalidate: (message?: string) => void;
-  /**
-   * Register or unregister a provider.
-   *
-   * Before bindCore(): queues registrations / removes from queue.
-   * After bindCore(): calls ModelRegistry directly for immediate effect.
-   */
   registerProvider: (name: string, config: ProviderConfig, extensionPath?: string) => void;
   unregisterProvider: (name: string, extensionPath?: string) => void;
 }
@@ -1092,13 +826,11 @@ export interface ExtensionActions extends Pick<
   refreshTools: RefreshToolsHandler;
 }
 
-/** Host actions with required worker-backed persistence capabilities. */
 export interface ExtensionActionsV2
   extends
     ExtensionActions,
     Pick<ExtensionAPI, "appendEntryAsync" | "setSessionNameAsync" | "setLabelAsync"> {}
 
-/** Actions for the live extension context, supplied by each runtime mode. */
 export interface ExtensionContextActions extends Pick<
   ExtensionContext,
   | "isIdle"
@@ -1113,7 +845,6 @@ export interface ExtensionContextActions extends Pick<
   getSignal: () => ExtensionContext["signal"];
 }
 
-/** Session controls provided by modes that support extension commands. */
 export interface ExtensionCommandContextActions extends Pick<
   ExtensionCommandContext,
   "waitForIdle" | "newSession" | "fork" | "navigateTree" | "switchSession" | "reload"
@@ -1132,7 +863,6 @@ export interface ExtensionRuntime
       Pick<ExtensionActionsV2, "appendEntryAsync" | "setSessionNameAsync" | "setLabelAsync">
     > {}
 
-/** Host runtime with required worker-backed persistence capabilities. */
 export interface ExtensionRuntimeV2 extends ExtensionRuntimeState, ExtensionActionsV2 {}
 
 export interface Extension {
@@ -1150,7 +880,6 @@ export interface Extension {
 export interface LoadExtensionsResult {
   extensions: Extension[];
   errors: Array<{ path: string; error: string }>;
-  /** Shared runtime - actions are throwing stubs until runner.initialize() */
   runtime: ExtensionRuntime;
 }
 
@@ -1160,4 +889,3 @@ export interface ExtensionError {
   error: string;
   stack?: string;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

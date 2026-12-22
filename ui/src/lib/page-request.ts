@@ -1,6 +1,5 @@
 export type PageReadResult = { error: unknown } | null;
 
-/** Requests publish into their display owner; completed payloads are never cached here. */
 export function createPageRequest<Args, Value>(
   notify: () => void,
   options: {
@@ -19,7 +18,6 @@ export function createPageRequest<Args, Value>(
     active = null;
     read = null;
     previous?.controller.abort();
-    // Retired UI reads must not hold a replacement scope until transport settles.
     previous?.completion.resolve(null);
   };
   return {
@@ -55,7 +53,6 @@ export function createPageRequest<Args, Value>(
       if (active !== request) {
         return;
       }
-      // Completion may immediately start a successor through the refresh policy.
       active = null;
       try {
         publish();

@@ -31,14 +31,12 @@ type ApnsResponseBodyCapture = {
   truncated: boolean;
 };
 
-/** Parameters for opening an APNs HTTP/2 client session. */
 type ConnectApnsHttp2SessionParams = {
   authority: string;
   timeoutMs: number;
   signal?: AbortSignal;
 };
 
-/** Parameters for validating APNs reachability through an explicit proxy. */
 type ProbeApnsHttp2ReachabilityViaProxyParams = {
   authority: string;
   proxyUrl: string;
@@ -46,11 +44,9 @@ type ProbeApnsHttp2ReachabilityViaProxyParams = {
   timeoutMs: number;
 };
 
-/** APNs probe response used to prove a proxy tunneled to Apple. */
 type ProbeApnsHttp2ReachabilityViaProxyResult = {
   status: number;
   body: string;
-  /** Raw response headers from APNs. Includes apns-id when the connection was truly tunneled to Apple. */
   responseHeaders: Record<string, string>;
 };
 
@@ -71,8 +67,6 @@ function assertApnsAuthority(authority: string): ApnsAuthority {
   ) {
     throw new Error(`Unsupported APNs authority: ${authority}`);
   }
-  // Return a normalized origin only. APNs paths are created by callers and
-  // should never be accepted from user/config authority input.
   return parsed.origin as ApnsAuthority;
 }
 
@@ -82,8 +76,6 @@ function normalizeConnectProxyUrl(proxyUrl: URL): URL {
   normalized.search = "";
   normalized.hash = "";
   try {
-    // Proxyline decodes auth from its socket callback. Validate first so bad
-    // config rejects normally instead of escaping the EventEmitter boundary.
     decodeURIComponent(normalized.username);
     decodeURIComponent(normalized.password);
   } catch (err) {
@@ -102,8 +94,6 @@ async function openApnsTlsTunnel(params: {
   timeoutMs: number;
   signal?: AbortSignal;
 }): Promise<tls.TLSSocket> {
-  // CONNECT ignores URL paths. Strip path metadata before Proxyline sees it so
-  // tokens embedded in a configured proxy URL cannot surface in errors.
   const proxyUrl = normalizeConnectProxyUrl(params.proxyUrl);
   const deadline = monotonicNow() + params.timeoutMs;
   const proxySocket = await openProxyConnectTunnel({
@@ -188,14 +178,11 @@ async function openProxiedApnsHttp2Session(params: {
     throw apnsSendInvalidatedError(params.signal);
   }
 
-  // The CONNECT helper already completed the target TLS handshake; reuse that
-  // socket so the session cannot open a separate direct route.
   return http2.connect(params.authority, {
     createConnection: () => tlsSocket,
   });
 }
 
-/** Connects to APNs directly, or through the active managed proxy when present. */
 export async function connectApnsHttp2Session(
   params: ConnectApnsHttp2SessionParams,
 ): Promise<http2.ClientHttp2Session> {
@@ -250,7 +237,6 @@ export function getApnsResponseBodyCaptureText(capture: ApnsResponseBodyCapture)
   });
 }
 
-/** Sends an intentionally invalid APNs push through a proxy to prove HTTP/2 reachability. */
 export async function probeApnsHttp2ReachabilityViaProxy(
   params: ProbeApnsHttp2ReachabilityViaProxyParams,
 ): Promise<ProbeApnsHttp2ReachabilityViaProxyResult> {
@@ -291,8 +277,6 @@ export async function probeApnsHttp2ReachabilityViaProxy(
       const request = session.request({
         ":method": "POST",
         ":path": `/3/device/${"0".repeat(64)}`,
-        // APNs should reject this token with InvalidProviderToken. That failure
-        // is the success signal that the proxy actually tunneled to Apple.
         authorization: "bearer intentionally.invalid.openclaw.proxy.validation",
         "apns-topic": "ai.openclaw.ios",
         "apns-push-type": "alert",

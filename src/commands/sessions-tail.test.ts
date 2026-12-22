@@ -11,6 +11,7 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { appendSqliteTrajectoryRuntimeEvents } from "../trajectory/runtime-store.test-support.js";
 import type { TrajectoryEvent } from "../trajectory/types.js";
@@ -74,7 +75,7 @@ describe("sessionsTailCommand", () => {
 
   let tmpDir: string;
   let storePath: string;
-  const explicitTail = (options: Parameters<typeof sessionsTailCommand>[0] = {}) =>
+  const explicitTail = (options: Parameters<typeof sessionsTailCommand>[0]) =>
     tail({ agent: "main", store: storePath, sessionKey, ...options });
   const listeners = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
 
@@ -91,10 +92,7 @@ describe("sessionsTailCommand", () => {
     storePath = path.join(tmpDir, "sessions.sqlite");
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   async function writeSessionEntry(
     key = sessionKey,
@@ -177,6 +175,24 @@ describe("sessionsTailCommand", () => {
         "openai/gpt-5.2 done",
       ],
       ["session.started"],
+    );
+  });
+
+  it("omits internal snapshot fragments from progress output", async () => {
+    await render(
+      [
+        makeEvent({ type: "session.started" }),
+        toolResult("last-tool"),
+        makeEvent({ type: "model.snapshot.fragment", data: { messagesSnapshot: ["internal"] } }),
+        makeEvent({ type: "model.snapshot.fragment", data: { messagesSnapshot: ["internal"] } }),
+        makeEvent({ type: "model.snapshot.fragment", data: { messagesSnapshot: ["internal"] } }),
+        modelCompleted({ stopReason: "stop" }),
+      ],
+      { tail: "2" },
+    );
+    expectOutput(
+      ["last-tool ok", "model.completed"],
+      ["session.started", "model.snapshot.fragment", "internal"],
     );
   });
 
@@ -277,8 +293,10 @@ describe("sessionsTailCommand", () => {
     ["explicit key", ["older"]],
     ["different session id", ["latest"]],
     ["rejected", []],
+    ["interrupted", []],
   ])("selects trajectory sessions with a %s Gateway source", async (mode, expected, notice) => {
     storePath = path.join(tmpDir, "state", "agents", "main", "agent", "openclaw-agent.sqlite");
+    const work = new AsyncWorkScope();
     const entries = ["older", "concurrent", "latest", "queued"].map((label, index) => ({
       label,
       key: index === 0 ? sessionKey : `agent:main:${label}`,
@@ -312,6 +330,8 @@ describe("sessionsTailCommand", () => {
       );
     } else if (mode === "rejected") {
       mocks.callGatewayFromCliWithTransport.mockRejectedValue(new Error("missing scope"));
+    } else if (mode === "interrupted") {
+      mocks.callGatewayFromCliWithTransport.mockImplementation(async () => work.beginClose());
     }
 
     const auditProjection = ["reachable", "explicit store", "explicit key"].includes(mode);
@@ -338,11 +358,13 @@ describe("sessionsTailCommand", () => {
     const parse = vi.spyOn(JSON, "parse");
     onTestFinished(() => parse.mockRestore());
 
-    const selection = tail({
-      agent: "main",
-      store: mode === "explicit store" ? storePath : undefined,
-      sessionKey: mode === "explicit key" ? sessionKey : undefined,
-    });
+    const selection = work.run(() =>
+      tail({
+        agent: "main",
+        store: mode === "explicit store" ? storePath : undefined,
+        sessionKey: mode === "explicit key" ? sessionKey : undefined,
+      }),
+    );
     if (mode === "rejected") {
       await expect(selection).rejects.toThrow("missing scope");
     } else {
@@ -361,15 +383,8 @@ describe("sessionsTailCommand", () => {
     for (const entry of entries) {
       expect(output.includes(`${entry.label} ok`)).toBe(expected.includes(entry.label));
     }
-    expect(
-      vi
-        .mocked(runtime.log)
-        .mock.calls.filter(
-          ([line]) =>
-            String(line).startsWith("Gateway unreachable:") ||
-            String(line).startsWith("explicit store:"),
-        ),
-    ).toEqual(notice ? [[notice]] : []);
+    const notices = output.match(/^(Gateway unreachable|explicit store):.*$/gm) ?? [];
+    expect(notices).toEqual(notice ? [notice] : []);
     if (mode === "explicit store" || mode === "explicit key") {
       expect(mocks.callGatewayFromCliWithTransport).not.toHaveBeenCalled();
     }

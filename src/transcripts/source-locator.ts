@@ -1,6 +1,5 @@
-import type { TranscriptSourceLocator } from "./provider-types.js";
+import type { TranscriptSourceLocator } from "./types.js";
 
-/** Strip invitation credentials from meeting locators before persistence/provider handoff. */
 export function sanitizeTranscriptSourceLocator(
   source: TranscriptSourceLocator,
 ): TranscriptSourceLocator {
@@ -36,8 +35,6 @@ export function readTranscriptStringParam(
   return normalized || undefined;
 }
 
-// Provider routing comes from tool params so manual imports and live providers
-// share one persisted source descriptor.
 export function sourceFromParams(params: Record<string, unknown>): TranscriptSourceLocator {
   return {
     providerId: readTranscriptStringParam(params, "providerId") ?? "manual-transcript",

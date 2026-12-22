@@ -8,8 +8,8 @@ read_when:
 title: "Automation"
 ---
 
-OpenClaw runs work in the background through native runtimes, scheduled jobs, event hooks,
-and standing instructions. Use this page to pick the right mechanism.
+OpenClaw can run work on a schedule, react to events, and follow standing
+instructions. Use this page to pick the right mechanism.
 
 ## Quick decision guide
 
@@ -47,38 +47,33 @@ flowchart TD
 
 ### Periodic monitoring
 
-Recurring reports, reminders, and ambient checks are ordinary automation jobs.
-Each job owns its schedule, context, delivery policy, and history. Use
-`activeHours` and `idleOnly` when a check should respect quiet hours and foreground
-work; use scratch for a small checklist and `NO_REPLY` when nothing needs attention.
-Existing heartbeat monitors migrate through [Doctor](/gateway/heartbeat).
+Use `activeHours` and `idleOnly` when a check should respect quiet hours and
+foreground work. Use scratch for a small checklist and `NO_REPLY` when nothing needs
+attention. Existing heartbeat monitors migrate through [Doctor](/gateway/heartbeat).
 
 ## Core concepts
 
 ### Automations
 
-Automations are OpenClaw's built-in scheduler for all recurring and one-shot
-work, including periodic monitors. The scheduler persists jobs, wakes the agent
-at the right time, and can deliver output to a chat channel or webhook endpoint.
-It supports one-shot reminders, recurring intervals and cron expressions, and
-inbound webhook triggers.
+Automations are OpenClaw's built-in scheduler for one-shot reminders, recurring
+intervals, and cron expressions. A job wakes the agent at the right time and can
+deliver output to a chat channel or webhook endpoint.
 
 See [Automations](/automation/cron-jobs).
 
 ### Background execution and workflows
 
-Use [Sub-agents](/tools/subagents) to launch and wait for delegated runs,
-[ACP](/tools/acp-agents) for coding harness sessions, and automation run history
-to inspect scheduled work. Each runtime owns execution and completion.
+Use [Sub-agents](/tools/subagents) to launch and wait for delegated runs and
+[ACP](/tools/acp-agents) for coding harness sessions. Check scheduled work in
+automation run history.
 
 [Lobster](/tools/lobster) runs local pipelines with resumable approvals.
-The shared Tasks ledger, TaskFlow orchestration API, and TaskFlow Webhooks plugin
-have been removed. Generic [Gateway HTTP hooks](/automation/cron-jobs#webhooks)
-remain available for authenticated external triggers.
+[Gateway HTTP hooks](/automation/cron-jobs#webhooks) let external services trigger
+work.
 
 ### Standing orders
 
-Standing orders grant the agent permanent operating authority for defined programs. They live in workspace files (typically `AGENTS.md`) and are injected into every session. Combine with automations for time-based enforcement.
+Standing orders grant the agent permanent operating authority for defined programs. They live in workspace files (typically `AGENTS.md`) and are injected into every session.
 
 See [Standing Orders](/automation/standing-orders).
 
@@ -94,27 +89,14 @@ See [Hooks](/automation/hooks).
 
 ### Heartbeat
 
-Existing heartbeat monitors migrate into ordinary editable jobs with their own
-scratch, execution policies, and delivery settings. Setup provisions one
-proactive check for the ambient owner; later reloads and restarts leave job edits
-and deletions alone. See [Heartbeat migration](/gateway/heartbeat).
+Setup adds one disabled **Proactive check** automation. See
+[First setup](/gateway/heartbeat#first-setup) to turn it on.
 
-## How they work together
+<a id="how-they-work-together" />
+<a id="retired-inferred-commitments" />
 
-- **Automations** own recurring reports, reminders, and monitoring checks. Each independently scheduled task belongs in its own job.
-- **Hooks** react to specific events (session resets, compaction, message flow) with custom scripts. Plugin hooks cover tool calls.
-- **Standing orders** give the agent persistent context and authority boundaries.
-
-## Retired inferred commitments
-
-The inferred commitments experiment was removed in v2026.8.1: OpenClaw no longer
-extracts follow-ups from conversations or delivers them through heartbeat.
-The `openclaw commitments` maintenance CLI is also gone. The database migration
-discards the old commitment rows and removes their table and indexes.
-
-For reminders or scheduled work, create an explicit
-[automation](/automation/cron-jobs). Automations are an alternative with a
-schedule and instructions you choose; they do not restore inferred follow-ups.
+OpenClaw does not create follow-ups from your conversations on its own. For reminders
+or scheduled work, create an explicit [automation](/automation/cron-jobs).
 
 ## Related
 

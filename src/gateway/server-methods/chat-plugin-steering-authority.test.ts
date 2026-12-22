@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptMessage,
@@ -51,26 +51,24 @@ it("withholds plugin guidance when Control UI session access is revoked after hi
     const visible = expect.objectContaining({ display: true, content: [text] });
     expect(initial).toHaveBeenCalledWith(true, expect.objectContaining({ messages: [visible] }));
 
-    const prepared = createDeferred();
-    const release = createDeferred();
+    const preparedGate = createEnteredGate();
     const read = historyPages.readChatHistoryPage;
     using readSpy = vi
       .spyOn(historyPages, "readChatHistoryPage")
       .mockImplementationOnce(async (...args) => {
         const page = await read(...args);
-        prepared.resolve();
-        await release.promise;
+        await preparedGate.hold();
         return page;
       });
     const respond = vi.fn<RespondFn>();
     const pending = call(respond);
     try {
-      await Promise.race([prepared.promise, pending]);
+      await Promise.race([preparedGate.entered, pending]);
       expect(readSpy).toHaveBeenCalledOnce();
       expect(respond).not.toHaveBeenCalled();
       await patchSessionEntryCore(scope, () => ({ visibility: "draft" }));
     } finally {
-      release.resolve();
+      preparedGate.release();
       await pending;
     }
     expectHistoryError(respond, { code: "INVALID_REQUEST" });

@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { expect, it } from "vitest";
 import { useNodeBootstrapArtifactFixtures, write } from "./node-bootstrap-artifact.test-support.js";
 
@@ -12,7 +12,6 @@ const { fixture, createProvider } = useNodeBootstrapArtifactFixtures();
 it("bootstraps the patched browser distribution without treating optional vendor imports as missing runtime files", async () => {
   const sourceManifest = createRequire(import.meta.url).resolve("chrome-devtools-mcp/package.json");
   const source = path.dirname(sourceManifest);
-  // Dependency updates move the pinned version; prove the bundled copy matches whatever is installed.
   const { version } = JSON.parse(await fs.readFile(sourceManifest, "utf8")) as { version: string };
   const { root, packageRoot, provider, options, sourcePackage } = await fixture();
   await write(packageRoot, "package.json", {

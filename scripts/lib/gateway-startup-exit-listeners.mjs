@@ -1,4 +1,3 @@
-// Observe registration without adding an exit listener or changing Node's warning limit.
 import { defaultMaxListeners } from "node:events";
 import { isMainThread } from "node:worker_threads";
 
@@ -12,7 +11,6 @@ if (isMainThread && process.send) {
     if (event !== "exit") {
       return;
     }
-    // newListener fires before Node inserts the listener, including once wrappers.
     const previousStackLimit = Error.stackTraceLimit;
     Error.stackTraceLimit = 30;
     const stack = new Error("process exit registration").stack;

@@ -2,6 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
+import { prepareCommandOrder } from "../plugin-state/plugin-state-command-lifecycle.js";
+import {
+  beginPluginStatePublication,
+  withPluginStatePublication,
+} from "../plugin-state/plugin-state-publication.js";
+import { preparePluginStateReceiptInput } from "../plugin-state/plugin-state-receipt-input.js";
+import type { PreparedCorePluginStateReplacement } from "../plugin-state/plugin-state-store.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
@@ -27,6 +34,7 @@ import {
   isUserProfileMutationPublication,
   type UserProfileMutationPublication,
 } from "./user-profile-mutation.js";
+import type { OpenClawIdProfileRoleAssignment } from "./user-profile-openclaw-id.types.js";
 import type { UserProfileWriteResult } from "./user-profile-writes.worker.js";
 import {
   UserProfileMergeError,
@@ -36,6 +44,13 @@ import {
 import { classifyTailscaleLogin } from "./user-profiles-tailscale-login.js";
 import type { UserProfile } from "./user-profiles.types.js";
 import type { UserProfileWriteOperations } from "./user-profiles.worker.js";
+
+export type UserProfileRoleChange = {
+  profileId: string;
+  previousRole: string | null;
+  role: string | null;
+};
+export type { OpenClawIdProfileRoleAssignment } from "./user-profile-openclaw-id.types.js";
 
 type ProfileWriteOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
   assertCurrent?: () => void;
@@ -59,12 +74,16 @@ async function write<Key extends keyof UserProfileWriteOperations>(
   input: UserProfileWriteOperations[Key]["input"],
   options: ProfileWriteOptions,
   onCommitted?: (publication: UserProfileMutationPublication) => void,
+  coreState?: PreparedCorePluginStateReplacement,
 ): Promise<UserProfileWriteOperations[Key]["output"]> {
-  const context = captureOpenClawStateWorkerContext(options);
+  const context = coreState?.context ?? captureOpenClawStateWorkerContext(options);
   const assertCurrent = options.assertCurrent;
   let publicationSettled: Promise<void> | undefined;
   let retained: RetainedWorkerTransactionAdmission | undefined;
-  // These identity operations can merge profiles and move or discard personal shortcuts.
+  const coreCommand =
+    coreState && ({ type: "pluginState.replace", input: coreState.input } as const);
+  let coreOrder: ReturnType<typeof prepareCommandOrder>;
+  let corePublication: ReturnType<typeof beginPluginStatePublication> | undefined;
   const movesPreferences =
     type === "userProfiles.merge" ||
     type === "userProfiles.linkEmail" ||
@@ -73,6 +92,18 @@ async function write<Key extends keyof UserProfileWriteOperations>(
     ? beginUserPreferenceMutation(context.admission)
     : undefined;
   try {
+    if (coreCommand) {
+      coreOrder = prepareCommandOrder(context.admission.coordinationKey, coreCommand);
+      corePublication = beginPluginStatePublication(
+        () => context.admission.identity.key,
+        context.assertPublicationCurrent ?? context.admission.assertCurrent,
+        coreCommand.input,
+      );
+      if (coreOrder?.ready) {
+        await coreOrder.ready;
+        assertCurrent?.();
+      }
+    }
     if (movesPreferences) {
       await waitForUserPreferenceReadPermits(context.admission);
     }
@@ -197,19 +228,39 @@ async function write<Key extends keyof UserProfileWriteOperations>(
             }
           });
           void publicationSettled.catch(() => undefined);
-          return { admission, nativeLocations: [context.admission.databasePath] };
+          const owner = { admission, nativeLocations: [context.admission.databasePath] };
+          return coreCommand
+            ? withPluginStatePublication(
+                () => owner,
+                context,
+                preparePluginStateReceiptInput(coreCommand),
+                undefined,
+                coreCommand.input,
+                undefined,
+                (facts) => (isRecord(facts) ? facts.pluginState : undefined),
+              )(operation)
+            : owner;
         },
       },
     );
   } finally {
-    // Caller revocation cannot discard a committed mutation or its catalog publication.
     try {
       await publicationSettled;
     } finally {
-      if (retained && finishPreferences) {
-        afterUserPreferenceOperationSettled(retained, finishPreferences);
-      } else {
-        finishPreferences?.();
+      try {
+        if (retained && finishPreferences) {
+          afterUserPreferenceOperationSettled(retained, finishPreferences);
+        } else {
+          finishPreferences?.();
+        }
+      } finally {
+        try {
+          corePublication?.finish(
+            retained && (await retained.settled).kind === "unknown" ? "unknown" : "completed",
+          );
+        } finally {
+          coreOrder?.finish?.();
+        }
       }
     }
   }
@@ -218,24 +269,83 @@ async function write<Key extends keyof UserProfileWriteOperations>(
 export async function setCanonicalUserProfileRole(
   profileId: string,
   role: string | null,
-  options: ProfileWriteOptions & { onCommitted?: (profileId: string) => void } = {},
+  options: ProfileWriteOptions & {
+    onCommitted?: (profileId: string) => void;
+    onRoleChanged?: (change: UserProfileRoleChange) => void;
+  } = {},
 ) {
   const onCommitted = options.onCommitted;
   return unwrap(
-    await write("userProfiles.setRole", { profileId, role }, options, (publication) => {
-      // The validated receipt names the canonical profile even when the caller used an alias.
-      for (const [id] of publication.after) {
-        onCommitted?.(id);
-      }
-    }),
+    await write("userProfiles.setRole", { profileId, role }, options, (publication) =>
+      publishRoleChanges(publication, onCommitted, options.onRoleChanged),
+    ),
+  );
+}
+
+function publishRoleChanges(
+  publication: UserProfileMutationPublication,
+  onCommitted?: (profileId: string) => void,
+  onRoleChanged?: (change: UserProfileRoleChange) => void,
+  onRoleCommitted?: (change: UserProfileRoleChange) => void,
+) {
+  for (const id of publication.changes.profiles) {
+    onCommitted?.(id);
+  }
+  const before = new Map(publication.before);
+  for (const [id, row] of publication.after) {
+    const previousRole = before.get(id)?.role ?? null;
+    const change = { profileId: id, previousRole, role: row?.role ?? null };
+    onRoleCommitted?.(change);
+    if (previousRole !== change.role) {
+      onRoleChanged?.(change);
+    }
+  }
+}
+
+export async function setCanonicalUserProfileRolesWithCoreState(
+  replacement: PreparedCorePluginStateReplacement,
+  roles: readonly OpenClawIdProfileRoleAssignment[],
+  options: Pick<ProfileWriteOptions, "assertCurrent"> & {
+    onCommitted?: () => void;
+    onRoleCommitted?: (change: UserProfileRoleChange) => void;
+  } = {},
+): Promise<void> {
+  unwrap(
+    await write(
+      "userProfiles.setOpenClawIdRolesAndReplaceCoreState",
+      { replacement: replacement.input, roles },
+      options,
+      (publication) => {
+        publishRoleChanges(publication, undefined, undefined, options.onRoleCommitted);
+        options.onCommitted?.();
+      },
+      replacement,
+    ),
   );
 }
 export async function setCanonicalUserProfileDisplayName(
   profileId: string,
   name: string | null,
-  options: ProfileWriteOptions = {},
+  options: ProfileWriteOptions & { onDisplayNameChanged?: (profileId: string) => void } = {},
 ) {
-  return unwrap(await write("userProfiles.setDisplayName", { profileId, name }, options));
+  const onChanged = options.onDisplayNameChanged;
+  return unwrap(
+    await write(
+      "userProfiles.setDisplayName",
+      { profileId, name },
+      options,
+      onChanged &&
+        ((publication) => {
+          const before = new Map(publication.before);
+          for (const [id, row] of publication.after) {
+            const previous = before.get(id);
+            if (row && previous && row.display_name !== previous.display_name) {
+              onChanged(id);
+            }
+          }
+        }),
+    ),
+  );
 }
 export async function setCanonicalUserProfileAvatar(
   profileId: string,
@@ -248,14 +358,34 @@ export async function setCanonicalUserProfileAvatar(
 export async function linkCanonicalUserProfileEmail(
   email: string,
   targetProfileId: string,
-  options: ProfileWriteOptions = {},
+  options: ProfileWriteOptions & { onProfilesRetired?: (profileIds: string[]) => void } = {},
 ) {
-  return unwrap(await write("userProfiles.linkEmail", { email, targetProfileId }, options));
+  return unwrap(
+    await write("userProfiles.linkEmail", { email, targetProfileId }, options, (publication) =>
+      publishRetiredProfiles(publication, options.onProfilesRetired),
+    ),
+  );
+}
+
+function publishRetiredProfiles(
+  publication: UserProfileMutationPublication,
+  onRetired: ((profileIds: string[]) => void) | undefined,
+) {
+  const before = new Map(publication.before);
+  const retired = publication.after.flatMap(([id, row]) =>
+    before.get(id) && !before.get(id)?.merged_into && row?.merged_into ? [id] : [],
+  );
+  if (retired.length) {
+    onRetired?.(retired);
+  }
 }
 export async function mergeCanonicalUserProfiles(
   sourceProfileId: string,
   targetProfileId: string,
-  options: ProfileWriteOptions & { onCommitted?: (profileIds: string[]) => void } = {},
+  options: ProfileWriteOptions & {
+    onCommitted?: (profileIds: string[]) => void;
+    onProfilesRetired?: (profileIds: string[]) => void;
+  } = {},
 ) {
   return unwrap(
     await write(
@@ -263,6 +393,7 @@ export async function mergeCanonicalUserProfiles(
       { sourceProfileId, targetProfileId },
       options,
       (publication) => {
+        publishRetiredProfiles(publication, options.onProfilesRetired);
         if (publication.changes.profiles.length) {
           options.onCommitted?.(publication.changes.profiles);
         }
@@ -276,7 +407,6 @@ export async function ensureCanonicalUserProfileForEmail(
 ) {
   const { expectedGitHubAccountId, ...writeOptions } = options;
   const normalized = normalizeProfileEmail(email);
-  // OIDC conflict checks still belong to the canonical identity writer.
   if (expectedGitHubAccountId === undefined) {
     const profile = readResidentUserProfileForEmail(normalized, resolveDatabasePath(options));
     if (profile) {
@@ -324,12 +454,58 @@ export async function ensureCanonicalUserProfileForTailscaleIdentity(
   return unwrap(await write("userProfiles.ensureTailscale", identity, options));
 }
 
-/** Ensures an exact OCID profile without email aliases or implicit profile merging. */
 export async function ensureCanonicalUserProfileForOpenClawIdIdentity(
   input: UserProfileWriteOperations["userProfiles.ensureOpenClawId"]["input"],
   options: ProfileWriteOptions = {},
 ): Promise<UserProfile> {
   return unwrap(await write("userProfiles.ensureOpenClawId", input, options));
+}
+
+export async function ensureCanonicalOpenClawIdInvitePlaceholder(
+  input: UserProfileWriteOperations["userProfiles.ensureOpenClawIdInvitePlaceholder"]["input"],
+  options: ProfileWriteOptions & { onCommitted?: (profileId: string) => void } = {},
+): Promise<UserProfile> {
+  const onCommitted = options.onCommitted;
+  return unwrap(
+    await write("userProfiles.ensureOpenClawIdInvitePlaceholder", input, options, (publication) => {
+      for (const id of publication.changes.profiles) {
+        onCommitted?.(id);
+      }
+    }),
+  );
+}
+
+export async function deleteCanonicalOpenClawIdInvitePlaceholders(
+  input: UserProfileWriteOperations["userProfiles.deleteOpenClawIdInvitePlaceholders"]["input"],
+  options: ProfileWriteOptions & { onCommitted?: (profileId: string) => void } = {},
+): Promise<string[]> {
+  const onCommitted = options.onCommitted;
+  return unwrap(
+    await write(
+      "userProfiles.deleteOpenClawIdInvitePlaceholders",
+      input,
+      options,
+      (publication) => {
+        for (const id of publication.changes.profiles) {
+          onCommitted?.(id);
+        }
+      },
+    ),
+  );
+}
+
+export async function linkCanonicalOpenClawIdUserProfile(
+  input: UserProfileWriteOperations["userProfiles.linkOpenClawId"]["input"],
+  options: ProfileWriteOptions = {},
+) {
+  return unwrap(await write("userProfiles.linkOpenClawId", input, options));
+}
+
+export async function unlinkCanonicalOpenClawIdUserProfile(
+  input: UserProfileWriteOperations["userProfiles.unlinkOpenClawId"]["input"],
+  options: ProfileWriteOptions = {},
+) {
+  return unwrap(await write("userProfiles.unlinkOpenClawId", input, options));
 }
 
 export async function ensureCanonicalDelegatedUserProfile(
@@ -344,6 +520,13 @@ export async function syncCanonicalGitHubIdentity(
 ) {
   return unwrap(await write("userProfiles.syncGitHub", input, options));
 }
+export async function createCanonicalUserProfile(
+  displayName: string,
+  options: ProfileWriteOptions,
+) {
+  return unwrap(await write("userProfiles.create", { displayName }, options));
+}
+
 export async function ensureCanonicalGatewayOwnerProfile(
   displayName: string | null | (() => Promise<string | null>),
   options: ProfileWriteOptions = {},

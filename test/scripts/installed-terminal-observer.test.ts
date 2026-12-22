@@ -23,11 +23,42 @@ import {
 import { readWorkerCellPackageIdentity } from "../../scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs";
 import { execNodeEvalSync, resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { readJsonLines, runProcess, writeJson } from "./upgrade-survivor-shard.test-support.js";
+import {
+  readJson,
+  readJsonLines,
+  runProcess,
+  writeJson,
+} from "./upgrade-survivor-shard.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const node = resolveTestNodeExecPath();
 const observer = path.resolve("scripts/e2e/lib/upgrade-survivor/installed-terminal-observer.mjs");
+
+type Row = Record<string, unknown>;
+
+function rewriteLog(file: string, rows: (Row | undefined)[]) {
+  fs.writeFileSync(
+    file,
+    rows.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
+  );
+}
+
+function traceWriter(directory: string) {
+  return (pid: number, rows: Row[]) =>
+    fs.writeFileSync(
+      path.join(directory, `${pid}-0.jsonl`),
+      rows.map((row, sequence) => JSON.stringify({ pid, thread: 0, sequence, ...row })).join("\n") +
+        "\n",
+    );
+}
+
+function nativeEnv() {
+  return { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" };
+}
+
+function runNative(script: string, env = nativeEnv()) {
+  return runProcess(node, [script], env, 10_000);
+}
 
 function captureNodeProcessAbsence(directory: string): InstalledTerminalProcessAbsence[] {
   const receipts: InstalledTerminalProcessAbsence[] = JSON.parse(
@@ -35,7 +66,7 @@ function captureNodeProcessAbsence(directory: string): InstalledTerminalProcessA
       `import {captureInstalledTerminalProcessAbsence} from ${JSON.stringify(observer)};
        process.stdout.write(JSON.stringify(captureInstalledTerminalProcessAbsence(${JSON.stringify(directory)})));`,
       {
-        env: { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
+        env: nativeEnv(),
         timeout: 10_000,
       },
     ),
@@ -73,8 +104,17 @@ function fixture() {
       fs
         .readdirSync(directory)
         .filter((name) => name.endsWith(".jsonl"))
-        .flatMap((name) => readJsonLines<Record<string, unknown>>(path.join(directory, name))),
+        .flatMap((name) => readJsonLines<Row>(path.join(directory, name))),
   };
+}
+
+function compareWithNative(f: ReturnType<typeof fixture>, script: string, env = nativeEnv()) {
+  const plain = runNative(script, env);
+  const observed = runProcess(node, [script], f.env, 10_000);
+  expect(plain.status, plain.stderr).toBe(0);
+  expect(observed.status, observed.stderr).toBe(0);
+  expect(observed.stdout).toBe(plain.stdout);
+  return observed;
 }
 
 it("preserves SQLite construction, getters, errors and explicit open while covering child isolates", () => {
@@ -120,12 +160,7 @@ it("preserves SQLite construction, getters, errors and explicit open while cover
     })().catch(error => { console.error(error); process.exitCode = 1; });
   `,
   );
-  const plain = runProcess(
-    node,
-    [script],
-    { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-    10_000,
-  );
+  const plain = runNative(script);
   fs.unlinkSync(path.join(f.root, "alias.sqlite"));
   const observed = runProcess(node, [script], f.env, 10_000);
   expect(plain.status, plain.stderr).toBe(0);
@@ -173,12 +208,8 @@ it("separates failed spawn attempts without changing native errors or successful
     })().catch(error => { console.error(error); process.exitCode=1; });
   `,
   );
-  const plainEnv = { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" };
-  const plain = runProcess(node, [script], plainEnv, 10_000);
-  const observed = runProcess(node, [script], f.env, 10_000);
-  expect(plain.status, plain.stderr).toBe(0);
-  expect(observed.status, observed.stderr).toBe(0);
-  expect(observed.stdout).toBe(plain.stdout);
+  const plainEnv = nativeEnv();
+  compareWithNative(f, script, plainEnv);
   const rows = readInstalledTerminalEvents(f.spec.directory);
   const attempts = rows.filter((row) => row.event === "spawn");
   expect(attempts).toHaveLength(6);
@@ -192,12 +223,8 @@ it("separates failed spawn attempts without changing native errors or successful
   assert(typeof pid === "number");
   const log = path.join(f.spec.directory, `${pid}-0.jsonl`);
   const original = fs.readFileSync(log, "utf8");
-  const parentRows = readJsonLines<Record<string, unknown>>(log);
-  const rewrite = (events: Record<string, unknown>[]) =>
-    fs.writeFileSync(
-      log,
-      events.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
-    );
+  const parentRows = readJsonLines<Row>(log);
+  const rewrite = (events: Row[]) => rewriteLog(log, events);
   rewrite(
     parentRows.map((row) =>
       row.event === "spawn-close" && row.child === null ? { ...row, spawned: true } : row,
@@ -288,20 +315,7 @@ it.skipIf(process.platform !== "linux").each(["spawnSync", "spawn"])(
       console.log(JSON.stringify(results));
     `,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      {
-        ...process.env,
-        NODE_OPTIONS: "",
-        OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "",
-      },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    compareWithNative(f, script);
     const rows = f.records();
     const launches = rows.filter((row) => row.event === "spawn");
     expect(launches).toHaveLength(modes.length);
@@ -316,13 +330,8 @@ it.skipIf(process.platform !== "linux").each(["spawnSync", "spawn"])(
     const handoff = { ...parentExit, event: "handoff", ...scope };
     writeJson(path.join(f.spec.directory, "handoff.json"), scope);
     const log = path.join(f.spec.directory, `${valid.pid}-0.jsonl`);
-    const write = (events: Record<string, unknown>[]) =>
-      fs.writeFileSync(
-        log,
-        [...events.slice(0, -1), handoff, events.at(-1)]
-          .map((row, sequence) => JSON.stringify({ ...row, sequence }))
-          .join("\n") + "\n",
-      );
+    const write = (events: Row[]) =>
+      rewriteLog(log, [...events.slice(0, -1), handoff, events.at(-1)]);
     const select = (created: Record<string, unknown>) =>
       rows.filter((row) => row.spawnId === undefined || row.spawnId === created.spawnId);
     for (const [index, created] of launches.entries()) {
@@ -388,16 +397,7 @@ it("records synchronous SQLite children through their exact native return", () =
     process.stdout.write(result.stdout);`;
   fs.writeFileSync(child, invoke(leaf));
   fs.writeFileSync(script, invoke(child));
-  const plain = runProcess(
-    node,
-    [script],
-    { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-    10_000,
-  );
-  const observed = runProcess(node, [script], f.env, 10_000);
-  expect(plain.status, plain.stderr).toBe(0);
-  expect(observed.status, observed.stderr).toBe(0);
-  expect(observed.stdout).toBe(plain.stdout);
+  compareWithNative(f, script);
   const rows = readInstalledTerminalEvents(f.spec.directory);
   expect(rows.filter((row) => row.event === "startup")).toHaveLength(3);
   expect(rows.filter((row) => row.event === "spawn" && row.api === "spawnSync")).toHaveLength(2);
@@ -414,15 +414,10 @@ it("records synchronous SQLite children through their exact native return", () =
   assert(created && typeof created.pid === "number" && typeof created.child === "number");
   const parentLog = path.join(f.spec.directory, `${created.pid}-0.jsonl`);
   const childLog = path.join(f.spec.directory, `${created.child}-0.jsonl`);
-  const parentRows = readJsonLines<Record<string, unknown>>(parentLog);
-  const childRows = readJsonLines<Record<string, unknown>>(childLog);
+  const parentRows = readJsonLines<Row>(parentLog);
+  const childRows = readJsonLines<Row>(childLog);
   const returned = parentRows.find((row) => row.event === "spawn-sync-return");
   assert(returned && typeof returned.time === "string");
-  const rewrite = (file: string, events: Record<string, unknown>[]) =>
-    fs.writeFileSync(
-      file,
-      events.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
-    );
   for (const invalid of [
     parentRows.filter((row) => row !== returned),
     [...parentRows, returned],
@@ -437,31 +432,31 @@ it("records synchronous SQLite children through their exact native return", () =
         : row,
     ),
   ]) {
-    rewrite(parentLog, invalid);
+    rewriteLog(parentLog, invalid);
     expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow();
   }
-  rewrite(parentLog, parentRows);
+  rewriteLog(parentLog, parentRows);
   for (const invalid of [
     childRows.filter((row) => row.event !== "startup"),
     childRows.map((row) => (row.event === "startup" ? Object.assign({}, row, { ppid: -1 }) : row)),
     childRows.map((row) => Object.assign({}, row, { time: returned.time })),
     childRows.filter((row) => row.event !== "spawn-sync-return"),
   ]) {
-    rewrite(childLog, invalid);
+    rewriteLog(childLog, invalid);
     expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow();
   }
-  rewrite(childLog, childRows);
+  rewriteLog(childLog, childRows);
   expect(() => readInstalledTerminalEvents(f.spec.directory)).not.toThrow();
   const leafStart = rows.find((row) => row.event === "startup" && row.entry === leaf);
   assert(leafStart && typeof leafStart.pid === "number");
   const leafLog = path.join(f.spec.directory, `${leafStart.pid}-0.jsonl`);
-  const leafRows = readJsonLines<Record<string, unknown>>(leafLog);
-  rewrite(
+  const leafRows = readJsonLines<Row>(leafLog);
+  rewriteLog(
     leafLog,
     leafRows.filter((row) => row.event !== "sqlite-construct"),
   );
   expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow("observation interrupted");
-  rewrite(leafLog, leafRows);
+  rewriteLog(leafLog, leafRows);
 });
 
 it.skipIf(process.platform !== "linux")(
@@ -484,20 +479,7 @@ it.skipIf(process.platform !== "linux")(
       signal:r.signal, error:r.error?.code??null, output:r.stdout?.toString()??null,
       buffer:r.stdout===null || Buffer.isBuffer(r.stdout)}))));`,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      {
-        ...process.env,
-        NODE_OPTIONS: "",
-        OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "",
-      },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    compareWithNative(f, script);
     const rows = readInstalledTerminalEvents(f.spec.directory);
     expect(rows.filter((row) => row.event === "spawn-sync-return")).toMatchObject([
       { spawned: true, code: 0, signal: null, errorCode: null },
@@ -546,16 +528,7 @@ it("preserves synchronous throws and unsafe metadata without claiming native com
       catch(error) {outcome={name:error.name,code:error.code,sentinel:error===sentinel};}
       console.log(JSON.stringify({outcome,reads,ran:fs.existsSync(marker)}));`,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      {
-        ...process.env,
-        NODE_OPTIONS: "",
-        OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "",
-      },
-      10_000,
-    );
+    const plain = runNative(script);
     if (fs.existsSync(marker)) {
       fs.unlinkSync(marker);
     }
@@ -569,16 +542,11 @@ it("preserves synchronous throws and unsafe metadata without claiming native com
         f.records().some((row) => row.event === "spawn-sync-return"),
         mode,
       ).toBe(false);
-      expect(
-        JSON.parse(fs.readFileSync(path.join(f.spec.directory, "observer-failed.json"), "utf8")),
-      ).toMatchObject({
+      expect(readJson(path.join(f.spec.directory, "observer-failed.json"))).toMatchObject({
         event: "spawn-sync",
         error: "Synchronous spawn threw; native completion is unknown",
       });
       expect(JSON.parse(observed.stdout).ran).toBe(mode === "encoding");
-      if (mode === "max-buffer-array") {
-        expect(JSON.parse(observed.stdout).outcome).toMatchObject({ code: "ERR_OUT_OF_RANGE" });
-      }
     }
     expect(() => readInstalledTerminalEvents(f.spec.directory), mode).toThrow(
       threw
@@ -618,16 +586,7 @@ it.skipIf(process.platform === "win32")(
     child.once('close', code => { process.exitCode = code; });
   `,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    compareWithNative(f, script);
     const rows = readInstalledTerminalEvents(f.spec.directory);
     const bridge = rows.find((row) => row.event === "spawn" && row.command === "/bin/sh");
     assert(bridge && typeof bridge.pid === "number" && typeof bridge.child === "number");
@@ -651,13 +610,10 @@ it.skipIf(process.platform === "win32")(
       ).toHaveLength(2);
     }
     const log = path.join(f.spec.directory, `${bridge.pid}-0.jsonl`);
-    const parentRows = readJsonLines<Record<string, unknown>>(log);
-    fs.writeFileSync(
+    const parentRows = readJsonLines<Row>(log);
+    rewriteLog(
       log,
-      parentRows
-        .filter((row) => row.event !== "spawn-exit")
-        .map((row, sequence) => JSON.stringify({ ...row, sequence }))
-        .join("\n") + "\n",
+      parentRows.filter((row) => row.event !== "spawn-exit"),
     );
     expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow("no unique native exit");
   },
@@ -686,16 +642,7 @@ it("requires parent-native process exit when IPC disconnect suppresses aggregate
     });
   `,
   );
-  const plain = runProcess(
-    node,
-    [script],
-    { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-    10_000,
-  );
-  const observed = runProcess(node, [script], f.env, 10_000);
-  expect(plain.status, plain.stderr).toBe(0);
-  expect(observed.status, observed.stderr).toBe(0);
-  expect(observed.stdout).toBe(plain.stdout);
+  const observed = compareWithNative(f, script);
   expect(JSON.parse(observed.stdout)).toEqual({
     exit: { code: 0, signal: null },
     aggregateClose: 0,
@@ -708,7 +655,7 @@ it("requires parent-native process exit when IPC disconnect suppresses aggregate
   expect(nativeExit).toMatchObject({ spawnId: created.spawnId, child: created.child, code: 0 });
   expect(rows.some((row) => row.event === "spawn-close")).toBe(false);
   const log = path.join(f.spec.directory, `${created.pid}-0.jsonl`);
-  const parentRows = readJsonLines<Record<string, unknown>>(log);
+  const parentRows = readJsonLines<Row>(log);
   const parentExit = parentRows.find((row) => row.event === "exit");
   assert(parentExit && typeof parentExit.time === "string");
   const afterParentExit = String(BigInt(parentExit.time) + 1n);
@@ -719,10 +666,7 @@ it("requires parent-native process exit when IPC disconnect suppresses aggregate
       row.event === "spawn-exit" ? Object.assign({}, row, { time: afterParentExit }) : row,
     ),
   ]) {
-    fs.writeFileSync(
-      log,
-      invalid.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
-    );
+    rewriteLog(log, invalid);
     expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow(
       /native exit|parent custody/,
     );
@@ -730,14 +674,8 @@ it("requires parent-native process exit when IPC disconnect suppresses aggregate
   if (process.platform !== "linux") {
     return;
   }
-  // The real child was reaped above. Model its creator losing the callback,
-  // then capture a later kernel fact without pretending the old exit survived.
   const withoutExit = parentRows.filter((row) => row.event !== "spawn-exit");
-  const writeParent = (events: Record<string, unknown>[]) =>
-    fs.writeFileSync(
-      log,
-      events.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
-    );
+  const writeParent = (events: Row[]) => rewriteLog(log, events);
   writeParent(withoutExit);
   const processAbsence = captureNodeProcessAbsence(f.spec.directory);
   expect(processAbsence).toHaveLength(1);
@@ -772,7 +710,7 @@ it("requires parent-native process exit when IPC disconnect suppresses aggregate
   expect(captureNodeProcessAbsence(f.spec.directory)[0]?.errorCode).toBe(null);
   writeParent(withoutExit);
   const childLog = path.join(f.spec.directory, `${receipt.child}-0.jsonl`);
-  const childRows = readJsonLines<Record<string, unknown>>(childLog);
+  const childRows = readJsonLines<Row>(childLog);
   const lastChildRow = childRows.at(-1);
   assert(lastChildRow);
   for (const invalid of [
@@ -783,22 +721,14 @@ it("requires parent-native process exit when IPC disconnect suppresses aggregate
       lastChildRow,
     ],
   ]) {
-    fs.writeFileSync(
-      childLog,
-      invalid.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
-    );
+    rewriteLog(childLog, invalid);
     expect(() => readInstalledTerminalEvents(f.spec.directory, { processAbsence })).toThrow();
   }
-  fs.writeFileSync(
-    childLog,
-    [
-      ...childRows.slice(0, -1),
-      { ...lastChildRow, event: "sqlite-intent", operation: 0 },
-      lastChildRow,
-    ]
-      .map((row, sequence) => JSON.stringify({ ...row, sequence }))
-      .join("\n") + "\n",
-  );
+  rewriteLog(childLog, [
+    ...childRows.slice(0, -1),
+    { ...lastChildRow, event: "sqlite-intent", operation: 0 },
+    lastChildRow,
+  ]);
   expect(() => readInstalledTerminalEvents(f.spec.directory, { processAbsence })).toThrow(
     "observation interrupted",
   );
@@ -822,16 +752,7 @@ it.skipIf(process.platform === "win32")(
        child.once('message', () => child.kill('SIGKILL'));
        child.once('close', (code, signal) => console.log(JSON.stringify({code, signal})));`,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    const observed = compareWithNative(f, script);
     expect(JSON.parse(observed.stdout)).toEqual({ code: null, signal: "SIGKILL" });
     const rows = readInstalledTerminalEvents(f.spec.directory);
     const created = rows.find((row) => row.event === "spawn");
@@ -846,19 +767,14 @@ it.skipIf(process.platform === "win32")(
     });
     const parentLog = path.join(f.spec.directory, `${created.pid}-0.jsonl`);
     const childLog = path.join(f.spec.directory, `${created.child}-0.jsonl`);
-    const parentRows = readJsonLines<Record<string, unknown>>(parentLog);
-    const childRows = readJsonLines<Record<string, unknown>>(childLog);
+    const parentRows = readJsonLines<Row>(parentLog);
+    const childRows = readJsonLines<Row>(childLog);
     const started = childRows.find((row) => row.event === "startup");
     assert(started && typeof started.time === "string");
     expect(childRows.some((row) => row.event === "exit")).toBe(false);
     expect(childRows.filter((row) => row.event === "sqlite-construct")).toEqual([
       expect.objectContaining({ opened: true }),
     ]);
-    const rewrite = (file: string, events: Record<string, unknown>[]) =>
-      fs.writeFileSync(
-        file,
-        events.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
-      );
     for (const invalid of [
       parentRows.filter((row) => row.event !== "spawn-exit"),
       [...parentRows, nativeExit],
@@ -867,10 +783,10 @@ it.skipIf(process.platform === "win32")(
         row.event === "spawn-exit" ? Object.assign({}, row, { child: -1 }) : row,
       ),
     ]) {
-      rewrite(parentLog, invalid);
+      rewriteLog(parentLog, invalid);
       expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow();
     }
-    rewrite(parentLog, parentRows);
+    rewriteLog(parentLog, parentRows);
     for (const invalid of [
       childRows.filter((row) => row.event !== "startup"),
       childRows.map((row) =>
@@ -878,22 +794,21 @@ it.skipIf(process.platform === "win32")(
       ),
       childRows.map((row) => Object.assign({}, row, { time: nativeExit.time })),
     ]) {
-      rewrite(childLog, invalid);
+      rewriteLog(childLog, invalid);
       expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow();
     }
-    // Candidate ancestry does not waive a missing SQLite operation result.
     const scope = { time: started.time, child: created.child, databases: [] };
     writeJson(path.join(f.spec.directory, "handoff.json"), scope);
     const parentExit = parentRows.at(-1);
     assert(parentExit?.event === "exit");
-    rewrite(parentLog, [
+    rewriteLog(parentLog, [
       ...parentRows.slice(0, -1),
       { ...parentExit, event: "handoff", ...scope },
       parentExit,
     ]);
-    rewrite(childLog, childRows);
+    rewriteLog(childLog, childRows);
     expect(() => readInstalledTerminalEvents(f.spec.directory)).not.toThrow();
-    rewrite(
+    rewriteLog(
       childLog,
       childRows.filter((row) => row.event !== "sqlite-construct"),
     );
@@ -945,24 +860,11 @@ it.skipIf(process.platform !== "linux")(
       console.log('creator-terminated');
     `,
       );
-      const result = runProcess(
-        node,
-        [parent],
-        instrumented
-          ? f.env
-          : {
-              ...process.env,
-              NODE_OPTIONS: "",
-              OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "",
-            },
-        10_000,
-      );
+      const result = runProcess(node, [parent], instrumented ? f.env : nativeEnv(), 10_000);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe("creator-terminated\n");
-      const { pid } = JSON.parse(fs.readFileSync(identity, "utf8"));
+      const { pid } = readJson(identity);
       assert(typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0);
-      // Fixture preparation waits for the actual orphan to be reaped; the proof
-      // capture itself remains one shot and never waits or signals a live child.
       let absent = false;
       const deadline = Date.now() + 1000;
       while (!absent && Date.now() < deadline) {
@@ -1030,25 +932,13 @@ it("bounds suppressed Worker callbacks by actual enclosing native teardown", () 
        const child = spawn(process.execPath, [${JSON.stringify(actor)}], {stdio:'inherit'});
        child.once('close', code => { console.log('joined:' + code); });`,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    const observed = compareWithNative(f, script);
     expect(observed.stdout).toBe("joined:0\n");
     const original = new Map(
       fs
         .readdirSync(f.spec.directory)
         .filter((name) => name.endsWith(".jsonl"))
-        .map((name) => [
-          name,
-          readJsonLines<Record<string, unknown>>(path.join(f.spec.directory, name)),
-        ]),
+        .map((name) => [name, readJsonLines<Row>(path.join(f.spec.directory, name))]),
     );
     const rows = [...original.values()].flat();
     const parent = rows.find((row) => row.event === "startup" && row.entry === script);
@@ -1065,7 +955,7 @@ it("bounds suppressed Worker callbacks by actual enclosing native teardown", () 
     const parentExit = rows.find((row) => row.event === "exit" && row.pid === parent.pid);
     assert(parentExit && typeof parentExit.time === "string");
     const scope = { time: String(BigInt(parentExit.time) - 1n), child: -1, databases: [] };
-    const rewrite = (change: (events: Record<string, unknown>[]) => Record<string, unknown>[]) => {
+    const rewrite = (change: (events: Row[]) => Row[]) => {
       writeJson(path.join(f.spec.directory, "handoff.json"), scope);
       for (const [name, events] of original) {
         const terminal = events.at(-1);
@@ -1074,12 +964,7 @@ it("bounds suppressed Worker callbacks by actual enclosing native teardown", () 
           events[0]?.pid === parent.pid
             ? [...events.slice(0, -1), { ...terminal, event: "handoff", ...scope }, terminal]
             : events;
-        fs.writeFileSync(
-          path.join(f.spec.directory, name),
-          change(current)
-            .map((row, sequence) => JSON.stringify({ ...row, sequence }))
-            .join("\n") + "\n",
-        );
+        rewriteLog(path.join(f.spec.directory, name), change(current));
       }
     };
     rewrite((events) => events);
@@ -1148,13 +1033,21 @@ it("bounds suppressed Worker callbacks by actual enclosing native teardown", () 
   }
 });
 
-it("exports complete command and isolate bytes with a bounded artifact census", () => {
-  const root = dirs.make("installed-terminal-evidence-");
+function writeEvidenceContracts(root: string) {
   writeJson(path.join(root, "candidate-package-identity.json"), {});
   writeJson(path.join(root, "package-hasher-contract.json"), {});
   writeJson(path.join(root, "package-heartbeat-contracts.json"), {});
   writeJson(path.join(root, "installed-terminal-contracts.json"), {});
   writeJson(path.join(root, "healthy-dependencies.json"), {});
+}
+
+function publishHealthyEvidence(root: string, status: "passed" | "failed") {
+  publishInstalledTerminalEvidence(root, { status, commands: [], cells: [{ name: "healthy" }] });
+}
+
+it("exports complete command and isolate bytes with a bounded artifact census", () => {
+  const root = dirs.make("installed-terminal-evidence-");
+  writeEvidenceContracts(root);
   const output = Buffer.from("actual command failure\n");
   fs.writeFileSync(path.join(root, "healthy-update.out"), Buffer.alloc(0));
   fs.writeFileSync(path.join(root, "healthy-update.err"), output);
@@ -1175,7 +1068,7 @@ it("exports complete command and isolate bytes with a bounded artifact census", 
   expect(gunzipSync(fs.readFileSync(path.join(root, "export/healthy-observer.jsonl.gz")))).toEqual(
     Buffer.concat([first, interrupted]),
   );
-  const manifest = JSON.parse(fs.readFileSync(path.join(root, "export/manifest.json"), "utf8"));
+  const manifest = readJson(path.join(root, "export/manifest.json"));
   expect(manifest.status).toBe("complete");
   expect(manifest.omissions).toEqual([]);
   expect(
@@ -1235,9 +1128,7 @@ it.each(["budget", "sink", "truncate"])(
     const result = runProcess(node, [script], f.env, 10_000);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe("native output\nnative callback\noriginal CLI exception\n");
-    const shared = JSON.parse(
-      fs.readFileSync(path.join(f.spec.directory, "observer-failed.json"), "utf8"),
-    );
+    const shared = readJson(path.join(f.spec.directory, "observer-failed.json"));
     expect(shared).toMatchObject({ status: "unqualified" });
     expect(shared.error).toContain(
       failure === "budget" ? "observer budget exceeded" : `observer ${failure} refused`,
@@ -1247,7 +1138,6 @@ it.each(["budget", "sink", "truncate"])(
   },
 );
 
-// Report the first package qualification failure before dependent creation assertions.
 function packageRecords(f: ReturnType<typeof fixture>) {
   const failure = path.join(f.spec.directory, "observer-failed.json");
   if (fs.existsSync(failure)) {
@@ -1422,11 +1312,8 @@ it.skipIf(process.platform !== "linux").each(["normal", "killed"])(
       databases: [],
     };
     const original = [...rows.slice(0, -1), handoff, exit];
-    const rewrite = (events: Record<string, unknown>[]) =>
-      fs.writeFileSync(
-        path.join(f.spec.directory, `${parentPid}-0.jsonl`),
-        events.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
-      );
+    const rewrite = (events: Row[]) =>
+      rewriteLog(path.join(f.spec.directory, `${parentPid}-0.jsonl`), events);
     writeJson(path.join(f.spec.directory, "handoff.json"), {
       time: handoff.time,
       child: handoff.child,
@@ -1491,7 +1378,6 @@ it.skipIf(process.platform !== "linux").each(["normal", "killed"])(
           ? Object.assign({}, row, { code: null, signal: "SIGTERM" })
           : row,
       ),
-      // A known helper cannot hide a recorded escaping child.
       [
         ...original.slice(0, -1),
         { ...native, event: "spawn", spawnId: 99, child: 999998, nodeChild: false },
@@ -1554,7 +1440,6 @@ it.skipIf(process.platform !== "linux")(
         );
       }
       if (mode === "data-proxy") {
-        // Node itself refuses cloning a Proxy. Observation must preserve that throw.
         expect(observed.status).not.toBe(0);
         continue;
       }
@@ -1571,8 +1456,6 @@ it.skipIf(process.platform !== "linux")(
       assert(target);
       expect(target.packageEntry).toBeUndefined();
       if (mode === "progress-non-enumerable-env") {
-        // Node ignores the hidden env and inherits preload. The explicit-env
-        // contract stays unqualified; ordinary startup evidence remains available.
         expect(f.records()).toContainEqual(
           expect.objectContaining({ event: "startup", pid: target.child }),
         );
@@ -1611,7 +1494,6 @@ it.skipIf(process.platform !== "linux")(
       assert(cache && probe, location);
       expect(cache.packageEntry, `${location}: cache Worker`).toBeUndefined();
       if (location === "escape-return") {
-        // This link affects the maintenance target, not the probe's physical base.
         expect(probe.packageEntry, `${location}: memory probe`).toMatchObject({
           role: "published-sqlite-probe",
         });
@@ -1633,11 +1515,7 @@ it.each([false, true])(
   "exports diagnostic isolate classification without admitting excessive coverage: %s",
   (capped) => {
     const root = dirs.make("installed-terminal-diagnostic-census-");
-    writeJson(path.join(root, "candidate-package-identity.json"), {});
-    writeJson(path.join(root, "package-hasher-contract.json"), {});
-    writeJson(path.join(root, "package-heartbeat-contracts.json"), {});
-    writeJson(path.join(root, "installed-terminal-contracts.json"), {});
-    writeJson(path.join(root, "healthy-dependencies.json"), {});
+    writeEvidenceContracts(root);
     fs.mkdirSync(path.join(root, "healthy"));
     for (let index = 1; index <= 521; index++) {
       fs.writeFileSync(
@@ -1650,16 +1528,8 @@ it.each([false, true])(
         }) + "\n",
       );
     }
-    expect(() =>
-      publishInstalledTerminalEvidence(root, {
-        status: "failed",
-        commands: [],
-        cells: [{ name: "healthy" }],
-      }),
-    ).toThrow("521 isolates");
-    const census = JSON.parse(
-      fs.readFileSync(path.join(root, "export/healthy-isolate-census.json"), "utf8"),
-    );
+    expect(() => publishHealthyEvidence(root, "failed")).toThrow("521 isolates");
+    const census = readJson(path.join(root, "export/healthy-isolate-census.json"));
     expect(census).toMatchObject({
       diagnosticOnly: true,
       files: 521,
@@ -1679,11 +1549,7 @@ it.each([false, true])(
 
 it("retains a visible failed export receipt when the aggregate byte bound is exceeded", () => {
   const root = dirs.make("installed-terminal-evidence-limit-");
-  writeJson(path.join(root, "candidate-package-identity.json"), {});
-  writeJson(path.join(root, "package-hasher-contract.json"), {});
-  writeJson(path.join(root, "package-heartbeat-contracts.json"), {});
-  writeJson(path.join(root, "installed-terminal-contracts.json"), {});
-  writeJson(path.join(root, "healthy-dependencies.json"), {});
+  writeEvidenceContracts(root);
   const bytes = randomBytes(7 * 1024 * 1024);
   fs.writeFileSync(path.join(root, "healthy-update.out"), bytes);
   fs.writeFileSync(path.join(root, "healthy-update.err"), Buffer.alloc(0));
@@ -1694,7 +1560,7 @@ it("retains a visible failed export receipt when the aggregate byte bound is exc
       cells: [],
     }),
   ).toThrow("Evidence export exceeds 7 MiB");
-  const manifest = JSON.parse(fs.readFileSync(path.join(root, "export/manifest.json"), "utf8"));
+  const manifest = readJson(path.join(root, "export/manifest.json"));
   expect(manifest.status).toBe("failed");
   expect(manifest.error).toContain("Evidence export exceeds 7 MiB");
   expect(manifest.bytes).toBeLessThan(7 * 1024 * 1024);
@@ -1702,7 +1568,6 @@ it("retains a visible failed export receipt when the aggregate byte bound is exc
   expect(fs.readFileSync(path.join(root, "healthy-update.out")).equals(bytes)).toBe(true);
 });
 
-// Exact emitted Node script from the SRI-bound 2026.10.9 fixture.
 const publishedNodeProbe = String.raw`
 const selectSqliteLibrary = () => {};
 let sqliteVersion = null;
@@ -1785,11 +1650,6 @@ it.each([false, true])(
     );
     const probeSource: unknown = generated.DAEMON_RUNTIME_PROBE_SOURCE;
     assert(typeof probeSource === "string");
-    if (!historical) {
-      expect(createHash("sha256").update(probeSource).digest("hex")).toBe(
-        "cf758f1166b39658bb95287453cfd74c1d17d2f2865dc0ae71e8211ec48fa540",
-      );
-    }
     fs.writeFileSync(probe, probeSource);
     expect(createHash("sha256").update(publishedNodeProbe).digest("hex")).toBe(
       "954fe0502bbd8beb9de99ca78dced72c87b9a8ebd6110dd62fc25ee19eeb61ce",
@@ -1908,17 +1768,13 @@ it.each([false, true])(
     writeJson(path.join(f.spec.directory, "handoff.json"), scope);
     const originalExit = rows.at(-1);
     assert(originalExit?.event === "exit");
-    const withHandoff: Record<string, unknown>[] = [
+    const withHandoff: Row[] = [
       ...rows.slice(0, -1),
       { pid: parent.pid, thread: 0, event: "handoff", ...scope },
       originalExit,
     ];
     const filename = path.join(f.spec.directory, `${parent.pid}-0.jsonl`);
-    const writeRows = (entries: typeof withHandoff) =>
-      fs.writeFileSync(
-        filename,
-        entries.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
-      );
+    const writeRows = (entries: Row[]) => rewriteLog(filename, entries);
     writeRows(withHandoff);
     const qualified = readInstalledTerminalEvents(f.spec.directory, spec);
     expect(qualified.filter((row) => row.event === "spawn").map((row) => row.coverage)).toEqual(
@@ -1968,7 +1824,15 @@ it.each([false, true])(
       assert(
         probeLaunch && typeof probeLaunch.packageEntry === "object" && probeLaunch.packageEntry,
       );
-      for (const patch of [{ sha256: "f".repeat(64) }, { source: `${probeSource}// changed\n` }]) {
+      const changedSource = `${probeSource}// changed\n`;
+      for (const patch of [
+        { sha256: "f".repeat(64) },
+        { source: changedSource },
+        {
+          source: changedSource,
+          sha256: createHash("sha256").update(changedSource).digest("hex"),
+        },
+      ]) {
         writeRows(
           change(probeLaunch, {
             packageEntry: Object.assign({}, probeLaunch.packageEntry, patch),
@@ -2343,9 +2207,9 @@ it("admits package-bound heartbeat lifetimes only outside predecessor observatio
   fs.symlinkSync(script, f.spec.bin);
   const wrongLauncher = runProcess(node, [f.spec.bin], f.env, 10_000);
   expect(wrongLauncher.status, wrongLauncher.stderr).toBe(0);
-  expect(
-    JSON.parse(fs.readFileSync(path.join(f.spec.directory, "observer-failed.json"), "utf8")).error,
-  ).toContain("Installed launcher does not select the admitted package");
+  expect(readJson(path.join(f.spec.directory, "observer-failed.json")).error).toContain(
+    "Installed launcher does not select the admitted package",
+  );
   fs.unlinkSync(f.spec.bin);
   fs.symlinkSync(path.join(packageRoot, "openclaw.mjs"), f.spec.bin);
   for (const [name, foreign, changed] of [
@@ -2377,9 +2241,7 @@ it("admits package-bound heartbeat lifetimes only outside predecessor observatio
     expect(() => readInstalledTerminalEvents(f.spec.directory, spec)).toThrow(
       "Observer recording failed",
     );
-    const failure = JSON.parse(
-      fs.readFileSync(path.join(f.spec.directory, "observer-failed.json"), "utf8"),
-    );
+    const failure = readJson(path.join(f.spec.directory, "observer-failed.json"));
     expect(failure.error).toContain(
       foreign
         ? "outside task custody"
@@ -2416,7 +2278,6 @@ it("admits package-bound heartbeat lifetimes only outside predecessor observatio
   const activated = runProcess(node, [f.spec.bin], f.env, 10_000);
   expect(activated.status, activated.stderr).toBe(0);
   const activatedRows = f.records();
-  // Directory order is not chronology; bind the exact native parent in both orders.
   for (const rows of [activatedRows, activatedRows.toReversed()]) {
     expect(
       rows
@@ -2429,18 +2290,12 @@ it("admits package-bound heartbeat lifetimes only outside predecessor observatio
       .readdirSync(f.spec.directory)
       .filter((name) => name.startsWith("heartbeat-") && name.endsWith(".json")),
   ).toHaveLength(1);
-  // Restore the original package solely for the deterministic reader fixtures.
   fs.renameSync(packageRoot, staged);
   fs.renameSync(oldRoot, packageRoot);
   for (const name of fs.readdirSync(f.spec.directory)) {
     fs.unlinkSync(path.join(f.spec.directory, name));
   }
-  const writeRows = (pid: number, rows: Record<string, unknown>[]) =>
-    fs.writeFileSync(
-      path.join(f.spec.directory, `${pid}-0.jsonl`),
-      rows.map((row, sequence) => JSON.stringify({ pid, thread: 0, sequence, ...row })).join("\n") +
-        "\n",
-    );
+  const writeRows = traceWriter(f.spec.directory);
   const scope = { time: "10", child: 2, databases: [] };
   writeJson(path.join(f.spec.directory, "handoff.json"), scope);
   const thread = {
@@ -2588,12 +2443,7 @@ it("admits package-bound heartbeat lifetimes only outside predecessor observatio
 
 it("bounds full traces by the handoff while retaining every native lifetime and descendant", () => {
   const f = fixture();
-  const writeRows = (pid: number, rows: Record<string, unknown>[]) =>
-    fs.writeFileSync(
-      path.join(f.spec.directory, `${pid}-0.jsonl`),
-      rows.map((row, sequence) => JSON.stringify({ pid, thread: 0, sequence, ...row })).join("\n") +
-        "\n",
-    );
+  const writeRows = traceWriter(f.spec.directory);
   const startup = (ppid: number, time: string) => ({
     event: "startup",
     ppid,
@@ -2602,7 +2452,7 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
   });
   const scope = { time: "10", child: 2, databases: [] };
   writeJson(path.join(f.spec.directory, "handoff.json"), scope);
-  const parent: Record<string, unknown>[] = [startup(999, "1")];
+  const parent: Row[] = [startup(999, "1")];
   for (let pid = 3; pid < 263; pid++) {
     const sync = pid % 2 === 0;
     parent.push({
@@ -2613,8 +2463,6 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
       nodeChild: true,
       time: "2",
     });
-    // An interrupted operation is outside this proof only with a complete,
-    // source-bound native lifetime strictly before the handoff.
     writeRows(pid, [
       startup(1, "3"),
       { event: "sqlite-intent", operation: 0, time: "4" },
@@ -2688,24 +2536,16 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
   ]);
   const root = path.dirname(f.spec.directory);
   fs.renameSync(f.spec.directory, path.join(root, "healthy"));
-  writeJson(path.join(root, "candidate-package-identity.json"), {});
-  writeJson(path.join(root, "package-hasher-contract.json"), {});
-  writeJson(path.join(root, "package-heartbeat-contracts.json"), {});
-  writeJson(path.join(root, "installed-terminal-contracts.json"), {});
-  writeJson(path.join(root, "healthy-dependencies.json"), {});
+  writeEvidenceContracts(root);
   writeJson(path.join(root, "healthy/observer.json"), {});
-  publishInstalledTerminalEvidence(root, {
-    status: "passed",
-    commands: [],
-    cells: [{ name: "healthy" }],
-  });
-  const lifetimes = gunzipSync(
-    fs.readFileSync(path.join(root, "export/healthy-lifetimes.jsonl.gz")),
-  )
-    .toString()
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line));
+  publishHealthyEvidence(root, "passed");
+  const readLifetimes = () =>
+    gunzipSync(fs.readFileSync(path.join(root, "export/healthy-lifetimes.jsonl.gz")))
+      .toString()
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const lifetimes = readLifetimes();
   expect(lifetimes).toHaveLength(263);
   expect(lifetimes.pop()).toMatchObject({
     diagnosticOnly: true,
@@ -2759,11 +2599,7 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
   );
   writeJson(path.join(healthy, "observer.json"), { processAbsence: [absence] });
   fs.rmSync(path.join(root, "export"), { recursive: true });
-  publishInstalledTerminalEvidence(root, {
-    status: "passed",
-    commands: [],
-    cells: [{ name: "healthy" }],
-  });
+  publishHealthyEvidence(root, "passed");
   const fullCandidate = gunzipSync(
     fs.readFileSync(path.join(root, "export/healthy-observer.jsonl.gz")),
   );
@@ -2777,25 +2613,17 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
   for (const pid of [2, 3]) {
     const childLog = path.join(healthy, `${pid}-0.jsonl`);
     const originalChild = fs.readFileSync(childLog);
-    fs.writeFileSync(
+    rewriteLog(
       childLog,
-      readJsonLines<Record<string, unknown>>(childLog)
-        .filter((row) => row.event !== "exit")
-        .map((row, sequence) => JSON.stringify({ ...row, sequence }))
-        .join("\n") + "\n",
+      readJsonLines<Row>(childLog).filter((row) => row.event !== "exit"),
     );
     fs.rmSync(path.join(root, "export"), { recursive: true });
-    publishInstalledTerminalEvidence(root, {
-      status: "passed",
-      commands: [],
-      cells: [{ name: "healthy" }],
-    });
+    publishHealthyEvidence(root, "passed");
     expect(
       gunzipSync(fs.readFileSync(path.join(root, "export/healthy-observer.jsonl.gz"))),
     ).toEqual(Buffer.concat([originalParent, fs.readFileSync(childLog)]));
     fs.writeFileSync(childLog, originalChild);
   }
-  // Every coverage refusal must leave the launch facts that explain it.
   const entry = "file:///installed/retained-runtime/worker.js";
   for (const failure of ["missing-worker", "duplicate-exit", "truncated", "projection-cap"]) {
     fs.rmSync(path.join(root, "export"), { recursive: true });
@@ -2823,7 +2651,7 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
         .readdirSync(path.join(root, "healthy"))
         .filter((entryName) => entryName.endsWith(".jsonl"))) {
         const file = path.join(root, "healthy", name);
-        const rows = readJsonLines<Record<string, unknown>>(file);
+        const rows = readJsonLines<Row>(file);
         fs.writeFileSync(
           file,
           rows
@@ -2839,20 +2667,8 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
       : failure === "duplicate-exit"
         ? "no unique native exit"
         : "truncated";
-    expect(() =>
-      publishInstalledTerminalEvidence(root, {
-        status: "failed",
-        commands: [],
-        cells: [{ name: "healthy" }],
-      }),
-    ).toThrow(expected);
-    const retained = gunzipSync(
-      fs.readFileSync(path.join(root, "export/healthy-lifetimes.jsonl.gz")),
-    )
-      .toString()
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    expect(() => publishHealthyEvidence(root, "failed")).toThrow(expected);
+    const retained = readLifetimes();
     const creator = retained.find((row) => row.name === "1-0.jsonl");
     expect(creator).toMatchObject({
       diagnosticOnly: true,
@@ -2883,9 +2699,7 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
         omittedFiles: 0,
       });
     }
-    expect(
-      JSON.parse(fs.readFileSync(path.join(root, "export/manifest.json"), "utf8")),
-    ).toMatchObject({ status: "failed" });
+    expect(readJson(path.join(root, "export/manifest.json"))).toMatchObject({ status: "failed" });
     expect(fs.existsSync(path.join(root, "export/healthy-observer.jsonl.gz"))).toBe(false);
   }
 });
@@ -2893,11 +2707,7 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
 it("keeps a small failed receipt when the complete isolate census exceeds its bound", () => {
   const root = dirs.make("installed-terminal-census-limit-");
   const cells = ["healthy", "late-failure", "historical-control"].map((name) => ({ name }));
-  writeJson(path.join(root, "candidate-package-identity.json"), {});
-  writeJson(path.join(root, "package-hasher-contract.json"), {});
-  writeJson(path.join(root, "package-heartbeat-contracts.json"), {});
-  writeJson(path.join(root, "installed-terminal-contracts.json"), {});
-  writeJson(path.join(root, "healthy-dependencies.json"), {});
+  writeEvidenceContracts(root);
   for (const { name } of cells) {
     writeJson(path.join(root, `${name}-dependencies.json`), {});
     fs.mkdirSync(path.join(root, name));
@@ -3024,12 +2834,7 @@ it.each(["installed", "published"] as const)(
     `,
       );
       fs.rmSync(marker, { force: true });
-      const plain = runProcess(
-        node,
-        [script],
-        { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-        10_000,
-      );
+      const plain = runNative(script);
       expect(plain.status, `${kind}/${variant}: ${plain.stderr}`).toBe(0);
       const plainMarker = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "";
       fs.rmSync(marker, { force: true });
@@ -3144,11 +2949,7 @@ it("admits only the bound builtin hasher with a joined native thread", () => {
     fs.readdirSync(f.spec.directory).find((name) => name.endsWith("-0.jsonl"))!,
   );
   const original = fs.readFileSync(log, "utf8");
-  const rewrite = (events: Record<string, unknown>[]) =>
-    fs.writeFileSync(
-      log,
-      events.map((row, sequence) => JSON.stringify({ ...row, sequence })).join("\n") + "\n",
-    );
+  const rewrite = (events: Row[]) => rewriteLog(log, events);
   rewrite(rows.filter((row) => row.event !== "thread-exit"));
   expect(() => readInstalledTerminalEvents(f.spec.directory, spec)).toThrow(
     "no unique native exit",

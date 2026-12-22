@@ -3,7 +3,6 @@ import { PRESENTATION_CHANGED_EVENT, type PresentationValue } from "../../lib/pr
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 
-/** Park immediately; reveal alongside the parent's next props unless explicitly previewing. */
 export function usePanePresentation(source: () => PresentationValue) {
   const presentation = createMemo(() => {
     const binding = source();

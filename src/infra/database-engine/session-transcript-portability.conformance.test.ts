@@ -1,4 +1,4 @@
-import type { SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -10,9 +10,12 @@ import { readSessionTranscriptRunInputVisibilityFromProjection } from "../../con
 import {
   findUnindexedActiveTranscriptEntry,
   iterateUnindexedActiveTranscriptNavigation,
+  iterateUnindexedTranscriptNavigation,
 } from "../../config/sessions/session-accessor.sqlite-history-navigation.js";
 import {
   readSessionTranscriptModelContext,
+  readSessionTranscriptContextMessages,
+  readSessionTranscriptContextSeed,
   validateSessionTranscriptContextVersion,
 } from "../../config/sessions/session-accessor.sqlite-model-context.js";
 import type { CurrentTranscriptProjection } from "../../config/sessions/session-accessor.sqlite-projection-read.js";
@@ -31,6 +34,7 @@ import { searchSessionTranscripts } from "../../config/sessions/session-transcri
 import { createTranscriptEventInserter } from "../../config/sessions/transcript-payload.js";
 import { appendSessionTranscriptMessageByIdentity } from "../../plugin-sdk/session-transcript-runtime.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
@@ -344,6 +348,265 @@ for (const engine of ["sqlite", "postgres"] as const) {
           expect(find("missing")).toBeUndefined();
         }));
 
+      it("pages unindexed navigation across skipped rows and sparse positions", () =>
+        withEngineStoreAdmission(() => {
+          const fixture = transcriptFixture(
+            "navigation-batches",
+            Array.from({ length: 300 }, (_, index) =>
+              message(`entry-${index}`, index ? `entry-${index - 1}` : null),
+            ),
+            false,
+          );
+          const db = fixture.database.db;
+          const indexed = [4, 77, 131, 222];
+          fixture.write(() => {
+            for (const seq of indexed) {
+              db.prepare(
+                "INSERT INTO transcript_event_identities (session_id, event_id, seq, event_type, parent_id, message_idempotency_key, created_at) VALUES (?, ?, ?, 'message', NULL, NULL, ?)",
+              ).run(fixture.scope.sessionId, `entry-${seq}`, seq, seq + 1);
+            }
+            db.prepare(
+              "UPDATE transcript_events SET event_json = 'null' WHERE session_id = ? AND seq < 150",
+            ).run(fixture.scope.sessionId);
+            db.prepare(
+              "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 299",
+            ).run(
+              JSON.stringify({ type: "message", id: "\ud800", parentId: "entry-298" }),
+              fixture.scope.sessionId,
+            );
+          });
+          const batches: number[] = [];
+          const query = isPostgresSqlConnection(db) ? db.query.bind(db) : undefined;
+          const observer =
+            isPostgresSqlConnection(db) && query
+              ? vi.spyOn(db, "query").mockImplementation((sql, parameters) => {
+                  const result = query(sql, parameters);
+                  if (sql.includes('as "event_seq"') && sql.includes('"identity"."seq" is null')) {
+                    batches.push(result.rows.length);
+                  }
+                  return result;
+                })
+              : undefined;
+          const expected = Array.from({ length: 150 }, (_, i) => i + 150).filter(
+            (seq) => !indexed.includes(seq),
+          );
+          try {
+            fixture.project((projection) => {
+              const sequences = (rows: Iterable<{ event_seq: number }>) =>
+                Array.from(rows, (row) => row.event_seq);
+              expect(sequences(iterateUnindexedTranscriptNavigation(projection))).toEqual(expected);
+              expect(
+                sequences(iterateUnindexedActiveTranscriptNavigation(projection, { first: true })),
+              ).toEqual(expected);
+              expect(sequences(iterateUnindexedActiveTranscriptNavigation(projection))).toEqual(
+                expected.toReversed(),
+              );
+              expect(
+                sequences(
+                  iterateUnindexedTranscriptNavigation(projection, {
+                    afterRawSeq: 179,
+                    maxRawSeq: 250,
+                  }),
+                ),
+              ).toEqual(expected.filter((seq) => seq > 179 && seq <= 250));
+              expect(
+                sequences(
+                  iterateUnindexedActiveTranscriptNavigation(projection, {
+                    first: true,
+                    beforeActivePosition: 250,
+                    maxRawSeq: 200,
+                  }),
+                ),
+              ).toEqual(expected.filter((seq) => seq <= 200));
+              expect(
+                sequences(iterateUnindexedTranscriptNavigation(projection, { eventIds: [] })),
+              ).toEqual([]);
+              expect(findUnindexedActiveTranscriptEntry(projection, "missing")).toBeUndefined();
+              if (query) {
+                expect(batches.length).toBeGreaterThan(3);
+                expect(batches.every((count) => count <= 128)).toBe(true);
+              }
+              batches.length = 0;
+              expect(findUnindexedActiveTranscriptEntry(projection, "\ud800")).toMatchObject({
+                event_seq: 299,
+                event: { id: "\ud800" },
+              });
+              if (query) {
+                expect(batches).toHaveLength(1);
+                expect(batches[0]).toBeLessThanOrEqual(128);
+              }
+            });
+            fixture.write(() => {
+              db.prepare(
+                "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 130",
+              ).run(fixture.scope.sessionId);
+            });
+            fixture.project((projection) => {
+              expect(() => Array.from(iterateUnindexedTranscriptNavigation(projection))).toThrow();
+              expect(() =>
+                Array.from(iterateUnindexedActiveTranscriptNavigation(projection, { first: true })),
+              ).toThrow();
+              const seen: number[] = [];
+              expect(() => {
+                for (const row of iterateUnindexedActiveTranscriptNavigation(projection)) {
+                  seen.push(row.event_seq);
+                }
+              }).toThrow();
+              expect(seen).toEqual(expected.toReversed());
+            });
+          } finally {
+            observer?.mockRestore();
+          }
+        }));
+
+      it("keeps later navigation batches in the original read snapshot", () =>
+        withEngineStoreAdmission(() => {
+          const fixture = transcriptFixture(
+            "navigation-snapshot",
+            Array.from({ length: 260 }, (_, index) =>
+              message(`snapshot-${index}`, index ? `snapshot-${index - 1}` : null),
+            ),
+            false,
+          );
+          const db = fixture.database.db;
+          const writer =
+            db instanceof PostgresSyncConnection
+              ? new PostgresSyncConnection(mixedAgentConnection!, db.schema, db.anchor, db.storeId)
+              : new DatabaseSync(fixture.database.path);
+          try {
+            const seen = withCurrentProjectionSnapshot(
+              fixture.scope,
+              (projection) => {
+                const sequences: number[] = [];
+                for (const row of iterateUnindexedActiveTranscriptNavigation(projection, {
+                  first: true,
+                })) {
+                  sequences.push(row.event_seq);
+                  if (sequences.length === 1) {
+                    writer
+                      .prepare(
+                        "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position >= 128",
+                      )
+                      .run(fixture.scope.sessionId);
+                  }
+                }
+                return sequences;
+              },
+              { readOnly: true },
+            );
+            expect(seen).toEqual(Array.from({ length: 260 }, (_, index) => index));
+            expect(
+              writer
+                .prepare(
+                  "SELECT count(*) AS total FROM session_transcript_active_events WHERE session_id = ?",
+                )
+                .get(fixture.scope.sessionId),
+            ).toEqual({ total: 128 });
+          } finally {
+            writer.close();
+          }
+        }));
+
+      it.each([
+        [
+          "key",
+          '"message":{"role":"user","content":"request","idempotencyKey":"wrong","idempotencyKey":"seed:user","timestamp":1}',
+        ],
+        [
+          "role",
+          '"message":{"role":"assistant","role":"user","content":"request","idempotencyKey":"seed:user","timestamp":1}',
+        ],
+        [
+          "message",
+          '"message":{"role":"assistant"},"message":{"role":"user","content":"request","idempotencyKey":"seed:user","timestamp":1}',
+        ],
+      ])(
+        "seeds duplicate %s scalars using the full reader's last-member semantics",
+        (name, fields) =>
+          withEngineStoreAdmission(() => {
+            const fixture = transcriptFixture(
+              `seed-duplicates-${name}`,
+              [
+                {
+                  id: "summary",
+                  parentId: null,
+                  json: '{"type":"branch_summary","id":"summary","parentId":null,"fromId":"earlier","timestamp":"2026-11-09T00:00:00.000Z","summary":"older","summary":""}',
+                },
+                {
+                  id: "admitted",
+                  parentId: "summary",
+                  json: `{"type":"message","id":"admitted","parentId":"summary",${fields}}`,
+                },
+              ],
+              false,
+            );
+            const full = readSessionTranscriptContextMessages(fixture.scope, (messages) => [
+              ...messages,
+            ]);
+            const seed = readSessionTranscriptContextSeed(fixture.scope, {
+              maxBytes: 100_000,
+              tokenBudget: 25_000,
+              admittedKey: "seed:user",
+              beforeAdmittedUser: true,
+            });
+            expect(seed.messages).toEqual([]);
+            expect(seed.seed?.admittedUser).toEqual(full[0]);
+            expect(seed.seed?.admittedUser).toMatchObject({ idempotencyKey: "seed:user" });
+          }),
+      );
+
+      it("seeds branch summaries and admitted input with escapes JSONB rejects", () =>
+        withEngineStoreAdmission(() => {
+          const fixture = transcriptFixture(
+            "seed-exceptional",
+            [
+              {
+                id: "summary",
+                parentId: null,
+                json: JSON.stringify({
+                  type: "branch_summary",
+                  id: "summary",
+                  parentId: null,
+                  fromId: "earlier",
+                  timestamp: "2026-11-09T00:00:00.000Z",
+                  summary: "retained summary \ud800",
+                }),
+              },
+              {
+                id: "admitted",
+                parentId: "summary",
+                json: JSON.stringify({
+                  type: "message",
+                  id: "admitted",
+                  parentId: "summary",
+                  message: {
+                    role: "user",
+                    content: "admitted request \udc00",
+                    idempotencyKey: "seed:user",
+                    timestamp: 1,
+                  },
+                }),
+              },
+            ],
+            false,
+          );
+          const seed = readSessionTranscriptContextSeed(fixture.scope, {
+            maxBytes: 100_000,
+            tokenBudget: 25_000,
+            admittedKey: "seed:user",
+            beforeAdmittedUser: true,
+          });
+          expect(seed.messages).toMatchObject([
+            { role: "branchSummary", summary: "retained summary \ud800" },
+          ]);
+          expect(seed.seed?.admittedUser).toMatchObject({
+            role: "user",
+            content: "admitted request \udc00",
+            idempotencyKey: "seed:user",
+          });
+          expect(seed.seed?.retainedInputTokens).toBeGreaterThan(0);
+        }));
+
       it("reads, validates and indexes escapes JSONB rejects without rewriting rows", async () => {
         const scope = withEngineStoreAdmission(() => ({
           agentId: "main",
@@ -391,7 +654,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           readSessionTranscriptModelContext(scope),
         );
         expect(read()).toMatchObject(entries.slice(0, 3));
-        // The second bounded read reuses cached navigation pages and must keep private details out.
         for (const _ of [1, 2]) {
           const bounded = read({ maxBytes: 100_000, maxEvents: 2 });
           expect(bounded).toMatchObject(entries.slice(1, 3));
@@ -399,9 +661,19 @@ for (const engine of ["sqlite", "postgres"] as const) {
         }
         const manager = await SessionManager.openModelContextAsync(scope);
         expect(manager.buildSessionContext().messages).toMatchObject(entries.slice(0, 3));
+        const seed = withEngineStoreAdmission(() =>
+          readSessionTranscriptContextSeed(scope, {
+            maxBytes: 100_000,
+            tokenBudget: 25_000,
+            admittedKey: key,
+            beforeAdmittedUser: true,
+          }),
+        );
+        expect(seed.messages).toEqual([]);
+        expect(seed.seed?.admittedUser).toMatchObject(entries[0]!);
+        expect(seed.seed?.retainedInputTokens).toBeGreaterThan(0);
         await append(3);
         withEngineStoreAdmission(() => {
-          // Growth after the read takes detached validation through its prefix scan.
           validateSessionTranscriptContextVersion(scope, version);
           readSessionTranscriptBoundedActiveContextCore(scope, { maxEvents: 9, maxBytes: 99_999 });
           const suffix = { maxBytes: 99_999, maxEvents: 9, retainedCustomDataIds: ["absent"] };
@@ -426,7 +698,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           );
           expect(hidden).toMatchObject({ hidden: true });
         });
-        // Search text replaces NUL; nearby words still find the stored message.
         const query = { agentId: "main", query: "needle", sessionKeys: [scope.sessionKey] };
         expect((await searchSessionTranscripts(query)).hits).toHaveLength(1);
         expect(stored().slice(0, before.length)).toEqual(before);

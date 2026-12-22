@@ -77,8 +77,6 @@ export function selectChangedGateBase(
 }
 
 function resolveInitialReleaseBase(headSha: string, auditMergeBase: string): string | undefined {
-  // A new release can descend from shipped bytes no longer on main's ancestry.
-  // Only remote-published stable tags can exempt shipped bytes from this check.
   const publishedTags = new Map(
     git(["ls-remote", "--tags", "--refs", "origin", "refs/tags/v*"])
       .split("\n")
@@ -120,9 +118,13 @@ export function canonicalReleaseBranch(branch: string): string {
 }
 
 export function refreshMain(): void {
-  execFileSync("git", ["fetch", "--tags", "origin", "refs/heads/main:refs/remotes/origin/main"], {
-    stdio: "inherit",
-  });
+  const historyArgs =
+    git(["rev-parse", "--is-shallow-repository"]) === "true" ? ["--unshallow"] : [];
+  execFileSync(
+    "git",
+    ["fetch", ...historyArgs, "--tags", "origin", "refs/heads/main:refs/remotes/origin/main"],
+    { stdio: "inherit" },
+  );
 }
 
 export function refreshReleaseBranch(branch: string): string | undefined {

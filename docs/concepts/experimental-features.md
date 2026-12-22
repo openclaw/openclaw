@@ -1,84 +1,98 @@
 ---
-summary: "What experimental flags mean in OpenClaw and which ones are currently documented"
+summary: "Turn on and use OpenClaw's preview features, including Labs and OpenClaw ID remote access"
 title: "Experimental features"
+doc-schema-version: 1
 read_when:
   - You see an `.experimental` config key and want to know whether it is stable
   - You want to try preview runtime features without confusing them with normal defaults
   - You want one place to find the currently documented experimental flags
 ---
 
-Experimental features are preview surfaces controlled by config flags. They need more real-world mileage before their shape and behavior become long-lived contracts.
+Experimental features are previews. They can change faster than stable features, and most are off by default. Try them in a small setup first.
 
-- Off by default unless the feature docs state otherwise.
-- Shape and behavior can change faster than stable config.
-- Prefer a stable path when one already exists.
-- Roll out broadly only after testing in a smaller environment first.
-
-All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental.
-That stability label does not require a Labs switch. Native plugin UI is
-available by default for enabled plugins; the existing config-only
-[advanced opt-out](/plugins/feature-plugins#enable-custom-plugin-ui) remains
-available for user-installed browser code.
+All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, but need no Labs switch. Native plugin UI is on for enabled plugins. To turn off user-installed browser code, use the [advanced opt-out](/plugins/feature-plugins#enable-custom-plugin-ui).
 
 ## Currently documented flags
 
-| Surface                 | Key                                                                     | Use it when                                                                                                                       | More                                                                                   |
-| ----------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Codex harness           | `plugins.entries.codex.config.appServer.experimental.sandboxExecServer` | You want native Codex app-server 0.143.0 or newer to target an OpenClaw sandbox-backed exec-server instead of disabling Code Mode | [Codex harness reference](/plugins/codex-harness-reference#sandboxed-native-execution) |
-| Code Mode               | `tools.codeMode.enabled`                                                | You want compact code-orchestrated access to a hidden OpenClaw tool catalog                                                       | [Code Mode](/tools/code-mode)                                                          |
-| Cloud workers           | `cloudWorkers.desktop`                                                  | You want to watch or control desktop-capable cloud worker environments from the Control UI                                        | [Cloud device desktop](/gateway/cloud-workers#desktop-interactive)                     |
-| Templates               | `gateway.controlUi.experimental.templates`                              | You want to explore and add official ClawHub agents from the Control UI                                                           | [Templates](/cli/templates)                                                            |
-| This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                    |
-| Advisor                 | `plugins.entries.advisor.enabled`                                       | You want an advisor model to periodically check a conversation's agent work and give the agent one short correction               | [Advisor](#advisor)                                                                    |
-| OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                |
-| Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                           |
-| Tool Search             | `tools.toolSearch.enabled`                                              | You want to control the global Tool Search default, which is enabled                                                              | [Tool Search](/tools/tool-search)                                                      |
+| Surface                 | Key                                                                     | Use it when                                                                                                                       | More                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Codex harness           | `plugins.entries.codex.config.appServer.experimental.sandboxExecServer` | You want native Codex app-server 0.143.0 or newer to target an OpenClaw sandbox-backed exec-server instead of disabling Code Mode | [Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox#sandboxed-native-execution) |
+| Cloud workers           | `cloudWorkers.desktop`                                                  | You want to watch or control desktop-capable cloud worker environments from the Control UI                                        | [Cloud device desktop](/gateway/cloud-workers#desktop-interactive)                                         |
+| This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                                        |
+| OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                                    |
+| Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                                               |
+| Usage-ranked tool index | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                                        |
 
 ## Control UI Labs
 
-Open **Settings → Labs** to manage experiments that have a
-Control UI switch. Enabling or disabling a lab patches the saved Gateway
-config immediately without restarting the Gateway.
+Open **Settings → Labs** to switch experiments on or off. A change saves to the Gateway config and applies without a restart.
 
-Labs includes Speech bubbles, Decision assistance, Advisor, Code Mode, Tool Search for all models,
-Templates, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop. Under the default reload mode,
-desktop availability updates in connected Control UI pages. Code Mode and Tool
-Search changes take effect for future agent runs. The Cloud device desktop lab
-controls access to existing desktop-capable workers; changing a profile’s
-`settings.desktop` affects only newly provisioned workers.
+Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
 
-Custom plugin UI has graduated from Labs. Enabled plugins can load native UI
-by default, while an existing explicit
-`gateway.controlUi.experimental.customPlugins: false` stays off. The historical
-config path remains an advanced opt-out, not a Labs requirement. It does not
-disable bundled views or backend operations.
+- **Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models. When off, the mic dictates text; you can still upload files and play recordings.
+- **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.
 
-Templates is off by default. Turning it on permits official starter discovery and
-Add in Agents, Gateway catalog/Add methods, and local CLI Add. Add creates an
-ordinary agent and installs its requirements; repeating Add creates another
-agent. Turning the switch off blocks new Add operations, but existing agents
-continue running. Local project authoring and inspection do not require the
-switch. An Add already admitted before the switch changes can finish safely.
+These features have left Labs:
 
-Code Mode remains disabled until you turn on its Labs switch or explicitly set
-`tools.codeMode` to `true` or `"auto"`. The Labs switch writes `"auto"`, so it
-engages only for models marked as preferred Code Mode performers; it does not
-force Code Mode on for every model.
+| Feature                           | Default                                                                       | Where to change it                                                                                                                          |
+| --------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a id="advisor" />Advisor         | Off                                                                           | **Settings → Plugins → Advisor**. See [Advisor](/plugins/reference/advisor).                                                                |
+| Custom plugin UI                  | On                                                                            | `gateway.controlUi.experimental.customPlugins: false` opts out. Bundled views and backend operations stay on.                               |
+| <a id="templates" />Templates     | On, at **Customize → Templates**                                              | `gateway.controlUi.experimental.templates: false` hides discovery and Add. Existing agents are unaffected. See [Templates](/cli/templates). |
+| <a id="code-mode" />Code Mode     | `"auto"` when `tools.codeMode` is unset: only models whose catalog prefers it | **Settings → Agents → Agent defaults → Tools** (Auto or Off). See [Code Mode](/tools/code-mode).                                            |
+| <a id="tool-search" />Tool Search | On when `tools.toolSearch` is unset                                           | **Settings → Agents → Agent defaults → Tools**. See [Tool Search](/tools/tool-search).                                                      |
 
-Tool Search is enabled by default when `tools.toolSearch` is unset.
-Turning its Labs switch off disables the global default; turning it on restores
-that default.
+## Usage-ranked tool index
+
+When a bounded prompt index cannot list every tool, this option puts frequently and recently used tools first. Turn on **Settings → Labs → Usage-ranked tool index**, or set:
+
+```json5
+{
+  agents: {
+    defaults: {
+      experimental: { usageRankedToolIndex: true },
+    },
+  },
+}
+```
+
+The default is **off**; only `true` enables it. The embedded OpenClaw runtime ranks the [Code Mode index](/tools/code-mode), the [Tool Search deferred tool directory](/tools/tool-search), and the [MCP tool directory](/tools/tool-search#mcp-tool-directory). Codex-native surfaces and Claude CLI's `ToolSearch` are not ranked.
+
+Ranking does not turn on Code Mode or Tool Search, allow more tools, or change search results. Core coding tools keep their places, and new tools get some space for 14 days.
+
+- Recent successful calls count more; a call loses half its weight in 14 days. Failed, cancelled, and incognito calls do not count.
+- If you rename an MCP server, its tools start without history.
+- A new ranking, or switching the lab on or off, takes effect after a new session, a reset, compaction, or a model change.
+
+### Inspect, import, or reset
+
+These commands need a running Gateway and `operator.admin`. They work while the lab is off, so you can preview past usage first. The agent defaults to `main`; use `--agent <id>` for another.
+
+```bash
+openclaw tools usage status --agent main
+openclaw tools usage import --agent main --since 90 --dry-run --json
+openclaw tools usage import --agent main --since 90
+openclaw tools usage status --agent main --session agent:main:example --limit 20 --json
+openclaw tools usage reset --agent main
+```
+
+| Command  | Gateway method and parameters                            | Effect                                                                                                                                        |
+| -------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status` | `toolUsage.status` (`agentId?`, `limit?`, `sessionKey?`) | Shows row count, top scores, retention, and last import. `--limit` accepts 1–100 (default 20). `--session` adds that session's fixed ranking. |
+| `import` | `toolUsage.import` (`agentId?`, `sinceDays?`, `dryRun?`) | Counts calls in transcripts from the last `--since` days (1–90, default 90). `--dry-run` writes nothing.                                      |
+| `reset`  | `toolUsage.reset` (`agentId?`)                           | Clears learned scores. Active rankings, transcripts, and the lab setting stay.                                                                |
+
+`--json` returns the full report. Every subcommand accepts `--url`, `--token`, and `--timeout`.
+
+You can repeat an import; it does not count the same call twice. The report lists errors, unknown tools, and history it could not scan.
+
+### Storage and privacy
+
+OpenClaw stores tool IDs, scores, and timestamps in the agent's database, plus run IDs in import records. It does not store arguments or results. Data expires after 90 days, and is removed with the agent. It is not sent to telemetry. Tool names still reach the model provider in the prompt.
 
 ## Decision assistance
 
-This opt-in enables experimental conversational tool filtering in the built-in
-OpenClaw runtime. Before an eligible user turn, the configured Decision provider
-judges whether the request needs tools. A conversational result can omit optional
-tools for that turn. Other harnesses keep their normal tools and perform no
-automatic prefilter inference. The switch does not select a provider, provision
-credentials, download models, or enable unrelated consumer modes.
-
-The switch and manually authored config use the same global Boolean:
+Decision assistance enables [group participation](/concepts/decision-models#group-participation) and conversational tool filtering in the built-in OpenClaw runtime. Other harnesses keep their normal tools. Use the Labs switch or set:
 
 ```json5
 {
@@ -90,225 +104,37 @@ The switch and manually authored config use the same global Boolean:
 }
 ```
 
-The default is **off**. Only explicit `true` opts in; omission, `false`, or
-unrelated experimental options do not. Objects such as
-`decisionAssistance: { enabled: true }` are invalid. Turning the Labs switch off
-removes its override and restores off, preserving model selections and sibling
-settings. There is no browser-local preference.
+The default is **off**; only `true` enables it. Objects such as `decisionAssistance: { enabled: true }` are invalid.
 
-Saved opt-in is not per-agent eligibility. Automatic consumers also need
-an effective [Decision model](/concepts/decision-models) for their owning agent.
-An unset agent model inherits `agents.defaults.decisionModel`; an explicit empty
-`agents.entries.<id>.decisionModel` disables eligibility for that agent. A model
-selection alone never opts in. The global switch does not mean every agent is
-eligible, nor that a configured provider is ready. Without a model, the on
-preference remains saved and no automatic Decision inference can run.
+You also need a [Decision model](/concepts/decision-models#choose-a-provider-and-model); without one, nothing runs. An empty `agents.entries.<id>.decisionModel` turns the feature off for that agent.
 
-The explicit `decision_evaluate` tool is independent of Labs under its normal
-model-selection and tool-policy contract. Labs does not gate the shared Decision
-runtime or provider registration, and it never grants permission for actions.
+The explicit `decision_evaluate` tool does not depend on this switch.
 
-### Core consumer contract
-
-Core implementations can import
-`isDecisionAssistanceEligible(config: OpenClawConfig, agentId: string): boolean`
-from `src/agents/decision-assistance.ts`. Supply prepared config and the trusted
-owning agent ID, not a model-provided ID. The helper returns exactly
-`decisionAssistance === true && resolveDecisionModelSetting(config, agentId) !== undefined`.
-It performs no provider checks, secret resolution, file reads, network requests,
-model loading, or inference, and returns no provider-readiness diagnostics.
-This is an internal foundation boundary, not a new plugin SDK surface.
-
-For example, at an automatic consumer boundary:
-
-```ts
-import { isDecisionAssistanceEligible } from "./decision-assistance.js";
-
-if (!isDecisionAssistanceEligible(preparedConfig, owningAgentId)) {
-  return existingBaseline;
-}
-// Separately check this consumer’s explicit mode, harness support, and authority
-// before loading its optional implementation or preparing evaluation evidence.
-```
-
-Use the existing config publication/refresh lifecycle, not file polling.
-Consumers check opt-in again at Decision provider dispatch, after awaited
-preparation. Disabling assistance stops subsequent evaluations from starting;
-already-dispatched evaluations may finish, including provider preparation and
-network I/O, and their results may still be used. Model selection, live authority,
-cancellation, deadlines, and provider/credential validity remain independently
-checked. This helper is not an authority token or a cancellation owner.
+<a id="core-consumer-contract"></a>
 
 ### Conversational tool filtering
 
-**Upgrade behavior:** the existing saved `decisionAssistance: true` is opt-in
-intent for future automatic Decision experiments. When this consumer is installed,
-it can run on eligible turns for an agent with an effective Decision model; the
-preference does not select a new provider or grant tool authority. Operators who
-do not want automatic evaluation can turn the preference off or clear that
-agent’s Decision model. The transferred evidence and costs are described below.
+Before the primary model request, the filter asks the Decision model whether the latest message needs tools. If it clearly does not, OpenClaw omits optional tools for that turn. It never grants a denied tool or removes a required one, and the next turn starts from the normal tool set.
 
-The prefilter sends the complete current request and a rule-based, bounded
-projection of recent conversation to the owning agent’s configured Decision
-provider. It retains the nearest complete user/assistant exchange and, when it
-fits, one additional exchange in chronological order. Resolved output from
-ordinary `before_prompt_build` hooks is also sent verbatim in labeled fields when
-present: `prependContext`, `appendContext`, `systemPrompt`,
-`prependSystemContext`, and `appendSystemContext`. Two internal text bounds apply:
+<Warning>
+**Upgrade behavior:** a saved `decisionAssistance: true` also opts in to automatic Decision features added later. To stop them, turn the switch off or clear the agent’s Decision model.
+</Warning>
 
-- The latest request plus retained user/assistant exchange text is limited to
-  **6,000 UTF-16 code units**. Only whole older exchanges may be omitted.
-- That conversation text plus all five verbatim hook-field values must fit
-  **8,000 UTF-16 code units** in total. Oversized hook fields are not truncated.
+**What is sent:** the current request, one or two recent exchanges, counts of tool calls, and any text that `before_prompt_build` plugin hooks add. Other system instructions, hidden reasoning, tool arguments and results, and media are not sent.
 
-These are JavaScript string-length bounds on the evidence text, not a bound on
-serialized JSON, UTF-8 wire bytes, or tokens. Field names, JSON escaping, omission
-facts, tool-result counts, and the fixed rubric add serialization overhead.
-The current request and essential context are never cut to force classification;
-oversized, malformed, missing, or otherwise unsuitable essential context retains
-normal tools. A genuinely fresh session is
-evaluated using the current request alone. Existing incomplete history is not
-treated as a fresh session; missing referents and uncertainty must retain tools.
+**Cost:** hosted Decision providers receive this text and may charge for it. Local providers keep it local. Filtering adds a step before the primary request, so it may not reduce latency.
 
-Only user-visible text, counts of returned/failed tool calls, and the listed
-resolved ordinary hook fields are secondary evidence. Other system/developer
-instructions, hidden reasoning, raw tool arguments or results, internal-event
-envelopes, and media are not sent. Tool return counts do not assert that an
-action succeeded. Hosted providers receive this bounded evidence and can incur
-charges; local providers keep inference local.
-Classification adds work before the primary model request and is not a guaranteed
-latency improvement.
+| Limit                                 | Value            |
+| ------------------------------------- | ---------------- |
+| Current request plus recent exchanges | 6,000 characters |
+| That text plus hook text              | 8,000 characters |
+| Time (not configurable)               | 500 ms           |
 
-The current internal budget is 500 ms, not a configuration option. One existing
-Decision batch asks two independent Boolean questions: whether the latest request
-has an unresolved contextual reference, and whether fulfilling it requires tools
-in the next response. Both probabilities must be below 0.35 to omit optional tools. The context question
-checks for a referent needed to fulfill the current request, not merely for
-additional background. A conversational acknowledgment of completed work that
-requests nothing further does not itself require a missing referent.
-Missing, affirmative, or uncertain answers preserve tools. These are probabilities
-of yes, not degrees of tool use or separate confidence values.
-
-The structured state names the latest request, chronological recent exchanges,
-and facts about omitted older conversation and raw tool payloads. Each question
-references those fields explicitly. Earlier mentions of tools do not by themselves
-request new actions, and omitted older history alone does not veto filtering.
-This follows [TypeSafe atomic Noul guidance](https://docs.typesafe.ai/primitives/noul)
-while using the provider-neutral Decision contract; it makes no provider-specific
-requests or calibrated-correctness guarantees. There is
-no model-aware input estimator, automatic trimming retry, or second provider.
-Ordinary unavailable results, including a deadline or actual provider input
-rejection, keep the normal tool surface. A caller-budget deadline does not count
-as a provider outage or open the shared health circuit, so repeated optional
-prefilter timeouts do not disable explicit `decision_evaluate` requests. Genuine
-provider transport, authentication, and rate-limit failures retain their shared
-health handling; in-flight work still owns its concurrency slot until it settles.
-Cancellation, closed authority, and contract errors
-remain errors rather than starting fallback work. Cold model loading may exceed
-the budget. Classifier estimates are not guarantees that every action request
-will retain its optional tools.
-
-Filtering skips raw checks, continuations, internal events, queued steering,
-orphan repair, pending tool work, hook-set `toolsAllow` restrictions, and
-authority-dependent prompt-build hooks that require finalized tools. Ordinary
-prompt-build hooks run normally and their resolved fields can inform the Decision
-evaluation without changing the public hook contract. It no longer rejects a
-turn merely because prior assistant or tool messages exist. Complete contextual
-approvals remain action requests, while a conversational acknowledgment can omit
-optional tools on later turns. It uses the existing host tool policy, preserves
-already-required tools without granting denied tools, and keeps submitted schemas,
-discovery, and callability aligned.
-Each subsequent turn starts from its own normal tool baseline. Opt-out or a changed
-Decision model does not withdraw a restriction from an already-dispatched
-evaluation. Those settings apply to the next evaluation; live permissions still
-govern the current turn. No historical transcript is rewritten and no native
-thread is recreated.
-
-With DEBUG logging enabled for the embedded runner, a safe record at the first
-foreground primary dispatch reports decision status/reason, decision latency,
-context counts and omission flags, visible tool counts, required tools retained,
-and the before/after normalized tool-definition JSON UTF-16 character difference
-(`name`, `description`, and `parameters`). Tool Search and Code Mode count only
-the actually exposed controls/direct tools, including their descriptions—not
-every hidden catalog schema. This schema-only metric is not provider wire bytes,
-full prompt savings, tokens, cost, or proof that a provider accepted the request.
-Tool-related prompt guidance is reported as unmeasured. Unknown measurements
-remain unknown, not zero. DEBUG-off avoids the extra definition serialization.
-No conversation, tool payloads, full schemas, or credentials are logged by this
-record; existing logging and trace-correlation controls apply.
-
-## Advisor
-
-Advisor is an experimental bundled plugin that is off by default. It watches
-user-directed work and steps in while the agent goes off course: repeating
-failing steps, waiting on finished work, working around a blocker it could fix,
-drifting beyond what you asked, or claiming results the tools do not show.
-
-A review forks the conversation on the session's own model and asks whether the
-agent is on track. When it is not, Advisor steers the active run with one short
-correction, which the agent sees before its next step under the run's own
-permissions. If the run already ended, the correction is dropped. When the agent
-is on track, nothing happens.
-
-Turn it on in **Settings → Agents & Tools → Labs → Advisor**. Its **Configure**
-button opens the plugin's settings page (**Settings → Plugins → Advisor**), where
-you set the options below. Or use config:
-
-```json5
-{
-  plugins: {
-    entries: {
-      advisor: {
-        enabled: true,
-        config: { everyMinutes: 20, everyToolCalls: 0 },
-      },
-    },
-  },
-}
-```
-
-- `everyMinutes` (default `20`, range `0`–`1440`): review after this many minutes
-  of work in a run, checked when a tool starts. Runs shorter than this are not
-  reviewed.
-- `everyToolCalls` (default `0`, off; range `0`–`1000`): also review after this
-  many tool calls in a conversation.
-- `reviewInstructions` (optional, up to 4,000 characters): replaces the built-in
-  definition of "off course". Changes apply to the next review.
-
-Set both triggers to `0` to turn reviews off.
-
-Behavior and limits:
-
-- Only the main agent's user-triggered runs are reviewed. Heartbeat, cron and
-  other automatic runs are not, and neither are subagent sessions: the main
-  agent sees what its subagents report, so Advisor corrects the main agent,
-  which can redirect the subagent.
-- After a correction steers a run, later reviews in that run are told what was
-  already said and stay quiet unless they find a different problem.
-- A due review waits until every running tool call has its result, so the fork
-  never sees a missing or synthetic tool outcome. A stalled call delays the
-  review rather than forcing it.
-- Each conversation has at most one review in flight. The run ending, a new user
-  message, session reset, plugin disable, or service stop cancels it.
-- Reviews use the session's model, context and credentials. The fork cannot run
-  tools or send replies. Corrections are labeled as advice the agent must check
-  before acting.
-- Advisor needs conversation access and prompt injection permission through
-  `plugins.entries.advisor.hooks`, which trusted plugins have by default.
-- Gateway info logs record review token usage (uncached input, cache reads,
-  cache writes and output) and whether a correction steered the run. When a review
-  misses the provider cache and the provider reports cache-write tokens, its
-  context appears under cache writes rather than input. Reviews do not share the conversation's prompt-cache key, so on
-  OpenAI routes some reviews miss the cache.
+A timeout, error, uncertain answer, or oversized request keeps the normal tools. The filter can be wrong, so a request that needs an optional tool can occasionally lose it. DEBUG logging shows each decision.
 
 ## OpenClaw ID remote access
 
-OpenClaw ID remote access is off by default (`gateway.openclawId.enabled`).
-While it is off the Gateway starts no tunnel child, opens no tunnel sockets and
-makes no calls to OpenClaw ID, Discovery or relays, and the `openclawId.*`
-methods refuse every request. Turning it off also stops any Discovery request
-that was still being prepared. Turn it on in **Settings → Labs → OpenClaw ID
-remote access**, or in config:
+OpenClaw ID lets you open this claw from your other devices without opening a port. It is off by default. While off, it opens no tunnel and does not contact any OpenClaw ID service. Turn on **Settings → Labs → OpenClaw ID remote access**, or set:
 
 ```json5
 {
@@ -327,135 +153,163 @@ remote access**, or in config:
 }
 ```
 
-No service URL has a production default yet; the Gateway reports
-`unconfigured` until `relayUrl` is set. Changes apply without a restart. See the
-[`openclawId` configuration keys](/gateway/config-gateway) for the full list.
-
-Labs only switches the feature on or off. Everything else lives outside Labs:
-
-- **Account menu** (your avatar, bottom left of the sidebar): **Sign in with
-  OpenClaw ID**, **Turn on remote access**, **Your devices**, **Copy claw link**
-  and **Sign out of OpenClaw ID**, depending on your connection and setup state.
-- **Access**, under **Pages**: the **Remote access** page from the bundled
-  `openclaw-id-access` plugin (enabled by default). It shows who may reach this
-  claw through OpenClaw ID; its **People** section lets you invite someone,
-  approve or deny their request, and remove members. Use an approved owner
-  browser to change access. Devices paired with this Gateway are in
-  **Settings → Devices**.
-- **Your devices**, in the account menu: view approved owner browsers and choose
-  **Remove access** for a browser. The confirmation lists any other devices that
-  will also lose access. They disconnect immediately; use another approved owner
-  browser or your recovery kit to restore access.
-- **Sign out of OpenClaw ID** on a remote browser ends its account session and
-  revokes the Gateway tokens issued to it, but the browser stays approved.
-  Signing back in on the same browser reconnects with the access it was
-  approved for, without a new device approval. Asking for more access than
-  that still needs approval.
-- **Settings → Devices** and `openclaw devices list` mark browsers that connect
-  through OpenClaw ID and link to **Access**. They can't be removed or have
-  their tokens revoked as devices. To end someone's access, remove them on
-  **Access**; to remove one of your own owner browsers, use **Your devices** in
-  the account menu. Nodes and other devices are managed as before.
-- There is no owner reset in this version: a claw keeps the recovery kit it was
-  linked with, so store the kit safely.
-- To move a claw to new connection keys (a lost or leaked key file, a new computer
-  without the key files, or routine rotation), run `openclaw id rebind` on the
-  computer that runs it, with its recovery kit. Devices, people, nodes and invites
-  stay ([CLI](/cli/id)).
-
-### Sign in with OpenClaw ID
-
-Sign-in uses an OpenID Connect authorization code flow with PKCE for the public
-client `clientId`, in a popup. It works only in a Control UI opened on the
-Gateway machine (direct loopback). The Gateway builds the authorization URL and
-redeems the code, because the issuer does not serve CORS; it keeps nothing but
-the short-lived pending sign-in. The popup returns to
-`<Control UI origin>/openclaw-id/callback`, so register that redirect for the
-client (`http://127.0.0.1/openclaw-id/callback` matches any loopback port). The
-browser keeps the account and its ID token until the token expires or you sign
-out. While signed in, **Turn on remote access** gets its link code from your account
-instead of asking you to paste one.
-
-### How the tunnel reaches the Gateway
-
-- The Gateway supervises one **tunnel child** process. The child owns the iroh
-  endpoint key (`<state dir>/openclaw-id/endpoint.key`, mode 0600, created on
-  first start). It runs
-  at a lower CPU priority, restarts with a 1 to 30 second backoff, is restarted
-  gracefully above 512 MB RSS, and stops with SIGTERM then SIGKILL after 2
-  seconds. If the iroh binding cannot load on this platform, the Gateway reports
-  remote access unavailable and keeps running.
-- Once a claw is linked, its server binding names the endpoint key and the
-  Gateway key (`<state dir>/openclaw-id/gateway.key`), and neither is ever
-  created again. If either file is missing or holds another key, for example
-  after a restore that skipped the key files, remote access is off and status
-  reports `keys_missing` or `key_mismatch`. Nothing is published or dialed with
-  another key. The Gateway itself keeps running, so everything on this computer
-  works as before. To bring remote access back, restore the original key files,
-  then restart the Gateway, or move the claw to new keys with its recovery kit
-  on this computer: `openclaw id rebind` ([CLI](/cli/id)).
-- The child admits a device only if the Gateway's membership lists the
-  device's endpoint key, and checks that before accepting any stream. Until a
-  claw is linked, nobody is admitted.
-- The child proxies each stream to a private Gateway ingress: a Unix socket
-  only the Gateway's user can open, plus a per-boot proxy token it receives over
-  the supervisor's IPC channel. It strips client forwarding and identity headers
-  and passes the device key it authenticated in the QUIC handshake.
-- Requests that come through this ingress are always treated as relayed, never
-  as direct loopback, even though they arrive on the local host. Linking a claw
-  and other root ceremonies are allowed only on direct loopback.
+No service URL has a production default yet. The Gateway reports `unconfigured` until a relay is set. The default v1 settings apply without a restart. [OpenClaw ID v2](/gateway/config-gateway#openclaw-id-protocol) needs an explicit protocol choice and a Gateway restart.
 
 <a id="make-a-claw-reachable" />
 
 ### Turn on remote access
 
-With the lab on, sign in with OpenClaw ID from the account menu, then choose
-**Turn on remote access**. It works only in OpenClaw on the computer that runs
-this claw (direct loopback). If setup asks for a **Link code**, get one from the
-**Add a claw** page at `https://claws.<loaderDomain>/link` and paste it into setup:
+1. With the lab on, open the account menu (your avatar, bottom left of the sidebar) and choose **Sign in with OpenClaw ID**.
+2. Choose **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
+3. Save the recovery kit (`OCK1-…`) and confirm that you saved it. The kit never leaves the browser.
+4. Setup links the claw and approves this browser as an owner device. The address is `<name>-<account tag>.<loaderDomain>`. Without a link code, the claw is linked locally and you can publish it later.
 
-1. The Gateway creates the claw id and its signing key, and reports the tunnel's
-   endpoint key.
-2. The browser creates a recovery kit (`OCK1-…`) and derives the owner root key
-   from it. You must confirm that you saved the kit before you can continue.
-3. The browser creates an owner device key for this origin, and the owner root
-   signs that device's certificate and the server binding (claw id, hostname
-   `<name>-<account tag>.<loaderDomain>` as Discovery assigned it, endpoint key,
-   Gateway key).
-4. The Gateway pins the owner root's fingerprint and admits the owner device.
-   The kit secret and root key never leave the browser and are dropped as soon
-   as the statements are signed.
-5. With a link code, the Gateway registers the claw with
-   Discovery and publishes its descriptor and membership snapshot. Without one,
-   the claw is linked locally and can be published later.
+You can do this on the computer that runs the claw (direct loopback), or as an **admin** through a personal sign-in such as Tailscale Serve, Cloudflare Access, another trusted proxy, or an enterprise principal. It is refused for shared token or password connections over the network, members, non-administrators, and connections over the OpenClaw ID tunnel.
+
+Through a personal sign-in, setup also tries to [link OpenClaw ID to your profile](#link-openclaw-id-to-your-profile). If it cannot, [invite yourself to your existing profile](#invite-someone-who-already-has-a-profile) from an approved owner browser, with your current role.
+
+The Gateway log records who ran each step (`openclaw-id: remote access …`).
+
+### Sign in with OpenClaw ID
+
+Where sign-in works depends on how the Control UI reaches the Gateway:
+
+| Connection                                                                                                  | Sign-in                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Gateway machine (direct loopback)                                                                           | A popup (OpenID Connect code flow with PKCE). Register `<Control UI origin>/openclaw-id/callback` for the client; `http://127.0.0.1/openclaw-id/callback` matches any loopback port. |
+| Personal sign-in                                                                                            | A device code (RFC 8628) that you confirm in OpenClaw ID. The issuer must offer the device grant to the client.                                                                      |
+| Shared token or password, members and owner devices over the tunnel, connections without a personal profile | Not available.                                                                                                                                                                       |
+
+Signing in alone grants no access. The Mac app keeps its own account, separate from Safari or Chrome.
+
+### Link OpenClaw ID to your profile
+
+Through a personal sign-in, choose **Settings → Profile → Identity → OpenClaw ID → Link**. If you already signed in with OpenClaw ID here, you may not need a second code.
+
+- Your OpenClaw ID email must be verified and match the email you connected with (your Tailscale login or trusted-proxy identity). Email aliases on your profile do not count.
+- If the emails differ, or your sign-in is not an email address, ask an owner to [invite you to your existing profile](#invite-someone-who-already-has-a-profile).
+- An account links to one profile only. Linking one that belongs to another profile is refused. Merging profiles in **Users** keeps the link.
+
+Once the claw's owner account is linked to your profile, owner devices appear as you instead of the shared owner. Linking does not change permissions. **Unlink** returns owner devices to the shared owner on their next connection; sessions they already created do not change.
+
+### Member roles
+
+A member's role comes from their Gateway profile, as defined in `gateway.roles.definitions`. Approving an invite assigns the invite's role to that profile. See [OpenClaw ID member roles](/gateway/operator-scopes#openclaw-id-member-roles) for the `admin`, `operator`, `viewer`, and `guest` presets, and [Named operator roles](/gateway/operator-scopes#named-operator-roles) for custom definitions.
+
+**Presets.** While OpenClaw ID is on, the Gateway adds missing presets. It never changes your own definitions, `gateway.roles.default`, or `gateway.roles.assignments`.
+
+<Warning>
+Adding presets rewrites the config file as JSON and removes JSON5 comments. The preset repair in `openclaw doctor` does the same.
+</Warning>
+
+**Choose a role.** On **Access**, pick the invite's role from the defined roles. **Operator** is preselected when defined; otherwise the first role alphabetically. Roles with `operator.admin` are marked **Administrator access** and need confirmation. With no roles defined, add one in config first. Role names use 1–64 lowercase letters, digits, `-`, or `_`, and start with a letter.
+
+**Change a role.** An owner or `operator.admin` administrator uses **Settings → Team → Roles** (`users.setRole`). The member's connections and active work stop, and they reconnect with the new permissions without another device approval. Editing a role definition also reconnects affected members.
+
+**Missing role.** A member whose role has no definition cannot connect and shows as **Blocked** with the missing role's name. Assign another role to restore access.
+
+**Role enforcement:**
+
+- Without `gateway.roles.default`, roles apply only to current members on their linked profile. Other people keep their existing access.
+- With a default, roles apply to every identified profile. A profile with no resolvable role, or a role with no scopes, cannot connect.
+- Clearing a role with `null` falls back to a configured GitHub mapping or the default.
+- Owner devices and nodes are unchanged.
+
+**On upgrade**, a member without an assigned role receives their membership role once. Existing assignments stay. Saved automations whose recorded permissions no longer match the role are refused.
+
+If service status reports that presets could not be written, or that member roles need a restart, fix the config file or restart the Gateway. `openclaw doctor` reports undefined member roles and offers to restore missing presets; stop the Gateway first so it can read membership.
+
+#### Sandboxed members
+
+A role with `sandbox: "required"`, such as `guest`, runs that person's exec and file tools in a per-person sandbox. The requirement stays with their sessions, forks, child sessions, and scheduled work. If the sandbox is unavailable, the tools fail instead of running on the host. **Access** and `openclaw doctor` warn when Docker or Podman is unavailable. See [Sandboxing](/gateway/sandboxing).
+
+<Warning>
+The sandbox does not cover every execution path. Before you invite someone you do not trust with the machine, review the [sandbox exclusions](/gateway/operator-scopes#sandbox-exclusions).
+</Warning>
+
+- Select the [QuickJS Code Mode executor](/tools/code-mode/executors#choose-an-executor). The default Node executor runs cells in the Gateway process.
+- Exclude [CLI backends](/gateway/cli-backends) with the role's [modelPolicy](/gateway/operator-scopes#model-policy). Their native tools are not covered.
+- Keep these roles off worker profiles, which can receive the agent's shared GitHub identity.
+- Do not add `operator.write` or `operator.admin`. They allow direct commands on paired nodes.
+- Review shared transcripts and Gateway-brokered GitHub publication. The sandbox does not limit what they reveal or can do.
+
+### Managing remote access
+
+**Account menu**
+
+| Action                      | What it does                                                                                                                                                                                                                                                                                       |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Copy claw link**          | Copies the claw's address.                                                                                                                                                                                                                                                                         |
+| **Signed-in devices**       | Lists approved owner browsers. **Remove access** disconnects one immediately and lists other devices that also lose access. To restore access, use another approved owner browser or your recovery kit.                                                                                            |
+| **Sign out of OpenClaw ID** | Ends the account session and revokes this browser's Gateway tokens. The browser stays approved, so signing in again needs no new approval. If the claw is offline, tokens can stay valid until it processes the sign-out, and an older OpenClaw ID loader can leave the account session signed in. |
+| **Unlink from OpenClaw ID** | Takes the claw off OpenClaw ID. See the warning below.                                                                                                                                                                                                                                             |
+
+<Warning>
+On v1, unlinking is permanent: every member and device is removed, the address stops working, and no account can use the claw's name again. Conversations and other local data stay. Unlink on the computer that runs the claw, or run `openclaw id unlink`. For v2 behavior and an unreachable Discovery service, see [the CLI reference](/cli/id#unlink).
+</Warning>
+
+**Access page.** Open **Remote access** in the sidebar's Users section, or `/access`. It appears for owners and members with `operator.read` while OpenClaw ID is on, so the `viewer` and `guest` presets do not see it. Members see only their own role. In an approved owner browser, use **People** to invite someone, approve or deny requests, change roles, and remove members. Choosing **Review** in **Notifications** opens a request without approving it.
+
+- **End someone's access:** remove them on **Access**. **Settings → Devices** and `openclaw devices list` mark OpenClaw ID browsers, but cannot remove them or revoke their tokens.
+- **Member names** come from the OpenClaw ID account, or from the part of the email before the `@`. On their first visit, members can set a name and photo, or do it later in **Settings → Profile**.
+- **Move to new keys:** run `openclaw id rebind` with your recovery kit on the computer that runs the claw. Use it for lost or leaked key files, a new computer, or rotation. Devices, people, nodes, and invites stay. It works with remote access off. See [CLI](/cli/id).
+- **Recovery kit:** v1 has no owner reset, so store the kit safely. v2 has a [full reset](/cli/id#reset-all-remote-access).
+
+If you upgrade from 2026.12.1, `openclaw update` or `openclaw doctor --fix` removes the old Access plugin from your config. See [Retired Access plugin](/gateway/doctor/config-migrations#retired-access-plugin).
+
+### Join a v2 claw
+
+1. Open the invitation link in the browser you want to use and sign in with the invited OpenClaw ID.
+2. Compare both groups of four characters with the owner.
+3. Wait for the owner to check your account and role in **People → Remote access** and approve. An invitation or sign-in alone gives no access.
+
+Under **Your devices**:
+
+- Save an optional recovery kit. It restores your access until you replace or clear it, the owner removes you, or remote access is reset.
+- To add a browser, choose **Use another of my devices** or **Ask the claw owner**. Only the person you choose can approve the code.
+- If cancelling a request isn't confirmed, check **Your devices** before starting again.
+- Removing a device also removes the devices it approved. Removing an owner device, which you must do from a different owner device, also disconnects its linked tool node, but not separately invited nodes.
+
+Signing out closes the dashboard but keeps the device approved. After a role change, sign in again. After removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation; work that depended on your old access does not restart by itself. If the owner invites you again while you are a member, approval adds the new device and applies the new invitation's role.
+
+### Invite someone who already has a profile
+
+1. On **Access → Invite someone**, choose **Existing person on this claw**. The list shows personal profiles without a linked OpenClaw ID, such as a teammate's Tailscale profile. For a new person, leave **Create a new person** selected.
+2. When they ask to join, check **Will join as** on the approval card and approve.
+
+Approval links their OpenClaw ID to that profile, keeps their name and conversations, and assigns the invite's role. The emails do not need to match. If the profile was deleted, merged, or linked elsewhere before approval, the Gateway uses the normal new-member path and explains why on **Access**.
+
+### How the tunnel reaches the Gateway
+
+Only devices on the claw's membership list can connect. You cannot link a claw or move it to new keys over the tunnel.
+
+If the tunnel cannot load on this platform, the Gateway reports remote access as unavailable and keeps running.
+
+Back up these key files. OpenClaw never recreates them for a linked claw:
+
+- `<state dir>/openclaw-id/endpoint.key`
+- `<state dir>/openclaw-id/gateway.key`
+
+If status reports `keys_missing` or `key_mismatch`, for example after a restore that skipped them, remote access is off but local use still works. Restore the original files and restart the Gateway, or run `openclaw id rebind` with your recovery kit ([CLI](/cli/id)).
+
+### Owner alerts
+
+Owners get an alert for sign-in requests, join requests, recovery-kit uses, and refused keys. It appears in **Notifications**, through Web Push, and as a chat app direct message to the linked owner. You can approve only on an owner device. See [OpenClaw ID owner alerts](/web/notifications#openclaw-id-owner-alerts).
 
 ### Membership
 
-The Gateway is the membership authority. It stores the pinned owner root, the allowlist
-of owner devices and members, invites and a sequence number in its state
-database. Owner devices send membership changes directly to the Gateway
-(over the tunnel or loopback); Discovery only mirrors signed snapshots and
-carries invite redemption requests, root-signed statements and revocations.
-When a member or device is removed, the tunnel child closes its connections,
-the Gateway closes its sessions and invalidates device tokens bound to its key,
-cancels its active runs (transcripts are kept up to the cut), and publishes a
-new snapshot.
+Removing a member or device closes its connections and sessions, revokes its device tokens, and cancels its active runs. Transcripts are kept up to that point.
 
 ## Local model lean mode
 
-Lean mode is an advanced troubleshooting override, configured outside Labs.
-Its existing `experimental.localModelLean` keys remain supported. See
-[Local model lean mode](/gateway/local-models#local-model-lean-mode) for capability
-restrictions, config examples, and recovery guidance.
+Lean mode is a troubleshooting override, set with the `experimental.localModelLean` keys and not in Labs. See [Local model lean mode](/gateway/local-models#local-model-lean-mode).
 
 - <a id="why-these-tools" />[Why these tools](/gateway/local-models#why-these-tools)
 - <a id="when-to-turn-it-on" />[When to turn it on](/gateway/local-models#when-to-turn-it-on)
 - <a id="when-to-leave-it-off" />[When to leave it off](/gateway/local-models#when-to-leave-it-off)
 - <a id="enable" />[Enable](/gateway/local-models#enable)
 
-## Experimental does not mean hidden
-
-An experimental feature should say so plainly in docs and in the config path itself, not hide behind a stable-looking default knob.
+<a id="experimental-does-not-mean-hidden"></a>
 
 ## Related
 

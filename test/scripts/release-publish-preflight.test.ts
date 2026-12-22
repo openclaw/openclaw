@@ -1,23 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
+import type { PublishablePluginPackage } from "../../scripts/lib/plugin-publication-collector.ts";
 import {
-  createPublicationSourceFact,
-  publicationDispatchEnvelope,
-  publicationIntentInputs,
-  publicationSourceRequest,
-  type PublicationSelection,
-} from "../../scripts/full-release-publication-contract.mjs";
-import { releaseExecutionPlanSha256 } from "../../scripts/full-release-validation-policy.mjs";
-import { parsePublishPreflightArgs } from "../../scripts/lib/release-publish-preflight-interface.mts";
-import { trustedMainNpmFixture } from "./release-ci-summary.test-support.js";
+  formatReleasePublishPreflight,
+  parsePublishPreflightArgs,
+} from "../../scripts/lib/release-publish-preflight-interface.mts";
+import * as publicationState from "../../scripts/lib/release-publish-state.mts";
+import { findPickFollowUps } from "../../scripts/release-backport-companions.mjs";
+import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 
 const version = "2026.11.5-beta.1";
 const [targetSha, toolingSha] = ["a".repeat(40), "b".repeat(40)];
 const workflowRef = "release-publish/bbbbbbbbbbbb-1";
-let evidenceFixture: ReturnType<typeof extendedStableEvidence> | undefined;
+let evidenceFixture: ReturnType<typeof candidatePublicationFixture> | undefined;
+let npmPlugins: PublishablePluginPackage[] = [];
 const resumeRun = vi.fn(async () => ({ runId: "41760000001" }));
 
-// Unrelated GitHub, artifact and identity owners are fixtures; the stubbed registry
-// fetch is the live boundary that decides whether core npm needs a resume.
 vi.mock("../../scripts/lib/release-publish-preflight-evidence.mts", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   createPublishPreflightGh: () => () => {
@@ -25,13 +22,24 @@ vi.mock("../../scripts/lib/release-publish-preflight-evidence.mts", async (impor
   },
   createPublishPreflightEvidenceClient: () =>
     evidenceFixture?.client ?? { loadManifest: () => null },
-  preflightApi: () =>
-    evidenceFixture?.parentRun ?? { status: "completed", conclusion: "success", run_attempt: 1 },
+  preflightApi: (_gh: unknown, _repo: string, endpoint: string) =>
+    endpoint === "git/ref/heads/main"
+      ? { object: { sha: "c".repeat(40) } }
+      : (evidenceFixture?.parent ?? { status: "completed", conclusion: "success", run_attempt: 1 }),
   resolvePreflightTag: (_gh: unknown, _repo: string, tag: string) =>
     tag.startsWith("release-publish/") ? toolingSha : targetSha,
   verifyPublishSourceLineage: () => undefined,
   validatePublishPreflightNpm: async () => ({ manifest: { tarballSha256: "c".repeat(64) } }),
   verifyPublishedPreflightTarball: async () => "d".repeat(128),
+}));
+// mock-isolation: this preflight fixture uses synthetic release and main SHAs.
+vi.mock("../../scripts/release-backport-companions.mjs", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  findPickFollowUps: vi.fn(() => ({
+    scanEndSha: "c".repeat(40),
+    pickCount: 0,
+    followUps: [],
+  })),
 }));
 // mock-isolation: protected tooling identity reads live GitHub refs.
 vi.mock("../../scripts/npm-preflight-tooling-identity.mjs", () => ({
@@ -52,12 +60,11 @@ vi.mock("../../scripts/lib/release-publish-closeout-preflight.mts", () => ({
 // mock-isolation: package inventory and GitHub run observation read live state.
 vi.mock("../../scripts/lib/release-publish-state.mts", () => ({
   readReleasePublicationPackages: () => ({
-    version: evidenceFixture ? "2026.9.37" : version,
+    version: evidenceFixture?.manifest.validationInputs.targetVersion ?? version,
     corePackages: [],
-    npmPlugins: [],
+    npmPlugins,
   }),
-  // FRV sealed this decision before publication, so it still reports "plan".
-  observeReleaseNpmState: async () => ({ gates: [], bootstrapCandidates: [] }),
+  observeReleaseNpmState: vi.fn(async () => ({ gates: [], bootstrapCandidates: [] })),
   observeReleaseGitHubState: () => ({ gates: [] }),
 }));
 // mock-isolation: publisher discovery verifies live Sigstore provenance.
@@ -65,6 +72,77 @@ vi.mock("../../scripts/openclaw-npm-resume-run.mts", () => ({
   verifyOpenClawNpmResumeRun: resumeRun,
 }));
 const { runReleasePublishPreflight } = await import("../../scripts/release-publish-preflight.mts");
+
+it("hands unverified bootstrap credentials to their owner in the rendered preflight", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const actualState = await vi.importActual<typeof publicationState>(
+    "../../scripts/lib/release-publish-state.mts",
+  );
+  vi.mocked(publicationState.observeReleaseNpmState).mockImplementationOnce(
+    actualState.observeReleaseNpmState,
+  );
+  npmPlugins = [
+    {
+      extensionId: "fixture",
+      packageDir: "extensions/fixture",
+      packageName: "@openclaw/fixture",
+      version,
+      channel: "beta",
+      publishTag: "beta",
+    },
+  ];
+  vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+  try {
+    const report = await runReleasePublishPreflight({
+      repo: "openclaw/openclaw",
+      tag: "v" + version,
+      workflowRef,
+      npmDistTag: "beta",
+      publishOpenclawNpm: false,
+      pluginPublishScope: "selected",
+      plugins: "@openclaw/fixture",
+      fullReleaseValidationRunId: "",
+    });
+    expect(report.failed).toBe(false);
+    expect(report.rows.find((row) => row.id === "plugin-npm.token-liveness")).toMatchObject({
+      status: "WARN",
+      message: expect.stringContaining("token liveness is unverified locally"),
+    });
+    const rendered = formatReleasePublishPreflight(report);
+    expect(rendered).toContain("credential owner");
+    expect(rendered).not.toContain("whoami");
+  } finally {
+    npmPlugins = [];
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  [version, "beta", true],
+  ["2026.11.5", "latest", false],
+] as const)(
+  "rejects selected core scope before dispatch for %s",
+  async (release, npmDistTag, beta) => {
+    const report = await runReleasePublishPreflight({
+      repo: "openclaw/openclaw",
+      tag: `v${release}`,
+      workflowRef,
+      npmDistTag,
+      pluginPublishScope: "selected",
+      fullReleaseValidationRunId: "111",
+    });
+    expect(report.failed).toBe(true);
+    expect(report.rows).toHaveLength(1);
+    expect(report.command).not.toContain("gh workflow run");
+    const rendered = formatReleasePublishPreflight(report);
+    expect(rendered).toContain("--plugin-publish-scope all-publishable");
+    expect(rendered.includes("prepared_plugins.corePluginDeferrals")).toBe(beta);
+    if (beta) {
+      expect(rendered).toContain("npm-release approval receipt");
+      expect(rendered).toContain("original Actions job URL");
+    }
+  },
+);
 
 describe("release publish preflight core npm resume", () => {
   it.each([true, false])("reads the live registry when published=%s", async (published) => {
@@ -95,118 +173,23 @@ describe("release publish preflight core npm resume", () => {
     if (!options) {
       throw new Error("Expected parsed preflight options");
     }
-    expect(options.retiredLinePublicationReason).toBeUndefined();
+    evidenceFixture = candidatePublicationFixture({ candidateVersion: version, runId: "111" });
     const report = await runReleasePublishPreflight(options, { targetSha, toolingSha });
     expect(report.rows.find((row) => row.id === "dispatch.inputs")?.status).toBe("PASS");
     expect(report.command).toContain(`--ref ${workflowRef}`);
     expect(report.command.includes("-f openclaw_npm_resume_run_id=41760000001")).toBe(published);
     expect(resumeRun).toHaveBeenCalledTimes(published ? 1 : 0);
+    const wrongSha = "d".repeat(40);
+    const publishInputs = { version: 1, targetSha: wrongSha };
+    Object.assign(evidenceFixture.manifest, { targetSha: wrongSha, publishInputs });
+    const mismatch = await runReleasePublishPreflight(options);
+    evidenceFixture = undefined;
+    const missing = await runReleasePublishPreflight(options);
+    expect(mismatch.command).not.toContain("gh workflow run");
+    expect(missing.command).not.toContain("gh workflow run");
     vi.unstubAllGlobals();
   });
 });
-
-// Replay retained source-admission evidence through the real strict authenticator;
-// only GitHub/registry I/O is fixed, never the selection or provenance decision.
-function extendedStableEvidence(mismatchedSelection = false) {
-  const f = trustedMainNpmFixture("stable");
-  const branch = "release-ci/" + toolingSha.slice(0, 12) + "-123";
-  const mapped = <T>(value: T): T =>
-    JSON.parse(
-      JSON.stringify(value)
-        .replaceAll("2026.8.28", "2026.9.37")
-        .replaceAll(f.targetSha, targetSha)
-        .replaceAll(f.workflowSha, toolingSha)
-        .replaceAll('"main"', JSON.stringify(branch))
-        .replaceAll("refs/heads/main", "refs/heads/" + branch),
-    );
-  const selection: PublicationSelection = {
-    route: mismatchedSelection ? "normal" : "extended-stable",
-    npmDistTag: mismatchedSelection ? "latest" : "extended-stable",
-    publishOpenclawNpm: true,
-    pluginPublishScope: "all-publishable",
-    plugins: [],
-  };
-  const source = createPublicationSourceFact(
-    publicationSourceRequest({
-      PUBLICATION_INPUTS_JSON: JSON.stringify({
-        ref: targetSha,
-        trusted_workflow_json: publicationDispatchEnvelope(null, {
-          validationPurpose: "publish",
-          publicationSelection: selection,
-        }),
-        release_profile: "stable",
-        rerun_group: "all",
-        run_release_soak: "true",
-      }),
-      PUBLICATION_TARGET_CONTEXT: "extended-stable/2026.9.33",
-      PUBLICATION_TOOLING_JSON: JSON.stringify({
-        fullRef: "refs/heads/" + branch,
-        sha: toolingSha,
-      }),
-      PUBLICATION_TARGET_SHA: targetSha,
-      GITHUB_REPOSITORY: "openclaw/openclaw",
-      GITHUB_REF: "refs/heads/" + branch,
-      GITHUB_SHA: toolingSha,
-      GITHUB_RUN_ID: f.runId,
-      GITHUB_RUN_ATTEMPT: "1",
-    }),
-    { packages: [], platforms: [] },
-    {
-      version: "2026.9.37",
-      packages: [{ name: "openclaw", version: "2026.9.37", targets: ["npm"] }],
-      platforms: [],
-    },
-  );
-  const manifest = mapped(f.manifest);
-  const plan = mapped(f.executionPlan);
-  // This archived source-admission producer predates reduced npm coverage.
-  delete plan.coveragePolicy;
-  Object.assign(manifest, {
-    sourceAdmissionContract: "1",
-    sourceAdmission: source,
-    targetRef: targetSha,
-    trustedWorkflow: { fullRef: "refs/heads/" + branch, ref: branch, sha: toolingSha },
-  });
-  Object.assign(
-    manifest.validationInputs,
-    Object.fromEntries(
-      Object.entries(source.coverage).map(([key, value]) => [
-        key.replace(/_([a-z])/gu, (_, letter: string) => letter.toUpperCase()),
-        value,
-      ]),
-    ),
-  );
-  delete manifest.validationInputs.coveragePolicy;
-  Object.assign(manifest.validationInputs, publicationIntentInputs(source), {
-    targetContextRef: source.targetContextRef,
-  });
-  Object.assign(plan, { sourceAdmissionContract: "1", sourceAdmission: source });
-  plan.sha256 = releaseExecutionPlanSha256(plan);
-  manifest.executionPlanSha256 = plan.sha256;
-  return {
-    parentRun: { ...mapped(f.parentRun), name: "Full Release Validation" },
-    manifest,
-    client: {
-      ...f.client,
-      getWorkflowSource: () => 'env:\n  FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "1"\n',
-      getRef: (ref: string) => ({ ref, object: { sha: toolingSha } }),
-      getRun: (id: string) => ({
-        ...mapped(f.client.getRun(id)),
-        ...(id === f.runId ? { name: "Full Release Validation" } : {}),
-      }),
-      getRunView: (id: string) => mapped(f.client.getRunView(id)),
-      getParentJobs: (id: string) => mapped(f.client.getParentJobs(id)),
-      getRunAttemptJobs: (id: string) => mapped(f.client.getRunAttemptJobs(id)),
-      getJobLog: (id: number) =>
-        f.client
-          .getJobLog(id)
-          .replaceAll(f.targetSha, targetSha)
-          .replaceAll("CI_RELEASE_SCOPE: npm-stable", "CI_RELEASE_SCOPE: full"),
-      loadManifest: () => ({ artifact: mapped(f.artifact), manifest }),
-      loadExecutionPlan: () => plan,
-    },
-  };
-}
 
 describe("extended-stable publication preflight", () => {
   it.each(["exact", "prepared", "mismatched seal"] as const)(
@@ -214,9 +197,17 @@ describe("extended-stable publication preflight", () => {
     async (scenario) => {
       const publicationRoute = scenario === "prepared" ? "prepared" : undefined;
       vi.spyOn(console, "error").mockImplementation(() => {});
-      evidenceFixture = extendedStableEvidence(scenario === "mismatched seal");
+      evidenceFixture = candidatePublicationFixture({
+        candidateVersion: "2026.9.38",
+        targetContextRef: "extended-stable/2026.9.33",
+        qualificationBaselines: {
+          upgradeBaseline: "openclaw@2026.9.36",
+          upgradeSurvivorBaselines: ["openclaw@2026.9.33", "openclaw@2026.9.36"],
+        },
+        publicationRoute: scenario === "mismatched seal" ? "normal" : "extended-stable",
+      });
       vi.stubGlobal("fetch", async (url: string) =>
-        url.endsWith("/2026.9.37")
+        url.endsWith("/2026.9.38")
           ? new Response("{}", { status: 404 })
           : Response.json({
               name: "openclaw",
@@ -227,15 +218,16 @@ describe("extended-stable publication preflight", () => {
       try {
         const report = await runReleasePublishPreflight({
           repo: "openclaw/openclaw",
-          tag: "v2026.9.37",
+          tag: "v2026.9.38",
           npmDistTag: "extended-stable",
           pluginPublishScope: "all-publishable",
           workflowRef,
-          fullReleaseValidationRunId: String(evidenceFixture.parentRun.id),
+          fullReleaseValidationRunId: evidenceFixture.runId,
           fullReleaseValidationRunAttempt: "1",
           publicationRoute,
         });
         expect(report.rows.find((row) => row.id === "dispatch.inputs")?.status).toBe("PASS");
+        expect(report.command.includes("gh workflow run")).toBe(scenario === "exact");
         if (scenario === "exact") {
           expect(report.rows.filter((row) => row.id.startsWith("stable-closeout."))).toEqual([]);
           expect(
@@ -261,6 +253,41 @@ describe("extended-stable publication preflight", () => {
       }
     },
   );
+});
+
+it("keeps stable pick advice nonblocking but withholds dispatch for a planned tag", async () => {
+  vi.mocked(findPickFollowUps).mockReturnValueOnce({
+    scanEndSha: "c".repeat(40),
+    pickCount: 1,
+    followUps: [
+      {
+        sha: toolingSha,
+        source: targetSha,
+        pick: targetSha,
+        subject: "repair",
+      },
+    ],
+  });
+  const options: Parameters<typeof runReleasePublishPreflight>[0] = {
+    repo: "openclaw/openclaw",
+    tag: "v2026.11.5",
+    workflowRef,
+    npmDistTag: "latest",
+    pluginPublishScope: "selected",
+    plugins: "@openclaw/fixture",
+    publishOpenclawNpm: false,
+    fullReleaseValidationRunId: "",
+  };
+  const report = await runReleasePublishPreflight(options);
+  expect(report.rows.find((row) => row.id === "release.pick-follow-ups")).toMatchObject({
+    status: "WARN",
+    message: expect.stringContaining("repair"),
+  });
+  expect(report.failed).toBe(false);
+  expect(report.command).toContain("gh workflow run");
+  const planned = await runReleasePublishPreflight(options, { targetSha, allowPlannedTag: true });
+  expect(planned.failed).toBe(false);
+  expect(planned.command).toMatch(/^# .*signed release tag/u);
 });
 
 it.each([

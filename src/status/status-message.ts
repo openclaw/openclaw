@@ -1,9 +1,5 @@
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
-  asNonNegativeFiniteNumber,
-  asPositiveFiniteNumber,
-} from "@openclaw/normalization-core/number-coercion";
-import {
   type FastMode,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -17,8 +13,6 @@ import type { MediaUnderstandingDecision } from "../../packages/media-understand
 import { resolveAuthoredModelContextTokens } from "../agents/context-resolution.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { resolveCronStyleNow } from "../agents/current-time.js";
-import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { resolveExtraParams } from "../agents/embedded-agent-runner/extra-params.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
@@ -26,21 +20,17 @@ import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
-import { buildModelAliasIndex, resolveModelRefFromString } from "../agents/model-selection.js";
-import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
+import type { OpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
-import type { resolveSelectedAndActiveModel } from "../auto-reply/model-runtime.js";
 import { formatCompactionStatus } from "../auto-reply/reply/compaction-notice.js";
 import type {
   ElevatedLevel,
   ReasoningLevel,
   ThinkLevel,
-  ThinkingCatalogEntry,
   VerboseLevel,
 } from "../auto-reply/thinking.js";
-import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import {
-  resolveFreshSessionTotalTokens,
   resolveProjectedSessionContextTokens,
   resolveProjectedSessionContextBudgetStatus,
   resolveSessionPluginStatusLines,
@@ -55,7 +45,6 @@ import {
   hasUserPinnedModelSelection,
 } from "../config/sessions/model-override-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { SessionTranscriptUsageSnapshot } from "../gateway/session-transcript-derived-readers.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 import type {
@@ -66,18 +55,21 @@ import type {
 import { formatFastModeStatusValue } from "../shared/fast-mode.js";
 import { resolveStatusTtsSnapshot } from "../tts/status-config.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
-import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
-import {
-  estimateAggregateUsageCost,
-  formatTokenCount,
-  formatUsd,
-  resolveModelCostConfig,
-} from "../utils/usage-format.js";
+import { formatUsd } from "../utils/usage-format.js";
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { resolveAgentRuntimeLabel } from "./agent-runtime-label.js";
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
-import { formatModelEndpointUrl } from "./status-model-endpoint.js";
-import { formatTokensPairValue, formatCacheHitValue } from "./status-usage-format.js";
+import {
+  formatContextTokensValue,
+  formatEstimatedContextBudgetTokens,
+} from "./status-context-format.js";
+import { formatStatusEndpoint } from "./status-model-endpoint.js";
+import {
+  formatTokensPairValue,
+  formatCacheHitValue,
+  resolveStatusMessageUsage,
+  type StatusMessageUsageArgs,
+} from "./status-usage-format.js";
 
 type AgentDefaults = NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>;
 type AgentConfig = Partial<AgentDefaults> & {
@@ -93,19 +85,20 @@ type QueueStatus = {
   showDetails?: boolean;
 };
 
-type StatusArgs = {
-  config: OpenClawConfig;
+type StatusArgs = StatusMessageUsageArgs & {
+  preparedUsage?: ReturnType<typeof resolveStatusMessageUsage>;
+  preparedTextVerbosity?: OpenAITextVerbosity;
+  estimatedCostUsd?: number;
   preparedTtsPreferences?: PreparedTtsPreferences;
-  modelRefs: ReturnType<typeof resolveSelectedAndActiveModel>;
   agent: AgentConfig;
   agentId?: string;
+  preparedFallbacks?: string[];
+  channelModelSelected?: boolean;
   configuredDefaultModelLabel?: string;
   selectedContextWindow?: number;
   selectedContextTokens?: number;
-  thinkingCatalog?: ThinkingCatalogEntry[];
   runtimeContextProvider?: string;
   runtimeContextTokens?: number;
-  sessionEntry?: SessionEntry;
   preparedSandboxRuntime?: ReturnType<typeof resolveSandboxRuntimeStatus>;
   sessionKey?: string;
   parentSessionKey?: string;
@@ -121,8 +114,9 @@ type StatusArgs = {
   resolvedElevated?: ElevatedLevel;
   modelAuth?: string;
   selectedEndpoint?: string;
+  selectedUnavailableReason?: string;
+  selectedCacheKey?: string;
   activeModelAuth?: string;
-  activeModel?: { modelProvider: string; model: string };
   usageLine?: string;
   uptimeValue?: string;
   queue?: QueueStatus;
@@ -130,7 +124,6 @@ type StatusArgs = {
   subagentsLine?: string;
   pluginHealthLine?: string;
   channelFeatureLine?: string;
-  transcriptUsage?: SessionTranscriptUsageSnapshot | null;
 };
 
 function normalizeAuthMode(value?: string) {
@@ -180,39 +173,10 @@ function resolveExecutionLabel(
   return sandboxMode === "off" ? "direct" : `unknown/${sandboxMode}`;
 }
 
-const formatTokens = (total: number | null | undefined, contextTokens: number | null) => {
-  const ctxLabel = contextTokens ? formatTokenCount(contextTokens) : "?";
-  if (total == null) {
-    return `?/${ctxLabel}`;
-  }
-  const pct = contextTokens ? Math.min(999, Math.round((total / contextTokens) * 100)) : null;
-  const totalLabel = formatTokenCount(total);
-  return `${totalLabel}/${ctxLabel}${pct !== null ? ` (${pct}%)` : ""}`;
-};
-
-const formatEstimatedContextBudgetTokens = (
-  status: SessionEntry["contextBudgetStatus"] | undefined,
-  contextTokens: number | null | undefined,
-) => {
-  if (!status || status.source !== "pre-prompt-estimate") {
-    return null;
-  }
-  const estimate = asNonNegativeFiniteNumber(status.estimatedPromptTokens);
-  if (estimate === undefined) {
-    return null;
-  }
-  const estimatedPromptTokens = Math.floor(estimate);
-  const ctx = asPositiveFiniteNumber(contextTokens);
-  const pct = ctx ? Math.min(999, Math.round((estimatedPromptTokens / ctx) * 100)) : null;
-  const totalLabel = formatTokenCount(estimatedPromptTokens);
-  const ctxLabel = ctx ? formatTokenCount(ctx) : "?";
-  return `~${totalLabel}/${ctxLabel}${pct !== null ? ` (${pct}% est)` : " (est)"}`;
-};
-
 export const formatContextUsageShort = (
   total: number | null | undefined,
   contextTokens: number | null | undefined,
-) => `Context ${formatTokens(total, contextTokens ?? null)}`;
+) => `Context ${formatContextTokensValue(total, contextTokens ?? null)}`;
 
 const formatQueueDetails = (queue?: QueueStatus) => {
   if (!queue) {
@@ -239,35 +203,6 @@ const formatQueueDetails = (queue?: QueueStatus) => {
     detailParts.push(`drop ${queue.dropPolicy}`);
   }
   return detailParts.length ? ` (${detailParts.join(" · ")})` : "";
-};
-
-const formatTranscriptUsage = (snapshot: SessionTranscriptUsageSnapshot) => {
-  const input = snapshot.inputTokens ?? 0;
-  const output = snapshot.outputTokens ?? 0;
-  const cacheRead = snapshot.cacheRead;
-  const cacheWrite = snapshot.cacheWrite;
-  const promptTokens = snapshot.totalTokens ?? input + (cacheRead ?? 0) + (cacheWrite ?? 0);
-  const total = promptTokens + output;
-  if (promptTokens === 0 && total === 0 && !snapshot.usageReport) {
-    return undefined;
-  }
-  const model = snapshot.modelProvider
-    ? snapshot.model
-      ? `${snapshot.modelProvider}/${snapshot.model}`
-      : snapshot.modelProvider
-    : snapshot.model;
-
-  return {
-    usageReport: snapshot.usageReport,
-    input,
-    output,
-    cacheRead,
-    cacheWrite,
-    promptTokens,
-    total,
-    totalTokensFresh: snapshot.totalTokensFresh === true,
-    model,
-  };
 };
 
 const formatMediaUnderstandingLine = (decisions?: ReadonlyArray<MediaUnderstandingDecision>) => {
@@ -371,8 +306,6 @@ export type StatusMessageParts = ReturnType<typeof buildStatusMessageParts>;
 
 export function buildStatusMessageParts(args: StatusArgs) {
   const now = Date.now();
-  // Derive the live wall clock here so both /status and session_status expose
-  // the same configured timezone without duplicating formatting at each caller.
   const cronNow = resolveCronStyleNow(args.config, now);
   const uptimeLine = args.uptimeValue ? `⏱️ Uptime: ${args.uptimeValue}` : undefined;
   const entry = args.sessionEntry;
@@ -384,117 +317,24 @@ export function buildStatusMessageParts(args: StatusArgs) {
     },
   };
   const { modelRefs } = args;
-  const selectedLookupProvider = modelRefs.selected.provider;
-  const selectedLookupModel = modelRefs.selected.model;
-  const initialFallbackState = resolveActiveFallbackState({
-    selectedModelRef: modelRefs.selected.label || "unknown",
-    activeModelRef: modelRefs.active.label || "unknown",
-    config: args.config,
-    state: entry,
-  });
-  let activeProvider = modelRefs.active.provider;
-  let activeModel = modelRefs.active.model;
-  let contextLookupProvider: string | undefined = activeProvider;
-  let contextLookupModel = activeModel;
-  const runtimeModelRaw = normalizeOptionalString(args.activeModel?.model ?? entry?.model) ?? "";
-  const runtimeProviderRaw =
-    normalizeOptionalString(args.activeModel?.modelProvider ?? entry?.modelProvider) ?? "";
-
-  if (runtimeModelRaw && !runtimeProviderRaw && runtimeModelRaw.includes("/")) {
-    const slashIndex = runtimeModelRaw.indexOf("/");
-    const embeddedProvider =
-      normalizeOptionalLowercaseString(runtimeModelRaw.slice(0, slashIndex)) ?? "";
-    const fallbackMatchesRuntimeModel =
-      initialFallbackState.active &&
-      normalizeLowercaseStringOrEmpty(runtimeModelRaw) ===
-        normalizeLowercaseStringOrEmpty(entry?.fallbackNotice?.activeModel);
-    const runtimeMatchesSelectedModel =
-      normalizeLowercaseStringOrEmpty(runtimeModelRaw) ===
-      normalizeLowercaseStringOrEmpty(modelRefs.selected.label || "unknown");
-    // A slash can be part of a provider-local model ID. Prefer its current
-    // catalog identity before interpreting a legacy provider-qualified ID.
-    if (findModelInCatalog(args.thinkingCatalog ?? [], activeProvider, runtimeModelRaw)) {
-      contextLookupModel = runtimeModelRaw;
-    } else if (
-      (!fallbackMatchesRuntimeModel && !runtimeMatchesSelectedModel) ||
-      embeddedProvider !== normalizeLowercaseStringOrEmpty(activeProvider)
-    ) {
-      contextLookupProvider = undefined;
-      contextLookupModel = runtimeModelRaw;
-    }
-  }
-
-  let inputTokens = entry?.inputTokens;
-  let outputTokens = entry?.outputTokens;
-  let cacheRead = entry?.cacheRead;
-  let cacheWrite = entry?.cacheWrite;
-  let usageReport = entry?.usageReport;
-  const freshTotalTokens = resolveFreshSessionTotalTokens(entry);
-  const allowTranscriptContextUsage =
-    entry?.totalTokensFresh !== false && freshTotalTokens === undefined;
-  let totalTokens = freshTotalTokens;
-
-  // Explicitly stale session/cache usage can still hydrate Tokens/Cache lines
-  // but must not become Context.
-  if (args.transcriptUsage) {
-    const logUsage = formatTranscriptUsage(args.transcriptUsage);
-    if (logUsage) {
-      usageReport ??= logUsage.usageReport;
-      const candidate =
-        logUsage.totalTokensFresh && logUsage.usageReport?.state !== "unavailable"
-          ? logUsage.promptTokens || logUsage.total
-          : undefined;
-      if (
-        allowTranscriptContextUsage &&
-        candidate !== undefined &&
-        candidate >= 0 &&
-        (!totalTokens || candidate > totalTokens)
-      ) {
-        totalTokens = candidate;
-      }
-      if (!entry?.model && !args.activeModel && logUsage.model) {
-        const slashIndex = logUsage.model.indexOf("/");
-        if (
-          slashIndex > 0 &&
-          !findModelInCatalog(args.thinkingCatalog ?? [], activeProvider, logUsage.model)
-        ) {
-          const provider = logUsage.model.slice(0, slashIndex).trim();
-          const model = logUsage.model.slice(slashIndex + 1).trim();
-          if (provider && model) {
-            const catalogEntry = findModelInCatalog(args.thinkingCatalog ?? [], provider, model);
-            activeProvider = provider;
-            activeModel = model;
-            // Bind exact catalog identities; keep cross-route namespaced ids raw.
-            contextLookupProvider = catalogEntry ? provider : undefined;
-            contextLookupModel = catalogEntry ? model : logUsage.model;
-          }
-        } else {
-          activeModel = logUsage.model;
-          // Bare IDs and catalog-owned slash IDs retain the known provider.
-          contextLookupProvider = activeProvider;
-          contextLookupModel = logUsage.model;
-        }
-      }
-      if (entry?.usageReport?.state !== "available") {
-        if (!inputTokens) {
-          inputTokens = logUsage.input;
-        }
-        if (!outputTokens) {
-          outputTokens = logUsage.output;
-        }
-        if (cacheRead === undefined || cacheRead <= 0) {
-          cacheRead = logUsage.cacheRead ?? cacheRead;
-        }
-        if (cacheWrite === undefined || cacheWrite <= 0) {
-          cacheWrite = logUsage.cacheWrite ?? cacheWrite;
-        }
-      }
-    }
-  }
-
-  if (usageReport?.state === "unavailable") {
-    inputTokens = outputTokens = cacheRead = cacheWrite = undefined;
-  }
+  const {
+    selectedLookupProvider,
+    selectedLookupModel,
+    initialFallbackState,
+    activeProvider,
+    activeModel,
+    contextLookupProvider,
+    contextLookupModel,
+    inputTokens,
+    outputTokens,
+    cacheInput,
+    cacheRead,
+    cacheWrite,
+    cacheUnmeasuredInput,
+    usageReport,
+    totalTokens,
+    estimatedCostUsd,
+  } = args.preparedUsage ?? resolveStatusMessageUsage(args);
 
   const activeModelLabel = buildModelCatalogRef(activeProvider, activeModel) || "unknown";
   const runtimeDiffersFromSelected = activeModelLabel !== (modelRefs.selected.label || "unknown");
@@ -570,46 +410,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
           activeWindow.contextTokens,
         )
       : resolvedActiveContextTokens;
-  const channelOverride =
-    args.config &&
-    entry &&
-    !normalizeOptionalString(entry.modelOverride) &&
-    !normalizeOptionalString(entry.providerOverride)
-      ? resolveChannelModelOverride({
-          cfg: args.config,
-          channel: sessionDeliveryChannel(entry),
-          groupId: entry.groupId,
-          groupChatType: entry.chatType ?? sessionDeliveryOrigin(entry)?.chatType,
-          groupChannel: entry.groupChannel,
-          groupSubject: entry.subject,
-          parentSessionKey: args.parentSessionKey,
-          directUserIds: [
-            sessionDeliveryOrigin(entry)?.nativeDirectUserId,
-            sessionDeliveryOrigin(entry)?.from,
-            sessionDeliveryOrigin(entry)?.to,
-          ],
-        })
-      : undefined;
-  const channelModelAliasIndex = channelOverride
-    ? buildModelAliasIndex({
-        cfg: args.config,
-        defaultProvider: DEFAULT_PROVIDER,
-        allowPluginNormalization: false,
-      })
-    : undefined;
-  const resolvedChannelOverride = channelOverride
-    ? resolveModelRefFromString({
-        raw: channelOverride.model,
-        defaultProvider: DEFAULT_PROVIDER,
-        aliasIndex: channelModelAliasIndex,
-        allowPluginNormalization: false,
-      })
-    : undefined;
-  const channelModelNote =
-    resolvedChannelOverride?.ref.provider === selectedLookupProvider &&
-    resolvedChannelOverride.ref.model === selectedLookupModel
-      ? "channel override"
-      : undefined;
   const projectedActiveContextTokens = resolveProjectedSessionContextTokens({
     entry,
     provider: contextLookupProvider,
@@ -627,9 +427,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
     initialFallbackState.active ||
     hasSessionAutoModelFallbackProvenance(entry) ||
     runtimeAliasModelEquivalent;
-  // A transcript-derived previous model must not pin a newly selected model to
-  // its old window. Once fallback provenance is established, the shared
-  // projector owns authored caps, runtime telemetry, and locked-session state.
   const useSelectedContext =
     entry?.modelSelectionLocked !== true &&
     runtimeDiffersFromSelected &&
@@ -701,8 +498,8 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const contextUsageLabel =
     totalTokens == null || (totalTokens === 0 && usageReport?.state !== "available")
       ? (formatEstimatedContextBudgetTokens(contextBudgetStatus, contextTokens) ??
-        formatTokens(totalTokens, contextTokens ?? null))
-      : formatTokens(totalTokens, contextTokens ?? null);
+        formatContextTokensValue(totalTokens, contextTokens ?? null))
+      : formatContextTokensValue(totalTokens, contextTokens ?? null);
   const queueMode = args.queue?.mode ?? "unknown";
   const queueDetails = formatQueueDetails(args.queue);
   const verboseLabel =
@@ -720,26 +517,12 @@ export function buildStatusMessageParts(args: StatusArgs) {
         ? "elevated"
         : `elevated:${elevatedLevel}`
       : null;
-  const textVerbosityProvider = activeProvider?.trim();
-  const textVerbosityModel = activeModel?.trim();
-  const textVerbosity =
-    textVerbosityProvider === "openai" && textVerbosityModel
-      ? resolveOpenAITextVerbosity(
-          resolveExtraParams({
-            cfg: args.config,
-            provider: textVerbosityProvider,
-            modelId: textVerbosityModel,
-            agentId: args.agentId,
-          }),
-        )
-      : undefined;
+  const textVerbosity = args.preparedTextVerbosity;
   const fastModeValue = formatFastModeStatusValue({
     mode: fastMode,
     fastAutoOnSeconds: fastModeState.fastAutoOnSeconds,
   });
   const optionFlagsValue = [verboseLabel, traceLabel, elevatedLabel].filter(Boolean).join(" · ");
-  // Mode switches are individually tiny; one shared line keeps them scannable
-  // in both the plain body and the presentation table.
   const modesValue = [
     args.requestedThink && args.requestedThink !== thinkLevel
       ? `think ${thinkLevel} (requested ${args.requestedThink}; clamped)`
@@ -768,49 +551,27 @@ export function buildStatusMessageParts(args: StatusArgs) {
     selectedAuthLabel: rawSelectedAuthLabelValue,
     activeAuthLabel: activeAuthLabelValue,
   });
-  const selectedAuthLabelValue = preferActiveAuthLabel
-    ? activeAuthLabelValue
-    : (rawSelectedAuthLabelValue ??
-      (runtimeAliasModelEquivalent ? activeAuthLabelValue : undefined));
+  const selectedAuthLabelValue = args.selectedUnavailableReason
+    ? `${modelRefs.selected.provider} ${args.selectedUnavailableReason} · run openclaw models auth login --provider ${modelRefs.selected.provider}${args.agentId ? ` --agent ${args.agentId}` : ""}`
+    : preferActiveAuthLabel
+      ? activeAuthLabelValue
+      : (rawSelectedAuthLabelValue ??
+        (runtimeAliasModelEquivalent ? activeAuthLabelValue : undefined));
   const fallbackState = resolveActiveFallbackState({
     selectedModelRef: selectedModelLabel,
     activeModelRef: activeModelLabel,
     config: args.config,
     state: entry,
   });
-  const hasUsage =
-    inputTokens !== undefined ||
-    outputTokens !== undefined ||
-    cacheRead !== undefined ||
-    cacheWrite !== undefined;
-  const costConfig = hasUsage
-    ? resolveModelCostConfig({
-        provider: activeProvider,
-        model: activeModel,
-        config: args.config,
-        allowPluginNormalization: false,
-      })
-    : undefined;
   const cost =
-    usageReport?.state === "unavailable"
-      ? undefined
-      : (asNonNegativeFiniteNumber(entry?.estimatedCostUsd) ??
-        (hasUsage
-          ? estimateAggregateUsageCost({
-              usage: {
-                input: inputTokens,
-                output: outputTokens,
-                cacheRead,
-                cacheWrite,
-              },
-              cost: costConfig,
-            })
-          : undefined));
+    usageReport?.state === "unavailable" ? undefined : (estimatedCostUsd ?? args.estimatedCostUsd);
   const costLabel = formatUsd(cost);
 
-  const modelNote = channelModelNote ? ` · ${channelModelNote}` : "";
+  const modelNote = args.channelModelSelected ? " · channel override" : "";
   const configuredDefaultModelLabel = normalizeOptionalString(args.configuredDefaultModelLabel);
-  const sessionHasPersistedModelSelection = hasUserPinnedModelSelection(entry);
+  const sessionHasPersistedModelSelection =
+    hasUserPinnedModelSelection(entry) &&
+    !((entry?.spawnDepth ?? 0) > 0 && hasSessionAutoModelFallbackProvenance(entry));
   const sessionHasAutoFallback = hasSessionActiveAutoModelFallback(entry);
   const configDefaultDiffersFromSession =
     (sessionHasPersistedModelSelection || sessionHasAutoFallback) &&
@@ -824,32 +585,28 @@ export function buildStatusMessageParts(args: StatusArgs) {
       ? ` · pinned session; config primary ${configuredDefaultModelLabel} · clear /model default`
       : ` · auto fallback; config primary ${configuredDefaultModelLabel} · check provider`
     : "";
-  // A user-driven live switch that no completed turn has applied yet: surface
-  // it so /status does not imply the new selection is already running.
   const liveSwitchNote = entry?.liveModelSwitchPending ? " · ⏳ live switch pending" : "";
   const modelValue = `${selectedModelLabel}${modelNote}${overrideLabel}${liveSwitchNote}`;
 
-  const selectedEndpoint = args.selectedEndpoint
-    ? formatModelEndpointUrl(args.selectedEndpoint)
-    : undefined;
-  const configuredFallbacks = (() => {
-    const modelConfig = args.agent?.model;
-    if (typeof modelConfig === "object" && modelConfig) {
-      return sessionHasPersistedModelSelection ? undefined : modelConfig.fallbacks;
-    }
-    return undefined;
-  })();
+  const selectedEndpoint = args.selectedUnavailableReason
+    ? "selected unavailable"
+    : formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
+  const configuredFallbacks =
+    args.preparedFallbacks ??
+    (sessionHasPersistedModelSelection
+      ? undefined
+      : resolveAgentModelFallbackValues(args.agent.model));
   const configuredFallbacksLine = configuredFallbacks?.length
-    ? `🔄 Fallbacks: ${configuredFallbacks.join(", ")}`
+    ? `🔄 Fallback chain: ${configuredFallbacks.join(", ")}`
     : null;
 
   const showFallbackAuth = activeAuthLabelValue && activeAuthLabelValue !== selectedAuthLabelValue;
   const fallbackValue = fallbackState.active
     ? `${activeModelLabel}${
         showFallbackAuth ? ` · 🔑 ${activeAuthLabelValue}` : ""
-      } (${fallbackState.reason ?? "selected model unavailable"})`
+      } (fallback: ${fallbackState.reason ?? "selected model unavailable"})`
     : null;
-  const fallbackLine = fallbackValue ? `↪️ Fallback: ${fallbackValue}` : null;
+  const fallbackLine = fallbackValue ? `↪️ Last reply: ${fallbackValue}` : null;
   const commit = resolveRuntimeServiceCommit();
   const versionLine = `🦞 OpenClaw ${VERSION}${commit ? ` (${commit})` : ""}`;
   const tokensValue =
@@ -857,10 +614,9 @@ export function buildStatusMessageParts(args: StatusArgs) {
       ? "unavailable (incomplete response)"
       : formatTokensPairValue(inputTokens, outputTokens);
   const usagePair = tokensValue ? `🧮 Tokens: ${tokensValue}` : null;
-  const cacheValue = formatCacheHitValue(inputTokens, cacheRead, cacheWrite);
+  const cacheValue = formatCacheHitValue(cacheInput, cacheRead, cacheWrite, cacheUnmeasuredInput);
   const cacheLine = cacheValue ? `🗄️ Cache: ${cacheValue}` : null;
   const costLine = costLabel ? `💵 Cost: ${costLabel}` : null;
-  // Show queue details only for a nonempty queue or explicit overrides.
   const queueHasSignal = (args.queue?.depth ?? 0) > 0 || args.queue?.showDetails === true;
   const compactionValue = formatCompactionStatus(entry);
   const contextPct =
@@ -882,6 +638,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
     [versionLine, cronNow?.timeLine, uptimeLine],
     [
       `🧠 Model: ${modelValue}`,
+      entry?.cyberAccessProgram ? `🔐 Access: ${entry.cyberAccessProgram}` : null,
       `🌐 Endpoint: ${selectedEndpoint ?? "unknown"}`,
       selectedAuthLabelValue ? `🔑 Auth: ${selectedAuthLabelValue}` : null,
       configuredFallbacksLine,
@@ -923,10 +680,13 @@ export function buildStatusMessageParts(args: StatusArgs) {
     }
   };
   pushStatusRow("🧠 Model", modelValue);
+  if (entry?.cyberAccessProgram) {
+    pushStatusRow("🔐 Access", entry.cyberAccessProgram);
+  }
   pushStatusRow("🌐 Endpoint", selectedEndpoint ?? "unknown");
   pushStatusRow("🔑 Auth", selectedAuthLabelValue);
-  pushStatusRow("🔄 Fallbacks", configuredFallbacks?.join(", "));
-  pushStatusRow("↪️ Fallback", fallbackValue);
+  pushStatusRow("🔄 Fallback chain", configuredFallbacks?.join(", "));
+  pushStatusRow("↪️ Last reply", fallbackValue);
   pushStatusRow("🧮 Tokens", tokensValue);
   pushStatusRow("💵 Cost", costLabel);
   pushStatusRow("🗄️ Cache", cacheValue);
@@ -941,9 +701,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
 
   const contextBlock = (value: string | null | undefined): MessagePresentationBlock[] =>
     value?.trim() ? [{ type: "context", text: value }] : [];
-  // Presentation-only curation: the reference-UTC line and the rich-messages
-  // feature hint stay in the plain text body, where they are diagnostic; native
-  // renders keep one compact time-and-uptime line under the table.
   const presentationClockValue = cronNow
     ? `${cronNow.formattedTime} (${cronNow.userTimezone})`
     : undefined;
@@ -953,12 +710,8 @@ export function buildStatusMessageParts(args: StatusArgs) {
   ]
     .filter(Boolean)
     .join(" · ");
-  // Silence means nominal: the pressure line renders only when the context
-  // window is running hot, so its presence alone is the signal.
   const contextPressureLine =
     contextPct !== null && contextPct >= 80 ? `⚠️ Context ${contextPct}% full` : null;
-  // Lead with the product/version title and the clock so the card does not open
-  // straight into a table; the header row then just labels the two columns.
   const presentation: MessagePresentation = {
     title: versionLine,
     blocks: [
@@ -970,7 +723,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
         rows: statusRows,
         rowHeaderColumnIndex: 0,
       },
-      // A warning is not low-emphasis context; keep it a plain text block.
       ...(contextPressureLine ? [{ type: "text", text: contextPressureLine } as const] : []),
       ...contextBlock(mediaLine),
       ...contextBlock(args.usageLine),
@@ -983,4 +735,3 @@ export function buildStatusMessageParts(args: StatusArgs) {
 
   return { text, presentation };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -23,7 +23,7 @@ import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-r
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
-import { historyLane, targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { historyLane, sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { withOwnedSessionTranscriptWrites } from "./transcript-write-context.js";
 
@@ -107,7 +107,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
     await replaceTranscriptEvents(scope, events);
     const { actor, database } = await acquireActor(fixture, env);
     const historyReads = vi.spyOn(historyLane.pool, "run");
-    const discoveryReads = vi.spyOn(targetDiscoveryLane.pool, "run");
+    const discoveryReads = vi.spyOn(sessionStoreLane.pool, "run");
     const clearReads = () => {
       historyReads.mockClear();
       discoveryReads.mockClear();
@@ -119,9 +119,9 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
     const accountingOptions = { includeByteSize: true, includeUsage: true, includeTurnTaint: true };
     const initialAccounting = {
       byteSize: events
-        .slice(1)
+        .filter((event) => event.type === "message" || event.type === "custom_message")
         .reduce((bytes, event) => bytes + Buffer.byteLength(JSON.stringify(event)) + 1, 0),
-      eventCount: 4,
+      eventCount: 3,
       turnTainted: false,
       usage: { promptTokens: 200, outputTokens: 7, trailingMessages: [] },
     };
@@ -263,6 +263,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             text: "Next question",
             assertCurrent() {},
             assertWritable() {},
+            externalDispatch: false,
             onCommitted: committed,
           });
           expect(committed).toHaveBeenCalledWith(
@@ -334,7 +335,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             accountingOptions,
           );
           expect(completedAccounting).toMatchObject({
-            eventCount: 8,
+            eventCount: 6,
             turnTainted: true,
             usage: { promptTokens: 500, outputTokens: 11, trailingMessages: [] },
           });
@@ -541,7 +542,6 @@ it("slides durable context within its bounds and reloads only when an admission 
             return actual.snapshot;
           };
 
-          // The cold fence excludes the input, but its total already includes that committed row.
           const first = await admit("first-input", "First input");
           historyReads.mockClear();
           const cold = await read(first);
@@ -560,6 +560,7 @@ it("slides durable context within its bounds and reloads only when an admission 
             text: "Second input",
             assertCurrent() {},
             assertWritable() {},
+            externalDispatch: false,
             onCommitted() {},
           });
           historyReads.mockClear();
@@ -599,7 +600,6 @@ it("slides durable context within its bounds and reloads only when an admission 
           });
           expect(historyReads).not.toHaveBeenCalled();
 
-          // An input larger than the read limit must not displace its pre-input history.
           const oversized = await admit("oversized-input", "x".repeat(8192));
           historyReads.mockClear();
           expect(await read(oversized)).toMatchObject({ events: current.events, totalEvents: 9 });
@@ -607,7 +607,6 @@ it("slides durable context within its bounds and reloads only when an admission 
           expect(historyReads).not.toHaveBeenCalled();
           await append("after-oversized", "assistant", "Visible reply after large input");
 
-          // A still larger input exceeds resident slack; its old fence needs canonical storage.
           const evicted = await admit("evicting-input", "y".repeat(600 * 1024));
           historyReads.mockClear();
           expect(await read()).toMatchObject({
@@ -633,7 +632,6 @@ it("slides durable context within its bounds and reloads only when an admission 
 it("rereads an admitted turn from resident context when the target names the session-store locator", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     const fixture = createSessionCompoundWorkerFixture();
-    // CLI runs (and their model fallbacks) name the agent's sessions.json locator.
     const storePath = resolveSessionStorePathCore(undefined, { agentId: "main", env });
     const scope = { ...fixture.scope, env, storePath };
     const limits = { maxBytes: 1024 * 1024, maxEvents: 100 };
@@ -670,7 +668,6 @@ it("rereads an admitted turn from resident context when the target names the ses
           const cold = await read();
           expect(historyReads).toHaveBeenCalled();
           historyReads.mockClear();
-          // A fallback candidate rereads the same admitted turn from the resident replica.
           expect((await read()).snapshot).toEqual(cold.snapshot);
           expect(historyReads).not.toHaveBeenCalled();
         },

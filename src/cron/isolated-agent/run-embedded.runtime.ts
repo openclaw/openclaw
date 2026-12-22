@@ -5,8 +5,8 @@ import { logWarn } from "../../logger.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { resolveIsolatedCronPromptCacheKey } from "./prompt-cache-key.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
+import { adoptCronRunSessionMetadata } from "./run-session-state.js";
 
-/** Keep cron execution observations on the runner's private writer, including failed candidates. */
 export async function runCronEmbeddedAgent(
   params: Parameters<typeof runEmbeddedAgent>[0] & {
     sessionKey: string;
@@ -19,10 +19,18 @@ export async function runCronEmbeddedAgent(
   const sessionEntry = context.cronSession.sessionEntry;
   const accounting = createCommandCompactionAccounting({
     persistCounts: true,
-    onDurableFact: () => {},
+    onDurableFact: (fact) => {
+      if (fact.hostCompactionCommitted && fact.target.sessionKey === params.sessionKey) {
+        adoptCronRunSessionMetadata({
+          entry: context.cronSession.sessionEntry,
+          sessionKey: context.agentSessionKey,
+          runMeta: fact.target,
+        });
+      }
+    },
     refreshSessionEntry: () => {},
   });
-  const candidate = accounting.beginCandidate(params.abortSignal);
+  const candidate = accounting.beginCandidate();
   params.promptCacheKey = resolveIsolatedCronPromptCacheKey({
     job: context.job,
     agentId: context.agentId,

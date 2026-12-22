@@ -1,6 +1,8 @@
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
+import { readComposerEditor } from "../../../lib/composer-input.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts";
 import {
@@ -12,8 +14,20 @@ import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.typ
 import { currentAttachments } from "./chat-attachment-draft.ts";
 import { dataImageClipboardFile } from "./chat-attachment-image.ts";
 import { ChatAttachmentReadLifecycle, readChatAttachmentFile } from "./chat-attachment-reads.ts";
+import { encodeTextAsDataUrl } from "./chat-attachment-text.ts";
 
 registerChatComposerEnglish();
+
+const LARGE_PASTE_TEXT_THRESHOLD = 1000;
+
+function showAttachmentRefusal(props: ChatAttachmentControlsProps) {
+  showToast({
+    severity: "error",
+    message: props.suggestionComposer
+      ? t("chat.composer.textOnlySuggestions")
+      : uploadsDisabledMessage(),
+  });
+}
 
 function isFileDrag(dataTransfer: DataTransfer | null): boolean {
   return Array.from(dataTransfer?.types ?? []).includes("Files");
@@ -29,10 +43,6 @@ const TEXT_ENTRY_INPUT_TYPES = new Set([
   "url",
 ]);
 
-// Native text/URL drop insertion is only meaningful on controls that can
-// actually accept it; anywhere else (disabled/readonly inputs, non-text
-// controls like checkbox/range) an uncancelled URL drop navigates the app
-// away and discards unsent drafts.
 function isEditableDropTarget(event: DragEvent): boolean {
   const target = event.target;
   if (!(target instanceof Element)) {
@@ -48,7 +58,6 @@ function isEditableDropTarget(event: DragEvent): boolean {
   return editable instanceof HTMLElement && editable.isContentEditable;
 }
 
-/** Decoded bytes already committed to the next send: ready attachments plus in-flight reads. */
 export function stagedAttachmentBytes(
   props: ChatAttachmentControlsProps,
   attachments: readonly ChatAttachment[] = currentAttachments(props),
@@ -59,10 +68,14 @@ export function stagedAttachmentBytes(
   );
 }
 
-function chatAttachmentFromFile(file: File, dataUrl: string): ChatAttachment {
-  const attachment: ChatAttachment = {
+function chatAttachmentFromFile(
+  file: File,
+  dataUrl: string,
+  origin: ChatAttachment["origin"] = "file",
+): ChatAttachment {
+  const attachment = {
     id: generateAttachmentId(),
-    origin: "file",
+    origin,
     mimeType: file.type || "application/octet-stream",
     fileName: file.name || undefined,
     sizeBytes: file.size,
@@ -87,12 +100,15 @@ export function chatAttachmentFromDataUrl(
 export function appendChatAttachmentFiles(
   candidates: readonly File[],
   props: ChatAttachmentControlsProps,
+  options?: Pick<ChatAttachment, "recordedAudio" | "recordingRevision"> & {
+    onSettled?: (attachment?: ChatAttachment) => void;
+  },
 ): number {
   if (!props.onAttachmentsChange || candidates.length === 0 || props.readSignal?.aborted) {
     return 0;
   }
-  if (!uploadsEnabled(props.uploadConfig)) {
-    showToast({ severity: "error", message: uploadsDisabledMessage() });
+  if (props.suggestionComposer || !uploadsEnabled(props.uploadConfig)) {
+    showAttachmentRefusal(props);
     return 0;
   }
   const unsupported = props.imagesOnly
@@ -125,30 +141,75 @@ export function appendChatAttachmentFiles(
     },
     props.attachmentLimits,
     stagedBytes,
+    options,
   );
   entries.forEach((entry, index) => {
     const file = files[index];
     if (file) {
-      readChatAttachmentFile(file, entry, reads, props);
+      readChatAttachmentFile(file, entry, reads, props, options?.onSettled);
     }
   });
   return files.length;
 }
 
-export function handleChatAttachmentPaste(e: ClipboardEvent, props: ChatAttachmentControlsProps) {
+function recoverDroppedTextPaste(e: ClipboardEvent, text: string) {
+  const target = e.target;
+  if (!text || !(target instanceof HTMLTextAreaElement)) {
+    return;
+  }
+  const { value, selectionStart: start, selectionEnd: end } = target;
+  const stopInput = listen(target, "input", () => clearTimeout(timer), { once: true });
+  const timer = setTimeout(() => {
+    stopInput();
+    if (
+      e.defaultPrevented ||
+      target.value !== value ||
+      target.disabled ||
+      target.readOnly ||
+      target.ownerDocument.activeElement !== target
+    ) {
+      return;
+    }
+    const room = target.maxLength < 0 ? text.length : target.maxLength - value.length + end - start;
+    target.setRangeText(text.slice(0, Math.max(0, room)), start, end, "end");
+    target.dispatchEvent(
+      new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: null }),
+    );
+  }, 0);
+}
+
+function deleteSelection(field: HTMLTextAreaElement) {
+  const { selectionStart: start, selectionEnd: end } = field;
+  const editor = readComposerEditor(field);
+  if (editor) {
+    editor.replace("", start, end);
+  } else if (!field.ownerDocument.execCommand?.("delete")) {
+    field.setRangeText("", start, end, "end");
+    field.dispatchEvent(
+      new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }),
+    );
+  }
+}
+
+export function handleChatAttachmentPaste(
+  e: ClipboardEvent,
+  props: ChatAttachmentControlsProps,
+  options: { imagesOnly?: boolean } = {},
+) {
   if (!e.clipboardData || !props.onAttachmentsChange) {
     return;
   }
-  if (!uploadsEnabled(props.uploadConfig)) {
+  if (props.suggestionComposer || !uploadsEnabled(props.uploadConfig)) {
     const hasFiles = Array.from(e.clipboardData.items ?? []).some(
       (item) => item.kind === "file" || item.type.startsWith("image/"),
     );
-    const hasInlineImage = /^data:image\//i.test(e.clipboardData.getData("text/plain").trim());
-    if (hasFiles || hasInlineImage) {
+    const text = e.clipboardData.getData("text/plain");
+    if (hasFiles || /^data:image\//i.test(text.trim())) {
       e.preventDefault();
-      showToast({ severity: "error", message: uploadsDisabledMessage() });
+      showAttachmentRefusal(props);
+      return;
     }
-    // Large text remains ordinary native paste instead of becoming a file.
+    recoverDroppedTextPaste(e, text);
     return;
   }
   const imageFiles = Array.from(e.clipboardData.items ?? [])
@@ -161,8 +222,24 @@ export function handleChatAttachmentPaste(e: ClipboardEvent, props: ChatAttachme
     imageFiles.push(pasted.file);
   }
   if (imageFiles.length === 0) {
-    // Clipboard text is user input regardless of length; file conversion would
-    // route it through document extraction's untrusted external-content boundary.
+    const field = e.target instanceof HTMLTextAreaElement && !e.target.readOnly ? e.target : null;
+    const selected = field ? field.selectionEnd - field.selectionStart : 0;
+    if (
+      options.imagesOnly ||
+      !text ||
+      text.length <= LARGE_PASTE_TEXT_THRESHOLD ||
+      (props.getDraft?.() ?? props.draft ?? "").length <= selected
+    ) {
+      recoverDroppedTextPaste(e, text ?? "");
+      return;
+    }
+    e.preventDefault();
+    if (field && selected > 0) {
+      deleteSelection(field);
+    }
+    const file = new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" });
+    const attachment = chatAttachmentFromFile(file, encodeTextAsDataUrl(text), "paste");
+    props.onAttachmentsChange([...currentAttachments(props), attachment]);
     return;
   }
   e.preventDefault();
@@ -187,8 +264,6 @@ type ChatAttachmentDropProps = ChatAttachmentControlsProps & {
   canCompose: boolean;
 };
 
-// Both composers share balanced nested drag state and cancel non-editable
-// text/URL drops so disabled surfaces cannot navigate away from a draft.
 export function createChatAttachmentDropHandlers(props: ChatAttachmentDropProps) {
   let depth = 0;
   const setActive = (event: DragEvent, active: boolean) => {
@@ -202,6 +277,7 @@ export function createChatAttachmentDropHandlers(props: ChatAttachmentDropProps)
     if (active) {
       if (
         !props.canCompose ||
+        props.suggestionComposer ||
         !uploadsEnabled(props.uploadConfig) ||
         !isFileDrag(event.dataTransfer)
       ) {
@@ -237,7 +313,9 @@ export function createChatAttachmentDropHandlers(props: ChatAttachmentDropProps)
       event.stopPropagation();
       if (event.dataTransfer) {
         event.dataTransfer.dropEffect =
-          props.canCompose && uploadsEnabled(props.uploadConfig) ? "copy" : "none";
+          props.canCompose && !props.suggestionComposer && uploadsEnabled(props.uploadConfig)
+            ? "copy"
+            : "none";
       }
     },
     onDrop: (event: DragEvent) => {

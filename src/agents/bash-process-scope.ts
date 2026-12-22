@@ -1,7 +1,6 @@
 import type { PreparedSessionSourceAuthority } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 
-/** Resolve the process-tool isolation key for exec/process session state. */
 export function resolveProcessToolScopeKey(params: {
   scopeKey?: string;
   sessionKey?: string;
@@ -16,17 +15,18 @@ export function resolveProcessToolScopeKey(params: {
   return agentId ? `agent:${agentId}` : undefined;
 }
 
-/** Resolve ancestor visibility only when needed, retaining its live authority. */
 export function createProcessToolScope(
   defaults: {
     scopeKey?: string;
     sessionKey?: string;
     agentId?: string;
     sessionStore?: string;
+    includeAncestors?: boolean;
+    sandboxContainerName?: string;
   },
   assertCallerCurrent: () => void,
 ) {
-  const { scopeKey, agentId, sessionKey, sessionStore } = defaults;
+  const { scopeKey, agentId, sessionKey, sessionStore, sandboxContainerName } = defaults;
   const ancestors = new Set<string>();
   const authorities: PreparedSessionSourceAuthority[] = [];
   const assertCurrent = () => {
@@ -44,7 +44,9 @@ export function createProcessToolScope(
     await releaseSessionSourceAuthorities(authorities);
   };
   return {
-    isInScope: (candidate?: { scopeKey?: string; agentId?: string } | null): boolean => {
+    isInScope: (
+      candidate?: { scopeKey?: string; agentId?: string; sandboxContainerName?: string } | null,
+    ): boolean => {
       assertCurrent();
       if (!scopeKey) {
         return true;
@@ -56,13 +58,19 @@ export function createProcessToolScope(
         agentId &&
         candidate?.agentId === agentId &&
         candidate.scopeKey &&
+        (!sandboxContainerName || candidate.sandboxContainerName === sandboxContainerName) &&
         ancestors.has(candidate.scopeKey),
       );
     },
     assertCurrent,
     [Symbol.asyncDispose]: release,
     resolveAncestorScopes: async () => {
-      if (!agentId || !sessionKey || scopeKey !== sessionKey) {
+      if (
+        defaults.includeAncestors === false ||
+        !agentId ||
+        !sessionKey ||
+        scopeKey !== sessionKey
+      ) {
         return;
       }
       assertCurrent();

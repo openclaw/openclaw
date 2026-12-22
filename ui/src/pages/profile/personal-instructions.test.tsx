@@ -130,7 +130,7 @@ function pendingSave(element: HTMLElement, request: ReturnType<typeof replies>) 
   return waitForSolid(() => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(busy(element)).not.toBeNull();
-    expect(button(element, "Saving…")).toMatchObject({ disabled: true });
+    expect(button(element, "Saving…").getAttribute("aria-disabled")).toBe("true");
   });
 }
 function expectSave(request: ReturnType<typeof replies>, content: string, hash: string | null) {
@@ -142,6 +142,10 @@ function expectSave(request: ReturnType<typeof replies>, content: string, hash: 
 }
 function button(element: HTMLElement, text: string) {
   return [...element.querySelectorAll("button")].find((el) => el.textContent?.trim() === text)!;
+}
+function saveDisabled(element: HTMLElement) {
+  const control = button(element, "Save");
+  return control.disabled || control.getAttribute("aria-disabled") === "true";
 }
 async function input(element: HTMLElement, content: string) {
   const editor = textarea(element)!;
@@ -213,14 +217,14 @@ it.each(["operator.read", "operator.sessions.read"])(
     const request = replies(initial, { content, hash: "hash-2" });
     const { element } = await loaded(request, [scope]);
     expect(request).toHaveBeenCalledWith("users.personalFile.get", { agentId: "main" });
-    expect(button(element, "Save").disabled).toBe(true);
+    expect(saveDisabled(element)).toBe(true);
     expect(button(element, "Reload")).toBeUndefined();
     const editor = textarea(element);
     expect(editor?.getAttribute("aria-label")).toBe("Personal instructions");
     expect(editor?.getAttribute("aria-describedby")).toBe("personal-instructions-guidance");
     expect(element.textContent).toContain("created when you save");
     await input(element, "x".repeat(4001));
-    expect(button(element, "Save").disabled).toBe(true);
+    expect(saveDisabled(element)).toBe(true);
     expect(alert(element)?.textContent).toContain("4,000");
     await save(element, content);
     expectSave(request, content, initial.hash);
@@ -263,6 +267,14 @@ it("asks a signed-in person for access instead of another sign-in", async () => 
   expect(element.textContent).not.toContain("operator.");
   expect(textarea(element)).toBeNull();
   expect(request).not.toHaveBeenCalled();
+});
+
+it("keeps recovery advice for an unsaved deletion after a failed save", async () => {
+  const { element } = await loaded(replies({}, new Error("Personal USER.md changed since read")));
+  await save(element, "");
+  expect(value(element)).toBe("");
+  expect(alert(element)?.textContent).toContain("Your draft is unchanged");
+  expect(element.textContent).toContain("Unsaved changes");
 });
 
 it("preserves a conflicting draft, confirms reload, and keeps it when reload fails", async () => {
@@ -343,7 +355,7 @@ it.each([
     if (pending) {
       flush();
       expect(textarea(element)).toBeNull();
-      expect(button(element, "Save").disabled).toBe(true);
+      expect(saveDisabled(element)).toBe(true);
       replacement.resolve(current);
     }
     await idle(element);
@@ -355,7 +367,7 @@ it.each([
     if (pending) {
       await input(element, "New draft");
       expect(value(element)).toBe("New draft");
-      expect(button(element, "Save").disabled).toBe(false);
+      expect(saveDisabled(element)).toBe(false);
     }
   },
 );
@@ -412,10 +424,10 @@ it.each(["success", "failure"])(
     }
     expect(value(element)).toBe("Second edit");
     expect(element.textContent).toContain("Unsaved changes");
-    expect(button(element, "Save").disabled).toBe(false);
+    expect(saveDisabled(element)).toBe(false);
     if (outcome === "success") {
       await input(element, file.content);
-      expect(button(element, "Save").disabled).toBe(false);
+      expect(saveDisabled(element)).toBe(false);
     }
     button(element, "Save").click();
     expectSave(
@@ -427,11 +439,138 @@ it.each(["success", "failure"])(
   },
 );
 
+it.each(["First edit", file.content, "Second edit"])(
+  "reconciles a background save without replacing the agent's draft: %s",
+  async (draft) => {
+    const saving = createDeferred<typeof file>();
+    const saved = { ...file, content: "First edit", hash: "hash-2" };
+    const other = { agentId: "other", content: "Other instructions" };
+    const request = replies({}, saving.promise, other);
+    const { element, selection } = await loaded(request);
+    await input(element, saved.content);
+    button(element, "Save").click();
+    await pendingSave(element, request);
+    selection.set("other");
+    await waitForValue(element, other.content);
+    if (draft !== saved.content) {
+      selection.set("main");
+      await waitForValue(element, saved.content);
+      await input(element, draft);
+      request.mockResolvedValueOnce({ ...file, ...other });
+      selection.set("other");
+      await waitForValue(element, other.content);
+    }
+
+    if (draft === file.content) {
+      selection.set("main");
+      await waitForValue(element, draft);
+      expect(request).toHaveBeenCalledTimes(4);
+      request.mockResolvedValueOnce({ ...file, ...other });
+      selection.set("other");
+      await waitForValue(element, other.content);
+    }
+    saving.resolve(saved);
+    await saving.promise;
+    await idle(element);
+    expect(value(element)).toBe(other.content);
+    expect(element.textContent).not.toContain("Saved");
+
+    request.mockResolvedValue(saved);
+    selection.set("main");
+    await idle(element);
+    expect(value(element)).toBe(draft);
+    expect(saveDisabled(element)).toBe(draft === saved.content);
+    await input(element, "Next edit");
+    button(element, "Save").click();
+    expectSave(request, "Next edit", saved.hash);
+    await idle(element);
+  },
+);
+
+it("keeps the replacement read pending when the prior same-agent read settles", async () => {
+  const first = createDeferred<PersonalFile>();
+  const replacement = createDeferred<PersonalFile>();
+  const request = replies(
+    first.promise,
+    { agentId: "other", content: "Other instructions" },
+    replacement.promise,
+  );
+  const { element, selection } = mount(request);
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(1));
+  selection.set("other");
+  await waitForValue(element, "Other instructions");
+  selection.set("main");
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(3));
+  expect(request).toHaveBeenLastCalledWith("users.personalFile.get", { agentId: "main" });
+
+  first.resolve({ ...file, content: "Superseded read", hash: "superseded-read" });
+  await first.promise;
+  await Promise.resolve();
+  flush();
+  expect(busy(element)).not.toBeNull();
+  expect(textarea(element)).toBeNull();
+  expect(alert(element)).toBeNull();
+
+  replacement.resolve({ ...file, content: "Replacement read", hash: "replacement-read" });
+  await waitForValue(element, "Replacement read");
+  expect(busy(element)).toBeNull();
+});
+
+it.each(["success", "failure"])(
+  "ignores a prior same-agent save's %s while the replacement save is pending",
+  async (outcome) => {
+    const first = createDeferred<PersonalFile>();
+    const replacement = createDeferred<PersonalFile>();
+    const draft = "Keep this exact draft";
+    const request = replies(
+      {},
+      first.promise,
+      { agentId: "other", content: "Other instructions" },
+      replacement.promise,
+      { content: draft, hash: "retried" },
+    );
+    const { element, selection } = await loaded(request);
+    await input(element, draft);
+    button(element, "Save").click();
+    await pendingSave(element, request);
+    selection.set("other");
+    await waitForValue(element, "Other instructions");
+    selection.set("main");
+    await waitForValue(element, draft);
+    button(element, "Save").click();
+    expectSave(request, draft, file.hash);
+    expect(request).toHaveBeenCalledTimes(4);
+
+    if (outcome === "success") {
+      first.resolve({ ...file, content: draft, hash: "superseded-save" });
+    } else {
+      first.reject(new Error("Superseded refusal"));
+    }
+    await first.promise.catch(() => {});
+    await Promise.resolve();
+    flush();
+    expect(busy(element)).not.toBeNull();
+    expect(textarea(element)?.disabled).toBe(true);
+    expect(button(element, "Saving…")).toBeDefined();
+    expect(alert(element)).toBeNull();
+    expect(value(element)).toBe(draft);
+    expect(element.textContent).toContain("Unsaved changes");
+
+    replacement.reject(new Error("Current save refused"));
+    await waitForSolid(() => expect(alert(element)?.textContent).toContain("Current save refused"));
+    expect(value(element)).toBe(draft);
+    button(element, "Save").click();
+    expect(request).toHaveBeenCalledTimes(5);
+    expectSave(request, draft, file.hash);
+    await waitForSolid(() => expect(element.textContent).toContain("Saved"));
+  },
+);
+
 it("rejects a response for a different profile rather than enabling a save", async () => {
   const request = vi.fn().mockResolvedValue({ ...file, profileId: "someone-else" });
   const { element } = await loaded(request);
   expect(textarea(element)).toBeNull();
-  expect(button(element, "Save").disabled).toBe(true);
+  expect(saveDisabled(element)).toBe(true);
   expect(alert(element)?.textContent).toContain("does not match");
 });
 

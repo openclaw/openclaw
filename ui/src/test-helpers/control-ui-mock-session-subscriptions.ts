@@ -1,4 +1,3 @@
-// Serialized into the browser mock, like the session and response fixture owners.
 export function createControlUiMockSessionSubscriptions(
   scenario: {
     mainSessionKey: string;
@@ -49,7 +48,6 @@ export function createControlUiMockSessionSubscriptions(
         sessionKey: response.key,
         agentId: params.agentId,
       };
-      // The caller owns dispatch; completion may wait for a held nested startup reply.
       readHistory(historyParams, (history, deferred) => {
         const error = isRecord(history) ? history["__mockError"] : undefined;
         respond(
@@ -118,7 +116,6 @@ export function createControlUiMockSessionSubscriptions(
           }
         },
         allows(event: string, payload: unknown): boolean {
-          // Broad observers receive summaries, never unscoped tool/transcript events.
           return (
             (event === "session.observer" && observesSessions) ||
             (event !== "session.typing" &&

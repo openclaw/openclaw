@@ -1,7 +1,8 @@
 import { asFiniteNumber } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
-import { normalizeModelRef, type ModelRef } from "../../agents/model-ref-shared.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
+import { normalizeModelRef } from "../../agents/model-selection-normalize.js";
 import { makeZeroUsageSnapshot } from "../../agents/usage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Api, Message } from "../../llm/types.js";
@@ -12,13 +13,13 @@ import { modelKey } from "../../shared/model-key.js";
 import {
   createLlmCompleteError as completionError,
   isLlmOperatorAuthorizationError,
-  withLlmRuntimeLifecycleErrors,
 } from "./runtime-llm-error.js";
 import {
   assertSupportedExecutionMode,
   isIsolatedAgentRuntimeRequest,
   runIsolatedAgentRuntimeCompletion,
 } from "./runtime-llm-isolated.js";
+import { withLlmRuntimeLifecycleErrors } from "./runtime-llm-lifecycle-error.js";
 import { bindLlmOperatorAuthority } from "./runtime-llm-operator-authority.js";
 import type { LlmCompleteParams, LlmCompleteResult } from "./runtime-llm.types.js";
 import { writeRuntimeLog } from "./runtime-logging.js";
@@ -36,7 +37,7 @@ import {
   type RuntimeLlmAuthority,
 } from "./runtime-model-policy.js";
 import { finalizePluginModelUsage } from "./runtime-model-usage.js";
-import type { PluginRuntimeCore, RuntimeLogger } from "./types-core.js";
+import type { RuntimeLogger } from "./types-core.js";
 
 export type { RuntimeLlmAuthority } from "./runtime-model-policy.js";
 
@@ -117,15 +118,17 @@ function buildMessages(params: {
     );
 }
 
-export function finalizePluginLlmCompletion(params: {
+export async function finalizePluginLlmCompletion(params: {
   cfg: OpenClawConfig;
+  assertCurrent: () => void;
   hostPluginId?: string;
   suppressUsage?: boolean;
   rawUsage: unknown;
   result: Omit<LlmCompleteResult, "usage">;
-}): LlmCompleteResult {
-  const usage = finalizePluginModelUsage({
+}): Promise<LlmCompleteResult> {
+  const usage = await finalizePluginModelUsage({
     cfg: params.cfg,
+    assertCurrent: params.assertCurrent,
     hostPluginId: params.hostPluginId,
     suppressUsage: params.suppressUsage,
     rawUsage: params.rawUsage,
@@ -149,13 +152,14 @@ export function finalizePluginLlmCompletion(params: {
         usage: recordedUsage,
       }),
   });
+  params.assertCurrent();
   return { ...params.result, usage };
 }
 
-export function createRuntimeLlm(
-  options: CreateRuntimeLlmOptions = {},
-): Pick<PluginRuntimeCore["llm"], "complete"> {
-  const llm: Pick<PluginRuntimeCore["llm"], "complete"> = {
+export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
+  complete: ReturnType<typeof bindLlmOperatorAuthority>;
+} {
+  const llm = {
     complete: bindLlmOperatorAuthority(options.authority?.caller, async (params, source) => {
       const authority = resolveInvocationAuthority(options.authority, source.agentBinding);
       const caller = resolveTrustedCaller(authority);
@@ -175,19 +179,18 @@ export function createRuntimeLlm(
       const { operatorAuthority, signal: requestSignal, assertCurrent } = source;
       assertCurrent();
 
-      const [
-        {
-          acquireSimpleCompletionModelForAgent,
-          completeWithPreparedSimpleCompletionModel,
-          resolveSimpleCompletionSelectionForAgent,
-        },
-        { completeWithAuthProfileFailover },
-        cfg,
-      ] = await Promise.all([
-        import("../../agents/simple-completion-runtime.js"),
-        import("../../agents/simple-completion-profile-failover.js"),
-        Promise.resolve(resolveRuntimeConfig(options)),
-      ]);
+      const [simpleCompletionRuntime, { completeWithAuthProfileFailover }, cfg] = await Promise.all(
+        [
+          import("../../agents/simple-completion-runtime.js"),
+          import("../../agents/simple-completion-profile-failover.js"),
+          Promise.resolve(resolveRuntimeConfig(options)),
+        ],
+      );
+      const {
+        acquireSimpleCompletionModelForAgent,
+        completeWithPreparedSimpleCompletionModel,
+        resolveSimpleCompletionSelectionForAgent,
+      } = simpleCompletionRuntime;
       const pluginPolicyId = resolvePluginPolicyId(authority, caller);
       const pluginPolicy = resolvePluginLlmPolicy(cfg, pluginPolicyId);
       const authorityPolicy = resolveAuthorityModelPolicy(authority);
@@ -210,52 +213,63 @@ export function createRuntimeLlm(
         }),
       });
       const requestedModel = normalizeOptionalString(params.model);
+      const useUtilityModel = params.useUtilityModel === true;
+      if (requestedModel && useUtilityModel) {
+        throw new TypeError("Plugin LLM completion cannot combine model and useUtilityModel.");
+      }
       const requestedModelProfile = requestedModel
         ? normalizeOptionalString(splitTrailingAuthProfile(requestedModel).profile)
         : undefined;
-      const selection = resolveSimpleCompletionSelectionForAgent({
-        cfg,
-        agentId,
-        modelRef: requestedModel,
-      });
-      if (!selection) {
-        throw completionError("LLM_COMPLETION_FAILED", `No model configured for agent ${agentId}.`);
-      }
-      const normalizedSelection = normalizeModelRef(selection.provider, selection.modelId);
-      assertCurrent();
-      source.assertModelAllowed(normalizedSelection);
-      const resolvedModelRef = modelKey(normalizedSelection.provider, normalizedSelection.model);
-      // Host and operator restrictions intersect, with completion policy checked first.
-      assertAllowedCompletionModel({
-        resolvedModelRef,
-        pluginPolicyId,
-        authorityPolicy,
-        pluginPolicy,
-      });
-      if (requestedModel) {
-        assertAllowedModelOverride({
+      const isolatedRequest = isIsolatedAgentRuntimeRequest(params);
+      const assertCompletionModelAllowed = (selection: { provider: string; modelId: string }) => {
+        const normalizedSelection = normalizeModelRef(selection.provider, selection.modelId);
+        assertCurrent();
+        source.assertModelAllowed(normalizedSelection);
+        const resolvedModelRef = modelKey(normalizedSelection.provider, normalizedSelection.model);
+        assertAllowedCompletionModel({
           resolvedModelRef,
           pluginPolicyId,
           authorityPolicy,
           pluginPolicy,
         });
-      }
-
-      const isolatedRequest = isIsolatedAgentRuntimeRequest(params);
-      const executionProfile = isolatedRequest
-        ? normalizeOptionalString(params.execution.authProfileId)
-        : undefined;
-      const modelProfile = normalizeOptionalString(selection.profileId);
-      if (executionProfile && requestedModelProfile && executionProfile !== requestedModelProfile) {
-        throw completionError(
-          "LLM_ISOLATED_INPUT_REJECTED",
-          "Isolated completion received conflicting auth profiles in model and execution.authProfileId.",
-        );
-      }
-
+        if (requestedModel) {
+          assertAllowedModelOverride({
+            resolvedModelRef,
+            pluginPolicyId,
+            authorityPolicy,
+            pluginPolicy,
+          });
+        }
+      };
+      const resolveAuthorizedSelection = () => {
+        const selection = resolveSimpleCompletionSelectionForAgent({
+          cfg,
+          agentId,
+          modelRef: requestedModel,
+          useUtilityModel,
+        });
+        if (!selection) {
+          throw completionError(
+            "LLM_COMPLETION_FAILED",
+            `No model configured for agent ${agentId}.`,
+          );
+        }
+        assertCompletionModelAllowed(selection);
+        return selection;
+      };
       if (isolatedRequest) {
-        // Direct completions preserve the shipped model@profile contract under model
-        // override authority. Isolated credential routing requires separate authority.
+        const selection = resolveAuthorizedSelection();
+        const executionProfile = normalizeOptionalString(params.execution.authProfileId);
+        if (
+          executionProfile &&
+          requestedModelProfile &&
+          executionProfile !== requestedModelProfile
+        ) {
+          throw completionError(
+            "LLM_ISOLATED_INPUT_REJECTED",
+            "Isolated completion received conflicting auth profiles in model and execution.authProfileId.",
+          );
+        }
         assertAllowedAuthProfileOverride({
           authProfileId: executionProfile ?? requestedModelProfile,
           authorityPolicy,
@@ -267,16 +281,19 @@ export function createRuntimeLlm(
           agentId,
           provider: selection.provider,
           model: selection.modelId,
-          // Request-authorized profiles win, then the host/session binding. Only
-          // an unbound call may fall back to the agent's configured selection.
+          assertFallbackAllowed:
+            requestedModel || useUtilityModel ? undefined : assertCompletionModelAllowed,
           authProfileId:
-            executionProfile ?? requestedModelProfile ?? preferredProfile ?? modelProfile,
+            executionProfile ??
+            requestedModelProfile ??
+            preferredProfile ??
+            normalizeOptionalString(selection.profileId),
           operatorAuthority,
           assertCurrent,
         });
-        assertCurrent();
         return finalizePluginLlmCompletion({
           cfg,
+          assertCurrent,
           hostPluginId: pluginPolicyId,
           rawUsage: result.usage,
           result: {
@@ -288,6 +305,9 @@ export function createRuntimeLlm(
             audit,
           },
         });
+      }
+      if (!useUtilityModel) {
+        resolveAuthorizedSelection();
       }
 
       const callerResult = createDeferredCore<LlmCompleteResult>();
@@ -302,11 +322,10 @@ export function createRuntimeLlm(
         }
       };
       const trackOwner = captureAsyncWorkTracker();
-      // Admit drainage with the parent before acquisition; the caller only waits for its result.
       void trackOwner(async () => {
         assertCurrent();
         let preparedLogicalModel: ModelRef | undefined;
-        const preparation = await acquireSimpleCompletionModelForAgent({
+        const preparationParams: Parameters<typeof acquireSimpleCompletionModelForAgent>[0] = {
           cfg,
           agentId,
           modelRef: params.model,
@@ -330,12 +349,19 @@ export function createRuntimeLlm(
                 return resolved;
               }
             : undefined,
+        };
+        const preparation = await acquireSimpleCompletionModelForAgent({
+          ...preparationParams,
+          ...(useUtilityModel
+            ? { useUtilityModel, assertSelectionAllowed: assertCompletionModelAllowed }
+            : {}),
         });
 
         if ("error" in preparation) {
           throw new Error(`Plugin LLM completion failed: ${preparation.error}`);
         }
         await using prepared = preparation;
+        assertCurrent();
         let assertPreparedCurrent = assertCurrent;
 
         const work = new AsyncWorkScope();
@@ -395,6 +421,7 @@ export function createRuntimeLlm(
                     model: current.model,
                     auth: current.auth,
                     cfg,
+                    agentId,
                     context,
                     options: {
                       maxTokens: asFiniteNumber(params.maxTokens),
@@ -418,8 +445,8 @@ export function createRuntimeLlm(
                 .join("");
               return finalizePluginLlmCompletion({
                 cfg,
+                assertCurrent: assertPreparedCurrent,
                 hostPluginId: pluginPolicyId,
-                // Provider failures resolve as messages; only visible successful output owns usage.
                 suppressUsage:
                   !text.trim() || !["stop", "length", "toolUse"].includes(result.stopReason),
                 rawUsage: result.usage,

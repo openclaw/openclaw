@@ -1,21 +1,3 @@
-/**
- * Measure the scheduled-event config-policy owner over 5,000 retained synthetic
- * session consumers. Populate with team-shape-fixture.ts, then expand with
- * session-resource-loader-fixture.mjs --complete-gib 35 --workspace <path>.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/session-event-auth-reload-measure.ts
- *   --state-dir <synthetic-state> --workspace <synthetic-workspace>
- *   --source-dir <saved-owner-root> --output <new-result.json> [--allocations]
- *
- * The SQLite roster is read once before timing. The real policy checks run without
- * mocks; no database or workspace scan belongs to this in-memory owner. This is
- * owner CPU/allocation evidence, not whole-Gateway latency or model execution.
- * Compare interleaved revisions and identical-source A/A controls. Acceptance:
- * unrelated auth, logging, provider and MCP server changes retain all consumers; selected
- * auth changes refuse them. Report CPU/allocation changes and spread.
- * --phase bind includes complete policy capture and its first check, accounting
- * for preparation moved out of repeated live-policy checks.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -48,7 +30,9 @@ const workspace = path.resolve(values.workspace);
 const rounds = Number(values.rounds);
 assert(Number.isSafeInteger(rounds) && rounds > 0);
 assert(
-  ["unrelated", "unchanged", "logging", "unrelated-provider", "mcp"].includes(values.scenario),
+  ["unrelated", "unchanged", "logging", "unrelated-provider", "mcp", "maintenance"].includes(
+    values.scenario,
+  ),
 );
 assert(values.phase === "check" || values.phase === "bind");
 assert(!existsSync(values.output), "Refusing to overwrite a measurement");
@@ -61,7 +45,9 @@ const database = new DatabaseSync(databasePath, { readOnly: true });
 let sessionKeys: string[];
 try {
   sessionKeys = database
-    .prepare("SELECT session_key FROM session_nodes ORDER BY session_key")
+    .prepare(
+      "SELECT session_key FROM session_nodes WHERE session_key GLOB 'agent:main:team-shape-session-*' ORDER BY session_key",
+    )
     .all()
     .map(({ session_key: key }) => {
       assert(typeof key === "string" && key.startsWith("agent:main:team-shape-session-"));
@@ -72,7 +58,6 @@ try {
 }
 assert.equal(sessionKeys.length, 5000);
 const directories = readdirSync(workspace);
-assert.equal(directories.length, 620);
 let workspaceFiles = 0;
 let workspaceBytes = 0;
 for (const directory of directories) {
@@ -163,16 +148,21 @@ const measuredConfig: OpenClawConfig =
     ? original
     : values.scenario === "logging"
       ? { ...original, logging: { ...original.logging, level: "debug" } }
-      : values.scenario === "unrelated-provider"
+      : values.scenario === "maintenance"
         ? {
             ...original,
-            models: {
-              providers: { other: { baseUrl: "https://after.example/v1", models: [] } },
-            },
+            session: { ...original.session, maintenance: { coldStorage: { enabled: true } } },
           }
-        : values.scenario === "mcp"
-          ? { ...original, mcp: { servers: { unrelated: { enabled: false, command: "true" } } } }
-          : unrelated;
+        : values.scenario === "unrelated-provider"
+          ? {
+              ...original,
+              models: {
+                providers: { other: { baseUrl: "https://after.example/v1", models: [] } },
+              },
+            }
+          : values.scenario === "mcp"
+            ? { ...original, mcp: { servers: { unrelated: { enabled: false, command: "true" } } } }
+            : unrelated;
 const measure = () =>
   check(measuredConfig, values.phase === "bind" ? sessionKeys.map(prepareConsumer) : consumers);
 for (let warmup = 0; warmup < 3; warmup++) {

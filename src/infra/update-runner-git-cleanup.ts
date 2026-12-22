@@ -7,18 +7,9 @@ import { formatUpdateCleanupCommand } from "./update-maintenance.js";
 import { UpdateRequesterRevokedError } from "./update-requester-authority.js";
 import { MAX_LOG_CHARS, runStep } from "./update-runner-command.js";
 import type { StepFactory } from "./update-runner-git-commands.js";
-import type { CommandRunner, UpdateRunResult } from "./update-runner-types.js";
+import type { CommandRunner } from "./update-runner-types.js";
 
 const PREFLIGHT_CLEANUP_TIMEOUT_MS = 60_000;
-
-/** Only reporting failed; no runtime or process-settlement verdict is implied. */
-export class GitCleanupReportingError extends AggregateError {
-  constructor(primary: unknown, reportingFailures: unknown[]) {
-    super([primary, ...reportingFailures], "Git update and cleanup reporting failed", {
-      cause: primary,
-    });
-  }
-}
 
 async function reportCleanupProgress(
   report: () => void | Promise<void>,
@@ -27,7 +18,6 @@ async function reportCleanupProgress(
   try {
     await report();
   } catch (error) {
-    // Closed forward reporting does not revoke this temporary worktree's cleanup.
     const refusal = error instanceof Error ? error.cause : undefined;
     if (hasCommandProcessCleanupError(error) || error instanceof AggregateError) {
       throw error;
@@ -43,22 +33,11 @@ async function reportCleanupProgress(
   }
 }
 
-async function repairPreflightCleanup(worktreeDir: string, preflightRoot: string) {
-  try {
-    await fs.rm(worktreeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-    await fs.rm(preflightRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function cleanupGitPreflight(
   params: {
     gitRoot: string;
     step: StepFactory;
     runCommand: CommandRunner;
-    onCleanupReportingError?: (error: unknown) => void;
   },
   worktreeDir: string,
   preflightRoot: string,
@@ -74,10 +53,7 @@ export async function cleanupGitPreflight(
   const reportingFailures: unknown[] = [];
   const onReportingError = (error: unknown) => {
     reportingFailures.push(error);
-    params.onCleanupReportingError?.(error);
   };
-  // Cancellation ends candidate work, not cleanup of the worktree and its Git metadata.
-  // Keep cleanup commands in the owned process tree with their existing bounded budget.
   const cleanupSignal = new AbortController().signal;
   const cleanupTimeoutMs = Math.min(
     options.timeoutMs ?? PREFLIGHT_CLEANUP_TIMEOUT_MS,
@@ -89,8 +65,6 @@ export async function cleanupGitPreflight(
       signal: cleanupSignal,
       timeoutMs: cleanupTimeoutMs,
     });
-  // Interrupted creation can retain Git's initialization lock. This exact temporary
-  // worktree is owned here, so force twice instead of leaving a stale registration.
   const removeStep = await runStep({
     ...options,
     progress: {
@@ -102,17 +76,6 @@ export async function cleanupGitPreflight(
     runCommand: runCleanupCommand,
     timeoutMs: cleanupTimeoutMs,
   });
-  if (removeStep.exitCode !== 0 && (await repairPreflightCleanup(worktreeDir, preflightRoot))) {
-    removeStep.exitCode = 0;
-    const message =
-      process.platform === "win32"
-        ? "windows fallback cleanup removed preflight tree"
-        : "fallback cleanup removed preflight tree";
-    removeStep.stderrTail = trimLogTail(
-      [removeStep.stderrTail, message].filter(Boolean).join("\n"),
-      MAX_LOG_CHARS,
-    );
-  }
   const removed = await fs
     .rm(preflightRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
     .then(
@@ -131,6 +94,17 @@ export async function cleanupGitPreflight(
         return false;
       },
     );
+  if (removeStep.exitCode !== 0 && removed) {
+    removeStep.exitCode = 0;
+    const message =
+      process.platform === "win32"
+        ? "windows fallback cleanup removed preflight tree"
+        : "fallback cleanup removed preflight tree";
+    removeStep.stderrTail = trimLogTail(
+      [removeStep.stderrTail, message].filter(Boolean).join("\n"),
+      MAX_LOG_CHARS,
+    );
+  }
   if (removeStep.exitCode !== 0) {
     removeStep.advisory = {
       kind: "recoverable-maintenance",
@@ -147,7 +121,6 @@ export async function cleanupGitPreflight(
     onReportingError,
   );
   if (reportingFailures.length > 0) {
-    // Reporting is not runtime verification and cannot revoke private scratch cleanup.
     options.results?.push({
       name: "preflight-cleanup-reporting",
       command: "",
@@ -164,42 +137,4 @@ export async function cleanupGitPreflight(
     });
   }
   return removed;
-}
-
-/** Settle owned artifacts before exposing either the update result or its failure. */
-export async function settleGitUpdateCleanup(
-  update: () => Promise<UpdateRunResult>,
-  cleanup: () => Promise<void>,
-  reportingFailures: unknown[],
-): Promise<UpdateRunResult> {
-  let outcome: { result: UpdateRunResult } | { error: unknown };
-  try {
-    outcome = { result: await update() };
-  } catch (error) {
-    outcome = { error };
-  }
-  // Do not use an async finally: its rejection would erase the initiating failure.
-  let cleanupFailure: { cause: unknown } | undefined;
-  try {
-    await cleanup();
-  } catch (error) {
-    cleanupFailure = { cause: error };
-  }
-  if (cleanupFailure) {
-    if ("error" in outcome) {
-      throw new AggregateError(
-        [outcome.error, ...reportingFailures, cleanupFailure.cause],
-        "Git update and cleanup failed",
-        { cause: outcome.error },
-      );
-    }
-    throw cleanupFailure.cause;
-  }
-  if ("error" in outcome) {
-    if (reportingFailures.length > 0) {
-      throw new GitCleanupReportingError(outcome.error, reportingFailures);
-    }
-    throw outcome.error;
-  }
-  return outcome.result;
 }

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig, writeConfigFile } from "../config/io.js";
 import { signDevicePayload } from "../infra/device-identity.js";
 import {
@@ -136,7 +137,6 @@ function setExpiry(requestId: string, expiresAtMs: number) {
   );
 }
 
-/** Facts at the final effect: the request row and the requesting device's pairing rows. */
 function readFinalEffect(requestId: string) {
   const device = "(SELECT device_id FROM device_pairing_browser_requests WHERE request_id = ?)";
   return runOpenClawStateWriteTransaction(({ db }) => ({
@@ -163,7 +163,6 @@ describe("browser device-code pairing", () => {
     expect(code).toMatch(/^[A-HJ-NP-Z2-9]{8}$/u);
     expect(await start(browser)).toEqual(started);
 
-    // Repeated polls are paced without answering for another browser.
     expect((await collect(browser, requestId)).body).toEqual({ status: "pending" });
     expect((await collect(browser, requestId)).body).toEqual({ status: "pending" });
     expect((await collect(stranger, requestId)).status).toBe(404);
@@ -183,13 +182,11 @@ describe("browser device-code pairing", () => {
 
     expect((await decide(code, requestId)).ok).toBe(true);
 
-    // A stranger signing for the request id neither collects nor learns its state.
     expect(await collect(stranger, requestId)).toEqual({
       status: 404,
       body: { error: "not_found" },
     });
 
-    // Approval alone pairs the device through the owner approval rules, with no handoff.
     const paired = await getPairedDevice(browser.identity.deviceId);
     expect(paired).toMatchObject({
       publicKey: browser.publicKey,
@@ -201,21 +198,16 @@ describe("browser device-code pairing", () => {
       paired: { total: 1 },
       pending: { total: 0 },
     });
-    // Like tokens issued at connect, it retires when the shared Gateway secret rotates.
     expect(paired?.tokens?.operator?.issuer?.kind).toBe("shared-gateway-auth");
 
-    // Consecutive polls of one request are paced by the route, so move its clock past
-    // the pacing interval instead of waiting it out.
     const realNow = Date.now.bind(Date);
     const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 1_100);
     const collected = await collect(browser, requestId).finally(() => clock.mockRestore());
     expect(collected.status).toBe(200);
     const deviceToken = collected.body.deviceToken as string;
     expect(deviceToken).toBe(paired?.tokens?.operator?.token);
-    // A dropped reply can be collected again until expiry; the token stays key-bound.
     expect((await collect(browser, requestId)).body).toMatchObject({ deviceToken });
 
-    // The token is useless to anyone else, even when they obtain the bytes.
     expect((await connectBrowser(stranger, deviceToken)).ok).toBe(false);
     expect(await getPairedDevice(stranger.identity.deviceId)).toBeNull();
     expect((await connectBrowser(browser, deviceToken)).ok).toBe(true);
@@ -259,7 +251,6 @@ describe("browser device-code pairing", () => {
     expect(collected.body.status).toBe("approved");
     const deviceToken = collected.body.deviceToken as string;
     expect((await connectBrowser(browser, deviceToken)).ok).toBe(true);
-    // Collection expiry removes only the request receipt, not its paired-device grant.
     setExpiry(requestId, Date.now() - 1);
     expect((await collect(browser, requestId)).body).toEqual({ status: "expired" });
     expect(await (await post("cancel", signedBody(browser, "cancel", requestId))).json()).toEqual({
@@ -299,8 +290,6 @@ describe("browser device-code pairing", () => {
     let now = expiresAtMs - 1;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     try {
-      // The decision reads its clock before the deadline; the first authority check
-      // runs after that read and before the writer admits it, so time passes there.
       const approval = decideBrowserPairRequest({
         code,
         requestId,
@@ -325,7 +314,6 @@ describe("browser device-code pairing", () => {
     const expiresAtMs = Date.now() + 60_000;
     setExpiry(requestId, expiresAtMs);
     const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAtMs - 1);
-    // The request runs out after collect read its clock, while it waits for the lock.
     const assertCurrent = () => void clock.mockReturnValue(expiresAtMs);
     const input = { requestId, deviceId: browser.identity.deviceId, publicKey: browser.publicKey };
     const collected = collectBrowserPairRequest({ ...input, assertCurrent });
@@ -356,7 +344,6 @@ describe("browser device-code pairing", () => {
 
   it("approves only operator access over the browser's own earlier pending request", async () => {
     const browser = newBrowser();
-    // An unauthenticated handshake from the same key asked for more than a code grants.
     await requestDevicePairing({
       deviceId: browser.identity.deviceId,
       publicKey: browser.publicKey,
@@ -378,12 +365,10 @@ describe("browser device-code pairing", () => {
     const browser = newBrowser();
     const { requestId, code } = await start(browser);
     expect((await decide(code, requestId)).ok).toBe(true);
-    // The same signed body a network capture of the waiting page would hold.
     const captured = signedBody(browser, "collect", requestId);
     const first = await post("collect", captured);
     const { deviceToken } = (await first.json()) as { deviceToken: string };
     expect(deviceToken).toBeTruthy();
-    // A dropped reply is collected again until the token changes.
     expect(await (await post("collect", captured)).json()).toMatchObject({ deviceToken });
 
     const rotated = await rpcReq(adminSocket, "device.token.rotate", {
@@ -413,7 +398,6 @@ describe("browser device-code pairing", () => {
     expect(refused.error?.message).toContain("does not lift that limit");
     expect(refused.error?.message).toContain(`openclaw devices remove ${deviceId}`);
     expect(await getPairedDevice(deviceId)).toEqual(reduced);
-    // Still pending, so the same code works once the owner removes the device.
     expect(readFinalEffect(requestId).request).toEqual({ status: "pending" });
   });
 
@@ -451,8 +435,6 @@ describe("browser device-code pairing", () => {
     const browser = newBrowser();
     const { requestId, code } = await start(browser);
     const before = readFinalEffect(requestId);
-    // The live revocation owner every Gateway request checks; device.token.revoke
-    // publishes into it right after its commit, before closing the caller's sockets.
     const gateway = {};
     const adminDeviceId = `browser-pair-revoked-admin-${browserCount}`;
     const caller = captureGatewayDeviceRevocation(
@@ -460,14 +442,9 @@ describe("browser device-code pairing", () => {
       { deviceId: adminDeviceId, role: "operator" },
       () => true,
     );
-    const held = Promise.withResolvers<void>();
-    const locked = Promise.withResolvers<void>();
-    const holder = withDevicePairingLock(async () => {
-      locked.resolve();
-      await held.promise;
-    }, "browser-pair-authority-test");
-    await locked.promise;
-    // Queued behind another pairing write, then the administrator is revoked.
+    const lockedGate = createEnteredGate();
+    const holder = withDevicePairingLock(lockedGate.wait, "browser-pair-authority-test");
+    await lockedGate.entered;
     const approval = decideBrowserPairRequest({
       code,
       requestId,
@@ -480,7 +457,7 @@ describe("browser device-code pairing", () => {
       },
     });
     invalidateGatewayDeviceRevocation(gateway, adminDeviceId, "operator");
-    held.resolve();
+    lockedGate.release();
     await holder;
     await expect(approval).rejects.toThrow("Gateway requester authority changed");
     caller.release();
@@ -521,8 +498,26 @@ describe("browser device-code pairing", () => {
     }
   });
 
-  // Config publication replaces the shared-auth view; finish cases opening shared-secret
-  // sockets above before exercising this real runtime configuration change.
+  it("allows browser-code start, approval and device-token connection with definitions alone", async () => {
+    const original = getRuntimeConfig();
+    await writeConfigFile({
+      ...original,
+      gateway: {
+        ...original.gateway,
+        roles: {
+          definitions: { guest: { sessions: { others: "none" }, agents: [], scopes: [] } },
+        },
+      },
+    });
+    try {
+      const browser = newBrowser();
+      const deviceToken = await approveAndCollect(browser);
+      expect((await connectBrowser(browser, deviceToken)).ok).toBe(true);
+    } finally {
+      await writeConfigFile(original);
+    }
+  });
+
   it("refuses identity-less code pairing when roles are enabled, including already-pending approval", async () => {
     const browser = newBrowser();
     const { code, requestId } = await start(browser);
@@ -557,7 +552,6 @@ describe("browser device-code pairing", () => {
         pending: { total: 0 },
       });
       expect(await getPairedDevice(browser.identity.deviceId)).toBeNull();
-      // Roles do not prevent withdrawing the pending request or change any other sign-in lane.
       expect(await (await post("cancel", signedBody(browser, "cancel", requestId))).json()).toEqual(
         {
           status: "cancelled",
@@ -568,7 +562,6 @@ describe("browser device-code pairing", () => {
     }
   });
 
-  // Last: a second Gateway replaces the shared auth state this file's sockets rely on.
   it("limits how many requests one source can file", async () => {
     const limited = await startGateway(2);
     const file = () => post("start", signedBody(newBrowser(), "start"), { port: limited.port });
@@ -591,7 +584,6 @@ describe("browser device-code pairing", () => {
       const filed = await post("start", signedBody(browser, "start"), { port });
       expect(filed.status).toBe(200);
       const { requestId, code } = (await filed.json()) as Started;
-      // Filing is still limited per source.
       expect((await post("start", signedBody(newBrowser(), "start"), { port })).status).toBe(429);
 
       expect((await decide(code, requestId, "approve", admin)).ok).toBe(true);
@@ -599,7 +591,6 @@ describe("browser device-code pairing", () => {
       expect(collected.status).toBe(200);
       expect(await collected.json()).toMatchObject({ status: "approved", role: "operator" });
 
-      // Collect requests that prove nothing still spend and respect their own budget.
       const forged = { ...signedBody(browser, "collect", requestId), signature: "forged" };
       expect((await post("collect", forged, { port })).status).toBe(400);
       expect((await post("collect", forged, { port })).status).toBe(429);

@@ -10,7 +10,6 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
-/** Presentation for one failed run; the parent keys its lifetime by session and run. */
 export function ChatGPTUsageLimit(props: { presented: boolean; kind: "business" | "consumer" }) {
   const [open, setOpen] = createSignal(true);
   const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">("idle");
@@ -49,6 +48,7 @@ export function ChatGPTUsageLimit(props: { presented: boolean; kind: "business" 
             class="chatgpt-usage-limit__close"
             icon="x"
             label={t("common.close")}
+            tooltip={false}
             onClick={() => setOpen(false)}
           />
           <ProviderBrandIcon provider="openai" class="chatgpt-usage-limit__logo" />

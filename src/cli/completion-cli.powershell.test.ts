@@ -53,7 +53,6 @@ describe("PowerShell completion option terminators", () => {
       script,
       "openclaw completion -- --shell f",
     );
-    // PowerShell may still suggest files for the positional argument.
     expect(completions).not.toContain("fish");
   });
 

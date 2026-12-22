@@ -99,9 +99,7 @@ try {
   supportsBareOnResolve =
     ((await import(bareOnResolveProbe)) as { supported?: boolean }).supported === true &&
     sawBareOnResolve;
-} catch {
-  // Remove this capability gate after oven-sh/bun#42939 ships in Bun.
-}
+} catch {}
 
 try {
   const previousJsx = process.env.JITI_JSX;
@@ -121,7 +119,6 @@ try {
       assert.ok(Array.isArray(loaded.value), extension);
       assert.ok(loaded.value.every(Array.isArray), extension);
       assert.deepEqual(
-        // Bun compares wrapped array constructors by identity; compare the projected contents.
         Array.from(loaded.value, (row) => Array.from(row)),
         [
           ["demo", "ready"],
@@ -156,7 +153,6 @@ try {
   assert.throws(() => first.instance.loadModule(path.join(root, "hardlinked.ts")), /hardlinked/);
   retained = first.instance.retainConsumer();
 
-  // Reload prepares the replacement before retiring the existing instance.
   write("after");
   const second = load();
   assert.equal(second.entry.value, "after", "reload must evaluate the edited entry");
@@ -272,6 +268,12 @@ try {
           "node-addons": "./addon.mjs?runtime=addon",
           bun: "./bun.mjs?runtime=bun",
         },
+        ...(process.platform === "win32"
+          ? {}
+          : {
+              "./query": "./identity.mjs?literal.mjs?x",
+              "./literal": "./identity.mjs%3Fliteral.mjs?x",
+            }),
       },
     });
   const conditionalDependency = fixture("conditional-link-dependency", {
@@ -281,6 +283,13 @@ try {
     "addon.mjs": "export const value = import.meta.url.endsWith('?runtime=addon') ? 50 : 0;",
     "custom.mjs": "export const value = import.meta.url.endsWith('?runtime=custom') ? 51 : 0;",
     "import.mjs": "export const value = 0;",
+    ...(process.platform === "win32"
+      ? {}
+      : {
+          "identity.mjs":
+            "export const value = import.meta.url.endsWith('?literal.mjs?x') ? 53 : 0;",
+          "identity.mjs?literal.mjs": "export const value = 54;",
+        }),
   });
   const linkedRoot = fixture("dependency-link", {
     "package.json": JSON.stringify({
@@ -323,6 +332,13 @@ try {
   if (supportsBareOnResolve) {
     assert.equal(await bridge.read("conditional-link-dependency"), 51);
     assert.equal(await bridge.read("conditional-link-dependency/addon"), 50);
+    if (process.platform !== "win32") {
+      assert.equal(await bridge.read("conditional-link-dependency/query"), 53);
+      await assert.rejects(
+        bridge.read("conditional-link-dependency/literal"),
+        /Bun cannot resolve plugin module URL/,
+      );
+    }
     fs.writeFileSync(
       path.join(conditionalDependency, "package.json"),
       conditionalManifest("./replacement.mjs?runtime=replacement"),

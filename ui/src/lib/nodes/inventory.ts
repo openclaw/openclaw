@@ -1,9 +1,6 @@
+/// <reference lib="es2024.collection" />
+
 import { asFiniteNumber as optionalNumber } from "@openclaw/normalization-core/number-coercion";
-// Builds the unified node/device inventory shown on the Devices page.
-// The gateway exposes two overlapping views of the same machines: paired device
-// records (roles + tokens) and the node catalog (caps + live links). This module
-// joins them by id and groups duplicate pairings of the same client so the page
-// renders one row per machine instead of one row per historical keypair.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   normalizeTrimmedStringList,
@@ -35,7 +32,6 @@ export type DeviceInventoryEntry = {
   node?: NodeListNode;
 };
 
-/** One machine cluster: the freshest pairing plus superseded duplicates. */
 export type DeviceInventoryGroup = {
   key: string;
   name: string;
@@ -63,7 +59,6 @@ function buildEntry(
     ? normalizeUniqueTrimmedStringList([...(device.roles ?? []), device.role])
     : [];
   if (node?.paired && !roles.includes("node")) {
-    // Legacy nodes/paired.json rows have no device record; they are still nodes.
     roles.push("node");
   }
   const operatorLabel = normalizeOptionalString(device?.operatorLabel);
@@ -88,8 +83,6 @@ function buildEntry(
     remoteIp: normalizeOptionalString(device?.remoteIp) ?? node?.remoteIp,
     roles,
     scopes: normalizeTrimmedStringList(device?.scopes),
-    // Server-computed device/node connectivity accounts for multiple live
-    // connections sharing one device id; one disconnect beacon cannot.
     connected: node?.connected === true || device?.connected === true,
     autoApproved:
       device?.approvedVia === "silent" ||
@@ -109,6 +102,9 @@ function buildEntry(
 }
 
 function groupKey(entry: DeviceInventoryEntry): string {
+  if (entry.id.startsWith("ssh:")) {
+    return entry.id;
+  }
   const name = entry.displayName?.toLowerCase();
   if (name) {
     return `name:${name}`;
@@ -118,7 +114,6 @@ function groupKey(entry: DeviceInventoryEntry): string {
   if (clientId || clientMode) {
     return `client:${clientId ?? ""}:${clientMode ?? ""}`;
   }
-  // No usable identity metadata: never merge with other anonymous records.
   return `id:${entry.id}`;
 }
 
@@ -161,16 +156,7 @@ export function buildDeviceInventory(params: {
     }
   }
 
-  const groupsByKey = new Map<string, [DeviceInventoryEntry, ...DeviceInventoryEntry[]]>();
-  for (const entry of entries.values()) {
-    const key = groupKey(entry);
-    const bucket = groupsByKey.get(key);
-    if (bucket) {
-      bucket.push(entry);
-    } else {
-      groupsByKey.set(key, [entry]);
-    }
-  }
+  const groupsByKey = Map.groupBy(entries.values(), groupKey);
 
   const groups = [...groupsByKey].flatMap(([key, bucket]) => {
     const [primary, ...duplicates] = bucket.toSorted(compareEntries);
@@ -182,21 +168,6 @@ export function buildDeviceInventory(params: {
   });
 }
 
-/**
- * Duplicate entries safe to bulk-remove: superseded, not currently connected,
- * and either auto-approved (silent local / trusted-CIDR / SSH-verified), so the
- * client re-pairs without user action, or a frozen pre-provenance device row.
- * Owner/QR-approved duplicates keep their per-entry Remove button. Node-only
- * catalog rows are never sweep-eligible without a device pairing record.
- *
- * Deliberate tradeoff: groups key on display metadata because no machine
- * identity survives a key rotation. Two distinct same-named trusted-CIDR
- * machines can therefore land in one group and the offline one may be swept —
- * accepted because the sweep is admin-confirmed and a wrongly removed
- * auto-approved client is re-admitted automatically by the same policy on
- * reconnect. Pre-provenance duplicates cannot be auto-pruned server-side, so
- * the same explicit admin confirmation is their cleanup boundary.
- */
 export function listStaleInventoryEntries(groups: DeviceInventoryGroup[]): DeviceInventoryEntry[] {
   return groups.flatMap((group) =>
     group.duplicates.filter(
@@ -212,12 +183,6 @@ export function findGatewayPresence(presence: PresenceEntry[]): PresenceEntry | 
   return presence.find((entry) => normalizeOptionalString(entry.mode)?.toLowerCase() === "gateway");
 }
 
-/**
- * Live presence beacons with no pairing or node-catalog row, e.g. clients on
- * shared token/password auth without a device identity. They were visible on
- * the retired Instances page; without this the merged Devices page would hide
- * live connections that the gateway intentionally tracks.
- */
 export function listUnpairedPresence(
   presence: PresenceEntry[],
   groups: DeviceInventoryGroup[],
@@ -232,16 +197,12 @@ export function listUnpairedPresence(
     if (normalizeOptionalString(entry.mode)?.toLowerCase() === "gateway") {
       return false;
     }
-    // Recently disconnected beacons linger for the presence TTL; only live
-    // connections earn a row here.
     if (normalizeOptionalString(entry.reason)?.toLowerCase() === "disconnect") {
       return false;
     }
     const ids = [entry.deviceId, entry.instanceId]
       .map((id) => normalizeOptionalString(id)?.toLowerCase())
       .filter((id): id is string => id !== undefined);
-    // Text-only system-event beacons carry no client identity; they are notes,
-    // not live connections, and would render as bogus "unknown client" rows.
     if (
       ids.length === 0 &&
       !normalizeOptionalString(entry.host) &&
@@ -261,8 +222,6 @@ export function resolveInventoryRemoval(entry: DeviceInventoryEntry): {
   const nonNodeRoles = entry.roles.filter((role) => role !== "node");
   return {
     removeNode: hasNodeRole || entry.node?.paired === true,
-    // node.pair.remove deletes node-only device rows itself; only records with
-    // other roles (or tokenless records) need the device-level removal too.
     removeDevice: Boolean(entry.device) && (nonNodeRoles.length > 0 || entry.roles.length === 0),
   };
 }

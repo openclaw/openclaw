@@ -26,7 +26,7 @@ const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-browser-trace
 traceTestState.rootDir = await fs.realpath(tempRoot);
 const { traceStopViaPlaywright } = await import("./pw-tools-core.trace.js");
 
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "tab-1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "tab-1" };
 const outputPath = (name: string) => path.join(traceTestState.rootDir, name);
 const stopTrace = (name: string) => traceStopViaPlaywright({ ...target, path: outputPath(name) });
 function expectStopped(active: boolean) {

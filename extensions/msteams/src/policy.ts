@@ -14,6 +14,7 @@ import {
   resolveNestedAllowlistDecision,
 } from "../runtime-api.js";
 import { resolveMSTeamsAccountConfig } from "./accounts.js";
+import { resolveMSTeamsToolPolicyProjection } from "./channel-policy-state.js";
 
 function matchMSTeamsPolicyEntry<T>(entries: Record<string, T>, ...keys: (string | undefined)[]) {
   return resolveChannelEntryMatchWithFallback({
@@ -85,20 +86,20 @@ export function resolveMSTeamsRouteConfig(params: {
 export function resolveMSTeamsGroupToolPolicy(
   params: ChannelGroupContext,
 ): GroupToolPolicyConfig | undefined {
-  const cfg = resolveMSTeamsAccountConfig(params.cfg, params.accountId);
+  const cfg = resolveMSTeamsAccountConfig(
+    resolveMSTeamsToolPolicyProjection(params.cfg, params.accountId),
+    params.accountId,
+  );
   if (!cfg) {
     return undefined;
   }
   const teams = cfg.teams ?? {};
   const team = selectMSTeamsPolicyEntry(teams, params.groupSpace);
   const channel = team && selectMSTeamsPolicyEntry(team.channels ?? {}, params.groupId);
-  // Only selected nodes participate in policy resolution; fixed local keys avoid
-  // materializing the whole config tree or encoding user-provided scope names.
   const resolve = (selectedTeam?: MSTeamsTeamConfig, selectedChannel?: MSTeamsChannelConfig) =>
     resolveScopeToolsPolicy({
       tree: { scopes: { team: selectedTeam ?? {}, channel: selectedChannel ?? {} } },
       path: ["team", "channel"],
-      // No messageProvider: channel-prefixed sender keys were historically dead here.
       senderPolicyMode: params.senderPolicyMode,
       senderId: params.senderId,
       senderName: params.senderName,
@@ -106,16 +107,15 @@ export function resolveMSTeamsGroupToolPolicy(
       senderE164: params.senderE164,
     });
   const resolved = resolve(team, channel);
-  // A policy-less team falls through to the first cross-team channel match;
-  // a matched channel never does, even when neither selected node has policy.
   if (resolved !== undefined || channel) {
-    return resolved;
+    return { ...resolved, deny: resolved?.deny ?? [] };
   }
   if (params.groupId?.trim()) {
     for (const candidate of Object.values(teams)) {
       const matched = selectMSTeamsPolicyEntry(candidate.channels ?? {}, params.groupId);
       if (matched) {
-        return resolve(candidate, matched);
+        const policy = resolve(candidate, matched);
+        return { ...policy, deny: policy?.deny ?? [] };
       }
     }
   }

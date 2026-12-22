@@ -4,7 +4,8 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readResolvedSessionStoreTargetsInWorker } from "../../config/sessions/session-accessor.entry-read-runtime.js";
 import type { ResolvedSessionEntryStoreTarget } from "../../config/sessions/session-accessor.types.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import { getSessionMaintenanceActivityAt } from "../../config/sessions/store-maintenance-activity.js";
+import { isTerminalSessionStatus, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   resolveSessionWorkerPlacementContext,
@@ -21,16 +22,54 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
-import type { WorktreeCleanupOwnerPolicy } from "./gc-removal.js";
+import { captureOpenClawStateDatabaseReadAdmission } from "../../state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { WorktreeRemovalLockError } from "./removal-errors.js";
-import { IDLE_GC_MS } from "./service.js";
-import type { ManagedWorktreeOwnerKind } from "./types.js";
+import { IDLE_GC_MS } from "./retention.js";
+import type {
+  ManagedWorktreeOwnerKind,
+  ManagedWorktreeRecord,
+  WorktreeCleanupOwnerPolicy,
+} from "./types.js";
+
+export type WorktreeOwnerCleanup = { terminalBefore: number };
+
+function prepareConditionalPlacements(statePath: string, env?: NodeJS.ProcessEnv) {
+  const admission = captureOpenClawStateDatabaseReadAdmission(statePath);
+  const matches = (path: string) => {
+    if (path === statePath) {
+      return true;
+    }
+    const identity = captureOpenClawStateDatabaseReadAdmission(path).identity;
+    return (
+      identity.key === admission.identity.key && identity.birthtime === admission.identity.birthtime
+    );
+  };
+  const scopeChanged = () =>
+    !matches(resolveOpenClawStateSqlitePath()) || !matches(resolveOpenClawStateSqlitePath(env));
+  if (scopeChanged()) {
+    throw new WorktreeRemovalLockError("busy", "worker placement state directory differs");
+  }
+  const context = resolveSessionWorkerPlacementContext();
+  const store = context.workerSessionPlacementService;
+  const hasChanged = () => {
+    admission.assertCurrent();
+    return scopeChanged() || !store?.usesMaintenanceDatabase?.(admission.identity);
+  };
+  if (hasChanged()) {
+    throw new WorktreeRemovalLockError("busy", "worker placement database differs");
+  }
+  return { context, hasChanged };
+}
 
 export function createManagedWorktreeOwnerPolicy(
   cfg: OpenClawConfig,
+  conditional?: WorktreeOwnerCleanup,
+  env?: NodeJS.ProcessEnv,
 ): Required<
   Pick<WorktreeCleanupOwnerPolicy, "prepareOwners" | "readOwnerState" | "withOwnerCleanup">
 > {
+  const statePath = conditional ? resolveOpenClawStateSqlitePath(env) : undefined;
   type PlacementFacts = {
     context: SessionWorkerPlacementContext;
     current: (target: ResolvedSessionEntryStoreTarget) => Iterable<WorkerSessionPlacementRecord>;
@@ -38,6 +77,7 @@ export function createManagedWorktreeOwnerPolicy(
   let preparedOwners = new Map<string, ResolvedSessionEntryStoreTarget>();
   const cleanupOwner = new AsyncLocalStorage<{
     ownerId: string;
+    record: ManagedWorktreeRecord;
     scope: string;
     entry?: Pick<SessionEntry, "sessionId" | "lifecycleRevision" | "archivedAt" | "worktree">;
     target: ResolvedSessionEntryStoreTarget;
@@ -60,20 +100,49 @@ export function createManagedWorktreeOwnerPolicy(
       const cleanup = cleanupOwner.getStore();
       const ownsCleanup = cleanup?.ownerId === ownerId;
       const target = prepared?.target ?? (ownsCleanup ? cleanup.target : undefined);
-      // Outside a prepared census or cleanup lifetime there are no current owner facts.
       if (!target || (ownsCleanup && cleanup.hasChanged())) {
         return "active";
       }
       const entry = target.entry;
       const activityAt = Math.max(entry?.lastInteractionAt ?? 0, entry?.updatedAt ?? 0);
+      if (conditional) {
+        const record = ownsCleanup ? cleanup.record : undefined;
+        const binding = entry?.worktree;
+        const lastActivity = Math.max(
+          getSessionMaintenanceActivityAt(entry),
+          entry?.endedAt ?? 0,
+          entry?.archivedAt ?? 0,
+        );
+        if (
+          !record ||
+          !entry ||
+          !isTerminalSessionStatus(entry.status) ||
+          (entry.endedAt !== undefined && !Number.isFinite(entry.endedAt)) ||
+          !Number.isFinite(lastActivity) ||
+          lastActivity <= 0 ||
+          lastActivity > conditional.terminalBefore ||
+          !Number.isFinite(record.lastActiveAt) ||
+          record.lastActiveAt <= 0 ||
+          record.lastActiveAt > conditional.terminalBefore ||
+          binding?.id !== record.id ||
+          binding.branch !== record.branch ||
+          binding.repoRoot !== record.repoRoot
+        ) {
+          return "active";
+        }
+      }
       if (
         entry?.archivedAt === undefined &&
+        !isTerminalSessionStatus(entry?.status) &&
         activityAt > 0 &&
         Date.now() - activityAt <= IDLE_GC_MS
       ) {
         return "active";
       }
-      const scope = resolveSessionStorePathCore(cfg.session?.store, { agentId: target.agentId });
+      const scope = resolveSessionStorePathCore(cfg.session?.store, {
+        agentId: target.agentId,
+        env,
+      });
       const identities = [target.canonicalKey, ownerId, entry?.sessionId];
       if (
         ownsCleanup &&
@@ -95,7 +164,6 @@ export function createManagedWorktreeOwnerPolicy(
       if (!placements) {
         return "active";
       }
-      // Missing session metadata cannot erase a durable remote worker's ownership.
       for (const placement of placements.current(target)) {
         if (
           placement.sessionKey !== target.canonicalKey &&
@@ -122,12 +190,9 @@ export function createManagedWorktreeOwnerPolicy(
       }
       return !entry || entry.archivedAt !== undefined ? "retired" : "idle";
     } catch {
-      // GC is destructive. Unknown session state must defer cleanup instead of
-      // turning a transient owner lookup failure into worktree removal.
       return "active";
     }
   };
-  // Census facts are advisory; cleanup retains receipt-invalidated facts through the mutation.
   return {
     prepareOwners: async (records) => {
       preparedOwners = new Map();
@@ -141,6 +206,12 @@ export function createManagedWorktreeOwnerPolicy(
         ),
       ];
       const states = new Map<string, ReturnType<typeof state>>();
+      const census: Pick<WorktreeCleanupOwnerPolicy, "readOwnerState" | "readOwnerActivityAt"> = {
+        readOwnerState: (kind, id) => (kind === "session" ? (states.get(id) ?? "active") : "other"),
+      };
+      if (ownerIds.length === 0) {
+        return census;
+      }
       try {
         const context = resolveSessionWorkerPlacementContext();
         if (!context.workerSessionPlacementService?.listAsync) {
@@ -151,6 +222,10 @@ export function createManagedWorktreeOwnerPolicy(
           context.workerSessionPlacementService.listAsync(),
         ]);
         preparedOwners = targets;
+        census.readOwnerActivityAt = (id) => {
+          const entry = targets.get(id)?.entry;
+          return Math.max(entry?.lastInteractionAt ?? 0, entry?.updatedAt ?? 0);
+        };
         const placementsByKey = new Map<string, WorkerSessionPlacementRecord[]>();
         const placementsById = new Map<string, WorkerSessionPlacementRecord>();
         for (const placement of placements) {
@@ -165,7 +240,6 @@ export function createManagedWorktreeOwnerPolicy(
         const prepared = {
           placements: {
             context,
-            // Index census records, not safety decisions: environment authority stays live.
             *current(target: ResolvedSessionEntryStoreTarget) {
               yield* placementsByKey.get(target.canonicalKey) ?? [];
               const placement = placementsById.get(target.entry?.sessionId ?? "");
@@ -182,18 +256,21 @@ export function createManagedWorktreeOwnerPolicy(
           const target = targets.get(id);
           states.set(id, target ? state("session", id, { ...prepared, target }) : "active");
         }
-      } catch {
-        // A failed census supplies no authority to remove a session-owned checkout.
-      }
-      return {
-        readOwnerState: (kind, id) => (kind === "session" ? (states.get(id) ?? "active") : "other"),
-      };
+      } catch {}
+      return census;
     },
     readOwnerState: (kind, id) => state(kind, id),
     withOwnerCleanup: async (record, run, signal) => {
       if (record.ownerKind !== "session" || !record.ownerId) {
+        if (conditional) {
+          throw new WorktreeRemovalLockError(
+            "busy",
+            "conditional cleanup requires a terminal session owner",
+          );
+        }
         return await run((mutation) => mutation());
       }
+      const guarded = statePath ? prepareConditionalPlacements(statePath, env) : undefined;
       const ownerId = record.ownerId;
       const expected = preparedOwners.get(ownerId);
       let target = expected;
@@ -211,7 +288,10 @@ export function createManagedWorktreeOwnerPolicy(
       });
       try {
         target = (
-          await readResolvedSessionStoreTargetsInWorker({ cfg, sessionKeys: [ownerId] }, "worktree")
+          await readResolvedSessionStoreTargetsInWorker(
+            { cfg, env, sessionKeys: [ownerId] },
+            conditional ? "worktree-terminal" : "worktree",
+          )
         ).get(ownerId);
         signal?.throwIfAborted();
         if (!target) {
@@ -221,17 +301,21 @@ export function createManagedWorktreeOwnerPolicy(
           );
         }
         const initial = expected ?? target;
-        const scope = resolveSessionStorePathCore(cfg.session?.store, { agentId: initial.agentId });
+        const scope = resolveSessionStorePathCore(cfg.session?.store, {
+          agentId: initial.agentId,
+          env,
+        });
         const entry = initial.entry;
         const owner = {
           ownerId,
+          record,
           scope,
           target,
-          hasChanged: () => changed,
+          hasChanged: () => changed || (guarded?.hasChanged() ?? false),
           entry: entry && { ...entry, worktree: entry.worktree && { ...entry.worktree } },
         };
         const identities = [target.canonicalKey, ownerId, owner.entry?.sessionId];
-        const context = resolveSessionWorkerPlacementContext();
+        const context = guarded?.context ?? resolveSessionWorkerPlacementContext();
         const store = context.workerSessionPlacementService;
         if (!store?.prepareMaintenancePlacements || !store.prepareSessionPlacement) {
           throw new WorktreeRemovalLockError("busy", "worker placement preparation is unavailable");
@@ -250,7 +334,6 @@ export function createManagedWorktreeOwnerPolicy(
               return current ? [...inventory.placements, current] : inventory.placements;
             },
           };
-          // The registry claim protects Git work; final guards consume receipt-invalidated facts.
           return await cleanupOwner.run({ ...owner, placements }, () =>
             run((mutation, options) =>
               runSessionMutation({

@@ -32,6 +32,45 @@ function dangerousFlags(findings: ReturnType<typeof collectGatewayConfigFindings
 }
 
 describe("security audit gateway exposure findings", () => {
+  it.each([
+    { name: "loopback", bind: "loopback", loopback: true },
+    { name: "custom loopback", bind: "custom", host: "127.0.0.1", loopback: true },
+    { name: "LAN", bind: "lan", loopback: false },
+    { name: "custom wildcard", bind: "custom", host: "0.0.0.0", loopback: false },
+    { name: "invalid custom hostname", bind: "custom", host: "localhost", loopback: false },
+  ] as const)("scores unauthenticated $name binds by exposure", async (testCase) => {
+    const report = await runSecurityAuditCore({
+      config: {
+        gateway: {
+          bind: testCase.bind,
+          customBindHost: "host" in testCase ? testCase.host : undefined,
+          auth: { mode: "none" },
+        },
+      },
+      env: {},
+      includeFilesystem: false,
+      plugins: [],
+    });
+    const findings = Object.fromEntries(
+      report.findings
+        .filter(({ checkId }) => checkId.startsWith("gateway."))
+        .map(({ checkId, severity }) => [checkId, severity]),
+    );
+    expect(findings).toEqual(
+      testCase.loopback
+        ? {
+            "gateway.trusted_proxies_missing": "warn",
+            "gateway.loopback_no_auth": "critical",
+            "gateway.http.no_auth": "warn",
+          }
+        : {
+            "gateway.bind_no_auth": "critical",
+            "gateway.control_ui.allowed_origins_required": "critical",
+            "gateway.http.no_auth": "critical",
+          },
+    );
+  });
+
   it("warns when the MCP Apps bridge is enabled", () => {
     const cfg: OpenClawConfig = { mcp: { apps: { enabled: true } } };
     expect(audit(cfg)).toContainEqual(
@@ -78,6 +117,24 @@ describe("security audit gateway exposure findings", () => {
     }
   });
 
+  it("keeps Control UI origin risks critical on loopback exposed by Funnel", () => {
+    const findings = audit({
+      gateway: {
+        bind: "custom",
+        customBindHost: "127.0.0.1",
+        tailscale: { mode: "funnel" },
+        auth: { mode: "password", password: "test-password" },
+        controlUi: { allowedOrigins: ["*"], dangerouslyAllowHostHeaderOriginFallback: true },
+      },
+    });
+    expect(hasFinding("gateway.control_ui.allowed_origins_wildcard", "critical", findings)).toBe(
+      true,
+    );
+    expect(hasFinding("gateway.control_ui.host_header_origin_fallback", "critical", findings)).toBe(
+      true,
+    );
+  });
+
   it("flags dangerous host-header origin fallback and suppresses missing allowed-origins finding", () => {
     const cfg: OpenClawConfig = {
       gateway: {
@@ -120,11 +177,16 @@ describe("security audit gateway exposure findings", () => {
   });
 
   it.each([
-    { bind: "loopback", expectedSeverity: "warn" },
-    { bind: "lan", expectedSeverity: "critical" },
-  ] as const)("scores mDNS full mode risk on $bind", ({ bind, expectedSeverity }) => {
+    { name: "loopback", gateway: { bind: "loopback" }, expectedSeverity: "warn" },
+    { name: "LAN", gateway: { bind: "lan" }, expectedSeverity: "critical" },
+    {
+      name: "custom loopback with Tailscale Serve",
+      gateway: { bind: "custom", customBindHost: "127.0.0.1", tailscale: { mode: "serve" } },
+      expectedSeverity: "warn",
+    },
+  ] as const)("scores mDNS full mode risk on $name", ({ gateway, expectedSeverity }) => {
     const cfg: OpenClawConfig = {
-      gateway: { bind, auth: { mode: "token", token: "very-long-token-1234567890" } },
+      gateway: { ...gateway, auth },
       discovery: { mdns: { mode: "full" } },
     };
     expect(hasFinding("discovery.mdns_full_mode", expectedSeverity, audit(cfg))).toBe(true);
@@ -140,6 +202,7 @@ describe("security audit gateway exposure findings", () => {
       ["no_allowlist", "warn", { ...proxy, allowUsers: [] }],
       ["allow_loopback", "warn", { ...allowed, allowLoopback: true }, ["127.0.0.1"]],
       ["device_auto_approve", "warn", { ...allowed, deviceAutoApprove: { enabled: true } }],
+      ["narrow_to_device_grant", "warn", { ...allowed, narrowToDeviceGrant: true }],
       [
         "device_auto_approve_admin",
         "critical",
@@ -160,6 +223,10 @@ describe("security audit gateway exposure findings", () => {
       };
       const findings = audit(cfg);
       expect(hasFinding(`gateway.trusted_proxy_${suffix}`, severity, findings), suffix).toBe(true);
+      expect(
+        hasFinding("gateway.trusted_proxy_narrow_to_device_grant", "warn", findings),
+        suffix,
+      ).toBe(suffix === "narrow_to_device_grant");
       const checkIds = findings.map((finding) => finding.checkId);
       expect(checkIds, suffix).toContain("gateway.trusted_proxy_auth");
       for (const id of [
@@ -433,7 +500,7 @@ function getFinding(findings: ReturnType<typeof collectHooksHardeningFindings>, 
 
 type AuditOptions = Parameters<typeof runSecurityAuditCore>[0];
 const hookToken = "shared-gateway-token-1234567890";
-const baseHooks = { enabled: true, token: hookToken, defaultSessionKey: "hook:ingress" };
+const baseHooks = { enabled: true, token: hookToken };
 const passwordRef = { source: "env", provider: "default", id: "GW_PASSWORD" } as const;
 const gatewayPassword = "config-gateway-password-1234567890";
 const reuseId = "hooks.token_reuse_gateway_token";
@@ -458,6 +525,18 @@ function auditSecretReuse(
 }
 
 describe("security audit hooks ingress findings", () => {
+  it.each([undefined, "hook:ingress"])(
+    "accepts isolated hooks with defaultSessionKey=%s",
+    (defaultSessionKey) => {
+      const findings = collectHooksHardeningFindings(
+        { hooks: { ...baseHooks, allowedAgentIds: ["main"], defaultSessionKey } },
+        {},
+      );
+
+      expect(findings).toEqual([]);
+    },
+  );
+
   it("evaluates hooks ingress auth and routing findings", () => {
     const requestSessionKeyHooks = { ...baseHooks, allowRequestSessionKey: true };
     function checkHooks(
@@ -479,7 +558,6 @@ describe("security audit hooks ingress findings", () => {
         OPENCLAW_GATEWAY_TOKEN: hookToken,
       },
     );
-    checkHooks({ hooks: { enabled: true, token: hookToken } }, "default_session_key_unset");
     checkHooks(
       { hooks: { ...baseHooks, allowedAgentIds: ["*"] } },
       "allowed_agent_ids_unrestricted",
@@ -686,6 +764,70 @@ describe("security audit small-model risk findings", () => {
         detail: ["openrouter/google/gemma-3-4b-it:free", "web=[off]"],
       },
     );
+  });
+  it.each([
+    [undefined, "critical", "web=[web_search, web_fetch, browser]"],
+    ["openai/llama3.1:8b", "critical", "web=[web_search, web_fetch, browser]"],
+    ["ollama/llama3.1:8b", "info", "web=[off]"],
+  ] as const)("resolves bare model exposure with deny key %s", (key, severity, exposureLabel) => {
+    risk(
+      {
+        ...modelConfig("llama3.1:8b"),
+        models: {
+          providers: {
+            ollama: {
+              baseUrl: "http://127.0.0.1:11434",
+              api: "ollama",
+              models: [
+                {
+                  id: "llama3.1:8b",
+                  name: "Llama 3.1 8B",
+                  reasoning: false,
+                  input: ["text"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 8192,
+                  maxTokens: 4096,
+                },
+              ],
+            },
+          },
+        },
+        tools: {
+          web,
+          ...(key ? { byProvider: { [key]: { deny: ["group:web", "browser"] } } } : {}),
+        },
+      },
+      {
+        severity,
+        detail: ["ollama/llama3.1:8b", "@ agents.defaults.model.primary", exposureLabel],
+        notDetail: ["openai/llama3.1:8b"],
+      },
+    );
+  });
+
+  it("infers configured providers for fallback and agent model references", () => {
+    expect(
+      collectAuditModelRefs({
+        agents: {
+          defaults: {
+            model: { fallbacks: ["llama3.1:8b"] },
+            models: { "ollama/llama3.1:8b": {} },
+          },
+          entries: {
+            local: { model: "llama3.1:8b" },
+            worker: {
+              model: { primary: "llama3.1:8b", fallbacks: ["llama3.1:8b"] },
+              models: { "lmstudio/llama3.1:8b": {} },
+            },
+          },
+        },
+      }),
+    ).toEqual([
+      { id: "ollama/llama3.1:8b", source: "agents.defaults.model.fallbacks" },
+      { id: "ollama/llama3.1:8b", source: "agents.entries.local.model" },
+      { id: "lmstudio/llama3.1:8b", source: "agents.entries.worker.model.primary" },
+      { id: "lmstudio/llama3.1:8b", source: "agents.entries.worker.model.fallbacks" },
+    ]);
   });
 });
 

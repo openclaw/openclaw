@@ -1,26 +1,19 @@
 import { createMemo, type Accessor } from "solid-js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
+import { modelMakerIconHint } from "../../../components/provider-icon-data.ts";
 import { t as translate } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
+import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
+import { resolvePreferredServerChatModelValue } from "../../../lib/chat/model-ref.ts";
 import {
-  normalizeChatModelProviderId,
-  resolvePreferredServerChatModelValue,
-} from "../../../lib/chat/model-ref.ts";
-import {
+  hasNoConnectedChatModel,
   prepareChatModelSelectCatalog,
   resolveChatFastModeSelectState,
   resolveChatModelSelectState,
+  resolveChatModelTarget,
 } from "../../../lib/chat/model-select-state.ts";
 import { resolveChatThinkingSelectState } from "../../../lib/chat/thinking.ts";
-import {
-  canonicalModelAuthProviderId,
-  listEffectiveModelAuthProviders,
-} from "../../../lib/model-auth.ts";
 import type { ChatModelCatalogState } from "../../../lib/model-catalog-store.ts";
-import {
-  describeModelProviderAuth,
-  type ModelProviderAuthLabel,
-} from "../../../lib/model-provider-auth-label.ts";
 import {
   isSessionRuntimePinned,
   resolveModelRuntimeEntry,
@@ -28,7 +21,6 @@ import {
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ChatEffortPicker, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import {
-  normalizeChatModelProviderGroupId,
   prepareChatModelCatalog,
   resolveChatModelPickerLabel,
 } from "./chat-model-catalog-presentation.ts";
@@ -55,7 +47,6 @@ const MODEL_SELECTION_SCOPE_LABELS = new Map([
 function resolveCatalogTriggerStatus(
   state: ChatModelCatalogState,
   optionCount: number,
-  selectionKnown: boolean,
 ): string | undefined {
   if (state.status === "offline") {
     return undefined;
@@ -63,23 +54,25 @@ function resolveCatalogTriggerStatus(
   if (state.status === "error") {
     return optionCount === 0 ? t("chat.modelControls.modelsUnavailable") : undefined;
   }
-  if (!state.hasSnapshot && ["idle", "loading"].includes(state.status)) {
-    return selectionKnown ? undefined : t("chat.modelControls.loadingModels");
-  }
   if (state.hasSnapshot && optionCount === 0) {
     return t("chat.modelControls.noModelsAvailable");
   }
   return undefined;
 }
 
-function createChatModelControls(props: ChatModelControlsProps): Accessor<{
+type ModelControlsViewProps = ChatModelControlsProps & {
+  showEffort?: boolean;
+  initialDefaultsPending?: boolean;
+};
+
+function createChatModelControls(props: ModelControlsViewProps): Accessor<{
   model: ChatModelPickerParams;
   effort: ChatEffortPickerParams;
+  showEffort: boolean;
 }> {
   const catalogEntries = createMemo(() => props.modelCatalog);
   const catalogIndex = createMemo(() => prepareChatModelCatalog(catalogEntries()));
   const selectCatalog = createMemo(() => prepareChatModelSelectCatalog(catalogEntries()));
-  // Spread props change with the whole frame; only model facts rebuild the choices.
   const selectionInputs = createMemo(
     () => {
       const state = props.modelCatalogState;
@@ -91,16 +84,16 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
         state.retired === true,
         state.initialized,
         props.modelSelectionTarget,
-        props.modelAuthStatusResult,
-        props.accountSelection,
         props.agentDefaultModel,
         overrides,
         props.sessionKey,
         props.modelSwitching,
         props.selectedAgentRuntime,
         props.modelSelectionLocked,
+        props.sessionRowCurrent,
         session?.model,
         session?.modelProvider,
+        session?.modelDisplayName,
         session?.modelOverrideSource,
         session?.runtimeSelectionLocked,
         session?.contextTokens,
@@ -109,39 +102,32 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
         defaults?.model,
         defaults?.modelProvider,
         defaults?.agentRuntime?.id,
-        // Retained policy/override objects may change without replacement.
         state.modelSelectionPolicy?.restricted,
         state.modelSelectionPolicy?.defaultModel,
         overrides?.[props.sessionKey],
         overrides !== undefined && Object.hasOwn(overrides, props.sessionKey),
-        // Unrelated lazy catalogs must not rebuild every model choice.
         t("chat.modelControls.defaultWithModel"),
         t("chat.selectors.lockedSessionModel"),
-        t("chat.modelControls.api"),
-        t("chat.modelControls.subscription"),
-        t("chat.modelControls.nativeLogin"),
-        t("modelSetup.candidates.signInNeeded"),
       ] as const;
     },
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
   const selection = createMemo(() => {
-    // selectionInputs tracks the copy used here and by the plain auth helper.
     const [
       policy,
       retired,
       initialized,
       modelSelectionTarget,
-      modelAuthStatusResult,
-      accountSelection,
       agentDefaultModel,
       modelOverrides,
       sessionKey,
       modelSwitching,
       selectedRuntimeOverride,
       modelSelectionLocked,
+      sessionRowCurrent,
       sessionModel,
       sessionProvider,
+      sessionModelDisplayName,
       sessionOverrideSource,
       sessionRuntimeLocked,
       sessionContextTokens,
@@ -156,50 +142,11 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
     const uninitialized = initialized === false;
     const catalogOwnsChoices = retired || uninitialized || policy?.restricted === true;
     const selectionScopeLabel = MODEL_SELECTION_SCOPE_LABELS.get(modelSelectionTarget ?? "");
-    const providerAuth = new Map<string, ModelProviderAuthLabel>();
-    const headingKey = (id: string) => {
-      const provider = normalizeChatModelProviderId(id);
-      // Usage aliases are not billing identities: Claude CLI's native account
-      // and the direct Anthropic API connection own separate picker headings.
-      return provider === "claude-cli"
-        ? provider
-        : normalizeChatModelProviderGroupId(canonicalModelAuthProviderId(provider));
-    };
-    // Alias records (e.g. google and google-gemini-cli) share one heading, so merge
-    // them under that key first; iterating raw records let the later one overwrite it.
-    for (const provider of listEffectiveModelAuthProviders(
-      modelAuthStatusResult?.providers ?? [],
-      headingKey,
-    )) {
-      const selectedId =
-        accountSelection?.kind === "automatic" ? undefined : accountSelection?.authProfileId;
-      const selectedProfile =
-        selectedId && provider.provider === "claude-cli"
-          ? modelAuthStatusResult?.providers
-              .filter((record) => canonicalModelAuthProviderId(record.provider) === "anthropic")
-              .flatMap((record) => record.profiles)
-              .find((profile) => profile.profileId === selectedId)
-          : undefined;
-      const auth = describeModelProviderAuth(
-        selectedProfile ? { ...provider, profiles: [selectedProfile] } : provider,
-        { authProfileId: selectedId },
-      );
-      if (auth) {
-        providerAuth.set(headingKey(provider.provider), auth);
-        // A saved account can serve either runtime, but the direct API's
-        // automatic credential summary must not label native CLI login.
-        if (
-          provider.provider === "anthropic" &&
-          provider.profiles.some((profile) => profile.profileId === selectedId)
-        ) {
-          providerAuth.set("claude-cli", auth);
-        }
-      }
-    }
     const {
       currentOverride: rawCurrentOverride,
       defaultModel,
       defaultLabel,
+      brandedLabel,
       modelOverrideSource,
       options: selectOptions,
     } = resolveChatModelSelectState(
@@ -220,29 +167,45 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
       },
       selectCatalog(),
     );
-    const currentOverride =
-      !catalogOwnsChoices || (!retired && catalog.entry(rawCurrentOverride))
-        ? rawCurrentOverride
-        : "";
+    const { currentOverride, selectedEntry, selectedAgentRuntime } = resolveChatModelTarget({
+      current: retired ? "" : rawCurrentOverride,
+      fallback: defaultModel,
+      restricted: catalogOwnsChoices,
+      locked: modelSelectionLocked,
+      source: modelOverrideSource,
+      runtime: selectedRuntimeOverride ?? sessionRuntimeId,
+      runtimePinned: sessionRuntimePinned,
+      entry: (value) => catalog.entry(value),
+      catalog: modelCatalog,
+    });
     const runtimeSelectionLocked = sessionRuntimeLocked === true;
     const currentProviderHint = sessionProvider ?? "";
-    // This control owns the saved preference, not the model observed on a run.
-    // A running turn can report its old model (or fallback) after a new choice is saved.
-    const triggerModelValue = currentOverride;
     const defaultProviderHint = defaultsProvider ?? "";
     const defaultCatalogEntry = catalog.entry(defaultModel);
+    const sessionModelValue = resolvePreferredServerChatModelValue(
+      sessionModel,
+      sessionProvider,
+      modelCatalog,
+    );
+    const selectedValue = currentOverride || defaultModel;
+    const labelValue =
+      uninitialized && !retired && sessionRowCurrent ? rawCurrentOverride : selectedValue;
+    const rowLabel =
+      !selectedEntry && labelValue && labelValue === sessionModelValue
+        ? sessionModelDisplayName?.trim()
+        : undefined;
     const canonicalDefaultLabel = resolveChatModelPickerLabel(defaultCatalogEntry, defaultLabel);
     const pickerDefaultLabel =
       defaultModel && canonicalDefaultLabel !== defaultLabel
         ? translate("chat.modelControls.defaultWithModel", { model: canonicalDefaultLabel })
         : defaultLabel;
-    const normalizedDefaultModel = defaultModel.trim().toLowerCase();
+    const defaultCommit =
+      policy?.restricted && !currentOverride && sessionRuntimePinned ? defaultModel : "";
     const modelOptions: ChatModelPickerOption[] = selectOptions.flatMap((option) => {
       const catalogEntry = catalog.entry(option.value);
       const isDefault =
-        option.value.trim().toLowerCase() === normalizedDefaultModel ||
+        option.value === defaultModel ||
         (catalogEntry !== undefined && catalogEntry === defaultCatalogEntry);
-      // Anthropic route labels need the resolved runtime even when it was not explicitly pinned.
       const agentRuntime = catalogEntry?.agentRuntime;
       const agentRuntimeId =
         agentRuntime &&
@@ -255,16 +218,21 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
         ...(catalogEntry?.runtimeChoices?.length && !runtimeSelectionLocked
           ? { agentRuntime: agentRuntime?.id ?? null, agentRuntimeId: agentRuntime?.id }
           : {}),
-        commitValue: isDefault ? "" : option.value,
+        catalogBacked: true,
+        catalogName: catalogEntry?.name.trim(),
+        family: modelMakerIconHint(catalogEntry),
+        commitValue: isDefault ? defaultCommit : option.value,
         isDefault,
         value: option.value,
         label: resolveChatModelPickerLabel(catalogEntry, option.label),
         contextTokens: catalogEntry?.contextTokens,
         contextWindow: catalogEntry?.contextWindow,
+        supportsAudio: catalogEntry?.input?.includes("audio"),
         supportsTools: catalogEntry?.supportsTools,
         recommended: catalogEntry?.recommended,
         disabled: option.disabled,
         unavailableReason: option.disabled ? option.unavailableReason : undefined,
+        unavailableUntil: catalogEntry?.unavailableUntil,
         provider: catalog.provider(
           option.value,
           isDefault
@@ -281,8 +249,7 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
         pickerOption.agentRuntimeId = agentRuntimeId;
       }
       if (isDefault && sessionRuntimePinned && resolveModelRuntimeRoute(pickerOption.provider)) {
-        // Default clears the runtime pin; session-scoped metadata describes the route being left.
-        pickerOption.agentRuntimeId = undefined;
+        pickerOption.agentRuntimeId = defaultsRuntimeId?.trim() || undefined;
       }
       const options = [pickerOption];
       for (const choice of runtimeSelectionLocked ? [] : (catalogEntry?.runtimeChoices ?? [])) {
@@ -290,6 +257,10 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
           continue;
         }
         options.push({
+          catalogBacked: true,
+          catalogName: pickerOption.catalogName,
+          ...(pickerOption.presentation ? { presentation: pickerOption.presentation } : {}),
+          family: pickerOption.family,
           value: option.value,
           commitValue: option.value,
           isDefault: false,
@@ -300,21 +271,18 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
           agentRuntimeId: choice.agentRuntime.id,
           contextTokens: choice.contextTokens,
           contextWindow: choice.contextWindow,
+          supportsAudio: choice.input?.includes("audio"),
           supportsTools: choice.supportsTools,
           disabled: choice.available === false,
           unavailableReason: choice.unavailableReason,
+          unavailableUntil: choice.unavailableUntil,
           recommended: pickerOption.recommended,
         });
       }
       return options;
     });
-    // Only a pin recorded on the session row makes Default a reset target: New Session
-    // drafts have no row, and a local optimistic override is not yet a recorded pin.
     const sessionModelPinned =
       sessionOverrideSource === "user" || (!runtimeSelectionLocked && sessionRuntimePinned);
-    // That pin must stay clearable even when the configured default is absent from
-    // this catalog. Without it the row has no job (an agent-scoped catalog may
-    // legitimately omit the Gateway default), so nothing is synthesized.
     if (
       defaultModel &&
       (sessionModelPinned || policy?.restricted) &&
@@ -323,7 +291,7 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
       !modelOptions.some((option) => option.isDefault)
     ) {
       modelOptions.unshift({
-        commitValue: "",
+        commitValue: defaultCommit,
         isDefault: true,
         value: defaultModel,
         label: formatPickerModelLabel(pickerDefaultLabel),
@@ -342,6 +310,7 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
         commitValue: currentOverride,
         contextTokens: currentCatalogEntry?.contextTokens,
         contextWindow: currentCatalogEntry?.contextWindow,
+        supportsAudio: currentCatalogEntry?.input?.includes("audio"),
         supportsTools: currentCatalogEntry?.supportsTools,
         disabled: currentCatalogEntry?.available === false,
         unavailableReason:
@@ -352,18 +321,12 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
         value: currentOverride,
         label: resolveChatModelPickerLabel(
           currentCatalogEntry,
-          currentCatalogEntry?.name.trim() || currentOverride,
+          currentCatalogEntry?.name.trim() || rowLabel || currentOverride,
         ),
         provider: catalog.provider(currentOverride, currentProviderHint),
       });
     }
-    // A persisted pin can match a changed default; equality cannot establish inheritance.
-    const selectedAgentRuntime =
-      selectedRuntimeOverride ??
-      sessionRuntimeId ??
-      catalog.entry(currentOverride || defaultModel)?.agentRuntime?.id;
     const defaultRuntime = defaultCatalogEntry?.agentRuntime?.id ?? defaultsRuntimeId;
-    // A default model can still have a runtime pin; only the configured model/runtime pair inherits Default.
     const pickerValue =
       modelOverrideSource === null &&
       (!selectedAgentRuntime || selectedAgentRuntime === defaultRuntime)
@@ -372,11 +335,7 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
     const activeModelOption = modelOptions.find((option) =>
       isModelPickerOptionSelected(option, pickerValue, selectedAgentRuntime),
     );
-    const activeSessionModel = sessionModel
-      ? catalog.entry(
-          resolvePreferredServerChatModelValue(sessionModel, sessionProvider, modelCatalog),
-        )
-      : undefined;
+    const activeSessionModel = catalog.entry(sessionModelValue);
     const activeOptionModel = activeModelOption
       ? catalog.entry(activeModelOption.value)
       : undefined;
@@ -389,8 +348,6 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
       .toLowerCase();
     const activeRuntimeMatches =
       Boolean(activeSessionRuntime) && activeSessionRuntime === activeOptionRuntime;
-    // Missing or mismatched current-selection provenance cannot bind the cached
-    // session window. Even matching provenance is useful only after the switch settles.
     if (
       !modelSwitching &&
       activeModelOption &&
@@ -401,44 +358,41 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
     ) {
       activeModelOption.contextTokens = sessionContextTokens;
     }
-    // The preference label uses its selected runtime, not an executing fallback.
     const triggerRuntime = selectedAgentRuntime ?? defaultRuntime;
-    // A lock prevents model changes; the concrete selection still owns its label.
-    // Without a selection, neither the runtime nor the agent default identifies it.
-    const committedModelLabel =
-      modelSelectionLocked === true && !triggerModelValue
-        ? translate("chat.selectors.lockedSessionModel")
-        : resolveChatModelPickerLabel(
-            catalog.entry(triggerModelValue || defaultModel),
-            formatPickerModelLabel(
-              selectOptions.find((entry) => entry.value === triggerModelValue)?.label ??
-                (catalog.entry(triggerModelValue)?.name.trim() ||
-                  triggerModelValue ||
-                  defaultLabel),
-            ),
-            triggerModelValue || defaultModel ? triggerRuntime : null,
-          );
+    const hiddenLockedModel =
+      modelSelectionLocked === true && !currentOverride && !(uninitialized && rowLabel);
+    const committedModelLabel = hiddenLockedModel
+      ? translate("chat.selectors.lockedSessionModel")
+      : resolveChatModelPickerLabel(
+          selectedEntry,
+          formatPickerModelLabel(
+            selectOptions.find((entry) => entry.value === currentOverride)?.label ??
+              (currentCatalogEntry?.name.trim() || rowLabel || currentOverride || defaultLabel),
+          ),
+          currentOverride || defaultModel ? triggerRuntime : null,
+        );
     return {
-      catalog,
+      runtimeEntry: hiddenLockedModel
+        ? undefined
+        : resolveModelRuntimeEntry(selectedEntry, triggerRuntime),
       policy,
       retired,
       uninitialized,
       selectionScopeLabel,
-      providerAuth,
       currentOverride,
       defaultModel,
-      modelOverrideSource,
       modelOptions,
       activeModelOption,
       pickerValue,
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
-      triggerModelValue,
-      triggerRuntime,
+      triggerBrandedLabel:
+        brandedLabel && selectedEntry && (!modelSelectionLocked || currentOverride)
+          ? resolveChatModelPickerLabel(selectedEntry, brandedLabel, triggerRuntime)
+          : undefined,
     };
   });
-  // Capture fields so refreshed wrappers and unrelated frames do not rescan the catalog.
   const fastModeInputs = createMemo(
     () => {
       const target = props.fastModeTarget ?? props.selectedSession;
@@ -494,25 +448,33 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
   });
   return createMemo(() => {
     const {
-      catalog,
+      runtimeEntry,
       policy,
       retired,
       uninitialized,
       selectionScopeLabel,
-      providerAuth,
       currentOverride,
       defaultModel,
-      modelOverrideSource,
       modelOptions,
       activeModelOption,
       pickerValue,
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
-      triggerModelValue,
-      triggerRuntime,
+      triggerBrandedLabel,
     } = selection();
     const catalogState = props.modelCatalogState;
+    const setupRequired =
+      catalogState.hasSnapshot &&
+      catalogState.status === "ready" &&
+      !catalogState.pendingProviders?.length &&
+      !policy?.restricted &&
+      !(
+        props.selectedSession?.placement?.state === "active" &&
+        props.selectedSession.placement.inference === "worker"
+      ) &&
+      hasNoConnectedChatModel(props.modelCatalog, props.modelAuthStatusResult);
+    const modelSettingsPending = props.modelSwitching || props.modelSettingsPending;
     const thinking = resolveChatThinkingSelectState({
       catalog: props.modelCatalog,
       defaults: props.thinkingDefaults,
@@ -520,68 +482,60 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
       sessionKey: props.sessionKey,
       sessionsResult: props.sessionsResult,
     });
-    // Reasoning/fast state still describes the previous model until the refreshed
-    // session row lands. Lock both so stale levels cannot be committed mid-switch.
     const currentFastMode = resolvedFastMode();
     const presentedFastMode = props.fastModeDisplay
       ? { ...currentFastMode, ...props.fastModeDisplay }
       : currentFastMode;
-    const fastMode = props.modelSwitching
+    const fastMode = modelSettingsPending
       ? { ...presentedFastMode, disabled: true }
       : presentedFastMode;
-    const catalogLoadingWithoutSnapshot =
-      !catalogState.hasSnapshot && ["idle", "loading"].includes(catalogState.status);
-    // The session owns the selected model; its account-scoped catalog only owns
-    // picker availability. Refreshing that catalog must not hide a known selection.
-    const selectionKnown = Boolean(
-      currentOverride || (modelOverrideSource === null && defaultModel),
-    );
-    const catalogTriggerStatus = retired
-      ? resolveCatalogTriggerStatus(catalogState, 0, false)
-      : policy?.restricted && !currentOverride && !defaultModel
-        ? t(
-            modelOptions.length
-              ? "chat.modelControls.selectionRequired"
-              : "chat.modelControls.noPermittedModels",
-          )
-        : resolveCatalogTriggerStatus(catalogState, modelOptions.length, selectionKnown);
+    const catalogTriggerStatus =
+      catalogState.status === "ready" &&
+      catalogState.pendingProviders?.length &&
+      modelOptions.length === 0
+        ? undefined
+        : retired
+          ? resolveCatalogTriggerStatus(catalogState, 0)
+          : policy?.restricted && !currentOverride && !defaultModel
+            ? t(
+                modelOptions.length
+                  ? "chat.modelControls.selectionRequired"
+                  : "chat.modelControls.noPermittedModels",
+              )
+            : resolveCatalogTriggerStatus(catalogState, modelOptions.length);
     const hasResolvableModel =
       catalogState.hasSnapshot &&
-      (catalogState.status === "ready" ||
-        catalogState.status === "error" ||
-        catalogState.status === "loading" ||
-        catalogState.status === "offline") &&
+      catalogState.status !== "idle" &&
       activeModelOption?.disabled !== true &&
       modelOptions.some((option) => !option.disabled);
+    const showPendingSessionEffort =
+      !catalogState.hasSnapshot &&
+      !retired &&
+      (catalogState.status === "loading" || catalogState.status === "idle") &&
+      props.sessionRowCurrent &&
+      !modelSettingsPending &&
+      props.selectedSession?.thinkingLevels?.length &&
+      (thinking.selection.kind === "anchored" || thinking.options[0]?.value === "");
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
-    const commonDisabled = modelControlsDisabled || props.loading;
+    const commonDisabled = modelControlsDisabled || modelSettingsPending || props.loading;
     const effortMutationDisabled = Boolean(props.effortMutationDisabledReason);
-    // Loading owns the menu contents, not the trigger. Keeping the trigger
-    // interactive lets the first gesture open the picker and observe that state.
     const modelDisabled = modelControlsDisabled || Boolean(props.modelMutationDisabledReason);
+    const thinkingSelectable =
+      thinking.options.some((option) => option.value !== "") ||
+      thinking.selection.source === "override";
     const thinkingDisabled =
-      commonDisabled ||
-      effortMutationDisabled ||
-      !catalogState.hasSnapshot ||
-      (thinking.options.length === 0 && thinking.selection.source === "default");
-    // One owner supplies the whole tuple: mixing an override session's fields with
-    // the defaults row can render the default model's options for a session whose
-    // model declares none, then patch an invalid option id.
+      commonDisabled || effortMutationDisabled || !catalogState.hasSnapshot || !thinkingSelectable;
     const contextWindowOwner =
       props.contextWindowTarget ?? props.selectedSession ?? props.sessionsResult?.defaults;
     const contextWindows = contextWindowOwner?.contextWindows ?? [];
     const selectedContextWindow =
       contextWindowOwner?.contextWindow ?? contextWindowOwner?.contextWindowDefault ?? "";
     const defaultContextWindow = contextWindowOwner?.contextWindowDefault;
-    const accessProgramModel = resolveModelRuntimeEntry(
-      catalog.entry(currentOverride || defaultModel),
-      triggerRuntime,
-    );
     const effectiveAccessProgram =
-      !retired && !uninitialized && !props.modelSwitching
-        ? accessProgramModel?.cyberAccessProgramDefault
+      !retired && !uninitialized && !modelSettingsPending
+        ? runtimeEntry?.cyberAccessProgramDefault
         : undefined;
     const accessPrograms =
       props.connected &&
@@ -589,27 +543,33 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
       catalogState.status === "ready" &&
       !retired &&
       !uninitialized &&
-      !props.modelSwitching
-        ? accessProgramModel?.availableAccessPrograms?.cyber
+      !modelSettingsPending
+        ? runtimeEntry?.availableAccessPrograms?.cyber
         : undefined;
-    const hasAccessSelection =
-      props.requestedAccessProgram !== undefined || effectiveAccessProgram !== undefined;
-    const showAccessProgram =
-      Boolean(props.onAccessProgramSelect) &&
-      (hasAccessSelection || accessPrograms?.some((program) => program !== "standard"));
+    const daybreak = resolveDaybreakAccessProgram(
+      accessPrograms,
+      props.requestedAccessProgram ?? effectiveAccessProgram,
+    );
+    const showAccessProgram = Boolean(props.onAccessProgramSelect) && daybreak.visible;
     const accessProgramDisabled =
       commonDisabled || !hasResolvableModel || Boolean(props.accessProgramMutationDisabledReason);
     const effortDisabled =
       commonDisabled ||
-      (!(showAccessProgram && hasAccessSelection) &&
-        (!hasResolvableModel ||
-          ((effortMutationDisabled || (thinking.options.length === 0 && fastMode.disabled)) &&
-            (!showAccessProgram || accessProgramDisabled))));
-    // Keep the effort control mounted but hidden until its catalog resolves.
-    const reserveEffortPicker = !hasResolvableModel && !(showAccessProgram && hasAccessSelection);
+      !hasResolvableModel ||
+      ((effortMutationDisabled || (!thinkingSelectable && fastMode.disabled)) &&
+        (!showAccessProgram || accessProgramDisabled));
+    const confirmedEmptyCatalog =
+      catalogState.hasSnapshot &&
+      modelOptions.length === 0 &&
+      !catalogState.pendingProviders?.length;
     return {
+      showEffort: !setupRequired && !confirmedEmptyCatalog,
       model: {
-        providerAuth: props.modelAuthStatusResult ? providerAuth : undefined,
+        modelAuthStatusResult: props.modelAuthStatusResult,
+        authProfileId:
+          props.accountSelection?.kind === "automatic"
+            ? undefined
+            : props.accountSelection?.authProfileId,
         accountSection: props.renderAccountSection?.(currentOverride || defaultModel),
         contextWindow:
           contextWindows.length > 1
@@ -635,17 +595,29 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
           : selectionScopeLabel
             ? t(selectionScopeLabel)
             : undefined,
-        modelOptions,
+        modelOptions:
+          setupRequired && !sessionModelPinned
+            ? modelOptions.filter((option) => !option.isDefault || option.unavailableReason)
+            : modelOptions,
         targetGroups: props.modelPickerTargetGroups,
         selectedModelValue: pickerValue,
         selectedAgentRuntime,
         sessionModelPinned,
         sessionKey: props.sessionKey,
-        triggerModelLabel: formatPickerModelLabel(committedModelLabel),
-        triggerModelValue: triggerModelValue || undefined,
-        triggerStatusLabel: props.modelSelectionLocked ? undefined : catalogTriggerStatus,
-        triggerLoading:
-          !props.modelSelectionLocked && catalogLoadingWithoutSnapshot && !selectionKnown,
+        triggerModelLabel:
+          props.initialDefaultsPending &&
+          !currentOverride &&
+          !defaultModel &&
+          !props.modelSelectionLocked
+            ? ""
+            : formatPickerModelLabel(committedModelLabel),
+        triggerBrandedLabel,
+        triggerModelValue: currentOverride || undefined,
+        triggerStatusLabel: props.modelSelectionLocked
+          ? undefined
+          : setupRequired
+            ? t("modelSetup.required.action")
+            : catalogTriggerStatus,
         onModelSetup:
           policy?.restricted || retired || uninitialized ? undefined : props.onModelSetup,
         onProviderSettings:
@@ -661,10 +633,7 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
         accessProgram:
           showAccessProgram && props.onAccessProgramSelect
             ? {
-                requested: props.requestedAccessProgram,
-                previous: props.daybreakAccessProgram,
-                effectiveAccessProgram,
-                programs: accessPrograms,
+                daybreak,
                 disabled: accessProgramDisabled,
                 sessionKey: props.sessionKey,
                 onSelect: props.onAccessProgramSelect,
@@ -683,18 +652,25 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
           props.onFastModeSelect?.(next, targetSessionKey),
         onThinkingSelect: async (next, targetSessionKey) =>
           props.onThinkingSelect?.(next, targetSessionKey),
-        reserved: reserveEffortPicker,
+        reserved: !hasResolvableModel && !showPendingSessionEffort,
       },
     };
   });
 }
 
-export function ChatModelControls(props: ChatModelControlsProps) {
+export function ChatModelControls(props: ModelControlsViewProps) {
   const controls = createChatModelControls(props);
   return (
-    <div class="chat-controls__session chat-controls__model chat-controls__model-settings">
+    <div
+      class="chat-controls__session chat-controls__model chat-controls__model-settings"
+      data-model-pending={
+        !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
+      }
+    >
       <ChatModelPicker {...controls().model} />
-      <ChatEffortPicker {...controls().effort} />
+      {props.showEffort !== false && controls().showEffort ? (
+        <ChatEffortPicker {...controls().effort} />
+      ) : undefined}
     </div>
   );
 }

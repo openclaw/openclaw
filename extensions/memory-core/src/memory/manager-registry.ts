@@ -1,4 +1,3 @@
-// Memory Core plugin module owns manager cache and close serialization.
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
@@ -67,7 +66,6 @@ export type MemoryEmbeddingProbeCacheEntry = {
   result: MemoryEmbeddingProbeResult;
   adapters: readonly MemoryEmbeddingProviderAdapter[];
   checkedAtMs: number;
-  /** Compared against `performance.now()` so wall-clock steps cannot extend it. */
   expireAtMs: number;
 };
 
@@ -122,7 +120,6 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
     if (owner.retiring || this.reload?.retireRuntime || this.reload?.adapters.has(adapter)) {
       throw new MemoryManagerReloadError();
     }
-    // Remember attempted adapters, including a primary that fell back.
     owner.adapters.add(adapter);
     return await create();
   }
@@ -133,32 +130,26 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
   }
 
   private prepareManagersForReload(reload: MemoryReloadState) {
-    // A probe can outlive its transient manager, but never the adapter that produced it.
     for (const [key, entry] of this.embeddingProbeCache) {
       if (reload.retireRuntime || entry.adapters.some((adapter) => reload.adapters.has(adapter))) {
         this.embeddingProbeCache.delete(key);
       }
     }
     return async () => {
-      // Overlapping reloads join the manager's existing close; retirement alone
-      // does not mean its cleanup has completed.
       const selected = [...this.managers].filter(
         ([manager, owner]) =>
           owner.retiring ||
           reload.retireRuntime ||
+          (reload.adapters.size > 0 && owner.adapters.size === 0) ||
           this.getProbeOwners(manager).some((adapter) => reload.adapters.has(adapter)),
       );
       for (const [manager, owner] of selected) {
         owner.retiring = true;
-        // Release reuse before cleanup can yield. Keep the retiring owner to
-        // decline late provider creation.
         if (this.cache.get(owner.key) === manager) {
           this.cache.delete(owner.key);
         }
         this.embeddingProbeCache.delete(owner.key);
       }
-      // Capture construction tails with this retirement; a timeout followed by
-      // resume must not make this old drain select newly acquired managers.
       const results = await Promise.allSettled([
         ...(reload.retireRuntime ? this.scopeOperations.values() : []),
         ...selected.map(([manager, owner]) => this.closeEntry(owner.key, manager)),
@@ -173,8 +164,6 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
     params: { agentId: string; purpose: MemoryIndexManagerPurpose },
     callbacks: MemoryManagerRegistryCallbacks<T>,
   ): Promise<T | null> {
-    // A detached search handoff may race global teardown. Decline late
-    // maintenance acquisition so closing the default manager cannot wait on itself.
     if (params.purpose === "maintenance" && (this.reload?.retireRuntime || this.closePromise)) {
       return null;
     }
@@ -200,7 +189,6 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
         purpose: params.purpose,
         ...(cachedManager && prepared.reuse(cachedManager) ? { exceptKey: prepared.key } : {}),
       });
-      // The scope queue already serializes creation and replacement for this agent.
       const existing = this.cache.get(prepared.key);
       if (existing) {
         return existing;
@@ -254,7 +242,6 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
     if (scopedOperations.length > 0) {
       await Promise.allSettled(scopedOperations);
     }
-    // Withdrawn retirement owners still need explicit retry; live transient managers remain caller-owned.
     await this.closeEntries(
       [...this.managers]
         .filter(([manager, owner]) => owner.retiring || this.cache.get(owner.key) === manager)
@@ -283,18 +270,17 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
   }
 
   private async closeEntries(entries: Array<[string, T]>, agentId?: string): Promise<void> {
-    let firstError: unknown;
-    for (const [key, manager] of entries) {
-      try {
-        await this.closeEntry(key, manager);
-      } catch (err) {
-        firstError ??= err;
-        const scope = agentId ? ` for agent ${agentId}` : "";
-        log.warn(`failed to close memory index manager${scope}: ${String(err)}`);
-      }
-    }
-    if (firstError !== undefined) {
-      throw toErrorObject(firstError, "Failed to close memory index manager");
+    const reportFailure = (error: unknown): never => {
+      const scope = agentId ? ` for agent ${agentId}` : "";
+      log.warn(`failed to close memory index manager${scope}: ${String(error)}`);
+      throw error;
+    };
+    const results = await Promise.allSettled(
+      entries.map(([key, manager]) => this.closeEntry(key, manager).catch(reportFailure)),
+    );
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) {
+      throw toErrorObject(failure.reason, "Failed to close memory index manager");
     }
   }
 }

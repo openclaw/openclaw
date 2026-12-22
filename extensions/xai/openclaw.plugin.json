@@ -4,6 +4,9 @@
   "description": "xAI provider for Grok models, Grok web and X search, code execution, speech, and media generation.",
   "categories": ["models"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
+  "configContracts": {
+    "compatibilityMigrationPaths": ["tools.web.x_search"]
+  },
   "doctorContract": {
     "configRepair": true
   },
@@ -12,6 +15,9 @@
   },
   "enabledByDefault": true,
   "providers": ["xai"],
+  "providerNames": {
+    "xai": "xAI"
+  },
   "providerAuthAliases": {
     "x-ai": "xai"
   },
@@ -212,23 +218,12 @@
       "credentialOnly": true,
       "channelLogin": {},
       "choiceLabel": "xAI OAuth",
-      "choiceHint": "Remote-friendly browser sign-in without a localhost callback",
+      "choiceHint": "Device-code sign-in; works over SSH and on remote hosts",
+      "deprecatedChoiceIds": ["xai-device-code"],
       "groupId": "xai",
       "groupLabel": "xAI (Grok)",
       "groupHint": "API key or OAuth",
       "onboardingFeatured": true
-    },
-    {
-      "provider": "xai",
-      "method": "device-code",
-      "choiceId": "xai-device-code",
-      "appGuidedAuth": "device-code",
-      "choiceLabel": "xAI device code",
-      "choiceHint": "Compatibility alias for xAI OAuth device-code sign-in",
-      "assistantVisibility": "manual-only",
-      "groupId": "xai",
-      "groupLabel": "xAI (Grok)",
-      "groupHint": "API key or OAuth"
     }
   ],
   "uiHints": {
