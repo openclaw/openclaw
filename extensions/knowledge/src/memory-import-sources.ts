@@ -296,13 +296,15 @@ export const memoryNoteExtraction = {
       return { noDurableFacts: value.noDurableFacts.trim().slice(0, 500) };
     }
     const batches: MemoryImportLearning[] = [];
+    let incomplete = false;
     for (const item of items) {
       if (!isRecord(item) || !Check(RememberItem.properties.kind, item.kind)) {
         throw new Error("Invalid memory claim.");
       }
       const excerpt = typeof item.excerpt === "string" ? item.excerpt.trim() : "";
       if (!source.includes(excerpt) || !Check(RememberItem.properties.text, excerpt)) {
-        throw new Error("Couldn’t verify the source of the suggested facts.");
+        incomplete = true;
+        continue;
       }
       const claim: MemoryImportLearning["items"][number] = { kind: item.kind, text: excerpt };
       for (const field of dateFields) {
@@ -375,10 +377,10 @@ export const memoryNoteExtraction = {
       }
       batch.items.push(claim);
     }
-    if (!batches.length) {
+    if (!batches.length && !incomplete) {
       throw new Error("Couldn’t extract facts from this note.");
     }
-    return batches;
+    return { batches, incomplete };
   },
 };
 

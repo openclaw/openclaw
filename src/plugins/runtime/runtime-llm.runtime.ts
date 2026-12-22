@@ -422,6 +422,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
                     model: current.model,
                     auth: current.auth,
                     cfg,
+                    agentId,
                     context,
                     options: {
                       maxTokens: asFiniteNumber(params.maxTokens),
