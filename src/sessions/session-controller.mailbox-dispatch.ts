@@ -103,21 +103,39 @@ function selectNextInTurnOrder(
   mailbox: SessionControllerMailbox,
   eligible: readonly SessionControllerInput[],
 ): SessionControllerInput | undefined {
+  // Only an input that can start now may pass; a held one must not stop the inputs before it.
+  const canStart = (input?: SessionControllerInput) =>
+    input?.phase === "waiting" &&
+    !input.injection &&
+    !input.withdrawalHolds &&
+    (input.ready ||
+      input.task ||
+      (input.source && input.payload !== "unbound" && mailbox.dispatchEnabled && mailbox.dispatch));
   const head = eligible[0];
   const other = eligible.find((input) => !input.fromPerson);
   let index = eligible.findIndex((input) => input.fromPerson);
   const person = eligible[index];
-  const mayPass = !mailbox.claim && head?.phase === "waiting" && person?.phase === "waiting";
-  if (!mayPass || !other || person.injection) {
+  if (head?.phase !== "waiting" || !other || !person || !canStart(person)) {
     return head;
   }
-  if (mailbox.personStreak >= 5 && other.phase === "waiting") {
+  if (mailbox.personStreak >= 5 && canStart(other)) {
     return other;
   }
-  // A collected turn still starts with the messages queued directly before this one.
-  const collects = (input?: SessionControllerInput) =>
-    input?.source && input.policy.mode === "collect";
-  while (collects(person) && collects(eligible[index - 1])) {
+  // A collected turn still starts with the messages before this one that share its turn.
+  const collectKey = (input?: SessionControllerInput) =>
+    input?.source &&
+    input.policy.mode === "collect" &&
+    !input.ready &&
+    !input.task &&
+    canStart(input) &&
+    !requiresIndividualCollectDrain(input.source)
+      ? resolveFollowupDeliveryStorageKey(input.source)
+      : undefined;
+  const key = collectKey(person);
+  if (!key) {
+    return person;
+  }
+  while (collectKey(eligible[index - 1]) === key) {
     index--;
   }
   return eligible[index];

@@ -290,8 +290,9 @@ describe("controller mailbox scheduling", () => {
       names.forEach(add);
       expect(order).toEqual([]);
       active.complete();
-      for (let settled = 0; settled < pending.length; settled++) {
-        await pending[settled];
+      // The list grows while tasks add more, and the loop follows it.
+      for (const settled of pending) {
+        await settled;
       }
       return order;
     }
@@ -324,6 +325,44 @@ describe("controller mailbox scheduling", () => {
         "result 2",
         ...people(11, 12),
       ]);
+    });
+
+    function queueTask(order: string[], name: string) {
+      const input = reserveSource();
+      input.fromPerson = name === "person";
+      const claimed = claimSessionControllerTask(input, () => order.push(name));
+      const done = claimed.then(async (claim) => {
+        retireSessionControllerInput(input);
+        await releaseClaim(claim);
+      });
+      return { input, done };
+    }
+
+    it("runs the older result while a person's message is on hold", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      const person = queueTask(order, "person");
+      const release = holdSessionControllerSourceWithdrawal(person.input);
+      active.complete();
+      await result.done;
+      expect(order).toEqual(["result"]);
+      release();
+      await person.done;
+      expect(order).toEqual(["result", "person"]);
+    });
+
+    it("picks a person's message after a stuck turn is retired", async () => {
+      const stuck = reserveSource();
+      const mailboxClaim = await claimSessionControllerTask(stuck, () => {});
+      const operation = activeOperation("stuck-turn", { mailboxClaim });
+      operation.registerTerminalProducerFence(async () => true);
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      const person = queueTask(order, "person");
+      expect(await operation.retireAdmissionAfterFencing()).toBe(true);
+      await Promise.all([person.done, result.done]);
+      expect(order).toEqual(["person", "result"]);
     });
 
     it("counts only the messages that something else waited behind", async () => {

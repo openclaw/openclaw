@@ -24,6 +24,10 @@ them.
 - `collect`: combine compatible queued messages into one turn after the debounce window. Messages must share routing, permissions, and execution settings. Messages from Discord, Telegram, and other channels with durable intake stay separate turns, so `collect` acts like `followup` there.
 - `interrupt`: abort the active run, then run the newest message. A Gateway restart does not resume the aborted run.
 
+When a turn ends, waiting messages from people run before background results, such as
+subagent and command output. They keep the order they were sent in. After five messages
+from people in a row, the oldest waiting result gets a turn.
+
 Slack DMs default to `followup`, so a second message gets its own turn. Slack's
 [inbound debounce](/concepts/messages#inbound-debouncing) can still combine messages
 before they reach the queue.
@@ -93,7 +97,8 @@ the channel plugin's default, then 500 ms. `cap` and `drop` have no per-channel 
 
 `/followup <message>` runs one message as a new turn without changing the queue
 mode. It waits behind active and queued work, stays out of collect batches, and does
-not answer a pending question. In an idle session it starts at once.
+not answer a pending question. It does not move ahead of waiting background results.
+In an idle session it starts at once.
 
 You get an acknowledgment when the message is queued. If it was refused, for
 example because `drop: "new"` hit the cap, the reply says that it was not queued.

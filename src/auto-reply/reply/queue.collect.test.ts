@@ -498,6 +498,27 @@ describe("followup queue collect routing", () => {
     expect(q.calls[0]?.prompt).toMatch(/result one[^]*from a person[^]*result two/);
   });
 
+  it.each([
+    ["need their own turn", () => ({ disableCollectBatching: true })],
+    ["go somewhere else", (n: number) => ({ originatingTo: `channel:${n}` })],
+  ] as const)("runs a person's message before results that %s", async (_name, overrides) => {
+    const q = createQueueCase({}, 4);
+    for (const n of [1, 2, 3]) {
+      q.add({
+        ...createRun({ prompt: `result ${n}`, originatingChannel: "slack" }),
+        ...overrides(n),
+      });
+    }
+    q.enqueue({ prompt: "from a person", originatingChannel: "slack", originatingTo: "channel:A" });
+    getExistingFollowupQueue(q.key)!.entries[3]!.fromPerson = true;
+
+    await q.drain();
+    expect(q.calls).toHaveLength(4);
+    for (const [index, text] of ["from a person", "result 1", "result 2", "result 3"].entries()) {
+      expect(q.calls[index]?.prompt).toContain(text);
+    }
+  });
+
   it("collects when channel+destination match", async () => {
     const q = createQueueCase();
     const { calls } = q;
