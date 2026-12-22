@@ -1,23 +1,29 @@
-import { getRuntimeConfig } from "../../config/config.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  LEGACY_IMPLICIT_AGENT_ID,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
+import { hasAgentRosterProperty } from "../agent-scope-config.js";
 import type { RunCliAgentParams } from "./types.js";
-export function resolveCliPrepareInput(inputParams: RunCliAgentParams) {
-  let params = inputParams.config ? inputParams : { ...inputParams, config: getRuntimeConfig() };
-  if (params.sessionManager) {
-    // Caller-owned memory is authoritative even when empty. Correlation and native
-    // bindings survive; borrowed durable paths, writers, and turn leases do not.
-    params = {
-      ...params,
-      sessionFile: `in-memory:${params.sessionManager.getSessionId()}`,
-      sessionTarget: undefined,
-      storePath: undefined,
-      expectedLifecycleRevision: undefined,
-      expectedWriterRunId: undefined,
-      userTurnTranscriptRecorder: undefined,
-      persistAssistantTranscript: undefined,
-      prepareAssistantTranscriptMessage: undefined,
-      contextEngineLogicalTurnLease: undefined,
-      onContextEngineTurnCandidate: undefined,
-    };
-  }
-  return params;
+
+export function resolveCliWorkspaceInput(params: RunCliAgentParams, runConfig: OpenClawConfig) {
+  const sessionOwner = normalizeAgentId(
+    parseAgentSessionKey(params.sessionKey)?.agentId ||
+      params.agentId?.trim() ||
+      LEGACY_IMPLICIT_AGENT_ID,
+  );
+  // Direct CLI-runner callers predate roster-aware ownership. Adapt that SDK
+  // input only for strict workspace admission; keep the original config object
+  // for backend hooks, sandboxing, and context-engine identity contracts.
+  const workspaceConfig = hasAgentRosterProperty(runConfig)
+    ? runConfig
+    : ({
+        ...runConfig,
+        agents: {
+          ...runConfig.agents,
+          entries: { [sessionOwner]: {} },
+        },
+      } satisfies OpenClawConfig);
+  return { sessionOwner, workspaceConfig };
 }

@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   assertContextEngineHostSupport,
   buildGenericCliContextEngineHostSupport,
@@ -28,15 +28,10 @@ import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend
 import type { CliBackendPromptContext } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
-import {
-  LEGACY_IMPLICIT_AGENT_ID,
-  isSubagentSessionKey,
-  normalizeAgentId,
-  parseAgentSessionKey,
-} from "../../routing/session-key.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
-import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
+import { resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { hasUsableOAuthCredential } from "../auth-profiles/credential-state.js";
@@ -138,7 +133,7 @@ import {
   type RunCliAgentPrepareParams,
 } from "./prepare-execution.types.js";
 import { prepareCliTurnHookContext, runCliAuthorizedPromptBuild } from "./prepare-hook-context.js";
-import { resolveCliPrepareInput } from "./prepare-input.js";
+import { resolveCliWorkspaceInput } from "./prepare-input.js";
 import * as mcp from "./prepare-mcp.js";
 import { runWithCliPreparationSource } from "./prepare-source.js";
 import {
@@ -185,25 +180,26 @@ export async function prepareCliRunContext(
 async function prepareCliRunContextWithinReadFence(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
-  let params = resolveCliPrepareInput(inputParams);
+  let params = inputParams.config ? inputParams : { ...inputParams, config: getRuntimeConfig() };
+  if (params.sessionManager) {
+    // Caller-owned memory is authoritative even when empty. Correlation and native
+    // bindings survive; borrowed durable paths, writers, and turn leases do not.
+    params = {
+      ...params,
+      sessionFile: `in-memory:${params.sessionManager.getSessionId()}`,
+      sessionTarget: undefined,
+      storePath: undefined,
+      expectedLifecycleRevision: undefined,
+      expectedWriterRunId: undefined,
+      userTurnTranscriptRecorder: undefined,
+      persistAssistantTranscript: undefined,
+      prepareAssistantTranscriptMessage: undefined,
+      contextEngineLogicalTurnLease: undefined,
+      onContextEngineTurnCandidate: undefined,
+    };
+  }
   const runConfig = params.config!;
-  const sessionOwner = normalizeAgentId(
-    parseAgentSessionKey(params.sessionKey)?.agentId ||
-      params.agentId?.trim() ||
-      LEGACY_IMPLICIT_AGENT_ID,
-  );
-  // Direct CLI-runner callers predate roster-aware ownership. Adapt that SDK
-  // input only for strict workspace admission; keep the original config object
-  // for backend hooks, sandboxing, and context-engine identity contracts.
-  const workspaceConfig = hasAgentRosterProperty(runConfig)
-    ? runConfig
-    : ({
-        ...runConfig,
-        agents: {
-          ...runConfig.agents,
-          entries: { [sessionOwner]: {} },
-        },
-      } satisfies OpenClawConfig);
+  const { sessionOwner, workspaceConfig } = resolveCliWorkspaceInput(params, runConfig);
   const { started, startedMonotonicMs } = captureCliRunStartTime();
   // Recovery retry budgets measure elapsed time; keep a monotonic anchor so a
   // wall-clock correction cannot shorten or extend an operator-configured timeout.
