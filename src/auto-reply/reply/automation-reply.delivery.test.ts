@@ -116,4 +116,44 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
 
     expect((await prepare(lane, context)).map((payload) => payload.text)).toEqual(row.expected);
   });
+
+  it("omits synthetic session-event occurrence ids from implicit reply targets while keeping explicit reply tags", async () => {
+    const followupRun = createMockFollowupRun({
+      originatingChannel: "imessage",
+      originatingTo: "chat_id:123",
+      originatingReplyToMode: "all",
+      messageId: "wake-occurrence-1",
+      messageIdChannel: "imessage",
+      run: {
+        messageProvider: "imessage",
+        inputProvenance: { kind: "internal_system", sourceTool: "cron" },
+      },
+    });
+    const { replyOperation } = createMockReplyOperation();
+    const context = createTestFinalizationContext(followupRun, replyOperation);
+    context.replyToChannel = "imessage";
+    context.replyToMode = "all";
+    context.sessionCtx = {
+      Provider: "imessage",
+      Surface: "imessage",
+      OriginatingChannel: "imessage",
+      OriginatingTo: "chat_id:123",
+      ReplyToMode: "all",
+      InternalTurnSource: "event",
+      InputProvenance: { kind: "internal_system", sourceTool: "cron" },
+      MessageSid: "wake-occurrence-1",
+    };
+    context.execution.result.payloads = [
+      { text: "The timer is done." },
+      { text: "[[reply_to:msg-guid-42]] Follow-up note." },
+    ];
+
+    const prepared = await prepare(lane, context);
+    expect(
+      prepared.map((payload) => ({ text: payload.text, replyToId: payload.replyToId })),
+    ).toEqual([
+      { text: "The timer is done.", replyToId: undefined },
+      { text: "Follow-up note.", replyToId: "msg-guid-42" },
+    ]);
+  });
 });
