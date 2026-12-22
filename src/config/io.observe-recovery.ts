@@ -3,7 +3,6 @@ import path from "node:path";
 import { replaceFileAtomic, replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
 import JSON5 from "json5";
 import { stateRootDirectoryMode } from "../infra/private-dir-mode.js";
-import { resolveFutureConfigActionBlock } from "./future-version-guard.js";
 import {
   enqueueConfigAuditRecord,
   captureConfigAuditAppender,
@@ -264,7 +263,7 @@ function* planSuspiciousConfigRead(
 ): ConfigRecoveryOperation<SuspiciousConfigRecoveryPlan | null> {
   const { deps, configPath, raw, parsed } = params;
   // External owners also own recovery; do not substitute backup bytes or create sidecars.
-  if (resolveIsConfigReadOnly(deps.env)) {
+  if (resolveIsConfigReadOnly(deps.env) || resolveGatewayMode(parsed)) {
     return null;
   }
   const rotatingBackupPath = `${configPath}.bak`;
@@ -367,19 +366,6 @@ function* planSuspiciousConfigRead(
     if (
       !prepared.ok ||
       (promotedFallback && collectPollutedSecretPlaceholders(prepared.candidate.parsed).length > 0)
-    ) {
-      continue;
-    }
-    // Preserve a configured rollback's restored config. If its gateway mode was
-    // lost, keep the candidate so startup can refuse an incompatible recovery.
-    if (
-      current.gatewayMode &&
-      prepared.candidate.config &&
-      resolveFutureConfigActionBlock({
-        action: "recover config",
-        config: prepared.candidate.config,
-        env: deps.env,
-      })
     ) {
       continue;
     }
