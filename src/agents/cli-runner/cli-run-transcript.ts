@@ -58,6 +58,7 @@ import { withSessionManagerWrite } from "../sessions/session-manager-write-admis
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
+import { createCliNativeReplyCallbacks } from "./cli-native-reply-callbacks.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
@@ -80,10 +81,7 @@ export function collectCliNativeReplies(runParams: RunCliAgentParams, modelId: s
   const replies = new Map<string, CliNativeReply>();
   return {
     replies,
-    callbacks: {
-      onNativeReply: (reply: CliNativeReply) => replies.set(reply.externalId, reply),
-      onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
-    },
+    callbacks: createCliNativeReplyCallbacks(replies),
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
         runParams,
@@ -214,6 +212,7 @@ export async function persistCliAssistantTranscript(params: {
   usage?: Usage;
   stopReason: StopReason;
   yielded?: true;
+  phase?: "commentary";
   /** The native Claude row this message mirrors; the history merge joins them by it. */
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
@@ -277,6 +276,7 @@ export async function persistCliAssistantTranscript(params: {
         interim: true,
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
+        phase: reply.phase,
       });
     }
   }
@@ -335,7 +335,21 @@ export async function persistCliAssistantTranscript(params: {
             provider: runParams.provider,
             id: params.modelId,
           },
-          content: [{ type: "text", text: params.text }],
+          content: [
+            {
+              type: "text",
+              text: params.text,
+              ...(params.phase && params.stopReason === "stop"
+                ? {
+                    textSignature: JSON.stringify({
+                      v: 1,
+                      id: idempotencyKey,
+                      phase: params.phase,
+                    }),
+                  }
+                : {}),
+            },
+          ],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,

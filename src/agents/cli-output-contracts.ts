@@ -32,6 +32,7 @@ export type CliTerminalInterruption = {
 
 /** A completed visible Claude text record; canonical history mirrors it by native identity. */
 export type CliNativeReply = {
+  phase?: "commentary";
   text: string;
   cliSessionId: string;
   externalId: string;
@@ -156,6 +157,7 @@ export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name
 export type CliNativeReplyCallbacks = {
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
+  onNativeReplyPhase?: (externalIds: readonly string[], phase: "commentary") => void;
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {

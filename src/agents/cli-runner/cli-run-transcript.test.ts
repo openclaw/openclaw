@@ -3,6 +3,7 @@ import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { projectChatDisplayMessagesWithState } from "../../gateway/chat-display-projection.js";
 import { sanitizeChatHistoryMessages } from "../../gateway/chat-display-projection.sanitize.js";
 import type { AssistantMessage } from "../../llm/types.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
@@ -17,10 +18,13 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import {
   buildCliAssistantTranscriptUsage,
+  collectCliNativeReplies,
   persistCliAssistantTranscript,
 } from "./cli-run-transcript.js";
 
@@ -207,3 +211,52 @@ it.each([
     ]);
   },
 );
+
+it("hides Claude CLI notes until commentary is shown", async () => {
+  const { runParams, target, persist } = await transcriptFixture("native-commentary");
+  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
+  const snapshot = (uuid: string, id: string, content: unknown[]) => ({
+    type: "assistant",
+    session_id: "native",
+    uuid,
+    message: { id, content, stop_reason: null },
+  });
+  parser.push(
+    joinJsonlFrames(
+      snapshot("note", "response-tool", [{ type: "text", text: "Reading the file." }]),
+      snapshot("tool", "response-tool", [
+        { type: "tool_use", id: "read-file", name: "Read", input: {} },
+      ]),
+      {
+        type: "user",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
+        },
+      },
+      snapshot("answer", "response-final", [{ type: "text", text: "Alpha." }]),
+      { type: "result", subtype: "success", result: "Alpha." },
+    ),
+  );
+  parser.finish();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected native output");
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await persist({
+      text: output.text,
+      nativeIdentity: { cliSessionId: "native", externalId: "answer" },
+      nativeReplies: collector.replies.values(),
+    });
+  }
+  const messages = await transcriptMessages(target);
+  const texts = (options: { includeCommentaryFallbacks?: boolean }) =>
+    projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
+      (message) => extractAssistantTranscriptSourceText(message),
+    );
+  expect(texts({})).toEqual(["Alpha."]);
+  expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", "Alpha."]);
+  expect(messages).toHaveLength(2);
+});

@@ -146,6 +146,52 @@ describe("Claude CLI assistant snapshots", () => {
     expect(parser.getOutput()?.text).toBe("Done.");
   });
 
+  it("keeps same-response server-tool commentary separate from the final answer", () => {
+    const commentary: string[] = [];
+    const tools: string[] = [];
+    const phases = new Map<string, string | undefined>();
+    const parser = createClaudeParser({
+      onCommentaryText: (text) => commentary.push(text),
+      onToolUseStart: (tool) => tools.push(tool.name),
+      onNativeReply: ({ externalId, phase }) => phases.set(externalId, phase),
+      onNativeReplyPhase: (ids, phase) => {
+        for (const id of ids) {
+          phases.set(id, phase);
+        }
+      },
+    });
+    const snapshot = (uuid: string, content: unknown[]) => ({
+      ...claudePartialSnapshot("msg", content),
+      session_id: "native",
+      uuid,
+    });
+
+    parser.push(
+      joinJsonlFrames(
+        snapshot("note", [{ type: "text", text: "Inspecting now." }]),
+        snapshot("tool", [
+          { type: "server_tool_use", id: "tool-1", name: "web_search", input: {} },
+        ]),
+        snapshot("tool-result", [
+          { type: "web_search_tool_result", tool_use_id: "tool-1", content: [] },
+        ]),
+        snapshot("answer", [{ type: "text", text: "Done." }]),
+        { type: "result", subtype: "success", result: "Done." },
+      ),
+    );
+    parser.finish();
+
+    expect(commentary).toEqual(["Inspecting now."]);
+    expect(tools).toEqual(["web_search"]);
+    expect(parser.getOutput()?.text).toBe("Done.");
+    expect(phases).toEqual(
+      new Map([
+        ["note", "commentary"],
+        ["answer", undefined],
+      ]),
+    );
+  });
+
   it("preserves tool-split snapshots when commentary is disabled", () => {
     const deltas: Array<{ text: string; delta: string }> = [];
     const parser = createClaudeParser({

@@ -233,6 +233,7 @@ export async function executeCliProcess(params: {
         },
         onNativeReplyRejected: params.options?.onNativeReplyRejected,
         onNativeReply: params.options?.onNativeReply,
+        onNativeReplyPhase: params.options?.onNativeReplyPhase,
         onUsage: params.diagnostics?.observeUsage,
         onAttributedSubagentProgress: (parentToolUseId) => {
           if (!params.events.isActiveForegroundAgentTool(parentToolUseId)) {

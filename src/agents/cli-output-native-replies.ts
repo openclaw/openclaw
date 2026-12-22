@@ -7,6 +7,7 @@ import {
   isClaudeStopHookNotification,
   isClaudeSubagentRecord,
   isClaudeSyntheticNoResponse,
+  isClaudeToolUseBlockType,
 } from "./cli-output-records.js";
 
 /**
@@ -53,6 +54,7 @@ export function createClaudeNativeReplies(
   let rejectedAt: number | undefined;
   let hookEligible = false;
   const ids = new Set<string>();
+  const responseIds: string[] = [];
   const startSegment = () => {
     hookEligible = false;
     ids.clear();
@@ -61,6 +63,7 @@ export function createClaudeNativeReplies(
   const start = (id: unknown) => {
     if (typeof id !== "string" || id !== messageId) {
       startSegment();
+      responseIds.length = 0;
       messageId = typeof id === "string" ? id : undefined;
     }
   };
@@ -110,12 +113,28 @@ export function createClaudeNativeReplies(
       } else {
         start(record.message.id);
       }
+      const { content } = record.message;
+      const blocks = Array.isArray(content) ? content.filter(isRecord) : [];
+      const toolUse = blocks.some((block) => isClaudeToolUseBlockType(block.type));
+      const endsAtTool = isClaudeToolUseBlockType(
+        blocks.findLast(
+          (block) => isClaudeToolUseBlockType(block.type) || (block.type === "text" && block.text),
+        )?.type,
+      );
+      if (toolUse && responseIds.length) {
+        callbacks.onNativeReplyPhase?.(responseIds.splice(0), "commentary");
+      }
       if (!sessionId || !externalId) {
         return false;
       }
       const reply = claudeNativeReply(record, sessionId, externalId);
       if (!reply) {
         return false;
+      }
+      if (endsAtTool) {
+        reply.phase = "commentary";
+      } else if (callbacks.onNativeReplyPhase) {
+        responseIds.push(externalId);
       }
       callbacks.onNativeReply?.(reply);
       if (callbacks.onNativeReplyRejected) {
