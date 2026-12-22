@@ -18,10 +18,12 @@ import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../process/supervisor/cancellatio
 import { shutdownProcessSupervisor } from "../../process/supervisor/index.js";
 import { settlesWithin } from "../../shared/settle-within.js";
 import { requestSettledExitWatchdog } from "../one-shot-exit.js";
+import { armGatewayShutdownHardExitWatchdog } from "./run-loop-exit.js";
 import type { GatewayShutdownFailure } from "./run-loop-request.js";
 import type { ShutdownHardExitWatchdog } from "./shutdown-hard-exit.js";
 
 const SETTLED_EXIT_WATCHDOG_MS = 1_000;
+const CUSTODY_RELEASED_EXIT_MS = 15_000;
 
 async function flushGatewayLogsBeforeExit(
   logger: { warn: (message: string) => void },
@@ -59,10 +61,20 @@ export function createGatewayRunCleanup(
   let cleanupFailed = false;
   let processResourcesDrained = false;
   let resourcesRetained = false;
+  // Overrun steps count until they settle; retention errors never do.
+  let unsettled = 0;
+  let custodyWatchdog: ShutdownHardExitWatchdog | undefined;
   const retainedDetails = new Set<string>();
-  const canClearRequestWatchdogs = () => !resourcesRetained;
-  const retainResources = (name: string, detail: string) => {
+  const canClearRequestWatchdogs = () => unsettled === 0;
+  const retainResources = (name: string, detail: string, work?: Promise<void>) => {
     resourcesRetained = true;
+    unsettled += 1;
+    void work?.then(
+      () => {
+        unsettled -= 1;
+      },
+      () => undefined,
+    );
     onRetained();
     // The CLI fallback can observe a supervisor failure already included in core close.
     if ([...retainedDetails].some((reported) => reported.includes(detail))) {
@@ -73,8 +85,9 @@ export function createGatewayRunCleanup(
   };
   const settleResource = async (name: string, run: () => void | Promise<void>, graceMs = 5_000) => {
     try {
-      if (!(await settlesWithin(measureGatewayCloseStep(name, run), graceMs))) {
-        retainResources(name, `cleanup exceeded ${graceMs}ms`);
+      const work = measureGatewayCloseStep(name, run);
+      if (!(await settlesWithin(work, graceMs))) {
+        retainResources(name, `cleanup exceeded ${graceMs}ms`, work);
         return false;
       }
       return true;
@@ -86,6 +99,14 @@ export function createGatewayRunCleanup(
         throw error;
       }
       return false;
+    }
+  };
+  const requestWatchdogs = new Set<() => void>();
+  const afterBoot = (completion: Promise<void> | undefined, action: () => void) => {
+    if (completion) {
+      void completion.then(action, action);
+    } else {
+      action();
     }
   };
   const pendingCleanup = new Set<Promise<void>>();
@@ -146,6 +167,28 @@ export function createGatewayRunCleanup(
     processResourcesDrained = true;
   };
   return {
+    trackRequestWatchdog(clear: () => void) {
+      requestWatchdogs.add(clear);
+    },
+    clearRequestWatchdogs() {
+      for (const clear of requestWatchdogs) {
+        clear();
+      }
+      requestWatchdogs.clear();
+    },
+    retireRequestWatchdog(clear: () => void, completion?: Promise<void>) {
+      // A planned restart's boot write remains under the request deadline.
+      afterBoot(completion, () => {
+        clear();
+        requestWatchdogs.delete(clear);
+      });
+    },
+    boundTeardownAfterBoot(released: boolean, completion?: Promise<void>) {
+      if (!released) {
+        return;
+      }
+      afterBoot(completion, () => this.boundTeardownAfterCustodyRelease());
+    },
     settleResource,
     canClearRequestWatchdogs,
     classifyShutdownFailure(error: unknown, step: string): GatewayShutdownFailure | undefined {
@@ -255,7 +298,8 @@ export function createGatewayRunCleanup(
       completion: Promise<void> | undefined,
     ) {
       if (!(await waitForPersistence(completion))) {
-        throw new Error("Gateway state custody release did not settle; successor cannot start");
+        logger.warn("state custody release is waiting for restart.close.persistence");
+        await completion;
       }
       // The accepted stop's watchdog owns the deadline. A reporting grace must not
       // turn an active native borrower into a rejected release with a live owner.
@@ -264,6 +308,12 @@ export function createGatewayRunCleanup(
         () => lock?.release(),
         () => ({ stateDir: lock?.stateDir }),
       );
+    },
+    // Non-state teardown, a blocked main thread or a hung exit must not outlive state custody.
+    boundTeardownAfterCustodyRelease() {
+      if (ownsProcessLifecycle) {
+        custodyWatchdog ??= armGatewayShutdownHardExitWatchdog(CUSTODY_RELEASED_EXIT_MS, logger);
+      }
     },
     async waitForStop(owner: { getStopCompletion: () => Promise<void> | undefined }) {
       const completion = owner.getStopCompletion();

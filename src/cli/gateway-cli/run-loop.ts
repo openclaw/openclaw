@@ -89,7 +89,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   let hostExitReason: GatewayDrainReason | undefined;
   let releaseHostLifeline: (() => void) | undefined;
   let releaseOutputOwner: (() => void) | undefined;
-  const requestWatchdogs = new Set<() => void>();
   let forcedExitStarted = false;
   let restartResolver: (() => void) | null = null;
   // The HTTP server can report ready before params.start returns its close handle.
@@ -164,6 +163,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     finishLoop,
     completeBoot,
     releaseLockIfHeld: () => releaseLockIfHeld(),
+    // The boot write settles under the request deadline before the short bound; a planned
+    // restart writes it after the drain, so it keeps the request deadline throughout.
+    boundTeardown: () =>
+      cleanup.boundTeardownAfterBoot(!lock && !pendingRestartCompletion, bootCompletion),
     markRestartHandoffUnavailable: () => markRestartHandoffUnavailable(),
     reacquireAndResumeInProcessRestart: (owner) => reacquireAndResumeInProcessRestart(owner),
     forceExitAfterStabilityBundle: (...args) => forceExitAfterStabilityBundle(...args),
@@ -175,6 +178,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   const releaseLockIfHeld = async (): Promise<void> => {
     await cleanup.releaseStateCustody(lock, bootCompletion);
     lock = null;
+    if (terminalExitCode !== undefined) {
+      cleanup.boundTeardownAfterCustodyRelease();
+    }
   };
   const exitReplacedInstallation = async (replacement: GatewayInstallationReplacement) => {
     shuttingDown = true;
@@ -627,7 +633,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     };
     // Deadline paths keep their safety net until final settlement proves that
     // the late server handle and all retained shutdown work actually stopped.
-    requestWatchdogs.add(clearForceExitTimer);
+    cleanup.trackRequestWatchdog(clearForceExitTimer);
     if (action === "restart") {
       forceActiveRestartExit = () => {
         clearForceExitTimer();
@@ -826,8 +832,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         // Keep deadlines through final cleanup and updater handoff, not merely
         // server close. The next iteration also joins native watchdog retirement.
         if (!forcedExitStarted && cleanup.canClearRequestWatchdogs()) {
-          clearForceExitTimer();
-          requestWatchdogs.delete(clearForceExitTimer);
+          cleanup.retireRequestWatchdog(clearForceExitTimer, bootCompletion);
         }
       }
     })().finally(() => {
@@ -1258,12 +1263,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         : drainGlobalSingletonLifecycleState("shared-state"),
     releaseLock: releaseLockIfHeld,
     clearStartupWatchdog: startupWatchdog.clear,
-    clearRequestWatchdogs: () => {
-      for (const clear of requestWatchdogs) {
-        clear();
-      }
-      requestWatchdogs.clear();
-    },
+    clearRequestWatchdogs: cleanup.clearRequestWatchdogs,
     cleanupSignals,
     onSettled: (outcome) =>
       params.onProcessResourcesSettled?.(runtimeResourcesRetained ? "retained" : outcome),

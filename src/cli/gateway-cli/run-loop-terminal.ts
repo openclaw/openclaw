@@ -36,6 +36,7 @@ export function createGatewayRunTerminal(params: {
   finishLoop: (code: number) => void;
   completeBoot: (completion: GatewayBootLifecycleCompletion) => void;
   releaseLockIfHeld: () => Promise<void>;
+  boundTeardown: () => void;
   markRestartHandoffUnavailable: () => Promise<void>;
   reacquireAndResumeInProcessRestart: (owner?: UpdateOwner) => Promise<void>;
   forceExitAfterStabilityBundle: (
@@ -84,6 +85,10 @@ export function createGatewayRunTerminal(params: {
   ): Promise<void> => {
     if (hostStopOwner && params.getHost() !== hostStopOwner) {
       return;
+    }
+    // Without an update owner this teardown cannot reacquire custody or wait for a successor.
+    if (!initialOwner && !getManagedUpdateOwner()) {
+      params.boundTeardown();
     }
     if (!params.isForcedExitStarted()) {
       if (
