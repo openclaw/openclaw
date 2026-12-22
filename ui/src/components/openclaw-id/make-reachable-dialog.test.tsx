@@ -610,6 +610,7 @@ describe("Make reachable preparation", () => {
       expect(document.querySelector('input[autocomplete="new-password"]')).toBe(password);
       expect(password.value).toBe("synthetic kit");
       await click("Cancel");
+      await vi.dynamicImportSettled();
       await click("Back");
       expect(document.querySelector('[role="alert"]')).toBeNull();
       expect(document.querySelector('input[autocomplete="new-password"]')).not.toBeNull();
