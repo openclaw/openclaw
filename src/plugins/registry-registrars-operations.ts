@@ -13,6 +13,7 @@ import {
   isPrivateNodeInvokeCommand,
   NODE_SYSTEM_NOTIFY_COMMAND,
   NODE_SYSTEM_RUN_COMMANDS,
+  NODE_UPDATE_COMMAND,
   NODE_WORKER_PRIVATE_COMMANDS,
 } from "../infra/node-commands.js";
 import {
@@ -192,6 +193,7 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     ...NODE_EXEC_APPROVALS_COMMANDS,
     NODE_SYSTEM_NOTIFY_COMMAND,
     ...NODE_WORKER_PRIVATE_COMMANDS,
+    NODE_UPDATE_COMMAND,
   ]);
 
   const registerNodeHostCommand = (

@@ -60,6 +60,7 @@ import {
   reconcileNodeRunnerAvailability,
   registerNodeRegistryPrivateRuntime,
   settleNodeRegistryPairingGenerationChange,
+  settleNodeUpdateOnConnect,
 } from "./node-registry-private.js";
 import { NodeHostStatsCheckpoints, type PersistNodeHostStats } from "./node-registry.host-stats.js";
 import {
@@ -522,6 +523,7 @@ export class NodeRegistry {
     } else {
       this.eventTransportsByConn.delete(client.connId);
     }
+    settleNodeUpdateOnConnect(this, nodeId, session.version);
     this.refreshSessionPolicy(session);
     if (previousSession) {
       this.hostStatsCheckpoints.forget(previousSession);

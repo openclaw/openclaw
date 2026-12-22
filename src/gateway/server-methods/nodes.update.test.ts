@@ -1,0 +1,75 @@
+import { expectDefined } from "@openclaw/normalization-core";
+import { expect, it, vi } from "vitest";
+import { NODE_UPDATE_COMMAND } from "../../infra/node-commands.js";
+import { VERSION } from "../../version.js";
+import { readNodeUpdateStatus } from "../node-registry-private.js";
+import { NodeEventHarness } from "./nodes.event.test-support.js";
+import { expectNodeFailure, invokeNodeRequest } from "./nodes.invoke.test-support.js";
+import { nodePairingHandlers } from "./nodes.pairing.js";
+
+const requestUpdate = (h: NodeEventHarness) =>
+  invokeNodeRequest(nodePairingHandlers["node.update"]!, h.context, null, "node.update", {
+    nodeId: "node-1",
+  });
+const connect = (h: NodeEventHarness, connId: string, version: string) =>
+  h.register(connId, "node-1", "node-host", "linux", {
+    version,
+    commands: [NODE_UPDATE_COMMAND],
+  });
+const status = (h: NodeEventHarness) => readNodeUpdateStatus(h.nodeRegistry, "node-1");
+
+async function startUpdate(h: NodeEventHarness) {
+  const client = connect(h, "old", "2026.1.1");
+  const send = vi.spyOn(client.socket, "send");
+  const pending = requestUpdate(h);
+  await vi.waitFor(() => expect(send).toHaveBeenCalled());
+  const frame = send.mock.calls
+    .map(([data]) => JSON.parse(String(data)))
+    .find((message) => message.event === "node.invoke.request");
+  const invoke = expectDefined(frame, "update request sent to the node").payload;
+  const { requestId, targetVersion } = JSON.parse(invoke.paramsJSON);
+  expect(invoke.command).toBe(NODE_UPDATE_COMMAND);
+  expect(targetVersion).toBe(VERSION);
+  h.nodeRegistry.handleInvokeResult({
+    id: invoke.id,
+    nodeId: "node-1",
+    connId: "old",
+    ok: true,
+    payloadJSON: JSON.stringify({ requestId, accepted: true }),
+  });
+  expect(await pending).toHaveBeenCalledWith(true, { nodeId: "node-1", requestId }, undefined);
+  expect(status(h)).toEqual({ requestId, phase: "preparing", targetVersion });
+  await h.send(client, { requestId, phase: "restarting", targetVersion }, "node.update.status");
+  return { requestId, targetVersion };
+}
+
+it("refuses a node that is offline or does not advertise updates", async () => {
+  const h = new NodeEventHarness();
+  expectNodeFailure(await requestUpdate(h), { message: expect.stringContaining("offline") });
+  h.register("legacy");
+  expectNodeFailure(await requestUpdate(h), {
+    message: expect.stringContaining("openclaw update"),
+  });
+  expect(status(h)).toBeUndefined();
+});
+
+it("reports success once the node reconnects on the requested version", async () => {
+  const h = new NodeEventHarness();
+  const update = await startUpdate(h);
+  connect(h, "new", update.targetVersion);
+  expect(status(h)).toEqual({ ...update, phase: "done" });
+});
+
+it("replaces the version mismatch with the node's rollback reason after reconnect", async () => {
+  const h = new NodeEventHarness();
+  const update = await startUpdate(h);
+  const client = connect(h, "rolled-back", "2026.1.1");
+  expect(status(h)).toMatchObject({
+    phase: "failed",
+    reason: expect.stringContaining("2026.1.1"),
+  });
+  const rollback = { ...update, phase: "failed", reason: "The new version exited with code 42." };
+  await h.send(client, rollback, "node.update.status");
+  expect(status(h)).toEqual(rollback);
+  expect(h.changes()).toContainEqual({ nodeId: "node-1" });
+});

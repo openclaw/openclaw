@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
@@ -21,11 +22,14 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
+import { NODE_UPDATE_COMMAND } from "../infra/node-commands.js";
 import { logInfo } from "../logger.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
+import type { NodeHostAutoUpdater } from "./auto-update.js";
+import { createNodeInvokeResponder } from "./client.js";
 import {
   configureNodeHost,
   loadNodeHostConfig,
@@ -45,12 +49,15 @@ import {
   coerceNodeInvokeInputPayload,
   coerceNodeInvokePayload,
 } from "./invoke-payload.js";
+import type { NodeInvokeRequestPayload } from "./invoke-types.js";
 import {
   isNodeHostLauncherChild,
   notifyNodeHostLauncherReady,
+  onNodeHostLauncherUpdateOutcome,
   setNodeHostLauncherRestartArguments,
   watchNodeHostParentStdin,
 } from "./launcher-client.js";
+import { buildNodeEventParams } from "./node-event-params.js";
 import {
   dialableNodeHostOpenClawIdTarget,
   sameNodeHostOpenClawIdScope,
@@ -353,7 +360,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   const autoUpdateAbort = new AbortController();
   let autoUpdateStart: Promise<void> | undefined;
   let canRepeatCommand = !opts.targetConsumed;
-  let autoUpdater: { stop: () => Promise<void>; wake: () => void } | undefined;
+  let autoUpdater: NodeHostAutoUpdater | undefined;
   const persistWinningGateway = (winningGateway: NodeHostGatewayConfig) => {
     if (resumeConfig || gateway.kind === "openclaw-id") {
       return;
@@ -475,6 +482,11 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         return;
       }
       const payload = coerceNodeInvokePayload(evt.payload);
+      if (payload?.command === NODE_UPDATE_COMMAND) {
+        // Not a runtime invocation: that would count as the active work an update waits for.
+        void requestUpdate(payload);
+        return;
+      }
       if (payload) {
         void activeRuntime.invoke(payload);
       }
@@ -640,13 +652,47 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     canRepeatCommand = true;
   }
 
+  async function requestUpdate(frame: NodeInvokeRequestPayload): Promise<void> {
+    const responder = createNodeInvokeResponder(client, frame);
+    const request = safeParseJsonRecord(frame.paramsJSON ?? "");
+    if (typeof request?.requestId !== "string") {
+      await responder.error("INVALID_REQUEST", "requestId required");
+      return;
+    }
+    const { requestId, targetVersion } = request;
+    try {
+      if (canAutoUpdate()) {
+        await loadAutoUpdater();
+      }
+    } catch (error) {
+      await responder.error("UNAVAILABLE", formatErrorMessage(error));
+      return;
+    }
+    const accepted = autoUpdater?.request({
+      requestId,
+      ...(typeof targetVersion === "string" ? { targetVersion } : {}),
+    });
+    if (accepted) {
+      await responder.json({ requestId, accepted });
+    } else {
+      await responder.error("UNAVAILABLE", "This device is already restarting or stopping.");
+    }
+  }
+
   async function startAutoUpdate(): Promise<void> {
+    await loadAutoUpdater();
+    autoUpdater?.wake();
+  }
+
+  async function loadAutoUpdater(): Promise<void> {
     autoUpdateStart ??= import("./auto-update.js").then(({ startNodeHostAutoUpdate }) => {
       if (!autoUpdateAbort.signal.aborted) {
         autoUpdater = startNodeHostAutoUpdate({
           runtime: activeRuntime,
           signal: autoUpdateAbort.signal,
           log: writeStderrLine,
+          sendStatus: (status) =>
+            client.request("node.event", buildNodeEventParams("node.update.status", status)),
           onRestartAccepted: () => {
             void finish(0);
           },
@@ -654,8 +700,23 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       }
     });
     await autoUpdateStart;
-    autoUpdater?.wake();
   }
+
+  const stopWatchingUpdateOutcome = canAutoUpdate()
+    ? onNodeHostLauncherUpdateOutcome(({ requestId, version, error }) => {
+        void loadAutoUpdater().then(
+          () =>
+            autoUpdater?.report({
+              requestId,
+              phase: error ? "failed" : "done",
+              targetVersion: version,
+              ...(error ? { reason: error } : {}),
+            }),
+          (cause: unknown) =>
+            writeStderrLine(`node host update result failed: ${formatErrorMessage(cause)}`),
+        );
+      })
+    : () => {};
 
   let stopping = false;
   const { promise: stopped, resolve: resolveStopped } = createDeferredCore();
@@ -669,6 +730,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   };
   const stopClientAndMcp = async () => {
     stopping = true;
+    stopWatchingUpdateOutcome();
     try {
       autoUpdateAbort.abort();
       await autoUpdateStart?.catch(() => undefined);

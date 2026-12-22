@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   packageRoot: vi.fn(),
   installKind: vi.fn(),
   discover: vi.fn<typeof import("../infra/update-check.js").resolveNpmChannelTag>(),
+  published: vi.fn<typeof import("../infra/update-check.js").fetchNpmTagVersion>(),
   prepare: vi.fn<typeof import("./auto-update-install.js").prepareNodeRuntimeUpdate>(),
   compatible:
     vi.fn<typeof import("./auto-update-compatibility.js").assertNodeRuntimeUpdateCompatible>(),
@@ -40,6 +42,7 @@ vi.mock("../infra/openclaw-root.js", () => ({
 vi.mock("../infra/update-check.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-check.js")>()),
   resolveNpmChannelTag: mocks.discover,
+  fetchNpmTagVersion: mocks.published,
   resolveUpdateInstallKind: mocks.installKind,
 }));
 vi.mock("../process/exec.js", async (importOriginal) => ({
@@ -81,8 +84,10 @@ function start(busy = false) {
   };
   const onRestartAccepted = vi.fn();
   const log = vi.fn();
+  const sendStatus = vi.fn(async (_status: NodeUpdateStatus) => ({}));
   const controller = startNodeHostAutoUpdate({
     runtime,
+    sendStatus,
     onRestartAccepted,
     log,
     signal: new AbortController().signal,
@@ -103,6 +108,7 @@ function start(busy = false) {
     runtime,
     log,
     controller,
+    statuses: () => sendStatus.mock.calls.map(([status]) => status),
     async advance(ms: number, expected: Partial<Record<keyof typeof calls, number>>) {
       await vi.advanceTimersByTimeAsync(ms);
       expect(
@@ -144,6 +150,7 @@ beforeEach(() => {
   mocks.lstat.mockRejectedValue(
     Object.assign(new Error("no active runtime yet"), { code: "ENOENT" }),
   );
+  mocks.published.mockResolvedValue({ tag: "missing", version: null });
   mocks.prepare.mockResolvedValue(candidate);
   mocks.compatible.mockResolvedValue(undefined);
   mocks.restart.mockResolvedValue(undefined);
@@ -297,6 +304,78 @@ describe("node auto-update controller", () => {
       await host.advance(1, { prepare: 2, accepted: 1 });
     },
   );
+});
+
+describe("requested node update", () => {
+  const recentActivation = () =>
+    mocks.lstat.mockResolvedValue({ mtimeMs: Date.now() } as Awaited<ReturnType<typeof fs.lstat>>);
+
+  it("skips the check and restart intervals but waits for idle", async () => {
+    recentActivation();
+    const host = start(true);
+    await host.advance(0, { discover: 1, prepare: 0 });
+    expect(host.controller.request({ requestId: "request-1" })).toBe(true);
+    await host.advance(0, { prepare: 1, pause: 1, restart: 0 });
+    await host.advance(30_000, { pause: 2, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({
+      requestId: "request-1",
+      phase: "waiting",
+      targetVersion: candidate.version,
+      reason: expect.stringContaining("active work"),
+    });
+    host.runtime.tryPauseForUpdate.mockResolvedValue(true);
+    await host.advance(30_000, { prepare: 1, restart: 1, accepted: 1 });
+    expect(mocks.restart).toHaveBeenCalledWith({
+      runtimeRoot: candidate.runtimeRoot,
+      version: candidate.version,
+      requestId: "request-1",
+    });
+    expect(host.statuses().at(-1)).toMatchObject({ phase: "restarting" });
+  });
+
+  it("prefers the Gateway version only when it is published, newer, and on the node's channel", async () => {
+    mocks.discover.mockResolvedValue({ tag: "latest", version: "2026.9.17" });
+    const host = start(true);
+    await host.advance(0, { discover: 1 });
+    for (const targetVersion of ["2026.9.16", "2026.9.19-beta.1", "2026.9.19"]) {
+      host.controller.request({ requestId: targetVersion, targetVersion });
+      await host.advance(0, { prepare: 0 });
+      expect(host.statuses().at(-1)).toEqual({
+        requestId: targetVersion,
+        phase: "done",
+        targetVersion: "2026.9.17",
+        reason: "Already on the newest usable version (2026.9.17).",
+      });
+    }
+    mocks.published.mockResolvedValue({ tag: "2026.9.19", version: "2026.9.19" });
+    host.controller.request({ requestId: "published", targetVersion: "2026.9.19" });
+    await host.advance(0, { prepare: 1 });
+    expect(mocks.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ targetVersion: "2026.9.19" }),
+    );
+  });
+
+  it("reports a refused state schema and local policy as failures", async () => {
+    recentActivation();
+    const host = start();
+    await host.advance(0, { discover: 1 });
+    mocks.prepare.mockRejectedValueOnce(new Error("state schema 9 is not supported"));
+    host.controller.request({ requestId: "schema" });
+    await host.advance(0, { prepare: 1, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({
+      requestId: "schema",
+      phase: "failed",
+      reason: "state schema 9 is not supported",
+    });
+    mocks.config = { nodeHost: { autoUpdate: { enabled: false } } };
+    host.controller.request({ requestId: "policy" });
+    await host.advance(0, { prepare: 1, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({
+      requestId: "policy",
+      phase: "failed",
+      reason: expect.stringContaining("nodeHost.autoUpdate.enabled"),
+    });
+  });
 });
 
 describe("node auto-update discovery runtime", () => {

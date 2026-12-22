@@ -40,6 +40,23 @@ To opt out, set this on the node machine:
 `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also turn node updates off.
 `update.auto.enabled` controls only the Gateway.
 
+### Update a node now
+
+In the Control UI, open New Session and point to a device that needs an update, then
+select **Update**. The device downloads the release right away, without waiting for the
+next hourly check or the 12-hour gap between restarts. It still waits for active work to
+finish, and it still refuses a release that would change the state database schema.
+
+The device installs the Gateway's version when that version is published, newer than its
+own, and allowed on its `update.channel`. Otherwise it installs the newest release on its
+channel. It never downgrades. If the new version cannot reconnect, the device goes back
+to the previous one and the tooltip shows why.
+
+The tooltip shows terminal commands instead when the device cannot update itself, for
+example because it runs an older OpenClaw version, a native app, or a limited
+`--commands` list. If updates are turned off on the device, the request fails and names
+the setting.
+
 To check a node's running version, run `openclaw nodes status --json` against its Gateway
 and read `nodes[].version`. `openclaw --version` shows the installed CLI version, which
 can differ.

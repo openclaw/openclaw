@@ -311,6 +311,59 @@ describe("node runner auto-update handoff", () => {
     });
   });
 
+  it("accepts an update request outside the runtime and reports the launcher's outcome", async () => {
+    updateMocks.discover.mockResolvedValue({ version: VERSION });
+    await withRunningNodeHost({}, async ({ client }) => {
+      receiveHello(undefined, 1);
+      await expectCalls(updateMocks.discover);
+      mocks.capturedGatewayClientOptions[0]?.onEvent?.({
+        type: "event",
+        event: "node.invoke.request",
+        payload: {
+          id: "invoke-1",
+          nodeId: "device-test",
+          command: "node.update.v1",
+          paramsJSON: JSON.stringify({ requestId: "request-1" }),
+        },
+      });
+      const sentStatuses = () =>
+        client.request.mock.calls.flatMap(([method, params]) => {
+          const { event, payloadJSON } = params as { event?: string; payloadJSON?: string };
+          return method === "node.event" && event === "node.update.status"
+            ? [JSON.parse(payloadJSON!)]
+            : [];
+        });
+      await vi.waitFor(() =>
+        expect(sentStatuses()).toContainEqual(
+          expect.objectContaining({ requestId: "request-1", phase: "done" }),
+        ),
+      );
+      expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
+        id: "invoke-1",
+        nodeId: "device-test",
+        ok: true,
+        payloadJSON: JSON.stringify({ requestId: "request-1", accepted: true }),
+      });
+      expect(mocks.activeRuntime.invoke).not.toHaveBeenCalled();
+
+      process.emit("message", {
+        type: "openclaw.node.update-outcome",
+        requestId: "request-0",
+        version: "9999.1.0",
+        error: "OpenClaw 9999.1.0 exited with code 42",
+      });
+      await vi.waitFor(() =>
+        expect(sentStatuses()).toContainEqual({
+          requestId: "request-0",
+          phase: "failed",
+          targetVersion: "9999.1.0",
+          reason: "OpenClaw 9999.1.0 exited with code 42",
+        }),
+      );
+    });
+    updateMocks.discover.mockReset().mockResolvedValue({ version: "9999.1.0" });
+  });
+
   it("does not schedule updates for service enrollment", async () => {
     await withRunningNodeHost({ stopAfterFirstConnect: true }, async ({ running, stop }) => {
       receiveHello(undefined, 1);

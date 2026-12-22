@@ -631,7 +631,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   function viewProps(): DevicesProps {
     const devices = pageData.read();
     const { state: config, canPatch } = configRead();
-    const gatewaySnapshot = gatewayBinding.snapshot ?? context.gateway.snapshot;
     return {
       configRead: policyReads.config,
       execApprovalsRead: policyReads.approvals,
@@ -649,7 +648,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       connected: gatewayBinding.connected,
       nodes: devices.nodes,
       presence: presence(),
-      gatewayVersion: gatewaySnapshot.hello?.server?.version?.trim() || null,
       basePath: context.basePath,
       gatewaySystemInfo: gatewaySystemInfo(),
       desktopEnvironments: desktopEnvironments(),

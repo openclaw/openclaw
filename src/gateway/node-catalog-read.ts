@@ -10,7 +10,7 @@ import { projectNodePairing } from "../infra/device-pairing-node.records.js";
 import type { DevicePairingNodeSnapshot } from "../infra/device-pairing-read.types.js";
 import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
 import type { PairedDevice } from "../infra/device-pairing.js";
-import { filterPublicNodeCommands } from "../infra/node-commands.js";
+import { filterPublicNodeCommands, NODE_UPDATE_COMMAND } from "../infra/node-commands.js";
 import {
   sameNodeApprovalSurfaceSet,
   sameNodePermissionSurface,
@@ -22,6 +22,7 @@ import { resolveSshNodeCommands } from "./node-command-policy.js";
 import {
   collectNodeCatalogRuntimeState,
   readNodeCatalogRevision,
+  readNodeUpdateStatus,
 } from "./node-registry-private.js";
 import type { NodeRegistry, NodeSession } from "./node-registry.js";
 
@@ -191,6 +192,7 @@ export async function readKnownNodeCatalog(
       const workerSlots = runtime.workerSlotsByNodeId.get(nodeId);
       const workerBundle = runtime.workerBundleByNodeId.get(nodeId);
       const issues = runtime.issuesByNodeId.get(nodeId);
+      const updateStatus = readNodeUpdateStatus(registry, nodeId);
       const lastSeen = resolveEffectiveLastSeen(live, devicePairing, nodePairing);
       const lastConnectedAtMs = maxDefinedTimestamp(
         nodePairing?.lastConnectedAtMs,
@@ -262,6 +264,10 @@ export async function readKnownNodeCatalog(
         ...(live && workerSlots ? { workerSlots } : {}),
         ...(live && workerBundle ? { workerBundle } : {}),
         ...(issues?.length ? { issues } : {}),
+        ...(live?.sessionCommandsCeiling?.includes(NODE_UPDATE_COMMAND)
+          ? { updateSupported: true as const }
+          : {}),
+        ...(updateStatus ? { updateStatus } : {}),
         nodePluginTools: live?.nodePluginTools,
         pathEnv: live?.pathEnv,
         permissions: live?.permissions ?? nodePairing?.permissions,

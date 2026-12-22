@@ -5,6 +5,7 @@ import { HeaderSearch } from "../../components/solid/header-search.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
+import { UserFacingError } from "../../lib/format-error.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
@@ -86,6 +87,13 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
       props.params.submitting || props.params.pendingPlacement,
       props.params.onChange,
     );
+  const requestDeviceUpdate = async (nodeId: string) => {
+    const client = props.params.context?.gateway.snapshot.client;
+    if (!client) {
+      throw new UserFacingError(t("common.offline"));
+    }
+    await client.request("node.update", { nodeId });
+  };
   const gatewayIcon = <Icon name="home" />;
   const cloudProfilesCompletion = createMemo(
     () => ({ promise: props.params.gateway.cloudProfilesRead }),
@@ -308,6 +316,11 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
                   capabilityLabels: environmentCapabilityLabels(current.capabilities),
                   hideDetails: current.hideDetails,
                   remediation: current.remediation,
+                  updateStatus: current.updateStatus,
+                  onUpdate:
+                    current.updateSupported || current.updateStatus?.phase === "restarting"
+                      ? () => requestDeviceUpdate(device().deviceId)
+                      : undefined,
                   capacityLabel:
                     current.selectable && current.workerSlots
                       ? t("newSession.concurrentSessionsValue", {

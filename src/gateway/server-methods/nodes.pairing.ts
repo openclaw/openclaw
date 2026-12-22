@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   ErrorCodes,
   errorShape,
@@ -7,6 +8,7 @@ import {
   validateNodePairRejectParams,
   validateNodePairRemoveParams,
   validateNodeRenameParams,
+  validateNodeUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   approveNodePairing,
@@ -20,7 +22,15 @@ import {
   listApprovedPairedDeviceRoles,
   removePairedDeviceRole,
 } from "../../infra/device-pairing.js";
+import { NODE_UPDATE_COMMAND } from "../../infra/node-commands.js";
+import { VERSION } from "../../version.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
+import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "../events.js";
+import {
+  invokeNodeUpdate,
+  readNodeUpdateStatus,
+  setNodeUpdateStatus,
+} from "../node-registry-private.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
 import type { NodeSession } from "../node-session.types.js";
 import { invalidateNodeWakeState } from "../node-wake-state.js";
@@ -43,7 +53,7 @@ import { assertValidParams } from "./validation.js";
 function emitNodePairingDeniedSecurityEvent(params: {
   authz: DeviceManagementAuthz;
   nodeId: string;
-  controlId: "node.pair.approve" | "node.pair.reject" | "node.rename";
+  controlId: "node.pair.approve" | "node.pair.reject" | "node.rename" | "node.update";
 }): void {
   emitDeviceManagementSecurityEvent({
     action: "device.pairing.denied",
@@ -349,6 +359,80 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         return;
       }
       respond(true, { nodeId: updated.nodeId, displayName: updated.displayName }, undefined);
+    });
+  },
+  "node.update": async ({ params, respond, context, client }) => {
+    if (!assertValidParams(params, validateNodeUpdateParams, "node.update", respond)) {
+      return;
+    }
+    const nodeId = params.nodeId.trim();
+    await respondUnavailableOnThrow(respond, async () => {
+      const authz = resolveDeviceManagementAuthz(client, nodeId);
+      if (deniesCrossDeviceManagement(authz)) {
+        context.logGateway.warn(
+          `node update denied node=${authz.normalizedTargetDeviceId} reason=device-ownership-mismatch`,
+        );
+        emitNodePairingDeniedSecurityEvent({
+          authz,
+          nodeId: authz.normalizedTargetDeviceId,
+          controlId: "node.update",
+        });
+        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "node update denied"));
+        return;
+      }
+      const session = await context.nodeRegistry.getCurrentConnected(nodeId);
+      if (!session) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "This device is offline. Connect it and try again."),
+        );
+        return;
+      }
+      if (!session.sessionCommandsCeiling?.includes(NODE_UPDATE_COMMAND)) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "This device cannot update itself from here. Run openclaw update on it.",
+          ),
+        );
+        return;
+      }
+      const publish = (status: ReturnType<typeof readNodeUpdateStatus>) => {
+        setNodeUpdateStatus(context.nodeRegistry, nodeId, status);
+        context.broadcast(
+          GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
+          { nodeId },
+          { dropIfSlow: true },
+        );
+      };
+      const previous = readNodeUpdateStatus(context.nodeRegistry, nodeId);
+      const requestId = randomUUID();
+      // Recorded before dispatch: the node's own status events may arrive before its reply.
+      publish({ requestId, phase: "preparing", targetVersion: VERSION });
+      const result = await invokeNodeUpdate(context.nodeRegistry, {
+        nodeId,
+        expectedConnId: session.connId,
+        params: { requestId, targetVersion: VERSION },
+        timeoutMs: 30_000,
+      });
+      if (!result.ok) {
+        if (readNodeUpdateStatus(context.nodeRegistry, nodeId)?.requestId === requestId) {
+          publish(previous);
+        }
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            result.error?.message ?? "The device did not accept the update request.",
+          ),
+        );
+        return;
+      }
+      respond(true, { nodeId, requestId }, undefined);
     });
   },
 };

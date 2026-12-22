@@ -6,6 +6,7 @@ import type {
   NodePairingRequestInput,
   RequestNodePairingResult,
 } from "../infra/device-pairing-node.js";
+import { NODE_UPDATE_COMMAND } from "../infra/node-commands.js";
 import {
   intersectNodePermissionSurface,
   normalizeNodeApprovalSurfaceList,
@@ -81,11 +82,13 @@ export async function reconcileNodePairingOnConnect(params: {
     admittedCommands: declared,
     withheldCommands,
   });
-  if (withheldCommands.length > 0) {
-    const key = JSON.stringify([nodeId, [...new Set(withheldCommands)].toSorted()]);
+  // node.update.v1 is private: node.update dispatches it without pairing approval.
+  const reportedWithheld = withheldCommands.filter((command) => command !== NODE_UPDATE_COMMAND);
+  if (reportedWithheld.length > 0) {
+    const key = JSON.stringify([nodeId, [...new Set(reportedWithheld)].toSorted()]);
     const level = rememberBoundedKey(warnedWithheldSets, key, 1024) ? "warn" : "debug";
     log[level](
-      `node command surface withheld node=${nodeId} commands=${withheldCommands.join(",")}`,
+      `node command surface withheld node=${nodeId} commands=${reportedWithheld.join(",")}`,
     );
   }
   const declaredPermissions = normalizePermissionMap(params.connectParams.permissions);

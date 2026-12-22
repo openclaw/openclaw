@@ -1,19 +1,28 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sleepWithAbort } from "@openclaw/retry";
+import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { createConfigIO } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { ignoreMissingPath } from "../infra/errno.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import {
   compareOpenClawReleaseVersions,
   compareSemverStrings,
 } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
-import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import {
+  isBetaTag,
+  isStableTag,
+  resolveEffectiveUpdateChannel,
+  type UpdateChannel,
+} from "../infra/update-channels.js";
+import {
+  fetchNpmTagVersion,
   resolveNpmChannelTag,
   resolveUpdateInstallKind,
   resolveUpdateRegistryTarget,
@@ -107,21 +116,78 @@ type NodeUpdateRuntime = {
   resumeAfterUpdate(): void;
 };
 
+type NodeUpdateRequest = { requestId: string; targetVersion?: string };
+
+export type NodeHostAutoUpdater = {
+  stop: () => Promise<void>;
+  /** Call after each Gateway connection: checks now and repeats an unconfirmed status. */
+  wake: () => void;
+  /** Update as soon as the node is idle. Returns false once a restart is under way. */
+  request: (request: NodeUpdateRequest) => boolean;
+  report: (status: NodeUpdateStatus) => void;
+};
+
 export function startNodeHostAutoUpdate(params: {
   runtime: NodeUpdateRuntime;
   onRestartAccepted: () => void;
   log: (message: string) => void;
   signal: AbortSignal;
-}): { stop: () => Promise<void>; wake: () => void } {
+  sendStatus: (status: NodeUpdateStatus) => Promise<unknown>;
+}): NodeHostAutoUpdater {
   const controller = new AbortController();
   const signal = AbortSignal.any([params.signal, controller.signal]);
   const env = process.env;
   const stateDir = resolveStateDir(env);
   const configIO = createConfigIO({ env, observe: false, pluginValidation: "skip" });
-  let pending: (PreparedNodeRuntimeUpdate & { channel: UpdateChannel }) | undefined;
+  let pending:
+    | (PreparedNodeRuntimeUpdate & { channel: UpdateChannel; requestId?: string })
+    | undefined;
+  let requested: NodeUpdateRequest | undefined;
+  let recheck = false;
+  let unavailable: string | undefined;
+  let unconfirmed: NodeUpdateStatus | undefined;
   let handedOff = false;
   let waitingLogged = false;
   let sleeping: AbortController | undefined;
+
+  const sendUnconfirmed = () => {
+    const status = unconfirmed;
+    if (!status) {
+      return;
+    }
+    params.sendStatus(status).then(
+      () => {
+        if (unconfirmed === status && (status.phase === "done" || status.phase === "failed")) {
+          unconfirmed = undefined;
+        }
+      },
+      // Sent again after the next Gateway connection.
+      () => {},
+    );
+  };
+  const report = (status: NodeUpdateStatus) => {
+    unconfirmed = status.reason
+      ? { ...status, reason: truncateUtf16Safe(redactSensitiveText(status.reason), 2_000) }
+      : status;
+    sendUnconfirmed();
+  };
+  const reportRequest = (
+    phase: NodeUpdateStatus["phase"],
+    details: Pick<NodeUpdateStatus, "targetVersion" | "reason"> = {},
+  ) => {
+    if (!requested) {
+      return;
+    }
+    const { requestId } = requested;
+    if (phase === "done" || phase === "failed") {
+      requested = undefined;
+    }
+    report({ requestId, phase, ...details });
+  };
+  const disable = (reason: string) => {
+    unavailable = reason;
+    reportRequest("failed", { reason });
+  };
 
   const readPolicy = async () => {
     const snapshot = await configIO.readConfigFileSnapshot();
@@ -134,15 +200,17 @@ export function startNodeHostAutoUpdate(params: {
       currentVersion: VERSION,
       installKind: "package",
     }).channel;
-    return {
-      enabled:
-        snapshot.config.nodeHost?.autoUpdate?.enabled !== false &&
-        snapshot.config.update?.checkOnStart !== false &&
-        !isTruthyEnvValue(env.OPENCLAW_NO_AUTO_UPDATE) &&
-        !isTruthyEnvValue(env.OPENCLAW_NO_RESPAWN) &&
-        (channel === "stable" || channel === "beta"),
-      channel,
-    };
+    const disabledBy =
+      snapshot.config.nodeHost?.autoUpdate?.enabled === false
+        ? "nodeHost.autoUpdate.enabled is false"
+        : snapshot.config.update?.checkOnStart === false
+          ? "update.checkOnStart is false"
+          : [env.OPENCLAW_NO_AUTO_UPDATE, env.OPENCLAW_NO_RESPAWN].some(isTruthyEnvValue)
+            ? "OPENCLAW_NO_AUTO_UPDATE or OPENCLAW_NO_RESPAWN is set"
+            : channel !== "stable" && channel !== "beta"
+              ? `the ${channel} update channel is not supported`
+              : undefined;
+    return { disabledBy, channel };
   };
 
   const activationAllowed = async () => {
@@ -154,6 +222,32 @@ export function startNodeHostAutoUpdate(params: {
       ignoreMissingPath(error);
       return true;
     }
+  };
+
+  const lookup: Omit<Parameters<typeof resolveNpmChannelTag>[0], "channel"> = {
+    env,
+    signal,
+    ...(process.versions.bun ? resolveUpdateRegistryTarget({ env }) : {}),
+    runCommand: process.versions.bun
+      ? undefined
+      : (argv, options) => runCommandWithTimeout(argv, { ...options, signal }),
+  };
+  const isNewer = (version: string) => (compareSemverStrings(version, VERSION) ?? 0) > 0;
+  const resolveTargetVersion = async (channel: UpdateChannel, preferred: string | undefined) => {
+    if (
+      preferred &&
+      isNewer(preferred) &&
+      (isStableTag(preferred) || (channel === "beta" && isBetaTag(preferred))) &&
+      (await fetchNpmTagVersion({ ...lookup, tag: preferred })).version === preferred
+    ) {
+      return preferred;
+    }
+    signal.throwIfAborted();
+    const available = await resolveNpmChannelTag({ ...lookup, channel });
+    if (available.error) {
+      throw new Error(`Node auto-update discovery failed: ${available.error}`);
+    }
+    return available.version && isNewer(available.version) ? available.version : undefined;
   };
 
   const tryActivate = async () => {
@@ -168,6 +262,10 @@ export function startNodeHostAutoUpdate(params: {
           `node auto-update ${candidate.version} is ready; waiting for active work to finish`,
         );
         waitingLogged = true;
+        reportRequest("waiting", {
+          targetVersion: candidate.version,
+          reason: "Waiting for active work on this device to finish.",
+        });
       }
       return IDLE_CHECK_INTERVAL_MS;
     }
@@ -180,16 +278,18 @@ export function startNodeHostAutoUpdate(params: {
         signal,
         agentSessionConfig: params.runtime.localAgentSessionConfig(),
       });
-      const intervalAllowed = await activationAllowed();
+      const intervalAllowed = requested !== undefined || (await activationAllowed());
       const policy = await readPolicy();
       signal.throwIfAborted();
-      if (!policy.enabled || policy.channel !== candidate.channel || !intervalAllowed) {
+      if (policy.disabledBy || policy.channel !== candidate.channel || !intervalAllowed) {
         pending = undefined;
-        return CHECK_INTERVAL_MS;
+        return requested ? 0 : CHECK_INTERVAL_MS;
       }
+      reportRequest("restarting", { targetVersion: candidate.version });
       await requestNodeHostLauncherRestart({
         runtimeRoot: candidate.runtimeRoot,
         version: candidate.version,
+        ...(requested ? { requestId: requested.requestId } : {}),
       });
       handedOff = true;
       params.log(`node auto-update restarting into ${candidate.version}`);
@@ -204,41 +304,42 @@ export function startNodeHostAutoUpdate(params: {
 
   const check = async () => {
     const policy = await readPolicy();
-    if (!policy.enabled) {
+    if (policy.disabledBy) {
       pending = undefined;
+      reportRequest("failed", {
+        reason: `Updates are turned off on this device: ${policy.disabledBy}.`,
+      });
       return CHECK_INTERVAL_MS;
     }
-    if (pending) {
-      if (pending.channel !== policy.channel) {
-        pending = undefined;
+    const request = requested;
+    if (pending && pending.channel !== policy.channel) {
+      pending = undefined;
+      if (!request) {
         return CHECK_INTERVAL_MS;
       }
+    }
+    if (pending && (!request || pending.requestId === request.requestId)) {
       return await tryActivate();
     }
-    const available = await resolveNpmChannelTag({
-      channel: policy.channel,
-      env,
-      signal,
-      ...(process.versions.bun ? resolveUpdateRegistryTarget({ env }) : {}),
-      runCommand: process.versions.bun
-        ? undefined
-        : (argv, options) => runCommandWithTimeout(argv, { ...options, signal }),
-    });
+    reportRequest("preparing", { targetVersion: request?.targetVersion });
+    const targetVersion = await resolveTargetVersion(policy.channel, request?.targetVersion);
     signal.throwIfAborted();
-    if (available.error) {
-      throw new Error(`Node auto-update discovery failed: ${available.error}`);
-    }
-    if (!available.version || (compareSemverStrings(available.version, VERSION) ?? 0) <= 0) {
+    if (!targetVersion) {
+      reportRequest("done", {
+        targetVersion: VERSION,
+        reason: `Already on the newest usable version (${VERSION}).`,
+      });
       return CHECK_INTERVAL_MS;
     }
-    if (!(await activationAllowed())) {
+    if (!request && !(await activationAllowed())) {
       return CHECK_INTERVAL_MS;
     }
-    params.log(`node auto-update preparing ${available.version}`);
+    params.log(`node auto-update preparing ${targetVersion}`);
+    reportRequest("preparing", { targetVersion });
     const { prepareNodeRuntimeUpdate } = await import("./auto-update-install.js");
     signal.throwIfAborted();
     const candidate = await prepareNodeRuntimeUpdate({
-      targetVersion: available.version,
+      targetVersion,
       stateDir,
       signal,
     });
@@ -246,13 +347,14 @@ export function startNodeHostAutoUpdate(params: {
     for (const warning of candidate.warnings ?? []) {
       params.log(redactSensitiveText(warning));
     }
-    pending = { ...candidate, channel: policy.channel };
+    pending = { ...candidate, channel: policy.channel, requestId: request?.requestId };
     waitingLogged = false;
     return await tryActivate();
   };
 
   const task = (async () => {
     if (!isNodeHostLauncherChild()) {
+      disable("This device's node process has no update supervisor.");
       return;
     }
     const root = await resolveOpenClawPackageRoot({
@@ -260,6 +362,7 @@ export function startNodeHostAutoUpdate(params: {
       argv1: process.argv[1],
     });
     if (!root || (await resolveUpdateInstallKind(root, { signal })) !== "package") {
+      disable("OpenClaw on this device is not a package install, so it cannot update itself.");
       return;
     }
     void pruneNodeRuntimeReleases(stateDir, root).then(
@@ -275,6 +378,7 @@ export function startNodeHostAutoUpdate(params: {
     );
     while (!signal.aborted) {
       let delay = CHECK_INTERVAL_MS;
+      recheck = false;
       try {
         delay = await check();
       } catch (error) {
@@ -283,9 +387,13 @@ export function startNodeHostAutoUpdate(params: {
         }
         pending = undefined;
         params.log(redactSensitiveText(String(error)));
+        reportRequest("failed", { reason: formatErrorMessage(error) });
       }
       if (handedOff) {
         break;
+      }
+      if (recheck) {
+        continue;
       }
       sleeping = new AbortController();
       try {
@@ -301,6 +409,7 @@ export function startNodeHostAutoUpdate(params: {
   })().catch((error: unknown) => {
     if (!signal.aborted) {
       params.log(`node auto-update stopped: ${redactSensitiveText(String(error))}`);
+      disable(formatErrorMessage(error));
     }
   });
 
@@ -309,6 +418,23 @@ export function startNodeHostAutoUpdate(params: {
       controller.abort();
       await task;
     },
-    wake: () => sleeping?.abort(),
+    wake: () => {
+      sendUnconfirmed();
+      sleeping?.abort();
+    },
+    request: (request) => {
+      if (handedOff || signal.aborted) {
+        return false;
+      }
+      requested = request;
+      if (unavailable) {
+        disable(unavailable);
+      } else {
+        recheck = true;
+        sleeping?.abort();
+      }
+      return true;
+    },
+    report,
   };
 }

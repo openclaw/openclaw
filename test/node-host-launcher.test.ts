@@ -96,6 +96,7 @@ import {
   getManagedNodeHostStatePath,
   isNodeHostLauncherChild,
   notifyNodeHostLauncherReady,
+  onNodeHostLauncherUpdateOutcome,
   requestNodeHostLauncherBootstrap,
   requestNodeHostLauncherRestart,
   setNodeHostLauncherRestartArguments,
@@ -638,6 +639,49 @@ ${requestUpdate}
     expect(result.stdout).toContain("Another node already selected");
     await expectSelection(selectedPath, current.prefix);
   });
+
+  it.each([
+    ["success", "await reportOutcome();", undefined],
+    ["rollback", "process.exit(42);", expect.stringContaining("exited with code 42")],
+  ])(
+    "skips the restart interval for a requested update and tells the next process about %s",
+    async (_label, candidateBody, error) => {
+      const reportOutcome = `
+async function reportOutcome() {
+  const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
+  const keepAlive = setInterval(() => {}, 1_000);
+  await ready();
+  report({ outcome: await outcome });
+  clearInterval(keepAlive);
+  process.exit(0);
+}
+`;
+      const body = `${reportOutcome}
+if (fs.existsSync(process.env.TEST_ATTEMPT)) {
+  await reportOutcome();
+} else {
+  fs.writeFileSync(process.env.TEST_ATTEMPT, 'started');
+  await ready();
+  await requestNodeHostLauncherRestart({
+    runtimeRoot: process.env.TEST_RUNTIME_ROOT,
+    version: process.env.TEST_VERSION,
+    requestId: 'request-1',
+  });
+  process.exit(0);
+}
+`;
+      const f = await fixture(body);
+      const previous = await f.release(body, "2026.9.1");
+      await f.select(previous.prefix);
+      const candidate = await f.release(`${reportOutcome}\n${candidateBody}`);
+      const result = await completed(f.update(candidate));
+      expect(jsonLines(result.stdout)).toEqual([
+        {
+          outcome: { requestId: "request-1", version: "2026.9.2", ...(error ? { error } : {}) },
+        },
+      ]);
+    },
+  );
 
   it("rejects automatic activation across state database schema versions", async () => {
     const f = await fixture(requestUpdate);

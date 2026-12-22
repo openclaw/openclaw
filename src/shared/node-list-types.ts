@@ -2,7 +2,10 @@ import type {
   RuntimeTargetIssue,
   WorkerSlotSummary,
 } from "../../packages/gateway-protocol/src/schema/environments.js";
-import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/schema/nodes.js";
+import type {
+  NodePluginToolDescriptor,
+  NodeUpdateStatus,
+} from "../../packages/gateway-protocol/src/schema/nodes.js";
 import type { ComputerUseCapabilityDescriptor } from "../plugins/computer-use-contract.js";
 import type { NodeHostStats } from "./node-host-stats.js";
 
@@ -36,6 +39,8 @@ export type NodeListNode = NodeIdentityMetadata & {
   hostStats?: NodeHostStats;
   workerBundle?: NodeWorkerBundleStatus;
   issues?: readonly RuntimeTargetIssue[];
+  updateSupported?: true;
+  updateStatus?: NodeUpdateStatus;
   nodePluginTools?: NodePluginToolDescriptor[];
   permissions?: Record<string, boolean>;
   approvalState?: "approved" | "pending-approval" | "pending-reapproval" | "unapproved";

@@ -19,7 +19,13 @@ export type DevicePlacementOption = Readonly<
     disabledReason?: string;
   } & Pick<
     DraftEnvironment,
-    "platform" | "workerSlots" | "workerHost" | "capabilities" | "invocableCommands"
+    | "platform"
+    | "workerSlots"
+    | "workerHost"
+    | "capabilities"
+    | "invocableCommands"
+    | "updateSupported"
+    | "updateStatus"
   >
 >;
 
@@ -114,7 +120,9 @@ export function projectDevicePlacements(
             !environment.issues?.length,
           remediation: placementDisabledReason
             ? undefined
-            : environment.issues?.some((issue) => issue.code === "update-required")
+            : environment.issues?.some((issue) => issue.code === "update-required") ||
+                (environment.status === "unavailable" &&
+                  environment.updateStatus?.phase === "restarting")
               ? "update-device"
               : environment.status === "available" &&
                   environment.sessionHost !== true &&
@@ -126,6 +134,8 @@ export function projectDevicePlacements(
           workerHost: environment.workerHost,
           capabilities: environment.capabilities,
           invocableCommands: environment.invocableCommands,
+          updateSupported: environment.updateSupported,
+          updateStatus: environment.updateStatus,
           selectable: disabledReason === undefined,
           ...(disabledReason ? { disabledReason } : {}),
         },
