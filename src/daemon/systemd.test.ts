@@ -5,7 +5,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
-import type { ExecResult } from "./exec-file.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import {
   buildSystemdManagerPropertyOutput as serviceProperties,
@@ -13,6 +12,16 @@ import {
   pathLikeToString,
   type SystemdManagerSnapshotFixture,
 } from "./service.test-helpers.js";
+import {
+  expectUserCommand,
+  expectMachineCommand,
+  userCommand,
+  machineCommand,
+  userResult,
+  nativeResult,
+  userFailure,
+  failure,
+} from "./systemd-command.test-support.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 import {
   captureOutput,
@@ -21,6 +30,7 @@ import {
   legacyGatewayUnit,
   writeUnit,
 } from "./systemd-files.test-support.js";
+import { createSystemdFixture, serviceArgs } from "./systemd-service-fixture.test-support.js";
 
 type ExecFileMock = typeof import("./exec-file.js").execFileUtf8;
 const execFileMock = vi.hoisted(() => vi.fn<ExecFileMock>());
@@ -57,7 +67,7 @@ vi.mock("./exec-file.js", async () => {
 });
 
 import * as systemdExec from "./systemd-exec.js";
-import { resolveSystemdUnitPath } from "./systemd-service-files.js";
+import * as serviceFiles from "./systemd-service-files.js";
 import { hasSudoToRootSystemdUserManagerMismatch } from "./systemd-user-transport.js";
 import {
   findInstalledSystemdGatewayScope,
@@ -81,6 +91,7 @@ import {
   uninstallUserSystemdGatewayUnit,
 } from "./systemd.js";
 
+const { resolveSystemdUnitPath } = serviceFiles;
 const access = fs.access.bind(fs);
 const SERVICE_HOME = "/home/test";
 const MANAGED_HOME = "/tmp/openclaw-test-home";
@@ -103,6 +114,9 @@ function mockMissingBase() {
 }
 
 function mockUninstalledManager() {
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
   vi.spyOn(systemdExec, "execBusctlUser").mockImplementation(async (env) => ({
     code: 1,
     termination: "exit",
@@ -115,59 +129,9 @@ function readCommand(options?: Parameters<typeof readServiceCommand>[1]) {
   return readServiceCommand(serviceEnv, options);
 }
 
-type ServiceArgs = Parameters<typeof stageSystemdService>[0];
-type ServiceOverrides = Omit<
-  ServiceArgs,
-  "env" | "stdout" | "programArguments" | "workingDirectory"
->;
-
-function serviceArgs(
-  env: ServiceArgs["env"],
-  kind: "gateway" | "node",
-  overrides: ServiceOverrides = {},
-): ServiceArgs {
-  return {
-    env,
-    stdout: captureOutput().stdout,
-    programArguments: ["/usr/bin/openclaw", kind, "run"],
-    workingDirectory: "/tmp",
-    ...(kind === "node" ? { environment: { OPENCLAW_SYSTEMD_UNIT: "openclaw-node" } } : {}),
-    ...overrides,
-  };
+function fixture(kind: "gateway" | "node" | "user") {
+  return createSystemdFixture(tempDirs.make("openclaw-systemd-"), queueUserCommands, kind);
 }
-
-async function fixture(kind: "gateway" | "node" | "user") {
-  const home = tempDirs.make("openclaw-systemd-");
-  const stateDir = path.join(home, ".openclaw");
-  const env: Record<string, string> = { HOME: home };
-  if (kind !== "user") {
-    env.OPENCLAW_STATE_DIR = stateDir;
-    env.OPENCLAW_SYSTEMD_UNIT = kind === "node" ? "openclaw-node" : "openclaw-gateway-stage-test";
-  }
-  if (kind === "node") {
-    env.OPENCLAW_SERVICE_KIND = kind;
-  }
-  const unitPath = resolveSystemdUnitPath(env);
-  if (kind === "user") {
-    await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o755 });
-  } else {
-    await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
-  }
-  return {
-    env,
-    stateDir,
-    unitPath,
-    envFilePath: path.join(stateDir, "gateway.systemd.env"),
-    nodeEnvFilePath: path.join(stateDir, "node.systemd.env"),
-    stage: (overrides: ServiceOverrides) => {
-      queueUserCommands(["status"], ["daemon-reload"]);
-      return stageSystemdService(serviceArgs(env, kind === "node" ? kind : "gateway", overrides));
-    },
-    install: (overrides: ServiceOverrides = {}) =>
-      installSystemdService(serviceArgs(env, kind === "node" ? kind : "gateway", overrides)),
-  };
-}
-
 function requireFirstWrite(write: ReturnType<typeof vi.fn>): string {
   return String(expectDefined(write.mock.calls[0]?.[0], "expected systemd status write"));
 }
@@ -176,47 +140,21 @@ function expectActions(...actions: string[]) {
   expect(execFileMock.mock.calls.map(([, args]) => args[1])).toEqual(actions);
 }
 
-function expectUserCommand(args: string[], ...command: string[]) {
-  expect(args).toEqual(["--user", ...command]);
-}
-
-function expectMachineCommand(args: string[], user: string, ...command: string[]) {
-  expect(args).toEqual(["--machine", `${user}@`, "--user", ...command]);
-}
-
-const userCommand = (...command: string[]): ExecFileMock => userResult(nativeExit(), ...command);
-
-function machineCommand(user: string, ...command: string[]): ExecFileMock {
-  return nativeResult(["--machine", `${user}@`, "--user", ...command]);
-}
-
-function userResult(output: ExecResult, ...command: string[]): ExecFileMock {
-  return nativeResult(["--user", ...command], output);
-}
-
-function nativeResult(command: string[], output: ExecResult = nativeExit()): ExecFileMock {
-  return async (_cmd, args) => {
-    expect(args).toEqual(command);
-    return output;
-  };
-}
-
-function userFailure(detail: string, ...command: string[]): ExecFileMock {
-  return userResult(failure(detail), ...command);
-}
-
 function queueUserCommands(...commands: string[][]) {
   for (const command of commands) {
     execFileMock.mockImplementationOnce(userCommand(...command));
   }
 }
 
-function failure(stderr: string, fields: Partial<Omit<ExecResult, "stderr">> = {}): ExecResult {
-  return { ...nativeExit("", stderr, 1), ...fields };
-}
-
 function mockSystemMarker(name = "openclaw") {
+  vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+    kind: "not-loaded",
+  });
   const sourcePath = `/etc/systemd/system/${name}.service`;
+  const readFile = fs.readFile.bind(fs);
+  vi.spyOn(fs, "readFile").mockImplementation(async (...args) =>
+    args[0] === sourcePath ? "[Service]\nExecStart=/usr/bin/openclaw gateway\n" : readFile(...args),
+  );
   findSystemGatewayServicesMock.mockResolvedValueOnce([
     {
       platform: "linux",
@@ -1534,6 +1472,47 @@ describe("stageSystemdService", () => {
 });
 
 describe("systemd service install and uninstall", () => {
+  it.each(["gateway", "browser", "browser after gateway"])(
+    "only removes the Gateway when a legacy profile name belongs to %s",
+    async (kind) => {
+      const { env, unitPath } = await fixture("user");
+      env.OPENCLAW_PROFILE = "browser";
+      const name = "openclaw-browser.service";
+      const installed = path.join(path.dirname(unitPath), name);
+      const gateway = kind === "gateway";
+      const contents = gateway
+        ? legacyGatewayUnit("2026.6.35", "ExecStart=/usr/bin/openclaw gateway")
+        : "[Service]\nExecStart=/snap/bin/chromium --headless about:blank\n";
+      await writeUnit(installed, contents);
+      await writeUnit(`${installed}.bak`, contents);
+      vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+        kind: "not-loaded",
+      });
+      execFileMock.mockResolvedValue(nativeExit());
+      if (kind === "browser after gateway") {
+        const current = resolveSystemdUnitPath(env);
+        await writeUnit(
+          current,
+          legacyGatewayUnit("2026.6.35", "ExecStart=/usr/bin/openclaw gateway"),
+        );
+        await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+        await expectFiles({ [current]: null });
+      }
+      await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+      if (!gateway) {
+        expect(execFileMock).not.toHaveBeenCalledWith(
+          "systemctl",
+          ["--user", "disable", "--now", name],
+          expect.anything(),
+        );
+      }
+      await expectFiles({
+        [installed]: gateway ? null : contents,
+        [`${installed}.bak`]: gateway ? null : contents,
+      });
+    },
+  );
+
   beforeEach(mockUninstalledManager);
 
   it("preserves disabled autostart when installing a node unit", async () => {
@@ -1924,6 +1903,9 @@ describe("systemd service control", () => {
   });
 
   it("checks system ownership for the selected legacy user unit", async () => {
+    vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+      kind: "not-loaded",
+    });
     vi.spyOn(fs, "access").mockImplementation(async (target) => {
       const p = pathLikeToString(target);
       if (p.includes("/.config/systemd/user/") && p.endsWith("/openclaw-lisa.service")) {
@@ -1931,6 +1913,7 @@ describe("systemd service control", () => {
       }
       throw Object.assign(new Error("missing"), { code: "ENOENT" });
     });
+    vi.spyOn(fs, "readFile").mockResolvedValue("[Service]\nExecStart=/usr/bin/openclaw gateway\n");
     systemOwnership.mockRejectedValueOnce(new Error("same-name system ownership"));
     execFileMock.mockResolvedValueOnce(nativeExit());
 

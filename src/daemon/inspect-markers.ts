@@ -30,7 +30,7 @@ export type Marker = (typeof EXTRA_MARKERS)[number];
 
 type SystemdExecution = { path: string; programArguments: readonly string[] };
 
-function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
+export function resolveGatewayCommand(programArguments: string[]) {
   let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
@@ -38,7 +38,7 @@ function classifyGatewayCommand(programArguments: string[]): "run" | "maintenanc
     });
     const inner = command ? splitShellArgs(command) : null;
     if (!inner) {
-      return "unknown";
+      return undefined;
     }
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
@@ -48,23 +48,35 @@ function classifyGatewayCommand(programArguments: string[]): "run" | "maintenanc
   args = resolveCarrierCommandArgv(args) ?? args;
   const { position } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
-    return "unknown";
+    return undefined;
   }
   const entryIndex = typeof position === "number" ? position : 0;
   const argv = ["node", ...args.slice(entryIndex)];
   if (getRootOptionAwareCommandPath(argv, 1)[0] !== "gateway") {
-    return "unknown";
+    return undefined;
   }
   const subcommand = getCommandPositionalsWithRootOptions(argv, {
     commandPath: ["gateway"],
     maxPositionals: 1,
     mode: "command-path",
   })?.[0];
-  // Unknown option roles and wrapper identities stay conservative: their values
-  // may look like OpenClaw commands without following its CLI contract.
-  if (subcommand === undefined || subcommand === "run") {
+  return {
+    args,
+    entryIndex,
+    argv,
+    runsGateway: subcommand === undefined || subcommand === "run",
+  };
+}
+
+function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
+  const command = resolveGatewayCommand(programArguments);
+  if (!command) {
+    return "unknown";
+  }
+  if (command.runsGateway) {
     return "run";
   }
+  const { args, entryIndex } = command;
   const identity = classifyOpenClawArgv(args, { command: "gateway" });
   return identity.kind === "openclaw" && identity.entryIndex === entryIndex ? "maintenance" : "run";
 }

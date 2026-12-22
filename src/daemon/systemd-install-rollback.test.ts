@@ -13,6 +13,7 @@ import { installSystemdService, stageSystemdService } from "./systemd-install.js
 
 const native = vi.hoisted(() => ({
   exec: vi.fn<typeof import("./systemd-exec.js").execSystemctlUser>(),
+  location: vi.fn<typeof import("./systemd-service-files.js").readSystemdServiceCommandLocation>(),
   active: vi.fn<typeof import("./systemd-exec.js").isSystemdUnitActive>(),
   available: vi.fn<typeof import("./systemd-exec.js").assertSystemdAvailable>(),
   read: vi.fn<typeof import("./systemd-service-files.js").readSystemdServiceExecStart>(),
@@ -27,12 +28,14 @@ vi.mock("./systemd-scope.js", () => ({ assertNoSystemGatewayOwnership: async () 
 vi.mock("./systemd-service-files.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-service-files.js")>()),
   readSystemdServiceExecStart: native.read,
+  readSystemdServiceCommandLocation: native.location,
 }));
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
   native.exec.mockReset();
+  native.location.mockReset().mockResolvedValue({ kind: "not-loaded" });
   native.active.mockReset();
   native.available.mockReset().mockResolvedValue(undefined);
   native.read.mockReset().mockResolvedValue(null);

@@ -88,6 +88,11 @@ describe.skipIf(process.platform === "win32")("systemd process availability", ()
     await commandFixture(
       "busctl",
       `#!/bin/sh
+case "$*" in
+*" LoadUnit "*)
+  for unit in "$@"; do :; done
+  printf 'Call failed: Unit %s not found.\\n' "$unit" >&2; exit 1 ;;
+esac
 [ "$*" = "--user --auto-start=no get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Version" ] || exit 91
 printf 's "252.39"\\n'
 `,
@@ -118,6 +123,7 @@ printf 's "252.39"\\n'
 printf "%s\\n" "$*" >> "$HOME/systemctl.calls"
 case " $* " in
 *" status "*|*" --version "*) kill -TERM $$ ;;
+*" --property=FragmentPath,LoadState "*) printf 'LoadState=not-found\\n' ;;
 ${enabled}
 *" disable "*) ${disable} ;;
 esac`,
@@ -279,7 +285,8 @@ esac`,
   it.each([false, true])("requires matching profile discovery: %s", async (matches) => {
     env = { ...env, OPENCLAW_PROFILE: "lisa" };
     const unitName = "openclaw-lisa.service";
-    const definition = "[Unit]\nDescription=OpenClaw Gateway (profile: lisa)\n";
+    const definition =
+      "[Unit]\nDescription=OpenClaw Gateway (profile: lisa)\n[Service]\nExecStart=/usr/bin/openclaw gateway\n";
     const unitPath = await writeUnit(unitName, definition);
     await fs.writeFile(`${unitPath}.bak`, "[Unit]\nDescription=Previous gateway\n");
     if (matches) {

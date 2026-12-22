@@ -653,6 +653,6 @@ export async function uninstallSystemdService({
     // failed reload finds no unit file and skips this; accepted, rare.
     await reloadSystemdUserManager(env);
   } else {
-    stdout.write(`Systemd service not found at ${unitPath}\n`);
+    stdout.write(`Systemd service not found at ${unitPath}. Other services were left unchanged.\n`);
   }
 }
