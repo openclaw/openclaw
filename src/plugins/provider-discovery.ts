@@ -48,31 +48,63 @@ export type ResolveRuntimePluginDiscoveryProvidersParams = {
   includeManifestModelCatalogProviders?: boolean;
   includeSyntheticAuthProviders?: boolean;
   pluginMetadataSnapshot?: PluginMetadataRegistryView;
+  /** Set only by the async readers that retry after worker preparation. */
+  prepareDiscoveryEntries?: true;
 };
 
 export type ProviderDiscoveryPlan =
   | { kind: "entries"; providers: ProviderPlugin[] }
   | { kind: "runtime"; providers: ProviderPlugin[]; pluginIds: string[] | undefined };
 
+// Installed discovery entries are captured by the preparation worker, not on the caller's thread.
+async function readPreparedProviderDiscovery<T>(
+  params: ResolveRuntimePluginDiscoveryProvidersParams,
+  read: (
+    runtime: Awaited<ReturnType<typeof providerRuntimeLoader.load>>,
+    params: ResolveRuntimePluginDiscoveryProvidersParams,
+  ) => T,
+): Promise<T> {
+  const runtime = await providerRuntimeLoader.load();
+  const [{ withPreparedPluginSetupRead }, { withPluginCache }] = await Promise.all([
+    import("./plugin-setup-module.js"),
+    import("./plugin-cache.js"),
+  ]);
+  const prepare = () =>
+    withPreparedPluginSetupRead(() => read(runtime, { ...params, prepareDiscoveryEntries: true }));
+  try {
+    return await prepare();
+  } catch (error) {
+    // Preparation must land in the cache that owns the metadata snapshot; rerun there once.
+    if (!(error instanceof runtime.ProviderDiscoveryCacheMismatchError)) {
+      throw error;
+    }
+    return withPluginCache(error.pluginCache, prepare);
+  }
+}
+
 export async function planRuntimePluginDiscovery(
   params: ResolveRuntimePluginDiscoveryProvidersParams,
 ): Promise<ProviderDiscoveryPlan> {
-  return (await providerRuntimeLoader.load()).planPluginDiscoveryRuntime(params);
+  return readPreparedProviderDiscovery(params, (runtime, read) =>
+    runtime.planPluginDiscoveryRuntime(read),
+  );
 }
 
 /** Loads provider runtime discovery and filters to providers that can produce catalog order entries. */
 export async function resolveRuntimePluginDiscoveryProviders(
   params: ResolveRuntimePluginDiscoveryProvidersParams,
 ): Promise<ProviderPlugin[]> {
-  return (await providerRuntimeLoader.load())
-    .resolvePluginDiscoveryProvidersRuntime(params)
-    .filter(
-      (provider) =>
-        (provider.catalog ?? provider.staticCatalog) ||
-        (params.includeSyntheticAuthProviders === true &&
-          (typeof provider.resolveSyntheticAuth === "function" ||
-            typeof provider.prepareSyntheticAuth === "function")),
-    );
+  return (
+    await readPreparedProviderDiscovery(params, (runtime, read) =>
+      runtime.resolvePluginDiscoveryProvidersRuntime(read),
+    )
+  ).filter(
+    (provider) =>
+      (provider.catalog ?? provider.staticCatalog) ||
+      (params.includeSyntheticAuthProviders === true &&
+        (typeof provider.resolveSyntheticAuth === "function" ||
+          typeof provider.prepareSyntheticAuth === "function")),
+  );
 }
 
 /** Groups plugin providers into stable discovery phases for catalog probing. */
