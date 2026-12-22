@@ -136,8 +136,7 @@ results. This does not disable `background: true` or the `process` tool.
 A successful `process kill` on an active process acknowledges the request:
 `cancellationRequested: true` and `terminationConfirmed: false` mean exit and
 cleanup still need confirmation. Use `process poll` until the terminal result
-arrives. `process remove` hides the record immediately, so use `kill` then `poll`
-when you need to verify a stop. Stopping a saved automation does not cancel
+arrives, then `process clear` if you no longer need the record. Stopping a saved automation does not cancel
 separate processes created while preparing it; stop those process IDs too.
 
 ### Durable processes
@@ -279,7 +278,7 @@ resume command to 30 seconds; a failed or timed-out operation keeps its recovery
 receipt rather than treating the pause or resume as successful.
 
 A live ordinary background session blocks cooperative host suspension and safe
-Gateway restart until its exit is confirmed; `process remove` does not change that.
+Gateway restart until its exit is confirmed.
 Graceful Gateway shutdown stops ordinary process trees and waits for cleanup.
 After an abrupt crash, raw detached processes and native PTY descendants may
 survive. A lost handle does not establish that the process stopped.
@@ -318,8 +317,7 @@ Actions:
 | `submit`    | Send a carriage return (CR) to a terminal or a line feed (LF) to a pipe.      |
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.                |
 | `kill`      | Request termination, or return retained terminal facts if already finished.   |
-| `clear`     | Remove a finished retained session and schedule its durable log for cleanup.  |
-| `remove`    | Kill if running, otherwise clear if finished.                                 |
+| `clear`     | Drop a finished session and schedule its log cleanup; refuses a running one.  |
 
 Notes:
 

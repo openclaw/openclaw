@@ -34,6 +34,10 @@ import {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import {
+  getGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -736,7 +740,14 @@ export function enqueueSessionEventForHost(
       wakeRouteMatchesOrigin(delivery.channelRoute, wakeOrigin)
         ? wakeOrigin
         : undefined;
-    const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
+    const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
+    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
+      requesterGateway
+        ? withPluginRuntimeGatewayContextResolver(requesterGateway, () =>
+            dispatchInboundMessageWithRoutedChannelDispatcher(params),
+          )
+        : dispatchInboundMessageWithRoutedChannelDispatcher(params);
+    const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
       dispatcherOptions: {

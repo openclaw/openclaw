@@ -46,6 +46,8 @@ Matrix supports the shared [`contextVisibility`](/channels/groups#context-visibi
 
 The official Matrix plugin supports message-tool reads of messages, reactions, pins, custom emotes, member profiles, and room details when bundled or installed from npm or ClawHub. These reads use the selected account's room and DM scope checks and its `actions` settings. Member profiles require membership in the requested room; custom emotes include that room's packs and the account's personal pack.
 
+History reads return `nextPageToken` while older messages remain. Pass it back unchanged as `pageToken`, with the same target and `threadId`, to read the next older page. `pageToken` only pages toward older messages; use `after` with a Matrix batch token to page toward newer ones.
+
 ## DM and room policy
 
 ```json5

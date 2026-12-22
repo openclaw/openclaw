@@ -2922,8 +2922,6 @@
 ["src/commands/auth-choice.test.ts","../plugins/provider-install-catalog.js","68c213b948e821c222ff8c9f430f93de97c2af1203aaeb50a67272e5d40b3d05",1]
 ["src/commands/auth-choice.test.ts","../plugins/provider-oauth-flow.js","1bc803b59b23465b486e1a13acf26875380b2a5bd6cdabbbb4ea59b1ff19e2af",1]
 ["src/commands/backup.atomic.test.ts","../utils/sleep.js","e4d686f2b2345abbb7054e846a1e71ffd62ac23f2fb16d4225abaa2db5941313",1]
-["src/commands/backup.create-verify.test.ts","../infra/backup-create.js","5ca706772f6fe80781b4a90961ad8d50d68a61683024501dd50aa3e4cf8f21e1",1]
-["src/commands/backup.create-verify.test.ts","./backup-verify.js","690f14550fe37b8dfe289765bfbbd96bb1f9f6a61a0383b7c001da57815e6269",1]
 ["src/commands/backup.test-support.ts","../infra/backup-tar-walk.js","325e22e0aade79a35cb190bab9c322de3e924f6429565caebe5ca7a8e2c5a917",1]
 ["src/commands/channel-setup/channel-plugin-resolution.test.ts","../../agents/agent-scope.js","0aa0dd5ab0dac513b573751e9c5ff255f029cefb6fb073f60c27e4b2ad1c31c2",1]
 ["src/commands/channel-setup/channel-plugin-resolution.test.ts","../../channels/plugins/catalog.js","5481fd76c10b3316cb2548d2baee466fbb99486c81c14f9fe11398d7ddc6301c",1]
