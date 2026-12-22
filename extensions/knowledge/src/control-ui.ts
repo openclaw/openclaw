@@ -1,6 +1,6 @@
 import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
-import { browse } from "./browse-view.js";
+import { browse, renderBrowseTab } from "./browse-view.js";
 import { browserContract } from "./browser-contract.js";
 import { coalesceChanges } from "./change-refresh.js";
 import type { FullOutputContract } from "./contract.js";
@@ -295,6 +295,7 @@ export default defineControlUiPlugin({
             s.identity = "";
             s.vocabulary = undefined;
             s.recordCount = 0;
+            renderBrowseTab(ui);
             s.viewReady = false;
             s.mountedScreen = "";
             s.retainedViews.clear();
@@ -418,6 +419,7 @@ export default defineControlUiPlugin({
           s.viewReady = false;
           s.vocabulary = undefined;
           s.recordCount = 0;
+          renderBrowseTab(ui);
           s.browseBack = [];
           s.retainedViews.clear();
           root.querySelector(".knowledge-chat-handoff")?.remove();

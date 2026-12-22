@@ -1,7 +1,8 @@
+import { pageCount, renderBrowseTab } from "./browse-view.js";
 import { t } from "./i18n/index.js";
 import { loadVocabulary } from "./inspection-client.js";
 import type { Page } from "./page-context.js";
-import { el, time } from "./page-dom.js";
+import { time } from "./page-dom.js";
 import { countScribesOn, renderScribesTab } from "./scribes-view.js";
 import { storeLabel, storeOf } from "./stores-view.js";
 import { showLoadingFailure } from "./view-frame.js";
@@ -32,17 +33,17 @@ function applyTabCounts(
   n: number,
   { agent, scribesOn }: Awaited<ReturnType<typeof loadTabCounts>>,
   ready: boolean,
-  records: number,
 ) {
   const { s, browseTab, scribesTab } = ui;
   if (s.disposed || n !== s.statusGeneration) {
     return;
   }
-  browseTab.replaceChildren(document.createTextNode(t("knowledge.page.tabs.browse")));
-  if (ready) {
-    const countBadge = el("span", records.toLocaleString(), "knowledge-tab-count");
-    countBadge.setAttribute("aria-hidden", "true");
-    browseTab.append(countBadge);
+  if (!ready) {
+    renderBrowseTab(ui);
+  } else if (s.kind === "page" && s.vocabulary) {
+    renderBrowseTab(ui, pageCount(s));
+  } else {
+    dropPendingCounts(browseTab);
   }
   if (scribesOn !== undefined) {
     renderScribesTab(scribesTab, scribesOn ?? 0);
@@ -146,6 +147,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
       s.viewReady = false;
       s.vocabulary = undefined;
       s.recordCount = 0;
+      renderBrowseTab(ui);
       s.retainedViews.clear();
       content.replaceChildren();
       renderToolbar();
@@ -214,7 +216,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
         ? loadTabCounts(
             ui,
             vocabularyRequest.catch(() => null),
-          ).then((found) => applyTabCounts(ui, n, found, ready, report.records))
+          ).then((found) => applyTabCounts(ui, n, found, ready))
         : undefined;
     const reloadView = async () => {
       if (s.disposed || n !== s.statusGeneration) {

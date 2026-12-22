@@ -23,7 +23,8 @@ page does not need the **Custom plugin UI** Labs setting.
 Open **Knowledge** from the Control UI sidebar.
 
 - **Recent** and **Browse** list records; **Search** runs keyword retrieval.
-- **Browse** counts current pages, claims, and connections. It opens **Pages** when
+- **Browse** shows the count for the selected view: **Pages**, **Claims**, or
+  **Connections**. In **Pages**, it matches **Everything**. It opens **Pages** when
   pages exist, or **Claims** when claims are saved without pages. Choosing a view
   keeps that choice when you reload or return to Browse.
 - **Scribes** lists, starts, and controls [scribes](/plugins/knowledge/scribes).
