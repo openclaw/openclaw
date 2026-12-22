@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import {
   beginFakeTimedTransport as beginTransport,
   createSession,
@@ -82,10 +83,7 @@ describe("Google Live Video Talk", () => {
   installGoogleLiveTestFixture();
   beforeEach(() => vi.useFakeTimers());
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  useMockCleanup({ realTimers: true });
 
   it.each(["unchanged", "muted", "track-disabled"] as const)(
     "keeps camera frames usable through readiness: %s",

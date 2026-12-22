@@ -92,7 +92,7 @@ such as the OpenClaw Bun fork builds that also carry the macOS child-exit fix.
 Other Bun releases use a Node helper for terminal I/O. Keep Node available on
 the Gateway's `PATH`; OpenClaw skips Bun's `node` shim, and an unavailable Node
 executable produces a startup error with installation guidance. Windows keeps
-`node-pty`. See [Bun compatibility](/install/bun-compatibility#known-limitations).
+`node-pty`. See [Bun](/install/bun#known-limitations).
 
 Changes to `gateway.terminal.enabled` hot-apply without restarting the Gateway.
 Disabling closes attached, detached, and conversation-owned terminals and
