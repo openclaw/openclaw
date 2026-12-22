@@ -428,6 +428,9 @@ it("restores a full page of cached work chats at the missing Other position", ()
   expect(pageSnapshotNavigation(nav, route, undefined, true).sections[0]?.rows).toHaveLength(20);
   const expanded = pageSnapshotNavigation(nav, route, 30, false);
   expect(expanded.sections[0]?.rows).toHaveLength(20);
+  expanded.sections[0]!.visibleLimit = 15;
+  expect(pageSnapshotNavigation(expanded, route, undefined, false)).toBe(expanded);
+  expect(pageSnapshotNavigation(expanded, route, 15, false).sections[0]?.rows).toHaveLength(15);
   const roster = captureRoster([]);
   const reordered = parse({
     roster: { ...roster, sectionOrder: ["groups", "ungrouped"] },

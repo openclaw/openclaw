@@ -736,6 +736,9 @@ suite.define(() => {
             Awaited<ReturnType<typeof snapshotStorage>>,
             Parameters<typeof snapshotStorage>[0]
           >(snapshotStorage, "coding");
+          await page.evaluate(() =>
+            localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
+          );
           await page.reload();
           await transcript.getByText(transcriptText, { exact: true }).waitFor();
           await sidebar

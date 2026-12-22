@@ -949,6 +949,28 @@ describe("sidebar projection memo", () => {
     expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(navigationRow);
   });
 
+  it("offers no extra page when all saved Other chats are visible offline", async () => {
+    const rows = Array.from({ length: 15 }, (_, i) => session(`saved-${i}`));
+    const mounted = await mount(rows);
+    mounted.sidebar.connected = false;
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 25, visibleRowCount: 15, visibleLimit: 15, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    const other = owner
+      .zonedVisibleSections([])
+      .sections.find((section) => section.id === "ungrouped");
+    expect(other?.rows).toHaveLength(15);
+    expect(other?.totalRowCount).toBe(15);
+    expect(
+      mounted.sidebar.querySelector(
+        '[data-session-section="ungrouped"] button[aria-label="Show more"]',
+      ),
+    ).toBeNull();
+  });
+
   it("fulfills a cached disclosure across a smaller live window", async () => {
     const rows = Array.from({ length: 120 }, (_, index) =>
       session("row-" + index, { updatedAt: 120 - index }),

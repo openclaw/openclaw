@@ -258,9 +258,10 @@ export function buildSidebarSessionNavigationState(input: {
   };
 }
 
-export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
+export function restoreSnapshotNavigation(model: SidebarSnapshotModel, canLoadMore = false) {
   const sections = model.sections.map((section) => ({
     ...section,
+    totalRowCount: canLoadMore ? section.totalRowCount : section.rows.length,
     rows: section.rows.map(restoreSnapshotSession),
   }));
   const visibleRows = sections.flatMap((section) => section.rows);
@@ -295,7 +296,7 @@ export function pageSnapshotNavigation(
   if (!other || (other.renderHeader && collapsed)) {
     return navigation;
   }
-  const visibleLimit = limit ?? other.visibleLimit;
+  const visibleLimit = limit ?? Math.max(other.visibleLimit, other.visibleRowCount);
   if (other.rows.length <= visibleLimit && other.visibleRowCount === other.rows.length) {
     return navigation;
   }
