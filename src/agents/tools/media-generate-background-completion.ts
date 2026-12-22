@@ -63,7 +63,7 @@ export type MediaGenerationTaskHandle = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
-  requestedThreadOrigin?: DeliveryContext;
+  requestedThreadOrigin?: DeliveryContext | "private";
   detach: boolean;
   deliveryMode?: "review";
   deliveryQueueContext?: OpenClawStateWorkerContext;
@@ -551,7 +551,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
   const triggerMessage = formatAgentInternalEventsForPrompt(internalEvents);
   const requesterIsSubagent = isSubagentSessionFromEntry(target.sessionKey, requesterEntry);
   let threadOrigin: DeliveryContext | undefined;
-  if (requesterIsSubagent) {
+  if (requesterIsSubagent && handle.requestedThreadOrigin !== "private") {
     const run = await getLatestSubagentRunByChildSessionKey(target.sessionKey, target.agentId);
     const directLaunch =
       !run || (run.spawnMode === "session" && run.expectsCompletionMessage === false);

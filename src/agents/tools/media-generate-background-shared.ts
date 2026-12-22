@@ -281,7 +281,7 @@ async function createMediaGenerationTaskRun(
       ? captureOpenClawStateWorkerContext()
       : undefined;
     const input = params.inputProvenance;
-    let requestedThreadOrigin =
+    let requestedThreadOrigin: MediaGenerationTaskHandle["requestedThreadOrigin"] =
       params.inboundEventKind === "user_request" && input?.kind === "external_user"
         ? params.requesterOrigin
         : undefined;
@@ -291,11 +291,13 @@ async function createMediaGenerationTaskRun(
       input.sourceTool === params.toolName &&
       input.sourceSessionKey?.startsWith(params.toolName + ":")
     ) {
+      requestedThreadOrigin = "private";
       const source = findMediaGenerationOperation(
         input.sourceSessionKey.slice(params.toolName.length + 1),
       );
       if (
-        source?.requesterSessionKey === sessionKey &&
+        source?.boundReplyOrigin &&
+        source.requesterSessionKey === sessionKey &&
         source.requesterAgentId === params.requesterAgentId &&
         source.requesterStorePath === requesterTranscript.storePath &&
         matchesSessionGeneration(

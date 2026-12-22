@@ -272,7 +272,7 @@ it.each([
         });
         expect(JSON.stringify(reviewed)).toContain("review_pending");
         expect(JSON.stringify(reviewed)).toContain(handle.taskId);
-        if (mode === "run" || mode === "run-followup") {
+        if (mode === "run" || mode === "run-followup" || mode === "topic-other-chat") {
           await expect(
             createImageGenerateReviewActionResult({ action: "supersede", ...candidate }),
           ).resolves.toMatchObject({ details: { status: "superseded" } });
