@@ -32,12 +32,15 @@ suite.define(() => {
           }),
         );
         sessions.push(
+          ...Array.from({ length: 15 }, (_, index) => session(`ordinary-${index}`)),
           session("running", {
+            updatedAt: 1,
             status: "running",
             hasActiveRun: true,
             worktree: worktree("running"),
           }),
           session("attention", {
+            updatedAt: 2,
             status: "failed",
             lastRunError: "Test run failed",
             agentStatus: {
@@ -111,6 +114,11 @@ suite.define(() => {
         for (const indicator of ["running", "attention"]) {
           await otherStatus.locator(`.sidebar-session-group-${indicator}`).click();
           await expect.poll(() => otherToggle.getAttribute("aria-expanded")).toBe("true");
+          await expect
+            .poll(() =>
+              otherSection.locator(`[data-session-key="agent:main:sidebar-${indicator}"]`).count(),
+            )
+            .toBe(1);
           await otherToggle.click();
         }
       },
