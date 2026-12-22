@@ -33,7 +33,7 @@
 .knowledge-page textarea {
   font: inherit;
 }
-.knowledge-page button {
+:is(.knowledge-page, .knowledge-memory-import) button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -53,7 +53,7 @@
     color var(--duration-fast, 100ms),
     border-color var(--duration-fast, 100ms);
 }
-.knowledge-page button:hover {
+:is(.knowledge-page, .knowledge-memory-import) button:hover {
   background: var(--bg-hover);
   border-color: var(--border-strong, var(--border));
   color: var(--text-strong, var(--text));
@@ -241,6 +241,20 @@
   text-transform: uppercase;
   color: var(--muted-strong, var(--muted));
   line-height: 1.55;
+}
+.knowledge-memory-import:not([hidden]) {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.knowledge-memory-import .knowledge-actions {
+  justify-self: start;
+  flex-wrap: wrap;
 }
 .knowledge-notice {
   padding: 10px 14px;
@@ -2823,12 +2837,12 @@ details[open] > summary > .knowledge-disclosure-label > .knowledge-icon {
 .knowledge-dialog-feedback:empty {
   display: none;
 }
-.knowledge-page .knowledge-primary {
+:is(.knowledge-page, .knowledge-memory-import) .knowledge-primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-foreground, #fff);
 }
-.knowledge-page .knowledge-primary:hover {
+:is(.knowledge-page, .knowledge-memory-import) .knowledge-primary:hover {
   background: color-mix(in srgb, var(--accent) 88%, black);
   color: var(--accent-foreground, #fff);
 }

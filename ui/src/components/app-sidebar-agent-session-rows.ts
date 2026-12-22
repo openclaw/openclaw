@@ -1,3 +1,4 @@
+import { isCronRunSessionKey } from "../../../src/sessions/session-key-utils.ts";
 import { isSystemCreatedSessionRow } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -601,7 +602,9 @@ function buildSidebarAgentRowsPlan({
     (!host.sessionInvolvingMeFilterActive || rowsByKey.has(lineageRoot.key)) &&
     !isSessionHidden(lineageRoot) &&
     (areUiSessionKeysEquivalent(lineageRoot.key, route.sessionKey) ||
-      sessionMatchesArchivedFilter(lineageRoot, host.sessionsStatusFilter)) &&
+      (lineageRoot.isDock !== true &&
+        (host.sessionsShowCron || !isCronRunSessionKey(lineageRoot.key)) &&
+        sessionMatchesArchivedFilter(lineageRoot, host.sessionsStatusFilter))) &&
     (grouped
       ? inScope(lineageRoot)
       : lineageAgentId === selected || lineageRouteAgentId === selected) &&

@@ -137,13 +137,15 @@ function validatePreflightOptions(opts: OnboardOptions, runtime: RuntimeEnv): bo
       return reject(remoteUrlError);
     }
   }
-  if (
-    opts.nonInteractive &&
-    (opts.flow === "import" || opts.importSource || opts.importSecrets) &&
-    !opts.importFrom?.trim()
-  ) {
+  if (opts.importSource?.trim() === "") {
+    return reject("Provide a source directory for --import-source or omit the flag.");
+  }
+  const requiresProvider =
+    opts.importFrom !== undefined ||
+    (opts.nonInteractive && (opts.flow === "import" || opts.importSource || opts.importSecrets));
+  if (requiresProvider && !opts.importFrom?.trim()) {
     return reject(
-      `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
+      `--import-from is required for migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
     );
   }
   return true;

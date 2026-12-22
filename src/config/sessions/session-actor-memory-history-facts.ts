@@ -438,6 +438,9 @@ export function readSessionActorMemoryHistoryFacts(
       let firstUserMessage: string | null = null;
       for (const { event } of navigation.visibleMessages.slice(0, 100)) {
         const message = asOptionalRecord(asOptionalRecord(event)?.message);
+        if (message?.excludeFromContext === true) {
+          continue;
+        }
         const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
           maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
         });
