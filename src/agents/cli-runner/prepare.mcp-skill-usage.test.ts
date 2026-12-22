@@ -98,18 +98,6 @@ it.each(["plain", "missing", "file URL", "@ reference", "toolsAllow", "toolExecu
           captureKey,
         }),
       );
-    if (file === "toolsAllow" || file === "toolExecutionAllow") {
-      expect(await call("skills_read", { name: "weather" })).toMatchObject({
-        result: {
-          isError: false,
-          content: [{ text: expect.stringContaining("Read forecast data before replying.") }],
-        },
-      });
-      expect(await call("read", { path })).toMatchObject({
-        result: { isError: true, content: [{ text: expect.stringContaining("not available") }] },
-      });
-      return;
-    }
     if (file === "plain") {
       const sibling = join(dir, "skills", "other");
       mkdirSync(sibling);
@@ -126,7 +114,16 @@ it.each(["plain", "missing", "file URL", "@ reference", "toolsAllow", "toolExecu
         denied,
       );
     }
-    expect(await call("read", { path, optional: true })).toMatchObject({
+    const skillOnly = file === "toolsAllow" || file === "toolExecutionAllow";
+    if (skillOnly) {
+      expect(await call("read", { path })).toMatchObject({
+        result: { isError: true, content: [{ text: expect.stringContaining("not available") }] },
+      });
+    }
+    const result = skillOnly
+      ? await call("skills_read", { name: "weather" })
+      : await call("read", { path, optional: true });
+    expect(result).toMatchObject({
       result: {
         isError: false,
         content: [

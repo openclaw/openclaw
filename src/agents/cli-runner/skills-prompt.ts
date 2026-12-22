@@ -12,13 +12,17 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 export function recordCliMcpSkillRead(
   context: PreparedCliRunContext,
-  call: { args: unknown; result?: unknown; correlationId?: string },
+  call: { toolName: string; args: unknown; result?: unknown; correlationId?: string },
 ): void {
-  const toolName = "read";
+  const { toolName } = call;
   const match = findSkillUsageMatch({
     toolName,
     toolParams: call.args,
-    ctx: { cwd: context.cwd ?? context.workspaceDir, ...context.mcpSkillReadContext },
+    ctx: {
+      cwd: context.cwd ?? context.workspaceDir,
+      skillsSnapshot: toolName === "skills_read" ? context.params.skillsSnapshot : undefined,
+      ...context.mcpSkillReadContext,
+    },
   });
   if (match) {
     recordSkillUsed({
