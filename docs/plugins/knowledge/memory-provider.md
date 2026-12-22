@@ -40,14 +40,30 @@ OpenClaw's shared memory search and read work over Knowledge records:
 - Shared memory writes are available only when `writesEnabled` is `true` and the
   caller may save.
 
-[Active Memory](/concepts/active-memory) uses `knowledge_grep`,
-`knowledge_lookup`, and `knowledge_record` for deep recall.
+## Recall from your messages
+
+If you selected Knowledge and [enabled Active Memory for your agent](/concepts/active-memory/enabling),
+OpenClaw can bring back your own words before the agent replies. This runs in
+allowed private owner chats with the Knowledge read tools available. It uses the
+existing Active Memory agent list, which starts empty. Remember across
+conversations alone doesn't enable this feature.
+
+Knowledge looks for matching words in active claims. Your utility model can
+choose up to three supporting quotes from up to ten matches. Only the original
+words OpenClaw verified in your private messages qualify. A speaker name,
+an imported document, or a claim saved before verification was available
+doesn't qualify. You can still ask the agent to search any record it can read.
+
+This replaces the standing index, fresh-chat hints, and recall gate on these
+turns. The agent can search for more after a match. If there is no match,
+the utility model is unavailable, or selection fails, recall adds nothing.
+Use `/active-memory off` to pause automatic lookup in the current chat.
 
 ## Memory prompt
 
 Knowledge adds guidance to the agent's system prompt. It asks the agent to:
 
-- search for each entity a task names before planning;
+- search when it needs more context about a named entity or earlier work;
 - save decisions, preferences, corrections, commitments, and final outcomes with
   `knowledge_remember` before the final reply, without being asked;
 - keep a page for ongoing work and for significant people, organizations, and
@@ -88,8 +104,8 @@ claims saved since `MEMORY.md` was last edited.
 
 ## Automatic recall
 
-Knowledge injects context into a turn only from summaries the owner approved with
-`knowledge_recall`, and from a [recall gate](#recall-gate) in `live` mode.
+Outside [recall from your messages](#recall-from-your-messages), Knowledge can add summaries you approved with
+`knowledge_recall` or context from a [recall gate](#recall-gate) in `live` mode.
 
 - `knowledge_recall` sets or clears a `recall` block on one active record:
   `summary` (1–500 characters, required), up to 20 `triggers`, `importance`
