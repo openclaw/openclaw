@@ -46,27 +46,77 @@ it.each([
 it.each<{
   requestDispatched: boolean;
   kind: "closed" | "timeout";
+  socketCode?: string;
   url: string;
+  urlSource: string;
   startHint: boolean;
 }>([
-  { requestDispatched: false, kind: "closed", url: "ws://127.0.0.1:18789", startHint: true },
-  { requestDispatched: true, kind: "closed", url: "ws://127.0.0.1:18789", startHint: false },
   {
     requestDispatched: false,
     kind: "closed",
-    url: "ws://gateway.example.com:18789",
+    socketCode: "ECONNREFUSED",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: true,
+  },
+  {
+    requestDispatched: true,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
     startHint: false,
   },
-  { requestDispatched: false, kind: "timeout", url: "ws://127.0.0.1:18789", startHint: false },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://gateway.example.com:18789",
+    urlSource: "config gateway.remote.url",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "timeout",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+  {
+    // Running local gateway closed the socket before hello (e.g. policy 1008).
+    requestDispatched: false,
+    kind: "closed",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+  {
+    // Loopback URL that is actually an explicitly configured remote (SSH tunnel).
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "config gateway.remote.url",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNRESET",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
 ])(
-  "keeps connection diagnostics out of normal output (sent=$requestDispatched kind=$kind url=$url)",
-  ({ requestDispatched, kind, url, startHint }) => {
+  "keeps connection diagnostics out of normal output (sent=$requestDispatched kind=$kind socket=$socketCode url=$url source=$urlSource)",
+  ({ requestDispatched, kind, socketCode, url, urlSource, startHint }) => {
     const diagnostic = "gateway closed (1006): PRIVATE_CANARY\nConfig: /state/openclaw.json";
     const error = new GatewayTransportError({
       kind,
       message: diagnostic,
       requestDispatched,
-      connectionDetails: { url, urlSource: "fixture", message: diagnostic },
+      ...(socketCode ? { socketCode } : {}),
+      connectionDetails: { url, urlSource, message: diagnostic },
     });
     const output = failure(error).join("\n");
     expect(output).toContain("openclaw gateway status");

@@ -41,9 +41,10 @@ function expectUnreachableGatewayTransportFailure(
     });
     return;
   }
+  // The fixture targets an explicitly configured remote URL (even though it is
+  // loopback), so the local "start it" hint must not appear.
   expect(result.stderr).toBe(
     "Couldn't connect to OpenClaw.\n" +
-      "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.\n" +
       "Check the Control UI or run `openclaw gateway status` in your terminal.\n",
   );
 }
@@ -195,6 +196,28 @@ it.each(
     expect(await snapshotSharedStateArtifacts(fixture.stateDir)).toEqual(before);
   },
 );
+
+it("suggests starting the gateway when the locally derived target refuses connections", async () => {
+  const root = tempDirs.make("openclaw-gateway-local-refused-");
+  const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
+    auth: { mode: "none" },
+    port: 9,
+  });
+
+  const result = await runIsolatedGatewayCli({
+    args: ["gateway", "health", "--timeout", "250"],
+    root,
+    stateDir,
+    configPath,
+  });
+
+  expect(result).toMatchObject({ code: 1, signal: null });
+  expect(result.stderr).toBe(
+    "Couldn't connect to OpenClaw.\n" +
+      "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.\n" +
+      "Check the Control UI or run `openclaw gateway status` in your terminal.\n",
+  );
+});
 
 it("keeps gateway auth failures machine-readable through the real health entry point", async () => {
   const root = tempDirs.make("openclaw-gateway-auth-json-");

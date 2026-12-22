@@ -1,7 +1,6 @@
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
 import { FailoverError } from "../agents/failover/error.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
-import { isLoopbackGatewayUrl } from "../gateway/net.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
 import { isTruthyEnvValue } from "../infra/env.js";
@@ -272,10 +271,14 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     !isUpdateCommand
   ) {
     const error = options.error;
+    // Only advise starting a local gateway when nothing is listening on the
+    // locally derived loopback target. Explicitly configured targets (remote
+    // URLs, CLI/env overrides, SSH tunnels) and pre-hello closes of a running
+    // gateway must not get "start it" advice.
     const showStartHint =
       !error.requestDispatched &&
-      error.kind !== "timeout" &&
-      isLoopbackGatewayUrl(error.connectionDetails.url);
+      error.socketCode === "ECONNREFUSED" &&
+      error.connectionDetails.urlSource === "local loopback";
     return [
       error.kind === "timeout"
         ? "OpenClaw took too long to respond."
