@@ -2021,7 +2021,7 @@ it.each([
   "CLI with schedule",
   "clear with schedule",
 ] as const)("preserves explicit legacy account selection for %s", async (mode) => {
-  await withSharedOwner(async ({ cron, context, admin, call, readJobs, source }) => {
+  await withSharedOwner(async ({ cron, context, admin, rpc, readJobs, source }) => {
     const model = mode === "clear with schedule" ? undefined : "openai/gpt-5";
     const created = await cron.add(
       { ...jobInput, payload: { kind: "agentTurn", message: "Read notes", model } },
@@ -2058,8 +2058,7 @@ it.each([
               ? { schedule: { kind: "every" as const, everyMs: 7_200_000 } }
               : {}),
           };
-    const response = await call(client, "cron.update", { id: job.id, patch });
-    expect(response[0], response[2]?.message).toBe(true);
+    await rpc(client, { id: job.id, patch });
     const saved = expectDefined((await readJobs()).jobs[0], "updated legacy job");
     expect(resolveCronLegacyPinnedProfileId(saved, "openai")).toBe(
       mode === "form echo" ? "openai:work" : undefined,
