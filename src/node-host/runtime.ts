@@ -312,7 +312,6 @@ export async function prepareNodeHostRuntime(params?: {
     }) {
       const mcpAbort = new AbortController();
       let closing = false;
-      let connectionGeneration = 0;
       let closePromise: Promise<void> | undefined;
       let supervisorClose: Promise<void> | undefined;
       let mcpClose: Promise<void> | undefined;
@@ -482,12 +481,16 @@ export async function prepareNodeHostRuntime(params?: {
           pendingInvokes.add(settled.promise);
           // A queued launch cannot inherit a later generation's MCP permission.
           const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
+          const controller = new AbortController();
+          // Register before cleanup so cancellation and redelivery also retire queued commands.
+          const active: ActiveNodeInvoke = { controller };
+          activeInvokes.get(frame.id)?.controller.abort();
+          activeInvokes.set(frame.id, active);
           try {
-            const generation = connectionGeneration;
             try {
               await disconnectCleanup;
             } catch {
-              if (!closing && generation === connectionGeneration) {
+              if (!closing && !controller.signal.aborted) {
                 await createNodeInvokeResponder(client, frame).error(
                   "UNAVAILABLE",
                   "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
@@ -495,7 +498,7 @@ export async function prepareNodeHostRuntime(params?: {
               }
               return;
             }
-            if (closing || generation !== connectionGeneration) {
+            if (closing || controller.signal.aborted) {
               return;
             }
             // Enforce the declaration locally too: a paired Gateway cannot widen
@@ -512,9 +515,6 @@ export async function prepareNodeHostRuntime(params?: {
               requestsClaudeNodeSkillRuntime(frame.paramsJSON);
             const duplexCommand = claudeSkills || isRegisteredNodeHostCommandDuplex(frame.command);
             const progressEnabled = duplexCommand || frame.command === NODE_DESKTOP_STREAM_COMMAND;
-            const controller = new AbortController();
-            // Every command must remain cancellable after dispatch; only duplex
-            // commands own ordered input and its pre-spawn buffer.
             const input: NodeInvokeInputTarget | undefined = duplexCommand
               ? {
                   nextInputSeq: 0,
@@ -532,11 +532,7 @@ export async function prepareNodeHostRuntime(params?: {
                   inputFailed: false,
                 }
               : undefined;
-            const active: ActiveNodeInvoke = { controller, ...(input ? { input } : {}) };
-            // Redelivered IDs must not orphan the original command's process or
-            // let its cleanup unregister the replacement invocation.
-            activeInvokes.get(frame.id)?.controller.abort();
-            activeInvokes.set(frame.id, active);
+            active.input = input;
             const progress = progressEnabled
               ? createNodeInvokeProgressWriter({
                   client,
@@ -628,11 +624,11 @@ export async function prepareNodeHostRuntime(params?: {
               framedIo?.close();
               progress?.stop();
               await progress?.flush();
-              if (activeInvokes.get(frame.id) === active) {
-                activeInvokes.delete(frame.id);
-              }
             }
           } finally {
+            if (activeInvokes.get(frame.id) === active) {
+              activeInvokes.delete(frame.id);
+            }
             pendingInvokes.delete(settled.promise);
             settled.resolve();
           }
@@ -648,7 +644,6 @@ export async function prepareNodeHostRuntime(params?: {
         },
         setLocalMcpAllowed: (allowed: boolean) => localMcpPolicy?.setAllowed(allowed),
         cancelAll() {
-          connectionGeneration += 1;
           localMcpPolicy?.setAllowed(false);
           // Retired refreshes may still finish; their cache must never serve the next connection.
           skillBins = new SkillBinsCache(client, pathEnv);
