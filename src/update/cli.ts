@@ -14,7 +14,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
-import type { CallGatewayOptions } from "../gateway/call-options.js";
+import type { CallGatewayOptions, GatewayRequestFunction } from "../gateway/call-options.js";
 import {
   callGateway,
   isGatewayCredentialsRequiredError,
@@ -85,7 +85,8 @@ async function callGatewayBeforeDeadline<T>(
   try {
     return await callGateway<T>({
       ...request,
-      timeoutMs: Math.min(request.timeoutMs ?? remaining, remaining),
+      timeoutMs:
+        request.timeoutMs === null ? null : Math.min(request.timeoutMs ?? remaining, remaining),
       signal: AbortSignal.any([controller.signal, request.signal ?? controller.signal]),
       assertDispatchCurrent: () => {
         requireUpdateBudget(deadline);
@@ -672,57 +673,143 @@ async function followRun(
   };
   const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
   return await runWithSignalExitAbort({ reason: new Error(stopped) }, async (signal) => {
-    while (remainingUpdateBudget(deadline) > 0) {
+    type FollowConnection = {
+      request?: GatewayRequestFunction;
+      close?: () => void;
+      closed?: Promise<unknown>;
+    };
+    const follow: FollowConnection = {};
+    const closeFollow = async () => {
+      follow.close?.();
+      follow.request = undefined;
+      follow.close = undefined;
+      const closed = follow.closed;
+      follow.closed = undefined;
+      return closed ? await closed : undefined;
+    };
+    const pollRun = async (markTimedOut: () => void): Promise<{ run: UpdateRunRecord | null }> => {
+      const remaining = requireUpdateBudget(deadline);
+      const pollTimeoutMs = Math.min(10_000, remaining);
+      const pollTimeout = AbortSignal.timeout(pollTimeoutMs);
+      const deadlineController = new AbortController();
+      const cancelDeadline = scheduleAbsoluteDeadline(deadline.at, () =>
+        deadlineController.abort(deadline.expired),
+      );
+      const pollSignal = AbortSignal.any([signal, deadlineController.signal, pollTimeout]);
       try {
-        const { run } = await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
+        if (follow.request) {
+          return await follow.request<{ run: UpdateRunRecord | null }>(
+            "update.runs.get",
+            { runId },
+            { timeoutMs: null, signal: pollSignal },
+          );
+        }
+        const firstResult = Promise.withResolvers<{ run: UpdateRunRecord | null }>();
+        const connectionAbort = new AbortController();
+        const onPollAbort = () => {
+          if (!follow.request) {
+            connectionAbort.abort(pollSignal.reason);
+          }
+        };
+        pollSignal.addEventListener("abort", onPollAbort, { once: true });
+        const call = callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
           ...connection,
           method: "update.runs.get",
           params: { runId },
-          timeoutMs: 10_000,
-          signal,
+          timeoutMs: null,
+          signal: AbortSignal.any([signal, connectionAbort.signal]),
+          onResponse: (request, connectionSignal, result) => {
+            const active = Promise.withResolvers<void>();
+            const drop = () => {
+              follow.request = undefined;
+              active.resolve();
+            };
+            follow.request = request;
+            follow.close = drop;
+            connectionSignal.addEventListener("abort", drop, { once: true });
+            firstResult.resolve(result as { run: UpdateRunRecord | null });
+            return active.promise;
+          },
         });
-        record = run ?? prepared;
+        follow.closed = call.then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        try {
+          return await Promise.race([firstResult.promise, call]);
+        } finally {
+          pollSignal.removeEventListener("abort", onPollAbort);
+        }
       } catch (error) {
-        signal.throwIfAborted();
-        if (error === deadline.expired) {
-          break;
+        const closeError = await closeFollow();
+        if (signal.aborted) {
+          throw signal.reason ?? error;
         }
-        const restarting =
-          isGatewayTransportError(error) ||
-          (error instanceof GatewayClientRequestError &&
-            error.gatewayCode === "UNAVAILABLE" &&
-            (error.retryable ||
-              error.message ===
-                "AbortError: agent run aborted for restart: code=OPENCLAW_RESTART_ABORT"));
-        if (!restarting) {
-          throw error;
+        if (deadlineController.signal.aborted) {
+          throw deadline.expired;
         }
-        const lock = await readUpdateLock().catch(() => null);
-        // A dead preparer with no active trial exited before any restart; failed reads keep polling.
-        const phase = await readTrialPhase();
-        if (!rollback && lock?.dead && ["none", "committed", "rolled-back"].includes(phase)) {
-          throw new Error(
-            `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
-            { cause: error },
-          );
+        if (pollTimeout.aborted) {
+          markTimedOut();
+          throw new Error(`gateway timeout after ${pollTimeoutMs}ms`, { cause: error });
         }
+        throw closeError ?? error;
+      } finally {
+        cancelDeadline();
       }
-      if (record) {
-        logProgress(record);
-        if (record.status !== "running") {
-          return record;
+    };
+    try {
+      while (remainingUpdateBudget(deadline) > 0) {
+        let pollTimedOut = false;
+        try {
+          const { run } = await pollRun(() => {
+            pollTimedOut = true;
+          });
+          record = run ?? prepared;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error === deadline.expired) {
+            break;
+          }
+          const restarting =
+            pollTimedOut ||
+            isGatewayTransportError(error) ||
+            (error instanceof GatewayClientRequestError &&
+              error.gatewayCode === "UNAVAILABLE" &&
+              (error.retryable ||
+                error.message ===
+                  "AbortError: agent run aborted for restart: code=OPENCLAW_RESTART_ABORT"));
+          if (!restarting) {
+            throw error;
+          }
+          const lock = await readUpdateLock().catch(() => null);
+          // A dead preparer with no active trial exited before any restart; failed reads keep polling.
+          const phase = await readTrialPhase();
+          if (!rollback && lock?.dead && ["none", "committed", "rolled-back"].includes(phase)) {
+            throw new Error(
+              `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
+              { cause: error },
+            );
+          }
         }
+        if (record) {
+          logProgress(record);
+          if (record.status !== "running") {
+            return record;
+          }
+        }
+        await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
+          signal,
+        }).catch(() => signal.throwIfAborted());
       }
-      await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
-        signal,
-      }).catch(() => signal.throwIfAborted());
+      await readTrialPhase();
+      if (record && rollback) {
+        finishUpdateRunRecord(record, { status: "failed", reason: rollback });
+        record.verification = { rollbackOutcome: { status: "succeeded", reason: rollback } };
+      }
+      return record;
+    } finally {
+      await closeFollow();
     }
-    await readTrialPhase();
-    if (record && rollback) {
-      finishUpdateRunRecord(record, { status: "failed", reason: rollback });
-      record.verification = { rollbackOutcome: { status: "succeeded", reason: rollback } };
-    }
-    return record;
   });
 }
 

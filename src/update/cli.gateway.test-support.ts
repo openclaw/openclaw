@@ -337,7 +337,6 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
                 return wait;
               });
               sendMinimalGatewayResponse(request.ws, request.id, { run: running });
-              await withinTest(heldClosed.promise, signal);
               await nextEventLoopTurn();
               await vi.advanceTimersByTimeAsync(0);
               const { wait } = await withinTest(registered.promise, signal);
@@ -553,4 +552,56 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       );
     },
   );
+
+  it("reuses one Gateway connection across repeated progress polls and reconnects once after restart", async () => {
+    let pollCount = 0;
+    const pollSockets: WebSocket[] = [];
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method !== "update.runs.get") {
+            return false;
+          }
+          pollCount++;
+          pollSockets.push(request.ws);
+          if (pollCount <= 3) {
+            sendMinimalGatewayResponse(request.ws, request.id, {
+              run: createUpdateRunRecordFixture("run-wire", {
+                status: "running",
+                phase: "preparing",
+              }),
+            });
+            return true;
+          }
+          if (pollCount === 4) {
+            request.ws.close(1012, "restarting");
+            return true;
+          }
+          if (pollCount === 5) {
+            sendMinimalGatewayResponse(request.ws, request.id, {
+              run: createUpdateRunRecordFixture("run-wire", {
+                status: "running",
+                phase: "activating",
+              }),
+            });
+            return true;
+          }
+          return false;
+        },
+      },
+      async (peer) => {
+        await peer.update();
+        expect(pollCount).toBe(6);
+        expect(new Set(pollSockets).size).toBe(2);
+        expect(pollSockets[0]).toBe(pollSockets[1]);
+        expect(pollSockets[1]).toBe(pollSockets[2]);
+        expect(pollSockets[2]).toBe(pollSockets[3]);
+        expect(pollSockets[4]).toBe(pollSockets[5]);
+        expect(pollSockets[3]).not.toBe(pollSockets[4]);
+        // 1 connect for update.run + 1 connect for polls 1..4 + 1 connect for polls 5..6 after restart.
+        expect(peer.tokens).toHaveLength(3);
+        expect(peer.json).toEqual([peer.output]);
+      },
+    );
+  });
 }
