@@ -1000,7 +1000,6 @@ jobs:
         with:
           ref: ${{ needs.resolve_target.outputs.sha }}
           fetch-depth: 1
-          filter: blob:none
           persist-credentials: false
           submodules: false
 
