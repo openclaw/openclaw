@@ -4,8 +4,10 @@ import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { CronCompactJob } from "../../../api/types.ts";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
+import { canExecuteCronJob, canManageCronJob } from "../../../lib/cron/human-owner.ts";
 import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connection.ts";
 import { cachedSessionAutomations, readFullCronInventory } from "../../../lib/cron/inventory.ts";
+import { patchCronJobDefinition } from "../../../lib/cron/job-definition.ts";
 import { loadCompactCronJobsPage, retireCronJobsRequest } from "../../../lib/cron/jobs.ts";
 import { createCronReadState } from "../../../lib/cron/state.ts";
 import { createGatewayConnectionLifecycle } from "../../../lib/gateway-connection-lifecycle.ts";
@@ -279,16 +281,11 @@ export function createSessionAutomationInventory(
     publish();
     let failed = false;
     try {
-      const [{ jobs }, { canExecuteCronJob, canManageCronJob }, { patchCronJobDefinition }] =
-        await Promise.all([
-          readFullCronInventory(
-            client,
-            { ...cronSessionFilter, includeDeliveryPreviews: false },
-            { refresh: true, canRead: () => isCurrent() && current.canRefresh?.() === true },
-          ),
-          import("../../../lib/cron/human-owner.ts"),
-          import("../../../lib/cron/job-definition.ts"),
-        ]);
+      const { jobs } = await readFullCronInventory(
+        client,
+        { ...cronSessionFilter, includeDeliveryPreviews: false },
+        { refresh: true, canRead: () => isCurrent() && current.canRefresh?.() === true },
+      );
       for (const job of jobs) {
         if (!isCurrent()) {
           failed = true;

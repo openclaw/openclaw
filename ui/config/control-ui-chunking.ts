@@ -400,6 +400,11 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/skills/discovery-view.tsx":
     case "ui/src/pages/skills/skill-page-boundary.tsx":
       return "skills-page";
+    case "ui/src/lib/cron/human-owner.ts":
+    case "ui/src/lib/cron/job-definition.ts":
+    case "ui/src/lib/cron/jobs.ts":
+    case "ui/src/lib/cron/state.ts":
+      return "cron-jobs";
     case "src/config/cron-limits.ts":
     case "src/cron/store/delivery-codec.ts":
     case "src/cron/stagger.ts":
