@@ -1,16 +1,3 @@
-/**
- * Version-maintenance reads across interleaved synthetic sessions with saved prompts.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-maintenance-measure.ts
- *   [--iterations 2000] [--sessions 32] [--prompt-bytes 131072] [--allocations]
- *   [--owner /absolute/base-session-transcript-maintenance-read.ts]
- * Alternate base/candidate processes (five each); sample allocations separately.
- * Accept identical results and unchanged stored-row digests with lower CPU/allocation.
- * Warm owner timing excludes fixture setup and statement tracing; this is not a
- * whole-Gateway or cold-disk latency claim. Fixtures live under .local and are removed.
- * --workload code-mode-store --variant baseline|candidate --iterations 20
- * measures 14,170 ~1 KiB events through a real worker clone. See the companion
- * worker for exact receive timing, optional background scale, and phase controls.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -31,8 +18,10 @@ const { values } = parseArgs({
   options: {
     workload: { type: "string", default: "version" },
     variant: { type: "string", default: "candidate" },
-    events: { type: "string", default: "14170" },
-    "event-bytes": { type: "string", default: "1050" },
+    events: { type: "string" },
+    history: { type: "string" },
+    payload: { type: "string" },
+    "event-bytes": { type: "string" },
     "background-mib": { type: "string", default: "0" },
     "profile-dir": { type: "string" },
     "fixture-root": { type: "string" },
@@ -49,17 +38,37 @@ const integer = (raw: string, label: string) =>
 const iterations = integer(values.iterations, "iterations");
 const sessions = integer(values.sessions, "sessions");
 const promptBytes = integer(values["prompt-bytes"], "prompt-bytes");
-assert(["version", "code-mode-store"].includes(values.workload));
+assert(["version", "code-mode-store", "yield-report"].includes(values.workload));
 if (values.workload === "code-mode-store") {
   const { measureCodeModeMaintenance } = await import("./transcript-maintenance-measure.worker.ts");
   assert(values.variant === "baseline" || values.variant === "candidate");
   assert(["all", "cold-replay", "unchanged", "append"].includes(values.phase));
+  const history = values.history ?? "all-matching";
+  assert(
+    history === "all-matching" || history === "mixed" || history === "mixed-pairs",
+    "Invalid --history",
+  );
+  const payload = values.payload ?? "random";
+  assert(payload === "random" || payload === "compressed", "Invalid --payload");
+  const events = integer(
+    values.events ?? (history === "all-matching" ? "14170" : "5041"),
+    "events",
+  );
+  assert(
+    history === "all-matching" || events === 5041,
+    "Mixed history requires 5,040 events plus a header",
+  );
   await measureCodeModeMaintenance({
     variant: values.variant,
+    history,
+    payload,
     iterations,
     sessions,
-    events: integer(values.events, "events"),
-    eventBytes: integer(values["event-bytes"], "event-bytes"),
+    events,
+    eventBytes: integer(
+      values["event-bytes"] ?? (payload === "compressed" ? "4096" : "1050"),
+      "event-bytes",
+    ),
     backgroundMiB: parseStrictIntegerOption({
       raw: values["background-mib"],
       label: "background-mib",
@@ -73,8 +82,15 @@ if (values.workload === "code-mode-store") {
     phase: values.phase,
   });
 } else {
+  assert(values.history === undefined, "--history requires --workload code-mode-store");
+  assert(values.payload === undefined, "--payload requires --workload code-mode-store");
+  const yieldReport = values.workload === "yield-report";
+  const messageCount = yieldReport ? integer(values.events ?? "128", "events") : 128;
+  assert(!yieldReport || !values.owner, "Run the yield report on each checkout");
   const ownerUrl = new URL(
-    "../../src/config/sessions/session-transcript-maintenance-read.ts",
+    yieldReport
+      ? "../../src/config/sessions/session-accessor.sqlite-transcript-reports.kernel.ts"
+      : "../../src/config/sessions/session-transcript-maintenance-read.ts",
     import.meta.url,
   );
   let replaced = false;
@@ -144,14 +160,17 @@ if (values.workload === "code-mode-store") {
                 timestamp: "2026-01-01T00:00:00.000Z",
                 cwd: "/synthetic",
               },
-              ...Array.from({ length: 128 }, (_, seq) => ({
+              ...Array.from({ length: messageCount }, (_, seq) => ({
                 type: "message",
                 id: `event-${seq}`,
                 parentId: seq ? `event-${seq - 1}` : null,
                 timestamp: "2026-01-01T00:00:00.000Z",
                 message: {
                   role: seq % 2 ? "assistant" : "user",
-                  content: `Synthetic ${seq}`.padEnd(1024, "x"),
+                  content: `Synthetic ${seq}`.padEnd(
+                    yieldReport ? (seq % 5 === 1 ? 8192 : 64) : 1024,
+                    "x",
+                  ),
                 },
               })),
             ],
@@ -159,7 +178,6 @@ if (values.workload === "code-mode-store") {
           );
         }
       }, options);
-      // All values below are synthetic. Read full rows outside the timed section only.
       const storedDigest = () =>
         digest([
           database.db.prepare("SELECT * FROM session_nodes ORDER BY session_key").all(),
@@ -169,11 +187,48 @@ if (values.workload === "code-mode-store") {
           database.db.prepare("SELECT * FROM transcript_events ORDER BY session_id, seq").all(),
         ]);
       const beforeDigest = storedDigest();
-      const expected = targets.map((target, index) => {
-        const result = read(database, target, { operation: "version" });
-        assert.equal(result.lifecycleRevision, `revision-${index}`);
-        assert.equal(result.appendParentId, "event-127");
-        assert.equal(result.version?.rawSeq, 128);
+      const reportReaders = yieldReport
+        ? await Promise.all([
+            import("../../src/config/sessions/session-accessor.sqlite-transcript-reports.kernel.js"),
+            import("../../src/config/sessions/session-accessor.sqlite-scope.js"),
+            import("../../src/infra/sqlite-transaction.js"),
+          ])
+        : undefined;
+      const readers = targets.map((target) => {
+        if (!reportReaders) {
+          return () => read(database, target, { operation: "version" });
+        }
+        const [reports, scopes, transactions] = reportReaders;
+        const resolved = scopes.resolveSqliteTranscriptScope(target);
+        return () =>
+          transactions.runSqliteReadSnapshotSync(database.db, () =>
+            reports.prepareTranscriptReportSelection(database, resolved, {
+              kind: "custom",
+              customTypes: [],
+            }),
+          );
+      });
+      const firstCpu = process.threadCpuUsage();
+      const firstMemory = process.memoryUsage();
+      const firstStart = performance.now();
+      const first = readers[0]!();
+      const coldMs = performance.now() - firstStart;
+      const coldCpu = process.threadCpuUsage(firstCpu);
+      const coldMemory = process.memoryUsage();
+      const expected = readers.map((reader, index) => {
+        const result = index === 0 ? first : reader();
+        assert.equal(result.appendParentId, `event-${messageCount - 1}`);
+        if (yieldReport) {
+          assert.deepEqual(result, {
+            appendParentId: `event-${messageCount - 1}`,
+            latest: undefined,
+            suppressed: false,
+          });
+        } else {
+          assert("version" in result);
+          assert.equal(result.lifecycleRevision, `revision-${index}`);
+          assert.equal(result.version?.rawSeq, 128);
+        }
         return result;
       });
       const statements: Array<{ sql: string; durationMs: number }> = [];
@@ -189,11 +244,26 @@ if (values.workload === "code-mode-store") {
       const events = channel("openclaw.database.statement");
       events.subscribe(observe);
       const stop = startSqliteStatementTiming();
+      let timing;
       try {
-        read(database, targets[0]!, { operation: "version" });
+        assert.deepEqual(readers[0]!(), expected[0]);
       } finally {
         events.unsubscribe(observe);
-        stop();
+        timing = stop();
+      }
+      let selectedRows: number | undefined;
+      if (yieldReport) {
+        const summary = timing.summarize();
+        const rows = summary.statements.reduce(
+          (count, statement) => count + (statement.rows ?? 0),
+          0,
+        );
+        assert.equal(
+          summary.statements.reduce((count, statement) => count + statement.count, 0),
+          summary.count,
+        );
+        assert(rows > 0);
+        selectedRows = rows;
       }
       globalThis.gc?.();
       await setImmediate();
@@ -215,7 +285,7 @@ if (values.workload === "code-mode-store") {
       for (let i = 0; i < iterations; i++) {
         const index = i % sessions;
         const before = performance.now();
-        const result = read(database, targets[index]!, { operation: "version" });
+        const result = readers[index]!();
         durations.push(performance.now() - before);
         assert.deepEqual(result, expected[index]);
       }
@@ -237,6 +307,20 @@ if (values.workload === "code-mode-store") {
           iterations,
           sessions,
           promptBytes,
+          ...(yieldReport
+            ? {
+                workload: values.workload,
+                selectedRows,
+                messageCount,
+                cold: {
+                  elapsedMs: coldMs,
+                  cpuMs: (coldCpu.user + coldCpu.system) / 1000,
+                  heapDeltaBytes: coldMemory.heapUsed - firstMemory.heapUsed,
+                  rssBytes: coldMemory.rss,
+                },
+                rangeMs: [sorted[0], sorted.at(-1)],
+              }
+            : {}),
           sourceSha256: hash("sha256", await readFile(values.owner ?? ownerUrl), "hex"),
           elapsedMs,
           cpuMs: (used.user + used.system) / 1000,

@@ -25,6 +25,7 @@ import {
   invalidateGatewayDeviceRevocation,
 } from "./device-revocation.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
@@ -312,19 +313,12 @@ it.each(["widened", "narrowed"] as const)(
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const initial: OpenClawConfig = {
         agents: { defaults: { model: "fixture/a" } },
-        gateway: {
-          roles: {
-            default: "reconnect",
-            definitions: {
-              reconnect: {
-                agents: "*",
-                scopes: ["operator.admin"],
-                sessions: { others: "none" },
-                modelPolicy: { allow: ["fixture/a"] },
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("reconnect", {
+          agents: "*",
+          scopes: ["operator.admin"],
+          sessions: { others: "none" },
+          modelPolicy: { allow: ["fixture/a"] },
+        }),
       };
       using proof = fixture(profile.id, initial);
       const original = await proof.capture(proof.connect().client);

@@ -1,7 +1,6 @@
 import path from "node:path";
 import { serialize } from "node:v8";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
@@ -16,8 +15,11 @@ import type { Context, Model } from "../../llm/types.js";
 import type { ReplyBackendMessageInjectionV2 } from "../../sessions/session-controller.contracts.js";
 import { beginReplyMessageInjectionTarget } from "../../sessions/session-controller.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
+import {
+  onInternalSessionTranscriptUpdate,
+  type InternalSessionTranscriptUpdate,
+} from "../../sessions/transcript-events.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -27,6 +29,7 @@ import { appendAttemptCacheTtlIfNeeded } from "../embedded-agent-runner/run/atte
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "../embedded-agent-runner/run/attempt-transcript-lifecycle-prepare.js";
 import { createEmbeddedRunHandle } from "../embedded-agent-runner/runs.test-support.js";
 import { createToolResultPromptProjectionState } from "../embedded-agent-runner/session-prompt-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { AgentEvent } from "../runtime/index.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
@@ -148,7 +151,6 @@ it("commits streamed and custom messages off the host thread and adopts the comm
       expect(guard.getPendingIds()).toEqual(["read-1"]);
       await assertWorkerCommit(makeTextToolResult("read-1", "read", payload, false, 2));
       expect(guard.getPendingIds()).toEqual([]);
-      // The wire needs canonical JSON and one parsed message, plus a small control envelope.
       expect(commandBytes).toHaveLength(2);
       expect(Math.max(...commandBytes)).toBeLessThan(2 * Buffer.byteLength(payload) + 4096);
 
@@ -317,6 +319,37 @@ it("preserves a newer native view and tool-result state when a worker receipt ar
   });
 });
 
+it("publishes a late worker reply displaced by a newer sibling without its commit anchor", async () => {
+  await withOpenClawTestState({ label: "session-superseded-anchor" }, async (state) => {
+    const { target } = await createTranscriptTarget(state, "superseded-anchor");
+    const manager = SessionManager.open(target, state.workspaceDir);
+    const userId = manager.appendMessage(makeUserMessage("current turn", 1));
+    installSessionToolResultGuard(manager);
+    const original = metadataRuntime.withSessionMetadataWorker;
+    const delay = vi
+      .spyOn(metadataRuntime, "withSessionMetadataWorker")
+      .mockImplementation(async (options, database, assertCurrent, operation) => {
+        const receipt = await original(options, database, assertCurrent, operation);
+        manager.branch(userId);
+        manager.appendMessage(assistantText("newer sibling reply"));
+        return receipt;
+      });
+    const updates: InternalSessionTranscriptUpdate[] = [];
+    const unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    try {
+      const delayedId = await manager.appendMessageAsync(assistantText("late worker reply"));
+      await vi.waitFor(() =>
+        expect(updates.some((update) => update.messageId === delayedId)).toBe(true),
+      );
+      const published = updates.find((update) => update.messageId === delayedId);
+      expect(published).not.toHaveProperty("anchor");
+    } finally {
+      unsubscribe();
+      delay.mockRestore();
+    }
+  });
+});
+
 it("keeps the active turn and all steers after an earlier steer receipt rewrites its transcript", async () => {
   await withOpenClawTestState({ label: "steer-transcript-conflict" }, async (state) => {
     setRuntimeConfigSnapshot({});
@@ -342,8 +375,7 @@ it("keeps the active turn and all steers after an earlier steer receipt rewrites
         async throwIfFiredAfterPrepCleanup() {},
       },
     });
-    const toolStarted = createDeferredCore();
-    const releaseTool = createDeferredCore();
+    const toolGate = createEnteredGate();
     const requests: Context["messages"][] = [];
     const words = ["W0XYZ", "W1XYZ", "W2XYZ", "W3XYZ", "W4XYZ"];
     const inputs = words.map((word, index) => ({
@@ -369,8 +401,7 @@ it("keeps the active turn and all steers after an earlier steer receipt rewrites
         {
           ...createStubTool("hold"),
           execute: async () => {
-            toolStarted.resolve();
-            await releaseTool.promise;
+            await toolGate.hold();
             return { content: [{ type: "text", text: "Tool complete" }], details: {} };
           },
         },
@@ -412,16 +443,11 @@ it("keeps the active turn and all steers after an earlier steer receipt rewrites
         event.type === "message_start" &&
         getSteeringMessageIdentity(event.message) === "steer-1"
       ) {
-        // Let the real receipt rewrite finish before the next user append reads its watermark.
         await attempts[0]?.outcome;
       }
     });
     try {
-      await awaitGateBeforeSettlement(
-        toolStarted.promise,
-        active,
-        "Active turn never ran its tool",
-      );
+      await toolGate.waitForEntry(active, "Active turn never ran its tool");
       const recorders = inputs.map((input) => ({
         input,
         recorder: createUserTurnTranscriptRecorder({
@@ -450,7 +476,7 @@ it("keeps the active turn and all steers after an earlier steer receipt rewrites
       expect(await Promise.all(attempts.map((attempt) => attempt.acceptance))).toEqual(
         words.map(() => true),
       );
-      releaseTool.resolve();
+      toolGate.release();
       await expect(active).resolves.toBeUndefined();
       expect(await Promise.all(attempts.map((attempt) => attempt.outcome))).toEqual(
         words.map(() => ({ status: "accepted" })),
@@ -475,7 +501,7 @@ it("keeps the active turn and all steers after an earlier steer receipt rewrites
       );
       expect(recorders.every(({ recorder }) => recorder.isPendingInputConsumed?.())).toBe(true);
     } finally {
-      releaseTool.resolve();
+      toolGate.release();
       await Promise.allSettled([active, ...attempts.map((attempt) => attempt.outcome)]);
       unsubscribe();
       operation.complete();

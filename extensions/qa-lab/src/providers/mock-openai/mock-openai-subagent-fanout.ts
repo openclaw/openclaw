@@ -43,8 +43,6 @@ export function planSubagentFanoutTurn(params: {
     /visible source replies are not automatically delivered for this run\.\s*use `?message\(action=send\)`?[\s\S]*set `?final=true`?/i.test(
       currentFanoutInstructions,
     );
-  // Delivery mode belongs to this turn's instructions, not earlier transcript
-  // turns whose private-reply policy may no longer apply.
   const fanoutHasPrivateSourceReply =
     isSubagentFanoutPrompt &&
     (fanoutRequiresFinalMessage ||
@@ -78,8 +76,6 @@ export function planSubagentFanoutTurn(params: {
     scenarioState.subagentFanoutPhase = 0;
     scenarioState.subagentFanoutCompletedWorkers.clear();
   }
-  // A requester can resume in a fresh native session. Its current all-settled
-  // envelope carries both results independently of this session's local phase.
   if (
     isSubagentFanoutPrompt &&
     scenarioState.subagentFanoutPhase === 0 &&
@@ -89,7 +85,6 @@ export function planSubagentFanoutTurn(params: {
   ) {
     scenarioState.subagentFanoutPhase = 2;
   }
-  // A later requester-settle wake must replay the completed synthesis without spawning again.
   if (isSubagentFanoutPrompt && scenarioState.subagentFanoutPhase === 3) {
     return buildAssistantEvents("subagent-1: ok\nsubagent-2: ok");
   }
@@ -118,8 +113,6 @@ export function planSubagentFanoutTurn(params: {
     if (/\bBETA-OK\b/i.test(allInputText)) {
       scenarioState.subagentFanoutCompletedWorkers.add("beta");
     }
-    // A frozen child envelope may deny message. Its private final cannot be
-    // published; keep the batch for the requester-owned all-settled wake.
     if (fanoutHasPrivateSourceReply && !fanoutRequiresMessageTool) {
       return buildAssistantEvents("");
     }
@@ -132,8 +125,6 @@ export function planSubagentFanoutTurn(params: {
       });
     }
     if (fanoutRequiresMessageTool) {
-      // Restricted completion turns cannot yield; stay silent until both
-      // workers settle instead of advancing past the sole visible reply.
       return buildAssistantEvents("");
     }
     if (hasCompletedToolOutput) {

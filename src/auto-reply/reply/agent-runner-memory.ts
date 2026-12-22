@@ -5,8 +5,12 @@ import { MemoryFlushToolsUnavailableError } from "../../agents/agent-tools.memor
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
+import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
-import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import {
+  resolveCompatibleAgentRuntimeForProvider,
+  resolveSessionRuntimeOverrideForProvider,
+} from "../../agents/session-runtime-compat.js";
 import {
   resolveAgentIdFromSessionKey,
   resolveFreshSessionTotalTokens,
@@ -37,7 +41,7 @@ import { buildRunEntrySelection } from "./agent-runner-run-params.js";
 import {
   buildEmbeddedRunExecutionParams,
   buildModelResolveContext,
-  resolveRunThinkingForFallbackCandidate,
+  buildRunEntryThinking,
 } from "./agent-runner-utils.js";
 import {
   buildVisibleMemoryFlushFailure,
@@ -70,14 +74,16 @@ const memoryFlushPreparationLoader = createLazyImportLoader(
   () => import("./memory-flush-prepare.js"),
 );
 
-/** Runs pre-compaction memory flush when transcript state warrants it. */
 export async function runMemoryFlushIfNeeded(
   params: MemoryFlushRunParams,
 ): Promise<MemoryFlushResult> {
-  const abortSignal = resolveFollowupAbortSignal({
-    abortSignal: params.replyOperation?.abortSignal ?? params.abortSignal,
-    operatorAuthority: params.followupRun.operatorAuthority,
-  });
+  const abortSignal = combineMemoryCheckpointSignal(
+    resolveFollowupAbortSignal({
+      abortSignal: params.replyOperation?.abortSignal ?? params.abortSignal,
+      operatorAuthority: params.followupRun.operatorAuthority,
+    }),
+    params.attemptSignal,
+  );
   const assertMemoryFlushCurrent = () => abortSignal?.throwIfAborted();
   const { writable: memoryFlushWritable, toolPolicy: sandboxToolPolicy } =
     await resolveMemoryFlushSandbox(params, assertMemoryFlushCurrent);
@@ -93,8 +99,6 @@ export async function runMemoryFlushIfNeeded(
   const isCli =
     followupUsesCliRuntime(runtimeParams, runtimeId) ||
     followupOwnsNativeCompaction(runtimeParams, runtimeId);
-  // Only a native provider's flush can persist without a writable workspace, so other
-  // resolvers are never called for a session whose workspace cannot be written.
   const canAttemptFlush = (memoryFlushWritable || isMemoryFlushPlanNativeProviderOwned()) && !isCli;
   if (!canAttemptFlush) {
     return { sessionEntry: entry, outcome: "skipped" };
@@ -134,7 +138,6 @@ export async function runMemoryFlushIfNeeded(
   );
   const persistedPromptTokens = resolveFreshSessionTotalTokens(entry);
 
-  // The soft margin belongs only to early flushing, leaving room before blocking compaction.
   const flushThreshold = Math.max(
     0,
     resolveCompactionThreshold({
@@ -191,6 +194,7 @@ export async function runMemoryFlushIfNeeded(
 
   const shouldFlushMemory =
     params.recoveryContextTokenBudget !== undefined ||
+    params.compactionPending === true ||
     shouldRunPreflightCompaction({
       entry,
       tokenCount: tokenCountForFlush,
@@ -204,7 +208,6 @@ export async function runMemoryFlushIfNeeded(
   await params.beforeFlush?.();
   assertMemoryFlushCurrent();
 
-  params.replyOperation?.setPhase("memory_flushing");
   let bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
     entry?.systemPromptReport ??
       (params.sessionKey
@@ -258,7 +261,6 @@ export async function runMemoryFlushIfNeeded(
   });
   const flushedCompactionCount = entry?.compactionCount ?? 0;
   let visibleErrorPayloads: ReplyPayload[] = [];
-  // Only the bounded phase belongs to the parent turn; maintenance content stays private.
   const parentRunId = params.opts?.runId;
   if (parentRunId) {
     emitAgentRunStatusEvent({
@@ -268,8 +270,8 @@ export async function runMemoryFlushIfNeeded(
     });
   }
   const stopHeartbeat = startFollowupRunPreAdoptionHeartbeat(params.followupRun, abortSignal);
-  // Only runnable maintenance owns a run context. The matching finally is
-  // the sole cleanup path so setup, execution, and persistence exits cannot orphan it.
+  const replyOperationPhaseBeforeFlush = params.replyOperation?.phase;
+  params.replyOperation?.setPhase("memory_flushing");
   try {
     if (params.sessionKey) {
       registerAgentRunContext(flushRunId, {
@@ -291,6 +293,7 @@ export async function runMemoryFlushIfNeeded(
       sourceSessionKey: params.sessionKey,
       sourceSessionId: entry?.sessionId,
     });
+    const pinnedHarnessId = resolveSessionPinnedHarnessId(entry);
     const flushExecution = await runEmbeddedAgentEntry({
       preparedRunAdmission,
       modelResolve: {
@@ -320,9 +323,13 @@ export async function runMemoryFlushIfNeeded(
         resolveRuntimeOverride: (provider) =>
           resolveSessionRuntimeOverrideForProvider({
             provider,
-            entry,
+            entry: { agentRuntimeOverride: entry?.agentRuntimeOverride },
             cfg: params.cfg,
           }),
+      },
+      thinking: {
+        ...buildRunEntryThinking(params.followupRun.run, entry?.thinkingLevel),
+        runtimeSessionEntry: entry,
       },
       behavior: { kind: "maintenance" },
       sessionOverride: { kind: "preserve" },
@@ -330,23 +337,14 @@ export async function runMemoryFlushIfNeeded(
       runCandidate: async (provider, model, runOptions) => {
         stallGuard?.setModel(provider, model);
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
-        const candidateThinking = resolveRunThinkingForFallbackCandidate({
-          sessionThinkLevel: entry?.thinkingLevel,
-          cfg: params.cfg,
-          provider,
-          modelId: model,
-          run: params.followupRun.run,
-          catalog: params.followupRun.run.thinkingCatalog,
-          agentId: params.followupRun.run.agentId,
-          sessionKey: sourcePolicySessionKey,
-          sessionEntry: entry,
-          agentRuntime: sessionRuntimeOverride,
-        });
+        const keepPin =
+          !sessionRuntimeOverride ||
+          (sessionRuntimeOverride === pinnedHarnessId && sessionRuntimeOverride !== "openclaw");
         const runBaseParams = await buildEmbeddedRunExecutionParams({
           run: {
             ...maintenanceRun,
-            thinkLevel: candidateThinking.level,
-            thinkingExplicit: candidateThinking.thinkingExplicit,
+            thinkLevel: runOptions.plan.thinkLevel,
+            thinkingExplicit: runOptions.plan.thinkingExplicit,
           },
           sessionCtx: {},
           hasRepliedRef: undefined,
@@ -354,7 +352,7 @@ export async function runMemoryFlushIfNeeded(
           model,
           runId: flushRunId,
           promptCacheKey: params.opts?.promptCacheKey,
-          allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
+          cooldownProbe: runOptions,
         });
         const runtime = await embeddedAgentRuntimeLoader.load();
         const result = await runtime.runEmbeddedAgent({
@@ -363,7 +361,13 @@ export async function runMemoryFlushIfNeeded(
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
           ...stallGuard?.runObservers(deferredLifecycle.signal),
-          agentHarnessId: resolveSessionPinnedHarnessId(entry),
+          agentHarnessId: keepPin
+            ? resolveCompatibleAgentRuntimeForProvider({
+                provider,
+                runtime: pinnedHarnessId,
+                cfg: params.cfg,
+              })
+            : undefined,
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           sandboxSessionKey: sourcePolicySessionKey,
           memoryAudience: flushMemoryAudience,
@@ -378,7 +382,6 @@ export async function runMemoryFlushIfNeeded(
           initialTurnTainted:
             !params.followupRun.run.senderIsOwner || sessionLogSnapshot?.turnTainted === true,
           prompt: memoryFlushPlan.prompt,
-          transcriptPrompt: "",
           extraSystemPrompt: flushSystemPrompt,
           isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
           resolvedModelSelection: runOptions.resolvedModelSelection,
@@ -391,6 +394,8 @@ export async function runMemoryFlushIfNeeded(
           onRetryWait: deferredLifecycle.beginRetryWait,
           assistantErrorTranscript: runOptions.assistantErrorTranscript,
           authProfileFailurePolicy: runOptions.authProfileFailurePolicy,
+          modelWorkState: runOptions.modelWorkState,
+          onExecutionPhase: (info) => runOptions.observeMeteredPhase?.(info.phase),
           contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
           onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
         });
@@ -412,7 +417,6 @@ export async function runMemoryFlushIfNeeded(
     });
     deferredLifecycle.signal.throwIfAborted();
     if (visibleErrorPayloads.length > 0) {
-      // Do not stamp memory-flush success for a resolved run that returned an error.
       throw buildVisibleMemoryFlushFailure(visibleErrorPayloads);
     }
     if (
@@ -422,17 +426,24 @@ export async function runMemoryFlushIfNeeded(
     ) {
       throw new Error("no persistence tool call succeeded");
     }
-    return await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
+    return params.compactionPending
+      ? { sessionEntry: entry, outcome: "completed" }
+      : await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
   } catch (error) {
     if (error instanceof MemoryFlushToolsUnavailableError) {
       memoryFlushLog.debug(error.message);
       return { sessionEntry: entry, outcome: "skipped" };
     }
-    // A stalled flush is an ordinary, counted flush failure; the reply continues without it.
     return await recordFailure(stallGuard?.stall ?? error);
   } finally {
     stallGuard?.stop();
     stopHeartbeat?.();
+    if (
+      replyOperationPhaseBeforeFlush === "running" &&
+      params.replyOperation?.phase === "memory_flushing"
+    ) {
+      params.replyOperation.setPhase("running");
+    }
     if (parentRunId && !abortSignal?.aborted) {
       emitAgentRunStatusEvent({
         runId: parentRunId,

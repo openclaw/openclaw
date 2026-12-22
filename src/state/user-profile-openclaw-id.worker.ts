@@ -31,13 +31,11 @@ import { ensureUserProfileRoleSchema, ensureUserProfilesSchema } from "./user-pr
 import { normalizeInitialDisplayName } from "./user-profiles.js";
 import { MAX_USER_PROFILE_DISPLAY_NAME_LENGTH, type UserProfile } from "./user-profiles.types.js";
 
-// This column is provider-scoped: the discriminant deliberately cannot be GitHub email proof.
 function displayMetadata(email: string | null): string {
   const metadata: OpenClawIdProfileDisplayMetadata = { kind: "openclaw-id-display", email };
   return JSON.stringify(metadata);
 }
 
-/** Creates only an exact OCID binding, preserving edits and never establishing email aliases. */
 export function ensureOpenClawIdUserProfile(
   input: OpenClawIdUserProfileInput,
   options: UserProfileMutationOptions,
@@ -54,7 +52,6 @@ export function ensureOpenClawIdUserProfile(
   return runUserProfileWriteTransaction(
     ({ db }) => {
       const kysely = userProfilesDb(db);
-      // OCID is an opaque, case-sensitive account key. Reported email never participates.
       const identity = executeSqliteQueryTakeFirstSync(
         db,
         kysely
@@ -63,7 +60,6 @@ export function ensureOpenClawIdUserProfile(
           .where("provider", "=", openClawIdProfileProvider)
           .where("subject", "=", input.accountId),
       );
-      // A member with no reported name is named like an email sign-in: by the email's local part.
       const name =
         reportedName ??
         normalizeInitialDisplayName(
@@ -109,7 +105,6 @@ export function ensureOpenClawIdUserProfile(
             .where("subject", "=", input.accountId),
         );
       }
-      // Adopt only empty names; metadata-free authentication retains both display fields.
       const displayName = adoptsName ? name : profile.display_name;
       if (identity) {
         executeSqliteQuerySync(
@@ -129,7 +124,6 @@ export function ensureOpenClawIdUserProfile(
   );
 }
 
-/** Why a link was refused: the shared owner, a merged-away profile, or another profile's account. */
 export type OpenClawIdLinkResult =
   | { ok: true }
   | {
@@ -137,11 +131,6 @@ export type OpenClawIdLinkResult =
       code: "owner_profile" | "profile_changed" | "linked_elsewhere" | "profile_linked";
     };
 
-/**
- * Links an OpenClaw ID account to an existing personal profile, as a provider identity.
- * An account belongs to at most one profile (a profile may hold several, as after a merge);
- * the shared owner profile never holds one. The caller owns authorization; linking grants nothing.
- */
 export function linkOpenClawIdUserProfile(
   input: { profileId: string; accountId: string; email: string | null },
   options: UserProfileMutationOptions,
@@ -157,7 +146,6 @@ export function linkOpenClawIdUserProfile(
       if (target.id === GATEWAY_OWNER_PROFILE_ID) {
         return { ok: false, code: "owner_profile" };
       }
-      // The caller proved this exact profile; a merge since then must not redirect the link.
       if (target.id !== input.profileId) {
         return { ok: false, code: "profile_changed" };
       }
@@ -177,13 +165,10 @@ export function linkOpenClawIdUserProfile(
         if (!isOpenClawIdInvitePlaceholder(db, target.id)) {
           return { ok: false, code: "linked_elsewhere" };
         }
-        // The invitee already has a profile here: fold the placeholder into it, so session
-        // access and mentions addressed to the invitation follow the person.
         mergeUserProfiles(db, target.id, holderId, Date.now(), options.mutation);
         publishUserProfilesChange(db, holderId);
         return { ok: true };
       }
-      // A profile takes a second account only through a merge, never through a link.
       const held = executeSqliteQueryTakeFirstSync(
         db,
         kysely
@@ -196,7 +181,6 @@ export function linkOpenClawIdUserProfile(
         return { ok: false, code: "profile_linked" };
       }
       options.mutation?.before(db, target.id);
-      // The invitee now owns the profile; it stops being an invite placeholder.
       executeSqliteQuerySync(
         db,
         kysely
@@ -232,7 +216,6 @@ export function linkOpenClawIdUserProfile(
   );
 }
 
-/** Removes every OpenClaw ID linked to this profile; returns whether any existed. */
 export function unlinkOpenClawIdUserProfile(
   input: { profileId: string },
   options: UserProfileMutationOptions,
@@ -274,7 +257,6 @@ export function unlinkOpenClawIdUserProfile(
   );
 }
 
-/** Whether `profileId` is an unmerged invite placeholder that no OpenClaw ID account holds. */
 function isOpenClawIdInvitePlaceholder(db: EngineConnection, profileId: string): boolean {
   const kysely = userProfilesDb(db);
   const marked = executeSqliteQueryTakeFirstSync(
@@ -300,15 +282,11 @@ function isOpenClawIdInvitePlaceholder(db: EngineConnection, profileId: string):
   );
 }
 
-/**
- * Creates the unlinked profile an invite is bound to, or reuses a listed placeholder that is
- * still unlinked. It holds the invite's role so session invitations can name it before the
- * invitee joins; nobody can sign in as it until an approved redemption links an account.
- */
 export function ensureOpenClawIdInvitePlaceholder(
   input: { name: string; role: string; reuseProfileIds: readonly string[] },
   options: UserProfileMutationOptions,
 ): UserProfile {
+  ensureUserProfilesSchema(options);
   ensureUserProfileRoleSchema(options);
   return runUserProfileWriteTransaction(
     ({ db }) => {
@@ -352,7 +330,6 @@ export function ensureOpenClawIdInvitePlaceholder(
   );
 }
 
-/** Deletes the listed profiles that are still unlinked invite placeholders; returns their IDs. */
 export function deleteOpenClawIdInvitePlaceholders(
   input: { profileIds: readonly string[] },
   options: UserProfileMutationOptions,

@@ -1,25 +1,44 @@
 import type { AccessHost } from "./access-host.ts";
 
-/** One page's invalidation subscription; reads are serialized within a connection. */
-export function observePeople(host: AccessHost, read: (isCurrent: () => boolean) => Promise<void>) {
-  let disposed = false;
-  let connected = host.connection.connected;
-  let generation = 0;
-  let inFlight: Promise<void> | undefined;
-  let pending = false;
+export function createPeopleRefreshTimer(refresh: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const cancelTimer = () => {
+  const cancel = () => {
     clearTimeout(timer);
     timer = undefined;
   };
+  return {
+    cancel,
+    get pending() {
+      return timer !== undefined;
+    },
+    schedule() {
+      cancel();
+      timer = setTimeout(() => {
+        timer = undefined;
+        refresh();
+      }, 250);
+    },
+  };
+}
 
-  // A read invalidated while in flight is followed by one fresh read, never a lost event.
+export function observePeople(
+  host: AccessHost,
+  read: (isCurrent: () => boolean) => Promise<void>,
+  retire: () => void,
+) {
+  let disposed = false;
+  let connected = host.connection.connected;
+  let { revision, client } = host.connection;
+  let generation = 0;
+  let inFlight: Promise<void> | undefined;
+  let pending = false;
+  const timer = createPeopleRefreshTimer(() => void refresh());
+
   const refresh = (): Promise<void> => {
     if (disposed || host.signal.aborted || !connected) {
       return Promise.resolve();
     }
-    cancelTimer();
+    timer.cancel();
     if (inFlight) {
       pending = true;
       return inFlight;
@@ -32,7 +51,7 @@ export function observePeople(host: AccessHost, read: (isCurrent: () => boolean)
         return;
       }
       inFlight = undefined;
-      if (pending && timer === undefined) {
+      if (pending && !timer.pending) {
         void refresh();
       }
     });
@@ -45,22 +64,21 @@ export function observePeople(host: AccessHost, read: (isCurrent: () => boolean)
       return;
     }
     pending = true;
-    cancelTimer();
-    timer = setTimeout(() => {
-      timer = undefined;
-      void refresh();
-    }, 250);
+    timer.schedule();
   });
   const stopConnection = host.subscribe(() => {
-    if (connected === host.connection.connected) {
+    const next = host.connection;
+    if (connected === next.connected && revision === next.revision && client === next.client) {
       return;
     }
-    connected = host.connection.connected;
-    // A retired transport must not publish into its successor or delay reconnect recovery.
+    connected = next.connected;
+    revision = next.revision;
+    client = next.client;
+    retire();
     generation += 1;
     inFlight = undefined;
     pending = false;
-    cancelTimer();
+    timer.cancel();
     if (connected) {
       void refresh();
     }
@@ -71,7 +89,7 @@ export function observePeople(host: AccessHost, read: (isCurrent: () => boolean)
     dispose() {
       disposed = true;
       generation += 1;
-      cancelTimer();
+      timer.cancel();
       stopEvents();
       stopConnection();
     },

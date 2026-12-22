@@ -94,6 +94,31 @@ struct ChatInputHistoryTests {
         #expect(history.next() == "working draft")
     }
 
+    @Test func `removing a selected reply echo keeps the draft for saving and Down`() {
+        var history = ChatInputHistory()
+        let echo = "> quote\n\nreply"
+        history.seed(transcriptInputs: [echo])
+        #expect(history.previous(draft: "draft") == echo)
+
+        history.record("reply", transcriptEcho: echo)
+
+        #expect(history.draftForSessionSwitch(currentDraft: echo) == "draft")
+        #expect(history.next() == "draft")
+    }
+
+    @Test func `recalling again after eviction preserves the original draft`() {
+        var history = ChatInputHistory()
+        history.seed(transcriptInputs: (0..<ChatInputHistory.limit).map(String.init))
+        for _ in history.entries {
+            _ = history.previous(draft: "draft")
+        }
+
+        history.record("new")
+        _ = history.previous(draft: "0")
+
+        #expect(history.cancel() == "draft")
+    }
+
     @Test func `late successful input preserves active recall draft`() {
         var history = ChatInputHistory()
         history.record("older")
@@ -208,7 +233,7 @@ struct ChatInputHistoryTests {
         history.record("sent")
         #expect(history.previous(draft: "draft") == "sent")
 
-        history.draftChanged(to: "edited recalled value")
+        history.draftChanged(revision: 1)
 
         #expect(!history.isRecalling)
         #expect(history.stashedDraft == nil)
@@ -257,7 +282,7 @@ struct ChatInputHistoryKeyContextTests {
 }
 #endif
 
-private struct InputHistoryTransport: OpenClawChatTransport {
+private struct InputHistoryTransport: ChatTransportStub {
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
         OpenClawChatHistoryPayload(sessionKey: sessionKey, sessionId: "session-1", messages: [], thinkingLevel: "off")
     }
@@ -270,13 +295,5 @@ private struct InputHistoryTransport: OpenClawChatTransport {
         attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         OpenClawChatSendResponse(runId: "run-1", status: "started")
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 }

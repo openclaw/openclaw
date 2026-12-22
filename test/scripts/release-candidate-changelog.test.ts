@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,11 +54,10 @@ function createFixture(selectedVersion = version, split = true) {
   };
   writeSelected();
   const targetSha = commit();
-  const validate = (tag = "v" + selectedVersion, target = targetSha) => {
-    // The production caller runs in its target repository for ancestry checks.
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+  const validate = (tag = "v" + selectedVersion, target = targetSha, rootDir = root) => {
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(rootDir);
     try {
-      const input = { rootDir: root, repository: "openclaw/openclaw", tag, targetSha: target };
+      const input = { rootDir, repository: "openclaw/openclaw", tag, targetSha: target };
       return validateCandidateChangelog(input);
     } finally {
       cwd.mockRestore();
@@ -132,6 +131,53 @@ describe("candidate publication changelog scope", () => {
     expect(() => publish(mixed)).toThrow("non-version changes: package.json");
     f.writeSelected(clean, clean, false, mixed);
     publish(f.commit());
+  });
+
+  it("publishes from a shallow checkout when the audited ancestor is beyond the first fetch", () => {
+    const f = createFixture();
+    const audited = f.targetSha;
+    for (let i = 0; i < 97; i++) {
+      f.git("commit", "--allow-empty", "-qm", "release history " + i);
+    }
+    f.writeSelected(clean, clean, false, audited);
+    const target = f.commit();
+    const shallow = tempDirs.make("openclaw-publisher-notes-");
+    const git = fixtureGit(shallow, "Release Fixture", "release-fixture@example.com", true);
+    f.git("config", "uploadpack.allowFilter", "true");
+    git("init", "-q", "--initial-branch=main");
+    git("remote", "add", "origin", pathToFileURL(f.root).href);
+    git("fetch", "--no-tags", "--depth=1", "origin", target);
+    git("fetch", "--no-tags", "--depth=1", "origin", audited);
+    git("update-ref", "--no-deref", "HEAD", target);
+    const args = [
+      resolve("scripts/check-release-notes-range.mts"),
+      "v" + version,
+      target,
+      "example/project",
+      f.root,
+    ];
+    const run = (...options: string[]) =>
+      spawnSync(process.execPath, [...args, ...options], { cwd: shallow, encoding: "utf8" });
+    expect(run().status).toBe(1);
+    expect(git("rev-list", "--count", "HEAD")).toBe("1");
+    const result = run("--deepen-from-origin");
+    expect(result.status, result.stderr).toBe(0);
+    expect(git("rev-list", "--count", audited + "..HEAD")).toBe("98");
+  });
+
+  it("rejects an available audited commit outside the release history in publication fetch mode", () => {
+    const f = createFixture();
+    const unrelated = f.git("commit-tree", "HEAD^{tree}", "-m", "different history");
+    f.writeSelected(clean, clean, false, unrelated);
+    expect(() =>
+      checkFinalReleaseNotes({
+        rootDir: f.root,
+        repository: "example/project",
+        tag: "v" + version,
+        targetSha: f.commit(),
+        deepenFromOrigin: true,
+      }),
+    ).toThrow("The release notes need an audited record on the final release's history.");
   });
 
   it("publishes test and prose changes without dismissing changes to the same shipped code", () => {
@@ -230,6 +276,36 @@ describe("candidate publication changelog scope", () => {
     f.write("CHANGELOG/2026.7.1.md", "## 2026.7.1\n\n- Rewritten history.\n");
     expect(() => checkFinalReleaseNotes({ ...input, targetSha: f.commit() })).toThrow(
       "Unexpected release changelog delta after the notes audit: CHANGELOG/2026.7.1.md",
+    );
+  });
+
+  it.each([1, 2])("checks provenance in a depth-%s clone without fetching history", (depth) => {
+    const f = createFixture();
+    const seed = f.git("rev-parse", "HEAD^");
+    const shallow = tempDirs.make("openclaw-shallow-changelog-");
+    f.git("clone", "--depth=" + depth, "--no-tags", pathToFileURL(f.root).href, shallow);
+    const git = fixtureGit(shallow, "Release Fixture", "release-fixture@example.com", true);
+    if (depth === 1) {
+      git("fetch", "--depth=1", "origin", seed);
+      expect(() => f.validate(undefined, undefined, shallow)).toThrow(/shallow.*fetch.*history/iu);
+      expect(git("rev-parse", "--is-shallow-repository")).toBe("true");
+      expect(git("rev-list", "--count", "HEAD")).toBe("1");
+      git("fetch", "--unshallow", "origin");
+    }
+    expect(f.validate(undefined, undefined, shallow).releaseNotesProvenance.status).toBe("passed");
+  });
+
+  it("still rejects a genuinely unrelated contribution record base", () => {
+    const f = createFixture(version, false);
+    const seed = f.git("rev-parse", "HEAD^");
+    const unrelated = f.git("commit-tree", "HEAD^{tree}", "-m", "unrelated history");
+    f.write(
+      "CHANGELOG.md",
+      readFileSync(join(f.root, "CHANGELOG.md"), "utf8").replace(seed + "..", unrelated + ".."),
+    );
+    const target = f.commit();
+    expect(() => f.validate(undefined, target)).toThrow(
+      "contribution record base " + unrelated + " is not an ancestor of recorded target " + seed,
     );
   });
 
@@ -370,7 +446,7 @@ describe("fixes the previous stable shipped", () => {
     ).not.toThrow();
   });
 
-  it("reads missing shipped fixes through both sides of a depth-one carry range", () => {
+  it("checks both sides of a carry range and fetches only for shallow history", () => {
     const f = lines();
     const shallow = tempDirs.make("openclaw-shallow-carry-");
     f.git(
@@ -393,14 +469,12 @@ describe("fixes the previous stable shipped", () => {
     });
     vi.stubEnv("PATH", bin + delimiter + process.env.PATH);
     vi.stubEnv("GITHUB_REPOSITORY", "openclaw/openclaw");
-    vi.stubEnv(
-      "MOCK_COMPARISON",
-      JSON.stringify({
-        ahead_by: Number(ahead),
-        behind_by: Number(behind),
-        merge_base_commit: { sha: f.git("merge-base", "v2026.8.1", f.target).trim() },
-      }),
-    );
+    const comparison = {
+      ahead_by: Number(ahead),
+      behind_by: Number(behind),
+      merge_base_commit: { sha: f.git("merge-base", "v2026.8.1", f.target) },
+    };
+    vi.stubEnv("MOCK_COMPARISON", JSON.stringify(comparison));
     const carry = {
       rootDir: shallow,
       tag: "v2026.8.6",
@@ -412,5 +486,11 @@ describe("fixes the previous stable shipped", () => {
       "shallow boundary intersects the commit range",
     );
     expect(() => validateStableCarry({ ...carry, fetchHistory: true })).toThrow("- #12 fix:");
+    const complete = { ...carry, rootDir: f.root, fetchHistory: true };
+    expect(() => validateStableCarry(complete)).toThrow("- #12 fix:");
+    vi.stubEnv("MOCK_COMPARISON", JSON.stringify({ ...comparison, ahead_by: Number(ahead) + 1 }));
+    expect(() => validateStableCarry(complete)).toThrow(
+      "Stable release range does not match the complete GitHub comparison",
+    );
   });
 });

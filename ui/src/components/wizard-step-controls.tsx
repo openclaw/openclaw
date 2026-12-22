@@ -25,7 +25,6 @@ type WizardStepControlsProps = {
   busy: boolean;
   inputId: string;
   validationErrorId?: string;
-  /** Shown under the pasted-address field; other steps leave validation copy to the caller. */
   validationError?: string | null;
   onValueChange: (value: unknown) => void;
   onAnswer: (value: unknown) => void;
@@ -33,7 +32,6 @@ type WizardStepControlsProps = {
   confirmAffirmativeLabel?: string;
   leadingAction?: JSX.Element;
   externalAuthInput?: boolean;
-  /** Model-setup sign-in identity: Gateway brand id (icon) and display name. */
   brandId?: string;
   providerLabel?: string;
   signInIcon?: JSX.Element;
@@ -241,16 +239,12 @@ function Answer(
 }
 
 function TextForm(props: WizardStepControlsProps) {
-  // Channel drafts stay in the input until submit; unrelated refreshes must not overwrite them.
   const value = createMemo(() => (typeof props.value === "string" ? props.value : ""));
   const focusText = () => props.presentation === "model-setup";
-  // A browser sign-in that takes the address its redirect lands on labels the field itself.
   const pasteUrl = () => (props.externalAuthInput ? props.step.externalUrl : undefined);
   const label = () =>
     pasteUrl() ? t("modelSetup.wizard.pasteLabel") : formatUiExternalText(props.step.message ?? "");
   let form: HTMLFormElement | undefined;
-  // Disabling the field while a reply is pending drops its focus to the page. When the reply
-  // settles on this step (e.g. a validation rejection), give it back unless focus moved elsewhere.
   createPendingFocus(() => props.busy, {
     requested: (busy, wasBusy) => !busy && wasBusy === true,
     focus: () => {
@@ -356,13 +350,11 @@ function SingleChoice(props: WizardStepControlsProps & { options: WizardStepOpti
       props.channelSelect &&
       props.options.every((option) => typeof option.value === "string"),
   );
-  // A few described choices read better side by side than folded into a menu.
   const cards = () =>
     props.presentation === "channels" &&
     !channels() &&
     props.options.length <= 4 &&
     props.options.every((option) => Boolean(option.hint));
-  // A picker's preselected choice needs a way forward, so these steps answer with Continue.
   const confirms = () =>
     props.presentation === "channels" ||
     (props.presentation === "model-setup" && props.options.length > 2);
@@ -373,7 +365,6 @@ function SingleChoice(props: WizardStepControlsProps & { options: WizardStepOpti
   };
   const selectedIndex = () =>
     props.options.findIndex((option) => Object.is(option.value, current()));
-  // Keep the bridge's required params object stable while the active step changes.
   const params: PickerParams<ChannelPickerOption> = {
     get label() {
       return label();
@@ -621,7 +612,7 @@ function ConfirmStep(props: WizardStepControlsProps) {
 function ContinueStep(props: WizardStepControlsProps) {
   return (
     <>
-      {/* Model-setup sign-in folds the step message into its own heading block. */}
+      {}
       <Show
         when={
           props.presentation !== "model-setup" || !(props.step.externalUrl || props.step.deviceCode)

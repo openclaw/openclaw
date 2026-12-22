@@ -30,8 +30,10 @@ import {
 } from "../../infra/restart-sentinel.js";
 import { scheduleGatewayRestart, triggerOpenClawRestart } from "../../infra/restart.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
+import { resolveUsageCostArgument } from "../commands-registry.data.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import { parseActivationCommand } from "../group-activation.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   isSessionDefaultDirectiveValue,
   normalizeFastMode,
@@ -46,7 +48,7 @@ import {
   rejectNonOwnerCommand,
   rejectUnauthorizedCommand,
 } from "./command-gates.js";
-import { handleAbortTrigger, handleStopCommand } from "./commands-session-abort.js";
+import { handleStopCommand } from "./commands-session-abort.js";
 import {
   persistCommandSession,
   sessionEntryPersistenceConflictReply,
@@ -54,6 +56,7 @@ import {
 import { parseSendPolicyCommandBody } from "./commands-slash-parse.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
 import { resolveConversationBindingContextFromAcpCommand } from "./conversation-binding-input.js";
+import { readReplyInputLane } from "./reply-source-binding.types.js";
 import { stripInboundMetadata } from "./strip-inbound-meta.js";
 
 const SESSION_COMMAND_PREFIX = "/session";
@@ -211,16 +214,26 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
   },
   async (params, rawArgs) => {
     const requested = rawArgs ? normalizeUsageDisplay(rawArgs) : undefined;
-    if (normalizeLowercaseStringOrEmpty(rawArgs).startsWith("cost")) {
+    const cost = resolveUsageCostArgument(rawArgs);
+    if (cost) {
+      const sessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
       const { formatSessionUsageCostSummary } = await import("./commands-session-cost.runtime.js");
-      return sessionCommandReply(
-        await formatSessionUsageCostSummary({
+      const text = await formatSessionUsageCostSummary(
+        {
           cfg: params.cfg,
           sessionKey: params.sessionKey,
           agentId: params.agentId,
-          sessionEntry: params.sessionStore?.[params.sessionKey] ?? params.sessionEntry,
+          sessionEntry,
           storePath: params.storePath,
-        }),
+        },
+        cost === "cost" ? params.opts : { abortSignal: params.opts?.abortSignal },
+      );
+      const lifecycle = params.opts?.turnAdoptionLifecycle;
+      const lane = readReplyInputLane(lifecycle);
+      return sessionCommandReply(
+        lifecycle && lane
+          ? setReplyPayloadMetadata({ text }, { queuedInput: { adopt: lifecycle.onAdopted, lane } })
+          : text,
       );
     }
 
@@ -317,8 +330,6 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
     if (!bindingContext) {
       return sessionCommandReply("OpenClaw can’t use /session in this chat.");
     }
-    // Detaching only needs the binding service; not every binding adapter offers
-    // lifecycle updates (for example, generic current-conversation bindings).
     if (action !== SESSION_ACTION_UNBIND) {
       const conversationBindings = getChannelPlugin(bindingContext.channel)?.conversationBindings;
       const supportsLifecycleUpdate =
@@ -452,8 +463,6 @@ export const handleRestartCommand: CommandHandler = defineGatewayControlCommand(
     if (process.listenerCount("SIGUSR2") > 0) {
       scheduleGatewayRestart({
         reason: "/restart",
-        // The routed restart acknowledgement and scheduler must own the same
-        // pending session key to avoid cross-session overwrite.
         sessionKey: sentinelPayload?.sessionKey,
         emitHooks: {
           beforeEmit: prepareSentinel,
@@ -489,4 +498,4 @@ export const handleRestartCommand: CommandHandler = defineGatewayControlCommand(
   },
 );
 
-export { handleAbortTrigger, handleStopCommand };
+export { handleStopCommand };

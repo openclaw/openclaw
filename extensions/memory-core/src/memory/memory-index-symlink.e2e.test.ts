@@ -1,4 +1,3 @@
-// E2E coverage for memory indexing through the built OpenClaw CLI.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";

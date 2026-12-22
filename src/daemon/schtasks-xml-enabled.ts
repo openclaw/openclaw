@@ -1,4 +1,3 @@
-/** Settings.Enabled handling for Scheduled Task XML as Task Scheduler exports it. */
 export function parseScheduledTaskXmlEnabled(output: string): boolean | null {
   const normalized = output.replace(/^\uFEFF/u, "").replaceAll(String.fromCharCode(0), "");
   const settings = /<Settings(?:\s[^>]*)?>([\s\S]*?)<\/Settings>/iu.exec(normalized)?.[1];
@@ -6,7 +5,6 @@ export function parseScheduledTaskXmlEnabled(output: string): boolean | null {
     return null;
   }
   const enabled = /<Enabled>\s*(true|false)\s*<\/Enabled>/iu.exec(settings)?.[1];
-  // Task Scheduler's schema defaults a missing Settings.Enabled value to true.
   return enabled === undefined ? true : enabled.toLowerCase() === "true";
 }
 
@@ -24,10 +22,6 @@ export function setScheduledTaskXmlEnabled(xml: string, enabled: boolean): strin
   );
 }
 
-/**
- * Registration bytes without Settings.Enabled. Task Scheduler exports omit Enabled=true and place
- * false in schema order, so enable-only differences must not depend on where it is serialized.
- */
 export function scheduledTaskXmlPolicy(xml: string): string {
   if (parseScheduledTaskXmlEnabled(xml) === null) {
     throw new Error("Scheduled Task enabled state could not be inspected.");

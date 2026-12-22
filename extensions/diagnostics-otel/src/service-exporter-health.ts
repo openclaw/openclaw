@@ -1,5 +1,31 @@
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
-import { errorCategory } from "./service-exporter.js";
+import { errorCategory, readErrorCode } from "./service-exporter.js";
+
+const EXPORT_FAILURE_SUMMARY_INTERVAL_MS = 5 * 60_000;
+export const OTLP_HEALTH_LOG_PREFIX = "diagnostics-otel: OTLP ";
+
+export type ExportHealthLogger = {
+  info: (message: string) => void;
+  warn: (message: string) => void;
+};
+
+function summarizeExportError(err: unknown): string {
+  const code = readErrorCode(err);
+  if (typeof code === "number" || (typeof code === "string" && /^E[A-Z0-9_]{1,31}$/u.test(code))) {
+    return `code=${code}`;
+  }
+  return errorCategory(err);
+}
+
+function formatExportTarget(url: string | undefined): string {
+  if (!url) {
+    return "the default OTLP endpoint";
+  }
+  const parsed = URL.parse(url);
+  return parsed?.protocol === "http:" || parsed?.protocol === "https:"
+    ? parsed.origin
+    : "the configured OTLP endpoint";
+}
 
 type ObservableOtlpExporter = {
   export(items: unknown, resultCallback: (result: ExportResult) => void): void;
@@ -41,7 +67,6 @@ function publicFailureKey(event: ExporterHealthUpdate): string {
   return `${event.reason ?? "unspecified"}\u0000${event.errorCategory ?? "unknown"}`;
 }
 
-/** Owns route transitions so one producer cannot recover another producer's failure. */
 export function createExporterHealthEventEmitter(publish: (event: ExporterHealthUpdate) => void) {
   const failures = new Map<string, Map<FailureReason, ExporterHealthUpdate>>();
   return (event: ExporterHealthUpdate) => {
@@ -79,7 +104,6 @@ export function createExporterHealthEventEmitter(publish: (event: ExporterHealth
   };
 }
 
-/** Coalesces private transport transitions into the shipped signal-level public stream. */
 export function createPublicExporterHealthEventEmitter(
   publish: (event: PublicExporterHealthUpdate) => void,
 ) {
@@ -140,19 +164,74 @@ export function createPublicExporterHealthEventEmitter(
   };
 }
 
-/**
- * Observes the exporter result callback, which runs only after the OTLP
- * transport has exhausted dependency-owned retries.
- */
 export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExporter>(
   exporter: TExporter,
   params: {
     emitExporterEvent: (event: ExporterHealthUpdate) => void;
     signal: ExporterHealthUpdate["signal"];
+    logger?: ExportHealthLogger;
+    url?: string;
+    now?: () => number;
   },
 ): TExporter {
   const exportItems = exporter.export.bind(exporter);
   const shutdown = exporter.shutdown.bind(exporter);
+  const { logger } = params;
+  const now = params.now ?? Date.now;
+  const label = `${OTLP_HEALTH_LOG_PREFIX}${params.signal} export to ${formatExportTarget(params.url)}`;
+  const summaryMinutes = Math.round(EXPORT_FAILURE_SUMMARY_INTERVAL_MS / 60_000);
+  let succeededOnce = false;
+  let failing = false;
+  let failuresInOutage = 0;
+  let failuresSinceSummary = 0;
+  let lastSummaryAt = 0;
+
+  const logOutcome = (succeeded: boolean, error?: unknown) => {
+    if (!logger) {
+      return;
+    }
+    try {
+      if (succeeded) {
+        const message = failing
+          ? `${label} recovered after ${failuresInOutage} failed batch(es)`
+          : !succeededOnce
+            ? `${label} succeeded`
+            : undefined;
+        succeededOnce = true;
+        failing = false;
+        failuresInOutage = 0;
+        failuresSinceSummary = 0;
+        if (message) {
+          logger.info(message);
+        }
+        return;
+      }
+      failuresInOutage += 1;
+      const at = now();
+      if (!failing) {
+        failing = true;
+        lastSummaryAt = at;
+        failuresSinceSummary = 0;
+        logger.warn(
+          `${label} failed: ${summarizeExportError(error)}. ` +
+            `Further failures are summarized every ${summaryMinutes}m until an export succeeds.`,
+        );
+        return;
+      }
+      failuresSinceSummary += 1;
+      if (at - lastSummaryAt >= EXPORT_FAILURE_SUMMARY_INTERVAL_MS) {
+        const failures = failuresSinceSummary;
+        const seconds = Math.round((at - lastSummaryAt) / 1000);
+        lastSummaryAt = at;
+        failuresSinceSummary = 0;
+        logger.warn(
+          `${label} still failing: ` +
+            `${failures} batch(es) failed in the last ${seconds}s, ` +
+            `${failuresInOutage} since the first failure (last error: ${summarizeExportError(error)})`,
+        );
+      }
+    } catch {}
+  };
 
   const emit = (
     status: ExporterHealthUpdate["status"],
@@ -176,16 +255,17 @@ export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExport
         dependencyCallbackInvoked = true;
         if (result.code === ExportResultCode.FAILED) {
           emit("failure", "export_failed", result.error);
+          logOutcome(false, result.error);
         } else if (result.code === ExportResultCode.SUCCESS) {
           emit("recovered", "export_failed");
+          logOutcome(true);
         }
         resultCallback(result);
       });
     } catch (error) {
-      // The delegate serializes before creating its transport promise, so that
-      // path can throw without invoking the result callback.
       if (!dependencyCallbackInvoked) {
         emit("failure", "export_failed", error);
+        logOutcome(false, error);
       }
       throw error;
     }

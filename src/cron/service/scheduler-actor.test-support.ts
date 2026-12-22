@@ -3,7 +3,6 @@ import { vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { CronServiceState } from "./state.js";
 
-/** Capture the real actor's wake transport while its owner starts. */
 export async function captureCronSchedulerWakeForTest<T>(
   start: (wakeRegistered: Promise<void>) => Promise<T>,
 ): Promise<{ result: T; notify: () => void; wake: (state: CronServiceState) => Promise<void> }> {
@@ -40,7 +39,6 @@ export async function captureCronSchedulerWakeForTest<T>(
         return work;
       };
       try {
-        // The listener enters runSchedulerOwned synchronously before awaiting admission.
         notify();
       } finally {
         state.deps.runSchedulerOwned = runSchedulerOwned;

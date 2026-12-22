@@ -53,7 +53,6 @@ it("shares a native carrier across tool settlement, delivery, and liveness", asy
     );
     expect(ambient.getStore()).toBeUndefined();
     expect(() => assertCompleteToolResult("complete")).toThrow("Code Mode");
-    // Every extra native carrier widens all subsequent work-scope frame copies.
     expect(new Set([...runs.mock.contexts, ...entries.mock.contexts]).size).toBe(1);
   } finally {
     invocation.close();

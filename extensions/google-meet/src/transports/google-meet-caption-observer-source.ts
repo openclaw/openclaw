@@ -3,7 +3,6 @@ import { GOOGLE_MEET_TRANSCRIPT_MAX_LINES } from "./types.js";
 
 const GOOGLE_MEET_CAPTION_SETTLE_MS = 1_000;
 
-// Provider-local observer state; retained row provenance never supplies action authority.
 export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
   let captioning = false;
   let captionsEnabledAttempted = false;

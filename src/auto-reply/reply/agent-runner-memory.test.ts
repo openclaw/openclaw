@@ -1,5 +1,3 @@
-// Tests agent runner memory flush and persisted memory context handling.
-import fsCore from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +21,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -180,9 +179,6 @@ describe("runMemoryFlushIfNeeded", () => {
   });
 
   afterAll(async () => {
-    // Session writes leave deferred maintenance and history Workers on each case's agent
-    // database; an open during removal recreates files and fails rmdir with ENOTEMPTY.
-    // One suite-level drain avoids paying Worker shutdown in every case.
     await closeOpenClawAgentDatabasesAsync(suiteRoot);
     await fs.rm(suiteRoot, { recursive: true, force: true });
   });
@@ -232,6 +228,55 @@ describe("runMemoryFlushIfNeeded", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
     clearMemoryPluginState();
   });
+
+  it.each([
+    ["anthropic", undefined, undefined],
+    ["anthropic", "openclaw", undefined],
+    ["acp-antigravity", undefined, "acp-antigravity"],
+    ["acp-antigravity", "openclaw", undefined],
+    ["acp-antigravity", "acp-antigravity", "acp-antigravity"],
+  ] as const)(
+    "selects a private flush on %s with explicit override %s and pin %s",
+    async (provider, override, expectedPin) => {
+      const id = "acp-antigravity";
+      registerAgentHarness(
+        {
+          id,
+          label: id,
+          supports: (candidate) => ({ supported: candidate.provider === id }),
+          runAttempt: async () => {
+            throw new Error("unexpected provider dispatch");
+          },
+        },
+        { ownerPluginId: "acpx" },
+      );
+      const entry = createFlushSessionEntry({
+        agentHarnessId: "acp-antigravity",
+        modelSelectionLocked: true,
+        agentRuntimeOverride: override,
+      });
+      await writeTestSessionStore(path.join(rootDir, "sessions.json"), "main", entry);
+      const result = await runDefaultMemoryFlush(entry, {
+        compactionPending: true,
+        cfg: {
+          ...compactionConfig({ memoryFlush: {} }),
+          plugins: { entries: { acpx: { enabled: true } } },
+        },
+        followupRun: createTestFollowupRun({ provider }),
+      });
+      expect(result.outcome).toBe("completed");
+      expect(runEmbeddedAgentMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider,
+          agentHarnessId: expectedPin,
+          agentHarnessRuntimeOverride: override,
+        }),
+      );
+      expect(loadMainSessionEntry(path.join(rootDir, "sessions.json")).agentHarnessId).toBe(
+        "acp-antigravity",
+      );
+    },
+  );
 
   it.each([false, true])(
     "reuses private memory state across fallback (overflow=%s)",
@@ -410,9 +455,47 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it.each([false, true])(
+    "flushes below the threshold only for a pending idle compaction (pending=%s)",
+    async (pending) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry({ totalTokens: 20_000 });
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        storePath,
+        replyOperation: undefined,
+        ...(pending ? { compactionPending: true as const } : {}),
+      });
+      expect(result.outcome).toBe(pending ? "completed" : "skipped");
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(pending ? 1 : 0);
+      expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
+    },
+  );
+
+  it("restores the running phase when the flush ends", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry({ totalTokens: 20_000 });
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const operation = createReplyOperation();
+    Object.assign(operation, { phase: "running" });
+    operation.setPhase.mockImplementation((next) => {
+      Object.assign(operation, { phase: next });
+    });
+    const result = await runDefaultMemoryFlush(sessionEntry, {
+      storePath,
+      replyOperation: operation,
+      compactionPending: true,
+    });
+    expect(result.outcome).toBe("completed");
+    expect(operation.setPhase.mock.calls.map(([next]) => next)).toEqual([
+      "memory_flushing",
+      "running",
+    ]);
+    expect(operation.phase).toBe("running");
+  });
+
   it.each([
     { failure: "error payload", outcome: "failed", initialFailures: 0 },
-    // Caller cancellation must not consume a flush attempt.
     { failure: "user abort", outcome: "failed", initialFailures: 0 },
     { failure: "exhaustion", outcome: "exhausted", initialFailures: TEST_MAX_FLUSH_FAILURES - 1 },
   ] as const)(
@@ -462,54 +545,54 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
-  it.each<{
-    stage: string;
-    setup: (error: Error) => void | (() => void);
-  }>([
-    {
-      stage: "initial plan resolution",
-      setup: (error: Error) => {
-        const resolver = vi
-          .fn<MemoryFlushPlanResolver>()
-          .mockImplementationOnce(() => {
-            throw error;
-          })
-          .mockImplementation(createMemoryFlushPlan);
-        registerMemoryFlushPlanResolverForTest(resolver);
-      },
-    },
-    {
-      stage: "target preparation",
-      setup: (error: Error) => {
-        const originalOpen = fsCore.promises.open.bind(fsCore.promises);
-        const targetPath = path.join(rootDir, "memory/2023-11-14.md");
-        const openSpy = vi
-          .spyOn(fsCore.promises, "open")
-          .mockImplementation(async (target, flags, mode) => {
-            if (target === targetPath) {
-              openSpy.mockRestore();
-              throw error;
-            }
-            return await originalOpen(target, flags, mode);
-          });
-        return () => openSpy.mockRestore();
-      },
-    },
-  ])("records a failed $stage attempt, cleans up, and retries", async (failure) => {
+  it("cancels without counting a failure when the owning attempt times out mid-flush", async () => {
     const storePath = path.join(rootDir, "sessions.json");
     const sessionEntry = createFlushSessionEntry();
-    const sessionStore = { main: sessionEntry };
     await writeTestSessionStore(storePath, "main", sessionEntry);
-    const message = `${failure.stage} failed`;
-    const error = new Error(message);
-    const cleanup = failure.setup(error);
-    const overrides: Partial<MemoryFlushTestParams> = {
-      followupRun: createTestFollowupRun({ workspaceDir: rootDir }),
-      sessionStore,
+    const attempt = new AbortController();
+    let flushSignal: AbortSignal | undefined;
+    runWithModelFallbackMock.mockImplementationOnce(async (params: ModelFallbackParams) => {
+      flushSignal = params.abortSignal;
+      attempt.abort(new Error("attempt timed out"));
+      flushSignal?.throwIfAborted();
+      throw new Error("flush outlived its attempt");
+    });
+    const replyOperation = createReplyOperation();
+    const result = await runDefaultMemoryFlush(sessionEntry, {
       storePath,
-    };
+      replyOperation,
+      attemptSignal: attempt.signal,
+    });
+    expect(flushSignal?.aborted).toBe(true);
+    expect(replyOperation.abortSignal.aborted).toBe(false);
+    expect(result.outcome).toBe("failed");
+    expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
+  });
 
-    try {
+  it.each(["initial plan resolution", "target validation"])(
+    "records a failed %s attempt, cleans up, and retries",
+    async (stage) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry();
+      const sessionStore = { main: sessionEntry };
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      registerMemoryFlushPlanResolverForTest(
+        vi
+          .fn<MemoryFlushPlanResolver>()
+          .mockImplementationOnce(() => {
+            if (stage === "initial plan resolution") {
+              throw new Error("initial plan resolution failed");
+            }
+            return { ...createMemoryFlushPlan(), relativePath: "../outside.md" };
+          })
+          .mockImplementation(createMemoryFlushPlan),
+      );
+      const overrides: Partial<MemoryFlushTestParams> = {
+        followupRun: createTestFollowupRun({ workspaceDir: rootDir }),
+        sessionStore,
+        storePath,
+      };
+
       const result = await runDefaultMemoryFlush(sessionEntry, overrides);
 
       expect(result.outcome).toBe("failed");
@@ -530,12 +613,8 @@ describe("runMemoryFlushIfNeeded", () => {
         kind: "succeeded",
         compactionCount: 1,
       });
-    } finally {
-      if (cleanup) {
-        cleanup();
-      }
-    }
-  });
+    },
+  );
 
   it.each(["entry flag", "key after process-local state is gone"] as const)(
     "skips incognito memory flush identified by its %s",
@@ -616,4 +695,131 @@ describe("runMemoryFlushIfNeeded", () => {
     });
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { tools: ["read"], existing: false, expectedOutcome: "skipped" },
+    { tools: ["read"], existing: true, expectedOutcome: "skipped" },
+    { tools: ["read", "edit", "apply_patch", "exec"], existing: false, expectedOutcome: "skipped" },
+    { tools: ["read", "edit", "apply_patch", "exec"], existing: true, expectedOutcome: "skipped" },
+    { tools: ["read", "write"], existing: false, expectedOutcome: "completed" },
+  ])(
+    "gates the daily note on the caller's append-only writer ($tools, existing=$existing -> $expectedOutcome)",
+    async ({ tools, existing, expectedOutcome }) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry();
+      const sessionStore = { main: sessionEntry };
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      const targetPath = path.join(rootDir, "memory/2023-11-14.md");
+      if (existing) {
+        await fs.mkdir(path.dirname(targetPath), { recursive: true });
+        await fs.writeFile(targetPath, "existing note\n");
+      }
+      const followupRun = createTestFollowupRun({ workspaceDir: rootDir });
+      followupRun.operatorAuthority = createTestOperatorAuthority({
+        profileId: "guest",
+        scopes: ["operator.read"],
+        participationCeiling: {
+          kind: "send",
+          profileId: "guest",
+          sessionKey: "main",
+          tools: [...tools],
+          permission: "guarded",
+          source: {
+            agentId: "main",
+            sessionId: "session",
+            lifecycleRevision: null,
+            creatorProfileId: "creator",
+            root: rootDir,
+          },
+        },
+      });
+
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        followupRun,
+        sessionStore,
+        storePath,
+      });
+
+      expect(result.outcome).toBe(expectedOutcome);
+      if (expectedOutcome === "skipped") {
+        expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+        if (existing) {
+          await expect(fs.readFile(targetPath, "utf8")).resolves.toBe("existing note\n");
+        } else {
+          await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      } else {
+        await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it("leaves the daily note absent when routing selects a provider that denies write", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    runWithModelFallbackMock.mockImplementationOnce((params: ModelFallbackParams) =>
+      runSelectedMemoryModel({ ...params, provider: "openai", model: "gpt-4o" }),
+    );
+
+    await runDefaultMemoryFlush(sessionEntry, {
+      cfg: {
+        ...compactionConfig({ memoryFlush: {} }),
+        tools: { byProvider: { openai: { deny: ["write"] } } },
+      },
+      followupRun: createTestFollowupRun({ workspaceDir: rootDir }),
+      sessionStore: { main: sessionEntry },
+      storePath,
+    });
+
+    expect(runEmbeddedAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "openai", memoryFlushWritePath: "memory/2023-11-14.md" }),
+    );
+    await expect(fs.stat(path.join(rootDir, "memory"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([
+    { key: "anthropic", existing: false, expectedOutcome: "skipped" },
+    { key: "anthropic", existing: true, expectedOutcome: "skipped" },
+    { key: "anthropic/claude", existing: false, expectedOutcome: "skipped" },
+    { key: "openai", existing: false, expectedOutcome: "completed" },
+  ])(
+    "gates the daily note on the selected provider's write policy ($key, existing=$existing -> $expectedOutcome)",
+    async ({ key, existing, expectedOutcome }) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry();
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      const targetPath = path.join(rootDir, "memory/2023-11-14.md");
+      if (existing) {
+        await fs.mkdir(path.dirname(targetPath), { recursive: true });
+        await fs.writeFile(targetPath, "existing note\n");
+      }
+
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        cfg: {
+          ...compactionConfig({ memoryFlush: {} }),
+          tools: { byProvider: { [key]: { deny: ["write"] } } },
+        },
+        followupRun: createTestFollowupRun({ workspaceDir: rootDir }),
+        sessionStore: { main: sessionEntry },
+        storePath,
+      });
+
+      expect(result.outcome).toBe(expectedOutcome);
+      if (expectedOutcome === "skipped") {
+        expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+        if (existing) {
+          await expect(fs.readFile(targetPath, "utf8")).resolves.toBe("existing note\n");
+        } else {
+          await expect(fs.stat(path.dirname(targetPath))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+        }
+      } else {
+        await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      }
+    },
+  );
 });

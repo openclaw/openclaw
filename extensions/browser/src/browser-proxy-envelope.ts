@@ -2,20 +2,14 @@ import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedBrowserProfile } from "./browser/config.js";
 import { parseBrowserErrorPayload, type BrowserErrorPayload } from "./browser/errors.js";
 
-/** Additive opt-in for structured browser route errors over node.invoke. */
 export const BROWSER_PROXY_ERROR_ENVELOPE = "browser-v1" as const;
-/** Additive request envelope for Gateway-owned files sent to a browser node. */
 export const BROWSER_PROXY_UPLOAD_ENVELOPE = "browser-upload-v1" as const;
-/** Private node-host operation; unknown older nodes reject it before closing anything. */
 export const BROWSER_PROXY_OWNED_TAB_CLOSE_PATH = "/__openclaw/session-tab/close-owned";
 
 export const BROWSER_PROXY_MAX_FILE_BYTES = 10 * 1024 * 1024;
-// 16 MiB expands to about 21.4 MiB in base64, leaving JSON/result headroom
-// below the Gateway's 25 MiB WebSocket frame limit.
 const BROWSER_PROXY_MAX_TOTAL_FILE_BYTES = 16 * 1024 * 1024;
 const BROWSER_PROXY_MAX_FILES = 256;
 
-/** Bound filesystem work even when one action emits many tiny downloads. */
 export function assertBrowserProxyFileCountWithinLimit(
   fileCount: number,
   direction: "request" | "response" = "response",
@@ -61,7 +55,6 @@ export type BrowserProxyRoute =
     }
   | { status: "unavailable" };
 
-/** Visit the route-owned file paths that may cross the Browser node boundary. */
 export function visitBrowserProxyFilePaths(
   result: unknown,
   visit: (filePath: string) => string | void,
@@ -89,8 +82,6 @@ export function visitBrowserProxyFilePaths(
 
   visitPath(asNullableRecord(root.download), "path");
 
-  // Stay shallow: evaluate results contain page-controlled objects whose
-  // path-like fields must never become node filesystem reads.
   if (Array.isArray(root.downloads)) {
     for (const entry of root.downloads) {
       visitPath(asNullableRecord(entry), "path");
@@ -123,7 +114,6 @@ type BrowserProxyFailure = {
 
 export type BrowserProxyEnvelope = BrowserProxySuccess | BrowserProxyFailure;
 
-/** Build a route-failure envelope while allowing only closed Browser metadata. */
 export function createBrowserProxyFailure(
   status: number,
   body: unknown,
@@ -159,13 +149,11 @@ export function parseBrowserProxyRoute(value: unknown): BrowserProxyRoute | unde
   }
   return {
     status: "resolved",
-    // This is execution identity, not user input; normalization could name another profile.
     profile: route.profile,
     driver: route.driver,
   };
 }
 
-/** Parse an untrusted node response without forwarding arbitrary metadata. */
 export function parseBrowserProxyFailure(value: unknown): BrowserProxyFailure | null {
   const candidate = asNullableRecord(asNullableRecord(value)?.error);
   if (!candidate) {

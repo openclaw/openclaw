@@ -167,7 +167,6 @@ export async function refreshRemoteModelCatalog(params: {
       const bundleJson = JSON.stringify(bundle);
       const unchanged = activeStored?.bundle_json === bundleJson;
       params.signal?.throwIfAborted();
-      // Download cancellation fences new work; accepted persistence settles before lifecycle close.
       const writeResult = await writeRemoteModelCatalogAsync(
         {
           bundle_json: bundleJson,

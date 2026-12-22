@@ -33,7 +33,6 @@ const DEFAULT_REALTIME_VOICE_CONSULT_QUESTION_KEYS = ["question", "prompt", "que
 const DEFAULT_REALTIME_VOICE_SPEAKABLE_RESULT_KEYS = ["text", "result", "output", "error"];
 const DEFAULT_REALTIME_VOICE_SPEAKABLE_RESULT_MAX_CHARS = 1_800;
 
-/** Read the consult question from a raw string or selected object keys. */
 export function readRealtimeVoiceConsultQuestion(
   args: unknown,
   keys: readonly string[] = DEFAULT_REALTIME_VOICE_CONSULT_QUESTION_KEYS,
@@ -60,9 +59,7 @@ export function matchRealtimeVoiceConsultQuestions(
   left: string | undefined,
   right: string | undefined,
   options: {
-    /** Minimum overlap ratio against the smaller token set for fuzzy matches. */
     minTokenOverlapRatio?: number;
-    /** Minimum number of non-stopword tokens that must overlap. */
     minTokenOverlapCount?: number;
   } = {},
 ): boolean {
@@ -71,8 +68,6 @@ export function matchRealtimeVoiceConsultQuestions(
   if (!normalizedLeft || !normalizedRight) {
     return false;
   }
-  // Containment catches common provider rewrites such as adding "please" or
-  // "can you" around the same short question.
   if (
     normalizedLeft === normalizedRight ||
     normalizedLeft.includes(normalizedRight) ||
@@ -99,13 +94,10 @@ export function matchRealtimeVoiceConsultQuestions(
   return overlap / Math.min(leftTokens.size, rightTokens.size) >= minTokenOverlapRatio;
 }
 
-/** Extract a bounded speakable string from a tool result payload. */
 export function readSpeakableRealtimeVoiceToolResult(
   result: unknown,
   options: {
-    /** Candidate result keys to read from object-shaped tool output. */
     keys?: readonly string[];
-    /** Maximum spoken result length before appending a truncation marker. */
     maxChars?: number;
   } = {},
 ): string | undefined {
@@ -122,8 +114,6 @@ export function readSpeakableRealtimeVoiceToolResult(
 }
 
 function realtimeVoiceConsultQuestionTokens(value: string): Set<string> {
-  // Drop short/stopword tokens so overlap is based on the semantic parts of the
-  // question instead of assistant boilerplate.
   return new Set(
     value
       .split(/[^\p{L}\p{N}]+/gu)
@@ -145,7 +135,5 @@ function limitSpeakableRealtimeVoiceToolResult(
   if (trimmed.length <= maxChars) {
     return trimmed;
   }
-  // Reserve space for the marker so callers can keep audio replies under a
-  // provider or UX limit without losing the truncation signal.
   return `${truncateUtf16Safe(trimmed, Math.max(0, maxChars - 16)).trimEnd()} [truncated]`;
 }

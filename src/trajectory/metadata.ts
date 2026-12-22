@@ -25,8 +25,6 @@ const redactTrajectoryConfig = memoizeFrozenPlainDataProjection((config: OpenCla
   redactConfigObject(config),
 );
 
-// Runtime metadata capture for trajectory events. This records enough config,
-// plugin, skill, and prompt context to explain a run after logs are exported.
 type BuildTrajectoryRunMetadataParams = {
   env?: NodeJS.ProcessEnv;
   config?: OpenClawConfig;
@@ -153,8 +151,6 @@ function buildPluginsFromManifest(params: {
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
 }) {
-  // Startup captures can happen before runtime activation. Fall back to the
-  // manifest snapshot so exported runs still show configured plugin surfaces.
   const snapshot =
     params.pluginMetadataSnapshot ??
     loadPluginMetadataSnapshot({
@@ -227,14 +223,11 @@ function buildSkillsCapture(
   }
   const filteredResolvedSkills =
     skillsSnapshot.resolvedSkills?.filter((skill) => skill.name.length > 0) ?? [];
-  // Support redaction uses built-in rules plus live exact secrets. Relative paths
-  // also depend on cwd; retain separate bounded scopes for interleaved callers.
   const revision = getSecretRedactionRegistryRevision();
   const home = redaction.env.HOME;
   const userProfile = redaction.env.USERPROFILE;
   const cwd = tryProcessCwd();
   const scope = JSON.stringify([revision, redaction.stateDir, home, userProfile, cwd]);
-  // An uncached accessor can change the scope while earlier entries are captured.
   const isCurrentScope = () =>
     getSecretRedactionRegistryRevision() === revision &&
     redaction.env.HOME === home &&
@@ -249,8 +242,6 @@ function buildSkillsCapture(
     }
   }
   const entries =
-    // Prefer resolved skill files when available; older call sites may only
-    // have the summarized skill catalog, which is still useful for support.
     filteredResolvedSkills.length > 0
       ? filteredResolvedSkills.map((skill) => {
           const previous = cache.get(skill);
@@ -258,8 +249,6 @@ function buildSkillsCapture(
             return previous;
           }
           const capture = captureResolvedSkill(skill, redaction);
-          // Discovery shares frozen catalog facts; mutable/custom nested inputs
-          // and capture-local identifier numbering still need fresh redaction.
           if (
             isCurrentScope() &&
             isFrozenDataRecord(skill) &&
@@ -376,8 +365,6 @@ export function buildTrajectoryRunMetadata(
   };
 }
 
-// Completion artifact schema mirrored into trajectory export artifacts.json.
-// Keep field names close to runtime event data to make bundle diffs readable.
 export function buildTrajectoryArtifacts(
   params: BuildTrajectoryArtifactsParams,
 ): Record<string, unknown> {

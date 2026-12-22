@@ -1,4 +1,3 @@
-// Install download tests cover downloading skill archives before extraction.
 import { createHash } from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
@@ -24,44 +23,35 @@ vi.mock("../../infra/net/fetch-guard.js", () => ({
   fetchWithSsrFGuard: (...args: unknown[]) => fetchWithSsrFGuardMock(...args),
 }));
 
-// Synthetic USTAR fixtures compressed with bzip2; tests need no system tar.
 const TAR_BZIP2_FIXTURES = {
-  // package/empty (0755), package/run.sh (0755), and package/private.txt (0640).
   safe: Buffer.from(
     "QlpoOTFBWSZTWYbTlsAAAMFfgcqQ6AHvgAACEAR/619gIAAICDAAubYgoNADQNAAB6jTQr1BMmgANAADQAbUjVHqMm1ADE0aAA0w831T1NiYahkA0hIFHTr8EZKlFWyMBzICEyR34TdK/nuwk/6uBGtUpTYCgnBAXcU4FyctMozGLS8YijlwCwso1KL+Q0GCPCZWiiJJGjlKkHUOwx1Mh8GM1wAbNzJP0wwqFxZRCxFAkHKHp2CkLVBgICX8XckU4UJCG05bAA==",
     "base64",
   ),
-  // escape/pwn.txt (0644), used against a pre-existing destination symlink.
   nested: Buffer.from(
     "QlpoOTFBWSZTWRzXHUgAAHD7gMmAAAJAAecAEABuAd7ACAggAFRGqNGh6nqYRkPUzUEkk0NNDQaNAH3URyEE3oQiXOUCqMLECGBilJPE9hE3AuXH0eMsnjuaosKWJvlw0ux2ujQkACL8XckU4UJAc1x1IA==",
     "base64",
   ),
-  // ../outside (0644).
   traversal: Buffer.from(
     "QlpoOTFBWSZTWasqcFYAAFt7gMmAAAJAAdeAAQBmIZ6ACAggAFQ0iZqYQNqGE2oJJR6gGnqDQAfTvKEIJuhCJcxaZYXWIEMDEoIcTsI1aQbrGnWiGbBhKpbGbL9FTZlRuREB+LuSKcKEhVlTgrA=",
     "base64",
   ),
-  // a-readable followed by z-alias -> ../outside.
   symlink: Buffer.from(
     "QlpoOTFBWSZTWdtAYZYAAI57gOGQAQBAA/eAASB3JJ4QCIggAHIaJqAyaBoNDRk0CSKJp6RjQCaYEY6yN6SQgyAH8JIRVduWvcOX1KAQEIYXDr/n8xMPIKYYEZOfWArli7zYEfRFYzzkGlZpBEUQ3g/hw8cDjU+aQlKyJhi1MXMWkfvU/nAiA/F3JFOFCQ20Bhlg",
     "base64",
   ),
-  // a-readable followed by the hardlink z-alias.
   hardlink: Buffer.from(
     "QlpoOTFBWSZTWY+FyHAAAI17gOGQAQBAAneAASB3JB4QCIggAHQSUKep6nqaYj1GekRskEkkGgaAAaA+1I1khQyAHTJIRZdEvHDGEE8HiEMLpytUpEF0HAjVoCIM7I6+zEYyIweaTJqDybg1luMVofqBwMXfaxFdiT5XLK+/NBIP4u5IpwoSEfC5DgA=",
     "base64",
   ),
-  // a-readable (0644), then z-target (0000).
   unreadableFile: Buffer.from(
     "QlpoOTFBWSZTWfDwP48AAIz7gOuQCABAAn+AAUB/pB4QCIggAHIaU9RpoAGgeoDI9QJJU/UI2iGj1GHqmRoNNo98QckwANSkhHI1K+sxifa4sVYhDJW5uo+9yoFQMCMtwQwnItvvJ3EFXRYydPJxmAS9HE58ZwRkUFMeQaHsNtDVFIUplNR9gCID8XckU4UJDw8D+PA=",
     "base64",
   ),
-  // a-readable, then z-directory (0400) containing a file.
   unsearchableDirectory: Buffer.from(
     "QlpoOTFBWSZTWd+NhiUAAKv7gOOQBABAAv+ARQB/LJ4wCIggAJIJJU9EZPQg2kGmQG9U9QIpQCNGgAPKAGh+lfGY1Q1GWBWLEFMDT4dZbc0OzRVDA3KJCHrpSGJPE3loYQrY30CspTrRsgisnxppZjopZRGVV5ayxgRCGpVsLtfjgpTehQ7jmSfzVpEbR3K7ixWUq4tmphtJqg/bpIQfxdyRThQkN+NhiUA=",
     "base64",
   ),
-  // An empty directory (0400), which is readable without search permission.
   emptyReadOnlyDirectory: Buffer.from(
     "QlpoOTFBWSZTWXXuRd4AAHB7gOCAABBAANeAAQBuIJ4gAAggAFRCAAaADQSUyIxANAaXwqwkE4oQivbyeY5JAiCgXZJosI2dCYkSyVUVNQHt3rteudMzOExEQD4u5IpwoSDr3Iu8",
     "base64",
@@ -842,7 +832,6 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
     await fs.mkdir(targetDir);
     await fs.writeFile(archivePath, TAR_BZIP2_FIXTURES.safe);
     const umask = vi.spyOn(process, "umask").mockReturnValue(0o077);
-    // Only the installer's policy decision is simulated; filesystem ownership stays real.
     const getuid = vi.spyOn(process, "geteuid").mockReturnValueOnce(euid);
     try {
       const result = await extractSkillDownloadArchive({
@@ -887,7 +876,6 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
           vi.spyOn(handle, "close").mockImplementation(async () => {
             observed.closes += 1;
             await close();
-            // Extraction's earlier durability handle must close normally.
             if (observed.syncs === 0) {
               throw new Error("staged close failed");
             }

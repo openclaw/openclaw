@@ -30,7 +30,6 @@ import {
   RawHttpConnection,
 } from "./relay-http.test-support.js";
 
-// Stands in for the Gateway's per-request client attribution on this bare upgrade server.
 const gatewayClientIps = vi.hoisted(() => new WeakMap<object, string>());
 vi.mock("openclaw/plugin-sdk/webhook-ingress", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/webhook-ingress")>();
@@ -168,7 +167,6 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
             });
             let upgradeHeadBytes = 0;
             gatewayServer.on("upgrade", (req, socket, head) => {
-              // TCP writes cannot guarantee Node's upgrade-head size; supply that exact boundary.
               const initialHead = coalesced ?? head;
               upgradeHeadBytes = initialHead.byteLength;
               const preparedClientIp = req.headers["x-test-client-ip"];

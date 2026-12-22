@@ -3,7 +3,6 @@ import {
   type ProgressPost,
 } from "../agents/embedded-agent-helpers/messaging-dedupe.js";
 
-/** A steer retires this input's posts, including references already captured by a runtime. */
 export function startReplyInput(previous?: { progress: ProgressPost[] }): {
   delivered: boolean;
   progress: ProgressPost[];
@@ -14,7 +13,6 @@ export function startReplyInput(previous?: { progress: ProgressPost[] }): {
   return { delivered: false, progress: [] };
 }
 
-/** Synchronous turn lifecycle state; attempts, authority and settlement belong to its operation. */
 export type ReplyOperationActivePhase =
   | "queued"
   | "waiting_for_deferred_maintenance"
@@ -31,7 +29,6 @@ type ReplyOperationPhase =
   | "aborted";
 export type ReplyOperationResult =
   | { kind: "completed" }
-  /** The backend ended its own turn to await a continuation; recorded when the turn settles. */
   | { kind: "yielded" }
   | {
       kind: "failed";
@@ -49,7 +46,6 @@ export type ReplyOperationResult =
       code: "aborted_by_user" | "aborted_for_restart" | "aborted_for_supersession";
     };
 
-/** Observe exact operation liveness without importing queue or backend contracts. */
 export type ReplyOperationObservation = Readonly<{
   abortSignal: AbortSignal;
   result: Exclude<ReplyOperationResult, { kind: "yielded" }> | null;
@@ -93,13 +89,11 @@ export function initialReplyOperationState(): ReplyOperationState {
   };
 }
 
-/** No effects run here; an exact operation applies the returned effects after installing state. */
 export function transitionReplyOperation(
   state: ReplyOperationState,
   event: ReplyOperationEvent,
 ): { state: ReplyOperationState; effects: readonly ReplyOperationEffect[] } {
   const unchanged = { state, effects: [] };
-  // A recorded yield closes the phase without settling: the result arrives at settlement.
   const active = state.result === null && !state.cleared && state.phase !== "yielded";
   switch (event.type) {
     case "clear":

@@ -32,32 +32,10 @@ import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.j
 
 export const setupInferenceLog = createSubsystemLogger("system-agent/setup-inference");
 
-/**
- * Inference is the one required onboarding step (docs/cli/setup.md
- * "Setup bootstrap"). This module gives structured clients (macOS app) the
- * same ladder the conversation uses, with one hard guarantee: a candidate is
- * persisted as the default model only after a real completion round-trips.
- * A failing candidate must never leave config pointing at a broken model.
- */
 export const SETUP_INFERENCE_TEST_TIMEOUT_MS = 90_000;
-/**
- * A remote API answering a one-word, tool-free prompt either replies well inside this
- * or is not usable for chat; the setup dialog waits on it, so don't hold it for 90 s.
- * Local servers, CLI runners and native harnesses keep the full budget for startup.
- */
 export const SETUP_INFERENCE_REMOTE_TEST_TIMEOUT_MS = 30_000;
-/**
- * The tool-free check fits small windows, but a first real turn also sends the system prompt
- * and tool schemas (measured 11.8K to 18.5K tokens). Same floor guided Ollama and LM Studio
- * discovery apply.
- */
 const SETUP_INFERENCE_MIN_CONTEXT_TOKENS = 16_384;
 
-/**
- * Shortfall of a primary model chosen in setup. Automatic setup refuses it; a manual pick only
- * warns, so setup keeps smaller models available through manual selection. Utility models
- * run a reduced prompt and keep their own minimums.
- */
 export function resolveSetupContextShortfall(
   route: { modelLabel: string; modelTarget?: "utility" },
   contextTokens: number | undefined,
@@ -86,12 +64,10 @@ export type SetupInferenceKind =
 export type SetupInferenceCandidate = {
   modelTarget?: "utility";
   kind: SetupInferenceKind;
-  /** Canonical provider identity for clients with bundled brand artwork. */
   brandId?: string;
   label: string;
   detail: string;
   modelRef: string;
-  /** Highest-ranked usable primary-model candidate from passive discovery. */
   recommended: boolean;
   credentials?: boolean;
   icon?: string;
@@ -100,43 +76,29 @@ export type SetupInferenceCandidate = {
 
 export type SetupInferenceUnavailableCandidate = {
   id: string;
-  /** Canonical provider identity for clients with bundled brand artwork. */
   brandId?: string;
   label: string;
   detail: string;
   reason: string;
-  /** Provider-owned interactive sign-in that can replace the unavailable route. */
   authOptionId?: string;
-  /** Provider-owned manual secret route that can replace the unavailable route. */
   manualProviderId?: string;
   icon?: string;
   website?: string;
 };
 
 export type SetupInferenceDetection = {
-  /** Effective explicit utility selection, independent of ordinary primary readiness. */
   utilityModel?: string;
-  /** Explicit utility inference available to setup while no regular primary is configured. */
   setupModel?: string;
   candidates: SetupInferenceCandidate[];
-  /** Installed integrations that cannot safely run the tool-free setup probe. */
   unavailableCandidates: SetupInferenceUnavailableCandidate[];
-  /** Text-inference key/token methods exposed by installed provider manifests. */
   manualProviders: SetupInferenceManualProvider[];
-  /** Interactive provider-owned browser and device-code sign-in methods. */
   authOptions: SetupInferenceAuthOption[];
-  /** Provider-owned app-guided local model setup methods. */
   prepareOptions?: SetupInferencePrepareOption[];
-  /** Curated tools clients can offer when no existing AI access is detected. */
   recommendedInstalls: SetupRecommendedInstall[];
-  /** Native conversation catalogs available on this Gateway host. */
   nativeSessionCatalogs?: SetupNativeSessionCatalogOption[];
-  /** True only while the Gateway still needs its first inference route. */
   nativeSessionCatalogPreferenceRequired?: boolean;
-  /** Resolved workspace the setup apply would use (display + default). */
   workspace: string;
   configuredModel?: string;
-  /** The connected Gateway already has a configured default-agent model. */
   setupComplete: boolean;
 };
 
@@ -145,7 +107,6 @@ export type SetupInferenceStatus = "ok" | SetupInferenceFailureStatus;
 
 export type ActivateSetupInferenceResult =
   | (Extract<VerifySetupInferenceResult, { ok: true }> & {
-      /** The summary first; later lines are notices (audit or context-window warnings). */
       lines: string[];
       modelName?: string;
       gatewayRestartRequired?: true;
@@ -155,10 +116,6 @@ export type ActivateSetupInferenceResult =
       activationRecovery?: "claude-code-sign-in";
     });
 
-/**
- * The config commit may have happened, so callers must verify current setup
- * instead of treating this like a definitive candidate failure and retrying.
- */
 export class SetupInferenceActivationIndeterminateError extends Error {
   override name = "SetupInferenceActivationIndeterminateError";
 }
@@ -167,11 +124,6 @@ export class SetupInferenceActivationUnavailableError extends Error {
   override name = "SetupInferenceActivationUnavailableError";
 }
 
-/**
- * The live-tested owner no longer matches current config. Activation maps this
- * to `{ ok: false, status: "auth" }` so the guided-onboarding ladder can move
- * to its next candidate instead of crashing the CLI.
- */
 export class SetupInferenceOwnerDriftError extends Error {
   override name = "SetupInferenceOwnerDriftError";
 }
@@ -182,7 +134,6 @@ export type VerifySetupInferenceResult =
       modelTarget?: "utility";
       modelRef: string;
       latencyMs: number;
-      /** Verified, but the effective context window is likely too small for a first turn. */
       warning?: string;
     }
   | {
@@ -205,50 +156,29 @@ export type BoundVerifySetupInferenceResult =
 
 export type ActivateSetupInferenceParams = {
   kind: SetupInferenceKind | "api-key" | "provider-auth";
-  /** Gateway first-run policy; never inherited by the manual picker. */
   automaticSetup?: true;
-  /** Enable and verify access without changing the agent's selected model. */
   selectModel?: boolean;
-  /** First sign-in may select a default only while the target has none. */
   requireUnconfiguredPrimary?: true;
-  /** Acknowledge utility-only activation; older clients must not promote it as primary-ready. */
   modelTarget?: "utility";
-  /** Configured agent that owns the route being tested and persisted. */
   agentId?: string;
-  /** Exact explicit model to probe and persist instead of the route's starter model. */
   modelRef?: string;
-  /** Manual step only: provider-auth choice returned by detection. */
   authChoice?: string;
-  /** Manual step only: the pasted API key or token. Never logged. */
   apiKey?: string;
   workspace?: string;
   surface: "cli" | "gateway";
-  /** Whether interactive provider secrets would be entered away from the Gateway host. */
   isRemoteProviderAuth?: boolean;
-  /** Fresh-install opt-in for discovering existing native provider conversations. */
   nativeSessionCatalogsEnabled?: boolean;
-  /** False when an enclosing persistent-operation boundary owns the setup audit. */
   recordSetupAudit?: boolean;
   runtime: RuntimeEnv;
-  /** Explicit consent from the CLI command that tests and activates a saved sign-in. */
   activationConfirmed?: true;
-  /** Interactive provider login transport, required for `provider-auth`. */
   prompter?: WizardPrompter;
-  /** Cancels provider-owned browser callbacks and device-code polling. */
   signal?: AbortSignal;
-  /** Session cancellation gate; interactive credentials must never persist after cancel. */
   isCancelled?: () => boolean;
-  /** Revalidate the caller's live authority before provider I/O or persistent effects. */
   assertCurrent?: () => void;
-  /** Lock the caller's cancellation boundary before the first durable setup effect. */
   beforePersistentEffect?: () => void | Promise<void>;
-  /** Preparation effects are complete; the selected route is ready for its live test. */
   onPreparationComplete?: () => void;
-  /** Present installation and activation separately from the live connection test. */
   onActivationStarted?: () => void;
-  /** Observe the authored config held by the inference writer before it commits. */
   onCommitStarted?: (sourceConfig: OpenClawConfig) => void;
-  /** Finish application or recovery only after releasing the Gateway setup queue. */
   onActivationCompletion?: (complete: () => Promise<boolean>) => void;
 };
 
@@ -347,7 +277,6 @@ export function resolveCandidatePresentation(
       entry.choiceId === candidate.kind ||
       entry.deprecatedChoiceIds?.includes(candidate.kind) === true,
   );
-  // Built-in CLI detection kinds are runtime identities, not display brands.
   const brandId =
     candidate.kind === "claude-cli"
       ? "claude"
@@ -396,10 +325,6 @@ export function describeSetupInferenceError(
       };
 }
 
-/**
- * Activation evidence: the context shortfall (refused in automatic setup, a warning otherwise),
- * then a runtime owner OpenClaw can reuse.
- */
 export function validateSetupInferenceEvidence(
   route: {
     runner: "cli" | "embedded";
@@ -460,7 +385,6 @@ export function validateSetupInferenceEvidence(
   return shortfall ? { warning: shortfall } : {};
 }
 
-/** CLI backends need a hard tool-free mode; the probe must not let a CLI act on the host. */
 export async function resolveToolFreeCliSetupError(
   route: SystemAgentConfiguredRoute,
 ): Promise<string | undefined> {
@@ -529,6 +453,7 @@ export type SaveSetupCredentialParams = {
   profile: ProviderAuthResult["profiles"][number];
   config: OpenClawConfig;
   baseConfig: OpenClawConfig;
+  sourceConfig?: OpenClawConfig;
   agentDir: string;
   modelRef: string;
   authChoice?: string;
@@ -536,7 +461,6 @@ export type SaveSetupCredentialParams = {
   agentRuntimeId?: string;
   beforePersistentEffect?: () => void | Promise<void>;
   beforeWrite?: () => void;
-  /** Retains the wizard auth owner's selected state directory and cancellation boundary. */
   persistAuthProfiles?: (profiles: ProviderAuthResult["profiles"]) => Promise<void>;
 };
 export function validateSetupModelTarget(
@@ -559,7 +483,6 @@ export type StageContext = {
   routeAgentId: string;
   agentDir: string;
   workspace: string;
-  /** Caller authority ends once configPersisted is set; saved activation then completes. */
   effects: { credentialsSaved: boolean; configPersisted: boolean };
   beforePersistentEffect: (effect?: "credential") => Promise<void>;
 };

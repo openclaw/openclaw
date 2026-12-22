@@ -351,7 +351,6 @@ describe("setup inference plugin ownership", () => {
         disableTools: true,
         thinkLevel: "off",
       });
-      // Reasoning models spend a small cap on thinking; the check sends chat's limits.
       expect(params.streamParams?.maxTokens).toBeUndefined();
       return probeReply(route);
     });
@@ -588,11 +587,16 @@ describe("setup inference plugin ownership", () => {
     expect(mocks.loadAgentRuntimePluginRegistryHandle).toHaveBeenCalledWith(
       expect.objectContaining({
         preferBuiltPluginArtifacts: true,
+        // Unrelated Gateway plugins and harnesses stay out of the private generation.
+        basePluginIds: [],
+        getConfiguredHarnessRuntimes: expect.any(Function),
         selections: [
           { provider: "openai", modelId: "gpt-5.6-sol", runtime: "codex", agentId: "main" },
         ],
       }),
     );
+    const [loadParams] = mocks.loadAgentRuntimePluginRegistryHandle.mock.lastCall ?? [];
+    expect(loadParams?.getConfiguredHarnessRuntimes()).toEqual([]);
   });
 
   it("does not load plugins for a direct custom provider using the built-in OpenClaw harness", async () => {
@@ -658,7 +662,6 @@ describe("setup probe projection", () => {
         expect(runId).toBeDefined();
         expect(getAgentRunContext(runId!)).toBeUndefined();
 
-        // Gateway delivery can consume retained events after the producer has cleaned up.
         for (const event of events) {
           await gateway.handler(event);
         }

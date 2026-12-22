@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   SqliteDatabaseGenerationSlot,
   SqliteDatabaseAdmissionRegistry,
@@ -158,7 +158,6 @@ it("publishes scope discovery and reference installs without revisiting unchange
   expect(visited).toBe(0);
   expect([...registry.capture(cursor)[0]!.references.keys()]).toEqual([123]);
 
-  // Worker discovery creates a cell without advancing the host's shared revision.
   const importer = createAdmission();
   createReceipts(importer, { publish: () => {} }).readSqliteDatabaseScopedWriteTokenForPath(
     ":memory:",
@@ -249,4 +248,48 @@ it("sweeps remote retirements after keyed publication and imports new scope cell
       .writeScopes.flatMap((bucket) => Array.from(bucket.keys()))
       .toSorted(),
   ).toEqual(['["key","imported"]', '["key","local"]']);
+});
+
+it("avoids full write-scope sweeps after local keyed updates while still sweeping remote retirements", () => {
+  using database = new DatabaseSync(":memory:");
+  const record = createAdmission();
+  const references = new SharedArrayBuffer(8);
+  Atomics.store(new Int32Array(references), 0, 1);
+  record.references = new Map(record.references).set(0, references);
+  const registry = new SqliteDatabaseAdmissionRegistry();
+  registry.records.set(record.identity, record);
+  registry.publish(record);
+
+  const receipts = createReceipts(record, {
+    noteWriteScopeAdvance: (current, previousRevision) =>
+      registry.noteLocalWriteScopeAdvance(current, previousRevision),
+    publish: (current, keys) => registry.publish(current, keys),
+  });
+  const forEachSpy = vi.spyOn(record.writeScopes, "forEach");
+
+  receipts.readSqliteDatabaseScopedWriteTokenForPath(":memory:", "local-1");
+  receipts.retireSqliteDatabaseWriteScopes(database, ["local-1"]);
+  receipts.readSqliteDatabaseScopedWriteTokenForPath(":memory:", "local-2");
+  registry.publish(record);
+
+  expect(forEachSpy).not.toHaveBeenCalled();
+  expect(
+    registry
+      .capture(undefined, { admissions: [record] })[0]!
+      .writeScopes.flatMap((bucket) => Array.from(bucket.keys())),
+  ).toEqual(['["key","local-2"]']);
+
+  const remote = { ...record, writeScopes: new Map(record.writeScopes) };
+  createReceipts(remote, { publish: () => {} }).retireSqliteDatabaseWriteScopes(database, [
+    "local-2",
+  ]);
+  receipts.readSqliteDatabaseScopedWriteTokenForPath(":memory:", "local-3");
+  registry.publish(record);
+
+  expect(forEachSpy).toHaveBeenCalledTimes(1);
+  expect(
+    registry
+      .capture(undefined, { admissions: [record] })[0]!
+      .writeScopes.flatMap((bucket) => Array.from(bucket.keys())),
+  ).toEqual(['["key","local-3"]']);
 });

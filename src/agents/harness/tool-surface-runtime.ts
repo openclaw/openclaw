@@ -1,4 +1,5 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import type { HookContext } from "../agent-tools.before-tool-call.js";
@@ -6,9 +7,12 @@ import {
   CODE_MODE_EXEC_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
   createCodeModeTools,
+  resolveCodeModeConfig,
 } from "../code-mode.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { gateEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
+import { createParticipationToolGate } from "../participation-ceiling.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
 import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
@@ -43,12 +47,10 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   model?: { contextWindow?: number };
   contextTokenBudget?: number;
   modelToolsEnabled: boolean;
-  /** False when the harness cannot dispatch an unregistered catalog name directly. */
   supportsDeferredToolCalls?: boolean;
   prompt?: string;
   runId?: string;
   runtimeToolAllowlist?: readonly string[];
-  /** Owner-prepared policy projection for async tool-surface construction. */
   preparedToolOverrideAllowlist?: readonly string[];
   sessionId?: string;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
@@ -57,6 +59,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
 
 type PreparedPlan = Pick<
   ReturnType<typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan>,
+  | "codeModeConfig"
   | "codeModeControlsEnabled"
   | "toolSearchControlsEnabled"
   | "toolSearchConfig"
@@ -67,24 +70,34 @@ type PreparedPlan = Pick<
         typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
       >["toolSearchProfileDefaults"]
     | undefined;
+  exactGrantDisabledControls?: boolean;
 };
 
-/** Placement consumes the Gateway's exact presentation without resolving model profiles again. */
 export function prepareAgentHarnessToolSurface(
   input: AgentHarnessToolSurfaceRuntimeParams,
   presentation: AgentToolSurfacePresentation,
 ) {
+  const toolSearchOmitted =
+    input.config !== undefined && input.config.tools?.toolSearch === undefined;
   const params = {
     ...input,
     presentation,
-    config: { tools: { codeMode: presentation.codeMode, toolSearch: presentation.toolSearch } },
+    config: {
+      tools: {
+        codeMode: presentation.codeMode,
+        ...(toolSearchOmitted ? {} : { toolSearch: presentation.toolSearch }),
+      },
+    },
   };
   const plan: PreparedPlan = {
+    codeModeConfig: Object.freeze(resolveCodeModeConfig(params.config)),
     codeModeControlsEnabled: presentation.codeMode.enabled,
     toolSearchControlsEnabled: presentation.toolSearch.enabled,
     toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
     toolSearchProfileDefaults: undefined,
-    toolSearchRuntimeConfig: params.config,
+    toolSearchRuntimeConfig: {
+      tools: { codeMode: presentation.codeMode, toolSearch: presentation.toolSearch },
+    },
   };
   return { params, plan };
 }
@@ -149,8 +162,6 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     const preserveToolNames =
       prepared?.preserveToolNames ??
       (options.localModelLeanApplied ? undefined : preserveRuntimeTools());
-    // Core already projected bundle/client tools. Its newly added controls still
-    // need the final lean pass; native constructors may have applied both passes.
     const projectedUncompactedTools =
       prepared || options.localModelLeanApplied
         ? tools
@@ -169,10 +180,14 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           !effectiveTools.some((tool) => TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name))
         ? createToolSearchTools
         : undefined;
-    const controls = createControls
+    const participationCeiling = pluginExecutionAuthority?.participationCeiling;
+    const gateParticipation =
+      participationCeiling && createParticipationToolGate(participationCeiling, getPluginToolMeta);
+    const createdControls = createControls
       ? createControls({
           ...params,
           pluginExecutionAuthority,
+          codeModeConfig: plan.codeModeConfig,
           runtimeConfig: codeModeControlsEnabled ? params.config : toolSearchRuntimeConfig,
           toolSearchConfig,
           modelContextWindowTokens: params.contextTokenBudget ?? params.model?.contextWindow,
@@ -183,6 +198,12 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           codeModeSkills,
         })
       : [];
+    const controls =
+      params.toolsAllow === undefined && params.runtimeToolAllowlist?.length === 0
+        ? gateEmbeddedAttemptToolsAllow(createdControls, [])
+        : gateParticipation && !codeModeControlsEnabled
+          ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
+          : createdControls;
     const compacted = applyAgentToolSurfaceCatalog({
       ...params,
       tools: [...controls, ...effectiveTools],

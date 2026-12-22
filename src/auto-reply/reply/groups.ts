@@ -26,9 +26,7 @@ async function resolveRuntimeChannelId(raw?: string | null): Promise<string | nu
     if (getChannelPlugin(normalized)) {
       return normalized;
     }
-  } catch {
-    // Plugin registry may not be initialized in shared/test contexts.
-  }
+  } catch {}
   try {
     return normalizeChannelId(raw) ?? normalized;
   } catch {
@@ -36,7 +34,6 @@ async function resolveRuntimeChannelId(raw?: string | null): Promise<string | nu
   }
 }
 
-/** Resolves whether a group/channel turn requires an explicit mention. */
 export async function resolveGroupRequireMention(params: {
   cfg: OpenClawConfig;
   group: PreparedReplyConversation["group"];
@@ -71,7 +68,6 @@ export async function resolveGroupRequireMention(params: {
   });
 }
 
-/** Converts requireMention into the default prompt activation label. */
 export function defaultGroupActivation(requireMention: boolean): "always" | "mention" {
   return !requireMention ? "always" : "mention";
 }
@@ -92,13 +88,6 @@ function resolveProviderLabel(rawProvider: string | undefined): string {
   return `${providerKey.at(0)?.toUpperCase() ?? ""}${providerKey.slice(1)}`;
 }
 
-/**
- * Builds trusted group/channel delivery guidance.
- *
- * Room names, members, and history are rendered separately as untrusted inbound
- * context. Legacy automatic delivery posts text final replies directly, but
- * files/images/attachments still need message(action=send).
- */
 function buildGroupChatContext(params: {
   sessionCtx: TemplateContext;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
@@ -157,7 +146,6 @@ function buildGroupChatContext(params: {
   return lines.join(" ");
 }
 
-/** Builds system prompt context for direct conversations. */
 function buildDirectChatContext(params: {
   sessionCtx: TemplateContext;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
@@ -183,7 +171,6 @@ function buildDirectChatContext(params: {
   ].join(" ");
 }
 
-/** Selects the conversation guidance shared by incoming and continuation turns. */
 export function buildSourceConversationContext(
   params: Parameters<typeof buildGroupChatContext>[0],
 ): string {
@@ -197,7 +184,6 @@ export function buildSourceConversationContext(
   return context ? `### Conversation Behavior\n${context}` : "";
 }
 
-/** Builds the channel-specific group intro injected into the system prompt. */
 export function buildGroupIntro(params: {
   activation?: PreparedReplyConversation["activation"];
   defaultActivation: "always" | "mention";
@@ -212,7 +198,6 @@ export function buildGroupIntro(params: {
   return "Activation: trigger-only (you are invoked only when explicitly mentioned; recent context may be included). Address the specific sender noted in the message context.";
 }
 
-/** Compose delivery and activation guidance in the same turn-owned component. */
 export function buildSourceConversationContexts(params: {
   sessionCtx: TemplateContext;
   group?: Pick<Parameters<typeof buildGroupIntro>[0], "activation" | "defaultActivation">;
@@ -249,7 +234,6 @@ export function buildSourceConversationContexts(params: {
 const ROOM_EVENT_PARTICIPATION_RULE =
   "Treat this message as observed room activity, not a request. You were not explicitly tagged or mentioned in this room event. Default: stay silent. Only respond if you have something useful, substantial, or important to add. A previous mention or reply is not an invitation to keep talking.";
 
-/** Keep optional bot/event participation guidance with its current inbound message. */
 export function buildInboundDeliveryGuidance(params: {
   sessionCtx: TemplateContext;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;

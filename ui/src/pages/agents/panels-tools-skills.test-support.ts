@@ -10,7 +10,6 @@ type Params = Parameters<typeof AgentTools>[0] & {
   effective: ToolsEffectiveResult | null;
 };
 
-/** Reveal the groups whose tool controls a test exercises. */
 export function openToolGroups(container: HTMLElement) {
   for (const group of container.querySelectorAll<HTMLDetailsElement>(".agent-tools-group")) {
     group.open = true;
@@ -55,6 +54,7 @@ export function createBaseParams(overrides: Partial<Params> = {}): Params {
     onOpenGitHubConnections: vi.fn(),
     onProfileChange: () => undefined,
     onOverridesChange: () => undefined,
+    onMachinesChange: () => true,
     ...overrides,
   };
 }

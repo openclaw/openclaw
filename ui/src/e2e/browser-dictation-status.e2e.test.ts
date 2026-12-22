@@ -5,10 +5,16 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  createControlUiMockBootstrapConfig,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
+import { selectChatModel } from "../test-helpers/select-picker-e2e.ts";
+import { createActiveSessionPlacement } from "../test-helpers/session-placement.ts";
 import {
   captureVoiceProof,
   desktopSafari,
+  desktopSafariOptions,
   emulateDesktopSafariTouch,
   phone,
   samplePhoneDictation,
@@ -21,6 +27,11 @@ import {
   installTalkBrowserFixtures,
   TALK_READY_HISTORY_MESSAGE,
 } from "./browser-talk-start-stop.fixtures.ts";
+import { recordingScenario, runtimeModel } from "./chat-runtime-fixtures.test-support.ts";
+import {
+  controlUiE2eBuiltModuleRequest,
+  failControlUiModuleForDocuments,
+} from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { ONE_PIXEL_PNG_B64 } from "./new-session-page.test-support.ts";
 
@@ -189,16 +200,16 @@ async function exercisePhoneRecording(
     await stop.tap();
     await close();
     await mic.waitFor();
-    await gateway.deferNext("chat.abort");
+    await gateway.deferNext("sessions.abort");
     await abort.tap();
-    await gateway.waitForRequest("chat.abort");
-    expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
+    await gateway.waitForRequest("sessions.abort");
+    expect(await gateway.getRequests("sessions.abort")).toHaveLength(1);
     expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
     expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await mic.focus();
     const micNode = (await mic.elementHandle())!;
-    await gateway.resolveDeferred("chat.abort");
+    await gateway.resolveDeferred("sessions.abort");
     await gateway.emitGatewayEvent("chat", {
       runId: "review-run",
       sessionKey: "agent:main:main",
@@ -243,27 +254,28 @@ async function exercisePhoneRecording(
   const draft = initial ? `${initial} Check the dates.` : "Check the dates.";
   await expectDraft(textarea, draft);
   expect(idle.resting === "single-line").toBe(entry === "empty");
+  const ipad = safari === "iPad" || variant === "ipad";
   if (safari) {
-    expect(recording).toMatchObject({ ipad: true, focused: false, keyboard: false });
+    expect(recording).toMatchObject({ ipad, focused: false, keyboard: false });
     await textarea.focus();
     const focused = await sample("refocused");
     expect(focused).toMatchObject({
       focused: true,
       keyboard: false,
-      send: { right: 43 },
+      send: { right: ipad ? 43 : 9 },
     });
     await textarea.blur();
-    expect((await sample("reblurred")).send?.right).toBe(43);
+    expect((await sample("reblurred")).send?.right).toBe(ipad ? 43 : 9);
   }
   for (const stage of [recording, await sample("transcript")]) {
-    expect.soft(stage.ipad).toBe(Boolean(safari) || variant === "ipad");
+    expect.soft(stage.ipad).toBe(ipad);
     expect.soft(stage.mic?.hit).toBe(true);
     expect.soft(stage.send?.hit).toBe(true);
     expect.soft(stage.mic!.left).toBeLessThan(idle.mic!.x);
     expect.soft(stage.mic!.edge).toBeGreaterThan(idle.mic!.x);
     expect.soft(stage.mic!.top).toBeLessThan(idle.mic!.y);
     expect.soft(stage.mic!.end).toBeGreaterThan(idle.mic!.y);
-    if (safari || variant === "ipad") {
+    if (ipad) {
       expect.soft(stage.send!.right).toBeGreaterThanOrEqual(36);
       expect.soft(stage.send!.right).toBeCloseTo(idle.send!.right, 0);
     } else {
@@ -300,10 +312,333 @@ async function exercisePhoneRecording(
   });
   await expectDraft(textarea, "");
   expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-  expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+  expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
 }
 
 suite.define(() => {
+  it("keeps the mic-start revision and playable clip when Chat rejects a changed recording route", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway } = await openDictation(page, {
+        ...recordingScenario,
+        deferredMethods: ["chat.send"],
+        methodResponses: {
+          "models.list": {
+            models: recordingScenario.models.map((model) => ({ ...model, input: ["text"] })),
+            recording: { supported: true, revision: "at-start" },
+          },
+        },
+      });
+      await button(page, "Record audio", true).click();
+      await expect.poll(() => button(page, "Send", true).isEnabled()).toBe(true);
+      await gateway.setMethodResponse("models.list", {
+        models: recordingScenario.models.map((model) => ({ ...model, name: "Updated voice" })),
+        recording: { supported: false, revision: "changed" },
+      });
+      await gateway.emitGatewayEvent("chat.metadata.changed", {});
+      await expect
+        .poll(() => page.locator("[data-chat-model-select]").textContent())
+        .toContain("Updated voice");
+      await button(page, "Stop recording", true).click();
+      await button(page, "Dictation", true).waitFor();
+      await button(page, "Send message", true).click();
+      const submitted = await gateway.waitForRequest("chat.send");
+      expect(submitted.params).toMatchObject({
+        attachments: [{ type: "native-audio", recordingRevision: "at-start" }],
+      });
+      await gateway.rejectDeferred("chat.send", {
+        code: "INVALID_REQUEST",
+        message: "Recording route changed",
+      });
+      const failed = page.locator(".chat-group.user").filter({ hasText: "Not sent" });
+      await failed.getByRole("button", { name: "Play", exact: true }).waitFor();
+      expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+    }));
+
+  it("checks the exact model from a New Session link before offering recording", () =>
+    suite.withPage({}, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        ...recordingScenario,
+        methodResponses: {
+          "models.list": {
+            models: recordingScenario.models,
+            recording: { supported: false, revision: "unavailable" },
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}new?agent=main&model=demo%2FVoice`);
+      await gateway.waitForRequest("models.list", { after: 1 });
+      await button(page, "Dictate", true).waitFor();
+      await page.locator(".new-session-page__message").fill("Typed instead");
+      await button(page, "Start session", true).click();
+      const submitted = await gateway.waitForRequest("sessions.create");
+      expect(submitted.params).toMatchObject({ model: "demo/Voice" });
+      expect(
+        (await gateway.getRequests("models.list")).map((request) => request.params),
+      ).toContainEqual({
+        view: "configured",
+        agentId: "main",
+        recordingTarget: { provider: "demo", model: "Voice" },
+      });
+    }));
+
+  it("uses the Gateway recording decision for an explicit New Session model", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway } = await openDictation(page, {
+        ...recordingScenario,
+        route: "new",
+        methodResponses: {
+          "models.list": {
+            models: recordingScenario.models,
+            recording: { supported: false, revision: "default" },
+          },
+        },
+      });
+      await expect
+        .poll(() => page.locator("[data-chat-model-select]").textContent())
+        .toContain("Voice");
+      await button(page, "Dictate", true).waitFor();
+      await gateway.setMethodResponse("models.list", {
+        models: recordingScenario.models,
+        recording: { supported: true, revision: "selected" },
+      });
+      await selectChatModel(page, "demo/plain");
+      await button(page, "Record audio", true).click();
+      expect(
+        (await gateway.getRequests("models.list")).map((request) => request.params),
+      ).toContainEqual({
+        view: "configured",
+        agentId: "main",
+        recordingTarget: { provider: "demo", model: "plain" },
+      });
+      const send = button(page, "Send", true);
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      await send.click();
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        model: "demo/plain",
+        attachments: [{ type: "native-audio", recordingRevision: "selected" }],
+      });
+    }));
+
+  it("offers recording when only the selected alternate runtime accepts audio", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const agentRuntime = { id: "agentsapi", source: "session" } as const;
+      await openDictation(page, {
+        ...recordingScenario,
+        sessions: recordingScenario.sessions.map((row) => ({ ...row, agentRuntime })),
+        methodResponses: {
+          "models.list": {
+            recording: { supported: true, revision: "alternate" },
+            models: [
+              runtimeModel("voice", "demo", "Voice", [], {
+                input: ["text"],
+                runtimeChoices: [
+                  {
+                    agentRuntime: { id: agentRuntime.id, source: "model" },
+                    available: true,
+                    input: ["text", "audio"],
+                  },
+                ],
+              }),
+            ],
+          },
+        },
+      });
+      await button(page, "Record audio", true).waitFor();
+    }));
+  it.each([
+    { id: "alternate runtime", agentRuntime: { id: "agentsapi", source: "session" } },
+    { id: "remote execution", placement: createActiveSessionPlacement() },
+    { id: "worker inference", placement: createActiveSessionPlacement({ inference: "worker" }) },
+  ])("shows dictation setup rather than recording for $id", ({ id: _id, ...session }) =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway } = await openDictation(page, {
+        ...recordingScenario,
+        sessions: recordingScenario.sessions.map((row) => ({ ...row, ...session })),
+        models: [
+          runtimeModel("voice", "demo", "Voice", ["agentsapi"], { input: ["text", "audio"] }),
+        ],
+        methodResponses: { "talk.catalog": catalog(false, false) },
+      });
+      await expect
+        .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+        .toContain("Voice");
+      await button(page, "Dictation", true).click();
+      await button(page, "Set up dictation", true).waitFor();
+      expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }),
+  );
+  it("dictates in a reclaimed workspace even when the model accepts recordings", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+        ...recordingScenario,
+        sessions: recordingScenario.sessions.map((row) => ({
+          ...row,
+          placement: { ...createActiveSessionPlacement(), state: "reclaimed" as const },
+        })),
+      });
+      await expect
+        .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+        .toContain("Voice");
+      const mic = page.locator(".chat-send-btn--voice");
+      await expect.poll(() => mic.getAttribute("aria-label")).toBe("Dictation");
+      await mic.click();
+      await admit();
+      await page.getByRole("status").filter({ hasText: "Listening…" }).waitFor();
+      await button(page, "Stop and keep text").click();
+      await gateway.waitForRequest("talk.session.close");
+      await emit("spoken words", true);
+      await close();
+      await expectDraft(textarea, "spoken words");
+      expect(await textarea.isEditable()).toBe(true);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }));
+
+  it.each(["chat", "new"] as const)(
+    "dictates into the %s draft when uploads are disabled on an audio model",
+    (route) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+          ...recordingScenario,
+          route,
+          historyMessages: [],
+        });
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
+        await page.route("**/control-ui-config.json", (request) =>
+          request.fulfill({
+            contentType: "application/json",
+            body: JSON.stringify({
+              ...createControlUiMockBootstrapConfig(),
+              audioRecordingsEnabled: true,
+              uploadsEnabled: false,
+            }),
+          }),
+        );
+        await gateway.emitGatewayEvent("config.changed", { hash: "uploads-disabled" });
+        await expect
+          .poll(() => mic.getAttribute("aria-label"))
+          .toBe(route === "new" ? "Dictate" : "Dictation");
+        await mic.click();
+        await admit();
+        await expect
+          .poll(() => page.getByRole("status").filter({ hasText: "Listening…" }).count())
+          .toBe(1);
+        await button(page, "Stop and keep text").click();
+        await gateway.waitForRequest("talk.session.close");
+        await emit("spoken words", true);
+        await close();
+        await expectDraft(textarea, "spoken words");
+        expect(
+          await gateway.getRequests(route === "new" ? "sessions.create" : "chat.send"),
+        ).toHaveLength(0);
+      }),
+  );
+  it.each(["chat", "new"] as const)(
+    "keeps recording in %s when an unrelated provider fails to refresh",
+    (route) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const { gateway } = await openDictation(page, {
+          ...recordingScenario,
+          route,
+          methodResponses: {
+            "models.list": {
+              models: recordingScenario.models,
+              recording: { supported: true, revision: "voice" },
+              refreshFailed: true,
+              providerOutcomes: [
+                { provider: "demo", status: "ready" },
+                { provider: "other", status: "unavailable" },
+              ],
+            },
+          },
+        });
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
+        await gateway.setMethodResponse("models.list", {
+          models: recordingScenario.models,
+          recording: { supported: false, revision: "unavailable" },
+        });
+        await selectChatModel(page, "demo/plain");
+        await expect
+          .poll(() => mic.getAttribute("aria-label"))
+          .toBe(route === "new" ? "Dictate" : "Dictation");
+      }),
+  );
+  it.each(["chat", "new"] as const)(
+    "dictates into the %s draft after switching away from an audio model",
+    (route) =>
+      suite.withPage(
+        { viewport: { width: 1280, height: 860 }, permissions: ["microphone"] },
+        async ({ page }) => {
+          const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+            route,
+            ...recordingScenario,
+            historyMessages: [],
+          });
+          const picker = page.locator('[data-chat-model-select="true"]');
+          await expect.poll(() => picker.textContent()).toContain("Voice");
+          await textarea.fill("Keep this caption");
+          await button(page, "Record audio", true).click();
+          await expect.poll(() => button(page, "Send", true).isEnabled()).toBe(true);
+          await expect
+            .poll(() => page.getByRole("status").filter({ hasText: "Recording…" }).count())
+            .toBe(1);
+          await button(page, "Stop recording", true).click();
+          const preview = page.locator(".chat-attachments-preview audio");
+          await preview.waitFor();
+          await gateway.setMethodResponse("models.list", {
+            models: recordingScenario.models,
+            recording: { supported: false, revision: "unavailable" },
+          });
+          await selectChatModel(page, "demo/plain");
+          await expect.poll(() => picker.textContent()).toContain("Text only");
+          await button(page, route === "new" ? "Dictate" : "Dictation", true).click();
+          await admit();
+          await button(page, "Stop and keep text").click();
+          await gateway.waitForRequest("talk.session.close");
+          await emit("spoken words", true);
+          await close();
+          await expectDraft(textarea, "Keep this caption spoken words");
+          expect(
+            await gateway.getRequests(route === "new" ? "sessions.create" : "chat.send"),
+          ).toHaveLength(0);
+          expect(await preview.count()).toBe(1);
+          await gateway.setMethodResponse(
+            "models.list",
+            recordingScenario.methodResponses["models.list"],
+          );
+          await selectChatModel(page, "demo/voice");
+          await expect.poll(() => picker.textContent()).toContain("Voice");
+          await button(page, "Record audio", true).waitFor();
+        },
+      ),
+  );
+
+  it("keeps dictation when a new build retires the microphone meter", () =>
+    suite.withPage({ permissions: ["microphone"], serviceWorkers: "block" }, async ({ page }) => {
+      const { gateway, textarea, admit, emit, close } = await openDictation(page);
+      const meter = controlUiE2eBuiltModuleRequest("ui/src/pages/chat/talk/microphone-meter.ts");
+      const failure = await failControlUiModuleForDocuments(page, meter);
+      const origin = await page.evaluate(() => performance.timeOrigin);
+      await button(page, "Dictation", true).click();
+      await admit();
+      const stop = button(page, "Stop and keep text", true);
+      await stop.waitFor();
+      await setPhoneProofMeter(page);
+      await expect.poll(failure.documentCount).toBe(1);
+      await emit("Keep this draft.");
+      await expectDraft(textarea, "Keep this draft.");
+      await stop.click();
+      await gateway.waitForRequest("talk.session.close");
+      await emit("Keep this draft.", true);
+      await close();
+      await expect.poll(() => textarea.isEditable()).toBe(true);
+      await expectDraft(textarea, "Keep this draft.");
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }));
+
   it.each(["empty", "draft", "active"] as const)("keeps mobile chat controls stable: %s", (entry) =>
     suite.withPage(phone, ({ page }) => exercisePhoneRecording(page, entry)),
   );
@@ -334,23 +669,16 @@ suite.define(() => {
       },
     ));
 
-  for (const device of ["iPhone", "iPad"] as const) {
-    const profile = safariDevices[device];
-    const options = {
-      ...profile,
-      ...(device === "iPad" ? { screen: profile.viewport } : {}),
-      viewport: { width: 402, height: 874 },
-      colorScheme: phone.colorScheme,
-      userAgent: desktopSafari,
-    };
+  for (const device of ["iPhone", "iPhone2x", "iPad"] as const) {
+    const options = desktopSafariOptions(device);
     const safariDraft = async (page: Page, baseUrl?: string) => {
       await emulateDesktopSafariTouch(page);
       await exercisePhoneRecording(page, "draft", baseUrl, undefined, device);
     };
-    it(`uses the 402px Safari dictation inset for ${device} across editor focus`, () =>
+    it(`uses the desktop Safari dictation inset for ${device} across editor focus`, () =>
       suite.withPage(options, ({ page }) => safariDraft(page)));
     it.skipIf(process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1")(
-      `uses the 402px Safari dictation inset for ${device} across editor focus in WebKit`,
+      `uses the desktop Safari dictation inset for ${device} across editor focus in WebKit`,
       () => withWebKitPhone(suite, options, safariDraft),
     );
   }
@@ -451,8 +779,6 @@ suite.define(() => {
     "keeps native microphone capture across background events in %s",
     (route) =>
       suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        // Keep native getUserMedia/AudioContext: this checks that audio still reaches
-        // the Gateway boundary, not just that the listening label remains painted.
         const gateway = await installMockGateway(page, {
           methodResponses: createDictationMethodResponses(),
         });
@@ -469,8 +795,6 @@ suite.define(() => {
           });
           document.dispatchEvent(new Event("visibilitychange"));
         });
-        // Headless Chromium cannot activate a different OS window; these are
-        // explicit platform-event fixtures, not a real window/tab-switch claim.
         await captureComposer(page, `dictation-background-${route}.png`);
         expect(await gateway.getRequests("talk.session.close")).toHaveLength(0);
         const appended = (await gateway.getRequests("talk.session.appendAudio")).length;
@@ -520,7 +844,6 @@ suite.define(() => {
       await admit();
       await emit("Guest dictation stays in this draft.");
       await expectDraft(textarea, "Guest dictation stays in this draft.");
-      // The listening status shares the button row, so the draft does not move.
       await page.locator(".agent-chat__dictation-phase--listening").waitFor();
       expect(await composerHeight()).toBe(idleHeight);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -630,18 +953,14 @@ suite.define(() => {
             const phase = composer.locator(".agent-chat__dictation-phase");
             const stop = composer.getByRole("button", { name: "Stop and keep text" });
             const send = composer.getByRole("button", { name: "Send", exact: true });
-            // Phones drop the label; the timeline alone shows listening.
             await expect.poll(() => phase.isVisible()).toBe(false);
             await expect
               .poll(() => phase.textContent().then((text) => text?.trim()))
               .toBe("Listening…");
-            expect(await composer.locator(".agent-chat__dictation-wave").count()).toBe(0);
-            expect(await composer.locator(".agent-chat__dictation-elapsed").count()).toBe(0);
             await expect.poll(() => stop.isVisible()).toBe(true);
             await expect.poll(() => send.isVisible()).toBe(true);
             await captureComposer(page, "dictation-status-actions.png");
             await captureVoiceProof(page, suite.artifactDir, "dictation-active");
-            // Observe controls in one frame while the dictation owner can republish.
             const layout = await composer.evaluate((element) => {
               const composerBox = element.getBoundingClientRect();
               const controls = [
@@ -685,7 +1004,6 @@ suite.define(() => {
           const request = await gateway.waitForRequest("chat.send");
           expect(request.params).toMatchObject({ message: dictatedDraft });
           await expectDraft(textarea, "");
-          // The local user bubble acknowledges Send before the held Gateway ACK.
           await page.locator(".chat-bubble").getByText(dictatedDraft, { exact: true }).waitFor();
           await capture("dictation-send-pending");
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);
@@ -862,8 +1180,6 @@ suite.define(() => {
       await emit("", true);
       await expectDraft(textarea, "keep this draft discard this speech too");
       await captureComposer(page, "dictation-new-session-tooltip-preview.png");
-      // Clicking Dictate changes the hovered button into Stop; its hover hint
-      // can open while transcripts arrive. Establish which surface Escape owns.
       await textarea.hover();
       await textarea.focus();
       const openTooltips = page.locator("openclaw-tooltip .tooltip-surface[popover]:popover-open");
@@ -934,7 +1250,6 @@ suite.define(() => {
           await admit();
           await button(page, "Stop and keep text").click();
           await gateway.waitForRequest("talk.session.close");
-          // Stop ends capture while the transcript is still pending, so the status stays.
           await expect.poll(() => shell.locator(".agent-chat__input--dictating").count()).toBe(0);
           const status = shell.locator(".agent-chat__dictation-status");
           await status.waitFor();
@@ -974,7 +1289,6 @@ suite.define(() => {
       async ({ page }) => {
         const { textarea } = await openDictation(page, { route: "new" });
         await textarea.waitFor();
-        // A pending browser permission prompt keeps microphone acquisition open.
         await page.evaluate(() =>
           Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
             configurable: true,
@@ -996,7 +1310,6 @@ suite.define(() => {
         );
         await captureComposer(page, "dictation-permission-hint-narrow.png");
         expect(clipped).toBe(false);
-        // While the microphone opens, a highlight sweeps across the resting dots.
         const starting = page.locator('.agent-chat__voice-activity[data-status="connecting"]');
         const highlight = () =>
           starting.evaluate((element) => getComputedStyle(element, "::after").maskPosition);
@@ -1017,6 +1330,18 @@ suite.define(() => {
       await gateway.waitForRequest("talk.session.appendAudio");
       await gateway.resolveDeferred("talk.config");
       expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
+    }));
+
+  it("lists microphones without reloading when the recorder download is unavailable", () =>
+    suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const capture = controlUiE2eBuiltModuleRequest("ui/src/pages/chat/talk/capture.ts");
+      await page.route(capture, (route) => route.abort("failed"));
+      await openDictation(page);
+      await button(page, "Dictation", true).hover();
+      const origin = await page.evaluate(() => performance.timeOrigin);
+      await button(page, "Microphone input", true).click();
+      await page.getByText("USB Audio Interface", { exact: true }).waitFor();
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
     }));
 
   it("gates unavailable voice capabilities in the microphone picker", () =>

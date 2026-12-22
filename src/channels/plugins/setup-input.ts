@@ -7,10 +7,6 @@ type ChannelSetupEnvelope = {
   allowFrom?: string[];
 };
 
-/**
- * Compatibility fields with known published readers in the 2026-07-22 registry sweep.
- * Each field is deleted as soon as no published plugin reads it; no version boundary is needed.
- */
 type DeprecatedChannelSetupFields = {
   /** @deprecated Declare this field in the owning plugin's setup input type: https://docs.openclaw.ai/plugins/sdk-setup#channel-owned-setup-input-fields. Removed once no published plugin reads it. */
   privateKey?: string;
@@ -58,5 +54,4 @@ type DeprecatedChannelSetupFields = {
   autoDiscoverChannels?: boolean;
 };
 
-/** Generic setup envelope used by CLI, onboarding, and channel-owned setup adapters. */
 export type ChannelSetupInput = ChannelSetupEnvelope & DeprecatedChannelSetupFields;

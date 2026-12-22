@@ -38,7 +38,6 @@ type QuestionDispatcher = Extract<
   { version: 2 }
 >;
 
-/** Uses the owning stream suite's real registration and session lifecycle. */
 export function registerReplyPromotionTests() {
   it.each([
     ["required", "required", undefined],
@@ -173,7 +172,6 @@ export function registerReplyPromotionTests() {
                 "Answer this human correction.",
                 {
                   isInboundUserMessage: true,
-                  // This control is ordinary steering, not a hidden question answer.
                   ...(scenario === "hidden" ? { allowPendingUserInputAnswer: false as const } : {}),
                   terminalReplyExpectation: expectation,
                   ...(collaborative
@@ -200,7 +198,6 @@ export function registerReplyPromotionTests() {
               );
               const accepted = rejection === undefined;
               expect(await injection.acceptance).toBe(accepted);
-              // A copied retry must read the logical run's accepted input, not its old policy.
               expect(resolveReplyExpectation({ ...attempt })).toBe(
                 accepted ? resolvedExpectation : "optional",
               );
@@ -232,7 +229,6 @@ export function registerReplyPromotionTests() {
               }
               expect(session.getSteeringMessages()).toEqual([]);
               if (scenario.startsWith("automatic")) {
-                // Delivery and failure handling read the fact after the run released its context.
                 clearAgentRunContext(runId);
                 expect(resolveReplyExpectation({ ...attempt })).toBe(resolvedExpectation);
                 expect(shouldDeliverMissingReplyNotice({ ...attempt })).toBe(

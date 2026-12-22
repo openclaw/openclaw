@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -88,7 +87,6 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
           if (adopted || current?.runId !== runId || current.execution.status !== "running") {
             return;
           }
-          // Publication follows the native ACK; abort before the admission frame resumes.
           adopted = loadSubagentRegistryFromSqlite().get(runId);
           const source = getRpcSource(runId);
           if (source) {
@@ -271,7 +269,6 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
             );
           }
           const respond = vi.fn();
-          // Fake dispatch timers also fire registry maintenance while worker IO is pending.
           await invokeAgent(request, {
             context,
             reqId: runId,
@@ -338,7 +335,6 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
               outcome: expect.objectContaining({ status: "ok" }),
             }),
           );
-          // Keep the live owner read independent of post-cleanup payload compaction.
           const prepared = await readSubagentRunAnnounceResult(completed, (id) =>
             subagentRuns.get(id),
           );

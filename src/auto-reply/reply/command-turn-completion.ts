@@ -6,7 +6,6 @@ import type { ReplyPayload } from "../reply-payload.js";
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 
-/** Unauthorized commands owe no further reply; authorized empty results still do. */
 export async function finishCommandTurn(params: {
   opts: GetReplyOptions | undefined;
   ctx: FinalizedRuntimeMsgContext;
