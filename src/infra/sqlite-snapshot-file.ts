@@ -1,12 +1,18 @@
 import fsSync, { type BigIntStats, type Stats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
-import { sameFileIdentity, type FileIdentityStat } from "@openclaw/fs-safe/advanced";
+import {
+  sameFileIdentity,
+  type FileIdentityStat,
+  type ZeroRange,
+} from "@openclaw/fs-safe/advanced";
 import { sha256File } from "./directory-durability.js";
 import {
   hashFileDescriptorSync,
   sameFileMutationFingerprint,
   type FileMutationFingerprint,
 } from "./file-descriptor.js";
+
+export const SQLITE_LOCK_BYTE_RANGES: readonly ZeroRange[] = [{ offset: 0x4000_0000, length: 512 }];
 
 export type SqliteFileContent = {
   sha256: string;

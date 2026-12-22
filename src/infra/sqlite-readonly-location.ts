@@ -5,6 +5,7 @@ import {
   copyRootFileSync,
   sameFileContentsSync,
   sameFileIdentity,
+  type ZeroRange,
 } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
@@ -27,7 +28,7 @@ import type {
   SqliteSnapshotDestination,
 } from "./sqlite-readonly-location.types.js";
 import type { SqliteSnapshotChangeReason } from "./sqlite-snapshot-diagnostics.js";
-import type { SqliteFileContent } from "./sqlite-snapshot-file.js";
+import { SQLITE_LOCK_BYTE_RANGES, type SqliteFileContent } from "./sqlite-snapshot-file.js";
 import {
   MAX_SNAPSHOT_ATTEMPTS,
   SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS,
@@ -163,6 +164,7 @@ export function copySourceFile(
   sourcePath: string,
   targetPath: string,
   expectedSourceIdentity?: DatabaseFileIdentity,
+  zeroRanges?: readonly ZeroRange[],
 ): void {
   const source = openPinnedFile(sourcePath, expectedSourceIdentity);
   try {
@@ -182,6 +184,9 @@ export function copySourceFile(
       sourceHardlinks: "allow",
       clone: "never",
       mode: 0o600,
+      zeroRanges: zeroRanges?.some(({ offset }) => source.identity.size > BigInt(offset))
+        ? zeroRanges
+        : undefined,
     });
     try {
       fs.fsyncSync(target.fd);
@@ -198,6 +203,7 @@ function sourceMatchesCopy(
   sourcePath: string,
   copyPath: string,
   expectedSourceIdentity?: DatabaseFileIdentity,
+  zeroRanges?: readonly ZeroRange[],
 ): boolean {
   const source = openPinnedFile(sourcePath, expectedSourceIdentity);
   try {
@@ -206,7 +212,7 @@ function sourceMatchesCopy(
       if (!fs.fstatSync(copy).isFile()) {
         return false;
       }
-      const equal = sameFileContentsSync(source.descriptor, copy);
+      const equal = sameFileContentsSync(source.descriptor, copy, { zeroRanges });
       assertPinnedIdentityUnchanged(source);
       return equal;
     } finally {
@@ -299,6 +305,7 @@ type CopyRequest = {
   sourcePath: string;
   targetPath: string;
   expectedSourceIdentity?: DatabaseFileIdentity;
+  zeroRanges?: readonly ZeroRange[];
 };
 
 function* createStableReadOnlyCopyInTempDirectory(
@@ -310,6 +317,7 @@ function* createStableReadOnlyCopyInTempDirectory(
     : resolvePrivateSqliteSnapshotStagingRoot(),
   expectedSourceIdentity?: DatabaseFileIdentity,
   expectedSourceContent?: SqliteFileContent,
+  zeroRanges?: readonly ZeroRange[],
 ): Generator<CopyRequest, PreparedSqliteReadOnlyLocation, void> {
   let tempDir = existingTempDir;
   try {
@@ -323,16 +331,26 @@ function* createStableReadOnlyCopyInTempDirectory(
       throw new SqliteSourceChangedError("journal-mode-changed");
     }
     const sidecars = readSourceSidecars(pathname);
+    const mainCopy = {
+      sourcePath: pathname,
+      targetPath: snapshotPath,
+      expectedSourceIdentity,
+      zeroRanges,
+    };
+    const mainMatchesCopy = () =>
+      sourceMatchesCopy(pathname, snapshotPath, expectedSourceIdentity, zeroRanges);
     let copiedWalPrefix = false;
     if (journalMode === "wal" && sidecars.wal && !sidecars.journal) {
       const walPath = `${pathname}-wal`;
       const wal = openPinnedFile(walPath);
       try {
-        const copyPrefix = prepareSqliteWalPrefixCopy(wal.descriptor, `${snapshotPath}-wal`, () =>
-          sourceMatchesCopy(pathname, snapshotPath, expectedSourceIdentity),
+        const copyPrefix = prepareSqliteWalPrefixCopy(
+          wal.descriptor,
+          `${snapshotPath}-wal`,
+          mainMatchesCopy,
         );
         if (copyPrefix) {
-          yield { sourcePath: pathname, targetPath: snapshotPath, expectedSourceIdentity };
+          yield mainCopy;
         }
         const copied = copyPrefix?.();
         assertPinnedIdentityUnchanged(wal);
@@ -354,8 +372,8 @@ function* createStableReadOnlyCopyInTempDirectory(
       for (const suffix of sidecarSuffixes) {
         yield { sourcePath: `${pathname}${suffix}`, targetPath: `${snapshotPath}${suffix}` };
       }
-      yield { sourcePath: pathname, targetPath: snapshotPath, expectedSourceIdentity };
-      if (!sourceMatchesCopy(pathname, snapshotPath, expectedSourceIdentity)) {
+      yield mainCopy;
+      if (!mainMatchesCopy()) {
         throw new SqliteSourceChangedError("main-changed-during-copy");
       }
       for (const suffix of sidecarSuffixes) {
@@ -367,11 +385,9 @@ function* createStableReadOnlyCopyInTempDirectory(
       }
       assertExpectedSidecars(pathname, sidecars);
     } else {
-      yield { sourcePath: pathname, targetPath: snapshotPath, expectedSourceIdentity };
+      yield mainCopy;
       assertExpectedSidecars(pathname, sidecars);
-      const mainUnchanged =
-        expectedSourceContent !== undefined ||
-        sourceMatchesCopy(pathname, snapshotPath, expectedSourceIdentity);
+      const mainUnchanged = expectedSourceContent !== undefined || mainMatchesCopy();
       assertExpectedSidecars(pathname, sidecars);
       if (!mainUnchanged) {
         throw new SqliteSourceChangedError("main-changed-during-copy");
@@ -411,8 +427,8 @@ function copyPreparedLocationSync(
   let step = steps.next();
   while (!step.done) {
     try {
-      const { sourcePath, targetPath, expectedSourceIdentity } = step.value;
-      copySourceFile(sourcePath, targetPath, expectedSourceIdentity);
+      const { sourcePath, targetPath, expectedSourceIdentity, zeroRanges } = step.value;
+      copySourceFile(sourcePath, targetPath, expectedSourceIdentity, zeroRanges);
     } catch (error) {
       step = steps.throw(error);
       continue;
@@ -579,6 +595,7 @@ function* prepareArtifactPreservingCopy(
   stagingRoot?: SqliteSnapshotDestination,
   expectedSourceIdentity?: DatabaseFileIdentity,
   expectedSourceContent?: SqliteFileContent,
+  zeroRanges?: readonly ZeroRange[],
 ): Generator<CopyRequest, PreparedSqliteReadOnlyLocation, void> {
   const canonicalPath = fs.realpathSync.native(pathname);
   for (let attempt = 0; ; attempt += 1) {
@@ -591,6 +608,7 @@ function* prepareArtifactPreservingCopy(
         typeof stagingRoot === "string" ? stagingRoot : undefined,
         expectedSourceIdentity,
         expectedSourceContent,
+        zeroRanges,
       );
     } catch (error) {
       if (typeof stagingRoot === "object") {
@@ -622,6 +640,7 @@ export function prepareSqliteReadOnlyLocationSyncInProcess(
       stagingRoot,
       expectedSourceIdentity,
       expectedSourceContent,
+      SQLITE_LOCK_BYTE_RANGES,
     ),
   );
 }
