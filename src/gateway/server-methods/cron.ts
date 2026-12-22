@@ -240,8 +240,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       accountOnly ||
       (patch.payload?.kind === "agentTurn" &&
         Object.hasOwn(patch.payload, "model") &&
-        ((client?.connect.client.id === GATEWAY_CLIENT_NAMES.CLI &&
-          client.connect.client.mode === GATEWAY_CLIENT_MODES.CLI) ||
+        (patch.payload.model === null ||
+          (client?.connect.client.id === GATEWAY_CLIENT_NAMES.CLI &&
+            client.connect.client.mode === GATEWAY_CLIENT_MODES.CLI) ||
           (singleField && Object.keys(patch.payload).length === 2)));
     if (accountOnly && splitTrailingAuthProfile(accountModel).profile) {
       respondInvalidCronParams(

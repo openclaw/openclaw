@@ -2014,11 +2014,11 @@ it.each(["on-exit", "stream"] as const)(
   },
 );
 
-it.each(["form echo", "model only", "CLI with schedule"] as const)(
+it.each(["form echo", "model only", "CLI with schedule", "clear with schedule"] as const)(
   "preserves explicit legacy account selection for %s",
   async (mode) => {
     await withSharedOwner(async ({ cron, context, admin, call, readJobs, source }) => {
-      const model = "openai/gpt-5";
+      const model = mode === "clear with schedule" ? undefined : "openai/gpt-5";
       const created = await cron.add(
         { ...jobInput, payload: { kind: "agentTurn", message: "Read notes", model } },
         ownedBy("gateway-owner", source),
@@ -2049,8 +2049,8 @@ it.each(["form echo", "model only", "CLI with schedule"] as const)(
         mode === "form echo"
           ? { payload: job.payload, schedule: { kind: "every", everyMs: 7_200_000 } }
           : {
-              payload: { kind: "agentTurn", model },
-              ...(mode === "CLI with schedule"
+              payload: { kind: "agentTurn", model: model ?? null },
+              ...(mode === "CLI with schedule" || mode === "clear with schedule"
                 ? { schedule: { kind: "every" as const, everyMs: 7_200_000 } }
                 : {}),
             };
