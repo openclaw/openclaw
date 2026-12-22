@@ -1638,6 +1638,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     .runIf(process.platform !== "win32")
     .each([
       "PATH=bin\nsh task.sh",
+      "PATH=bin\nHOME=profile\nsh task.sh",
       "bash -c 'PATH=bin\nsh task.sh'",
       "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
     ])("refuses uncertain executable lookup on the node for %j", async (command) => {
@@ -1674,6 +1675,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     { args: ["-oo", "errexit", "allexport", "-c"], name: "ENV" },
     { args: ["-ac"], name: "ZDOTDIR" },
     { args: ["-ac"], name: "GIT_SSH_COMMAND" },
+    { args: ["-ac"], name: "GIT_CONFIG_GLOBAL" },
   ])("checks automatic export on the transport shell ($name)", async ({ args, name }) => {
     approvalsStore.saveExecApprovals(allowlistPolicy());
     const invoke = await runLocal({
@@ -1692,6 +1694,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "HOME=${PWD}; node -e 0",
       "HOME=${missing:-$(node -e 0)}; true",
       "x=${missing:-$(node -e 0)}; true",
+      "x=${missing:-ok}; node -e 0",
     ])("keeps wrapped inline programs visible after an assignment (%s)", async (value) => {
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
     approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));

@@ -25,6 +25,8 @@ export type SourceSpan = {
   endPosition: { row: number; column: number };
 };
 
+type AssignmentKind = "inert" | "effect" | "opaque";
+
 export type CommandStep = {
   id?: string;
   parentCommandId?: string;
@@ -35,8 +37,8 @@ export type CommandStep = {
   span: SourceSpan;
   executableSpan: SourceSpan;
   argvSpans?: SourceSpan[];
-  assignment?: "inert" | "effect" | "opaque";
-  afterAssignment?: "inert" | "effect" | "path" | "external";
+  assignment?: AssignmentKind;
+  afterAssignment?: { kind: AssignmentKind; path: boolean; home: boolean };
 };
 
 export type CommandOperatorKind =

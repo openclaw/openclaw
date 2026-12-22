@@ -861,6 +861,7 @@ it("distinguishes a prepared local read from a special write before node dispatc
 
 it.each([
   "PATH=bin\nsh task.sh",
+  "PATH=bin\nHOME=profile\nsh task.sh",
   "bash -c 'PATH=bin\nsh task.sh'",
   "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
 ])(

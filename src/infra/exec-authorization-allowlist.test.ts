@@ -105,6 +105,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["bash -ac 'LD_PRELOAD=fixture; true'", {}],
     ["bash -ac 'DYLD_LIBRARY_PATH=fixture; true'", {}],
     ["bash -ac 'GIT_SSH_COMMAND=fixture; true'", {}],
+    ["bash -ac 'GIT_CONFIG_GLOBAL=fixture; true'", {}],
+    ["bash -ac 'GIT_CONFIG_VALUE_0=fixture; true'", {}],
     ["GIT_SSH_COMMAND=fixture; true", { GIT_SSH_COMMAND: "" }],
     ["bash -ac 'PHPRC=fixture; true'", {}],
     ["PATH=bin\n/bin/sh task.sh", {}],
@@ -133,6 +135,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "bash -c 'SRANDOM=2; true'",
     "bash -xc 'PS4=label; true'",
     "bash -c 'GIT_SSH_COMMAND=local; true'",
+    "bash -c 'GIT_CONFIG_GLOBAL=local; true'",
+    "bash -c 'RANDOM=2; true; true'",
+    "dash -xc 'PS4=label; true; true'",
     "bash -ac 'HISTFILE=local; true'",
     "dash -xc 'PS4=label; true'",
     "bash -o allexport +oo errexit allexport -c 'BASH_ENV=local; true'",
@@ -140,6 +145,22 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "bash -a +a -c 'LD_PRELOAD=fixture; true'",
   ])("keeps ordinary values eligible across shell option changes: %s", async (command) => {
     expect((await evaluate(command)).allowlistSatisfied).toBe(true);
+  });
+
+  it("checks every neighbor of an inert assignment", async () => {
+    for (const command of ["RANDOM=2; true; true", "true; OPTIND=2\ntrue"]) {
+      const result = await evaluate(command, { shellArgv: ["bash", "-c", command] });
+      expect(result.allowlistSatisfied, command).toBe(true);
+    }
+    for (const command of [
+      "RANDOM=2; unlisted; true",
+      "RANDOM=2; true; unlisted",
+      "bash -c 'RANDOM=2; true; unlisted'",
+      "HOME=profile; RANDOM=2; true",
+    ]) {
+      const result = await evaluate(command, { shellArgv: ["bash", "-c", command] });
+      expect(result.allowlistSatisfied, command).toBe(false);
+    }
   });
 
   it("limits a wrapper grant to the risks inside its arguments", async () => {

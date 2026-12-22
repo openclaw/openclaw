@@ -125,14 +125,15 @@ export async function commandSegmentFromStep(
     segment.shellBinding = "unverified";
   }
   if (step.afterAssignment) {
-    const chain = resolveExecWrapperTrustPlan(step.argv).dispatchChain;
-    if (
-      step.afterAssignment === "path" &&
-      !chain?.every(([executable]) => executable?.startsWith("/"))
-    ) {
+    const { argv, dispatchChain: chain } = resolveExecWrapperTrustPlan(step.argv);
+    if (step.afterAssignment.path && !chain?.every(([executable]) => executable?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (
-      step.afterAssignment === "external" ||
+      step.afterAssignment.kind === "opaque" ||
+      (step.afterAssignment.home &&
+        normalizeExecutableToken(argv[0] ?? "") === "zsh" &&
+        !(argv[1] === "-f" && argv[2] && !/^[+-]/u.test(argv[2]))) ||
+      step.argv.some((arg) => arg !== arg.trim()) ||
       !chain ||
       hasUnquotedShellExpansionSource(step.text)
     ) {
@@ -222,7 +223,11 @@ function wrapperPrefixForStep(step: CommandStep): string {
 }
 
 function hasCommandPrelude(step: CommandStep): boolean {
-  if (step.context === "top-level" && step.afterAssignment && step.afterAssignment !== "inert") {
+  if (
+    step.context === "top-level" &&
+    step.afterAssignment &&
+    step.afterAssignment.kind !== "inert"
+  ) {
     return true;
   }
   return /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.test(wrapperPrefixForStep(step).trimStart());
@@ -438,13 +443,16 @@ async function wrapperPayloadPlan(params: {
       params.topLevelSteps.length !== 1 ||
       !child ||
       carriedSteps ||
-      params.nestedSteps.length !== 1 ||
-      child.segment.shellBinding ||
-      hasCommandPrelude(child.step)
+      params.nestedSteps.length !== nestedStepsForWrapper.length ||
+      nestedStepsForWrapper.some(
+        ({ step, segment }) => segment.shellBinding || hasCommandPrelude(step),
+      )
     ) {
       return null;
     }
-    wrapper.segment.shellBinding = "parsed";
+    if (nestedStepsForWrapper.length === 1) {
+      wrapper.segment.shellBinding = "parsed";
+    }
     if (wrapper.step.assignment !== "inert") {
       return null;
     }
@@ -511,13 +519,10 @@ async function planFromExplanation(params: {
 }): Promise<ExecAuthorizationPlan> {
   const topLevelSteps: CommandStepWithSegment[] = [];
   const wrappers = new Map<string, ExecCommandSegment>();
-  const inspectSubstitutions = params.explanation.nestedCommands.some(
-    (step) => step.context === "command-substitution" || step.context === "process-substitution",
-  );
   for (const step of params.explanation.topLevelCommands) {
     const segment = await commandSegmentFromStep(step, params.context);
     topLevelSteps.push({ step, segment });
-    if (step.id && (step.assignment || inspectSubstitutions)) {
+    if (step.id) {
       wrappers.set(step.id, segment);
     }
   }

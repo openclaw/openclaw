@@ -289,6 +289,9 @@ describe("mutable file operand binding", () => {
         for (const text of [
           "bash -ac 'NODE_OPTIONS=--require=./extra.cjs; " + process.execPath + " main.cjs'",
           "bash -c 'HOME=profile; /bin/sh ~/task.sh'",
+          "bash -xc \"PS4='\\$(true) '; /bin/sh task.sh\"",
+          "bash -c 'OPTIND=item[0]; /bin/sh task.sh'",
+          "bash -ac 'HOME=profile; /bin/zsh task.sh'",
           "HOME=profile\n/bin/sh ~/task.sh",
           "bash -c 'RANDOM=2+1; exec /bin/sh task.sh' && true",
         ]) {
@@ -306,6 +309,31 @@ describe("mutable file operand binding", () => {
       });
     },
   );
+  it.runIf(process.platform !== "win32")(
+    "checks the selected script after an assignment without trusting a trimmed decoy",
+    async () => {
+      await withTempDir("approval-blank-", async (cwd) => {
+        const decoy = path.join(cwd, "task.sh");
+        const selected = decoy + " ";
+        await fsp.writeFile(decoy, "true\n");
+        await fsp.writeFile(selected, "true\n");
+        const result = await prepareSystemRunMutableFileBinding({
+          command: { kind: "shell", text: "bash -c 'RANDOM=2; /bin/sh \"task.sh \"'" },
+          cwd,
+        });
+        expect(result.ok).toBe(false);
+        const control = await bind(
+          { kind: "shell", text: "bash -c 'RANDOM=2; /bin/sh \"task.sh\"'" },
+          cwd,
+        );
+        await fsp.writeFile(selected, "false\n");
+        await expectRevalidation(control, cwd);
+        await fsp.writeFile(decoy, "false\n");
+        await expectRevalidation(control, cwd, false);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "binds an explicit script interpreter after a search path change and refuses an uncertain lookup",
     async () => {

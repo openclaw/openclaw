@@ -300,7 +300,6 @@ const ZSH_SPECIAL_TARGETS = new Set([
   "LISTMAX",
   "MAILCHECK",
   "OPTIND",
-  "PROMPT4",
   "RANDOM",
   "SAVEHIST",
   "SECONDS",
@@ -322,23 +321,28 @@ const EXECUTION_OVERRIDES = new Set([
   "ZDOTDIR",
 ]);
 
-function assignmentEffect(name: string, state: WalkState): RecordedCommandStep["afterAssignment"] {
+function assignmentEffect(name: string, state: WalkState) {
   const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
   if (name === "PATH" || (name === "path" && shell !== "bash" && shell !== "dash")) {
     return "path";
   }
+  if (name === "HOME") {
+    return "home";
+  }
+  if (name === "PS4" || (name === "PROMPT4" && shell !== "bash" && shell !== "dash")) {
+    return "trace";
+  }
   if (
-    name === "HOME" ||
-    name === "PS4" ||
-    (shell !== "dash" &&
-      ((shell !== "zsh" && BASH_INTEGER_TARGETS.has(name)) ||
-        (shell !== "bash" && ZSH_SPECIAL_TARGETS.has(name))))
+    shell !== "dash" &&
+    ((shell !== "zsh" && BASH_INTEGER_TARGETS.has(name)) ||
+      (shell !== "bash" && ZSH_SPECIAL_TARGETS.has(name)))
   ) {
-    return "effect";
+    return "integer";
   }
   if (
     (isDangerousHostEnvVarName(name) ||
-      (EXECUTION_OVERRIDES.has(name) && isDangerousHostEnvOverrideVarName(name))) &&
+      ((EXECUTION_OVERRIDES.has(name) || name.startsWith("GIT_CONFIG_")) &&
+        isDangerousHostEnvOverrideVarName(name))) &&
     (state.env?.[name] !== undefined ||
       (state.unknownInheritedEnv && !isDangerousHostInheritedEnvVarName(name)) ||
       hasPosixAutoExportBeforeInlineCommand(state.shellArgv))
@@ -375,25 +379,35 @@ function recordStandaloneAssignment(
   }
   const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
   const word = value && shellWordValue(value);
-  const parsed =
+  const literal =
     !dynamic &&
     word?.kind === "literal" &&
     node.text.startsWith(target + "=") &&
     node.parent?.type === "program" &&
-    node.parent.namedChildCount === 2 &&
-    node.nextNamedSibling?.type === "command" &&
     state.wrapperPayloadDepth <= 1;
+  const label = literal && effect === "trace" && /^[A-Za-z0-9_ .:-]*$/u.test(word.value);
   const inert =
-    parsed &&
-    ((shell === "bash" && BASH_INTEGER_TARGETS.has(target) && /^[0-9]+$/u.test(word.value)) ||
-      ((shell === "bash" || shell === "dash") &&
-        target === "PS4" &&
-        /^[A-Za-z0-9_ .:-]*$/u.test(word.value)));
-  state.afterAssignment = inert ? "inert" : effect;
+    literal &&
+    ((shell === "bash" && effect === "integer" && /^[0-9]+$/u.test(word.value)) ||
+      ((shell === "bash" || shell === "dash") && label));
+  const bindable =
+    literal &&
+    node.parent?.namedChildCount === 2 &&
+    node.nextNamedSibling?.type === "command" &&
+    (effect === "path" ||
+      effect === "home" ||
+      label ||
+      (effect === "integer" && /^[0-9]+(?:[+*/%-][0-9]+)*$/u.test(word.value)));
+  const prior = state.afterAssignment;
+  const kind = inert ? (prior?.kind ?? "inert") : bindable ? "effect" : "opaque";
+  state.afterAssignment = {
+    kind,
+    path: effect === "path" || Boolean(prior?.path),
+    home: effect === "home" || Boolean(prior?.home),
+  };
   if (state.outerWrapper) {
-    state.outerWrapper.assignment =
-      !parsed || effect === "external" ? "opaque" : inert ? "inert" : "effect";
-  } else if (!parsed && !dynamic) {
+    state.outerWrapper.assignment = kind;
+  } else if (kind === "opaque" && !dynamic) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
 }
