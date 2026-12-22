@@ -167,7 +167,8 @@ describe("Google Interactions provider parity", () => {
     { id: "gemini-flash-lite-latest", plan: true, streams: false },
     { id: "gemini-helium", plan: true, streams: true },
     { id: "gemini-4-neon", plan: false, streams: true },
-    { id: "gemini-4-carbon", plan: false, streams: false },
+    { id: "gemini-4-carbon", plan: false, streams: true },
+    { id: "gemini-flash-lite-latest", plan: false, streams: false },
     { id: "gemini-4-neon", plan: false, streams: false, baseUrl: "https://proxy.example/v1beta" },
   ])("streams tool arguments for $id when plan=$plan: $streams", async (route) => {
     const { id, plan, streams, baseUrl } = route;
