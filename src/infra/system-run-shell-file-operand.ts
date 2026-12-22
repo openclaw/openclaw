@@ -4,6 +4,7 @@ import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   advancePosixInlineOptionScan,
   createPosixShellOptionNormalizer,
+  isShellOptionTerminator,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
@@ -45,21 +46,22 @@ export function resolvePosixShellScriptOperandIndex(
   ) {
     return null;
   }
-  let afterDoubleDash = false;
   const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length; i += 1) {
     const token = normalizeOption(argv[i]?.trim() ?? "", i);
     if (!token) {
       continue;
     }
-    if (token === "-" || (!afterDoubleDash && isPosixShellStdinOption(token))) {
+    if (isPosixShellStdinOption(token)) {
       return null;
     }
-    if (!afterDoubleDash && token === "--") {
-      afterDoubleDash = true;
-      continue;
+    if (isShellOptionTerminator(token, executable, supportsPlusOptions)) {
+      return i + 1 < argv.length ? i + 1 : null;
     }
-    if (!afterDoubleDash && isPosixShellOptionToken(token, supportsPlusOptions)) {
+    if (token === "-") {
+      return null;
+    }
+    if (isPosixShellOptionToken(token, supportsPlusOptions)) {
       const flag = normalizeOptionFlag(token);
       if (POSIX_SHELL_CODE_LOADING_OPTIONS.has(flag)) {
         if (!token.includes("=")) {
@@ -86,7 +88,7 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
     if (!token) {
       continue;
     }
-    if (token === "--" || !isPosixShellOptionToken(token, supportsPlusOptions)) {
+    if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
       return false;
     }
     if (POSIX_SHELL_CODE_LOADING_OPTIONS.has(normalizeOptionFlag(token))) {
@@ -101,6 +103,9 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
       (/^-[^-]*i/u.test(token) && !token.includes("="))
     ) {
       return true;
+    }
+    if (isShellOptionTerminator(token, executable, supportsPlusOptions)) {
+      return false;
     }
     i += advancePosixInlineOptionScan(token, executable) - 1;
   }

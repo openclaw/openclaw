@@ -65,6 +65,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   isDirectShellPositionalCarrierCommand,
   isPowerShellInlineFileCommandFlag,
+  isShellOptionTerminator,
   resolveInlineCommandMatch,
   resolvePowerShellInlineCommandMatch,
 } from "./shell-inline-command.js";
@@ -323,28 +324,6 @@ function executableResolutionsReferToSameTarget(
   );
 }
 
-function resolveShellWrapperScriptArgv(params: {
-  shellScriptCandidatePath: string;
-  effectiveArgv: string[];
-  cwd?: string;
-}): string[] {
-  const scriptBase = normalizeLowercaseStringOrEmpty(
-    path.basename(params.shellScriptCandidatePath),
-  );
-  const cwdBase = params.cwd && params.cwd.trim() ? params.cwd : process.cwd();
-  const resolveArgPath = (a: string): string => (path.isAbsolute(a) ? a : path.resolve(cwdBase, a));
-  let idx = params.effectiveArgv.findIndex(
-    (a) => resolveArgPath(a) === params.shellScriptCandidatePath,
-  );
-  if (idx === -1) {
-    idx = params.effectiveArgv.findIndex(
-      (a) => normalizeLowercaseStringOrEmpty(path.basename(a)) === scriptBase,
-    );
-  }
-  const scriptArgs = idx !== -1 ? params.effectiveArgv.slice(idx + 1) : [];
-  return [params.shellScriptCandidatePath, ...scriptArgs];
-}
-
 function resolvePowerShellFileScriptArgv(params: {
   segment: ExecCommandSegment;
   cwd?: string;
@@ -515,22 +494,15 @@ async function resolveSegmentAllowlistMatch(params: {
         shellPositionalArgvCandidate.trustPath,
       )
     : null;
-  const shellScriptCandidatePath =
-    powerShellFileScriptArgv?.[0] ??
+  const shellScriptArgv =
+    powerShellFileScriptArgv ??
     (inlineCommand === null
-      ? resolveShellWrapperScriptCandidatePath({
+      ? resolveShellWrapperScriptArgv({
           segment: allowlistSegment,
           cwd: params.context.cwd,
         })
       : undefined);
-  const shellScriptArgv = shellScriptCandidatePath
-    ? (powerShellFileScriptArgv ??
-      resolveShellWrapperScriptArgv({
-        shellScriptCandidatePath,
-        effectiveArgv,
-        cwd: params.context.cwd,
-      }))
-    : null;
+  const shellScriptCandidatePath = shellScriptArgv?.[0];
   const shellScriptMatch =
     shellScriptCandidatePath && shellScriptArgv
       ? await matchShellPath(params.context.allowlist, shellScriptCandidatePath, shellScriptArgv)
@@ -705,7 +677,7 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
     (!target || independent(target.rawExecutable, target)) &&
     !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? "")) &&
     (!isShellWrapperSegment(segment) ||
-      resolveShellWrapperScriptCandidatePath({
+      resolveShellWrapperScriptArgv({
         segment: { ...segment, argv },
         absoluteOnly: true,
       }) !== undefined)
@@ -868,11 +840,11 @@ function hasDisqualifyingShellWrapperScriptOption(token: string): boolean {
 const POWERSHELL_OPTIONS_WITH_VALUE_RE =
   /^-(?:executionpolicy|ep|windowstyle|w|workingdirectory|wd|inputformat|outputformat|settingsfile|configurationfile|version|v|psconsolefile|pscf|encodedcommand|en|enc|encodedarguments|ea)$/i;
 
-function resolveShellWrapperScriptCandidatePath(params: {
+function resolveShellWrapperScriptArgv(params: {
   segment: ExecCommandSegment;
   absoluteOnly?: boolean;
   cwd?: string;
-}): string | undefined {
+}): string[] | undefined {
   if (!isShellWrapperSegment(params.segment) || isOpaquePosixShellWrapperSegment(params.segment)) {
     return undefined;
   }
@@ -894,10 +866,6 @@ function resolveShellWrapperScriptCandidatePath(params: {
       idx += 1;
       continue;
     }
-    if (token === "--") {
-      idx += 1;
-      break;
-    }
     if (!isPowerShell && POSIX_INLINE_COMMAND_FLAGS.has(token)) {
       return undefined;
     }
@@ -909,6 +877,10 @@ function resolveShellWrapperScriptCandidatePath(params: {
     }
     if (hasDisqualifyingShellWrapperScriptOption(token)) {
       return undefined;
+    }
+    if (isShellOptionTerminator(token, wrapperName, supportsPosixPlusOptions)) {
+      idx += 1;
+      break;
     }
     if (wrapperName === "fish" && (token.startsWith("-") || token.startsWith("+"))) {
       return undefined;
@@ -934,20 +906,17 @@ function resolveShellWrapperScriptCandidatePath(params: {
     break;
   }
 
-  const scriptToken = argv[idx]?.trim();
-  if (!scriptToken || (params.absoluteOnly && scriptToken !== argv[idx])) {
+  const scriptToken = argv[idx];
+  if (!scriptToken || scriptToken !== scriptToken.trim()) {
     return undefined;
   }
-  if (path.isAbsolute(scriptToken)) {
-    return scriptToken;
-  }
-
-  if (params.absoluteOnly) {
+  if (params.absoluteOnly && !path.isAbsolute(scriptToken)) {
     return undefined;
   }
   const expanded = scriptToken.startsWith("~") ? expandHomePrefix(scriptToken) : scriptToken;
   const base = params.cwd && params.cwd.trim().length > 0 ? params.cwd : process.cwd();
-  return path.resolve(base, expanded);
+  const scriptPath = path.isAbsolute(expanded) ? expanded : path.resolve(base, expanded);
+  return [scriptPath, ...argv.slice(idx + 1)];
 }
 
 type ShellWrapperPositionalArgvCandidate = {
@@ -1157,19 +1126,15 @@ async function collectAllowAlwaysPatterns(
     return;
   }
   if (!inlineCommand) {
-    const scriptPath =
-      powerShellFileScriptArgv?.[0] ??
-      resolveShellWrapperScriptCandidatePath({
+    const scriptArgv =
+      powerShellFileScriptArgv ??
+      resolveShellWrapperScriptArgv({
         segment,
         cwd: params.cwd,
       });
-    if (scriptPath) {
+    const scriptPath = scriptArgv?.[0];
+    if (scriptPath && scriptArgv) {
       const scriptTrustPath = (await resolveExecutableRealPath(scriptPath)) ?? scriptPath;
-      const scriptArgv = resolveShellWrapperScriptArgv({
-        shellScriptCandidatePath: scriptPath,
-        effectiveArgv: powerShellFileScriptArgv ?? segment.argv,
-        cwd: params.cwd,
-      });
       const argPattern = buildCwdBoundHashedArgPattern(
         scriptArgv,
         params.cwd && params.cwd.trim() ? params.cwd : process.cwd(),

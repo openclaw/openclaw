@@ -198,6 +198,20 @@ function isPosixShortOption(token: string, option: string): boolean {
   return token.startsWith("-") && !token.includes("-", 1) && token.includes(option, 1);
 }
 
+export function isShellOptionTerminator(token: string, shell: string, posix = false): boolean {
+  if (token === "--") {
+    return true;
+  }
+  if (!posix) {
+    return false;
+  }
+  return (
+    token === "-" ||
+    (token === "+" && (shell === "zsh" || shell === "ksh")) ||
+    (shell === "zsh" && /^[+-][^-o]*(?:b|-$)/u.test(token))
+  );
+}
+
 export function advancePosixInlineOptionScan(token: string, shell: string): number {
   const combinedValueCount = combinedSeparateValueOptionCount(token, shell);
   if (combinedValueCount > 0) {
@@ -229,10 +243,7 @@ export function resolveInlineCommandMatch(
   for (let i = 1; i < argv.length;) {
     const rawToken = options.allowCombinedC ? argv[i] : argv[i]?.trim();
     const token = rawToken && options.allowCombinedC ? normalizeOption(rawToken, i) : rawToken;
-    if (
-      options.allowCombinedC &&
-      (!token || token === "-" || token === "+" || (shell === "zsh" && token === "+-"))
-    ) {
+    if (options.allowCombinedC && (!token || token === "+")) {
       break;
     }
     if (!token) {
@@ -240,9 +251,6 @@ export function resolveInlineCommandMatch(
       continue;
     }
     const lower = normalizeLowercaseStringOrEmpty(token);
-    if (lower === "--") {
-      break;
-    }
     const comparableToken = options.allowCombinedC ? token : lower;
     const exact = flags.has(comparableToken);
     const combined =
@@ -263,7 +271,7 @@ export function resolveInlineCommandMatch(
           : argv[commandIndex]?.trim();
       return { command: command ? command : null, valueTokenIndex };
     }
-    if (options.allowCombinedC && shell === "zsh" && /^[+-][^-o]*b/u.test(token)) {
+    if (isShellOptionTerminator(token, shell, options.allowCombinedC)) {
       break;
     }
     if (options.valueOptions?.has(lower)) {

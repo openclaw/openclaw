@@ -360,6 +360,39 @@ it("matches persisted shell script paths through dispatch wrappers", async () =>
   await f.expectAllowed(command, [{ pattern: f.script }], true);
 });
 
+it.skipIf(process.platform === "win32").each([
+  ["sh", "-"],
+  ["dash", "-e -"],
+  ["bash", "-x -"],
+  ["zsh", "+"],
+  ["zsh", "-xb"],
+  ["zsh", "-x-"],
+  ["ksh", "+"],
+])("grants only the script immediately after %s %s", async (shell, options) => {
+  const f = fixture();
+  f.exe(shell);
+  const script = f.write("-x");
+  const argument = f.write("later.sh");
+  const command = `${shell} ${options} -x ./later.sh`;
+  await f.reject(command, [{ pattern: argument }]);
+  const { entries } = await f.persist(command);
+  expect(entries).toEqual([{ pattern: script, argPattern: f.hash([script, "./later.sh"]) }]);
+  const grants = entries.map((entry) =>
+    Object.assign({}, entry, { source: "allow-always" as const }),
+  );
+  await f.expectAllowed(command, grants, true);
+  await f.reject(`${shell} ${options} -x other`, grants);
+});
+
+it.skipIf(process.platform === "win32")(
+  "does not authorize a builtin after zsh ends options",
+  async () => {
+    const f = fixture();
+    f.exe("zsh");
+    await f.reject("zsh -x- -c true", []);
+  },
+);
+
 it.each([" ", "="])("rejects shell startup options with %j separators", async (separator) => {
   if (process.platform === "win32") {
     return;

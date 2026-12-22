@@ -510,8 +510,13 @@ describe("mutable file operand binding", () => {
         cwd,
       );
       expect(scriptPaths(positionalArgument)).toEqual([path.join(cwd, "job.sh")]);
-      const afterDoubleDash = await bind({ kind: "argv", argv: ["bash", "--", "-se"] }, cwd);
-      expect(scriptPaths(afterDoubleDash)).toEqual([path.join(cwd, "-se")]);
+      for (const end of ["--", "-"]) {
+        const afterOptions = await bind(
+          { kind: "argv", argv: ["bash", end, "-se", "job.sh"] },
+          cwd,
+        );
+        expect(scriptPaths(afterOptions)).toEqual([path.join(cwd, "-se")]);
+      }
       const cannotBind = "SYSTEM_RUN_DENIED: approval cannot safely bind ";
       const startup = cannotBind + "shell startup files";
       const environment = cannotBind + "shell startup environment";
