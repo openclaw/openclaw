@@ -143,7 +143,7 @@ it("explains a removed active session worktree without a snapshot before prepari
 });
 
 it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
-  "refuses chat.send until explicit workspace restore (%s)",
+  "restores a removed workspace before running the next chat.send (%s)",
   { timeout: 90_000 },
   async (mode) => {
     const state = await createProductState("chat-explicit-restore-worktree");
@@ -245,6 +245,36 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
       }
       if (mode === "fresh") {
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
+      }
+      if (mode !== "protected-projection") {
+        workspaceStates.length = 0;
+        using materialize = vi.spyOn(checkout, "materializeManagedWorktree");
+        const run = await client.request<{ runId: string }>("chat.send", {
+          sessionKey,
+          message: "Continue the saved task.",
+          deliver: false,
+          idempotencyKey: randomUUID(),
+        });
+        expect(
+          await client.request(
+            "agent.wait",
+            { runId: run.runId, timeoutMs: 30_000 },
+            { timeoutMs: 35_000 },
+          ),
+        ).toMatchObject({ status: "ok" });
+        expect(materialize).toHaveBeenCalledOnce();
+        expect(requests).toHaveLength(requestsBeforeRemoval + 1);
+        expect(failures).toEqual([]);
+        await vi.waitFor(() => expect(workspaceStates).toContain("ready"));
+        await fs.access(created.worktree.path);
+        if (mode === "fresh") {
+          await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
+          expect(requests.at(-1)).toContain("workspace was recreated");
+        } else {
+          expect(await fs.readFile(saved, "utf8")).toBe("saved work survives cleanup\n");
+          expect(requests.at(-1)).not.toContain("workspace was recreated");
+        }
+        return;
       }
       await client.request("chat.send", {
         sessionKey,
