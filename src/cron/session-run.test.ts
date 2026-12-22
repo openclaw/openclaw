@@ -189,6 +189,14 @@ describe("scheduled session prompts", () => {
     ["sibling thread", sameThread, { threadId: "234567890123456789" }, false],
     ["parent vs child", {}, { threadId: "234567890123456789" }, false],
     ["changed recipient", sameThread, { to: "channel:222" }, false],
+    ["unnamed default made explicit", { accountId: undefined }, { accountId: "default" }, true],
+    ["explicit default made unnamed", { accountId: "default" }, { accountId: undefined }, true],
+    [
+      "unnamed default changed to named account",
+      { accountId: undefined },
+      { accountId: "other" },
+      false,
+    ],
     ["changed account", sameThread, { accountId: "other" }, false],
     ["changed channel", sameThread, { channel: "other" }, false],
     [
