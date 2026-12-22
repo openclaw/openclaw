@@ -542,6 +542,7 @@ it.for([
 
 const agentEntries = (...ids: string[]) => ({
   ownership: "explicit" as const,
+  defaults: { systemAgent: { agentId: "main" } },
   entries: Object.fromEntries(ids.map((id) => [id, {}])),
 });
 const editedAgents = Array.from({ length: 30 }, (_, index) => `agent-${index}`);
