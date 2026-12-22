@@ -10,6 +10,7 @@ import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation
 import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { assertionSucceeds } from "../shared/assertion.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createPermitPool } from "../shared/permit-pool.js";
@@ -42,7 +43,7 @@ import {
 } from "./agent-database-startup-observation.js";
 import {
   recordStateSchemaPreparation,
-  takePreparedStateSchema,
+  stateSchemaCheck,
 } from "./agent-database-startup-state-preparation.js";
 import type {
   PreparedSchemaHeader,
@@ -158,7 +159,16 @@ class AgentDatabaseStartupAdmission {
     recordStateSchemaPreparation(this.preparedSchemaHeaders, this.stopped, env);
   }
   takePreparedStateSchema(env: NodeJS.ProcessEnv): (() => void) | undefined {
-    return takePreparedStateSchema(this.preparedSchemaHeaders, () => this.stopped, env);
+    const isCurrent = stateSchemaCheck(this.preparedSchemaHeaders, () => this.stopped, env);
+    if (!isCurrent) {
+      return undefined;
+    }
+    const assertCurrent = () => {
+      if (!isCurrent()) {
+        throw new Error("Prepared startup state schema changed before source inspection");
+      }
+    };
+    return assertionSucceeds(assertCurrent) ? assertCurrent : undefined;
   }
   /** Joins startup work already scheduled before a background consumer begins. */
   get pendingAdmissions(): Promise<unknown> | undefined {

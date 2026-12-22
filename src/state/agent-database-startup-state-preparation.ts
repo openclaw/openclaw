@@ -3,7 +3,6 @@ import {
   prepareSqliteDatabaseAdmission,
 } from "../infra/sqlite-database-admission.js";
 import { schemaAdmission } from "../infra/sqlite-schema-admission.js";
-import { assertionSucceeds } from "../shared/assertion.js";
 import type { PreparedSchemaHeaders } from "./agent-database-startup.types.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 export function recordStateSchemaPreparation(
@@ -25,28 +24,25 @@ export function recordStateSchemaPreparation(
   }
 }
 
-export function takePreparedStateSchema(
+export function stateSchemaCheck(
   prepared: PreparedSchemaHeaders | undefined,
   isStopped: () => boolean,
   env: NodeJS.ProcessEnv,
-): (() => void) | undefined {
+): (() => boolean) | undefined {
   const state = prepared?.state;
   if (!prepared || !state || prepared.statePath !== resolveOpenClawStateSqlitePath(env)) {
     return undefined;
   }
-  const assertCurrent = () => {
+  return () => {
     const schema = getOrLoadSqliteDatabaseAdmissionForPath(
       prepared.statePath,
       schemaAdmission,
       () => undefined,
     );
-    if (
-      isStopped() ||
-      prepareSqliteDatabaseAdmission(prepared.statePath) !== state.identity ||
-      schema?.admissionId !== state.schemaAdmissionId
-    ) {
-      throw new Error("Prepared startup state schema changed before source inspection");
-    }
+    return (
+      !isStopped() &&
+      prepareSqliteDatabaseAdmission(prepared.statePath) === state.identity &&
+      schema?.admissionId === state.schemaAdmissionId
+    );
   };
-  return assertionSucceeds(assertCurrent) ? assertCurrent : undefined;
 }
