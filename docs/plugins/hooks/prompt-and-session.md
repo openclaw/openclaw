@@ -414,7 +414,8 @@ Background calls such as `llm.complete` from handlers skip screening.
 Avoid starting agent runs inside handlers. They invoke the hook again.
 
 Throwing or timing out (default 10 seconds) blocks the request.
-For background requests, OpenClaw stops without trying another model.
+For chat and background requests, OpenClaw stops without trying a
+[fallback model](/concepts/model-failover).
 For CLI requests, it stops dispatch or refuses steered input.
 To allow requests during outages, catch errors and return nothing.
 
@@ -443,14 +444,10 @@ The hook also needs conversation access and prompt modification, like
 `llm_output` observations stay suppressed.
 
 <Warning>
-If the hook blocks a chat request, OpenClaw ends the turn without trying a
-[fallback model](/concepts/model-failover). The blocked message can stay in chat
-history. If your scanner blocks later messages because it sees that text again,
-start a new chat with `/new`.
-
-This hook changes only the outgoing request. A value redacted in `payload` stays in the
-transcript and reaches every later request that is not gated. To keep it out of history,
-redact it on write with `tool_result_persist` or `before_message_write`.
+Blocking or masking a request doesn't remove the original text from chat history.
+If your scanner blocks follow-ups, start a new session.
+Unscreened requests can still include that text. To redact it on write,
+use `tool_result_persist` or `before_message_write`.
 </Warning>
 
 ### Session extensions and next-turn injections

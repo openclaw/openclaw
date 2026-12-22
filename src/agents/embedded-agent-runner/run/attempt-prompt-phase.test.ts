@@ -9,10 +9,6 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { Context, ImageContent, Model } from "../../../llm/types.js";
-import {
-  initializeGlobalHookRunner,
-  resetGlobalHookRunner,
-} from "../../../plugins/hook-runner-global.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
@@ -22,9 +18,9 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
-import { hasModelFallbackStop } from "../../failover-error.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
@@ -37,7 +33,6 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildUsageWithNoCost } from "../../stream-message-shared.js";
-import { createAttemptModelRequestTransformer } from "../model-request-hook.js";
 import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
 import {
   createToolResultPromptProjectionState,
@@ -709,35 +704,18 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(fixture.readState().promptErrorSource).toBe("prompt");
   });
 
-  it("stops fallback even when the transport consumes the plugin error", async () => {
+  it("surfaces a plugin denial even when the transport consumes the error", async () => {
     const fixture = createFixture();
-    const { attempt } = fixture.input;
-    onTestFinished(() => {
-      clearProviderPromptState(attempt.runId);
-      resetGlobalHookRunner();
-    });
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_model_request",
-          handler: async () => {
-            throw new Error("blocked by scanner");
-          },
-        },
-      ]),
-    );
+    const { runId } = fixture.input.attempt;
+    onTestFinished(() => clearProviderPromptState(runId));
+    const denial = new AgentHarnessModelRequestPolicyError();
     mocks.submitPrompt.mockImplementationOnce(async () => {
-      const screen = createAttemptModelRequestTransformer(
-        attempt,
-        "main",
-        getProviderPromptState(attempt.runId),
-      );
-      await screen?.({}, attempt.model, { messages: [] }).catch(() => undefined);
+      getProviderPromptState(runId).policyDenial = denial;
     });
 
     await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
 
-    expect(hasModelFallbackStop(fixture.readState().promptError)).toBe(true);
+    expect(fixture.readState().promptError).toBe(denial);
   });
 
   it("records a prompt assembly failure before context preparation", async () => {

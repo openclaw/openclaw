@@ -80,8 +80,9 @@ function collectContextSpans(messages: Context["messages"]) {
 function createModelRequestTransformer(
   hookContext: PluginHookAgentContext,
   requestKind: PluginHookModelRequestKind,
+  state?: ProviderPromptState,
 ) {
-  return async (payload: unknown, model: Model, context: Context): Promise<unknown> => {
+  const transform = async (payload: unknown, model: Model, context: Context): Promise<unknown> => {
     const hooks = getGlobalHookRunner();
     if (!hooks?.hasHooks("before_model_request")) {
       return payload;
@@ -111,6 +112,18 @@ function createModelRequestTransformer(
     }
     return effective;
   };
+  if (!state) {
+    return transform;
+  }
+  return async (...args: Parameters<typeof transform>): Promise<unknown> => {
+    state.policyDenial = undefined;
+    try {
+      return await transform(...args);
+    } catch (cause) {
+      state.policyDenial = new AgentHarnessModelRequestPolicyError({ cause });
+      throw state.policyDenial;
+    }
+  };
 }
 
 export function wrapStreamFnWithModelRequestGate(
@@ -133,28 +146,19 @@ export function gateBackgroundCompletion<T>(
   complete: (...args: Parameters<StreamFn>) => Promise<T>,
   hookContext: PluginHookAgentContext,
 ): typeof complete {
-  const transform = createModelRequestTransformer(hookContext, "background");
-  let refusal: AgentHarnessModelRequestPolicyError | undefined;
+  const state: ProviderPromptState = {};
   const gated = wrapStreamFnWithProviderPromptState({
     streamFn: complete,
-    state: {},
+    state,
     effectiveContextTokenBudget: 0,
-    transformPayload: async (payload, model, context) => {
-      refusal = undefined;
-      try {
-        return await transform(payload, model, context);
-      } catch (cause) {
-        refusal = new AgentHarnessModelRequestPolicyError({ cause });
-        throw refusal;
-      }
-    },
+    transformPayload: createModelRequestTransformer(hookContext, "background", state),
   });
   return async (...args) => {
     const result = await gated(...args).catch((error: unknown) => {
-      throw refusal ?? error;
+      throw state.policyDenial ?? error;
     });
-    if (refusal) {
-      throw refusal;
+    if (state.policyDenial) {
+      throw state.policyDenial;
     }
     return result;
   };
@@ -168,21 +172,13 @@ export function createAttemptModelRequestTransformer(
   if (!getGlobalHookRunner()?.hasHooks("before_model_request")) {
     return undefined;
   }
-  const transform = createModelRequestTransformer(
+  return createModelRequestTransformer(
     {
       ...buildEmbeddedAgentHookContext(attempt, agentId, undefined),
       modelProviderId: attempt.model.provider,
       modelId: attempt.model.id,
     },
     attempt.sessionForkRequest ? "side_question" : "turn",
+    state,
   );
-  return async (...args: Parameters<typeof transform>): Promise<unknown> => {
-    state.policyDenial = undefined;
-    try {
-      return await transform(...args);
-    } catch (cause) {
-      state.policyDenial = new AgentHarnessModelRequestPolicyError({ cause });
-      throw state.policyDenial;
-    }
-  };
 }
