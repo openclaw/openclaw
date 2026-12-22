@@ -574,7 +574,7 @@ function installZalouserFixture() {
           sdkMethod,
           method,
         });
-        const context = {
+        const callContext = {
           api: value,
           sdkMethod,
           method,
@@ -582,13 +582,13 @@ function installZalouserFixture() {
           witness: entry,
           active: true,
         };
-        return requestContext.run(context, () => {
+        return requestContext.run(callContext, () => {
           try {
             return Reflect.apply(original, this, args).finally(() => {
-              context.active = false;
+              callContext.active = false;
             });
           } catch (error) {
-            context.active = false;
+            callContext.active = false;
             throw error;
           }
         });
