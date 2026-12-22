@@ -17,7 +17,6 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { retireStandaloneGitWrapper } from "./git-wrapper.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
-import { attachSandboxWorkspaceUpdateTrial } from "./sandbox-workspace-progress.js";
 import {
   collectReleases,
   readTrial,
@@ -173,13 +172,6 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
 }
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
-  if (trial && !trial.reported) {
-    try {
-      attachSandboxWorkspaceUpdateTrial(trial);
-    } catch (error) {
-      log.warn(`Could not attach sandbox workspace progress: ${String(error)}`);
-    }
-  }
   void collectReleases(prefix)
     .then(({ warnings }) => warnings.forEach((warning) => log.warn(warning)))
     .catch((error: unknown) => log.warn(`Release collection failed: ${String(error)}`));

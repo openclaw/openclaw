@@ -282,8 +282,8 @@ export function prepareSandboxRegistryClose() {
   const owner = lifetime(context);
   const gateway = owner.retainGateway();
   const detachProgress = attachSharedWorkspaceProgressReporter(context, () =>
-    import("../../update/sandbox-workspace-progress.js").then(
-      ({ createSandboxWorkspaceUpdateReporter }) => createSandboxWorkspaceUpdateReporter(context),
+    import("../../infra/update-run-trial.js").then(({ createSandboxWorkspaceUpdateReporter }) =>
+      createSandboxWorkspaceUpdateReporter(context),
     ),
   );
   owner.startHousekeeping(

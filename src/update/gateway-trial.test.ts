@@ -10,7 +10,10 @@ import {
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
-import { captureSharedWorkspaceProgress } from "../agents/sandbox/shared-workspace-progress.js";
+import {
+  attachSharedWorkspaceProgressReporter,
+  captureSharedWorkspaceProgress,
+} from "../agents/sandbox/shared-workspace-progress.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
@@ -47,7 +50,11 @@ import {
 } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { readUpdateRunStatusWithOwedSteps } from "../infra/update-run-status.js";
-import { recordUpdateRestartFence, settleTrialHistory } from "../infra/update-run-trial.js";
+import {
+  createSandboxWorkspaceUpdateReporter,
+  recordUpdateRestartFence,
+  settleTrialHistory,
+} from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import type * as ProcessExec from "../process/exec.js";
@@ -61,6 +68,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -262,6 +270,52 @@ it("keeps delayed sandbox preparation on its original successful update", async 
     (await getUpdateRunAsync(run.runId))?.steps.find((step) => step.step === "sandbox-workspaces"),
   ).toEqual(finished);
   expect((await getUpdateRunAsync(run.runId))?.status).toBe("succeeded");
+});
+
+it("keeps completed sandbox history when readiness overlaps its final write", async () => {
+  await useState("openclaw-workspace-progress-overlap-");
+  openOpenClawStateDatabase();
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+  const trial = {
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded" as const, at: Date.now() },
+  };
+  await writeTrial(trial);
+  const context = captureOpenClawStateWorkerContext();
+  const progress = captureSharedWorkspaceProgress();
+  attachSharedWorkspaceProgressReporter(context, () =>
+    createSandboxWorkspaceUpdateReporter(context),
+  );
+  await progress.plan(["workspace"], []);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const writeStep = writes.recordUpdateRunStepAsync;
+  const completions: number[] = [];
+  vi.spyOn(writes, "recordUpdateRunStepAsync").mockImplementation(async (runId, step, options) => {
+    if (step.step === "sandbox-workspaces" && step.status === "completed") {
+      completions.push(step.endedAtMs!);
+      entered.resolve();
+      await release.promise;
+    }
+    return writeStep(runId, step, options);
+  });
+  const completing = progress.plan([], ["workspace"]);
+  await awaitGateBeforeSettlement(entered.promise, completing, "completion was not recorded");
+  try {
+    await settleTrialHistory(trial, { coreReady: true, runningVersion: VERSION });
+  } finally {
+    release.resolve();
+  }
+  await completing;
+  await progress.republish();
+  expect(completions).toHaveLength(1);
+  expect((await getUpdateRunAsync(run.runId))?.steps).toContainEqual(
+    expect.objectContaining({
+      step: "sandbox-workspaces",
+      status: "completed",
+      endedAtMs: completions[0],
+    }),
+  );
 });
 
 it.skipIf(process.platform === "win32").each(["checkout", "release"] as const)(

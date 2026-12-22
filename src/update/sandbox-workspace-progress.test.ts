@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
+import { createSandboxWorkspaceUpdateReporter } from "../infra/update-run-trial.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { createSandboxWorkspaceUpdateReporter } from "./sandbox-workspace-progress.js";
 import type { Trial } from "./store.js";
 
 const mocks = vi.hoisted(() => ({ trial: vi.fn(), read: vi.fn(), write: vi.fn(), wake: vi.fn() }));
