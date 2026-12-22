@@ -90,12 +90,11 @@ function catalogRegistry(run: ProviderPluginCatalog["run"]) {
 }
 
 it("keeps setup rejection on the selected account even with a prepared API key", () => {
-  const key = apiKey("anthropic");
   const chat = model("anthropic", "chat");
   const preparedAuthStore = authStore(
     {
       failed: {
-        ...key,
+        ...apiKey("anthropic"),
         setup: { modelRef: "anthropic/chat", configJson: "{}", replacement: false },
       },
       other: apiKey("anthropic", "working"),

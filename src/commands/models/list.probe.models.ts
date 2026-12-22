@@ -83,13 +83,20 @@ export function selectProbeModel(params: {
         authFlow: profile.type === "oauth" ? profile.authFlow : undefined,
       }).authRequirement
     : undefined;
-  const fromCatalog = catalog
-    .filter(
-      (entry) =>
-        normalizeProviderId(entry.provider) === provider &&
-        entry.status !== "deprecated" &&
-        entry.status !== "disabled",
-    )
+  const models = catalog.filter((entry) => normalizeProviderId(entry.provider) === provider);
+  if (
+    !models.length &&
+    profile?.type === "api_key" &&
+    profile.setup &&
+    !profile.setup.replacement
+  ) {
+    const saved = parseModelRef(profile.setup.modelRef, DEFAULT_PROVIDER);
+    if (saved?.provider === provider) {
+      models.push({ provider, id: saved.model });
+    }
+  }
+  const fromCatalog = models
+    .filter((entry) => entry.status !== "deprecated" && entry.status !== "disabled")
     .filter((entry) => {
       if (!resolveRoutes) {
         return true;
@@ -101,14 +108,5 @@ export function selectProbeModel(params: {
       );
     })
     .toSorted((a, b) => probePriority(provider, a.id) - probePriority(provider, b.id))[0];
-  if (fromCatalog) {
-    return { provider, model: fromCatalog.id };
-  }
-  if (profile?.type === "api_key" && profile.setup && !profile.setup.replacement) {
-    const saved = parseModelRef(profile.setup.modelRef, DEFAULT_PROVIDER);
-    if (saved?.provider === provider) {
-      return saved;
-    }
-  }
-  return null;
+  return fromCatalog ? { provider, model: fromCatalog.id } : null;
 }

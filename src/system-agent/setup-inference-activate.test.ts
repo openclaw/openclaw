@@ -749,11 +749,14 @@ describe("setup activation credentials and configuration", () => {
       originalProfileId,
     ]);
     expect(store.profiles[originalProfileId]).toEqual(originalCredential);
-    expect(setup.readProfile()?.[1]).toMatchObject({ ...credential, setup: { replacement: true } });
     const saved = setup.readProfile();
     assert.ok(saved, "The rejected replacement was not saved");
     const [savedId, savedCredential] = saved;
     expect(savedId).not.toBe(originalProfileId);
+    expect(savedCredential).toMatchObject({ ...credential, setup: { replacement: true } });
+    const retryKind = `saved-auth:${encodeURIComponent(savedId)}` as const;
+    const retry = (await setup.detect()).candidates.find((entry) => entry.kind === retryKind);
+    expect(retry).toMatchObject({ credentials: false, recommended: false });
     expect(
       buildAuthHealthSummary({ store, cfg: configured }).profiles.find(
         (profile) => profile.profileId === savedId,
@@ -789,7 +792,6 @@ describe("setup activation credentials and configuration", () => {
     expect(auth.apiKey).toBe("working-original-key");
     expect(setup.run).toHaveBeenCalledOnce();
 
-    const retryKind = `saved-auth:${encodeURIComponent(savedId)}` as const;
     const declined = await setup.activate(retryKind);
     expect(declined).toMatchObject({ ok: false });
     expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(

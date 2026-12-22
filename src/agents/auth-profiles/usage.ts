@@ -119,17 +119,15 @@ export async function recordSetupKeyCheck(params: {
   profileId: string;
   agentDir?: string;
   rejected: boolean;
-  assertCurrent?: () => void;
 }) {
   const { store, profileId, rejected } = params;
   const profile = store.profiles[profileId];
-  if (profile?.type !== "api_key" || !profile.setup || profile.setup.replacement) {
+  if (profile?.type !== "api_key" || !profile.setup) {
     return;
   }
   const credential = serializeAuthProfileCredential(profile);
   await updateOwnedAuthProfileUsage(store, profileId, {
     agentDir: params.agentDir,
-    assertCurrent: params.assertCurrent,
     updater(current) {
       if (!isDeepStrictEqual(current.profiles[profileId], credential)) {
         return false;

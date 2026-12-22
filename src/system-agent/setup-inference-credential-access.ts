@@ -55,13 +55,7 @@ export async function withPreparedSetupCredentialAccess(
     const check = async (runtimeCredential?: SetupRuntimeCredential) => {
       const result = await verify(runtimeCredential);
       if (!result.ok && result.status === "auth") {
-        await recordSetupKeyCheck({
-          store,
-          profileId,
-          agentDir: ctx.agentDir,
-          rejected: true,
-          assertCurrent: () => throwIfSetupInferenceCancelled(params),
-        });
+        await recordSetupKeyCheck({ store, profileId, agentDir: ctx.agentDir, rejected: true });
       }
       return result;
     };

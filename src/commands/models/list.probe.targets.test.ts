@@ -357,6 +357,9 @@ describe("buildProbeTargets", () => {
       { profileId: "rejected", model: { provider: "anthropic", model: "first" } },
     ]);
     expect(result.results).toMatchObject([{ profileId: "other", status: "no_model" }]);
+
+    loadModelCatalogMock.mockResolvedValueOnce([catalogModel("anthropic", "first", "disabled")]);
+    expect((await plan({ modelCandidates: [] })).targets).toEqual([]);
   });
 
   it("uses runtime auth and the first eligible catalog model for automatic local probes", async () => {

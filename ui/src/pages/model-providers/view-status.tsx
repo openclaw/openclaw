@@ -142,10 +142,7 @@ export function providerSignInRejected(card: ModelProviderCard): boolean {
 }
 
 export function needsAuthAttention(card: ModelProviderCard): boolean {
-  if (providerSignInRejected(card)) {
-    return true;
-  }
-  if (card.auth?.kind === "missing") {
+  if (providerSignInRejected(card) || card.auth?.kind === "missing") {
     return true;
   }
   if (card.auth?.kind !== "expired" && card.auth?.kind !== "expiring") {

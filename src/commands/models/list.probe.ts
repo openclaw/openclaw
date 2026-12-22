@@ -506,7 +506,11 @@ export async function buildProbeTargets(params: {
         results.push(buildProbeResult(target, { status: "unknown", ...issue }));
         continue;
       }
-      if (hasRejectedSetupSignIn(store, profileId)) {
+      if (
+        profileModel &&
+        !profile?.setup?.replacement &&
+        hasRejectedSetupSignIn(store, profileId)
+      ) {
         target.onVerified = () =>
           recordSetupKeyCheck({ store, profileId, agentDir, rejected: false });
       }

@@ -450,9 +450,11 @@ export function hasPermanentSignInFailure(stats?: ProfileUsageStats): boolean {
 }
 
 export function hasRejectedSetupSignIn(store: AuthProfileStore, profileId: string): boolean {
+  const profile = store.profiles[profileId];
   return (
-    Boolean(store.profiles[profileId]?.setup) &&
-    hasPermanentSignInFailure(store.usageStats?.[profileId])
+    profile?.type === "api_key" &&
+    Boolean(profile.setup) &&
+    store.usageStats?.[profileId]?.signInRejected === true
   );
 }
 
