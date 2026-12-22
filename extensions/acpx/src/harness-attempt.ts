@@ -18,9 +18,11 @@ import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harne
 import { buildSessionContext, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import { buildAcpReplayPrompt } from "./harness-replay.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 export async function runAcpHarnessAttempt(params: {
@@ -252,23 +254,27 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
+    const previousEntry = entries[previousIndex];
+    const measured =
+      previousEntry?.type === "message" && previousEntry.message.role === "assistant"
+        ? previousEntry.message.usage?.contextUsage
+        : undefined;
     const requestId = `${admission.entryId}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
       handle,
-      text: [
-        built.developerInstructions
-          ? `Conversation instructions:\n${built.developerInstructions}`
-          : undefined,
-        previous.length
-          ? `Conversation context before this turn:\n${JSON.stringify(previous)}`
-          : undefined,
-        `Current turn:\n${built.prompt}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      text: buildAcpReplayPrompt({
+        previous,
+        instructions: built.developerInstructions,
+        prompt: built.prompt,
+        windowTokens:
+          input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
+        occupiedTokens: measured?.state === "available" ? measured.promptTokens : 0,
+        imageCount: input.images?.length ?? 0,
+        agent: params.agent,
+      }),
       mode: "prompt",
       requestId,
       signal,
