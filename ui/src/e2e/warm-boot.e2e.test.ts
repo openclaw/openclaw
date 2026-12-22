@@ -44,9 +44,21 @@ async function expectOwnMessageAlignment(page: Page): Promise<void> {
     .toEqual({ peer: false, alignment: "end" });
 }
 
-type SidebarRecord = { model: { entries: string[] } };
+type SidebarRecord = {
+  model: {
+    entries: string[];
+    sections: {
+      id: string;
+      rows: { key: string }[];
+      totalRowCount: number;
+      visibleRowCount: number;
+      collapsedVisibleRowCount: number;
+    }[];
+    collapsedSections: string[];
+  };
+};
 
-async function snapshotStorage(operation: "check" | "legacy" | SidebarRecord[]) {
+async function snapshotStorage(operation: "check" | "legacy" | "coding" | SidebarRecord[]) {
   const name = "openclaw-chat-snapshots";
   const result = <T>(request: IDBRequest<T>, blockedMessage?: string) =>
     new Promise<T>((resolve, reject) => {
@@ -80,7 +92,7 @@ async function snapshotStorage(operation: "check" | "legacy" | SidebarRecord[]) 
   try {
     const transaction = database.transaction(
       operation === "check" ? ["sidebarSnapshots", "snapshots"] : "sidebarSnapshots",
-      restoring ? "readwrite" : "readonly",
+      restoring || operation === "coding" ? "readwrite" : "readonly",
     );
     const complete = new Promise<void>((resolve, reject) => {
       transaction.addEventListener("complete", () => resolve());
@@ -89,6 +101,39 @@ async function snapshotStorage(operation: "check" | "legacy" | SidebarRecord[]) 
       );
     });
     const store = transaction.objectStore("sidebarSnapshots");
+    if (operation === "coding") {
+      const records = await result<SidebarRecord[]>(store.getAll());
+      let changed = false;
+      for (const { model } of records) {
+        const other = model.sections.find((section) => section.id === "ungrouped");
+        const index = other?.rows.findIndex((row) => row.key === "agent:main:cached-only") ?? -1;
+        if (!other || index < 0) {
+          continue;
+        }
+        const rows = other.rows.splice(index, 1);
+        other.totalRowCount--;
+        other.visibleRowCount--;
+        other.collapsedVisibleRowCount--;
+        model.sections.push({
+          ...other,
+          id: "work",
+          rows,
+          totalRowCount: 1,
+          visibleRowCount: 0,
+          collapsedVisibleRowCount: 1,
+        });
+        model.collapsedSections.push("work");
+        changed = true;
+      }
+      if (!changed) {
+        throw new Error("Cached chat missing from the saved sidebar");
+      }
+      for (const record of records) {
+        store.put(record);
+      }
+      await complete;
+      return { records };
+    }
     if (restoring) {
       for (const record of operation) {
         store.put(record);
@@ -682,9 +727,14 @@ suite.define(() => {
         }
         if (profile === "offline") {
           await gateway.setOnline(false);
+          await page.evaluate(snapshotStorage, "coding");
           await page.reload();
           await transcript.getByText(transcriptText, { exact: true }).waitFor();
-          await sidebar.getByText("Cached only session", { exact: true }).waitFor();
+          await sidebar
+            .locator('[data-session-section="ungrouped"]')
+            .getByText("Cached only session", { exact: true })
+            .waitFor();
+          expect(await sidebar.locator('[data-session-section="work"]').count()).toBe(0);
           await page.locator(".chat-pane__connection-state").waitFor({ state: "visible" });
           expect(
             await page.evaluate(() =>

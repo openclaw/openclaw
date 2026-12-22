@@ -1,10 +1,18 @@
 import { SESSION_AGENT_ATTENTION_ICON_IDS } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import { SIDEBAR_NAVIGATION_VIEWS } from "../app-navigation.ts";
-import type { SidebarSessionSection } from "../lib/sessions/grouping.ts";
+import {
+  normalizeSessionSectionOrder,
+  type SidebarSessionSection,
+} from "../lib/sessions/grouping.ts";
 import { bootRosterSchema } from "../lib/sessions/session-boot-roster-schema.ts";
 import * as json from "../lib/snapshot-json.ts";
 import { resolveChatSnapshotSessionKey } from "../pages/chat/session-snapshot-key.ts";
+import {
+  loadStoredSidebarSessionSortMode,
+  sidebarSessionPagination,
+} from "./app-sidebar-session-types.ts";
+import { createSidebarSessionRowsComparator } from "./sidebar-session-sort.ts";
 
 const text = json.text;
 const optionalText = json.optional(text);
@@ -234,30 +242,57 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
   if (!model) {
     return null;
   }
-  const sections: SnapshotSection[] = [];
+  const sections = model.sections.filter(
+    (section): section is SnapshotSection => section.id !== "work",
+  );
   const work = model.sections.find(({ id }) => id === "work");
-  const other = model.sections.find(({ id }) => id === "ungrouped");
+  if (!work) {
+    return { ...model, sections };
+  }
+  const other = sections.find(({ id }) => id === "ungrouped");
   const collapsedSections = model.collapsedSections.filter((id) => id !== "work");
-  for (const section of model.sections) {
-    const { id } = section;
-    if (work && section === (other ?? work)) {
-      const rows = [...(other?.rows ?? []), ...work.rows];
-      const renderHeader = model.sections.length > (other ? 2 : 1);
-      sections.push({
-        ...section,
-        id: "ungrouped",
-        rows,
-        renderHeader,
-        totalRowCount: (other?.totalRowCount ?? 0) + work.totalRowCount,
-        visibleRowCount: renderHeader && collapsedSections.includes("ungrouped") ? 0 : rows.length,
-        collapsedVisibleRowCount: Math.max(
-          section.collapsedVisibleRowCount,
-          work.collapsedVisibleRowCount,
-        ),
-      });
-    } else if (id !== "work") {
-      sections.push({ ...section, id });
-    }
+  const rows = [...(other?.rows ?? []), ...work.rows];
+  const roster = model.roster;
+  if (roster && other) {
+    const sessions = new Map(roster.result.sessions.map((row) => [row.key, row]));
+    const compare = createSidebarSessionRowsComparator(() => ({
+      sortMode: loadStoredSidebarSessionSortMode(),
+      owners: [],
+      createdOrder: new Map(roster.result.sessions.map((row, index) => [row.key, index])),
+    }));
+    rows.sort((a, b) => {
+      const left = sessions.get(a.key);
+      const right = sessions.get(b.key);
+      return left && right ? compare(left, right) : Number(Boolean(right)) - Number(Boolean(left));
+    });
+  }
+  const renderHeader =
+    model.entries.some((entry) => entry.startsWith("session:")) ||
+    sections.some((section) => section !== other);
+  const collapsed = renderHeader && collapsedSections.includes("ungrouped");
+  const { initialLimit } = sidebarSessionPagination(model.grouping ?? "category", "ungrouped");
+  const visibleLimit = Math.max(initialLimit, other?.visibleLimit ?? 0, work.visibleLimit);
+  const totalRowCount = (other?.totalRowCount ?? 0) + work.totalRowCount;
+  const merged: SnapshotSection = {
+    id: "ungrouped",
+    rows: collapsed ? rows : rows.slice(0, visibleLimit),
+    renderHeader,
+    totalRowCount,
+    visibleLimit,
+    visibleRowCount: collapsed ? 0 : Math.min(rows.length, visibleLimit),
+    collapsedVisibleRowCount: Math.min(totalRowCount, initialLimit),
+  };
+  if (other) {
+    sections[sections.indexOf(other)] = merged;
+  } else {
+    const order = normalizeSessionSectionOrder(
+      roster?.sectionOrder ?? [],
+      roster?.groups ?? [],
+      sections.flatMap(({ id }) => (id.startsWith("catalog:") ? [id.slice(8)] : [])),
+    );
+    const following = new Set(order.slice(order.indexOf("ungrouped") + 1));
+    const next = sections.findIndex(({ id }) => following.has(id));
+    sections.splice(next < 0 ? sections.length : next, 0, merged);
   }
   return { ...model, sections, collapsedSections };
 }

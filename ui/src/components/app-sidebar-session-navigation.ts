@@ -53,7 +53,6 @@ import {
 } from "./app-sidebar-session-catalogs.ts";
 import { findSidebarHovercardRow } from "./app-sidebar-session-lookup.ts";
 import {
-  createSidebarSessionRowsComparator,
   createSidebarSessionSelection,
   handleSidebarSessionRowClick,
   distinctSidebarSessionRows,
@@ -111,6 +110,7 @@ import {
   sidebarStructureInputs,
   type SidebarProjectionHost,
 } from "./sidebar-projection-memo.ts";
+import { createSidebarSessionRowsComparator } from "./sidebar-session-sort.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { mountedViewerSessionKeys } from "./solid/viewer-facepile.tsx";
 

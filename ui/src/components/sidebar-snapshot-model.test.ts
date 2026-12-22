@@ -347,41 +347,81 @@ it("omits incognito-only section metadata and counts while preserving existing e
   expect(JSON.stringify(admitted)).not.toContain("private");
 });
 
-it.each([false, true])(
-  "restores cached Coding chats with an existing Other section: %s",
-  (withOther) => {
-    const roster = captureRoster([{ key: "agent:main:repo", kind: "direct", displayName: "Repo" }]);
-    const pinnedSessions = snapshotSessions([displayRow("agent:main:pin", "Pin")]);
-    const section = (id: string) => ({
-      id,
-      rows: snapshotSessions([
-        displayRow(id === "work" ? "agent:main:repo" : "agent:main:chat", id),
-      ]),
-      totalRowCount: 1,
-      visibleRowCount: id === "work" ? 0 : 1,
-      visibleLimit: 10,
-      collapsedVisibleRowCount: 1,
-      renderHeader: true,
-    });
-    const restored = parse({
-      roster,
-      pinnedSessions,
-      collapsedSections: ["work", "online"],
-      sections: [...(withOther ? [section("ungrouped")] : []), { ...section("work"), work: true }],
-    });
-    expect(restored?.roster).toEqual(roster);
-    expect(restored?.pinnedSessions).toEqual(pinnedSessions);
-    expect(restored?.collapsedSections).toEqual(["online"]);
-    const keys = withOther ? ["agent:main:chat", "agent:main:repo"] : ["agent:main:repo"];
-    expect(restored?.sections).toMatchObject([
-      {
-        id: "ungrouped",
-        renderHeader: false,
-        totalRowCount: keys.length,
-        visibleRowCount: keys.length,
-        rows: keys.map((key) => ({ key })),
-      },
-    ]);
-    expect(parseSidebarSnapshot(restored)).toEqual(restored);
-  },
-);
+function legacySection(id: string, keys: string[]) {
+  return {
+    id,
+    rows: snapshotSessions(keys.map((key) => displayRow(key, key))),
+    totalRowCount: keys.length,
+    visibleRowCount: id === "work" ? 0 : keys.length,
+    visibleLimit: 15,
+    collapsedVisibleRowCount: Math.min(keys.length, 15),
+    renderHeader: true,
+  };
+}
+
+it("restores mixed cached chats in activity order and preserves personal pins and collapse", () => {
+  const chat = "agent:main:chat",
+    repo = "agent:main:repo",
+    pin = "agent:main:pin";
+  const roster = captureRoster([
+    { key: chat, kind: "direct", updatedAt: 1 },
+    { key: repo, kind: "direct", updatedAt: 2 },
+  ]);
+  const pinnedSessions = snapshotSessions([displayRow(pin, "Pin", true)]);
+  const saved = {
+    roster,
+    sections: [
+      legacySection("ungrouped", [chat]),
+      { ...legacySection("work", [repo]), work: true },
+    ],
+    collapsedSections: ["work", "online"],
+  };
+  const restored = parse(saved);
+  expect(restored?.roster).toEqual(roster);
+  expect(restored?.collapsedSections).toEqual(["online"]);
+  expect(restored?.sections).toMatchObject([
+    {
+      id: "ungrouped",
+      renderHeader: false,
+      totalRowCount: 2,
+      visibleRowCount: 2,
+      collapsedVisibleRowCount: 2,
+      rows: [{ key: repo }, { key: chat }],
+    },
+  ]);
+  expect(parseSidebarSnapshot(restored)).toEqual(restored);
+  const pinned = parse({
+    ...saved,
+    pinnedSessions,
+    entries: [`session:${pin}`],
+    collapsedSections: ["work", "ungrouped"],
+  });
+  expect(pinned?.pinnedSessions).toEqual(pinnedSessions);
+  expect(pinned?.sections).toMatchObject([
+    { renderHeader: true, visibleRowCount: 0, totalRowCount: 2 },
+  ]);
+});
+
+it("restores a full page of cached work chats at the missing Other position", () => {
+  const work = legacySection(
+    "work",
+    Array.from({ length: 20 }, (_, i) => `agent:main:${i}`),
+  );
+  const groups = legacySection("groups", ["agent:main:team"]);
+  const restored = parse({ sections: [groups, work] });
+  expect(restored?.sections.map(({ id }) => id)).toEqual(["ungrouped", "groups"]);
+  expect(restored?.sections[0]).toMatchObject({
+    renderHeader: true,
+    totalRowCount: 20,
+    visibleRowCount: 15,
+    collapsedVisibleRowCount: 15,
+  });
+  expect(restored?.sections[0]?.rows).toHaveLength(15);
+  const roster = captureRoster([]);
+  const reordered = parse({
+    roster: { ...roster, sectionOrder: ["groups", "ungrouped"] },
+    sections: [{ ...work, visibleLimit: 30 }, groups],
+  });
+  expect(reordered?.sections.map(({ id }) => id)).toEqual(["groups", "ungrouped"]);
+  expect(reordered?.sections[1]?.visibleRowCount).toBe(20);
+});
