@@ -441,7 +441,7 @@ export async function executePreparedReplyRun(
     await userTurnTranscriptRecorder?.persistApproved();
     params.typing.cleanup();
     recordReplyPreparationFailure(opts, params.workspaceRestoreError);
-    return { text: params.workspaceRestoreError.message };
+    return { text: params.workspaceRestoreError.message, isError: true };
   }
   const replyPolicyChannel =
     (replyRoute.channel as OriginatingChannelType | undefined) ??

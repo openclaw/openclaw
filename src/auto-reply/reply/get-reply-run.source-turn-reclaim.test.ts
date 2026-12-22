@@ -113,7 +113,7 @@ it("keeps a channel message whose removed workspace could not be restored", asyn
     }),
   );
 
-  expect(reply).toEqual({ text: "The workspace could not be restored." });
+  expect(reply).toEqual({ text: "The workspace could not be restored.", isError: true });
   const saved = (await loadTranscriptEvents(scope)).filter((event) =>
     JSON.stringify(event).includes("check the plan"),
   );

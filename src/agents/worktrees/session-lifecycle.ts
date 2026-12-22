@@ -93,7 +93,7 @@ class SessionWorktreeRestoreFailedError extends SessionWorkStartInvalidatedError
   }
 }
 
-class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
+export class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
   constructor(
     id: string,
     label: string | undefined,

@@ -144,7 +144,7 @@ it("reports an invalid snapshot instead of replacing it with a fresh checkout", 
   }
 });
 
-it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
+it.each(["snapshot", "fresh", "first-message", "protected-projection", "incognito"])(
   "restores a removed workspace before running the next chat.send (%s)",
   { timeout: 90_000 },
   async (mode) => {
@@ -208,22 +208,24 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         },
       );
       await client.request("sessions.subscribe", {});
-      const initial = await client.request<{ runId: string }>("chat.send", {
-        sessionKey,
-        message: "Prepare the empty workspace.",
-        deliver: false,
-        idempotencyKey: randomUUID(),
-      });
-      expect(
-        await client.request(
-          "agent.wait",
-          { runId: initial.runId, timeoutMs: 30_000 },
-          { timeoutMs: 35_000 },
-        ),
-      ).toMatchObject({ status: "ok" });
-      await failed.promise;
-      failed = createDeferredCore<string>();
-      expect(requests).toHaveLength(1);
+      if (mode !== "first-message") {
+        const initial = await client.request<{ runId: string }>("chat.send", {
+          sessionKey,
+          message: "Prepare the empty workspace.",
+          deliver: false,
+          idempotencyKey: randomUUID(),
+        });
+        expect(
+          await client.request(
+            "agent.wait",
+            { runId: initial.runId, timeoutMs: 30_000 },
+            { timeoutMs: 35_000 },
+          ),
+        ).toMatchObject({ status: "ok" });
+        await failed.promise;
+        failed = createDeferredCore<string>();
+        expect(requests).toHaveLength(1);
+      }
       const requestsBeforeRemoval = requests.length;
       const saved = path.join(created.worktree.path, "saved-task.txt");
       await fs.writeFile(saved, "saved work survives cleanup\n");
@@ -268,6 +270,11 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         expect(requests).toHaveLength(requestsBeforeRemoval + 1);
         expect(failures).toEqual([]);
         await vi.waitFor(() => expect(workspaceStates).toContain("ready"));
+        if (mode === "first-message") {
+          expect(
+            loadSessionEntry({ agentId: "main", sessionKey })?.sessionDiffBaseline,
+          ).toBeDefined();
+        }
         await fs.access(created.worktree.path);
         if (mode === "fresh") {
           await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });

@@ -904,6 +904,7 @@ async function resolveReplyFromConfig(
           },
         });
         workspaceNotice = prepared?.recreated ? WORKTREE_RECREATED_NOTICE : undefined;
+        baseline.resumeAfterRestore();
       } catch (error) {
         if (!isSessionWorkStartInvalidatedError(error)) {
           throw error;
