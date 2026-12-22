@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -11,9 +12,13 @@ import { isMainThread } from "node:worker_threads";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
-import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import {
+  deleteLifecycleTargetRows,
+  writeSessionEntry,
+} from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import { fillSessionReadQueue, fillWriterQueue } from "../gateway/full-queues.test-support.js";
 import { GatewayConnectionWork } from "../gateway/server-connection-work.js";
 import { prepareGatewayRunShutdown } from "../gateway/server-run-shutdown.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
@@ -34,6 +39,8 @@ import {
   clearSecretEgressProxy,
   publishSecretEgressProxy,
 } from "../secrets/egress-proxy/registry.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { owe } from "../sessions/owed.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -41,7 +48,10 @@ import {
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
 import { withAgentDatabasePreparationContext } from "../state/agent-database-preparation-context.js";
-import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -71,7 +81,7 @@ import {
   markProcessAwaitedByYield,
   retireExecYieldWake,
   settleNotifyOnExit,
-  processSessionInstanceId,
+  execResultId,
   type ProcessSession,
   setExitWakeRecorder,
   waitForExecSession,
@@ -79,6 +89,7 @@ import {
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { systemdDurableSupervisor } from "./bash-process-systemd.js";
+import { settleExecCompletionSaves } from "./bash-tools.exec-notify.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
@@ -95,7 +106,7 @@ const sessionId = "durable-session";
 
 function retiredOutputKey(id: string): string | undefined {
   const process = getFinishedSession(id) ?? getSession(id);
-  return process && `exec:${processSessionInstanceId(process)}`;
+  return process && execResultId(process);
 }
 
 async function readRetiredOutput(key: string | undefined): Promise<string | undefined> {
@@ -124,6 +135,12 @@ async function readRetiredOutput(key: string | undefined): Promise<string | unde
   assert.equal(report.excludeFromContext, true);
   assert.ok(typeof report.content === "string");
   return report.content;
+}
+
+// Each start gives a restored command a new instance id, so look at every saved result.
+async function readRetiredOutputs() {
+  const { items } = await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId });
+  return Promise.all(items.map((item) => readRetiredOutput(item.message.idempotencyKey)));
 }
 
 const managerSource = `#!${process.execPath}
@@ -822,7 +839,7 @@ void it("keeps an expired memory-limit result until its chat database is ready",
       }
       await waitForExecSession(adopted);
       assert.equal(peekSystemEventEntries(sessionKey).length, 0);
-      const output = await readRetiredOutput(`exec:${processSessionInstanceId(adopted)}`);
+      const output = await readRetiredOutput(execResultId(adopted));
       assert.match(output!, /memory/);
       assert.deepEqual(await store.list(), []);
       await assert.rejects(fs.access(record.logPath), { code: "ENOENT" });
@@ -832,6 +849,361 @@ void it("keeps an expired memory-limit result until its chat database is ready",
     }
   });
 });
+
+void it("wakes the chat of a restored service that ends while the read queue is full", async () => {
+  await scenario(async (state, managerFile) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, true);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    const adopted = getSession(id)!;
+    assert.equal(hasExitWake(adopted), true);
+    const outputKey = execResultId(adopted);
+    const suspended = tryBeginGatewaySuspendAdmission(() => {});
+    assert.ok(suspended?.commit());
+    const reads = fillSessionReadQueue();
+    try {
+      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited" }));
+      const observed = adopted.durable!.observe();
+      // A refused read waits two seconds, so the lookup has failed at least once.
+      await delay(3_000);
+      await reads.release();
+      await observed;
+      await waitForExecSession(adopted);
+      assert.ok(await readRetiredOutput(outputKey), "the finished result must reach its chat");
+    } finally {
+      await reads.release();
+      suspended!.release("fixture complete");
+    }
+  });
+});
+
+void it("stops a restored service's chat while the read queue stays full", async () => {
+  await scenario(async (state, managerFile) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, true);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    const adopted = getSession(id)!;
+    const reads = fillSessionReadQueue();
+    try {
+      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited" }));
+      const observed = adopted.durable!.observe();
+      await delay(3_000);
+      const stopped = stopSessionExecProcesses([sessionKey], () => {}).then(() => "stopped");
+      assert.equal(await Promise.race([stopped, delay(5_000)]), "stopped");
+      await reads.release();
+      await observed;
+      assert.deepEqual(await readRetiredOutputs(), []);
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+      await initializeDurableProcesses();
+      assert.deepEqual(await readRetiredOutputs(), []);
+      assert.equal(peekSystemEventEntries(sessionKey).length, 0);
+      assert.equal((await createDurableProcessStore().list())[0]?.notificationSettled, true);
+    } finally {
+      await reads.release();
+    }
+  });
+});
+
+async function waitUntil(done: () => Promise<boolean>) {
+  for (let waited = 0; waited < 10_000 && !(await done()); waited += 100) {
+    await delay(100);
+  }
+}
+
+// A restored service ends, and reads stay full until its Gateway has stopped.
+async function withResultOwedToNextStart(
+  cleanupMs: number,
+  run: (owed: {
+    state: OpenClawTestState;
+    store: ReturnType<typeof createDurableProcessStore>;
+    logPath: string;
+    stop: () => Promise<void>;
+  }) => Promise<void>,
+) {
+  await scenario(async (state, managerFile) => {
+    const store = createDurableProcessStore();
+    const stop = async () => {
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+    };
+    await initializeDurableProcesses();
+    const { id } = await launch(state, true);
+    await stop();
+    const [launched] = await store.list();
+    await store.upsert({ ...launched!, cleanupMs });
+    await initializeDurableProcesses();
+    const adopted = getSession(id)!;
+    const suspended = tryBeginGatewaySuspendAdmission(() => {});
+    assert.ok(suspended?.commit());
+    const reads = fillSessionReadQueue();
+    try {
+      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited" }));
+      const observed = adopted.durable!.observe();
+      await delay(500);
+      await settleExecCompletionSaves(250);
+      await waitForExecSession(adopted);
+      await observed;
+      await stop();
+      assert.equal((await store.list())[0]?.notificationSettled, false);
+      await fs.access(launched!.logPath);
+      assert.deepEqual(await readRetiredOutputs(), []);
+      await reads.release();
+      await run({ state, store, logPath: launched!.logPath, stop });
+    } finally {
+      await reads.release();
+      suspended!.release("fixture complete");
+    }
+  });
+}
+
+for (const expired of [false, true]) {
+  void it(`delivers a restored result after the next start when reads stay full through shutdown, expired=${expired}`, async () => {
+    await withResultOwedToNextStart(expired ? 1 : 60_000, async ({ store, logPath, stop }) => {
+      await initializeDurableProcesses();
+      await waitUntil(async () => {
+        const [record] = await store.list();
+        return expired ? !record : record?.notificationSettled === true;
+      });
+      const outputs = await readRetiredOutputs();
+      assert.equal(outputs.length, 1, "the finished result must reach its chat once");
+      assert.ok(outputs[0]);
+      if (expired) {
+        assert.deepEqual(await store.list(), []);
+        await assert.rejects(fs.access(logPath), { code: "ENOENT" });
+      }
+      await stop();
+      await initializeDurableProcesses();
+      assert.deepEqual(await readRetiredOutputs(), outputs);
+    });
+  });
+}
+
+void it("delivers a result kept for the next start when the writer has room only after its save gave up", async () => {
+  await withResultOwedToNextStart(1, async ({ store, stop }) => {
+    using writer = fillWriterQueue();
+    const started = initializeDurableProcesses();
+    // The call returns at once until the save is waiting, and then gives it up after 250 ms.
+    const deadline = performance.now() + 10_000;
+    for (let waited = 0; waited < 250;) {
+      assert.ok(performance.now() < deadline, "the refused save never started waiting");
+      await delay(50);
+      const calledAt = performance.now();
+      await settleExecCompletionSaves(250);
+      waited = performance.now() - calledAt + 1;
+    }
+    // From here the record can be closed, although the result was never saved.
+    writer.release();
+    await started;
+    await delay(500);
+    await stop();
+    assert.equal((await store.list())[0]?.notificationSettled, false);
+    assert.deepEqual(await readRetiredOutputs(), []);
+    await initializeDurableProcesses();
+    await waitUntil(async () => (await store.list()).length === 0);
+    const outputs = await readRetiredOutputs();
+    assert.equal(outputs.length, 1, "the finished result must reach its chat once");
+    assert.ok(outputs[0]);
+  });
+});
+
+const undeliverable = {
+  "the chat was deleted": (state: OpenClawTestState) => {
+    runOpenClawAgentWriteTransaction(
+      (agent) => deleteLifecycleTargetRows(agent, { canonicalKey: sessionKey, storeKeys: [] }, []),
+      { agentId: "main", env: state.env },
+    );
+  },
+  "the chat was archived": (state: OpenClawTestState) => {
+    const agent = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+    const now = Date.now();
+    writeSessionEntry(agent, sessionKey, { sessionId, updatedAt: now, archivedAt: now });
+  },
+  "notifications were switched off": () =>
+    setRuntimeConfigSnapshot({
+      agents: { entries: { main: {} } },
+      tools: { exec: { notifyOnExit: false } },
+    }),
+};
+for (const [reason, prevent] of Object.entries(undeliverable)) {
+  void it(`cleans up a result kept for the next start when ${reason}`, async () => {
+    await withResultOwedToNextStart(1, async ({ state, store, logPath }) => {
+      prevent(state);
+      await initializeDurableProcesses();
+      await waitUntil(async () => (await store.list()).length === 0);
+      assert.deepEqual(await store.list(), []);
+      await assert.rejects(fs.access(logPath), { code: "ENOENT" });
+      assert.deepEqual(await readRetiredOutputs(), []);
+    });
+  });
+}
+
+void it("keeps a lost command's notice for the next start when reads stay full through shutdown", async () => {
+  await scenario(
+    async () => {
+      const store = createDurableProcessStore();
+      await store.upsert({
+        kind: "ordinary",
+        id: "lost-command",
+        agentId: "main",
+        sessionKey,
+        scopeKey: sessionKey,
+        unitName: "lost-command",
+        logPath: "lost-command.log",
+        command: "Background exec",
+        startedAt: Date.now(),
+        cleanupMs: 60_000,
+        maxOutputChars: 8_000,
+        notifyOnExit: true,
+      });
+      const suspended = tryBeginGatewaySuspendAdmission(() => {});
+      assert.ok(suspended?.commit());
+      const reads = fillSessionReadQueue();
+      try {
+        await initializeDurableProcesses();
+        await delay(500);
+        await settleExecCompletionSaves(250);
+        // The last refused lookup takes two seconds.
+        await delay(2_500);
+        await disposeDurableProcesses();
+        assert.equal((await store.list())[0]?.id, "lost-command");
+        resetProcessRegistryForTests();
+        await reads.release();
+        await initializeDurableProcesses();
+        await waitUntil(async () => (await readRetiredOutputs())[0] !== undefined);
+        const notices = await readRetiredOutputs();
+        assert.equal(notices.length, 1, "the lost command must be reported once");
+        assert.match(notices[0]!, /outcome is unknown/);
+        assert.deepEqual(await store.list(), []);
+        await disposeDurableProcesses();
+        resetProcessRegistryForTests();
+        await initializeDurableProcesses();
+        await delay(1_000);
+        assert.deepEqual(await readRetiredOutputs(), notices);
+      } finally {
+        await reads.release();
+        suspended!.release("fixture complete");
+      }
+    },
+    { ordinaryExec: true },
+  );
+});
+
+for (const [room, expected] of [
+  ["never has room", /so its outcome is unknown/],
+  ["has room for one write", /result 42/],
+  ["has room for every write", /result 42/],
+  ["saved it but kept its record", /result 42/],
+  // The next start cannot match these two records to a result, so it also reports them as unknown.
+  ["saved it under the random id of an older version", /result 42/],
+  ["kept the record of an earlier command with its id", /result 42/],
+] as const) {
+  void it(`reports an ordinary command when the writer queue is full at shutdown and ${room}`, async () => {
+    await scenario(
+      async (state) => {
+        const store = createDurableProcessStore();
+        const release = path.join(state.workspaceDir, "release");
+        const reports = async () =>
+          (await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId })).items;
+        await initializeDurableProcesses();
+        const tool = createExecTool({
+          host: "gateway",
+          security: "full",
+          ask: "off",
+          bypassHostApprovalFloors: true,
+          agentId: "main",
+          sessionKey,
+          sessionId,
+          scopeKey: sessionKey,
+          cwd: state.workspaceDir,
+          notifyOnExit: true,
+        });
+        const command = `while [ ! -f '${release}' ]; do sleep 0.05; done; echo "result $((6 * 7))"`;
+        const launched = await tool.execute("ordinary-launch", { command, yieldMs: 10 });
+        assert.ok(launched.details?.status === "running", JSON.stringify(launched));
+        const session = getSession(launched.details.sessionId!)!;
+        await waitUntil(async () => (await store.list()).length === 1);
+        const [record] = await store.list();
+        assert.ok(record);
+        const suspended = tryBeginGatewaySuspendAdmission(() => {});
+        assert.ok(suspended?.commit());
+        const { storePath } = session.notifySessionTarget!;
+        const full = room.startsWith("never") || room.includes("older version");
+        const reported = room.includes("older version") || room.includes("earlier command") ? 2 : 1;
+        const writer = fillWriterQueue();
+        let refilled: ReturnType<typeof fillWriterQueue> | undefined;
+        try {
+          await fs.writeFile(release, "");
+          await waitUntil(async () => session.exited);
+          await delay(100);
+          const settled = settleExecCompletionSaves(full ? 250 : 2_000);
+          if (!full) {
+            writer.release();
+          }
+          if (room === "has room for one write") {
+            // Whichever write comes first takes the room.
+            for (let wrote = false; !wrote; await delay(2)) {
+              wrote = (await reports()).length > 0 || (await store.list()).length === 0;
+            }
+            refilled = fillWriterQueue();
+            assert.equal((await reports()).length, 1, "the result must be saved first");
+          }
+          await settled;
+          if (full) {
+            // An attempt already under way must be refused before the writer gets room.
+            await settleExecCompletionSaves(5_000);
+          }
+          await disposeDurableProcesses();
+          writer.release();
+          refilled?.release();
+          if (room === "saved it but kept its record") {
+            await store.upsert(record);
+          }
+          if (room.includes("earlier command")) {
+            await store.upsert({ ...record, startedAt: record.startedAt - 60_000 });
+          }
+          if (room.includes("older version")) {
+            await owe({
+              id: `exec:${randomUUID()}`,
+              to: chatRef({ agentId: "main", sessionKey, storePath: storePath! }),
+              kind: "exec",
+              text: "Exec completed (older, code 0) :: result 42",
+            });
+          }
+          resetProcessRegistryForTests();
+          await initializeDurableProcesses();
+          await waitUntil(
+            async () => (await store.list()).length === 0 && (await reports()).length >= reported,
+          );
+          await disposeDurableProcesses();
+          const found = await reports();
+          assert.equal(found.length, reported, "wrong number of reports");
+          const texts = (await readRetiredOutputs()).map(
+            (text, index) => text ?? JSON.stringify(found[index]!.message),
+          );
+          assert.equal(texts.filter((text) => expected.test(text)).length, 1);
+          assert.equal(
+            texts.filter((text) => text.includes("outcome is unknown")).length,
+            reported === 2 || room === "never has room" ? 1 : 0,
+          );
+          assert.deepEqual(await store.list(), []);
+        } finally {
+          writer.release();
+          refilled?.release();
+          suspended!.release("fixture complete");
+        }
+      },
+      { ordinaryExec: true },
+    );
+  });
+}
 
 void it("reports each wake-armed ordinary command a restart lost, once, with what happened to it", async () => {
   await scenario(
@@ -955,10 +1327,10 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         assert.match(
           await notice(crashed),
           process.platform === "linux"
-            ? /was stopped when the Gateway restarted unexpectedly/
+            ? /restarted unexpectedly before it recorded .* outcome is unknown/
             : /It may still be running, but its result will not wake this conversation/,
         );
-        assert.match(await notice(stopped), /was stopped when the Gateway shut down/);
+        assert.match(await notice(stopped), /shut down before it recorded .* outcome is unknown/);
         assert.match(await notice(sandboxed), /It may still be running/);
         assert.equal(
           peekSystemEventEntries(sessionKey).filter(

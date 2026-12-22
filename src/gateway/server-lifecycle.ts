@@ -54,6 +54,8 @@ import { prepareTalkConnectionClose } from "./talk/session-registry.js";
 import { withAgentTerminalOpenAdmission } from "./terminal/open-admission.js";
 import { disposeGatewayDelegationCredentials } from "./trusted-proxy-delegation.js";
 
+const EXEC_COMPLETION_SAVE_GRACE_MS = 3_000;
+
 type GatewayRuntimePreparation = Awaited<ReturnType<typeof prepareGatewayKernelState>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
 
@@ -531,6 +533,10 @@ export async function prepareGatewayLifecycle(params: {
     runtime.scheduler.fence();
     runtime.resolvePluginGatewayContext()?.scopeUpgradeCoordinator?.beginClose();
     cronReconciliation.invalidate();
+    // Shutdown cleanup stops the database workers, so finished commands save their results first.
+    await step("exec-completions", () =>
+      shutdownRuntime.settleExecCompletionSaves(EXEC_COMPLETION_SAVE_GRACE_MS),
+    );
     const preparation = await shutdownRuntime.prepareGatewayClose(
       {
         resolveGatewayContext: runtime.resolvePluginGatewayContext,

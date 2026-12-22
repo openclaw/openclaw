@@ -15,11 +15,13 @@ import type {
   GatewayContextResolver,
   GatewayRequestContext,
 } from "../gateway/server-methods/types.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { isSqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import {
   resolveSystemEventQueueKey,
   withSystemEventOwner,
@@ -29,28 +31,37 @@ import {
   SystemEventQueueFullError,
   waitForSystemEventWakeCapacity,
 } from "../infra/system-events.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../plugins/runtime/gateway-request-scope.js";
-import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
+import {
+  getGatewayShutdownCleanupSignal,
+  isGatewayRestartDraining,
+} from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { settlesWithin } from "../shared/settle-within.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import {
   beginNotifyOnExit,
+  isNotifyOnExitWithdrawn,
   getExecYieldResume,
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
   markExitNoticeAdopted,
   markProcessAwaitedByYield,
+  execResultId,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  settleExitWakeRecord,
   settleNotifyOnExit,
   tail,
   type ProcessSession,
@@ -432,6 +443,43 @@ function retryWhenWakeQueueHasRoom(queueKey: string, retry: ParkedResume): () =>
   return () => parked.delete(retry);
 }
 
+// The result is saved, so a full queue only delays its wake. Never give up the row here.
+function wakeWhenQueueHasRoom(
+  owed: Owed,
+  onWake: ((cancel: () => boolean) => void) | undefined,
+  wake: (stored: Owed) => Promise<void>,
+): Promise<void> {
+  const keepOwed = (cause: unknown) =>
+    logWarn(
+      `exec: completion ${owed.id} stays owed (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(cause)}).`,
+    );
+  return new Promise<void>((resolve) => {
+    const unpark = retryWhenWakeQueueHasRoom(
+      resolveSystemEventQueueKey(owed.to.sessionKey, owed.to.agentId),
+      () => {
+        if (isGatewayRestartDraining()) {
+          resolve();
+          return Promise.resolve();
+        }
+        // Wrapped so the admission attempt settles before the wake is delivered.
+        const admitted = retryWhileQueuesAreFull(() => readPendingOwed(owed)).then(
+          (stored) => stored && { delivered: wake(stored) },
+          keepOwed,
+        );
+        resolve(admitted.then((attempt) => attempt?.delivered));
+        return admitted;
+      },
+    );
+    onWake?.(() => {
+      if (!unpark()) {
+        return false;
+      }
+      resolve(settleBeforeShutdown(() => withhold(owed, "user-stop")).catch(keepOwed));
+      return true;
+    });
+  });
+}
+
 export function wakeOwedExec(
   owed: Owed,
   options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
@@ -467,54 +515,30 @@ export function wakeOwedExec(
       error: formatErrorMessage(error),
     };
     if (storedRetries !== undefined && error instanceof SystemEventQueueFullError) {
-      // The result is saved, so a full queue only delays its wake. Never give up the row here.
-      const keepOwed = (cause: unknown) =>
-        logWarn(
-          `exec: completion ${owed.id} stays owed (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(cause)}).`,
-        );
-      return new Promise<void>((resolve) => {
-        const unpark = retryWhenWakeQueueHasRoom(
-          resolveSystemEventQueueKey(owed.to.sessionKey, owed.to.agentId),
-          () => {
-            if (isGatewayRestartDraining()) {
-              resolve();
-              return Promise.resolve();
-            }
-            // Wrapped so the admission attempt settles before the wake is delivered.
-            const admitted = readPendingOwed(owed).then(
-              (stored) =>
-                stored && {
-                  delivered: wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
-                },
-              keepOwed,
-            );
-            resolve(admitted.then((attempt) => attempt?.delivered));
-            return admitted;
-          },
-        );
-        onWake?.(() => {
-          if (!unpark()) {
-            return false;
-          }
-          resolve(withhold(owed, "user-stop").catch(keepOwed));
-          return true;
-        });
-      });
+      return wakeWhenQueueHasRoom(owed, onWake, (stored) =>
+        wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
+      );
     }
     return settleOwedExecWake(owed, failure, wakeAgain);
   }
   onWake?.(receipt.cancel);
-  return receipt.settled.then((outcome) => {
+  return receipt.settled.then(async (outcome) => {
     if (outcome.status === "completed") {
       onCompleted?.();
     } else if (outcome.status === "failed") {
+      const refused =
+        storedRetries !== undefined &&
+        !outcome.executionStarted &&
+        (await receipt.accepted.then((start) => !start.ok && isCapacityRefusal(start.cause)));
       const shared = receipt.retryFolded?.(async (target, bind) => {
         let completed = false;
-        const retry = (stored: Owed) =>
-          wakeOwedExec(stored, { ...options, expectedTarget: target }, bind, 0, () => {
+        const retry = (retriesLeft: typeof storedRetries) => (stored: Owed) =>
+          wakeOwedExec(stored, { ...options, expectedTarget: target }, bind, retriesLeft, () => {
             completed = true;
           });
-        await settleOwedExecWake(owed, outcome, wakeAgain ? retry : undefined);
+        await (refused
+          ? wakeWhenQueueHasRoom(owed, bind, retry(storedRetries))
+          : settleOwedExecWake(owed, outcome, wakeAgain ? retry(0) : undefined));
         return completed;
       });
       if (shared) {
@@ -523,6 +547,11 @@ export function wakeOwedExec(
             onCompleted?.();
           }
         });
+      }
+      if (refused) {
+        return wakeWhenQueueHasRoom(owed, onWake, (stored) =>
+          wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
+        );
       }
     }
     return settleOwedExecWake(owed, outcome, wakeAgain);
@@ -544,22 +573,202 @@ async function settleOwedExecWake(
     );
   }
   try {
-    const stored = isGatewayRestartDraining() ? undefined : await readPendingOwed(owed);
+    const stored = isGatewayRestartDraining()
+      ? undefined
+      : await retryWhileQueuesAreFull(() => readPendingOwed(owed));
     if (!stored) {
       return;
     }
     if (outcome.status === "completed") {
-      await withhold(owed, "failed", "interrupted");
+      await settleBeforeShutdown(() => withhold(owed, "failed", "interrupted"));
     } else if (outcome.status === "failed" && wakeAgain) {
       await wakeAgain(stored);
     } else {
-      await withhold(owed, outcome.status === "cancelled" ? "user-stop" : "failed");
+      await settleBeforeShutdown(() =>
+        withhold(owed, outcome.status === "cancelled" ? "user-stop" : "failed"),
+      );
     }
   } catch (error) {
     logWarn(
       `exec: completion ${owed.id} stays owed (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(error)}).`,
     );
   }
+}
+
+function isCapacityRefusal(error: unknown): boolean {
+  return (
+    (error instanceof WorkerTaskError && error.code === "overloaded") ||
+    isSqliteWorkerError(error, "overloaded") ||
+    (error instanceof Error && error.cause !== undefined && isCapacityRefusal(error.cause))
+  );
+}
+
+async function retryWhile<T>(
+  run: () => Promise<T>,
+  options: {
+    shouldRetry: (error: unknown) => boolean;
+    wait: (ms: number, refusal: unknown) => Promise<void>;
+  },
+): Promise<T> {
+  for (let delayMs = 1_000; ; delayMs = Math.min(delayMs * 2, 5_000)) {
+    try {
+      return await run();
+    } catch (error) {
+      if (!options.shouldRetry(error)) {
+        throw error;
+      }
+      await options.wait(delayMs, error);
+    }
+  }
+}
+
+/** Aborts when the result is read or its request stops, so nothing waits for a full queue in vain. */
+export function watchNotifyOnExitWithdrawal(
+  session: ProcessSession,
+  onWithdrawn?: () => void,
+): AbortSignal {
+  const withdrawn = new AbortController();
+  recordNotifyOnExitRemoval(session, () => {
+    withdrawn.abort();
+    onWithdrawn?.();
+    return true;
+  });
+  return withdrawn.signal;
+}
+
+// A full queue refuses work before it starts, so asking again is safe. Shutdown ends the wait
+// after one last attempt. A withdrawal only ends the wait: `run` decides what to do then.
+function retryWhileQueuesAreFull<T>(run: () => Promise<T>, withdrawn?: AbortSignal): Promise<T> {
+  const signal = getGatewayShutdownCleanupSignal();
+  let last = false;
+  return retryWhile(
+    () => {
+      last = signal.aborted;
+      return run();
+    },
+    {
+      shouldRetry: (error) => !last && isCapacityRefusal(error),
+      wait: (ms) =>
+        sleepWithAbort(ms, withdrawn ? AbortSignal.any([signal, withdrawn]) : signal, {
+          ref: false,
+        }).catch(() => {}),
+    },
+  );
+}
+
+// Another writer's refused open can close the shared connection. The next attempt opens a new one.
+function isTemporarySaveFailure(error: unknown): boolean {
+  return isCapacityRefusal(error) || error instanceof AgentDatabaseExecutionAdmissionClosedError;
+}
+
+/** True when a full queue or the shutdown ended a lookup or save, so it can still succeed later. */
+export function isUnfinishedLookup(error: unknown): boolean {
+  return isTemporarySaveFailure(error) || getGatewayShutdownCleanupSignal().aborted;
+}
+
+const CLOSING_SAVE_RETRY_MS = 250;
+const resultWrites = new Map<Promise<unknown>, AbortController>();
+let closing = new AbortController();
+const closingRetries = new Set<() => void>();
+let closingRound: NodeJS.Timeout | undefined;
+let lastClosingRoundAt = 0;
+
+// One refused write tries again per round, so a backlog does not multiply the attempts. Each round
+// asks another one, so a write that cannot succeed does not hold up the rest.
+function waitForClosingRound(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const tryAgain = () => {
+      signal.removeEventListener("abort", tryAgain);
+      closingRetries.delete(tryAgain);
+      resolve();
+    };
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    closingRetries.add(tryAgain);
+    signal.addEventListener("abort", tryAgain);
+    scheduleClosingRound();
+  });
+}
+
+function scheduleClosingRound(): void {
+  if (closingRound || closingRetries.size === 0) {
+    return;
+  }
+  closingRound = setTimeout(
+    () => {
+      closingRound = undefined;
+      lastClosingRoundAt = Date.now();
+      closingRetries.values().next().value?.();
+      scheduleClosingRound();
+    },
+    Math.max(0, lastClosingRoundAt + CLOSING_SAVE_RETRY_MS - Date.now()),
+  );
+}
+
+/** Shutdown calls this first, because the database workers stop as soon as its cleanup begins. */
+export async function settleExecCompletionSaves(timeoutMs: number): Promise<void> {
+  if (resultWrites.size === 0) {
+    return;
+  }
+  const drain = async () => {
+    while (resultWrites.size > 0) {
+      await Promise.allSettled(resultWrites.keys());
+    }
+  };
+  closing.abort();
+  try {
+    if (!(await settlesWithin(drain(), timeoutMs))) {
+      logWarn(`exec: ${resultWrites.size} completion update(s) were still unsaved at shutdown.`);
+      for (const stop of resultWrites.values()) {
+        stop.abort();
+      }
+    }
+  } finally {
+    closing = new AbortController();
+  }
+}
+
+/** Retries a write that a full queue refused. Shutdown waits for it, up to its own limit. */
+export function settleBeforeShutdown<T>(
+  run: () => Promise<T>,
+  withdrawn?: AbortSignal,
+): Promise<T> {
+  const shutdown = getGatewayShutdownCleanupSignal();
+  const stop = new AbortController();
+  const write = retryWhile(
+    async () => {
+      const result = await run();
+      if (closing.signal.aborted) {
+        // There is room again, so the others need not wait for their round.
+        closingRetries.forEach((tryAgain) => tryAgain());
+      }
+      return result;
+    },
+    {
+      shouldRetry: (error) =>
+        !stop.signal.aborted && !shutdown.aborted && isTemporarySaveFailure(error),
+      wait: async (ms, refusal) => {
+        const ended = AbortSignal.any(withdrawn ? [stop.signal, withdrawn] : [stop.signal]);
+        if (!closing.signal.aborted) {
+          await sleepWithAbort(ms, AbortSignal.any([closing.signal, shutdown, ended]), {
+            ref: false,
+          }).catch(() => {});
+        }
+        if (closing.signal.aborted) {
+          await waitForClosingRound(ended);
+        }
+        if (stop.signal.aborted) {
+          throw refusal;
+        }
+      },
+    },
+  );
+  resultWrites.set(write, stop);
+  const settled = () => resultWrites.delete(write);
+  write.then(settled, settled);
+  return write;
 }
 
 async function notifyOnExit(
@@ -602,7 +811,7 @@ async function notifyOnExit(
           reason: "no-source",
         } as const);
       const owed: Owed = {
-        id: `exec:${processSessionInstanceId(session)}`,
+        id: execResultId(session),
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
         kind: "exec",
         text: eventText,
@@ -610,15 +819,48 @@ async function notifyOnExit(
       };
       await runOutsideAsyncWorkScope(() =>
         runWithoutSessionActorStorage(async () => {
-          const stored = await owe(owed).then(
+          let withdrawn = watchNotifyOnExitWithdrawal(session);
+          // Nothing is delivered until this settles, so a late save cannot repeat a delivery.
+          const stored = await settleBeforeShutdown(async () => {
+            if (!isNotifyOnExitWithdrawn(session)) {
+              await owe(owed);
+              // Within the save, so that shutdown also waits for this deletion.
+              settleExitWakeRecord(session);
+            }
+          }, withdrawn).then(
             () => true,
             (error: unknown) => {
+              if (isUnfinishedLookup(error)) {
+                // Its record stays, so the next start delivers a restored service's result and
+                // reports an ordinary command's outcome as unknown.
+                session.notifyOnNextStart = true;
+                return false;
+              }
               logWarn(
                 `exec: completion ${session.id} was not stored (${sessionKind(eventSessionKey)} session; ${formatErrorMessage(error)}); delivering it without restart recovery.`,
               );
               return false;
             },
           );
+          if (stored) {
+            // The next start would repeat a result that is read before its wake is queued.
+            withdrawn = watchNotifyOnExitWithdrawal(session, () => {
+              settleBeforeShutdown(() => withhold(owed, "user-stop")).catch((error: unknown) =>
+                logWarn(
+                  `exec: completion ${owed.id} stays owed (${sessionKind(eventSessionKey)} session; ${formatErrorMessage(error)}).`,
+                ),
+              );
+            });
+          }
+          if (isNotifyOnExitWithdrawn(session)) {
+            session.notifyOnNextStart = undefined;
+            settleNotifyOnExit(session);
+            return;
+          }
+          if (session.notifyOnNextStart) {
+            settleNotifyOnExit(session);
+            return;
+          }
           if (
             stored &&
             session.operatorSource &&
@@ -630,19 +872,37 @@ async function notifyOnExit(
           let admitted: { target: SessionEventTarget; release: () => void } | undefined;
           if (session.operatorSource) {
             try {
-              admitted = await captureOwedRequesterTarget(
-                owed.to,
-                session.operatorSource,
-                resolveGatewayContext(),
-                () => target.assertCurrent?.(),
+              admitted = await retryWhileQueuesAreFull(
+                async () =>
+                  isNotifyOnExitWithdrawn(session)
+                    ? undefined
+                    : await captureOwedRequesterTarget(
+                        owed.to,
+                        session.operatorSource,
+                        resolveGatewayContext(),
+                        () => target.assertCurrent?.(),
+                      ),
+                withdrawn,
               );
             } catch (error) {
               if (!stored) {
                 throw error;
               }
+              // The next start delivers a saved result, so shutdown must not withhold it.
+              if (isGatewayRestartDraining() || isCapacityRefusal(error)) {
+                logWarn(
+                  `exec: completion ${owed.id} stays owed (${sessionKind(eventSessionKey)} session; ${formatErrorMessage(error)}).`,
+                );
+                return;
+              }
               await withhold(owed, resolvePendingInputEndCause(undefined, error) ?? "failed");
               return;
             }
+          }
+          if (isNotifyOnExitWithdrawn(session)) {
+            admitted?.release();
+            settleNotifyOnExit(session);
+            return;
           }
           const release =
             admitted?.release ??

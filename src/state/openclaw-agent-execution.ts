@@ -8,6 +8,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { assertAgentSessionWriteAdmission } from "../sessions/session-agent-work-admission.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import * as creationClaims from "./agent-creation-claim.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "./agent-database-admission-error.js";
 import {
   captureAgentDatabaseAdmission,
   isAgentDatabaseStartupReadReady,
@@ -208,7 +209,9 @@ export async function captureOpenClawAgentDatabaseExecutionAsync(
     creationClaim?.assertCurrent();
     cleanup?.assertCurrentHost();
     if (retired || (previous && executions.get(pathname) !== previous)) {
-      throw new Error("Agent database execution owner retired during capture");
+      throw new AgentDatabaseExecutionAdmissionClosedError(
+        "Agent database execution owner retired during capture",
+      );
     }
     if (
       published &&

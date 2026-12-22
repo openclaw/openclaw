@@ -4,7 +4,16 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import { markProcessAwaitedByYield, type ProcessSession } from "./bash-process-registry.js";
+import {
+  isNotifyOnExitWithdrawn,
+  markProcessAwaitedByYield,
+  type ProcessSession,
+} from "./bash-process-registry.js";
+import {
+  isUnfinishedLookup,
+  settleBeforeShutdown,
+  watchNotifyOnExitWithdrawal,
+} from "./bash-tools.exec-notify.js";
 import {
   isSubagentEnvelopeSession,
   isVisibleSpawnedSession,
@@ -27,13 +36,16 @@ export async function prepareAdoptedDurableProcessNotification(
     session.notifyOnExit = false;
     return;
   }
-  const assertNotificationsEnabled = () => {
+  const areNotificationsEnabled = () => {
     const cfg = getRuntimeConfigSnapshot();
-    if (
-      !cfg ||
+    return (
+      cfg !== null &&
       (resolveAgentConfig(cfg, agentId)?.tools?.exec?.notifyOnExit ??
-        cfg.tools?.exec?.notifyOnExit) === false
-    ) {
+        cfg.tools?.exec?.notifyOnExit) !== false
+    );
+  };
+  const assertNotificationsEnabled = () => {
+    if (!areNotificationsEnabled()) {
       throw new Error("Automatic exec completion notifications are disabled");
     }
   };
@@ -42,15 +54,31 @@ export async function prepareAdoptedDurableProcessNotification(
     if (session.exited) {
       await waitForAgentDatabasePreparation(agentId);
     }
-    const target = await withoutGatewayToolCallerIdentity(() =>
-      captureSessionEventTargetForHost(agentId, sessionKey, {
-        assertCurrent: assertNotificationsEnabled,
-      }),
-    );
-    const entry = await readSessionEntryReadOnlyInWorker(
-      { agentId, sessionKey, storePath: target.storePath },
-      assertNotificationsEnabled,
-    );
+    const readChat = async () => {
+      const target = await withoutGatewayToolCallerIdentity(() =>
+        captureSessionEventTargetForHost(agentId, sessionKey, {
+          assertCurrent: assertNotificationsEnabled,
+        }),
+      );
+      const entry = await readSessionEntryReadOnlyInWorker(
+        { agentId, sessionKey, storePath: target.storePath },
+        assertNotificationsEnabled,
+      );
+      return { target, entry };
+    };
+    const readChatOfEndedCommand = () => {
+      const withdrawn = watchNotifyOnExitWithdrawal(session);
+      return settleBeforeShutdown(() => {
+        withdrawn.throwIfAborted();
+        return readChat();
+      }, withdrawn).finally(() => {
+        session.notifyOnExitRemoval = undefined;
+      });
+    };
+    // Startup must not wait for a full queue: a running command looks its chat up again at exit.
+    const { target, entry } = await (session.exited || session.finalizing
+      ? readChatOfEndedCommand()
+      : readChat());
     if (!entry || entry.archivedAt !== undefined || entry.incognito) {
       session.notifyOnExit = false;
       return;
@@ -72,7 +100,15 @@ export async function prepareAdoptedDurableProcessNotification(
       }
     }
     session.notifySessionTarget = target;
-  } catch {
+  } catch (error) {
     session.notifyOnExit = false;
+    if (
+      (session.exited || session.finalizing) &&
+      isUnfinishedLookup(error) &&
+      !isNotifyOnExitWithdrawn(session) &&
+      areNotificationsEnabled()
+    ) {
+      session.notifyOnNextStart = true;
+    }
   }
 }

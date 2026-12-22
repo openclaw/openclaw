@@ -35,7 +35,7 @@ import {
   deleteSession,
   getFinishedSession,
   getSession,
-  processSessionInstanceId,
+  execResultId,
 } from "./bash-process-registry.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { fullGatewayExec, runningSession } from "./bash-tools.lifecycle.test-support.js";
@@ -165,7 +165,7 @@ async function startWatcher(owner: Invocation, label: string, timeoutSeconds = 3
   await waitForOutput(owner, sessionId, "READY");
   return {
     sessionId,
-    contextKey: `exec:${processSessionInstanceId(expectDefined(getSession(sessionId), "running process"))}`,
+    contextKey: execResultId(expectDefined(getSession(sessionId), "running process")),
     grant: await fs.readFile(grantPath, "utf8"),
     request: async (observer: Invocation, marker: string) => {
       await fs.writeFile(controlPath, marker);

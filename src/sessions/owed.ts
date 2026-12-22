@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import {
+  readSessionEntriesFromStoreInWorker,
+  readSessionEntryReadOnlyInWorker,
+} from "../config/sessions/session-entry-read-runtime.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
@@ -23,14 +26,23 @@ export type Owed = {
   originFacts?: OwedOriginFacts;
 };
 
-async function openOwed(item: Owed) {
-  const entry = await readSessionEntryReadOnlyInWorker({ ...item.to });
+async function openOwed(item: Pick<Owed, "id" | "to">) {
+  // Finished work must reach storage even when bulk reads fill the queue.
+  const { entries } = await readSessionEntriesFromStoreInWorker({
+    ...item.to,
+    sessionKeys: [item.to.sessionKey],
+    projection: "full",
+    pointRead: true,
+  });
+  const entry = entries[0]?.entry;
   if (!entry) {
     return undefined;
   }
   const store = await preparePendingInputStore(
     { ...item.to, sessionId: entry.sessionId },
     () => {},
+    undefined,
+    true,
   );
   try {
     const identity = {
@@ -117,6 +129,12 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
   } finally {
     await store.release();
   }
+}
+
+export async function isOwedRecorded(item: Pick<Owed, "id" | "to">): Promise<boolean> {
+  const opened = await openOwed(item);
+  await opened?.store.release();
+  return Boolean(opened?.snapshot.existing || opened?.snapshot.committed);
 }
 
 export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {

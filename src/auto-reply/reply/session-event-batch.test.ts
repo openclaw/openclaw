@@ -9,6 +9,7 @@ import {
   peekSystemEvents,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -438,6 +439,37 @@ test.each([
     }
   },
 );
+
+test("keeps the ordinary retry of a shared turn that a full queue refused", async () => {
+  prepareBatch();
+  const second = { ...item, id: "exec:second", text: "second result" };
+  const combined = { ...item, text: `${item.text}\n${second.text}` };
+  using fold = vi.spyOn(owedStore, "fold").mockResolvedValue(undefined);
+  using read = vi
+    .spyOn(owedStore, "readPendingOwed")
+    .mockImplementation(async (entry) =>
+      entry.id === item.id && mocks.enqueue.mock.calls.length < 3 ? combined : undefined,
+    );
+  using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
+  mocks.enqueue
+    .mockImplementationOnce(() => {
+      throw new WorkerTaskError("queue is full", "overloaded");
+    })
+    .mockImplementationOnce(() => {
+      throw new Error("refused before admission");
+    });
+  const completed = vi.fn();
+  const wakes = [item, second].map((entry) =>
+    wakeOwedExec(entry, { expectedTarget: target }, undefined, 1, () => completed(entry.id)),
+  );
+  await vi.advanceTimersByTimeAsync(10_000);
+  await Promise.all(wakes);
+  expect(fold).toHaveBeenCalledTimes(1);
+  expect(mocks.enqueue.mock.calls.map(([text]) => text)).toEqual(Array(3).fill(combined.text));
+  expect(read).toHaveBeenCalled();
+  expect(withheld).not.toHaveBeenCalled();
+  expect(completed.mock.calls).toEqual([[item.id], [second.id]]);
+});
 
 test.each([false, true])(
   "protects a shared turn with no retries left, removeBeforeHandoff=%s",

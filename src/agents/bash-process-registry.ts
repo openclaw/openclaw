@@ -108,6 +108,8 @@ export interface ProcessSession {
   exitNotified?: boolean;
   terminalPollObserved?: boolean;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
+  /** Its chat lookup or save did not finish in time, so the next start delivers the result. */
+  notifyOnNextStart?: true;
   child?: ChildProcessWithoutNullStreams;
   processActivity?: ProcessRunActivity;
   stdin?: ManagedRunStdin;
@@ -205,6 +207,11 @@ let exitWakeRecorder: ExitWakeRecorder | undefined;
 
 export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
   exitWakeRecorder = recorder;
+}
+
+/** Call once the result is saved, delivered or withdrawn: the next start then has nothing to report. */
+export function settleExitWakeRecord(session: ProcessSession): void {
+  exitWakeRecorder?.exited(session);
 }
 
 function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
@@ -478,6 +485,17 @@ export function processSessionInstanceId(session: ProcessSession): string {
   return id;
 }
 
+/** The next start must recognize an ordinary command's saved result from its record alone. */
+export function ordinaryExecResultId(process: Pick<ProcessSession, "id" | "startedAt">): string {
+  return `exec:${process.id}:${process.startedAt}`;
+}
+
+export function execResultId(session: ProcessSession): string {
+  return session.durable
+    ? `exec:${processSessionInstanceId(session)}`
+    : ordinaryExecResultId(session);
+}
+
 export function getSession(id: string) {
   return runningSessions.get(id);
 }
@@ -697,7 +715,6 @@ export function markExited(
   if (session.backgrounded) {
     queueProcessChange(session);
   }
-  exitWakeRecorder?.exited(session);
   if (!session.finalizing) {
     settleExecSessionFinalization(session);
   }
@@ -737,15 +754,20 @@ export function markBackgrounded(session: ProcessSession) {
   }
 }
 
+/** The agent already read the result, or the user stopped the request that wanted it. */
+export function isNotifyOnExitWithdrawn(session: ProcessSession): boolean {
+  return (
+    session.terminalPollObserved === true ||
+    session.requestCancelled === true ||
+    session.resumesYieldedRun === false
+  );
+}
+
 export function recordNotifyOnExitRemoval(
   session: ProcessSession,
   remove: NotifyOnExitRemoval,
 ): void {
-  if (
-    session.terminalPollObserved ||
-    session.requestCancelled ||
-    session.resumesYieldedRun === false
-  ) {
+  if (isNotifyOnExitWithdrawn(session)) {
     remove();
     return;
   }

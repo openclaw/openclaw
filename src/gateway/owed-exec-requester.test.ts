@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { nextEventLoopTurn } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { prepareAdoptedDurableProcessNotification } from "../agents/bash-process-durable-notify.js";
-import { addSession } from "../agents/bash-process-registry.js";
+import { acknowledgeNotifyOnExitFrom, addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
@@ -34,6 +35,7 @@ import * as bootLifecycle from "../infra/gateway-boot-lifecycle.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { consumeSelectedSystemEventEntries } from "../infra/system-events.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe, withhold } from "../sessions/owed.js";
@@ -45,6 +47,7 @@ import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { fillSessionReadQueue } from "./full-queues.test-support.js";
 import { decideChannelOwnerPrincipal, readCommandSenderAdmission } from "./operator-admission.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
@@ -103,6 +106,10 @@ async function exitAfterRestart(
   exec: RecoveryFixture,
   operatorSource?: QueuedOperatorRecoverySource,
   startedByRunId?: string,
+  whileNotifying?: (
+    process: ReturnType<typeof createProcessSessionFixture>,
+    notified: Promise<unknown>,
+  ) => Promise<void>,
 ) {
   const process = createProcessSessionFixture({ id: randomUUID(), backgrounded: true });
   Object.assign(process, {
@@ -120,9 +127,11 @@ async function exitAfterRestart(
   using enqueue = vi
     .spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost")
     .mockReturnValue({ cancel: () => false, settled: new Promise(() => {}) } as never);
-  await withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, () =>
+  const notified = withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, () =>
     execNotify.maybeNotifyOnExit(process, "completed", false),
   );
+  await whileNotifying?.(process, notified);
+  await notified;
   return enqueue.mock.calls.map(([, options]) => woken(options.expectedTarget));
 }
 
@@ -378,6 +387,43 @@ describe("restored process exit after a restart", () => {
     }),
   );
 
+  it("never repeats a result that was read while a full queue refused its requester check", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      setRuntimeConfigSnapshot({});
+      const requester = ensureProfileForEmail("exec-requester@example.test");
+      const exec = await recoveryFixture(stateDir, requester.id, {
+        device: pairedOperator(),
+        scopes: ["operator.admin"],
+      });
+      const source = captureQueuedOperatorRecoverySource(exec.sourceAuthority);
+      using wake = vi.spyOn(execNotify, "wakeOwedExec").mockResolvedValue();
+      const wakes = await exitAfterRestart(exec, source, undefined, async (process, notified) => {
+        // Only the requester check is refused: the save itself has a priority read.
+        const reads = fillSessionReadQueue();
+        try {
+          await delay(1_000);
+          acknowledgeNotifyOnExitFrom(process, exec.target);
+          // A reset waits for this, so it must not wait for the queue to drain.
+          await expect(Promise.race([notified.then(() => "ended"), delay(5_000)])).resolves.toBe(
+            "ended",
+          );
+          await execNotify.settleExecCompletionSaves(3_000);
+        } finally {
+          await reads.release();
+        }
+      });
+      expect(wakes).toEqual([]);
+      const { items } = await pendingInputs.listSessionPendingInputs(exec.target);
+      expect(items.map(({ state, endCause }) => ({ state, endCause }))).toEqual([
+        { state: "cancelled", endCause: "user-stop" },
+      ]);
+      await continueSessionQueuedInputs(exec.context, exec.target, {
+        signal: new AbortController().signal,
+        assertCurrent() {},
+      });
+      expect(wake).not.toHaveBeenCalled();
+    }));
+
   it("keeps the result visible with its cause when the requester lost session write", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       setRuntimeConfigSnapshot({});
@@ -507,6 +553,40 @@ describe("configured channel owner's saved work after a restart", () => {
           ["exec:last", expectedOwner],
         ],
       );
+    }));
+
+  it("delivers every saved exit in order after a full queue refuses to read them", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      const ids = ["exec:first", "exec:second", "exec:last"];
+      for (const id of ids) {
+        await oweExec(id, source);
+      }
+      const full = new WorkerTaskError("worker task capacity reached", "overloaded");
+      const held = Promise.withResolvers<void>();
+      using wake = vi
+        .spyOn(execNotify, "wakeOwedExec")
+        .mockResolvedValue()
+        .mockReturnValueOnce(held.promise);
+      const work = trackReplay();
+      using read = vi.spyOn(pendingInputs, "readSessionQueuedInputPage");
+      read.mockRejectedValueOnce(full);
+      const refusedPage = await continueSessionQueuedInputs(exec.context, exec.target, work);
+      expect(refusedPage).toMatchObject({ error: full, retryScriptWake: true });
+      expect(wake).not.toHaveBeenCalled();
+      try {
+        await refusedPage?.resume();
+        expect(wake).toHaveBeenCalledTimes(1);
+        // The waiting result's own read is tried twice before recovery hands it back.
+        read.mockRejectedValueOnce(full).mockRejectedValueOnce(full);
+      } finally {
+        held.resolve();
+      }
+      const refusedResult = await work.settle();
+      expect(refusedResult).toMatchObject({ error: full, retryScriptWake: true });
+      await refusedResult?.resume();
+      expect(await work.settle()).toBeUndefined();
+      expect(wake.mock.calls.map(([owed]) => owed.id)).toEqual(ids);
     }));
 
   async function prepareSavedInputs(stateDir: string, inputs: string[]) {
