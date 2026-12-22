@@ -28,6 +28,10 @@ actor VoiceWakeRuntime {
         self.forward = forward
     }
 
+    deinit {
+        self.inputRecoveryTask?.cancel()
+    }
+
     private let logger = Logger(subsystem: "ai.openclaw", category: "voicewake.runtime")
 
     private let capture = SpeechCaptureResources(mode: .voiceWake)
@@ -50,6 +54,7 @@ actor VoiceWakeRuntime {
     private var activeTriggerEndTime: TimeInterval?
     private var activeTriggerWord: String?
     private var scheduledRestartTask: Task<Void, Never>?
+    private var inputRecoveryTask: Task<Void, Never>?
     private var lastTranscript: String?
     private var lastTranscriptAt: Date?
     private var pauseCheckTask: Task<Void, Never>?
@@ -173,8 +178,20 @@ actor VoiceWakeRuntime {
                 self.finishDiagnostic(.failed(error.localizedDescription))
             } else {
                 self.stop()
+                if error is SpeechCaptureResources.InputUnavailable {
+                    self.inputRecoveryTask = Task { [weak self] in
+                        await AudioInputDeviceObserver.waitForUsableDefaultInputDevice()
+                        await self?.resumeWhenInputReturns()
+                    }
+                }
             }
         }
+    }
+
+    private func resumeWhenInputReturns() async {
+        guard !Task.isCancelled, let state = await self.state(), !Task.isCancelled else { return }
+        self.inputRecoveryTask = nil
+        await self.refresh(state: state)
     }
 
     func startDiagnostic(
@@ -296,6 +313,7 @@ actor VoiceWakeRuntime {
 
     private func stop(dismissOverlay: Bool = true) {
         SimpleTaskSupport.stop(task: &self.scheduledRestartTask)
+        SimpleTaskSupport.stop(task: &self.inputRecoveryTask)
         SimpleTaskSupport.stop(task: &self.captureTask)
         self.capturedTranscript = ""
         self.captureStartedAt = nil
