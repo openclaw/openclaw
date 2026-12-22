@@ -105,22 +105,41 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(result.allowlistSatisfied).toBe(allowed);
   });
 
-  it("keeps a home-relative interpreter visible only for inspection", async () => {
-    const result = await evaluate("~/bin/python3 -c pass", { allowlist: [{ pattern: "*" }] });
-    expect(result.allowlistSatisfied).toBe(false);
-    expect(detectInlineEvalInSegments(result.segments)).toMatchObject({
-      normalizedExecutable: "python3",
-      flag: "-c",
-    });
-  });
+  it.each(["~", "~+", "~-"])(
+    "keeps an interpreter below %s visible for inspection",
+    async (prefix) => {
+      const result = await evaluate(prefix + "/bin/python3 -c pass", {
+        allowlist: [{ pattern: "*" }],
+      });
+      expect(result.allowlistSatisfied).toBe(false);
+      expect(detectInlineEvalInSegments(result.segments)).toMatchObject({
+        normalizedExecutable: "python3",
+        flag: "-c",
+      });
+    },
+  );
 
   it("requires a stable script or forwarded executable even for path-only rules", async () => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "job[12]");
     makeExecutable(cwd, "job1");
     const stable = makeExecutable(cwd, "stable");
-    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern }, { pattern: stable }] };
+    const script = makeExecutable(cwd, "job[12].ps1");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern }, { pattern: stable }, { pattern: script }, { pattern: cwd + "/$" }],
+    };
     for (const [command, allowed] of [
+      ['env ./"job"[12]', false],
+      ['env ./"job[12]"', true],
+      ["env ./stable *.txt", true],
+      ['pwsh -NoProfile -File ./"job"[12].ps1', false],
+      ['pwsh -NoProfile -File ./"job[12].ps1"', true],
+      ['pwsh -NoProfile -File ./"job[12].ps1 "', false],
+      ["sh ' -e' $", false],
+      ["bash -o erre* -c true", false],
+      ["bash -o errexit -c true", true],
       ['sh ./"job"[12]', false],
       ['sh ./"job[12]"', true],
       ["bash -o * ./stable", false],

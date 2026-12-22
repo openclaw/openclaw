@@ -288,7 +288,7 @@ function argvFromCommand(
     }
     const value = shellWordValue(nameNode, state.shell);
     uncertain = value.uncertain === true;
-    expandingExecutable = value.kind === "pattern" && nameNode.text.startsWith("~/");
+    expandingExecutable = value.kind === "pattern" && nameNode.text.startsWith("~");
     if (value.kind !== "literal" && !expandingExecutable) {
       return null;
     }
@@ -1058,6 +1058,12 @@ function recordCommandRisks(
   const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
   const shellArgv = exec?.argv ?? invocation;
   const shellWrapper = extractShellWrapperCommand(shellArgv);
+  if (shellWrapper.isWrapper && dynamicArguments[0]) {
+    step.firstExpansion = Math.min(
+      step.firstExpansion ?? Infinity,
+      parsed.arguments.indexOf(dynamicArguments[0]) + 1,
+    );
+  }
   const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
   let wrapperPayload: WrapperPayload | null = null;
   if (shellWrapper.isWrapper && shellWrapperPayload) {

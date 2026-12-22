@@ -320,7 +320,26 @@ describe("hardenApprovedExecutionPaths", () => {
     async () => {
       const cwd = createFixtureDir("shell-options-");
       expect((await shellPlan("bash -o * -c true", cwd)).ok).toBe(false);
+      const dynamic = await buildSystemRunApprovalPlan({
+        command: ["/bin/bash", "-c", 'bash -o "$@" -c true', "run", "errexit", "./job"],
+        cwd,
+      });
+      expect(dynamic.ok).toBe(false);
       expect((await shellPlan("bash -o errexit -c true", cwd)).ok).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "selects the filename before interpreting option-like arguments",
+    async () => {
+      const cwd = createFixtureDir("literal-script-");
+      writeFiles(cwd, [
+        [" -e", "true\n"],
+        ["$", "true\n"],
+      ]);
+      const prepared = await buildSystemRunApprovalPlan({ command: ["/bin/sh", " -e", "$"], cwd });
+      requireSuccess(prepared);
+      expect(prepared.plan.mutableFileOperand?.path).toBe(path.join(fs.realpathSync(cwd), " -e"));
     },
   );
 

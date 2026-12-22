@@ -249,7 +249,9 @@ describe("resolveSystemRunExecArgv", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([["-lc"], ["-lc", "--"]])(
+  it
+    .skipIf(process.platform === "win32")
+    .each([["-lc"], ["-lc", "--"], ["-lc", "-x"], ["-lc", "-o", "errexit", "--"]])(
     "inspects direct login argv without granting its payload",
     async (...flags) => {
       const argv = ["/bin/bash", ...flags, "python3 -c pass"];

@@ -9,9 +9,9 @@ function nestedCommandSubstitution(inner: string, depth: number): string {
 }
 
 describe("exec control command guard", () => {
-  it("inspects control commands with a home-relative executable", async () => {
+  it.each(["~", "~+", "~-"])("inspects control commands below %s", async (prefix) => {
     await expect(
-      detectUnsafeExecControlShellCommand("~/.local/bin/openclaw channels login"),
+      detectUnsafeExecControlShellCommand(prefix + "/.local/bin/openclaw channels login"),
     ).resolves.toBe("channel-login");
   });
 

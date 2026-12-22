@@ -332,6 +332,61 @@ it("keeps Windows strict inline-eval interpreter approvals argv-bound", async ()
   expect(match([awk, "-f", "other.awk", "secrets.csv"])).toBeNull();
 });
 
+it.skipIf(process.platform === "win32")(
+  "preserves empty positions when matching and saving forwarded arguments",
+  async () => {
+    const f = fixture();
+    const sh = f.exe("sh");
+    const tool = f.exe("tool");
+    const carrier = [sh, "-c", '"$0" "$@"'];
+    const withEmpty = await f.analyze([...carrier, tool, "a", ""]);
+    const without = await f.analyze([...carrier, tool, "a"]);
+    const entries = await f.patterns(withEmpty);
+    expect(entries).toEqual([{ pattern: tool, argPattern: f.hash([tool, "a", ""]) }]);
+    expect(await f.allowed(withEmpty, entries)).toBe(true);
+    expect(await f.allowed(without, entries)).toBe(false);
+    expect(await f.allowed(withEmpty, await f.patterns(without))).toBe(false);
+    for (const blank of ["", " "]) {
+      const argv = [...carrier, blank, tool, "a"];
+      const shifted = await f.analyze(argv);
+      expect(await f.patterns(shifted)).toEqual([]);
+      expect(
+        await f.allowed(shifted, [{ pattern: tool }, { pattern: sh, argPattern: f.hash(argv) }]),
+      ).toBe(false);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "saves a forwarded literal home directory relative to cwd",
+  async () => {
+    const f = fixture();
+    const sh = f.exe("sh");
+    fs.mkdirSync(path.join(f.dir, "~"));
+    const target = f.exe("~/tool");
+    const argv = [sh, "-c", '"$0"', "~/tool"];
+    const analysis = await f.analyze(argv);
+    const entries = await f.patterns(analysis);
+    expect(entries).toEqual([{ pattern: target, argPattern: f.hash([target]) }]);
+    expect(await f.allowed(analysis, entries)).toBe(true);
+    expect(await f.allowed(analysis, [{ pattern: f.exe("tool") }])).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "withholds generated wildcards while preserving manual patterns",
+  async () => {
+    const f = fixture();
+    for (const name of ["job?", "job*"]) {
+      f.exe(name);
+      expect((await f.persist('./"' + name + '"')).entries).toEqual([]);
+    }
+    const tool = f.exe("job1");
+    expect((await f.persist('./"job1"')).persisted).toEqual([tool]);
+    await f.expectAllowed("./job1", [{ pattern: path.join(f.dir, "job?") }], true);
+  },
+);
+
 it("keeps hashed arg patterns injective for empty argv tails", () => {
   const tool = "/usr/bin/tool";
   const cwd = "/workspace";

@@ -10,7 +10,6 @@ import type {
   CommandRisk,
   CommandStep,
 } from "./command-explainer/types.js";
-import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
 import {
   type ExecCommandAnalysis,
   type ExecCommandSegment,
@@ -35,9 +34,8 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeScript,
-  isDirectShellPositionalCarrierCommand,
+  parseShellPositionalCarrier,
   POSIX_INLINE_COMMAND_FLAGS,
-  resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
 import {
   hasPosixShellStartupBeforeInlineCommand,
@@ -108,7 +106,6 @@ type PlanningContext = {
 
 const POWERSHELL_NAMES = new Set(["powershell", "pwsh"]);
 const WINDOWS_CMD_NAMES = new Set(["cmd", "cmd.exe"]);
-const POSITIONAL_CARRIER_BLOCKED_EXECUTABLES = new Set(["find", "xargs"]);
 const SHELL_WRAPPER_PRELUDE_REASON = "shell-env-assignment";
 function normalizePlanningPlatform(platform?: string | null): NodeJS.Platform | undefined {
   switch (platform) {
@@ -429,64 +426,12 @@ function hasCommandPrelude(step: CommandStep): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.test(wrapperPrefixForStep(step).trimStart());
 }
 
-async function positionalCarrierSteps(params: {
-  wrapper: CommandStepWithSegment;
-  context: PlanningContext;
-}): Promise<CommandStepWithSegment[] | null> {
-  const inlineMatch = resolveInlineCommandMatch(
-    params.wrapper.segment.argv,
-    POSIX_INLINE_COMMAND_FLAGS,
-    { allowCombinedC: true },
-  );
-  if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
-    return null;
+export function effectiveExpansionIndex(segment: ExecCommandSegment): number | undefined {
+  if (segment.firstExpansion === undefined) {
+    return undefined;
   }
-  if (!canUseWrapperShellInvocation(params.wrapper.segment)) {
-    return null;
-  }
-  if (!isDirectShellPositionalCarrierCommand(inlineMatch.command)) {
-    return null;
-  }
-  const carriedArgv = params.wrapper.segment.argv
-    .slice(inlineMatch.valueTokenIndex + 1)
-    .filter((token) => token.trim().length > 0);
-  if (carriedArgv.length === 0) {
-    return null;
-  }
-  const carriedName = normalizeExecutableToken(carriedArgv[0] ?? "");
-  if (
-    isDispatchWrapperExecutable(carriedName) ||
-    POSITIONAL_CARRIER_BLOCKED_EXECUTABLES.has(carriedName) ||
-    POSIX_PARSEABLE_SHELL_WRAPPERS.has(carriedName) ||
-    carriedName.endsWith("-wrapper")
-  ) {
-    return null;
-  }
-  const raw = carriedArgv.join(" ");
-  const carriedSpan = {
-    startIndex: params.wrapper.step.span.endIndex,
-    endIndex: params.wrapper.step.span.endIndex,
-    startPosition: params.wrapper.step.span.endPosition,
-    endPosition: params.wrapper.step.span.endPosition,
-  };
-  const step: CommandStep = {
-    context: "wrapper-payload",
-    executable: carriedArgv[0] ?? "",
-    argv: carriedArgv,
-    text: raw,
-    span: carriedSpan,
-    executableSpan: carriedSpan,
-  };
-  return [
-    {
-      step,
-      segment: await commandSegmentFromArgv(
-        carriedArgv,
-        params.context,
-        params.wrapper.segment.sourceArgv,
-      ),
-    },
-  ];
+  const effective = segment.resolution?.effectiveArgv ?? segment.argv;
+  return segment.firstExpansion - (segment.argv.length - effective.length);
 }
 
 function createCandidate(params: {
@@ -519,15 +464,15 @@ function createCandidate(params: {
     ...preludeReasons,
   ]);
   const trustMode: ExecAuthorizationTrustMode =
-    params.segment.resolution?.policyBlocked === true
+    params.segment.resolution?.policyBlocked ||
+    preludeReasons.length > 0 ||
+    (effectiveExpansionIndex(params.segment) ?? Infinity) <= 0
       ? "prompt-only"
-      : preludeReasons.length > 0
-        ? "prompt-only"
-        : isDirectShellWrapper
-          ? "exact-command"
-          : stepPromptReasons.length > 0
-            ? "prompt-only"
-            : "executable";
+      : isDirectShellWrapper
+        ? "exact-command"
+        : stepPromptReasons.length > 0
+          ? "prompt-only"
+          : "executable";
   return {
     sourceSegment:
       params.transport.kind === "shell-wrapper"
@@ -665,15 +610,16 @@ async function wrapperPayloadPlan(params: {
     }
     return null;
   }
-  const carriedSteps = await positionalCarrierSteps({ wrapper, context: params.context });
+  if (parseShellPositionalCarrier(wrapperRisk.payload)) {
+    return null;
+  }
   const nestedStepsForWrapper = wrapper.step.id
     ? params.nestedSteps.filter((entry) => entry.step.parentCommandId === wrapper.step.id)
     : params.nestedSteps;
   if (
-    !carriedSteps &&
-    (isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") ||
-      params.topLevelSteps.length !== 1 ||
-      !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)))
+    isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") ||
+    params.topLevelSteps.length !== 1 ||
+    !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment))
   ) {
     return null;
   }
@@ -687,8 +633,8 @@ async function wrapperPayloadPlan(params: {
     ? operators.filter((operator) => operator.parentCommandId === wrapper.step.id)
     : operators;
   const groups = groupsFromSteps({
-    steps: carriedSteps ?? nestedStepsForWrapper,
-    operators: carriedSteps ? undefined : operatorsForWrapper,
+    steps: nestedStepsForWrapper,
+    operators: operatorsForWrapper,
     transport,
     risks,
   });

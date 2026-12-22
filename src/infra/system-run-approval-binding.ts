@@ -32,6 +32,7 @@ import {
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
   resolveMutableShellStep,
+  UNSTABLE_SHELL_TARGET,
   resolveSystemRunMutableFileOperandTarget,
   unwrapArgvForMutableOperand,
   type SystemRunBindingFailure,
@@ -68,6 +69,9 @@ const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind shell pipelines";
 
 export function formatSystemRunBindingRecovery(message: string): string | undefined {
+  if (message === UNSTABLE_SHELL_TARGET) {
+    return "Retry with literal shell option values or an explicit script path.";
+  }
   if (message === APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE) {
     return "Approval can bind only simple commands. Retry as separate simple commands, one call each if needed, without loops, conditionals, subshells, background jobs, `$VAR`, `$(...)` or backtick expansion, redirects or heredocs.";
   }

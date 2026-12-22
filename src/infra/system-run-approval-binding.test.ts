@@ -12,6 +12,7 @@ import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   buildSystemRunApprovalBinding,
+  formatSystemRunBindingRecovery,
   buildSystemRunApprovalEnvBinding,
   matchSystemRunApprovalBinding,
   prepareSystemRunMutableFileBinding,
@@ -1502,14 +1503,24 @@ describe("mutable file operand binding", () => {
     "refuses expanding shell options before an apparent inline command",
     async () => {
       await withTempDir("openclaw-system-run-binding-", async (cwd) => {
-        for (const text of ["bash -o * -c true", "bash -o * ./stable"]) {
-          await expect(
-            prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }),
-          ).resolves.toMatchObject({
-            ok: false,
-            message: expect.stringContaining("stable script operand"),
-          });
-        }
+        const denial = await prepareSystemRunMutableFileBinding({
+          command: { kind: "shell", text: "bash -o * -c true" },
+          cwd,
+        });
+        assert(!denial.ok);
+        expect(denial.message).toContain("shell expansion");
+        expect(formatSystemRunBindingRecovery(denial.message)).toContain(
+          "literal shell option values",
+        );
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            command: { kind: "shell", text: "bash -o * ./stable" },
+            cwd,
+          }),
+        ).resolves.toMatchObject({
+          ok: false,
+          message: expect.stringContaining("stable script operand"),
+        });
         const binding = await bind({ kind: "shell", text: "bash -c true *.txt" }, cwd);
         expect(scriptPaths(binding)).toEqual([]);
       });

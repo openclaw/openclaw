@@ -97,6 +97,7 @@ describe("exec authorization renderer", () => {
 
   it.each<[string, RenderOptions["mode"], RenderOptions["segmentSatisfiedBy"], unknown]>([
     ["env rg -n needle", "safeBins", ["safeBins"], "rg -n needle"],
+    ["env rg '=ls' $", "enforced", ["allowlist"], "rg '=ls' '$'"],
     [
       "sh -c 'git status && head -c 16'",
       "safeBins",

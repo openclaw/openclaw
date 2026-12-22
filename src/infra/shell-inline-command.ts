@@ -314,15 +314,19 @@ export function resolveInlineCommandMatch(
   return { command: null, valueTokenIndex: null };
 }
 
-export function isDirectShellPositionalCarrierCommand(command: string): boolean {
-  const trimmed = command.trim();
-  const shellWhitespace = String.raw`[^\S\r\n]+`;
-  const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
-  const positionalArg = String.raw`(?:\$(?:[@*]|[1-9]|\{[@*1-9]\})|"\$(?:[@*]|[1-9]|\{[@*1-9]\})")`;
-  return new RegExp(
-    `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}(?:${shellWhitespace}${positionalArg})*$`,
-    "u",
-  ).test(trimmed);
+export function parseShellPositionalCarrier(command: string) {
+  const words = command.trim().split(/[^\S\r\n]+/u);
+  const start = words[0] === "exec" ? (words[1] === "--" ? 2 : 1) : 0;
+  const slots: { position: string; quoted: boolean }[] = [];
+  for (let i = start; i < words.length; i++) {
+    const match = /^("?)\$(?:([0-9@*])|\{([0-9@*])\})\1$/u.exec(words[i] ?? "");
+    const position = match?.[2] ?? match?.[3];
+    if (!position || (position === "0") !== (i === start)) {
+      return null;
+    }
+    slots.push({ position, quoted: Boolean(match?.[1]) });
+  }
+  return slots.length ? slots : null;
 }
 
 export function resolvePowerShellInlineCommandMatch(argv: string[]): {

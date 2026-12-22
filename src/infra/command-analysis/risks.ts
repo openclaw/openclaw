@@ -1,4 +1,3 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
   isEnvAssignmentToken,
@@ -10,7 +9,7 @@ import { unwrapKnownDispatchWrapperInvocation } from "../dispatch-wrapper-resolu
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
-  isDirectShellPositionalCarrierCommand,
+  parseShellPositionalCarrier,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../shell-inline-command.js";
@@ -82,67 +81,6 @@ function stripLeadingEnvAssignments(argv: string[]): string[] {
   return index > 0 ? argv.slice(index) : argv;
 }
 
-type ShellPositionalCarrierPlan = { kind: "all" } | { kind: "indexes"; indexes: number[] };
-
-function normalizeShellPositionalToken(
-  token: string,
-): { kind: "all" | "star" | "zero" } | { kind: "index"; index: number } | null {
-  const unquoted =
-    token.length >= 2 && token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : token;
-  const match = unquoted.match(/^\$(?:([0-9@*])|\{([0-9@*])\})$/u);
-  const value = match?.[1] ?? match?.[2];
-  if (value === undefined) {
-    return null;
-  }
-  if (value === "@") {
-    return { kind: "all" };
-  }
-  if (value === "*") {
-    return { kind: "star" };
-  }
-  if (value === "0") {
-    return { kind: "zero" };
-  }
-  const index = parseStrictPositiveInteger(value);
-  return index === undefined ? null : { kind: "index", index };
-}
-
-function resolveShellPositionalCarrierPlan(command: string): ShellPositionalCarrierPlan | null {
-  const trimmed = command.trim();
-  if (!isDirectShellPositionalCarrierCommand(trimmed)) {
-    return null;
-  }
-
-  const tokens = trimmed.match(/"[^"]*"|\S+/gu) ?? [];
-  let index = 0;
-  if (tokens[index] === "exec") {
-    index += 1;
-    if (tokens[index] === "--") {
-      index += 1;
-    }
-  }
-  const zero = normalizeShellPositionalToken(tokens[index] ?? "");
-  if (zero?.kind !== "zero") {
-    return null;
-  }
-  index += 1;
-
-  const indexes = [0];
-  for (; index < tokens.length; index += 1) {
-    const positional = normalizeShellPositionalToken(tokens[index] ?? "");
-    if (positional === null || positional.kind === "zero" || positional.kind === "star") {
-      return null;
-    }
-    if (positional.kind === "all") {
-      return { kind: "all" };
-    }
-    if (positional.kind === "index") {
-      indexes.push(positional.index);
-    }
-  }
-  return { kind: "indexes", indexes };
-}
-
 function detectShellPositionalCarrierInlineEvalArgvInternal(
   argv: string[],
   seenArgv: Set<string>,
@@ -167,23 +105,28 @@ function detectShellPositionalCarrierInlineEvalArgvInternal(
   if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
     return null;
   }
-  const carrierPlan = resolveShellPositionalCarrierPlan(inlineMatch.command);
-  if (!carrierPlan) {
+  const slots = parseShellPositionalCarrier(inlineMatch.command);
+  if (!slots) {
     return null;
   }
-
   const positionalArgv = executableArgv.slice(inlineMatch.valueTokenIndex + 1);
-  const carriedArgv = (
-    carrierPlan.kind === "all"
-      ? positionalArgv
-      : carrierPlan.indexes.map((index) => positionalArgv[index] ?? "")
-  )
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0);
-  if (carriedArgv.length === 0) {
-    return null;
+  const carriedArgv: string[] = [];
+  for (const slot of slots) {
+    if (slot.position === "*") {
+      return null;
+    }
+    if (slot.position === "@") {
+      const tail = positionalArgv.slice(1);
+      return detectInlineEvalArgvInternal(
+        carriedArgv.concat(slot.quoted ? tail : tail.filter((word) => word.trim())),
+        seenArgv,
+      );
+    }
+    const word = positionalArgv[Number(slot.position)] ?? "";
+    if (slot.quoted || word.trim()) {
+      carriedArgv.push(word);
+    }
   }
-
   return detectInlineEvalArgvInternal(carriedArgv, seenArgv);
 }
 

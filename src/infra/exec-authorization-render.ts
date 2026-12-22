@@ -23,7 +23,7 @@ type SourceReplacement = {
 const SHELL_BARE_TOKEN_PATTERN = /^[A-Za-z0-9_@%+=:,./-]+$/u;
 
 function renderBareShellToken(value: string): string {
-  return value.length > 0 && SHELL_BARE_TOKEN_PATTERN.test(value)
+  return !value.startsWith("=") && SHELL_BARE_TOKEN_PATTERN.test(value)
     ? value
     : shellEscapeSingleArg(value);
 }
