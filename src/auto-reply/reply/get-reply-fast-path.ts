@@ -157,6 +157,7 @@ export async function initFastReplySessionState(params: {
           forkedFromParent: existingEntry.forkedFromParent,
           forkSource: existingEntry.forkSource,
           createdVia: existingEntry.createdVia,
+          createdSurface: existingEntry.createdSurface,
           createdActor: existingEntry.createdActor,
           createdAt: existingEntry.createdAt,
           ...(existingEntry.sandbox === "required" ? { sandbox: "required" as const } : {}),

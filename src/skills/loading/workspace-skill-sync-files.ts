@@ -11,14 +11,22 @@ import type { SkillLibraryFile } from "../../../packages/gateway-protocol/src/sc
 import { hasErrnoCode } from "../../infra/errno.js";
 import { removePathWithinRoot } from "../../infra/fs-safe-remove.js";
 import { tryReadJson } from "../../infra/json-files.js";
+import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
 
 const fsp = fs.promises;
 const MANIFEST = ".openclaw-sync.json";
 const GENERATED_IGNORE_MODE_MASK = process.platform === "win32" ? 0o200 : 0o7777;
+export const SKILLS_SYNC_BATCH_CONCURRENCY = 8;
 
 type SkillsSyncTarget = { directory: string; identity: DirectoryIdentity };
+type SkillsSyncCopyBatchEntry = {
+  source: string;
+  destination: string;
+  reconcile: boolean;
+};
+type SkillsSyncCopyBatchFailure = { index: number; message: string };
 export type SkillsSyncFilesystemOperation =
   | { operation: "prepare"; directory: string }
   | { operation: "remove-manifest"; target: SkillsSyncTarget }
@@ -31,14 +39,32 @@ export type SkillsSyncFilesystemOperation =
       reconcile: boolean;
     }
   | {
+      operation: "copy-batch";
+      target: SkillsSyncTarget;
+      entries: SkillsSyncCopyBatchEntry[];
+    }
+  | {
       operation: "library";
       target: SkillsSyncTarget;
       destination: string;
       files: SkillLibraryFile[];
     }
   | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown };
-export type SkillsSyncFilesystemPrepared = { target: SkillsSyncTarget; manifest: unknown };
+type SkillsSyncFilesystemPreparedTarget = { target: SkillsSyncTarget; manifest: unknown };
+export type SkillsSyncFilesystemPrepared =
+  | SkillsSyncFilesystemPreparedTarget
+  | { failed: SkillsSyncCopyBatchFailure[] };
 
+export async function runSkillsSyncFilesystem(
+  request: Extract<SkillsSyncFilesystemOperation, { operation: "prepare" }>,
+  assertCurrent: () => void,
+  phase: (name: string) => void,
+): Promise<SkillsSyncFilesystemPreparedTarget>;
+export async function runSkillsSyncFilesystem(
+  request: SkillsSyncFilesystemOperation,
+  assertCurrent: () => void,
+  phase: (name: string) => void,
+): Promise<SkillsSyncFilesystemPrepared | undefined>;
 export async function runSkillsSyncFilesystem(
   request: SkillsSyncFilesystemOperation,
   assertCurrent: () => void,
@@ -86,6 +112,38 @@ export async function runSkillsSyncFilesystem(
         assertCurrent,
       );
       break;
+    case "copy-batch": {
+      const failed: SkillsSyncCopyBatchFailure[] = [];
+      const batchResult = await runTasksWithConcurrency({
+        tasks: request.entries.map((entry, index) => async () => {
+          try {
+            await copySkillTree(
+              entry.source,
+              entry.destination,
+              target,
+              entry.reconcile,
+              assertCurrent,
+            );
+          } catch (error) {
+            assertCurrent();
+            if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+              throw error;
+            }
+            failed.push({
+              index,
+              message: error instanceof Error ? error.message : JSON.stringify(error),
+            });
+          }
+        }),
+        limit: SKILLS_SYNC_BATCH_CONCURRENCY,
+        errorMode: "stop",
+        throwOnError: false,
+      });
+      if (batchResult.hasError) {
+        throw batchResult.firstError;
+      }
+      return { failed };
+    }
     case "library":
       for (const file of request.files) {
         const filePath = path.join(request.destination, file.path);
@@ -223,7 +281,9 @@ async function copySkillTree(
       assertCurrent?.();
       await fsp.mkdir(destination, { mode: stat.mode | 0o700 });
     }
-    await ensureWritableSkillDirectories(target, relativePath, assertCurrent, stat.mode);
+    if (!destinationStat || destinationStat.mode !== (stat.mode | 0o700)) {
+      await ensureWritableSkillDirectories(target, relativePath, assertCurrent, stat.mode);
+    }
     const children = await fsp.readdir(source);
     if (destinationStat) {
       const expected = new Set(

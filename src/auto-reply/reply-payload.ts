@@ -310,6 +310,7 @@ export type ReplyPayloadMetadata = {
   beforeAgentRunBlocked?: boolean;
   terminalProviderError?: true;
   runFailureReply?: true;
+  genericRunFailure?: true;
   rewrittenFailure?: { runId: string; originalText?: string };
   providerFailure?: {
     reason: FailoverReason | null;
@@ -547,13 +548,14 @@ export function isHostNoticePayload(payload: ReplyPayload): boolean {
 }
 
 export const isReplyPayloadTerminalContent = (payload: ReplyPayload): boolean => {
+  const metadata = getReplyPayloadMetadata(payload);
   const supplement = getReplyPayloadTtsSupplement(payload);
   return (
-    getReplyPayloadMetadata(payload)?.independentDeliveryIntentId === undefined &&
+    metadata?.independentDeliveryIntentId === undefined &&
+    metadata?.sourceReplyFinal !== false &&
     payload.isReasoning !== true &&
     payload.isCommentary !== true &&
-    (!isReplyPayloadStatusNotice(payload) ||
-      getReplyPayloadMetadata(payload)?.commandReply === true) &&
+    (!isReplyPayloadStatusNotice(payload) || metadata?.commandReply === true) &&
     (!supplement ||
       (supplement.visibleTextAlreadyDelivered !== true &&
         Boolean(readNonBlankString(payload.text))))

@@ -5122,8 +5122,13 @@ class ChatComposerLayoutTest {
       )
     }
     composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
-    val newChat = composeRule.onNodeWithText(app.getString(R.string.new_chat_in_worktree))
+    val label = app.getString(R.string.new_chat_in_worktree)
+    val newChat = composeRule.onNodeWithText(label)
     newChat.assertIsDisplayed().assertIsEnabled()
+    assertEquals(
+      composeRule.onNodeWithText(nativeString("Dashboard"), useUnmergedTree = true).getUnclippedBoundsInRoot().left,
+      composeRule.onNodeWithText(label, useUnmergedTree = true).getUnclippedBoundsInRoot().left,
+    )
 
     for (locked in listOf(true, false)) {
       composeRule.runOnIdle {

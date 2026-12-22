@@ -61,7 +61,18 @@ it.each([
   expect(query.has("language")).toBe(false);
 });
 
-it("uses the changed endpointing default when omitted and keeps explicit zero", async () => {
+it.each([
+  [{ sample_rate: "24000" }, "mulaw", "24000"],
+  [{ encoding: "pcm_s16le" }, "linear16", "8000"],
+  [{ sampleRate: 0, sample_rate: "16000", encoding: "g711_alaw" }, "alaw", "0"],
+] as const)("keeps audio overrides independent for %j", async (overrides, encoding, rate) => {
+  const query = await listenParams(overrides);
+  expect(query.get("encoding")).toBe(encoding);
+  expect(query.get("sample_rate")).toBe(rate);
+  expect(query.get("channels")).toBe("1");
+});
+
+it("reads the streaming profile when preparing the Deepgram WebSocket request", async () => {
   vi.resetModules();
   vi.doMock("./model-profiles/realtime-transcription.generated.js", async (importOriginal) => {
     const actual =
@@ -71,12 +82,16 @@ it("uses the changed endpointing default when omitted and keeps explicit zero", 
       ...actual,
       DEEPGRAM_REALTIME_TRANSCRIPTION_DEFAULTS: {
         ...defaults,
+        inputAudio: { encoding: "g711_alaw", sampleRateHz: 16000, channels: 2 },
         segmentation: { ...defaults.segmentation, endpointingMs: 1450 },
       },
     };
   });
   try {
     const changed = await listenParams({});
+    expect(changed.get("encoding")).toBe("alaw");
+    expect(changed.get("sample_rate")).toBe("16000");
+    expect(changed.get("channels")).toBe("2");
     expect(changed.get("endpointing")).toBe("1450");
     expect(changed.get("utterance_end_ms")).toBe("1450");
     const explicit = await listenParams({ endpointingMs: 0 });

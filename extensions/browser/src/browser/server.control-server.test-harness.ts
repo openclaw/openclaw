@@ -121,6 +121,7 @@ const cdpMocks = vi.hoisted(() => ({
     mainFrame: "cdp:test-document",
     frameTree: "cdp:test-tree",
   })),
+  countAriaSnapshotNodes: vi.fn(async () => 1),
   snapshotAria: vi.fn(async () => ({
     nodes: [{ ref: "1", role: "link", name: "x", depth: 0 }],
   })),
@@ -135,6 +136,7 @@ export function getCdpMocks(): {
   createTargetViaCdp: MockFn;
   getCurrentHistoryUrlViaCdp: MockFn;
   getDocumentIdentitiesViaCdp: MockFn;
+  countAriaSnapshotNodes: MockFn;
   snapshotAria: MockFn;
   snapshotRoleViaCdp: MockFn;
 } {
@@ -142,6 +144,7 @@ export function getCdpMocks(): {
     createTargetViaCdp: MockFn;
     getCurrentHistoryUrlViaCdp: MockFn;
     getDocumentIdentitiesViaCdp: MockFn;
+    countAriaSnapshotNodes: MockFn;
     snapshotAria: MockFn;
     snapshotRoleViaCdp: MockFn;
   };
@@ -434,6 +437,7 @@ const chromeMcpMocks = vi.hoisted(() => ({
   pressChromeMcpKey: vi.fn(async () => {}),
   resizeChromeMcpPage: vi.fn(async () => {}),
   takeChromeMcpScreenshot: vi.fn(async () => Buffer.from("png")),
+  probeChromeMcpSnapshot: vi.fn(async () => undefined),
   takeChromeMcpSnapshot: vi.fn(async () => ({
     id: "root",
     role: "document",
@@ -567,6 +571,7 @@ vi.mock("./cdp.js", () => ({
   getCurrentHistoryUrlViaCdp: cdpMocks.getCurrentHistoryUrlViaCdp,
   getDocumentIdentitiesViaCdp: cdpMocks.getDocumentIdentitiesViaCdp,
   normalizeCdpWsUrl: vi.fn((wsUrl: string) => wsUrl),
+  countAriaSnapshotNodes: cdpMocks.countAriaSnapshotNodes,
   snapshotAria: cdpMocks.snapshotAria,
   snapshotRoleViaCdp: cdpMocks.snapshotRoleViaCdp,
   getHeadersWithAuth: vi.fn(() => ({})),

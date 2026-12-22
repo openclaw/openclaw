@@ -4,6 +4,7 @@ import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { removePreparedRepositoryArtifacts } from "./prepared-repository-checkpoint.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
+import { assertWorkerProviderEnabled } from "./provider-node-admission.js";
 import { prepareWorkerProviderProject } from "./provider-project-preparation.js";
 import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
 import { requireWorkerProfile } from "./service-validation.js";
@@ -42,6 +43,7 @@ export function createPreparedWorkerRefresh(
         ? AbortSignal.any([options.signal, request.signal])
         : options.signal;
       const provider = options.resolveProvider(request.intent.providerId);
+      assertWorkerProviderEnabled(provider, request.intent.profileSnapshot.executionMode);
       let idleRefreshing = false;
       const assertCurrent = () => {
         signal.throwIfAborted();

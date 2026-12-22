@@ -22,12 +22,16 @@ parallel.
 
 Launches a local child process and communicates over stdin/stdout.
 
-| Field                      | Description                       |
-| -------------------------- | --------------------------------- |
-| `command`                  | Executable to spawn (required)    |
-| `args`                     | Array of command-line arguments   |
-| `env`                      | Extra environment variables       |
-| `cwd` / `workingDirectory` | Working directory for the process |
+| Field     | Description                       |
+| --------- | --------------------------------- |
+| `command` | Executable to spawn (required)    |
+| `args`    | Array of command-line arguments   |
+| `env`     | Extra environment variables       |
+| `cwd`     | Working directory for the process |
+
+`workingDirectory` is a retired alias for `cwd`. The MCP server schema rejects
+it with `Unrecognized key: "workingDirectory"`. Use `cwd` in new config; run
+`openclaw doctor --fix` to migrate existing values to `cwd`.
 
 Shutdown can force a slow anchor and relay to exit after their control, output,
 and lineage pipes close. A still-live anchor is killed and reaped through its
@@ -117,7 +121,7 @@ OAuth is for HTTP MCP servers that advertise the MCP OAuth flow. Static `Authori
 
 Native MCP OAuth sessions live in the owner-only shared SQLite database at `<state-dir>/state/openclaw.sqlite` (`mcp_oauth_stores`). The row can contain access and refresh tokens, dynamic client registration secrets, discovery metadata, and the temporary PKCE verifier. Refresh, login, and logout use the same SQLite lease, so parallel OpenClaw processes cannot consume one refresh token or resurrect a logged-out session.
 
-When a server has no client registration for OpenClaw yet, OpenClaw registers itself with the server's authorization server as `OpenClaw MCP` and sends the OpenClaw homepage and logo, which the server can show on its consent screen. A saved sign-in keeps the registration it was created with. A consent screen picks up changed registration details only after OpenClaw registers again, for example after `openclaw mcp logout <name>` and a new sign-in.
+When OpenClaw uses dynamic client registration for the first time, it registers with the server's authorization server as `OpenClaw MCP` and sends the OpenClaw homepage and logo, which the server can show on its consent screen. A saved sign-in keeps the registration it was created with. A consent screen picks up changed registration details only after OpenClaw registers again, for example after `openclaw mcp logout <name>` and a new sign-in.
 
 Upgrades from the retired `<state-dir>/mcp-oauth/*.json` store are handled only by `openclaw doctor --fix`. Runtime code never reads, writes, or falls back to those files.
 
@@ -202,7 +206,7 @@ The shared operator flow uses the following commands:
 
     With the Gateway stopped, login keeps its local loopback flow: it starts a callback listener and waits for the browser to return. In an interactive terminal it also asks for the address the browser ended on, so a browser on another device can finish by pasting it; whichever answer comes first completes sign-in. Offline login resolves configured `mcp.servers`; the running Gateway can also resolve plugin-declared servers.
 
-    If the OAuth server rejects dynamic client registration, offline login reports the HTTP status and any recognized OAuth error code instead of printing a sign-in URL. Check the provider's client registration settings before retrying.
+    If the service declines to register OpenClaw, sign-in stops before the consent page. Chat, Settings, and the CLI show the HTTP status, any recognized OAuth error code, and a next step. For `invalid_redirect_uri`, ask the provider to approve OpenClaw's callback address. For `invalid_scope`, check which permissions the provider supports. After the provider or settings change, start sign-in again. The CLI omits the provider's raw registration response even with `--debug`.
 
     Providers may register an HTTP loopback callback without a port, as allowed by RFC 8252. OpenClaw retains that registration for the same `127.0.0.1`, `[::1]`, or `localhost` callback while sending the listener's port in authorization and token requests. Other callback components must match; non-loopback callbacks still require an exact match.
 
@@ -244,6 +248,29 @@ The shared operator flow uses the following commands:
 
 If the provider rotates tokens or the authorization state gets stuck, run `openclaw mcp logout <name>`, then repeat `login`. `logout` can clear credentials for a saved HTTP server even after `auth: "oauth"` has been removed from config, as long as the server name and URL still identify the credential store entry.
 
+### Control UI callback relay
+
+For shared MCP sign-in in the Control UI, the provider normally sends your
+browser directly to your Gateway at `/oauth/provider/callback`. A remote Gateway
+can use a relay when the provider uses the configured `oauth.clientMetadataUrl`
+as the client ID. This lets one public client document serve Gateways at
+different HTTPS addresses without listing every address.
+
+The Gateway checks the document's `redirect_uris`. It prefers its own callback
+if listed, including a matching HTTP loopback callback registered without a
+port. Otherwise it looks for the exact relay URI on the document's HTTPS
+origin. For example, a document at `https://client.example.com/openclaw.json`
+must list `https://client.example.com/oauth/relay/callback`. If the Gateway
+cannot read the document or neither callback is listed, it keeps its own
+callback; a provider requiring a listed URI may reject it.
+
+On first use, the relay page asks you to confirm your Gateway address before
+you sign in with the provider. Check the address, and use a client document
+from an origin you trust: its relay page receives the authorization code and
+forwards your browser to your Gateway. The Gateway, not the relay, exchanges
+the code for tokens. Dynamically registered clients, `openclaw mcp login`, and
+per-requester sign-in do not use this relay.
+
 ## Streamable HTTP transport
 
 `streamable-http` is an additional transport option alongside `sse` and `stdio`. It uses HTTP streaming for bidirectional communication with remote MCP servers.
@@ -255,7 +282,9 @@ Ordinary session tools return completed actions and server refusals on `2026-07-
 For an `initialize` handshake, HTTP 429 responses are
 retried up to twice within the existing connection timeout. OpenClaw waits for
 `Retry-After` (seconds or an HTTP date), or one then two seconds if the header is
-missing or invalid. Tool calls are not replayed. If a rejected initialization
+missing or invalid. The bundled runtime honors a valid `Retry-After` even if the connection times out during the wait. It delays new handshakes for the same
+workspace, agent, requester and server configuration, even across runs.
+Tool calls are not replayed. If a rejected initialization
 already allocated a session, OpenClaw disposes that session through its normal
 failure handling.
 

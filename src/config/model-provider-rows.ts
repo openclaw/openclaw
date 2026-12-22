@@ -19,6 +19,15 @@ type ThinkingSeed = {
   route: ModelTransportRoute;
 };
 const catalogSeeds = new WeakMap<object, ThinkingSeed>();
+const defaultedReasoningRows = new WeakSet<object>();
+
+export function recordDefaultedReasoning(row: object): void {
+  defaultedReasoningRows.add(row);
+}
+
+export function hasDefaultedReasoning(row: object | undefined): boolean {
+  return row !== undefined && defaultedReasoningRows.has(row);
+}
 
 function modelRoute(row: ThinkingRow, provider: ModelTransportRoute): ModelTransportRoute {
   return { api: row.api ?? provider.api, baseUrl: row.baseUrl ?? provider.baseUrl };
@@ -112,6 +121,9 @@ export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
         return;
       }
       copySelectedOmlxDefaults(row, copy);
+      if (defaultedReasoningRows.has(row)) {
+        defaultedReasoningRows.add(copy);
+      }
       for (const field of ["thinkingLevelMap", "compat"]) {
         const original = row[field];
         const target = copy[field];

@@ -31,6 +31,7 @@ import { disposePluginRegistryInstances } from "../../src/plugins/runtime.js";
 import { withPluginRuntimeGenerationRegistryScope } from "../../src/plugins/runtime/generation-state.js";
 import { createPluginRuntime } from "../../src/plugins/runtime/index.js";
 import type { OpenClawPluginApi } from "../../src/plugins/types.js";
+import { expectedProfileThinking } from "../helpers/expected-thinking-selection.js";
 import { expectPublishedProfileDefaults } from "./model-profile-publication.test-support.js";
 
 const extensions = path.resolve(import.meta.dirname, "../../extensions");
@@ -201,12 +202,7 @@ it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (model
             catalog: [{ ...coding, api: catalog.api, provider: providerId }],
             preparedModelProfile,
           });
-          expect(selected).toStrictEqual({
-            requestedLevel: "low",
-            level: "low",
-            supported: true,
-            requestedProfileDefault: true,
-          });
+          expect(selected).toStrictEqual(expectedProfileThinking("low", "low", true));
         }
         const raw = modelId === "k3" ? "k3[1m]" : modelId;
         const ref = parseModelRef(`${providerId}/${raw}`, "kimi", {

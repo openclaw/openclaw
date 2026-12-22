@@ -95,6 +95,9 @@ public enum ChatTranscriptExporter {
         }
         parts.append(contentsOf: attachments.map { attachment in
             let filename = attachment.fileName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let reason = attachment.attachmentFailureReason {
+                return "_[\(filename.isEmpty ? "Attachment" : filename): \(reason)]_"
+            }
             return "_[attachment: \(filename.isEmpty ? "Attachment" : filename)]_"
         })
         return parts.joined(separator: "\n\n")

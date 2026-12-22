@@ -173,7 +173,7 @@ does not reveal the full token.
   </Accordion>
 
   <Accordion title="Base image metadata">
-    The runtime image uses `node:24.22.1-trixie-slim` (Debian 13) and runs `tini` as PID 1 so zombie processes are reaped and signals handled correctly in long-running containers. Node 24 stays aligned with Docker release CI. It publishes OCI base-image annotations including `org.opencontainers.image.base.name` and `org.opencontainers.image.source`. Dependabot refreshes the pinned Node base digest, and each build applies current Debian point-release updates. See [OCI image annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md).
+    The runtime image uses `node:24.24.0-trixie-slim` (Debian 13) and runs `tini` as PID 1 so zombie processes are reaped and signals handled correctly in long-running containers. Node 24 stays aligned with Docker release CI. It publishes OCI base-image annotations including `org.opencontainers.image.base.name` and `org.opencontainers.image.source`. Dependabot refreshes the pinned Node base digest, and each build applies current Debian point-release updates. See [OCI image annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md).
   </Accordion>
 </AccordionGroup>
 
@@ -211,11 +211,10 @@ database close complete. Increasing this grace does not override another
 supervisor's shorter deadline. See
 [systemd stop deadlines](/gateway/restart-recovery#systemd-stop-deadlines).
 
-For SQLite-backed agent databases, interrupted cleanup can prevent a clean-close
-seal. Without a reusable seal, an otherwise current-schema database can use
-bounded admission; Gateway startup never runs a full integrity scan. Doctor
+For SQLite-backed agent databases, an otherwise current-schema database uses
+bounded admission after a restart, including after interrupted cleanup; Gateway startup never runs a full integrity scan. Doctor
 migrations, repairs, and explicit verification keep their checks. A forced stop does not necessarily trigger a full
-foreground session scan, and this SQLite file-seal policy does not describe
+foreground session scan, and this SQLite admission policy does not describe
 PostgreSQL-backed agent data. See
 [integrity and recovery](/reference/database-schemas/integrity-and-recovery).
 

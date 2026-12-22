@@ -116,7 +116,11 @@ describe("runtime recovery", () => {
           expect(
             observer
               .stacks()
-              .filter(({ stack }) => stack.includes("plugin-runtime-artifact-fingerprint"))
+              .filter(
+                ({ stack }) =>
+                  stack.includes("plugin-runtime-artifact-fingerprint") ||
+                  stack.includes("captureBundledEntryIdentitySync"),
+              )
               .map(({ api, calls }) => ({ api, calls })),
           ).toEqual([]);
         });
@@ -617,7 +621,38 @@ describe("module recovery", () => {
     writeEntry(1);
     expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
     resetPluginCache();
+    expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
+    resetPluginCache();
     writeEntry(2);
+    expect(getSharedPluginCodeReloadWarning(load())).toBe(
+      "Bundled plugin code remains loaded. Restart the Gateway to load edited code.",
+    );
+  });
+
+  it("still detects non-entry edits on reload for bundled plugins with state operations", () => {
+    const root = temp.make("bundled-operation-drift-");
+    const entry = path.join(root, "index.cjs");
+    const helperDir = path.join(root, "src");
+    const helper = path.join(helperDir, "handler.cjs");
+    fs.mkdirSync(helperDir, { recursive: true });
+    fs.writeFileSync(entry, "exports.handler = require('./src/handler.cjs');");
+    fs.writeFileSync(path.join(root, "state-operation-api.cjs"), "exports.ok = true;");
+    fs.writeFileSync(helper, "module.exports = { version: 1 };");
+    const load = () => {
+      const created = newInstance("bundled-operation-drift", {
+        origin: "bundled",
+        source: entry,
+        rootDir: root,
+      });
+      created.loadModule(entry);
+      return created;
+    };
+
+    expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
+    resetPluginCache();
+    expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
+    resetPluginCache();
+    fs.writeFileSync(helper, "module.exports = { version: 2 };");
     expect(getSharedPluginCodeReloadWarning(load())).toBe(
       "Bundled plugin code remains loaded. Restart the Gateway to load edited code.",
     );

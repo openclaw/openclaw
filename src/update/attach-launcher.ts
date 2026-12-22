@@ -13,6 +13,7 @@ export async function attachLauncher(params: {
   selected?: string;
   convertService?: boolean;
   serviceRuntime?: string;
+  preferPatchedNode?: boolean;
   env: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
 }): Promise<{ launcher: string; previous: string }> {
@@ -22,16 +23,24 @@ export async function attachLauncher(params: {
   if (!params.selected && (await fs.realpath(slot).catch(() => null)) !== runningRoot) {
     await switchLink(path.relative(prefix, runningRoot), prefix);
   }
-  const releases = path.join(prefix, "releases") + path.sep;
+  const releases = path.join(await fs.realpath(prefix), "releases") + path.sep;
   if (params.convertService !== false && !runningRoot.startsWith(releases)) {
-    await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
+    await stageReleaseService({
+      runningRoot,
+      launcher,
+      runtime: params.serviceRuntime,
+      preferPatchedNode: params.preferPatchedNode,
+      env,
+      warn,
+    });
   }
   await markForwarding(runningRoot, launcher, env);
   return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };
 }
 
 export async function markForwarding(root: string, launcher: string, env = process.env) {
-  if (root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
+  const releases = path.join(await fs.realpath(path.dirname(launcher)), "releases");
+  if (root.startsWith(releases + path.sep)) {
     return;
   }
   const gitDir = await fs.stat(path.join(root, ".git")).catch(() => null);

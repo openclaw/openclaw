@@ -14,6 +14,7 @@ import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { resolveProviderTransportSsrFPolicy } from "../agents/provider-network-policy.js";
 import {
   buildProviderRequestDispatcherPolicy,
+  normalizeBaseUrl,
   resolveProviderRequestPolicyConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "../agents/provider-request-config.js";
@@ -21,7 +22,10 @@ import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
 } from "../agents/self-hosted-provider-defaults.js";
-import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
+import {
+  createConfiguredProviderModelResolver,
+  resolveMergedModelProviderEntry,
+} from "../config/model-provider-config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -34,6 +38,8 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   type OpenAICompatibleModelDiscoveryRow,
   projectLiveCatalogRow,
+  resolveListedModelDefaults,
+  readLiveModelMaxTokens,
   selectLiveCatalogRows,
   type SelectedLiveCatalogRow,
   readOpenAICompatibleLiveModelId,
@@ -545,6 +551,13 @@ export async function discoverOpenAICompatibleLocalModels(
     }
   }
 
+  const configured = params.configuredProvider;
+  const savedModel =
+    configured &&
+    createConfiguredProviderModelResolver(
+      configured.catalogDeclaration ?? configured.config.models?.providers?.[configured.id],
+      configured.id,
+    );
   const models: ModelDefinitionConfig[] = [];
   for (const { id: modelId, model, props, chat, servingTokens } of result.catalogRows) {
     const meta = asOptionalRecord(model.meta);
@@ -561,6 +574,15 @@ export async function discoverOpenAICompatibleLocalModels(
       readOpenAICompatibleContextWindow(model) ??
       parentContextWindow ??
       SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
+    const defaults = chat === false ? undefined : resolveListedModelDefaults(modelId, model);
+    const saved = defaults && savedModel?.(modelId);
+    const optedOut =
+      saved?.reasoning === false &&
+      normalizeBaseUrl(saved.baseUrl, params.baseUrl) === normalizeBaseUrl(params.baseUrl);
+    const reasoning =
+      chat !== false &&
+      !optedOut &&
+      (defaults?.reasoning ?? resolveSelfHostedModelReasoning(modelId));
     models.push({
       id: modelId,
       name:
@@ -569,18 +591,27 @@ export async function discoverOpenAICompatibleLocalModels(
         normalizeOptionalString(model.name) ??
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
-      reasoning: resolveSelfHostedModelReasoning(modelId),
+      reasoning,
+      ...(defaults && reasoning
+        ? {
+            thinkingLevelMap: defaults.thinkingLevelMap,
+            compat: { ...defaults.compat, thinkingRequired: true },
+          }
+        : {}),
       ...(chat === false ? { inference: { chat: false } } : {}),
-      input: ["text"],
+      input: defaults?.input ?? ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
       maxTokens:
         params.maxTokens ??
-        resolveDefaultModelMaxTokens(
-          Math.min(
-            contextWindow,
-            runtimeContextTokens ?? contextWindow,
-            servingTokens ?? contextWindow,
+        Math.min(
+          defaults ? (readLiveModelMaxTokens(model) ?? Infinity) : Infinity,
+          resolveDefaultModelMaxTokens(
+            Math.min(
+              contextWindow,
+              runtimeContextTokens ?? contextWindow,
+              servingTokens ?? contextWindow,
+            ),
           ),
         ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),

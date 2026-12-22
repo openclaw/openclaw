@@ -398,7 +398,6 @@ export async function agentExecCommand(
   runCleanupStep(() => restoreEnvironment?.());
   runCleanupStep(() => restoreOverrideEnvironment?.());
   runCleanupStep(() => restoreConfigEnvironment?.());
-  runCleanupStep(() => configIo?.clearConfigCache());
   runCleanupStep(() =>
     restoreRuntimeConfigSnapshot
       ? restoreRuntimeConfigSnapshot()

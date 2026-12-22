@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import { createToolResultMessage } from "./chat-message.test-support.ts";
@@ -24,11 +25,9 @@ it("renders submitted App references synchronously when a user message acquires 
   const [appContext, setAppContext] = createSignal<Array<{ title: string }>>([]);
   const view = mountSolid(() => (
     <GroupedMessage
-      preparation={prepareChatMessageRender({
-        role: "user",
-        content: "Describe this shell.",
-        __openclaw: { appContext: appContext() },
-      })}
+      preparation={prepareChatMessageRender(
+        untimedMessage("user", "Describe this shell.", { appContext: appContext() }),
+      )}
       messageKey="selected-shell"
       options={{ isStreaming: false, showReasoning: false }}
     />

@@ -2,6 +2,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import {
   configureSqliteConnectionPragmas,
   createPluginStateErrorReporter,
@@ -18,10 +19,7 @@ const reporter = (
   formatError?: Parameters<typeof createPluginStateErrorReporter>[4],
 ) => createPluginStateErrorReporter(getRuntime, ...bindings, formatError);
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 it("logs state failures with plugin bindings and default details", () => {
   const warn = vi.fn();

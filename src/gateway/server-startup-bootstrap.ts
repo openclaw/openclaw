@@ -30,6 +30,7 @@ import { isTruthyEnvValue, isVitestRuntimeEnv } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import { initializeGatewayResourceProfile } from "../infra/gateway-resource-profile.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { prepareGatewayAgentCliShim } from "../infra/openclaw-cli-shim.js";
 import { readGatewayRestartHandoff } from "../infra/restart-handoff.js";
 import { setGatewayRestartPolicy, setPreRestartDeferralCheck } from "../infra/restart.js";
@@ -327,6 +328,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
   const startupActivationSourceConfig = configSnapshot.sourceConfig;
   const startupRuntimeConfig = captureConfigOverrideApplier()(startupConfigSnapshot.config);
   startupTrace.setConfig(startupRuntimeConfig);
+  applyLoggingConfig(startupRuntimeConfig.logging);
   const { prepareGatewayStartupConfig } = await import("./server-startup-config-helpers.js");
   const authBootstrap = await startupTrace.measure(
     "config.auth",
@@ -481,7 +483,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
     };
   };
   await setAppliedRuntimeConfigSnapshot(cfgAtStart, configSnapshot.sourceConfig);
-  applyLoggingConfig(cfgAtStart.logging);
   initializePublishedConfigRuntimeEnv(configSnapshot.sourceConfig, {
     ownedEnv: collectConfigRuntimeEnvOwnership(
       configSnapshot.sourceConfig,
@@ -511,16 +512,18 @@ async function prepareGatewayServerBootstrapSelected(input: {
       if (minimalTestGateway || opts.updateCanary) {
         return [];
       }
-      await startupTrace.measure("state.desktop-approval-admission", async () => {
-        const { migrateLegacyDesktopStreamOptOuts } =
-          await import("../infra/device-pairing-node-desktop-migration.js");
-        const retired = await migrateLegacyDesktopStreamOptOuts(cfgAtStart);
-        if (retired > 0) {
-          log.warn(
-            `Preserved disabled desktop access for ${retired} paired node(s); approve their updated desktop capability to enable sharing.`,
-          );
-        }
-      });
+      if (gatewaySubsystems.nodes) {
+        await startupTrace.measure("state.desktop-approval-admission", async () => {
+          const { migrateLegacyDesktopStreamOptOuts } =
+            await import("../infra/device-pairing-node-desktop-migration.js");
+          const retired = await migrateLegacyDesktopStreamOptOuts(cfgAtStart);
+          if (retired > 0) {
+            log.warn(
+              `Preserved disabled desktop access for ${retired} paired node(s); approve their updated desktop capability to enable sharing.`,
+            );
+          }
+        });
+      }
       return startupTrace.measure("sessions.admission", async () => {
         const { prepareGatewayStartupSessions } = await startupTrace.measure(
           "sessions.admission-import",

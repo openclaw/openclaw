@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { getCommandOwnerAuthority } from "../../auto-reply/command-owner-authority.js";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
@@ -50,6 +49,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import {
   deliverFinal,
@@ -223,14 +223,12 @@ it.each(
       commandOwnerReference: owner.recoveryReference ?? null,
     });
     expect(marker.pendingFinalDeliveryMarkerPersisted).toBe(true);
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const writes: string[] = [];
     let held = true;
     const hold = async () => {
       if (held) {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       } else if (boundary === "restart-retained-recovered-handoff-revoked") {
         setUserProfileRole(admin.profile.id, "member");
       } else if (boundary === "restart-retained-grant-handoff-replaced") {
@@ -290,7 +288,7 @@ it.each(
     );
     try {
       await Promise.race([
-        entered.promise,
+        gate.entered,
         delivery.then((settled) => {
           throw new Error("sender settled before preparation", { cause: settled });
         }),
@@ -339,7 +337,7 @@ it.each(
             ? new SessionWorkStartInvalidatedError("Source admission invalidated")
             : new SessionWorkStartChangedError("Source admission changed");
       }
-      release.resolve();
+      gate.release();
       await delivery;
       expect(writes).toEqual([]);
       if (!replaced) {
@@ -440,7 +438,7 @@ it.each(
       expect(writes).toEqual(mayRecover ? ["Captured final answer", "Final detail"] : []);
     } finally {
       controller.abort();
-      release.resolve();
+      gate.release();
       await delivery;
     }
   },

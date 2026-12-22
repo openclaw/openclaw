@@ -2,6 +2,10 @@ import type { HeapProfiler, Session } from "node:inspector/promises";
 
 export function startCollectedHeapSampling(session: Session, samplingInterval: number) {
   session.connect();
+  return startConnectedHeapSampling(session, samplingInterval);
+}
+
+export function startConnectedHeapSampling(session: Session, samplingInterval: number) {
   return session.post("HeapProfiler.startSampling", {
     samplingInterval,
     includeObjectsCollectedByMajorGC: true,

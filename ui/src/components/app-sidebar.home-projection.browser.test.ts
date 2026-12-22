@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { patchSettings } from "../app/settings.ts";
 import {
@@ -131,8 +132,8 @@ for (const mode of ["chip", "roster"] as const) {
       );
     } else {
       const group = '[data-agent-group="main"]';
-      expect(sidebar.querySelector(`${group} .sidebar-agent-roster__row`)).not.toBeNull();
       await vi.waitFor(() => {
+        expect(sidebar.querySelector(`${group} .sidebar-agent-roster__row`)).not.toBeNull();
         expect(
           sidebar.querySelector(`${group} [data-session-key="agent:main:child"]`)?.textContent,
         ).toContain("Child conversation");
@@ -771,6 +772,58 @@ it("counts a collapsed Involving me pin's children only from its filtered result
   await sessions.sessions.refreshList(query);
   await vi.waitFor(() => expect(toggle()).toBeNull());
 });
+
+it.each([true, false])(
+  "shows a paged chat once under Involving me (worker included: %s)",
+  async (included) => {
+    const parent = "agent:main:project";
+    const worker = pinRow("agent:main:subagent:review", { spawnedBy: parent });
+    const child = pinRow("agent:main:notes", { spawnedBy: worker.key });
+    const rows = [pinRow(parent, { childSessions: [worker.key] }), pinRow("agent:main:leaf")];
+    const {
+      sidebar,
+      sessions: harness,
+      result,
+      gatewayHarness,
+    } = await mountRoster(undefined, rows, undefined, [worker]);
+    const hello = gatewayHarness.gateway.snapshot.hello!;
+    gatewayHarness.publish({
+      hello: {
+        ...hello,
+        features: { ...hello.features, capabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS] },
+      },
+    });
+    harness.list.mockImplementation(async (query) => {
+      if (query?.spawnedBy) {
+        const sessions = !included ? [] : query.spawnedBy === parent ? [worker] : [child];
+        return { ...result, sessions, count: sessions.length };
+      }
+      if (query?.excludeSubagentKeys || query?.offset) {
+        const sessions = [
+          ...(query.offset ? [] : rows),
+          ...(included && !query.excludeSubagentKeys ? [worker] : []),
+          child,
+        ];
+        return { ...result, sessions, count: sessions.length, hasMore: false, nextOffset: null };
+      }
+      return { ...result, hasMore: true, nextOffset: 2 };
+    });
+    sidebar.sidebarEntries = [`session:${parent}`];
+    await selectFilter(sidebar, "involving-me");
+    await selectFilter(sidebar, "status:all");
+    await settleRoster(sidebar);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    await owner.loadMoreSidebarSessions();
+    await settleRoster(sidebar);
+    const children = owner
+      .reconciledSidebarZone()
+      .sessionRows.get(parent)
+      ?.children.map((row) => row.key);
+    const roots = owner.visibleSessionRowsInOrder().map((row) => row.key);
+    expect(children).toEqual(included ? [child.key] : []);
+    expect(roots.includes(child.key)).toBe(!included);
+  },
+);
 
 it("keeps a directly opened unrelated child out of its Involving me pin", async () => {
   const parent = "agent:main:saved-parent";

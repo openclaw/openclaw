@@ -107,6 +107,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     }
     const yieldAfterRow = createSourceSyncYield(rows.length);
     for (const row of rows) {
+      this.cliSignal?.throwIfAborted();
       try {
         if (!activePaths.has(row.path)) {
           await this.deleteIndexedFile(row.path, source, row.hash);
@@ -125,6 +126,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     this.clearMemoryRetryState();
 
     const fileEntries = await resolveMemorySourceFileEntries({
+      signal: this.cliSignal,
       files: this.memoryFiles,
       workspaceDir: this.workspaceDir,
       settings: this.settings,
@@ -140,6 +142,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       source: "memory",
       includeFileQuarantine: true,
     });
+    this.cliSignal?.throwIfAborted();
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
     const activePaths = new Set(fileEntries.map((entry) => entry.path));
     const isFileQuarantine = (row: MemorySourceFileStateRow) =>
@@ -171,6 +174,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
 
     const indexItems: MemoryIndexWorkItem[] = [];
     for (const entry of fileEntries) {
+      this.cliSignal?.throwIfAborted();
       const existing = existingByPath.get(entry.path);
       if (!params.needsFullReindex && existing?.hash === entry.hash) {
         const fileQuarantine = isFileQuarantine(existing);
@@ -201,6 +205,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
         if (restoreProvenance || refreshMetadata) {
           await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+            this.cliSignal?.throwIfAborted();
             const database = this.database;
             const assertCurrent = () => this.assertDatabaseMutationCurrent(database);
             assertCurrent();
@@ -249,6 +254,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       await this.indexQueuedFiles(indexItems, params.progress);
     } else {
       const tasks = indexItems.map(({ entry }) => async () => {
+        this.cliSignal?.throwIfAborted();
         await this.indexFile(entry, "memory");
         this.advanceSyncProgress(params.progress);
       });
@@ -457,10 +463,12 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         hash,
         sessionId: corpusEntry.sessionId,
         streamSessionExport: (stream: Parameters<typeof streamSessionEntry>[2]) =>
-          streamSessionEntry(absPath, options, stream),
+          streamSessionEntry(absPath, options, stream, this.cliSignal),
       });
     };
     const syncFiles = async (batch: string[]) => {
+      const signal = this.cliSignal;
+      signal?.throwIfAborted();
       const selected = batch.filter((file) => {
         if (indexAll || this.sessionsDirtyFiles.has(file)) {
           return true;
@@ -473,10 +481,12 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           absPath,
           options: this.buildSessionEntryOptions(corpusEntryForPath(absPath)),
         })),
+        signal,
       );
       return await runWithConcurrency(
         selected.map((absPath, index) => async () => {
           try {
+            this.cliSignal?.throwIfAborted();
             const entry = await resolveSessionIndexEntry(absPath, entries[index] ?? null);
             if (!entry) {
               rebuild?.completedSessionFiles.add(absPath);

@@ -3,7 +3,6 @@ import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/bro
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
@@ -11,6 +10,7 @@ import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.t
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import * as toast from "../../lib/toast.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import {
@@ -310,10 +310,7 @@ describe("structured Goal admission", () => {
       requestHandlers: {
         "chat.send": () => {
           if (reject) {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "Goal admission rejected",
-            });
+            throw gatewayRequestError("INVALID_REQUEST", "Goal admission rejected");
           }
           return { status: "started" };
         },
@@ -977,6 +974,7 @@ describe("handleSendChat session ownership", () => {
           "chat.send": { status: "started" },
         },
         hasPendingInitialTurn: () => pending,
+        hasPendingStoredInitialTurn: () => pending,
       });
       const readiness = vi.spyOn(host.client!, "recoveryScopeReady", "get").mockReturnValue(false);
       await handleSendChat(host);

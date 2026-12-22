@@ -1,5 +1,6 @@
+import { previewDrag } from "../app/drag-preview.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
-import { reserveRightDock } from "../lib/right-dock-width.ts";
+import { reserveRightDock, rightDockResizeKeepsPeers } from "../lib/right-dock-width.ts";
 import type { DockPanelLayoutStore, DockPanelPlacement } from "./dock-panel-layout.ts";
 
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
@@ -17,8 +18,16 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   let suppressed = false;
   let persistedOpen = false;
   let stopResize: (() => void) | undefined;
+  let preview = false;
+  const clearPreview = () => {
+    if (preview) {
+      preview = false;
+      previewDrag({ dock: undefined });
+    }
+  };
   const isFullscreen = () => deps.isFullscreen?.() === true;
   const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.();
+  const previewable = () => dock.open && deps.isAvailable() && reservesViewport();
   let preferredWidth = deps.layout.defaults.width;
   let ownsReservation = false;
   const reservation = {
@@ -132,6 +141,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         ) {
           return;
         }
+        clearPreview();
         dock.height = height;
         preferredWidth = width;
         dock.syncReservation();
@@ -141,6 +151,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     dispose() {
+      clearPreview();
       stopResize?.();
       stopResize = undefined;
       releaseReservation();
@@ -181,6 +192,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
 
     setDock(placement: TDock, persist = true) {
       dock.dock = placement;
+      clearPreview();
       dock.syncReservation();
       if (persist) {
         dock.persist();
@@ -199,6 +211,10 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     syncReservation() {
+      if (preview && previewable()) {
+        return;
+      }
+      clearPreview();
       if (!reservesViewport()) {
         releaseReservation();
         return;
@@ -234,12 +250,28 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       } else {
         preferredWidth = next;
       }
-      dock.syncReservation();
+      const side = sidebar ? "right" : dock.dock;
+      const px = sidebar?.width ?? next;
+      if (
+        (side === "bottom" || side === "right") &&
+        previewable() &&
+        rightDockResizeKeepsPeers(reservation, px)
+      ) {
+        preview = true;
+        previewDrag({ dock: { prefix: deps.reservationPrefix, side, px } });
+      } else {
+        clearPreview();
+        dock.syncReservation();
+      }
       deps.onResize?.();
       deps.notify();
     },
 
     finishResize() {
+      if (preview) {
+        clearPreview();
+        dock.syncReservation();
+      }
       const sidebar = deps.rightSidebar?.();
       if (sidebar) {
         sidebar.persist();

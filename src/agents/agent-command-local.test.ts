@@ -8,7 +8,6 @@ import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import type { CronCreatorAuthorityCapability } from "../gateway/cron-creator-authority-grant.types.js";
 import type { GatewaySchedulerClock } from "../infra/gateway-scheduler.js";
 import { resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -47,6 +46,7 @@ import {
 } from "./cli-runner/cli-run-settlement.js";
 import type { AgentCommandOpts } from "./command/types.js";
 import { bindActiveOperatorTurnAuthority } from "./cron-creator-authority-context.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
 const mocks = vi.hoisted(() => {
@@ -185,12 +185,10 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
     const commandPeer = await createMcpPeer("command");
     const survivorClock = createGatewaySchedulerClock();
     const { scheduler, host } = createHost(survivorClock.clock);
-    const closeStarted = createDeferred();
-    const finishClose = createDeferred();
+    const closeGate = createEnteredGate();
     const closeTransport = commandPeer.transport.close.bind(commandPeer.transport);
     vi.spyOn(commandPeer.transport, "close").mockImplementationOnce(async () => {
-      closeStarted.resolve();
-      await finishClose.promise;
+      await closeGate.hold();
       await closeTransport();
     });
     const revoked = new Error("preparation authority revoked");
@@ -241,9 +239,9 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
       void command.catch(() => undefined);
       const retires = !scenario.borrowed || scenario.cleanup;
       if (retires) {
-        await Promise.race([closeStarted.promise, command.catch(() => undefined)]);
+        await Promise.race([closeGate.entered, command.catch(() => undefined)]);
         expect(settled).toBe(false);
-        finishClose.resolve();
+        closeGate.release();
       }
       if (scenario.preparationFailure) {
         await expect(command).rejects.toBe(revoked);
@@ -269,7 +267,7 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
       await survivorClock.advanceBy(10);
       expect(maintenance).toHaveBeenCalledOnce();
     } finally {
-      finishClose.resolve();
+      closeGate.release();
       await command?.catch(() => undefined);
       await disposeAllSessionMcpRuntimes();
       await scheduler.stop();
@@ -292,8 +290,7 @@ describe("runLocalAgentCommand resource lifetime", () => {
   ])(
     "joins owned resources after $outcome (cleanup failure=$cleanupFails) and cancels their scheduled work",
     async ({ outcome, cleanupFails }) => {
-      const releaseStarted = createDeferred();
-      const finishRelease = createDeferred();
+      const releaseGate = createEnteredGate();
       const failure = new Error(outcome);
       const cleanupFailure = new Error("resource release failed");
       const maintenance = vi.fn();
@@ -309,8 +306,7 @@ describe("runLocalAgentCommand resource lifetime", () => {
         acquired = lease;
         host.adopt(lease.runtime, {
           release: async () => {
-            releaseStarted.resolve();
-            await finishRelease.promise;
+            await releaseGate.hold();
             await releaseSessionMcpRuntime(lease);
             if (cleanupFails) {
               throw cleanupFailure;
@@ -334,14 +330,14 @@ describe("runLocalAgentCommand resource lifetime", () => {
       });
       void command.catch(() => undefined);
       try {
-        await Promise.race([releaseStarted.promise, command]);
+        await Promise.race([releaseGate.entered, command]);
         expect(settled).toBe(false);
         expect(acquired?.runtime.activeLeases).toBe(1);
         expect(clock.armedAtMs).toBeNull();
         await clock.advanceBy(10);
         expect(maintenance).not.toHaveBeenCalled();
 
-        finishRelease.resolve();
+        releaseGate.release();
         if (cleanupFails && outcome !== "success") {
           await expect(command).rejects.toMatchObject({
             errors: [failure, expect.objectContaining({ errors: [cleanupFailure] })],
@@ -357,7 +353,7 @@ describe("runLocalAgentCommand resource lifetime", () => {
         expect(acquired?.runtime.activeLeases).toBe(0);
         expect(() => host?.assertOpen()).toThrow("Plugin SDK resource host is closed");
       } finally {
-        finishRelease.resolve();
+        releaseGate.release();
         await command.catch(() => undefined);
         acquired?.releaseLease();
         await host?.close().catch(() => undefined);

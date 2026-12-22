@@ -1,7 +1,6 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
-import { agentDisplayName } from "./knowledge-presentation.js";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
@@ -170,12 +169,18 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
 
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
   const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
-  const displayName = (id: string) => agentDisplayName(id, host.agents.rows) ?? id;
+  const failure = (id: string, reason: "importStore" | "importTools" | "importIncomplete") => {
+    const row = host.agents.rows.find((entry) => entry.id === id);
+    const agent = [row?.identity?.name, row?.name, agents.find((entry) => entry.id === id)?.name]
+      .map((name) => name?.trim())
+      .find((name) => name && name !== id);
+    return new MemoryImportError(
+      t(`knowledge.scribes.${reason}${agent ? "" : "Unnamed"}`, { agent: agent ?? "" }),
+    );
+  };
   const unsupported = agents.find((agent) => !agent.binding);
   if (unsupported) {
-    throw new MemoryImportError(
-      t("knowledge.scribes.importStore", { agent: displayName(unsupported.id) }),
-    );
+    throw failure(unsupported.id, "importStore");
   }
   if (!agents.length) {
     throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
@@ -184,8 +189,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
   const setup = scribeSetup("memory", "once", defaultOptions("memory"));
   const text = setupPrompt(setup);
   for (const { id } of agents) {
-    const incomplete = () =>
-      new MemoryImportError(t("knowledge.scribes.importIncomplete", { agent: displayName(id) }));
+    const incomplete = () => failure(id, "importIncomplete");
     try {
       const run = await startScribe(
         host,
@@ -224,9 +228,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         break;
       }
     } catch (error) {
-      throw error instanceof MissingScribeTools
-        ? new MemoryImportError(t("knowledge.scribes.importTools", { agent: displayName(id) }))
-        : incomplete();
+      throw error instanceof MissingScribeTools ? failure(id, "importTools") : incomplete();
     }
   }
 }

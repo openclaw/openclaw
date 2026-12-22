@@ -199,3 +199,12 @@ Per-user sharing is more secure since only chat participants can access the file
 ### Files stored location
 
 Uploaded files are stored in a `/OpenClawShared/` folder in the resolved or configured SharePoint site's default document library.
+
+## Formatting
+
+Teams markdown is more limited than Slack or Discord:
+
+- Basic formatting works: **bold**, _italic_, `code`, links.
+- Text edits, file captions, and finalized streaming replies use the same Markdown conversion and user-mention formatting as normal messages. Streaming previews may show unfinished Markdown until the final reply replaces them.
+- Complex markdown (tables, nested lists) may not render correctly.
+- Adaptive Cards are supported for approval prompts, polls, and semantic presentation sends (see [Cards and actions](/channels/msteams/cards-and-actions)).

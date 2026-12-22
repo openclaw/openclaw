@@ -73,14 +73,14 @@ export async function readTranscriptIndexBacklog(
     assertCurrent();
     const status = await drainTranscriptIndexStatus<ProjectionStatus>(async () => {
       const receipt = await client.executeExisting(
-        { type: "listPendingSessions", input: undefined },
+        { type: "listPendingSessions", input: { previous: traversal } },
         assertCurrent,
         { signal },
       );
+      traversal = receipt?.value.traversal;
       return receipt?.value ?? { sessionIds: [], hasMore: false, traversalComplete: true };
     }, traversal);
     assertCurrent();
-    traversal = status.traversal;
     if (!status.hasMore || status.traversalComplete) {
       return status;
     }
