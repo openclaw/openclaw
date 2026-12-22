@@ -88,9 +88,8 @@ same numbers in euros.
 | ------------------- | ----- | ------ | ---------- | ----------- |
 | `nodecode-cyber-v1` | $0.33 | $1.32  | $0.009     | $0          |
 
-These are weekday prices. From Friday 00:00 to Monday 00:00 Amsterdam time
-every token costs half. A request with more than 262,144 input tokens pays four
-times the cache-read price for its cached input. See Nodecode's
+A request with more than 262,144 input tokens pays four times the cache-read
+price for its cached input. See Nodecode's
 [pricing](https://nodecode.ai/docs/pricing) for current rates.
 
 ## Thinking levels
