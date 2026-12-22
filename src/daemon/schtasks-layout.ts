@@ -709,10 +709,7 @@ export async function hasOrphanedGatewayStartupEntry(
   deadline?: number,
 ): Promise<boolean> {
   const scriptPath = resolveTaskScriptPath(env);
-  if (
-    resolveTaskName(env) !== resolveGatewayWindowsTaskName(env.OPENCLAW_PROFILE) ||
-    (await fs.lstat(scriptPath).catch(ignoreMissingPath))
-  ) {
+  if (await fs.lstat(scriptPath).catch(ignoreMissingPath)) {
     return false;
   }
   const entries = await managedGatewayStartupEntries(env, scriptPath);

@@ -496,6 +496,7 @@ describe("installScheduledTask", () => {
   it("allows install inspection and uninstall of a generated login item left by a full reset", async ({
     profile: { env },
   }) => {
+    env.OPENCLAW_WINDOWS_TASK_NAME = "OpenClaw Custom Gateway";
     taskProbe.mockReturnValue({ status: 1, stdout: "-2147024894", stderr: "" });
     const file = resolveStartupEntryPath(env, "cmd");
     const scriptPath = resolveTaskScriptPath(env);

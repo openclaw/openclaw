@@ -440,7 +440,6 @@ export type GatewayServiceState = {
 export type GatewayServiceStartRepairIssue = {
   message: string;
   missingEntrypoint?: string;
-  missingStartupScript?: true;
 };
 
 export type GatewayServiceStartResult =
