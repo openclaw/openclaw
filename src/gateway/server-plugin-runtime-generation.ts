@@ -9,23 +9,31 @@ export function createGatewayPluginRuntimeGeneration(params: {
   setServices: (services: PluginServicesHandle | null) => void;
 }) {
   let reloadStatus: GatewayPluginReloadStatus | undefined;
-  const failedBuilds = new Map<string, string>();
+  const blocked = new Set<{
+    pluginId: string;
+    retirement: NonNullable<PluginHostCleanupFailure["retirement"]>;
+  }>();
   return {
     recordBuildFailures(failures: readonly PluginHostCleanupFailure[]): unknown[] {
       const errors: unknown[] = [];
-      for (const { pluginId, failedBuildVersion, error } of failures) {
-        if (failedBuildVersion) {
-          failedBuilds.set(pluginId, failedBuildVersion);
+      for (const { pluginId, retirement, error } of failures) {
+        if (retirement) {
+          blocked.add({ pluginId, retirement });
           errors.push(error);
         }
       }
       return errors;
     },
     assertBuildsRetired(pluginIds: ReadonlySet<string>) {
-      for (const [id, version] of failedBuilds) {
-        if (pluginIds.has(id)) {
+      for (const entry of blocked) {
+        const { pluginId, retirement } = entry;
+        if (retirement.state === "retired") {
+          blocked.delete(entry);
+        } else if (pluginIds.has(pluginId)) {
+          const action =
+            retirement.state === "pending" ? "Wait for cleanup to finish" : "Restart the Gateway";
           throw new Error(
-            `Plugin ${id} ${version} did not finish retiring. Restart the Gateway before reloading this plugin.`,
+            `Plugin ${pluginId} ${retirement.version} did not finish retiring. ${action} before reloading this plugin.`,
           );
         }
       }
@@ -79,9 +87,8 @@ export function createGatewayPluginRuntimeGeneration(params: {
         ? {
             phase: "failed",
             pluginIds: [...failedIds].toSorted(),
-            reason: [...failedIds].some((id) => failedBuilds.has(id))
-              ? "A plugin build did not finish retiring. Restart the Gateway to clear the failed retirement."
-              : "Plugin activation or recovery failed. Retry openclaw plugins reload <id> after admitted work settles, or restart the Gateway. Inspect the Gateway log for the failure.",
+            reason:
+              "Plugin activation or recovery failed. Retry openclaw plugins reload <id> after admitted work settles, or restart the Gateway. Inspect the Gateway log for the failure.",
           }
         : undefined;
       if (outcome === "failed" && reloadStatus?.reason) {

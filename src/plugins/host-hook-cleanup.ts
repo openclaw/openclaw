@@ -175,17 +175,27 @@ export async function retirePluginBuilds(params: {
     }
     const retire = lifecycle.retireBuild;
     const hookId = `build:${lifecycle.id}`;
+    const retirement: NonNullable<PluginHostCleanupFailure["retirement"]> = {
+      version: packageVersion,
+      state: "pending",
+    };
     try {
-      await withPluginHostCleanupTimeout(hookId, () =>
-        runPluginCleanup(retire, () => retire({ packageVersion })),
-      );
+      await withPluginHostCleanupTimeout(hookId, async () => {
+        try {
+          await runPluginCleanup(retire, () => retire({ packageVersion }));
+          retirement.state = "retired";
+        } catch (error) {
+          retirement.state = "failed";
+          throw error;
+        }
+      });
       cleanupCount++;
     } catch (cause) {
-      const error = new Error(
-        `Could not retire plugin ${pluginId} ${packageVersion}. Restart the Gateway before using this plugin. ${formatErrorMessage(cause)}`,
-        { cause },
-      );
-      failures.push({ pluginId, hookId, error, failedBuildVersion: packageVersion });
+      const message =
+        retirement.state === "pending"
+          ? `Plugin ${pluginId} ${packageVersion} is still retiring. Retry the reload after cleanup finishes.`
+          : `Could not retire plugin ${pluginId} ${packageVersion}. Restart the Gateway before using this plugin. ${formatErrorMessage(cause)}`;
+      failures.push({ pluginId, hookId, error: new Error(message, { cause }), retirement });
     }
   }
   return { cleanupCount, failures };

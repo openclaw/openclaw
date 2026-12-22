@@ -285,9 +285,10 @@ After a serialized replacement commits, the new registration receives the old
 package version. Close only that version's resources and wait for shutdown.
 Both builds must have the same nonempty package name and known versions. Same-version
 reloads and failed publication leave the resource open. On disable, the outgoing
-registration handles its own version after admitted work settles. A failure or
-timeout reports that cleanup failed without rolling back the published version.
-After a failed retirement, restart the Gateway before reloading that plugin.
+registration handles its own version after admitted work settles. A cleanup error does not roll back a published version or make an otherwise
+healthy Gateway unready. If cleanup times out, retry the affected plugin's reload
+once cleanup finishes. If cleanup rejects, restart the Gateway before reloading
+that plugin.
 Do not combine this callback with `generationOverlap`. Keep normal shutdown
 cleanup separate.
 

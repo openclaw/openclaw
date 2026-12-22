@@ -1,7 +1,7 @@
 export type PluginHostCleanupFailure = {
   pluginId: string;
   hookId: string;
-  failedBuildVersion?: string;
+  retirement?: { version: string; state: "pending" | "failed" | "retired" };
   error: unknown;
 };
 

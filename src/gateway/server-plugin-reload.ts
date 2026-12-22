@@ -523,6 +523,7 @@ export async function reloadGatewayPlugins(
         );
         await checkpoint();
         const activationErrors: unknown[] = [];
+        const retirementErrors: unknown[] = [];
         try {
           await params.commitRuntime({
             publish: () => {
@@ -576,7 +577,7 @@ export async function reloadGatewayPlugins(
                 next: nextRegistry,
                 pluginIds: changedPluginIds,
               });
-              activationErrors.push(
+              retirementErrors.push(
                 ...pluginRuntimeGeneration.recordBuildFailures(retired.failures),
               );
             }
@@ -610,7 +611,10 @@ export async function reloadGatewayPlugins(
           deferConsumers: true,
         });
         recordCleanup(retired);
-        activationErrors.push(...pluginRuntimeGeneration.recordBuildFailures(retired.failures));
+        activationErrors.push(
+          ...retirementErrors,
+          ...pluginRuntimeGeneration.recordBuildFailures(retired.failures),
+        );
         throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
         recordCleanup(await kernel.pluginMetadata.waitForRetirement());
         log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);

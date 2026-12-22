@@ -222,6 +222,7 @@ it.each([
   "same build",
   "refused publication",
   "still live",
+  "late success",
   "disable",
   "other plugin",
   "other package",
@@ -233,6 +234,7 @@ it.each([
   async (scenario) => {
     const pluginId = scenario === "other plugin" ? "other" : "codex";
     const disable = scenario === "disable" || scenario === "disable failure";
+    const late = scenario === "late success" ? createDeferredCore() : undefined;
     const fails = scenario === "still live" || scenario === "disable failure";
     const key = Symbol(`pool:${pluginId}`);
     const pool = resolveGlobalSingleton(key, () => ({ closed: false }));
@@ -244,6 +246,7 @@ it.each([
       if (fails) {
         throw new Error("Writer is still live");
       }
+      await late?.promise;
       resolveGlobalSingleton(key, () => ({ closed: false })).closed = true;
     });
     let registrations = 0;
@@ -290,10 +293,10 @@ it.each([
     }
     if (scenario === "refused publication") {
       await expect(reload).rejects.toMatchObject({ details: { committed: false } });
-    } else if (fails) {
+    } else if (fails || late) {
       await expect(reload).rejects.toMatchObject({
-        details: { committed: true },
-        message: expect.stringContaining("Restart the Gateway"),
+        details: { committed: true, phase: "dispose" },
+        message: expect.stringContaining(late ? "still retiring" : "Restart the Gateway"),
       });
       expect(fixture.firstStart).toHaveBeenCalledOnce();
       const readiness = createReadinessChecker({
@@ -302,14 +305,21 @@ it.each([
         shouldSkipChannelReadiness: () => true,
         getPluginReloadStatus: fixture.owner.getReloadStatus,
       });
-      expect(readiness().coreReady).toBe(disable);
+      expect(readiness().coreReady).toBe(true);
       await expect(
         fixture.reload({ plugins: { allow: [pluginId, "sibling"] } }),
       ).rejects.toMatchObject({
         details: { committed: false },
         message: expect.stringContaining("1.0.0"),
       });
-      expect(readiness().coreReady).toBe(disable);
+      expect(readiness().coreReady).toBe(true);
+      if (late) {
+        late.resolve();
+        await vi.waitFor(() => expect(pool.closed).toBe(true));
+        await expect(fixture.reload()).resolves.toMatchObject({
+          runtime: { pluginIds: [pluginId] },
+        });
+      }
     } else {
       await expect(reload).resolves.toMatchObject({ runtime: { pluginIds: [pluginId] } });
     }
