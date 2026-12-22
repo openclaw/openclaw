@@ -15,16 +15,15 @@ const CHANNEL_ID = 1;
 export function createV2Browser(
   serverPrototype: Pick<Server, "emit">,
   member?: { accountId: string; memberRole: string },
+  peer = "ab",
 ) {
-  const peerKey = `iroh:${"ab".repeat(32)}` as const;
+  const peerKey = `iroh:${peer.repeat(32)}` as const;
   const lineage = { v: 2 as const, clawId: "studio", generation: "g1" };
   const state: { grantId: string | undefined } = { grantId: "owner-1" };
   let channel: ReturnType<typeof createTunnelChannelOwner> | undefined;
-  const emit = vi.spyOn(serverPrototype, "emit").mockImplementation(function (
-    this: Server,
-    event: string | symbol,
-    ...args: unknown[]
-  ) {
+  const emit = vi.spyOn(serverPrototype, "emit");
+  const forward = emit.getMockImplementation() ?? EventEmitter.prototype.emit;
+  emit.mockImplementation(function (this: Server, event: string | symbol, ...args: unknown[]) {
     if (event === "upgrade" || event === "request") {
       const req = args[0] as IncomingMessage;
       if (req.headers?.[PEER_HEADER] === peerKey) {
@@ -37,7 +36,7 @@ export function createV2Browser(
         });
       }
     }
-    return EventEmitter.prototype.emit.call(this, event, ...args);
+    return forward.call(this, event, ...args);
   });
   return {
     peerKey,
