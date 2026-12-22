@@ -169,7 +169,9 @@ export function applySessionMessagePayload(
           !readAssistantStreamSegmentIdentity(message)))
     ) {
       state.chatStream = null;
-      state.chatStreamStartedAt = null;
+      if (runActive === false || sourceRecord.stopReason !== "toolUse") {
+        state.chatStreamStartedAt = null;
+      }
       if (runActive === false) {
         resetToolStreamRun(state, assistantOwnerRunId, { preserveInlineViews: true });
       }

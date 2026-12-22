@@ -664,6 +664,22 @@ describe("buildCachedChatItems row identity", () => {
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
     buildItems(props).find((item) => item.kind === "reading-indicator");
+  it("corrects a delayed roster render after another pane projects the same session", () => {
+    const sessionKey = "agent:main:delayed";
+    const pane = (runId: string, streamStartedAt: number) => ({
+      paneId: runId,
+      sessionKey,
+      runId,
+      streamStartedAt,
+      runWorking: true,
+    });
+    const delayed = pane("a", 25_000);
+    expect(readingIndicator(pane("b", 50_000))?.startedAt).toBe(50_000);
+    const row = readingIndicator(delayed);
+    expect(row?.startedAt).toBe(25_000);
+    expect(readingIndicator(pane("a", 95_000))).toMatchObject({ key: row?.key, startedAt: 95_000 });
+  });
+
   it("keeps one working row from optimistic send through acknowledgement", () => {
     const sessionKey = "agent:main:working-row";
     const failed = queuedSend("failed", "Earlier failure", 0, "failed", {
@@ -759,10 +775,10 @@ describe("buildCachedChatItems working spark", () => {
     const admitted = indicatorFor();
     expect(admitted.startedAt).toBe(60_000);
     expect(admitted.runId).toBeUndefined();
-    vi.setSystemTime(60_500);
+    vi.setSystemTime(2_885_000);
     expect(
-      indicatorFor({ runId: "second-run", stream: "", streamStartedAt: 60_500 }),
-    ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 60_000 });
+      indicatorFor({ runId: "second-run", stream: "", streamStartedAt: 2_880_000 }),
+    ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 2_880_000 });
   });
 
   it("yields to the initial-load skeleton on an empty thread", () => {

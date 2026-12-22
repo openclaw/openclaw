@@ -246,8 +246,9 @@ export function resolveWorkingProgress(
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
     cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;
+  const now = Date.now();
   const candidates = [
-    compatibleCached?.startedAt,
+    cached?.runId === (explicitRunId ?? null) ? cached?.startedAt : null,
     streamStartedAt,
     ...visibleSends
       .filter(
@@ -266,8 +267,8 @@ export function resolveWorkingProgress(
     ...toolProgress
       .filter((message) => !explicitRunId || message?.runId === explicitRunId)
       .map((message) => message?.["__openclawToolStreamReceivedAt"]),
-  ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-  const startedAt = candidates.length > 0 ? Math.min(...candidates) : Date.now();
+  ].filter((value): value is number => typeof value === "number" && value > 0 && value <= now);
+  const startedAt = candidates.length > 0 ? Math.min(...candidates) : now;
   const key =
     compatibleCached?.key ??
     `stream-working:${JSON.stringify([

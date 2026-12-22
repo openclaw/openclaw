@@ -184,6 +184,19 @@ export function isChatBusy(host: { chatSending?: boolean; chatRunId?: string | n
   return Boolean(host.chatSending || host.chatRunId);
 }
 
+export function soleActiveRunId(row?: GatewaySessionRow | null) {
+  return row?.status === "running" &&
+    row.endedAt == null &&
+    row.hasActiveRun !== false &&
+    row.activeRunIds?.length === 1
+    ? row.activeRunIds[0]
+    : undefined;
+}
+
+export function submittedRunStart(host: Pick<RunLifecycleHost, "chatQueue">, runId: string) {
+  return host.chatQueue?.find((item) => (item.sendRunId ?? item.pendingRunId) === runId)?.createdAt;
+}
+
 export function adoptStartedChatRun(
   host: RunLifecycleHost & Parameters<typeof reduceChatSessionProjection>[0],
   runId: string,
@@ -215,7 +228,10 @@ export function adoptStartedChatRun(
   setChatRunOwner(host, runId);
   if (!adoptedStream) {
     host.chatStream = "";
-    host.chatStreamStartedAt = startedAt;
+  }
+  const start = submittedRunStart(host, runId) ?? startedAt;
+  if (!adopted || host.chatStreamStartedAt == null) {
+    host.chatStreamStartedAt = start > 0 && start <= Date.now() ? start : null;
   }
 }
 

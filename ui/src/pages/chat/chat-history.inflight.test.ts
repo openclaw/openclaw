@@ -733,6 +733,34 @@ it("does not resurrect delayed history after a newer intervening run completes",
   expect(state).toMatchObject({ chatRunId: null, chatStream: null });
 });
 
+it("does not let delayed history replace the start of an intervening live run", async () => {
+  const history = activeHistory("live");
+  history.inFlightRun!.startedAt = 25_000;
+  const { state, response } = delayed(history);
+  const loading = loadChatHistory(state);
+  adoptStartedChatRun(state, "live", 95_000);
+  assistant(state, "live", "Checking");
+  response.resolve(history);
+  await loading;
+  expect(state.chatStreamStartedAt).toBe(95_000);
+});
+
+it("keeps the recovered run start through tool persistence and untimed refresh", async () => {
+  const history = activeHistory("live");
+  history.inFlightRun!.startedAt = 25_000;
+  const state = createState(history);
+  await loadChatHistory(state);
+  expect(state.chatStreamStartedAt).toBe(25_000);
+  assistant(state, "live", "Checking");
+  const preamble = message("assistant", "Checking", { id: "p", seq: 1, runId: "live" });
+  publish(state, "live", { runId: "live", message: { ...preamble, stopReason: "toolUse" } });
+  expect(state.chatStream).toBeNull();
+  expect(state.chatStreamStartedAt).toBe(25_000);
+  delete history.inFlightRun!.startedAt;
+  await loadChatHistory(state);
+  expect(state.chatStreamStartedAt).toBe(25_000);
+});
+
 it("retains newer live startup progress through delayed history", async () => {
   const history = activeHistory("run-live");
   history.inFlightRun!.events = [event(2, "run_status", { phase: "naming_worktree" })];

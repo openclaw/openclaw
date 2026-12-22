@@ -38,6 +38,7 @@ import {
   adoptStartedChatRun,
   reconcileChatRunLifecycle,
   setChatRunError,
+  submittedRunStart,
 } from "./run-lifecycle.ts";
 import { appendChatMessageToCache, readChatMessagesFromCache } from "./session-message-cache.ts";
 import {
@@ -490,7 +491,7 @@ export function handleChatGatewayEvent(
       setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
-      state.chatStreamStartedAt ??= Date.now();
+      state.chatStreamStartedAt = submittedRunStart(state, payload.runId) ?? null;
     }
   }
 
