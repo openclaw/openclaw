@@ -195,6 +195,28 @@ it.each([
   expect(textarea.value).toBe(data);
 });
 
+it.each([
+  { label: "sends Korean", before: "안녕하세", data: "요", sends: true },
+  { label: "sends consonant-only Korean", before: "ㅇ", data: "ㅋ", sends: true },
+  { label: "keeps Japanese", before: "", data: "日本語", sends: false },
+  { label: "keeps Japanese after Korean text", before: "한글 ", data: "日本語", sends: false },
+])("$label when IBus commits the text after an empty compositionend", ({ before, data, sends }) => {
+  const { container, props } = renderComposerFixture({ draft: "" });
+  const textarea = getComposerTextarea(container);
+  textarea.value = before;
+  textarea.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  const end = composeInto(textarea, [data, ""]);
+  textarea.value = before + data;
+  textarea.dispatchEvent(new InputEvent("input", { bubbles: true, data }));
+
+  const commit = timedEnter(end, -6, { keyCode: 13 });
+  textarea.dispatchEvent(commit);
+
+  expect(commit.defaultPrevented).toBe(sends);
+  expect(props.onSend).toHaveBeenCalledTimes(sends ? 1 : 0);
+  expect(props.onDraftChange).toHaveBeenLastCalledWith(before + data, undefined);
+});
+
 it("keeps Shift+Enter as a line break after Korean composition", () => {
   const { container, props } = renderComposerFixture({ draft: "" });
   const textarea = getComposerTextarea(container);

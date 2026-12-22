@@ -1,4 +1,4 @@
-type CompositionEnd = { timeStamp: number; hangul: boolean };
+type CompositionEnd = { timeStamp: number; data: string };
 
 const compositionEnds = new WeakMap<EventTarget, CompositionEnd>();
 const HANGUL = /\p{Script=Hangul}/u;
@@ -7,7 +7,7 @@ export function recordCompositionEnd(event: CompositionEvent): void {
   if (event.target) {
     compositionEnds.set(event.target, {
       timeStamp: event.timeStamp,
-      hangul: HANGUL.test(event.data ?? ""),
+      data: event.data ?? "",
     });
   }
 }
@@ -35,8 +35,18 @@ export function isComposingKeyboardEvent(event: KeyboardEvent): boolean {
 }
 
 function isHangulCommitEnter(event: KeyboardEvent): boolean {
+  const end = recentCompositionEnd(event);
+  if (event.key !== "Enter" || event.isComposing || !end) {
+    return false;
+  }
+  if (end.data) {
+    return HANGUL.test(end.data);
+  }
+  // Chromium with IBus ends the composition empty, then inserts the committed text before Enter.
+  const target = event.target;
   return (
-    event.key === "Enter" && !event.isComposing && recentCompositionEnd(event)?.hangul === true
+    target instanceof HTMLTextAreaElement &&
+    HANGUL.test(target.value.slice(0, target.selectionStart).slice(-1))
   );
 }
 
