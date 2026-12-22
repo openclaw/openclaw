@@ -715,7 +715,10 @@ async function evaluateAuthorizationPlan(params: {
         context,
       });
       match = evaluation.match;
-      if (!candidate.sourceStep.assignment || match) {
+      if (
+        match ||
+        (!candidate.sourceStep.assignment && !candidate.reasons.includes("dynamic-assignment"))
+      ) {
         satisfiedBy = await resolveSegmentSatisfaction({
           match,
           segment,

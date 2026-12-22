@@ -8,7 +8,10 @@ const PROMPT_ONLY_RISKS = new Set<CommandRisk["kind"]>([
   "shell-wrapper-through-carrier",
   "command-carrier",
 ]);
-export const NON_REUSABLE_RISKS = new Set<CommandRisk["kind"]>(["inline-eval"]);
+export const NON_REUSABLE_RISKS = new Set<CommandRisk["kind"]>([
+  "inline-eval",
+  "dynamic-assignment",
+]);
 
 const UNANALYZABLE_RISKS = new Set<CommandRisk["kind"]>([
   "command-substitution",

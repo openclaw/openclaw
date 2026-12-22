@@ -367,22 +367,21 @@ function recordStandaloneAssignment(
   }
   const name = node.childForFieldName("name");
   const value = node.childForFieldName("value");
+  const expansions = ["arithmetic_expansion", "expansion"];
+  if (state.outerWrapper) {
+    expansions.push("command_substitution", "process_substitution");
+  }
   const dynamic =
     name?.type !== "variable_name" ||
     (value?.type === "array" &&
       value.namedChildren.some((entry) => /^\s*\[[\s\S]*\]\+?=/u.test(entry.text))) ||
-    node.descendantsOfType(["arithmetic_expansion", "expansion"]).length > 0;
+    node.descendantsOfType(expansions).length > 0;
   const target = name?.type === "subscript" ? name.firstNamedChild?.text : name?.text;
   if (dynamic) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
   const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
   const effect = target && assignmentEffect(target, state, shell);
-  if (dynamic && !effect && state.outerWrapper) {
-    state.outerWrapper.assignment = "opaque";
-    state.assignmentContext = { ...state.assignmentContext, kind: "opaque" };
-    return;
-  }
   if (!target || !effect) {
     state.assignmentContext ??= { kind: "inert" };
     return;

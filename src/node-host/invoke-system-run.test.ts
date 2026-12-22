@@ -1654,7 +1654,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
 
   it
     .runIf(process.platform !== "win32")
-    .each(["HOME=other", "HOME=${PWD}", "x=${missing:-$(true)}"])(
+    .each(["HOME=other", "HOME=${PWD}", "x=${missing:-$(true)}", "x=$(true)"])(
     "does not trust an assignment effect through a skill's shell (%s)",
     async (assignment) => {
       approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
