@@ -83,7 +83,6 @@ it.each<{
     startHint: false,
   },
   {
-    // Running local gateway closed the socket before hello (e.g. policy 1008).
     requestDispatched: false,
     kind: "closed",
     url: "ws://127.0.0.1:18789",
@@ -91,7 +90,6 @@ it.each<{
     startHint: false,
   },
   {
-    // Loopback URL that is actually an explicitly configured remote (SSH tunnel).
     requestDispatched: false,
     kind: "closed",
     socketCode: "ECONNREFUSED",
@@ -118,18 +116,20 @@ it.each<{
       ...(socketCode ? { socketCode } : {}),
       connectionDetails: { url, urlSource, message: diagnostic },
     });
-    const output = failure(error).join("\n");
+    const output = failure(error, ["agent"]).join("\n");
     expect(output).toContain("openclaw gateway status");
     expect(output).not.toMatch(/PRIVATE_CANARY|\/state\//u);
     expect(output.includes("may have completed")).toBe(requestDispatched);
     expect(output.includes("openclaw gateway run")).toBe(startHint);
     expect(output.includes("openclaw gateway start")).toBe(startHint);
     expect(formatCliJsonFailure(error, { env: {} }).error.message).toBe(diagnostic);
-    expect(failure(error, undefined, true).join("\n")).toBe(diagnostic);
+    expect(failure(error, ["agent"], true).join("\n")).toBe(diagnostic);
     if (startHint) {
+      expect(failure(error, ["gateway", "call", "health"]).join("\n")).not.toContain("Start it");
       const profiled = formatCliFailureLines({
         title: "The CLI command failed.",
         error,
+        argv: ["node", "openclaw", "--profile", "work", "gateway", "health"],
         env: { OPENCLAW_PROFILE: "work" },
       }).join("\n");
       expect(profiled).toContain("openclaw --profile work gateway run");

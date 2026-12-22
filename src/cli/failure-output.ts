@@ -271,14 +271,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     !isUpdateCommand
   ) {
     const error = options.error;
-    // Only advise starting a local gateway when nothing is listening on the
-    // locally derived loopback target. Explicitly configured targets (remote
-    // URLs, CLI/env overrides, SSH tunnels) and pre-hello closes of a running
-    // gateway must not get "start it" advice.
     const showStartHint =
       !error.requestDispatched &&
       error.socketCode === "ECONNREFUSED" &&
-      error.connectionDetails.urlSource === "local loopback";
+      error.connectionDetails.urlSource === "local loopback" &&
+      (commandPath[0] === "agent" || (commandPath[0] === "gateway" && commandPath[1] === "health"));
     return [
       error.kind === "timeout"
         ? "OpenClaw took too long to respond."

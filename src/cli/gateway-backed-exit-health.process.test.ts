@@ -41,8 +41,6 @@ function expectUnreachableGatewayTransportFailure(
     });
     return;
   }
-  // The fixture targets an explicitly configured remote URL (even though it is
-  // loopback), so the local "start it" hint must not appear.
   expect(result.stderr).toBe(
     "Couldn't connect to OpenClaw.\n" +
       "Check the Control UI or run `openclaw gateway status` in your terminal.\n",
@@ -201,7 +199,7 @@ it("suggests starting the gateway when the locally derived target refuses connec
   const root = tempDirs.make("openclaw-gateway-local-refused-");
   const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
     auth: { mode: "none" },
-    port: 9,
+    port: await getFreePort(),
   });
 
   const result = await runIsolatedGatewayCli({
