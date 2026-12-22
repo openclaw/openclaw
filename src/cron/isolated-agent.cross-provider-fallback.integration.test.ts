@@ -1,3 +1,5 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installPrivateUpdateHandoffStore } from "../../test/helpers/private-update-handoff-store.js";
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
@@ -38,7 +40,10 @@ type Fixture = {
   reload: (job: CronStoredJob) => Promise<CronStoredJob>;
 };
 
-function withFallbackFixture(run: (fixture: Fixture) => Promise<void>) {
+function withFallbackFixture(
+  run: (fixture: Fixture) => Promise<void>,
+  backupResponse?: (body: string) => string,
+) {
   return withOpenClawTestState(
     { label: "cron-cross-provider-fallback", env: { OPENAI_API_KEY: undefined } },
     async (state) => {
@@ -56,11 +61,19 @@ function withFallbackFixture(run: (fixture: Fixture) => Promise<void>) {
         res.writeHead(429, { "content-type": "application/json" });
         res.end(QUOTA_EXHAUSTED_BODY);
       });
-      const backup = await listenLoopbackProvider((req, res) => {
-        req.resume();
+      const backup = await listenLoopbackProvider(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          if (backupResponse) {
+            chunks.push(Buffer.from(chunk));
+          }
+        }
         hits.backup.push(String(req.headers.authorization));
         res.writeHead(200, { "content-type": "text/event-stream" });
-        res.end(completedSse("gpt-4.1", "served by backup provider"));
+        res.end(
+          backupResponse?.(Buffer.concat(chunks).toString()) ??
+            completedSse("gpt-4.1", "served by backup provider"),
+        );
       });
       const cfg: OpenClawConfig = {
         plugins: { allow: ["openai"], slots: { memory: "none" } },
@@ -168,6 +181,98 @@ afterEach(async () => {
   await resetPreparedModelRuntimeSnapshotsForTest();
   clearRuntimeAuthProfileStoreSnapshots();
   vi.restoreAllMocks();
+});
+
+it("refuses the Agents API primary and preserves the saved cap on a configured fallback", async () => {
+  const toolsOffered: string[][] = [];
+  const observedResults: string[] = [];
+  await withFallbackFixture(
+    async ({ cfg, hits, reload, run, state }) => {
+      const fetch = globalThis.fetch;
+      const unexpectedTransport = vi.fn((): never => {
+        throw new Error("Unexpected non-loopback inference request");
+      });
+      vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        return url.hostname === "127.0.0.1" ? fetch(input, init) : unexpectedTransport();
+      });
+      cfg.models!.providers!.openai = {
+        ...loopbackProviderConfig("https://api.openai.com/v1"),
+        agentRuntime: { id: "agentsapi" },
+      };
+      cfg.plugins = {
+        ...cfg.plugins,
+        allow: ["openai", "agentsapi"],
+        entries: { agentsapi: { enabled: true } },
+      };
+      cfg.tools = { profile: "full" };
+      cfg.agents!.defaults!.models!["openai/gpt-4.1"] = { agentRuntime: { id: "agentsapi" } };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      const pin = { version: 1, host: "gateway" } as const;
+      const pinned = {
+        ...legacyPinnedJob("gateway-placement", { toolsAllow: ["*"], fallbacks: [] }),
+        scheduledToolPolicy: { version: 1, mode: "trusted" } as const,
+        toolsAllowExecTarget: pin,
+        toolsAllowExecTargetRequirement: { version: 1, target: pin, grantIndex: 0 } as const,
+      };
+      const refused = await run(await reload(pinned));
+      expect(refused.status, refused.error).toBe("error");
+      expect(refused.error).toContain("commands to run on the Gateway");
+      expect(hits.backup).toHaveLength(0);
+      await mkdir(state.workspaceDir, { recursive: true });
+      await writeFile(path.join(state.workspaceDir, "fixture.txt"), "fixture file result");
+      const capped = {
+        ...legacyPinnedJob("scheduled-cap", {
+          toolsAllow: ["read"],
+          fallbacks: ["backup/gpt-4.1"],
+        }),
+        scheduledToolPolicy: pinned.scheduledToolPolicy,
+      };
+      const completed = await run(await reload(capped));
+      expect(completed.status, completed.error).toBe("ok");
+      expect(completed.summary).toContain("served by backup provider");
+      expect(hits.backup).toHaveLength(3);
+      const catalogControls = new Set(["tool_search", "tool_describe", "dispatch_action"]);
+      expect(
+        toolsOffered.map((names) => names.filter((name) => !catalogControls.has(name))),
+      ).toEqual([["read"], ["read"], ["read"]]);
+      expect(observedResults.join(" ")).toContain("fixture file result");
+      expect(observedResults.join(" ")).toMatch(
+        /(?:unknown tool|not (?:found|available|allowed)|unavailable)/i,
+      );
+      expect(await readFile(path.join(state.workspaceDir, "fixture.txt"), "utf8")).toBe(
+        "fixture file result",
+      );
+      expect(unexpectedTransport).not.toHaveBeenCalled();
+    },
+    (raw) => {
+      const request: {
+        tools?: { name?: string }[];
+        input?: { type?: string; output?: unknown }[];
+      } = JSON.parse(raw);
+      toolsOffered.push((request.tools ?? []).flatMap((tool) => (tool.name ? [tool.name] : [])));
+      for (const item of request.input ?? []) {
+        if (item.type === "function_call_output") {
+          observedResults.push(JSON.stringify(item.output));
+        }
+      }
+      return completedSse(
+        "gpt-4.1",
+        toolsOffered.length === 1
+          ? { name: "read", arguments: JSON.stringify({ path: "fixture.txt" }) }
+          : toolsOffered.length === 2
+            ? {
+                name: "write",
+                arguments: JSON.stringify({
+                  path: "fixture.txt",
+                  content: "unexpected fixture change",
+                }),
+              }
+            : "served by backup provider",
+      );
+    },
+  );
 });
 
 it("fails over to another provider's live account when the primary is out of quota", async () => {
