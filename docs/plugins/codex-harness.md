@@ -103,11 +103,12 @@ keep native work from appearing stalled. Terminal interaction also informs proce
 cleanup. These notifications remain enabled. Older app-servers that do not recognize
 the optional capability ignore it; the normal minimum-version check still applies.
 
-Local app-server process creation and stdio forwarding run in a dedicated worker
-thread. A slow executable launch therefore leaves the Gateway event loop available
-for other requests. The worker preserves the Gateway's parent-process identity,
-so existing orphan registration and descendant cleanup still apply. Each retained
-app-server has one transport worker; shared-client idle retirement closes both.
+On unhosted Linux Gateways, the spawn broker starts local app-servers in their own
+process groups and hands their stdio sockets directly to the transport. Orphan
+registration tracks both the Gateway and the broker process that started the
+app-server. Hosted Gateways, macOS, Windows, and Linux runtimes without broker
+socket handoff use the dedicated stdio worker. Shared-client idle retirement
+closes the transport and its app-server.
 
 The native session catalog keeps one resident index per Codex home, shared across
 agents, working-directory filters, searches, and pages. Lists normally filter and page

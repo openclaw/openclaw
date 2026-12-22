@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   entries: vi.fn<() => Promise<{ key: string; value: unknown }[]>>(),
   rows: new Map<string, unknown>(),
   spawn: vi.fn<() => ChildProcessWithoutNullStreams>(),
+  brokerStart: undefined as number | undefined,
 }));
 vi.mock("openclaw/plugin-sdk/plugin-state-store-runtime", () => ({
   createPluginStateKeyedStore: () => state,
@@ -30,14 +31,33 @@ vi.mock("./stdio-worker.js", () => ({
 }));
 vi.mock("./transport-process-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./transport-process-snapshot.js")>()),
-  readCodexAppServerProcessSnapshot: async () =>
-    [process.pid, 500002].map((pid, index) => ({
-      pid,
-      pgid: pid,
-      ppid: index ? process.pid : process.ppid,
+  readCodexAppServerProcessSnapshot: async () => [
+    {
+      pid: process.pid,
+      pgid: process.pid,
+      ppid: process.ppid,
       state: "S",
-      startedAt: index ? "child-start" : "parent-start",
-    })),
+      startedAt: "parent-start",
+    },
+    {
+      pid: 500002,
+      pgid: 500002,
+      ppid: state.brokerStart ? 500003 : process.pid,
+      state: "S",
+      startedAt: "child-start",
+    },
+    ...(state.brokerStart
+      ? [
+          {
+            pid: 500003,
+            pgid: 500003,
+            ppid: process.pid,
+            state: "S",
+            startedAt: `boot:${state.brokerStart}`,
+          },
+        ]
+      : []),
+  ],
   readCodexAppServerProcessCommand: async () => "/fixture/codex app-server",
 }));
 vi.mock("./transport-process-containment.js", () => ({
@@ -84,6 +104,7 @@ async function startRegistration(spawned: RegistrationTestChildProcess) {
 beforeEach(() => {
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   state.rows.clear();
+  state.brokerStart = undefined;
   state.register.mockImplementation(async (key, value) => void state.rows.set(key, value));
   state.delete.mockImplementation(async (key) => void state.rows.delete(key));
   state.entries.mockResolvedValue([]);
@@ -139,6 +160,38 @@ it("keeps startup pending until the durable registration commits", async (ctx) =
   expect(state.rows.size).toBe(1);
   exit(spawned);
   await closeCodexAppServerTransportAndWait(spawned);
+  expect(state.rows.size).toBe(0);
+});
+
+it("reaps a detached child from a replaced broker generation while the Gateway lives", async (ctx) => {
+  state.brokerStart = 71;
+  const brokerGeneration = { pid: 500003, startTicks: 71 };
+  const spawned = Object.assign(createRegistrationChild(ctx), { brokerGeneration });
+  const register = await prepareCodexAppServerProcessRegistration();
+  const oldGeneration = register(
+    Object.assign(spawned, {
+      brokerGeneration: { ...brokerGeneration, startTicks: 70 },
+    }),
+  );
+  spawned.emit("spawn");
+  await expect(oldGeneration).rejects.toThrow("direct-parent identity is unavailable");
+  expect(state.rows.size).toBe(0);
+
+  Object.assign(spawned, { brokerGeneration });
+  const registration = register(spawned);
+  spawned.emit("spawn");
+  await registration;
+  expect(state.rows.size).toBe(1);
+  spawned.emit("close", null, null);
+  state.brokerStart = 72;
+  state.entries.mockImplementation(async () =>
+    Array.from(state.rows, ([key, value]) => ({ key, value })),
+  );
+  vi.mocked(terminateCodexAppServerOrphan).mockResolvedValue(true);
+  await prepareCodexAppServerProcessRegistration();
+  expect(terminateCodexAppServerOrphan).toHaveBeenCalledWith(
+    expect.objectContaining({ pid: spawned.pid, startedAt: "child-start" }),
+  );
   expect(state.rows.size).toBe(0);
 });
 

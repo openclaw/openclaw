@@ -8,6 +8,12 @@ import {
 } from "openclaw/plugin-sdk/process-runtime";
 import { codexStdioWorkerEntrypoint } from "../../stdio-worker-entrypoint.js";
 
+export type StdioBrokerGeneration = NonNullable<
+  Awaited<
+    ReturnType<typeof import("openclaw/plugin-sdk/process-runtime").trySpawnDetachedBrokerStdio>
+  >
+>["brokerGeneration"];
+
 export type CodexStdioWorkerRequest =
   | { type: "launch"; command: string; args: string[]; options: SpawnOptions }
   | { type: "kill"; signal: NodeJS.Signals }
@@ -27,6 +33,8 @@ export type CodexStdioChild = EventEmitter & {
   pid?: number;
   exitCode: number | null;
   signalCode: NodeJS.Signals | null;
+  brokerGeneration?: StdioBrokerGeneration;
+  closed?: boolean;
   kill(signal?: NodeJS.Signals): boolean;
   unref(): void;
 };

@@ -1,4 +1,6 @@
+import type { StdioBrokerGeneration } from "./stdio-worker.js";
 import {
+  findCodexStdioBrokerParent,
   isDeadProcessState,
   readCodexAppServerProcess,
   readCodexAppServerProcessSnapshot,
@@ -7,6 +9,7 @@ import {
 
 type ContainableTransport = {
   pid?: number;
+  brokerGeneration?: StdioBrokerGeneration;
   exitCode?: number | null;
   signalCode?: string | null;
   kill?: (signal?: NodeJS.Signals) => unknown;
@@ -146,7 +149,11 @@ export async function terminateCodexAppServerDescendants(
   }
   if (
     !root ||
-    !(expected ? isSameLiveProcess(root, expected) : root.ppid === process.pid) ||
+    !(expected
+      ? isSameLiveProcess(root, expected)
+      : child.brokerGeneration
+        ? findCodexStdioBrokerParent(snapshot, root, child.brokerGeneration)
+        : root.ppid === process.pid) ||
     isDeadProcessState(root.state)
   ) {
     return undefined;

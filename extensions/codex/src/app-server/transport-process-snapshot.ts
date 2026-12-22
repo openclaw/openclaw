@@ -7,6 +7,7 @@ import {
   readDarwinProcessTree,
   readDarwinProcessCommandLine,
 } from "openclaw/plugin-sdk/process-runtime";
+import type { StdioBrokerGeneration } from "./stdio-worker.js";
 import { withTimeout } from "./timeout.js";
 
 export type PosixProcess = {
@@ -21,6 +22,23 @@ export type PosixProcess = {
 /** A zombie leader can still own running threads, reported by the ps-style l flag. */
 export function isDeadProcessState(state: string): boolean {
   return state.startsWith("Z") && !state.includes("l");
+}
+
+export function findCodexStdioBrokerParent(
+  snapshot: readonly PosixProcess[],
+  child: PosixProcess,
+  brokerIdentity: StdioBrokerGeneration,
+): PosixProcess | undefined {
+  if (child.ppid !== brokerIdentity.pid) {
+    return undefined;
+  }
+  return snapshot.find(
+    (row) =>
+      row.pid === brokerIdentity.pid &&
+      row.ppid === process.pid &&
+      row.startedAt.endsWith(`:${brokerIdentity.startTicks}`) &&
+      !isDeadProcessState(row.state),
+  );
 }
 
 const PROCESS_COLUMNS = "pid=,ppid=,pgid=,stat=,lstart=";

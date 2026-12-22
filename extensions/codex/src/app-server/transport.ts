@@ -1,4 +1,5 @@
 import { finished } from "node:stream/promises";
+import type { StdioBrokerGeneration } from "./stdio-worker.js";
 import { terminateCodexAppServerDescendants } from "./transport-process-containment.js";
 import { waitForCodexAppServerProcessRegistrationCleanup } from "./transport-process-registration.js";
 
@@ -27,6 +28,7 @@ export function hasCodexAppServerNaturalExit(child: CodexAppServerTransport): bo
 
 export type CodexAppServerTransport = {
   /** External transport closure does not imply a native process exit or signal. */
+  brokerGeneration?: StdioBrokerGeneration;
   closed?: boolean;
   /** Duplex facades retain close origin/cause rather than pretending to observe a local process. */
   exitError?: Error;
@@ -225,6 +227,9 @@ async function waitForCodexAppServerTransportExit(
       settled = true;
       clearTimeout(timeout);
       child.off?.("exit", onExit);
+      if (child.brokerGeneration) {
+        child.off?.("close", onExit);
+      }
       resolve(exited);
     };
     const onExit = () => {
@@ -236,6 +241,9 @@ async function waitForCodexAppServerTransportExit(
     };
     const timeout = setTimeout(() => finish(false), Math.max(1, timeoutMs));
     child.once("exit", onExit);
+    if (child.brokerGeneration) {
+      child.once("close", onExit);
+    }
     if (hasCodexAppServerTransportExited(child)) {
       onExit();
     }

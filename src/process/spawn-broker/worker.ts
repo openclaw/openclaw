@@ -22,7 +22,11 @@ import { createBrokerExecaAdmissionFailure } from "./execa-protocol.js";
 import type { BrokerExecaProcess } from "./execa-worker.js";
 import { prepareProcessOutputFile } from "./file-output.js";
 import { createBrokerReceiver } from "./ipc.js";
-import { holdPipeForTransfer, takePipePrefix } from "./pipe.js";
+import {
+  holdPipeForTransfer,
+  supportsSpawnBrokerCommandTransport,
+  takePipePrefix,
+} from "./pipe.js";
 import {
   childCapacityError,
   type BrokerAdmission,
@@ -39,23 +43,9 @@ import type {
   BrokerResourceResponse,
 } from "./resource-protocol.js";
 import { createBrokerNativeResourceServer } from "./resource-server.js";
+import { stopChild, type Owned } from "./worker-child-shutdown.js";
 import { createWorkerSender } from "./worker-sender.js";
 
-type Owned = {
-  child: ChildProcess;
-  detached: boolean;
-  execa?: BrokerExecaProcess;
-  output?: Promise<number>;
-  announced: boolean;
-  events: BrokerResponse[];
-  exited: boolean;
-  resultSettled: boolean;
-  closed: Promise<void>;
-  stopping?: Promise<void>;
-  groupIdentity?: BrokerChildGroupIdentity;
-  groupGone?: boolean;
-  openPipes: Set<number>;
-};
 type Admission =
   | { type: "started"; entry: Owned; pid: number }
   | { type: "failed"; execa: BrokerExecaProcess };
@@ -148,41 +138,6 @@ async function sweepRetainedGroups(): Promise<void> {
     // Cleared in the same turn the loop finds no groups, so forget() never misses a restart.
     sweeping = false;
   }
-}
-
-function stopChild(entry: Owned): Promise<void> {
-  return (entry.stopping ??= (async () => {
-    const { child, execa } = entry;
-    if (child.connected) {
-      child.disconnect();
-    }
-    // Arm the group join before cancellation lets the leader exit. A retained
-    // identity also permits cleanup after the command has already closed.
-    const directChildAlive = child.exitCode === null && child.signalCode === null;
-    const groupAlive =
-      !entry.groupGone &&
-      (entry.groupIdentity ? isBrokerChildGroupAlive(entry.groupIdentity) : directChildAlive);
-    const termination =
-      child.pid && groupAlive
-        ? terminateLostBrokerChild(child.pid, entry.detached, entry.groupIdentity)
-        : undefined;
-    void termination?.settled.catch(() => {});
-    if (groupAlive && directChildAlive) {
-      execa?.cancel();
-    }
-    // The host can no longer acknowledge transferred output. Settle both halves
-    // of execa's forwarding pipes before joining its native result.
-    for (const fd of entry.openPipes) {
-      execa?.outputDrained(fd, new Error("Spawn broker is stopping"));
-    }
-    entry.openPipes.clear();
-    for (const stream of execa?.stdio ?? child.stdio ?? []) {
-      stream?.destroy();
-    }
-    await Promise.allSettled([entry.closed, execa?.result, entry.output]);
-    await termination?.settled;
-    entry.groupGone = true;
-  })());
 }
 
 function shutdown(): void {
@@ -494,6 +449,16 @@ async function launch(
       }
       if (!child.pid) {
         throw new Error("Spawn broker command has no process identifier");
+      }
+      if (
+        message.type !== "spawn-execa" &&
+        supportsSpawnBrokerCommandTransport() &&
+        message.options.stdio.some(
+          (entry, fd) =>
+            entry === "pipe" && !(destination && fd === 1) && !(child.stdio[fd] instanceof Socket),
+        )
+      ) {
+        throw new Error("Spawn broker could not open requested stdio pipes");
       }
       await publish({ type: "owned", id: message.id, pid: child.pid });
       return { type: "started", entry: current, pid: child.pid };

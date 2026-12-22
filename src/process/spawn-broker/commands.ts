@@ -2,9 +2,9 @@ import type { SpawnOptions } from "node:child_process";
 import { Socket } from "node:net";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createDeferredCore } from "../../shared/deferred.js";
-import type { SpawnInitiation } from "../spawn-initiation.js";
 import { BrokerChild } from "./child.js";
 import type { BrokerExecaOptions, BrokerExecaResult } from "./execa-protocol.js";
+import type { BrokerSpawnInitiation } from "./ipc.js";
 import { brokerSpawnOptions, holdPipe, restoreStdinPipe } from "./pipe.js";
 import {
   SpawnBrokerError,
@@ -18,7 +18,7 @@ type Command = Extract<BrokerRequest, { type: "spawn" | "prepare-spawn" | "spawn
 
 export type BrokerCommandRequest = {
   child: BrokerChild;
-  initiateSpawn?: SpawnInitiation;
+  initiateSpawn?: BrokerSpawnInitiation;
   nativeInitiated?: ReturnType<typeof createDeferredCore<void>>;
   pid?: number;
   detached: boolean;
@@ -33,7 +33,7 @@ export type BrokerCommandRequest = {
 /** Construct receipts; the host alone admits, tracks, and settles the request. */
 export function createBrokerCommandRequest(
   message: Command,
-  initiateSpawn: SpawnInitiation | undefined,
+  initiateSpawn: BrokerSpawnInitiation | undefined,
   transmit: ConstructorParameters<typeof BrokerChild>[2],
 ): BrokerCommandRequest {
   const output =
@@ -58,14 +58,14 @@ export function createBrokerCommandRequest(
 /** Translate command APIs without owning admission or process lifecycle state. */
 export function createBrokerCommands(host: {
   nextId(): number;
-  admit(message: Command, initiateSpawn?: SpawnInitiation): BrokerCommandRequest;
+  admit(message: Command, initiateSpawn?: BrokerSpawnInitiation): BrokerCommandRequest;
   cancel(id: number): Promise<void>;
 }) {
   const native = (
     command: string,
     args: string[],
     options: BrokerSpawnOptions,
-    initiateSpawn?: SpawnInitiation,
+    initiateSpawn?: BrokerSpawnInitiation,
     execCgroup?: string,
     outputFile?: ProcessOutputFile,
   ) => {
@@ -86,7 +86,7 @@ export function createBrokerCommands(host: {
       command: string,
       args: string[],
       options: SpawnOptions,
-      initiateSpawn?: SpawnInitiation,
+      initiateSpawn?: BrokerSpawnInitiation,
       execCgroup?: string,
     ): BrokerChild => {
       const prepared = brokerSpawnOptions(options);
@@ -100,7 +100,7 @@ export function createBrokerCommands(host: {
       args: string[],
       options: BrokerSpawnOptions,
       outputFile: ProcessOutputFile,
-      initiateSpawn?: SpawnInitiation,
+      initiateSpawn?: BrokerSpawnInitiation,
       execCgroup?: string,
     ) => {
       const request = native(command, args, options, initiateSpawn, execCgroup, outputFile);

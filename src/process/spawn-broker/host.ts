@@ -18,7 +18,6 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import type { SpawnInitiation } from "../spawn-initiation.js";
 import { getSpawnBrokerAdmission } from "./admission.js";
 import { waitForBrokerChildCompletion } from "./child-completion.js";
 import {
@@ -35,7 +34,7 @@ import {
 } from "./commands.js";
 import { BrokerFileReads } from "./file-reads.js";
 import type { SpawnBrokerHost } from "./host-contract.js";
-import { BrokerIpcAdmissionError, createBrokerReceiver, createBrokerSender } from "./ipc.js";
+import * as brokerIpc from "./ipc.js";
 import {
   childCapacityError,
   type BrokerAdmission,
@@ -71,7 +70,7 @@ class BrokerHost implements SpawnBrokerHost {
   private readonly workerUrl: URL;
   private readonly runInContext = AsyncLocalStorage.snapshot();
   private process: ChildProcess | undefined;
-  private sendMessage: ReturnType<typeof createBrokerSender> | undefined;
+  private sendMessage: ReturnType<typeof brokerIpc.createBrokerSender> | undefined;
   private readiness = createDeferredCore();
   private available = false;
   private hasBeenReady = false;
@@ -239,7 +238,7 @@ class BrokerHost implements SpawnBrokerHost {
 
   private admit(
     message: Extract<BrokerRequest, { type: "spawn" | "prepare-spawn" | "spawn-execa" }>,
-    initiateSpawn?: SpawnInitiation,
+    initiateSpawn?: brokerIpc.BrokerSpawnInitiation,
   ): Request {
     message.admission = getSpawnBrokerAdmission();
     const capacityError = childCapacityError(this.childAdmissions.values(), message.admission);
@@ -280,7 +279,7 @@ class BrokerHost implements SpawnBrokerHost {
     });
     void this.transmit(message).catch((error: unknown) => {
       this.pendingSpawns.delete(message.id);
-      if (error instanceof BrokerIpcAdmissionError) {
+      if (error instanceof brokerIpc.BrokerIpcAdmissionError) {
         child.markNotStarted();
       } else if (request.output) {
         // Delivery may have opened the destination. Transport retirement joins its writer.
@@ -329,7 +328,7 @@ class BrokerHost implements SpawnBrokerHost {
   private transmit(
     message: BrokerRequest | Exclude<BrokerResourceRequest, { type: "resource-attach" }>,
     handle?: SendHandle,
-    initiateSpawn?: SpawnInitiation,
+    initiateSpawn?: brokerIpc.BrokerSpawnInitiation,
   ): Promise<void> {
     if (!this.available || !this.sendMessage) {
       return Promise.reject(new SpawnBrokerError("Spawn broker is unavailable"));
@@ -384,7 +383,7 @@ class BrokerHost implements SpawnBrokerHost {
         );
       }
     });
-    const receiver = createBrokerReceiver();
+    const receiver = brokerIpc.createBrokerReceiver();
     const brokerExited = createDeferredCore();
     let ended = false;
     let ready = false;
@@ -679,7 +678,7 @@ class BrokerHost implements SpawnBrokerHost {
       fail(toErrorObject(error, "Spawn broker bootstrap delivery failed"));
     }
     if (!ended) {
-      this.sendMessage = createBrokerSender((message, handle, callback) =>
+      this.sendMessage = brokerIpc.createBrokerSender((message, handle, callback) =>
         child.send(message, handle, { keepOpen: true }, callback),
       );
     }

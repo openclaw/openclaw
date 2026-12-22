@@ -1,6 +1,6 @@
 import path from "node:path";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration";
-import { resolveLaunchableNodePath } from "openclaw/plugin-sdk/process-runtime";
+import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
@@ -16,6 +16,11 @@ import { spawnCodexStdio, type CodexStdioChild } from "./stdio-worker.js";
 import { prepareCodexAppServerProcessRegistration } from "./transport-process-registration.js";
 import { closeCodexAppServerTransportAndWait, type CodexAppServerTransport } from "./transport.js";
 
+// Published Codex plugins can also run on 11.34 hosts without the broker helper.
+function resolveBrokerSpawn(runtime: Partial<typeof processRuntime>) {
+  return runtime.trySpawnDetachedBrokerStdio;
+}
+
 const UNSAFE_ENVIRONMENT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const RUNTIME_INJECTION_ENVIRONMENT_KEYS = new Set([
   "NODE_PATH",
@@ -23,6 +28,7 @@ const RUNTIME_INJECTION_ENVIRONMENT_KEYS = new Set([
   "LD_LIBRARY_PATH",
   "LD_PRELOAD",
 ]);
+let reportedMissingBroker = false;
 
 /** Resolves the concrete command/argv/shell settings used to spawn Codex app-server. */
 export function resolveCodexAppServerSpawnInvocation(
@@ -50,7 +56,7 @@ export function resolveCodexAppServerSpawnInvocation(
     // never let its env shebang choose another Node architecture from PATH.
     return {
       ...resolved,
-      command: resolveLaunchableNodePath(),
+      command: processRuntime.resolveLaunchableNodePath(),
       argv: [resolved.command, ...resolved.argv],
       resolution: "node-entrypoint",
     };
@@ -150,21 +156,36 @@ export async function createStdioTransport(
   });
   let child: CodexStdioChild & Pick<CodexAppServerTransport, "startupFailure">;
   try {
-    child = spawnCodexStdio(
-      invocation.command,
-      invocation.argv,
-      {
-        // Preserve the shipped Supervisor endpoint contract: relative commands and
-        // config discovery may depend on the endpoint's process working directory.
-        ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-        env,
-        // Child environment overrides cannot change the Gateway's containment boundary.
-        detached: process.platform !== "win32" && !isHostedGateway,
-        shell: invocation.shell,
-        windowsHide: invocation.windowsHide,
-      },
-      assertCurrent,
-    );
+    const spawnOptions = {
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      env,
+    };
+    const brokerEligible = process.platform === "linux" && !isHostedGateway;
+    const brokerChild = brokerEligible
+      ? await resolveBrokerSpawn(processRuntime)?.(
+          invocation.command,
+          invocation.argv,
+          spawnOptions,
+          assertCurrent,
+        )
+      : undefined;
+    if (brokerEligible && !brokerChild && !reportedMissingBroker) {
+      reportedMissingBroker = true;
+      embeddedAgentLog.warn("Codex app-server spawn broker unavailable; using the stdio worker.");
+    }
+    child =
+      brokerChild ??
+      spawnCodexStdio(
+        invocation.command,
+        invocation.argv,
+        {
+          ...spawnOptions,
+          detached: process.platform !== "win32" && !isHostedGateway,
+          shell: invocation.shell,
+          windowsHide: invocation.windowsHide,
+        },
+        assertCurrent,
+      );
   } catch (error) {
     throw recordCodexAppServerSpawnFailure(error, invocation.command, launchKey);
   }
