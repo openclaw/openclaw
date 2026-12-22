@@ -327,6 +327,28 @@ function appendTestCommandArguments(
 const COMMAND_TOKEN_SEPARATOR = /^(?:[ \t]|\\\r?\n)*$/;
 const TOKEN_SEPARATOR = /^(?:[ \t\n]|\r\n|\\\r?\n)*$/;
 
+function hasAmbiguousArguments(
+  source: string,
+  node: TreeSitterNode,
+  name: TreeSitterNode | null,
+  parsed: CommandArgv,
+): boolean {
+  const predicate = node.type === "test_command" && parsed.argv[0] === "[";
+  if (!name && !predicate) {
+    return false;
+  }
+  const unexpected = predicate ? /[\r\n;&|()<>]/u : /[^ \t]/u;
+  let end = name?.endIndex ?? node.startIndex + 1;
+  for (const { node: word } of parsed.arguments) {
+    const touching = word.startIndex === end && source[end] !== "\n";
+    if (touching || unexpected.test(source.slice(end, word.startIndex))) {
+      return true;
+    }
+    end = word.endIndex;
+  }
+  return unexpected.test(source.slice(end, node.endIndex));
+}
+
 function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
   // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
   if (node.type === "string") {
@@ -334,6 +356,9 @@ function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boole
   }
   if (node.childCount === 0 || node.type === "heredoc_body") {
     return false;
+  }
+  if (node.type === "concatenation" && node.childCount !== node.namedChildCount) {
+    return true;
   }
   const separator = node.type === "command" ? COMMAND_TOKEN_SEPARATOR : TOKEN_SEPARATOR;
   let gapStart = node.type === "program" ? 0 : node.startIndex;
@@ -1004,6 +1029,9 @@ function recordCommandRisks(
   const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
   let wrapperPayload: WrapperPayload | null = null;
   if (shellWrapper.isWrapper && shellWrapperPayload) {
+    if (parsed.arguments.some(({ node }) => node.descendantsOfType("ansi_c_string").length > 0)) {
+      output.risks.push({ kind: "ambiguous-token-separator", span });
+    }
     const transportArgv = resolveShellWrapperTransportArgv(shellArgv) ?? shellArgv;
     const shellExecutable = transportArgv[0] ?? executable;
     const commandFlag = shellCommandFlag(transportArgv, 1) ?? shellCommandFlag(argv, 1);
@@ -1185,6 +1213,9 @@ function visitNode(
         span: spanFromNode(nameNode, state.spanBase),
       });
     } else if (parsed) {
+      if (hasAmbiguousArguments(source, node, nameNode, parsed)) {
+        output.risks.push({ kind: "ambiguous-token-separator", span });
+      }
       const commandId = `command-${output.commands.length}`;
       const step: RecordedCommandStep = {
         id: commandId,

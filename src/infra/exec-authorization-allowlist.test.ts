@@ -12,6 +12,7 @@ import {
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
+  resolveSafeBins,
 } from "./exec-approvals.js";
 
 function evaluate(
@@ -35,10 +36,67 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "bash -init-file -c true",
     "bash -rcfile -c true",
     "bash -e -rcfile 'echo unreviewed' -c true",
-  ])("requires approval for the actual Bash invocation: %s", async (command) => {
+    "sh $ -c true",
+    "sh {1..1} -c true",
+    '  sh -c "true "$"note"',
+    'sh -c "true "$$"note"',
+    "sh -c true' '$$'note'",
+    "sh -c 'true'\\$suffix",
+    "sh -c \"true \"$'note'",
+    "sh -c $'true note'",
+  ])("requires approval for the actual shell invocation: %s", async (command) => {
     const result = await evaluate(command);
     expect(result.allowlistSatisfied).toBe(false);
     expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(true);
+  });
+
+  it.each([
+    "true =~ item; other ]",
+    "[ a || other ]",
+    "[ a | other ]",
+    "[ a > result ]",
+    "[ a =\nother ]",
+  ])("does not extend builtin trust across shell syntax in %s", async (command) => {
+    expect((await evaluate(command)).allowlistSatisfied).toBe(false);
+  });
+
+  it.each(["[ a == b ]", "[ 'a;b' = c ]", "test a = b", "  true '==' # note"])(
+    "keeps ordinary predicates and quoted literals eligible: %s",
+    async (command) => {
+      expect((await evaluate(command)).allowlistSatisfied).toBe(true);
+    },
+  );
+
+  it.each([
+    ["cut -f1 -d ':'", true],
+    ["cut -f1 -d $ input", false],
+    ["cut -f1 --output-delimiter == input", false],
+    ["uniq -f 0", true],
+    ["uniq -f 0 `` input", false],
+    ["uniq -f 0 ` ` input `` output", false],
+  ] as const)("checks all file operands of stdin-only filters: %s", async (command, allowed) => {
+    const result = await evaluate(command, {
+      safeBins: resolveSafeBins(),
+      env: { PATH: "/usr/bin:/bin" },
+    });
+    expect(result.allowlistSatisfied).toBe(allowed);
+  });
+
+  it("matches argPattern only against complete shell words", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [
+        { pattern: makeExecutable(cwd, "tool"), argPattern: "^report$" },
+        { pattern: makeExecutable(cwd, "sh"), argPattern: "^-c \\./job$" },
+      ],
+    };
+    expect((await evaluate("tool 're'port", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate("sh -c ./job", options)).allowlistSatisfied).toBe(true);
+    for (const command of ["tool $ report", "tool report$", "tool re `` port", "sh $ -c ./job"]) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(false);
+    }
   });
 
   it.each(["bash -c true", "bash -ec true", "bash -eo pipefail -c true", "bash -norc -c true"])(

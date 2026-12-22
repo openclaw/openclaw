@@ -722,6 +722,7 @@ async function planFromExplanation(params: {
   const [topLevelStep] = params.explanation.topLevelCommands;
   const canFallBackToExactWrapper =
     params.explanation.topLevelCommands.length === 1 &&
+    !params.explanation.risks.some((risk) => risk.kind === "ambiguous-token-separator") &&
     Boolean(
       topLevelStep &&
       shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
