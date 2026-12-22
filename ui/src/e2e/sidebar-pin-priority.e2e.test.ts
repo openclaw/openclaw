@@ -47,35 +47,15 @@ suite.define(() => {
       expect(await pinReads()).toHaveLength(0);
       await gateway.resolveDeferred("chat.startup");
       await page.getByText("Selected conversation ready.", { exact: true }).waitFor();
-      const pinned = page.locator('[data-session-section="pinned"] .sidebar-recent-session');
-      const viewport = page.locator(".sidebar-shell__body");
+      const pinned = page.locator('[data-session-section="pinned"]');
       await pinned.getByText("Pinned chat 0", { exact: true }).waitFor();
-      await page
-        .locator('[data-session-section="pinned"] [role="listitem"][aria-setsize="30"]')
-        .first()
-        .waitFor();
-      const seen = new Map<string, number>();
-      await expect
-        .poll(async () => {
-          for (const [key, position] of await pinned.evaluateAll((rows) =>
-            rows.map(
-              (row) =>
-                [
-                  `session:${row.getAttribute("data-session-key")}`,
-                  Number(row.closest('[role="listitem"]')?.getAttribute("aria-posinset")),
-                ] as const,
-            ),
-          )) {
-            seen.set(key, position);
-          }
-          if (seen.size < pins.length) {
-            await viewport.evaluate((element) => {
-              element.scrollTop += element.clientHeight * 0.75;
-            });
-          }
-          return [...seen].toSorted((a, b) => a[1] - b[1]);
-        })
-        .toEqual(entries.map((entry, index) => [entry, index + 1]));
+      for (const [index, pin] of pins.entries()) {
+        const row = pinned.locator(
+          `[role="listitem"][aria-setsize="${pins.length}"][aria-posinset="${index + 1}"] .sidebar-recent-session`,
+        );
+        await row.scrollIntoViewIfNeeded();
+        expect(await row.getAttribute("data-session-key")).toBe(pin.key);
+      }
       await pinned.getByText("Pinned chat 29", { exact: true }).waitFor();
       expect(await pinReads()).toHaveLength(30);
     });
