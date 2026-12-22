@@ -101,6 +101,7 @@ export type QueuedSteeringContext = SteeringInboundContext & {
 
 export type QueuedThreadStarter = {
   body: string;
+  history?: boolean;
   label?: string;
   read: (signal: AbortSignal) => Promise<{ body: string | null; label?: string } | undefined>;
 };
