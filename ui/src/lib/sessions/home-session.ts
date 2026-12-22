@@ -13,6 +13,20 @@ export function homeSessionRequiresConfirmation(
   return sessionCapRequiresHomeConfirmation(snapshot.hello?.auth?.sessionCap);
 }
 
+/**
+ * Whether startup work may name Home before this connection's hello arrives.
+ * Without a hello, the cap saved with the account's boot record decides; a
+ * browser with no saved account keeps Home out until the hello shows it.
+ */
+export function homeVisibleAtStartup(
+  hello: { auth?: { sessionCap?: string } | null } | null,
+  saved: { sessionCap?: string } | null,
+): boolean {
+  return hello
+    ? !sessionCapRequiresHomeConfirmation(hello.auth?.sessionCap)
+    : saved !== null && !sessionCapRequiresHomeConfirmation(saved.sessionCap);
+}
+
 export async function resolveHomeSession(
   snapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello">,
   target: { sessionKey: string; agentId: string; mainKey: string },
