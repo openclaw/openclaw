@@ -1099,11 +1099,11 @@ export function createAuthProfileStoreRuntime(
         if (
           requestedCredential ||
           !reads.effectiveAgentDir ||
-          requestedPath === (await reads.sharedPath())
+          requestedPath === (await reads.inheritedPath())
         ) {
           return requestedCredential;
         }
-        return readCredential(reads.runInCapturedScope(() => resolveRuntimeAuthProfileAgentDir()));
+        return readCredential(reads.options.inheritedAuthDir);
       },
     );
   }
@@ -1145,14 +1145,8 @@ export function createAuthProfileStoreRuntime(
             reads.env,
             params.profileId,
           );
-        } else if (reads.effectiveAgentDir) {
-          const inheritedAgentDir = reads.options.inheritedAuthDir;
-          const inheritedPath = inheritedAgentDir
-            ? resolveAgentAuthPath(inheritedAgentDir)
-            : await reads.sharedPath();
-          if (requestedPath !== inheritedPath) {
-            inherited = await prepare(inheritedAgentDir);
-          }
+        } else if (reads.effectiveAgentDir && requestedPath !== (await reads.inheritedPath())) {
+          inherited = await prepare(reads.options.inheritedAuthDir);
         }
         // Keep the absent local dependency: a later local insert shadows shared credentials.
         const readCurrent = () => requested() ?? inherited?.();
@@ -1185,7 +1179,6 @@ export function createAuthProfileStoreRuntime(
     if (!agentDir) {
       return undefined;
     }
-    const mainAgentDir = resolveRuntimeAuthProfileAgentDir();
     return withPreparedAuthProfileStoreReads(
       agentDir,
       { readOnly: true, profileId: params.profileId },
@@ -1202,13 +1195,10 @@ export function createAuthProfileStoreRuntime(
           return credential;
         };
         const requestedProfile = await readCredential(agentDir);
-        const mainPath = mainAgentDir
-          ? resolveAgentAuthPath(mainAgentDir)
-          : await reads.sharedPath();
-        if (resolveAgentAuthPath(agentDir) === mainPath) {
+        if (resolveAgentAuthPath(agentDir) === (await reads.inheritedPath())) {
           return undefined;
         }
-        const mainProfile = await readCredential(mainAgentDir);
+        const mainProfile = await readCredential(reads.options.inheritedAuthDir);
         if (!requestedProfile) {
           return mainProfile ? undefined : agentDir;
         }

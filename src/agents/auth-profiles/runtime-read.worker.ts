@@ -6,6 +6,7 @@ import type {
   PreparedAuthProfileStoreReads,
 } from "./runtime-read.types.js";
 import type { getWorkerAuthProfileWrites } from "./runtime-scope.js";
+import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import type { AuthProfileStore } from "./types.js";
 
 type NativeReadHost = {
@@ -47,6 +48,10 @@ export function readAuthProfileStoreInWorker<T>(
       options,
       runInCapturedScope,
       sharedPath: async () => runInCapturedScope(() => resolveSharedAuthStorePath(env)),
+      inheritedPath: async () =>
+        options.inheritedAuthDir
+          ? resolveAuthProfileDatabasePath(options.inheritedAuthDir)
+          : runInCapturedScope(() => resolveSharedAuthStorePath(env)),
       readStore: async (agentDir, readOptions) =>
         runInCapturedScope(() => host.loadAuthProfileStoreForAgent(agentDir, readOptions, env)),
       assertCurrent: () => worker.assertOwner(env),

@@ -782,6 +782,13 @@ describe("prepared persisted credential readers", () => {
       expect(read?.()).toEqual(credential("local-new"));
       writeLocal();
       expect(read?.()).toEqual(isMain ? undefined : credential("original"));
+      const findPersisted = () =>
+        nativeRuntime.findPersistedAuthProfileCredentialAsync({ agentDir, profileId });
+      expect(
+        await (scoped
+          ? withAuthProfileStoreAgentDir(agentDir, shared.env.OPENCLAW_STATE_DIR, findPersisted)
+          : findPersisted()),
+      ).toEqual(isMain ? undefined : credential("original"));
       shared.write("shared-new");
       expect(read?.()).toEqual(credential("shared-new"));
       shared.remove();
