@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +29,7 @@ it("stages compiled process entries and retains genuinely static launchers", () 
   const names = new Set<string>();
   const plugins = new Set<string>();
   const expected = new Map<string, Buffer>();
+  const compiledOutputs: string[] = [];
   const compiledNames: Record<string, true> = {
     onePasswordSecretResolver: true,
     vaultSecretResolver: true,
@@ -56,16 +58,25 @@ it("stages compiled process entries and retains genuinely static launchers", () 
       fs.mkdirSync(path.dirname(path.join(rootDir, file)), { recursive: true });
       fs.copyFileSync(path.join(checkoutRoot, file), path.join(rootDir, file));
     }
+    // Emitted entries import shared chunks relative to dist/extensions/<id>/.
     const contents = compiledNames[name]
-      ? Buffer.from("export const compiledProcess = true;\n")
+      ? Buffer.from(
+          'import { compiledProcess } from "../../compiled-process-chunk.mjs";\n' +
+            "process.stdout.write(String(compiledProcess));\n",
+        )
       : fs.readFileSync(path.join(checkoutRoot, asset.src));
     expected.set(output, contents);
     if (compiledNames[name]) {
+      compiledOutputs.push(output);
       const compiled = path.join(rootDir, output);
       fs.mkdirSync(path.dirname(compiled), { recursive: true });
       fs.writeFileSync(compiled, contents);
     }
   }
+  fs.writeFileSync(
+    path.join(rootDir, "dist", "compiled-process-chunk.mjs"),
+    "export const compiledProcess = true;\n",
+  );
   copyStaticExtensionAssetsToRuntimeOverlay({
     rootDir,
     runtimeRoot: path.join(runtimeRoot, "dist"),
@@ -73,6 +84,15 @@ it("stages compiled process entries and retains genuinely static launchers", () 
   });
   for (const [output, contents] of expected) {
     expect(fs.readFileSync(path.join(runtimeRoot, output))).toEqual(contents);
+  }
+  expect(compiledOutputs).toHaveLength(Object.keys(compiledNames).length);
+  for (const output of compiledOutputs) {
+    const overlayEntry = path.join(runtimeRoot, output);
+    expect(fs.lstatSync(overlayEntry).isSymbolicLink()).toBe(true);
+    expect(fs.realpathSync(overlayEntry)).toBe(fs.realpathSync(path.join(rootDir, output)));
+    const launched = spawnSync(process.execPath, [overlayEntry], { encoding: "utf8" });
+    expect(launched.stderr).toBe("");
+    expect(launched.stdout).toBe("true");
   }
   expect(names.size).toBeGreaterThan(0);
   const declarations = createStandaloneRuntimeProcessEntrypoints(import.meta.url, [...plugins]);
