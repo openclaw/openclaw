@@ -4,7 +4,7 @@ import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
+import { throwIfSettledRejected, throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { observeOwnedDirectory } from "../../infra/owned-directory-observation.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -597,7 +597,7 @@ export async function refreshSkillsDiscovery(
         await import("../../agents/agent-scope-config.js");
       const agentIds = listAgentIds(params.config);
       for (let offset = 0; offset < agentIds.length; offset += MAX_SOURCES) {
-        const registrations = await Promise.all(
+        const registrationResults = await Promise.allSettled(
           agentIds.slice(offset, offset + MAX_SOURCES).map((agentId) =>
             registerSkillsWatcher(
               {
@@ -609,6 +609,10 @@ export async function refreshSkillsDiscovery(
               sweepEvictions,
             ),
           ),
+        );
+        throwIfSettledRejected(registrationResults, "Skills source registration failed");
+        const registrations = registrationResults.flatMap((result) =>
+          result.status === "fulfilled" ? [result.value] : [],
         );
         await scanDirtySources();
         registrations.forEach(readRegisteredSource);

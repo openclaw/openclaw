@@ -1,7 +1,9 @@
 import path from "node:path";
+import { setImmediate as nextImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { declareAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
@@ -10,6 +12,7 @@ import type {
   WorkspaceSkillSources,
 } from "../loading/workspace-skill-sources.types.js";
 import type { SkillsDiscoveryInput } from "./discovery-worker-contract.js";
+import * as remoteRefresh from "./refresh-remote.js";
 import { getSkillsSnapshotVersion, registerSkillsChangeListener } from "./refresh-state.js";
 import {
   closeSkillsWatchers,
@@ -172,6 +175,51 @@ it("publishes evicted workspace changes when an all-agent sweep fails", async ()
       .map((event) => event.workspaceDir),
   ).toEqual([workspaceDir(root, SOURCE_CAP), workspaceDir(root, SOURCE_CAP + 1)]);
   expect(events.some((event) => event.workspaceDir === undefined)).toBe(false);
+});
+
+it("publishes evictions after a registration failure settles its batch", async () => {
+  stubDiscoveryScans();
+  const root = temporary.make("skills-sweep-registration-failed-");
+  const unavailable = workspaceDir(root, SOURCE_CAP);
+  const delayed = workspaceDir(root, SOURCE_CAP + 1);
+  declareAgentWorkspaceAccess(unavailable);
+  const entered = createDeferred();
+  const release = createDeferred();
+  const disposeRemoteSkillsWatcher = remoteRefresh.disposeRemoteSkillsWatcher;
+  vi.spyOn(remoteRefresh, "disposeRemoteSkillsWatcher").mockImplementation(async (watcherKey) => {
+    await disposeRemoteSkillsWatcher(watcherKey);
+    if (watcherKey === JSON.stringify([delayed, undefined, undefined])) {
+      entered.resolve();
+      await release.promise;
+    }
+  });
+  const { events } = await withSkillChanges(async () => {
+    const refresh = refreshSkillsDiscovery({
+      config: agentConfig(root, SOURCE_CAP + 2),
+      reason: "config-change",
+    });
+    const outcome = refresh.then(
+      () => ({ status: "fulfilled" as const }),
+      (reason: unknown) => ({ status: "rejected" as const, reason }),
+    );
+    try {
+      await entered.promise;
+      await nextImmediate();
+      release.resolve();
+      const result = await outcome;
+      expect(result.status).toBe("rejected");
+      if (result.status === "rejected") {
+        expect(result.reason).toMatchObject({
+          message: "Workspace access is stopped or not ready",
+        });
+      }
+      await nextImmediate();
+    } finally {
+      release.resolve();
+      await outcome;
+    }
+  });
+  expect(events).toEqual([{ reason: "watch", workspaceDir: workspaceDir(root, 0) }]);
 });
 
 it("publishes an eviction while registering one workspace outside a sweep", async () => {
