@@ -172,3 +172,33 @@ it.each([
     ]);
   },
 );
+
+it("sends the declared schema profile without changing the shared Responses tool", async () => {
+  const title = { type: "string", pattern: "\\S", minLength: 1, maxLength: 120 };
+  const parameters = schema({ title });
+  const context = contextFor([{ name: "task", description: "Start a task", parameters }]);
+  const run = async (toolSchemaProfile?: string) => {
+    const model = {
+      ...responsesLoopbackModel,
+      compat: { supportsStrictMode: false, toolSchemaProfile },
+    };
+    const stream = await transport(model, context, { ...options, transport: "sse" });
+    expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+  };
+  await run("llamacpp");
+  await run();
+  await run("llamacpp");
+  const projected = wireTool(
+    "task",
+    schema({ title: { type: "string", minLength: 1, maxLength: 120 } }),
+    undefined,
+    "Start a task",
+  );
+  const original = wireTool("task", parameters, undefined, "Start a task");
+  expect(server.requests.map((request) => request.tools)).toEqual([
+    [projected],
+    [original],
+    [projected],
+  ]);
+  expect(title.pattern).toBe("\\S");
+});

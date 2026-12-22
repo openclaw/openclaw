@@ -1,3 +1,4 @@
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   normalizeToolParameterSchema,
@@ -13,6 +14,7 @@ import { normalizeToolSchema } from "./tool-schema-normalization.js";
 export { findOpenAIStrictSchemaViolations } from "./openai-tool-schema-compat.js";
 
 type ToolSchemaCompatInput = {
+  toolSchemaProfile?: unknown;
   unsupportedToolSchemaKeywords?: unknown;
   omitEmptyArrayItems?: unknown;
 };
@@ -26,11 +28,18 @@ function resolveToolSchemaModelCompat(
   if (!compat) {
     return undefined;
   }
+  const profile = normalizeOptionalLowercaseString(compat.toolSchemaProfile);
+  const toolSchemaProfile = profile === "llamacpp" || profile === "gemini" ? profile : undefined;
   const unsupportedToolSchemaKeywords = filterStringEntries(compat.unsupportedToolSchemaKeywords);
-  if (unsupportedToolSchemaKeywords.length === 0 && compat.omitEmptyArrayItems !== true) {
+  if (
+    !toolSchemaProfile &&
+    unsupportedToolSchemaKeywords.length === 0 &&
+    compat.omitEmptyArrayItems !== true
+  ) {
     return undefined;
   }
   return {
+    toolSchemaProfile,
     ...(unsupportedToolSchemaKeywords.length > 0 ? { unsupportedToolSchemaKeywords } : {}),
     ...(compat.omitEmptyArrayItems === true ? { omitEmptyArrayItems: true } : {}),
   };
@@ -47,6 +56,7 @@ export function normalizeStrictOpenAIJsonSchema(
   const cacheKey = cacheable
     ? JSON.stringify([
         [...(cacheCompat?.unsupportedToolSchemaKeywords ?? [])].toSorted(),
+        cacheCompat?.toolSchemaProfile,
         shouldOmitEmptyArrayItems(cacheCompat),
       ])
     : "";
@@ -73,8 +83,12 @@ export function normalizeOpenAIStrictToolParameters<T>(
   schema: T,
   strict: boolean,
   modelCompat?: ToolSchemaCompatInput | null,
+  mode: "direct" | "managed" = "managed",
 ): T {
   const toolSchemaCompat = resolveToolSchemaModelCompat(modelCompat);
+  if (mode === "direct" && !toolSchemaCompat?.toolSchemaProfile) {
+    return schema;
+  }
   if (!strict) {
     return normalizeToolParameterSchema(schema ?? {}, { modelCompat: toolSchemaCompat }) as T;
   }

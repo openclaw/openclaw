@@ -191,9 +191,7 @@ function convertTools(
         return prepareOpenAIFunctionTool(
           tool.name,
           tool.description,
-          mode === "direct"
-            ? parameters
-            : normalizeOpenAIStrictToolParameters(parameters, strict === true, model.compat),
+          normalizeOpenAIStrictToolParameters(parameters, strict === true, model.compat, mode),
           strict,
           mutableParameters,
         ).completions;

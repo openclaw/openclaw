@@ -209,3 +209,10 @@ export const customReasoningProxyModel = modelFixture("my-proxy/r1-pro", {
   provider: "custom-openai-proxy",
   baseUrl: "https://my-proxy.example.com/v1",
 });
+
+export function objectSchema<T extends Record<string, unknown>>(
+  properties: T,
+  rest?: Record<string, unknown>,
+) {
+  return { type: "object", properties, ...rest };
+}
