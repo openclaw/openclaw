@@ -225,12 +225,10 @@ export function resolveAttemptProviderInput(
         if (!endpoint.modalities) {
           modalities = row.input;
         }
-        if (!modalities?.includes("audio")) {
-          inference =
-            inference?.audioInput === false || row.inference?.audioInput === false
-              ? { ...row.inference, ...inference, audioInput: false }
-              : (row.inference ?? inference);
-        }
+        inference =
+          inference?.audioInput === false || row.inference?.audioInput === false
+            ? { ...row.inference, ...inference, audioInput: false }
+            : (row.inference ?? inference);
       }
     }
     if (

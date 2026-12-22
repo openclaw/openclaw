@@ -411,13 +411,9 @@ export function projectLiveCatalogRow({
     entry.peers?.some((peer) => readLiveModelAudioInputDecision(peer) === false) &&
     readLiveModelAudioInputDecision(selected.model) !== false
   ) {
-    const capabilities = asOptionalRecord(selected.model.capabilities);
     selected.model = {
       ...selected.model,
-      capabilities: {
-        ...capabilities,
-        audio_input: { ...asOptionalRecord(capabilities?.audio_input), supported: false },
-      },
+      inference: { ...asOptionalRecord(selected.model.inference), audioInput: false },
     };
   }
   return selected;
@@ -436,6 +432,9 @@ export function readLiveModelAudioInputDecision(row: unknown): boolean | undefin
   const record = asOptionalRecord(row);
   if (!record) {
     return undefined;
+  }
+  if (asOptionalRecord(record.inference)?.audioInput === false) {
+    return false;
   }
   const capabilities = asOptionalRecord(record.capabilities);
   const architecture = asOptionalRecord(record.architecture);

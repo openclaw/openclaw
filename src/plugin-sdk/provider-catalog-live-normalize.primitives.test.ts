@@ -165,5 +165,29 @@ describe("live model catalog primitive fields", () => {
     );
     expect(peerConflicted[0]?.input).toEqual(["text", "image"]);
     expect(peerConflicted[0]?.inference).toMatchObject({ chat: true, audioInput: false });
+
+    const mixedArrayCapabilities = buildOpenAICompatibleLiveModels(
+      [
+        {
+          id: "mixed-proxy-model",
+          context_window: 32_000,
+          mode: "embedding",
+          capabilities: ["completion_chat"],
+          input_modalities: ["text", "image", "audio"],
+        },
+        {
+          id: "mixed-proxy-model",
+          context_window: 128_000,
+          capabilities: ["completion_chat"],
+          input_modalities: ["text"],
+        },
+      ],
+      { api: "openai-completions", baseUrl: "https://proxy.example.com/v1", models: [] },
+      undefined,
+      undefined,
+      "account",
+    );
+    expect(mixedArrayCapabilities[0]?.input).toEqual(["text", "image"]);
+    expect(mixedArrayCapabilities[0]?.inference).toMatchObject({ chat: true, audioInput: false });
   });
 });

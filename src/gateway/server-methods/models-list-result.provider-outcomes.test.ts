@@ -1138,4 +1138,42 @@ it("resolves attempt audio denial from the matching physical route variant even 
       },
     ),
   ).toBeUndefined();
+
+  const audioConfiguredCfg = {
+    models: {
+      providers: {
+        openai: {
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+          models: [
+            {
+              id,
+              name: "GPT-6.3 Astra",
+              reasoning: true,
+              input: ["text", "image", "audio"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 8192,
+            },
+          ],
+        },
+      },
+    },
+  } as OpenClawConfig;
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider,
+        id,
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        input: ["text", "image"],
+      },
+      audioConfiguredCfg,
+      {
+        entries: [otherVariant],
+        routeVariants: [otherVariant, deniedVariant],
+      },
+    ),
+  ).toBeUndefined();
 });
