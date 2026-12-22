@@ -15,16 +15,15 @@ import {
   makeProviderModelFixture,
 } from "./test-helpers/provider-model-fixture.js";
 
-const metadataSnapshot = createPluginMetadataSnapshotFixture({
-  plugins: ["deepseek", "xai"].map((id) => {
-    const rootDir = fileURLToPath(new URL(`../../extensions/${id}`, import.meta.url));
-    const loaded = loadPluginManifest(rootDir);
-    if (!loaded.ok) {
-      throw new Error(loaded.error);
-    }
-    return Object.assign(loaded.manifest, { rootDir, source: path.join(rootDir, "index.ts") });
-  }),
+const metadataPlugins = ["deepseek", "xai"].map((id) => {
+  const rootDir = fileURLToPath(new URL(`../../extensions/${id}`, import.meta.url));
+  const loaded = loadPluginManifest(rootDir);
+  if (!loaded.ok) {
+    throw new Error(loaded.error);
+  }
+  return Object.assign(loaded.manifest, { rootDir, source: path.join(rootDir, "index.ts") });
 });
+let metadataSnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
 const config: OpenClawConfig = {
   plugins: {
     enabled: true,
@@ -39,6 +38,7 @@ const fetchMock = vi.fn(() => {
 
 beforeEach(() => {
   // Model selection uses empty auth data; credential storage is outside this contract.
+  metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: metadataPlugins });
   vi.spyOn(authProfileStore, "loadAuthProfileStoreForRuntimeAsync").mockResolvedValue({
     version: 1,
     profiles: {},

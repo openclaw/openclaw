@@ -3,7 +3,7 @@ import path from "node:path";
 import type { OpenAIResponsesOptions } from "@openclaw/ai/internal/openai";
 import MarkdownIt from "markdown-it";
 import { Type } from "typebox";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
@@ -101,14 +101,18 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
   const requests: Array<{ path?: string; authorization?: string; body: Record<string, unknown> }> =
     [];
   const catalogAuth: string[] = [];
-  const metadataSnapshot = createPluginMetadataSnapshotFixture({
-    plugins: [
-      {
-        id: "clawrouter",
-        providers: ["clawrouter"],
-        rootDir: path.resolve(import.meta.dirname, "../../extensions/clawrouter"),
-      },
-    ],
+  let metadataSnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
+
+  beforeEach(() => {
+    metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "clawrouter",
+          providers: ["clawrouter"],
+          rootDir: path.resolve(import.meta.dirname, "../../extensions/clawrouter"),
+        },
+      ],
+    });
   });
 
   beforeAll(async () => {
