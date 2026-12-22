@@ -54,6 +54,7 @@ export type CliOutput = {
   streamedTextParts?: string[];
   answerTextParts?: number[];
   pendingNativeText?: string;
+  coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;
   rawFinalText?: string;
   sessionId?: string;
