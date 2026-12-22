@@ -4,7 +4,6 @@ const MAX_PLUGIN_STORE_JSON_BYTES = 65_536;
 const MAX_PLUGIN_STORE_JSON_DEPTH = 64;
 
 const NAMESPACE_PATTERN = /^[a-z0-9][a-z0-9._-]*$/iu;
-const textEncoder = new TextEncoder();
 
 type PluginStoreValidationErrors = {
   invalid(message: string): Error;
@@ -43,8 +42,8 @@ export function createPluginStoreOptionPolicy<T extends PluginStoreOptionSignatu
         return;
       }
       const compatible =
-        Object.entries(existing).every(([name, value]) => signature[name] === value) &&
-        Object.entries(signature).every(([name, value]) => existing[name] === value);
+        Object.keys(existing).every((name) => signature[name] === existing[name]) &&
+        Object.keys(signature).every((name) => existing[name] === signature[name]);
       if (!compatible) {
         throw params.invalid(
           `${params.label} namespace ${namespace} for ${pluginId} was reopened with incompatible options`,
@@ -63,7 +62,7 @@ function assertMaxUtf8Bytes(params: {
   maxBytes: number;
   invalid: (message: string) => Error;
 }): void {
-  if (textEncoder.encode(params.value).byteLength > params.maxBytes) {
+  if (Buffer.byteLength(params.value, "utf8") > params.maxBytes) {
     throw params.invalid(`${params.label} must be <= ${params.maxBytes} bytes`);
   }
 }
@@ -216,7 +215,7 @@ export function serializePluginStoreJson(params: {
     throw params.errors.invalid(`${params.label} must be JSON-serializable`);
   }
   const maxBytes = params.maxBytes ?? MAX_PLUGIN_STORE_JSON_BYTES;
-  if (textEncoder.encode(json).byteLength > maxBytes) {
+  if (Buffer.byteLength(json, "utf8") > maxBytes) {
     throw params.errors.limit(`${params.label} exceeds ${maxBytes} byte limit`);
   }
   return json;

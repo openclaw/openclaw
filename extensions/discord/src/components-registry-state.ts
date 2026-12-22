@@ -11,7 +11,7 @@ export type PersistedDiscordRegistryEntry<T extends { id: string }> = {
 
 export type DiscordRegistryStore<T extends { id: string }> = Pick<
   PluginStateKeyedStore<PersistedDiscordRegistryEntry<T>>,
-  "register" | "lookup" | "consume" | "deleteKeys"
+  "register" | "lookup" | "consume" | "delete" | "deleteKeys"
 >;
 
 function createRegistryPersistenceState() {

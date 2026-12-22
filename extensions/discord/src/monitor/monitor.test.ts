@@ -342,7 +342,7 @@ describe("discord component interactions", () => {
 
   it("offers a retry instead of dispatching a button when cleanup fails", async () => {
     const { components } = installDiscordRegistryStoresForTest();
-    vi.spyOn(components, "deleteKeys").mockRejectedValueOnce(new Error("Storage unavailable"));
+    vi.spyOn(components, "delete").mockRejectedValueOnce(new Error("Storage unavailable"));
     await registerEntries([createButtonEntry()]);
     const { reply } = await clickButton();
     expect(reply).toHaveBeenCalledWith({

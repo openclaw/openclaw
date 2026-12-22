@@ -359,7 +359,11 @@ export function resolveDiscordComponentEntryWithPersistence(params: {
         return undefined;
       }
       try {
-        await store.deleteKeys!(durableIds);
+        if (durableIds.length === 1) {
+          await store.delete(durableIds[0]!);
+        } else {
+          await store.deleteKeys!(durableIds);
+        }
       } catch (error) {
         resetPersistentComponentRegistry(state, error);
         return undefined;

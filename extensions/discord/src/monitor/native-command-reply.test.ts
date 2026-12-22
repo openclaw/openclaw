@@ -205,6 +205,7 @@ it.each([false, true])(
       },
       lookup: async () => undefined,
       consume: async () => undefined,
+      delete: async () => false,
     };
     const interaction = createInteraction();
     let completed = false;

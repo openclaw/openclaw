@@ -26,6 +26,7 @@ function store<T extends { id: string }>() {
       rows.delete(id);
       return row;
     },
+    delete: async (id: string) => rows.delete(id),
     deleteKeys: async (ids: readonly string[]) => {
       for (const id of ids) {
         rows.delete(id);
