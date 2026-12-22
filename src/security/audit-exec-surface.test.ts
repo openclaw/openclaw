@@ -5,8 +5,10 @@ import { promisify } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { captureEnv } from "../test-utils/env.js";
 import { collectMinimalProfileOverrideFindings } from "./audit-extra.sync.js";
 import { collectPluginsTrustFindings } from "./audit-plugins-trust.js";
@@ -408,15 +410,100 @@ describe("security audit exec surface findings", () => {
     });
   });
 
-  it("flags tools.elevated allowFrom wildcard as critical", async () => {
+  it("lists mutable sender entries in the elevated allowlist warning", async () => {
+    const mutableEntries = ["name:Alice", "username:alice", "tag:Alice#1234"];
     const findings = await collectSecurityAuditFindings({
-      agents: { entries: { main: {} } },
-      tools: { elevated: { allowFrom: { whatsapp: ["*"] } } },
+      tools: { elevated: { allowFrom: { telegram: [...mutableEntries, "123456"] } } },
     });
-    requireFinding(findings, "tools.elevated.allowFrom.whatsapp.wildcard", {
-      severity: "critical",
+    const finding = requireFinding(findings, "tools.elevated.allowFrom.telegram.mutable_entries", {
+      severity: "warn",
     });
+    for (const entry of mutableEntries) {
+      expect(finding.detail).toContain(entry);
+    }
+    expect(finding.detail).not.toContain("123456");
   });
+
+  it.each([
+    { entry: "123456", expected: [] },
+    { entry: "id:123456", expected: [] },
+    {
+      entry: "*",
+      expected: [{ checkId: "tools.elevated.allowFrom.telegram.wildcard", severity: "critical" }],
+    },
+  ])(
+    "audits elevated allowlist entry $entry without a mutable-entry warning",
+    async ({ entry, expected }) => {
+      const findings = await collectSecurityAuditFindings({
+        tools: { elevated: { allowFrom: { telegram: [entry] } } },
+      });
+      expect(
+        findings
+          .filter((finding) => finding.checkId.startsWith("tools.elevated.allowFrom."))
+          .map(({ checkId, severity }) => ({ checkId, severity })),
+      ).toEqual(expected);
+    },
+  );
+
+  it.each(["username:alice", "123456"])(
+    "audits per-agent elevated allowlist entry %s separately from the global list",
+    async (entry) => {
+      const elevated = (value: string) => ({ elevated: { allowFrom: { telegram: [value] } } });
+      const findings = await collectSecurityAuditFindings({
+        tools: elevated("123456"),
+        agents: {
+          ownership: "explicit",
+          entries: { ops: { tools: elevated(entry) }, stable: { tools: elevated("123456") } },
+        },
+      });
+      const allowFromPath = "agents.entries.ops.tools.elevated.allowFrom.telegram";
+      expect(
+        findings.filter((finding) => finding.checkId.includes("tools.elevated.allowFrom.")),
+      ).toEqual(
+        entry === "123456"
+          ? []
+          : [
+              expect.objectContaining({
+                checkId: `${allowFromPath}.mutable_entries`,
+                severity: "warn",
+                detail: expect.stringContaining(allowFromPath),
+                remediation: expect.stringContaining(allowFromPath),
+              }),
+            ],
+      );
+    },
+  );
+
+  it.each([
+    { entry: "alice", mutable: true },
+    { entry: "id:alice", mutable: true },
+    { entry: "alice!user@host.example", mutable: false },
+  ])(
+    "audits elevated IRC entry $entry using the IRC identity classifier",
+    async ({ entry, mutable }) => {
+      const { ircPlugin } = await loadBundledPluginFacade<{ ircPlugin: ChannelPlugin }>({
+        pluginId: "irc",
+        artifactBasename: "channel-plugin-api.js",
+      });
+      const findings = await collectSecurityAuditFindings(
+        { tools: { elevated: { allowFrom: { irc: [entry] } } } },
+        { plugins: [ircPlugin] },
+      );
+      expect(
+        findings.filter((finding) => finding.checkId.includes("tools.elevated.allowFrom.")),
+      ).toEqual(
+        mutable
+          ? [
+              expect.objectContaining({
+                checkId: "tools.elevated.allowFrom.irc.mutable_entries",
+                severity: "warn",
+                detail: expect.stringContaining(entry),
+              }),
+            ]
+          : [],
+      );
+    },
+  );
 
   it("flags per-agent skill allowlists combined with host exec and a global mcporter registry", async () => {
     const { stateDir, registry } = await registryFixture();

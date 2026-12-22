@@ -1059,11 +1059,12 @@ async function collectConfiguredChannelAudit(context: AuditExecutionContext) {
         includeSetupFallbackPlugins: true,
       }));
     const { collectChannelSecurityAudit } = await import("./audit-channel.collect.runtime.js");
-    return await collectChannelSecurityAudit({
+    const audit = await collectChannelSecurityAudit({
       cfg,
       sourceConfig: context.sourceConfig,
       plugins: channelPlugins,
     });
+    return { ...audit, plugins: channelPlugins };
   }
   return undefined;
 }
@@ -1121,7 +1122,13 @@ export async function runSecurityAuditCore(
       ...(await collectPluginSecurityAuditFindings(context, activeCollectors, collectorMetadata)),
     );
   }
-  findings.push(...collectElevatedFindings(cfg));
+  findings.push(
+    ...(await collectElevatedFindings({
+      cfg,
+      plugins: channelAudit?.plugins ?? [],
+      setupEnv: context.plugins === undefined ? env : undefined,
+    })),
+  );
   findings.push(...collectGlobalAndAgentToolsBySenderFindings(cfg));
   findings.push(
     ...collectExecRuntimeFindings(

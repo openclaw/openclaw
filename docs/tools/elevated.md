@@ -99,6 +99,15 @@ Allowlist entry formats:
 | `tag:`                  | Sender tag                      |
 | `id:`, `from:`, `e164:` | Explicit identity targeting     |
 
+`name:`, `username:`, and `tag:` opt in to matching sender identities that
+users can set or change. Some channels also use changeable IDs, such as
+hostless IRC nicks. An `id:` prefix does not make those IDs stable. Prefer
+stable sender IDs for elevated access.
+
+`openclaw security audit` warns about mutable entries in both `tools.elevated.allowFrom`
+and `agents.entries.*.tools.elevated.allowFrom`. A per-agent list only narrows
+access: the sender still has to pass the global elevated allowlist gate.
+
 ## What elevated does not control
 
 - **Tool policy**: if `exec` is denied by tool policy, elevated cannot override it.
