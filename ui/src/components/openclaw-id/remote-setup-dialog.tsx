@@ -329,7 +329,7 @@ export function showRemoteSetupDialog(options: Options) {
         }
         if (next.pendingSetup) {
           if (switching) {
-            setMessage(t("openclawId.remotePending"));
+            setMessage(t(refusal ?? "openclawId.remotePending"));
           }
           switching = false;
           attempt = false;
