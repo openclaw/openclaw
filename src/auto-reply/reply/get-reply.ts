@@ -883,6 +883,7 @@ async function resolveReplyFromConfig(
     const modelLevels = await resolveRunModelLevels(preparedModelProfile);
 
     let workspaceNotice: string | undefined;
+    let workspaceRestoreError: Error | undefined;
     const worktreeEntry = sessionEntryHandle?.getCurrent() ?? sessionEntry;
     if (sessionKey && worktreeEntry.worktree) {
       const { resolveSessionWorktree, WORKTREE_RECREATED_NOTICE } =
@@ -904,10 +905,10 @@ async function resolveReplyFromConfig(
         });
         workspaceNotice = prepared?.recreated ? WORKTREE_RECREATED_NOTICE : undefined;
       } catch (error) {
-        if (isSessionWorkStartInvalidatedError(error)) {
-          return rejectSessionPreparation(error);
+        if (!isSessionWorkStartInvalidatedError(error)) {
+          throw error;
         }
-        throw error;
+        workspaceRestoreError = error;
       }
     }
 
@@ -921,6 +922,7 @@ async function resolveReplyFromConfig(
     let unavailableMediaIndexes: ReadonlySet<number> | undefined;
     if (
       !useFastTestBootstrap &&
+      !workspaceRestoreError &&
       sessionKey &&
       !inboundMediaWasAlreadyStaged &&
       !hasStagedMediaFacts(ctx.media) &&
@@ -994,6 +996,7 @@ async function resolveReplyFromConfig(
         ...(selectPreparedLinks ? { selectPreparedLinks } : {}),
         ...(unavailableMediaIndexes ? { unavailableMediaIndexes } : {}),
         ...(workspaceNotice ? { workspaceNotice } : {}),
+        ...(workspaceRestoreError ? { workspaceRestoreError } : {}),
         ctx,
         sessionCtx,
         runtimePolicySessionKey,

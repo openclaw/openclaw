@@ -76,6 +76,7 @@ import {
 import { bindQueuedGroupHistory, type InternalFollowupRun } from "./queue/types.js";
 import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
+import { recordReplyPreparationFailure } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveReplyToMode } from "./reply-threading.js";
@@ -435,6 +436,12 @@ export async function executePreparedReplyRun(
       userTurnTranscriptRecorder,
       readReplySourceInput(opts)?.abortSignal,
     );
+  }
+  if (params.workspaceRestoreError) {
+    await userTurnTranscriptRecorder?.persistApproved();
+    params.typing.cleanup();
+    recordReplyPreparationFailure(opts, params.workspaceRestoreError);
+    return { text: params.workspaceRestoreError.message };
   }
   const replyPolicyChannel =
     (replyRoute.channel as OriginatingChannelType | undefined) ??

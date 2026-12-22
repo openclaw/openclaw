@@ -285,6 +285,17 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         idempotencyKey: randomUUID(),
       });
       expect(await failed.promise).toContain("worktree was removed");
+      const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
+        "chat.history",
+        { sessionKey },
+      );
+      expect(
+        messages.filter(
+          (message) =>
+            message.role === "user" &&
+            JSON.stringify(message).includes("Continue the protected task."),
+        ),
+      ).toHaveLength(1);
       expect(requests).toHaveLength(requestsBeforeRemoval);
       await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({

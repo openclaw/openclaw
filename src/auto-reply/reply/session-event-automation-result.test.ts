@@ -1177,9 +1177,7 @@ it("reports a removed session worktree instead of its missing path", async ({ si
         const outcome = await runScheduledEvent(state, signal, job, text);
         expect(outcome).toMatchObject({
           status: "error",
-          error: expect.stringContaining(
-            "Bound automation worktree is missing, retired, or mismatched.",
-          ),
+          error: expect.stringContaining("worktree was removed and could not be restored."),
           executionStarted: false,
         });
         expect(model).not.toHaveBeenCalled();

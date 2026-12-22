@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { filterAnsweredChannelHistory } from "../../channels/inbound-event/session-transcript-context.runtime.js";
 import {
+  loadTranscriptEvents,
   persistSessionTranscriptTurn,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
@@ -91,4 +92,30 @@ it("omits an answered Slack DM batch only when the original messages still match
   expect(await filterAnsweredChannelHistory({ ...scope, history })).toEqual([]);
   first.body = "edited";
   expect(await filterAnsweredChannelHistory({ ...scope, history })).toEqual(history);
+});
+
+it("keeps a channel message whose removed workspace could not be restored", async () => {
+  const scope = createSqliteTranscriptTarget({ dir: sessionDirs.make() });
+  const { agentId, sessionId, sessionKey, storePath } = scope;
+  const sessionEntry = { sessionId, updatedAt: Date.now() };
+  await replaceSessionEntry(scope, sessionEntry);
+
+  const reply = await runPreparedReply(
+    baseParams({
+      ...createPreparedReplyTurn("check the plan", telegramGroup, { MessageSid: "4243" }),
+      agentId,
+      sessionId,
+      sessionKey,
+      storePath,
+      sessionEntry,
+      sessionStore: { [sessionKey]: sessionEntry },
+      workspaceRestoreError: new Error("The workspace could not be restored."),
+    }),
+  );
+
+  expect(reply).toEqual({ text: "The workspace could not be restored." });
+  const saved = (await loadTranscriptEvents(scope)).filter((event) =>
+    JSON.stringify(event).includes("check the plan"),
+  );
+  expect(saved).toHaveLength(1);
 });
