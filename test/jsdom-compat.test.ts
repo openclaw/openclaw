@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { resolveTsxImport } from "../scripts/lib/tsx-cli-shim.mjs";
+import { resolveTsxImport } from "../scripts/lib/local-check-runtime.mts";
 
 const require = process.getBuiltinModule("module").createRequire(import.meta.url);
 const { builtinEnvironments }: typeof import("vitest/runtime") = require("vitest/runtime");

@@ -555,7 +555,6 @@ a.oc-menu-item[href] {
   .chat-reply-context-menu button,
   .chat-selection-popup button,
   .chat-controls__inline-select-option,
-  .chat-controls__access-option,
   .chat-pr-menu--drill
     :is(
       .chat-pr-menu__fact,

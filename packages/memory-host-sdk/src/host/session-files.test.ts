@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,11 +27,6 @@ import {
   type SessionFileEntry,
 } from "./session-files.js";
 
-function clearRuntimeConfig() {
-  clearRuntimeConfigSnapshot();
-  clearConfigCache();
-}
-
 const listCorpus = () => listSessionTranscriptCorpusEntriesForAgent("main");
 const tempDirs = useSessionStoreTempDirs(afterAll, "session-entry-test-");
 let tmpDir: string;
@@ -41,14 +35,14 @@ beforeEach(() => {
   tmpDir = tempDirs.make();
   vi.stubEnv("OPENCLAW_STATE_DIR", tmpDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", process.env.OPENCLAW_CONFIG_PATH);
-  clearRuntimeConfig();
+  clearRuntimeConfigSnapshot();
 });
 
 afterEach(async () => {
   await cleanupSessionStateForTest({ stateDir: tmpDir, rootPath: tmpDir });
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  clearRuntimeConfig();
+  clearRuntimeConfigSnapshot();
   fsSync.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -223,7 +217,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
     fsSync.writeFileSync(sessionFile, "");
     fsSync.writeFileSync(configPath, JSON.stringify({ session: { store: storePath } }));
     Reflect.set(process.env, "OPENCLAW_CONFIG_PATH", configPath);
-    clearRuntimeConfig();
+    clearRuntimeConfigSnapshot();
     await captureRuntimeConfigAsyncReader()();
     await upsertSessionEntryCore(
       { sessionKey: "agent:main:chat:custom", storePath },

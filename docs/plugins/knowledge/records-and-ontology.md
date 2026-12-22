@@ -68,9 +68,9 @@ are stored as one directed edge and traversed in both directions.
 A tool input of `occurred_at: "2025-01"` writes a `claim_occurrence` block with
 `format: knowledge-occurrence-v1` and `period: "2025-01"`. A year-only event
 uses a quoted `YYYY` period. A date-only correction can also retain
-`originalPeriod`, `citation` (the passage key), and `excerptSha256` (the digest
-of the verified excerpt). Both digests are required to match an original period.
-Keep the source precision when editing a vault by hand. When grouping a partial claim with a timestamped source, Knowledge uses the source’s authored calendar month or year. Date-range queries still compare timestamp instants.
+`originalPeriod`, `citation` (the passage key), and `excerptSha256`; an
+`originalPeriod` requires both. Keep the
+source precision when editing a vault by hand.
 
 The stored `occurred_at` and `due_at` fields accept a real `YYYY-MM-DD` date or a
 timestamp with seconds and an explicit `Z` or numeric offset. No midnight or time zone is
@@ -110,10 +110,9 @@ project keys without newlines or angle brackets. An invalid block produces an
 
 ### Displayed author
 
-Read responses can include `writtenByAgentId` when the current revision has
-journaled agent provenance. The UI shows it as "Saved by". Operator saves,
-external edits, and imports without agent provenance have no byline. Source and
-speaker attribution are separate.
+Read responses can include `writtenByAgentId` when an agent saved the current
+revision. The UI shows it as "Saved by". Operator saves, external edits, and
+imports have no byline. Source and speaker attribution are separate.
 
 ## Ontology
 
@@ -240,25 +239,22 @@ read and write is rejected.
 
 New records get a title-based filename in the ontology's directory, such as
 `people/ada-lovelace.md`. Collisions receive a short ID suffix. Saves keep the
-current path, and external renames keep identity. After a rename, read the record
-again before editing: observation can advance its revision even when the bytes
-are unchanged.
+current path, and external renames keep identity. After a rename, read the
+record again before editing; its revision can advance.
 
 Inside saved pages:
 
 - `[[path/to/page|Label]]`, `[[Title]]`, `[[Alias]]`, and relative Markdown `.md`
   links resolve against the authorized catalog. Wikilink paths may omit `.md`.
   Links to a merged page resolve to its survivor.
-- Native Markdown links strip literal fragments before decoding filenames:
-  `plan%23v2.md` and `plan%23v2.md#Details` both target `plan#v2.md`.
-  Ordinary `plan.md#Details` and wiki-link fragments keep their existing meaning.
+- In Markdown links, an encoded `%23` is part of the filename: `plan%23v2.md`
+  targets `plan#v2.md`.
 - Ambiguous and missing targets stay unlinked and are diagnosed; they do not
   invalidate the page.
 - Code, image destinations, raw HTML, and generated
   `<!-- backlinks:start --> … <!-- backlinks:end -->` sections add no links.
 - HTML comments are not rendered but stay in the stored file. Other raw HTML is
   escaped.
-- References and backlinks are recomputed from each scan, not stored.
 - Cite sources inline as readable wikilinks with line locators in the label.
   Hashes and ranges stay in structured evidence.
 

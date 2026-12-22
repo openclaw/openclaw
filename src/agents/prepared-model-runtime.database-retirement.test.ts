@@ -2,9 +2,10 @@
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { sleepWithAbort } from "@openclaw/retry";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import * as agentDatabase from "../state/openclaw-agent-execution.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import {
   getPreparedModelRuntimeSnapshot,
   prepareModelRuntimeSnapshot,
@@ -36,7 +37,7 @@ it.each([
   async (failureSource, makeFailure, recovers, configuredAgentIds) => {
     fixture.mocks.configuredAgentIds = [...configuredAgentIds];
     const cfg = {};
-    const entered = createDeferred<AbortSignal>();
+    const entered = createTestCheckpoint<AbortSignal>();
     let failure!: Error;
     using preparation = vi
       .spyOn(agentDatabase, "prepareOpenClawAgentDatabaseExecution")
@@ -70,8 +71,7 @@ it.each([
     const outcome = startup.catch((error: unknown) => error);
     let replacement: Promise<void> | undefined;
     try {
-      const retired = await awaitGateBeforeSettlement(
-        entered.promise,
+      const retired = await entered.waitBefore(
         startup,
         "Startup settled before database preparation",
       );
@@ -108,7 +108,7 @@ it("applies an auth removal that retires an owner during config database prepara
   });
   const initial = await prepareModelRuntimeSnapshot(input);
   expect(initial.createStores().authStorage.getAll()).not.toEqual({});
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const prepareDatabase = agentDatabase.prepareOpenClawAgentDatabaseExecution;
   using preparation = vi
@@ -122,11 +122,7 @@ it("applies an auth removal that retires an owner during config database prepara
   const refresh = refreshPreparedModelRuntimeSnapshots(cfg, { catalogMode: "static" });
   const outcome = refresh.catch((error: unknown) => error);
   try {
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      refresh,
-      "Refresh skipped database preparation",
-    );
+    await entered.waitBefore(refresh, "Refresh skipped database preparation");
     expect(preparation).toHaveBeenCalled();
     fixture.mocks.authStorage.getAll.mockReturnValue({});
     fixture.mocks.mutationListener!({

@@ -160,7 +160,7 @@ export function createDiagnosticsLogExporter(params: {
         body,
         severityText,
         severityNumber: LOG_SEVERITY_MAP[severityText] ?? (9 as SeverityNumber),
-        attributes: redactOtelAttributes(attributes),
+        attributes: redactOtelAttributes(attributes, evt.type === "log.record" && !captureContent),
         timestamp: evt.ts,
       };
       const logContext = contextForTraceContext(traceContext);

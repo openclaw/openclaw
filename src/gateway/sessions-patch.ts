@@ -80,6 +80,7 @@ import {
 } from "../sessions/session-agent-status.js";
 import { sameModelRoute } from "../shared/model-key.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
+import { resolveActiveFallbackModel } from "../status/fallback-notice-state.js";
 import type { UserModelAccountSelection } from "./model-account-authority.js";
 import {
   createSessionAccessProgramValidation,
@@ -365,6 +366,10 @@ function* projectSessionPatchSteps(
     return { ok: false, error: lifecycleFlagsError };
   }
 
+  const thinkingFallback = (selectedProvider: string, selectedModel: string) =>
+    "model" in patch
+      ? undefined
+      : resolveActiveFallbackModel({ selectedProvider, selectedModel, config: cfg, entry: next });
   const rawThinking = patch.thinkingLevel;
   if (rawThinking === null) {
     delete next.thinkingLevel;
@@ -378,7 +383,12 @@ function* projectSessionPatchSteps(
       if (!hintProvider || !hintModel) {
         return invalid(NO_MODEL_CONFIGURED_MESSAGE);
       }
-      const profile = yield* loadThinkingProfileForPatch(hintProvider, hintModel, existing);
+      const fallback = thinkingFallback(hintProvider, hintModel);
+      const profile = yield* loadThinkingProfileForPatch(
+        fallback?.provider ?? hintProvider,
+        fallback?.model ?? hintModel,
+        existing,
+      );
       return invalid(
         `invalid thinkingLevel (use ${profile.levels.map(({ label }) => label).join("|")})`,
       );
@@ -660,11 +670,18 @@ function* projectSessionPatchSteps(
     if (!effectiveProvider || !effectiveModel) {
       return invalid(NO_MODEL_CONFIGURED_MESSAGE);
     }
-    const profile = yield* loadThinkingProfileForPatch(effectiveProvider, effectiveModel, next);
-    if (!profile.levels.some(({ id }) => id === next.thinkingLevel)) {
-      return invalid(
-        `thinkingLevel "${next.thinkingLevel}" is not supported for ${effectiveProvider}/${effectiveModel} (use ${profile.levels.map(({ label }) => label).join("|")})`,
-      );
+    let profile = yield* loadThinkingProfileForPatch(effectiveProvider, effectiveModel, next);
+    const supportsLevel = () => profile.levels.some(({ id }) => id === next.thinkingLevel);
+    if (!supportsLevel()) {
+      const fallback = thinkingFallback(effectiveProvider, effectiveModel);
+      if (fallback) {
+        profile = yield* loadThinkingProfileForPatch(fallback.provider, fallback.model, next);
+      }
+      if (!fallback || !supportsLevel()) {
+        return invalid(
+          `thinkingLevel "${next.thinkingLevel}" is not supported for ${fallback?.provider ?? effectiveProvider}/${fallback?.model ?? effectiveModel} (use ${profile.levels.map(({ label }) => label).join("|")})`,
+        );
+      }
     }
   }
 

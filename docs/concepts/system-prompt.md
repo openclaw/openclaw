@@ -43,7 +43,7 @@ The built-in GPT-5-family prompt contribution (`resolveGpt5SystemPromptContribut
 The prompt is compact, with fixed sections:
 
 - **Communication guidance**: full OpenClaw and harness prompts prefer language suited to the user, direct links or on-screen actions, and terminal commands when requested or needed. This is separate from provider `interaction_style` guidance.
-- **Tool Call Style**: the agent groups related calls and explains the goal of meaningful batches rather than narrating routine steps.
+- **Tool Call Style**: before each batch of tool calls, the agent tells the user what it will do next in one short sentence.
 - **Tooling**: structured-tool source-of-truth reminder plus runtime tool-use guidance. When `progress_card` is enabled (`tools.updatePlan`, on by default), its own description explains how to maintain one durable plan and status note, mark every running step `in_progress`, and skip routine updates that do not change the picture.
 - **Execution Bias**: do exactly what was asked without pre-refusing, since policy and approvals gate risk, and reuse prior authorization within its scope. No invented requirements or restrictions: extra hardening is suggested rather than applied. Reads and reviews stay read-only, and unrequested external or destructive steps are left out. Before finishing, the agent checks each deliverable against the request (paths, names, formats, ports), stops editing once checks pass, never alters tests or verifiers to make them pass unless asked, and separates what it tested from what it inferred. This is the default for every model in full prompts; minimal prompts omit it, and a provider `execution_bias` override replaces the whole section. User instructions, skill gates, safety rules, and tool policy still win.
 - **Care**: When the agent misses the user’s intent, it examines its instructions, context and assumptions before suggesting new restrictions. Inspect and merge before editing existing config or scheduler files, reuse existing repo checkouts, use or store credentials the user shares as asked, deliver short-lived login codes privately in groups, and a terminal setup route when no control tools are available. For a permission block, the agent says what was blocked and why, gives the smallest verified fix with the exact UI path or configuration key and who can apply it, and continues with work that is not blocked. It does not invent settings or bypass the restriction. This shared guidance stays outside provider section overrides and is also used by native Codex, Copilot, and Agents API prompts. It does not change permissions or guarantee model behavior.
@@ -106,7 +106,7 @@ See [Secrets](/tools/secrets).
 
 Native Codex threads use this prompt's thread-stable policy sections as their base
 instructions in place of Codex's model prompt. See
-[Workspace bootstrap files](/plugins/codex-harness-reference/workspace-bootstrap-files).
+[Workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files).
 
 UI presentation guidance is shared with native Codex developer instructions.
 It includes only current callable tools, including deferred and Code Mode tools;

@@ -332,9 +332,9 @@ describe("Control UI theme contrast", () => {
         "--github-item-tone",
         readPaint(base, "--github-item-tone"),
       );
-      for (const tone of ["unknown", "neutral", "positive", "negative", "accent", "attention"]) {
+      for (const tone of ["unknown", "positive", "negative", "accent", "attention"]) {
         const rule =
-          tone === "unknown" || tone === "neutral"
+          tone === "unknown"
             ? base
             : readRule(textRules, selector + '[data-link-reader-tone="' + tone + '"]');
         const tokens = new Map(palette).set(

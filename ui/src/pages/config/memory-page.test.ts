@@ -63,20 +63,20 @@ function pressTab(element: HTMLElement, tab: string, key = "Enter") {
   return event;
 }
 
-it("restores Memory Core at the switched revision if any import fails", async () => {
+it("waits for Knowledge activation and restores Memory Core only on failure", async () => {
   const save = deferred<boolean>();
   const patches: unknown[] = [];
   let blocked: "paths" | null = null;
-  const deferredWrite = configServerTransport(
+  const persistedWrite = configServerTransport(
     async () => ({
       ok: false,
       error: {
         code: "UNAVAILABLE",
-        message: "Config saved but deferred",
+        message: "Config saved but not active",
         details: {
           persistedConfig: {
-            hash: "deferred",
-            config: { plugins: { slots: { memory: "knowledge" } } },
+            hash: "saved",
+            config: patches.length === 5 ? {} : { plugins: { slots: { memory: "knowledge" } } },
           },
           application: { status: "deferred" },
         },
@@ -84,8 +84,8 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     }),
     () => crypto.randomUUID(),
   );
-  deferredWrite.start();
-  const { context, element } = buildPage({
+  persistedWrite.start();
+  const { context, element, refresh, settingsViews } = buildPage({
     configObject: { plugins: { allow: ["active-memory"] } },
     routeData: memoryTabRoute("overview"),
     agents: [{ id: "main" }, { id: "ember" }],
@@ -104,8 +104,8 @@ it("restores Memory Core at the switched revision if any import fails", async ()
         if (patches.length === 1 && !(await save.promise)) {
           throw new Error("Write failed");
         }
-        if (patches.length === 2) {
-          return deferredWrite.request(method, params);
+        if (patches.length === 2 || patches.length === 5 || patches.length === 6) {
+          return persistedWrite.request(method, params);
         }
         return { hash: "switched" };
       }
@@ -166,17 +166,35 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     },
     "hash-2",
   );
+  const knowledge = { plugins: { slots } };
+  const publishPending = async () => {
+    context.runtimeConfig.state.configSnapshot = configSnapshot(knowledge, "saved");
+    element.configObject = knowledge;
+  };
+  refresh.mockImplementationOnce(publishPending).mockImplementationOnce(async () => {
+    context.runtimeConfig.state.configNeedsApply = false;
+    context.runtimeConfig.state.configSnapshot = configSnapshot({});
+    element.configObject = {};
+  });
   button().click();
-  await waitText(element, "Knowledge couldn’t start");
+  await waitForSolid(() => expect(element.configObject).toBe(knowledge));
+  await waitText(element, "Switching to Knowledge");
+  context.runtimeConfig.state.configSnapshot = {
+    ...configSnapshot(knowledge, "saved"),
+    applyFailed: true,
+  };
+  element.configObject = knowledge;
+  await waitText(element, "Memory Core is back on. Knowledge couldn’t start");
   expect(run).not.toHaveBeenCalled();
   expect(patches[1]).toEqual({ baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots } }) });
   expect(patches[2]).toEqual({
-    baseHash: "deferred",
+    baseHash: "saved",
     raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
   });
   button().click();
-  await waitText(element, "Memory Core is back on. Birch can’t read its notes.");
+  await waitText(element, "Birch can’t read its notes.");
   await waitText(element, "Couldn’t switch to Knowledge");
+  expect(element.textContent).not.toMatch(/restart/i);
   expect(button().textContent?.trim()).toBe("Try again");
   expect(patches[4]).toEqual({
     baseHash: "switched",
@@ -185,15 +203,51 @@ it("restores Memory Core at the switched revision if any import fails", async ()
   expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
   const running = deferred<void>();
   run.mockReturnValueOnce(running.promise);
+  refresh.mockImplementationOnce(publishPending);
   button().click();
+  await waitForSolid(() => expect(element.configObject).toBe(knowledge));
+  await waitText(element, "Switching to Knowledge");
+  expect(settingsViews.at(-1)?.context.signal.aborted).toBe(true);
+  expect(patches).toHaveLength(6);
+  expect(run).toHaveBeenCalledTimes(1);
+  context.runtimeConfig.state.configNeedsApply = false;
+  element.configObject = knowledge;
   await waitForSolid(() => expect(run).toHaveBeenCalledTimes(2));
   context.settingsAgentSelection.set("main");
-  element.configObject = { plugins: { slots } };
   running.resolve();
   await waitText(element, "Switching to Knowledge", false);
   expect(patches).toHaveLength(6);
   expect(context.navigate).not.toHaveBeenCalled();
   await waitText(element, "Switch to Knowledge", false);
+});
+
+it("restores an applied switch if the page closes during the refresh before import", async () => {
+  const patches: unknown[] = [];
+  const { context, element, refresh } = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("overview"),
+    selectedAgentId: "main",
+    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+    settingsRequest: async (method, params) => {
+      if (method === "config.patch") {
+        patches.push(params);
+        return { hash: "applied" };
+      }
+      return { blocked: null };
+    },
+  });
+  Object.assign(context.runtimeConfig, { canPatch: true });
+  context.runtimeConfig.state.configSnapshot = configSnapshot({});
+  refresh.mockImplementationOnce(async () => element.remove());
+  mountMemoryPage(element);
+  await waitText(element, "Switch to Knowledge");
+  element.querySelector<HTMLButtonElement>(".settings-row button")!.click();
+  await waitForSolid(() =>
+    expect(patches[1]).toEqual({
+      baseHash: "applied",
+      raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
+    }),
+  );
 });
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {

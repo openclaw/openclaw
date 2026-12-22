@@ -292,8 +292,8 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       !selectedSession?.sessionId || selectedSession.sessionId === state.currentSessionId
         ? captureChatDetailsSnapshot(state)
         : undefined;
-    const conversationMain =
-      (sidebarMainPanel(sidebarLayout)?.slot ?? "conversation") === "conversation";
+    const mainSlot = sidebarMainPanel(sidebarLayout)?.slot ?? "conversation";
+    const conversationMain = mainSlot === "conversation";
     const toolGrantRevoke = selectedSession ? this.sessionToolGrantRevoke(selectedSession) : {};
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel
       ? {
@@ -382,7 +382,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             progressCardError: this.detailsProgressCardError ?? undefined,
             showTaskProgress: this.showTaskProgress,
             desktopPresentation: {
-              peopleLabel: t("chat.mobileDetails.people"),
+              peopleLabel: t("chat.sessionHeader.participants"),
               outputsLabel: t("chat.mobileDetails.outputs"),
               subagentsWorkingLabel: t("chat.subagentsPanel.desktopWorking"),
             },
@@ -435,11 +435,15 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           mobile: this.viewport?.mergedChrome === true && !this.subagentReader,
           nativePresentation: this.sessionPresentation,
           mobileHost,
+          onRequestDetails: this.requestSessionDetails,
+          deferDiscovery: this.sessionDetailsDeferred,
           contentPending:
-            this.deferredSessionHydration !== null ||
+            this.transcriptHydrationPending ||
             chatHistoryRequests(state).initialSnapshotHydration?.titlePending === true,
           presentation:
-            this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,
+            this.sessionPresentation === "desktop"
+              ? isSidebarSlotVisible(sidebarLayout, mainSlot) && headerPresentation
+              : panePresentation,
           conversationVisible,
           conversationMain,
           emptySidebar: !sidebarLayout.open && !sidebarLayout.columns.length,

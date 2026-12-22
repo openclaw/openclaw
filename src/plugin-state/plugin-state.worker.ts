@@ -5,6 +5,7 @@ import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { retryBusyWorkerBegin } from "../infra/sqlite-worker-admission-retry.js";
 import {
   SQLITE_WORKER_MAX_MESSAGE_BYTES,
   type SqliteWorkerCommand,
@@ -438,49 +439,56 @@ export function executePluginStateCommand(
         { ...options, database },
       );
     }
-    admit("transaction");
-    return ok(
-      runOpenClawStateWriteTransaction(
-        (store) => {
-          const result = withPluginStateWorkerReceipt(store.db, submitted, () => {
-            switch (command.type) {
-              case "pluginState.appendJournal":
-                return registerPluginStateSequencedJournalEntryInDatabase(store, command.input);
-              case "pluginState.compareUpdate":
-              case "pluginState.compareDelete":
-                return compareAndApplyPluginStateEntry(
-                  store,
-                  command.input,
-                  captureOpenClawStateDatabaseReadAdmission(store.path).identity.key,
-                );
-              case "pluginState.moveEntries":
-                return movePluginStateEntries(store, command.input);
-              case "pluginState.register":
-              case "pluginState.replaceEntry":
-                return registerPluginStateEntry(store, command.input);
-              case "pluginState.replace":
-                return replacePluginStateNamespace(store, command.input);
-              case "pluginState.registerIfAbsent":
-                return registerPluginStateEntryIfAbsent(store, command.input);
-              case "pluginState.deleteIfEqual":
-                return deletePluginStateEntryIfEqual(store, command.input);
-              case "pluginState.consume":
-                return consumePluginStateEntry(store, command.input);
-              case "pluginState.delete":
-                return deletePluginStateEntry(store.db, command.input) > 0;
-              case "pluginState.clear":
-                return clearPluginStateNamespace(store.db, command.input);
-              case "pluginState.clearRuntimeHealth":
-                return clearRuntimeHealthEntries(store, command.input);
-              default:
-                throw new Error("Plugin-state read command entered its write path");
-            }
-          });
-          admit("commit");
-          return result;
-        },
+    const write = (store: OpenClawStateDatabase) => {
+      const result = withPluginStateWorkerReceipt(store.db, submitted, () => {
+        switch (command.type) {
+          case "pluginState.appendJournal":
+            return registerPluginStateSequencedJournalEntryInDatabase(store, command.input);
+          case "pluginState.compareUpdate":
+          case "pluginState.compareDelete":
+            return compareAndApplyPluginStateEntry(
+              store,
+              command.input,
+              captureOpenClawStateDatabaseReadAdmission(store.path).identity.key,
+            );
+          case "pluginState.moveEntries":
+            return movePluginStateEntries(store, command.input);
+          case "pluginState.register":
+          case "pluginState.replaceEntry":
+            return registerPluginStateEntry(store, command.input);
+          case "pluginState.replace":
+            return replacePluginStateNamespace(store, command.input);
+          case "pluginState.registerIfAbsent":
+            return registerPluginStateEntryIfAbsent(store, command.input);
+          case "pluginState.deleteIfEqual":
+            return deletePluginStateEntryIfEqual(store, command.input);
+          case "pluginState.consume":
+            return consumePluginStateEntry(store, command.input);
+          case "pluginState.delete":
+            return deletePluginStateEntry(store.db, command.input) > 0;
+          case "pluginState.clear":
+            return clearPluginStateNamespace(store.db, command.input);
+          case "pluginState.clearRuntimeHealth":
+            return clearRuntimeHealthEntries(store, command.input);
+          default:
+            throw new Error("Plugin-state read command entered its write path");
+        }
+      });
+      admit("commit");
+      return result;
+    };
+    const run = (operation: typeof write, busyTimeoutMs?: number) => {
+      admit("transaction");
+      return runOpenClawStateWriteTransaction(
+        operation,
         { ...options, database },
-      ),
+        { busyTimeoutMs },
+      );
+    };
+    return ok(
+      command.type === "pluginState.delete" || command.type === "pluginState.register"
+        ? retryBusyWorkerBegin(database, write, run)
+        : run(write),
     );
   } catch (error) {
     return failure(error);

@@ -2,7 +2,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import type { SessionObserverEvent, SessionObserverService } from "./session-observer-contract.js";
 
 const MAX_PENDING_PROGRESS = 256;
-// Usage and thinking refresh activity but add no observer notes. Leave the last quarter for other updates.
+// Leave the last quarter for status changes, including tool starts and results.
 const ACTIVITY_ONLY_LIMIT = (MAX_PENDING_PROGRESS * 3) / 4;
 
 function requiresDelivery({ stream, data }: SessionObserverEvent) {
@@ -24,6 +24,7 @@ export function createSessionObserverEventSink(
 ) {
   let pending = 0;
   let skipped = 0;
+  const reservedUpdates = new Set<string>();
   const release = () => {
     pending--;
     if (skipped && pending <= MAX_PENDING_PROGRESS / 2) {
@@ -34,20 +35,50 @@ export function createSessionObserverEventSink(
   };
   return (event: SessionObserverEvent) => {
     const progress = !requiresDelivery(event);
-    const limit =
-      event.stream === "usage" || event.stream === "thinking"
-        ? ACTIVITY_ONLY_LIMIT
-        : MAX_PENDING_PROGRESS;
+    const activityOnly =
+      event.stream === "usage" ||
+      event.stream === "thinking" ||
+      (event.stream === "tool" && event.data.phase === "update") ||
+      (event.stream === "command_output" && event.data.phase === "delta");
+    const limit = activityOnly ? ACTIVITY_ONLY_LIMIT : MAX_PENDING_PROGRESS;
     if (progress && pending >= limit) {
       skipped++;
       return;
+    }
+    // A viewer can subscribe mid-command. Keep the first running update in the
+    // reserve, but not repeated refreshes while that update is still pending.
+    let onSettled = release;
+    if (
+      pending >= ACTIVITY_ONLY_LIMIT &&
+      event.stream === "item" &&
+      event.data.kind === "tool" &&
+      event.data.phase === "update" &&
+      event.data.status === "running" &&
+      typeof event.data.itemId === "string"
+    ) {
+      const key = JSON.stringify([event.sessionKey, event.agentId, event.runId, event.data.itemId]);
+      if (reservedUpdates.has(key)) {
+        skipped++;
+        return;
+      }
+      reservedUpdates.add(key);
+      onSettled = () => {
+        reservedUpdates.delete(key);
+        release();
+      };
     }
     runInDetachedAsyncContext(() => {
       if (progress) {
         pending++;
       }
       const work = observer.handleEventAsync(event);
-      void (progress ? work.finally(release) : work).catch(reportError);
+      const completion = progress
+        ? work.then(onSettled, (error: unknown) => {
+            onSettled();
+            throw error;
+          })
+        : work;
+      void completion.catch(reportError);
     });
   };
 }

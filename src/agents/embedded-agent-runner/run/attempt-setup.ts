@@ -256,11 +256,13 @@ export function installEmbeddedAttemptContextGuards(input: {
   getPromptCache: () => EmbeddedRunAttemptResult["promptCache"];
   getPromptCacheRetention: () => PromptCacheRetention;
   getServerToolClearingEnabled: () => boolean;
+  getSupportsNativeAudio?: () => boolean;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   getSystemPrompt: () => string;
   onCurrentTurnImageFailure?: (count: number) => void;
   isOpenAIResponsesApi: boolean;
   repairToolUseResultPairing: boolean;
+  resolveActiveContextEnginePluginId?: () => string | undefined;
   sessionAgentId: string;
   sessionManager: ReturnType<typeof guardSessionManager>;
   settingsManager: AgentSession["settingsManager"];
@@ -386,6 +388,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           agentDir: input.agentDir,
           activeAgentId: input.sessionAgentId,
           tokenBudget: attempt.contextTokenBudget,
+          contextEnginePluginId: input.resolveActiveContextEnginePluginId?.(),
           promptCache:
             input.getPromptCache() ??
             buildLoopPromptCacheInfo({
@@ -444,6 +447,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
     const hydrated = await hydratePromptMediaMessages(messages, {
+      supportsNativeAudio: input.getSupportsNativeAudio?.(),
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,
@@ -482,12 +486,12 @@ export function installEmbeddedAttemptContextGuards(input: {
         "context" | "previousRequest" | "fixedTokenPressure"
       >,
     ) => {
-      const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
+      const pressure = estimateProjectedRequestTokenPressure({
         ...request,
         model: attempt.model,
       });
-      await publishEmbeddedRequestContext(attempt, estimatedPromptTokens);
-      return estimatedPromptTokens;
+      await publishEmbeddedRequestContext(attempt, pressure.estimatedPromptTokens);
+      return pressure;
     },
     getAfterTurnCheckpoint: () => afterTurnCheckpoint,
     recordCacheTouch: cacheTouch.recordCacheTouch,

@@ -157,6 +157,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     agentSessionKey,
     sourceSessionKey,
     permissionSourceSessionKey,
+    depthSourceSessionKey,
   } = resolveCronRunSessionKeys({
     job: input.job,
     sessionKey: input.sessionKey,
@@ -205,6 +206,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       sessionKey: agentSessionKey,
       sourceSessionKey,
       permissionSourceSessionKey,
+      depthSourceSessionKey,
       skillLibrarySelections: input.job.skillLibrarySelections,
       agentId,
       nowMs: now,
@@ -239,7 +241,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     const runSessionId = cronSession.sessionEntry.sessionId;
     const currentRunSessionId = () => cronSession.sessionEntry.sessionId ?? runSessionId;
     const runSessionKey = usesExactRunSession
-      ? `${agentSessionKey}:run:${runSessionId}`
+      ? (cronSession.resumeKey ?? `${agentSessionKey}:run:${runSessionId}`)
       : agentSessionKey;
     const sessionPreparationEffect = await beginCronPreparationEffect({
       agentId,

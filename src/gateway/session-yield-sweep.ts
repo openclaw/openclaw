@@ -1,5 +1,8 @@
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
-import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  resolveSessionYieldedRequesterRunId,
+  resolveSessionYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
@@ -99,12 +102,9 @@ export async function sweepUnreachableSessionYields(
 }
 
 function isParkedSessionYield(entry: InternalSessionEntry): boolean {
-  return Boolean(
-    entry.lifecycleRunId &&
-    entry.status === undefined &&
-    Number.isFinite(entry.endedAt) &&
-    !entry.pendingFinalDelivery &&
+  return (
     entry.archivedAt === undefined &&
-    !entry.incognito,
+    !entry.incognito &&
+    resolveSessionYieldedRequesterRunId(entry) !== undefined
   );
 }

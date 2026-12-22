@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import type { EnvironmentSummary, SystemInfoResult } from "@openclaw/gateway-protocol";
-import { getQueriesForElement } from "@solidjs/testing-library";
+import { fireEvent, getQueriesForElement } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
@@ -157,6 +157,64 @@ describe("DevicesPage gateway lifecycle", () => {
       expect(page.container.textContent).not.toContain("Preloaded Mac");
       expect(page.container.textContent).not.toContain("Stale presence");
     });
+  });
+
+  it("keeps an SSH edit through reconnect but retires it on Gateway replacement", async () => {
+    const { client } = clientFor(
+      vi.fn(async (method: string) =>
+        method === "node.list"
+          ? {
+              nodes: [
+                {
+                  nodeId: "ssh:Lab",
+                  displayName: "Lab",
+                  platform: "ssh",
+                  commands: ["system.run"],
+                },
+              ],
+            }
+          : responseFor(method),
+      ),
+    );
+    const snapshot = gatewaySnapshot(client, true, ["config.patch"], ["operator.admin"]);
+    const fixture = gatewayFixture(snapshot);
+    const page = mountPage(fixture);
+    const machines = { Lab: { host: "lab.example", user: "operator", port: 22 } };
+    const publish = () => {
+      setConfigSnapshot(page.config, {
+        valid: true,
+        config: { gateway: { nodes: { ssh: machines } } },
+      });
+      page.publishConfig();
+    };
+    publish();
+    await waitForSolid(() => expect(page.container.textContent).toContain("lab.example"));
+    openDeviceDisclosures(page.container);
+    button(page.container, t("devices.ssh.editAction")).click();
+    const port = () =>
+      getQueriesForElement(document.body).getByRole("spinbutton", { name: "Port" });
+    await waitForSolid(() => expect(port()).toHaveProperty("value", "22"));
+    fireEvent.input(port(), { target: { value: "2222" } });
+    invalidateConfigConnection(page.config);
+    fixture.emitSnapshot({ ...snapshot, phase: "reconnecting", hello: null });
+    await waitForSolid(() => expect(dialogButton("Save").disabled).toBe(true));
+    fixture.emitSnapshot(snapshot);
+    await waitForSolid(() => expect(dialogButton("Save").disabled).toBe(true));
+    fixture.emitSnapshot(gatewaySnapshot(client, true, [], ["operator.admin"]));
+    publish();
+    await waitForSolid(() => {
+      expect(dialogButton("Save").disabled).toBe(true);
+      openDeviceDisclosures(page.container);
+      expect(button(page.container, t("devices.inventory.removeAction")).disabled).toBe(true);
+    });
+    fixture.emitSnapshot(snapshot);
+    page.publishConfig();
+    await waitForSolid(() => expect(dialogButton("Save").disabled).toBe(false));
+    expect(port()).toHaveProperty("value", "2222");
+    page.replaceGateway(
+      gatewayFixture(gatewaySnapshot(clientFor().client, true, [], ["operator.admin"])),
+    );
+    await expectNoModal();
   });
 
   it("retains inventory and an edited approval policy through a same-client reconnect", async () => {
@@ -789,9 +847,14 @@ describe("DevicesPage gateway lifecycle", () => {
 
   it("reveals a rotated token with a copy control until it is acknowledged", async () => {
     stubLocalDeviceIdentity();
-    const page = mountPaired(rotatingRequest(ROTATED_TOKEN));
+    const request = rotatingRequest(ROTATED_TOKEN);
+    const page = mountPaired(request);
     button(page.container, t("devices.inventory.rotate")).click();
     const { dialog } = await waitForRenderedModalDialog(document.body);
+    expect(request).toHaveBeenCalledWith("device.token.rotate", {
+      deviceId: "device-1",
+      role: "operator",
+    });
     expect(dialog.getAttribute("aria-label")).toBe(
       t("devices.inventory.rotatePromptTitle", { role: "operator" }),
     );

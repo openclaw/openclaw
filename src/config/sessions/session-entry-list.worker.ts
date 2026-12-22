@@ -10,17 +10,27 @@ import {
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   SQLITE_BYTE_PAGE_BYTES,
   SQLITE_BYTE_PAGE_ROWS,
   takeSqliteBytePage,
 } from "../../infra/sqlite-byte-page.js";
+import {
+  readSqliteDatabaseWriteRevision,
+  readSqliteDatabaseWriteTokenForPath,
+} from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
-import { isCronRunSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  isCronRunSessionKey,
+  isSubagentSessionKey,
+  normalizeSessionKeyPreservingOpaquePeerIds,
+} from "../../sessions/session-key-utils.js";
 import {
   assertOpenClawAgentDatabaseIdentity,
   readOpenClawAgentDatabaseIdentity,
@@ -56,6 +66,7 @@ import type {
 } from "./session-entry-read.types.js";
 import {
   attachSessionEntrySnapshots,
+  projectSessionRowEntry,
   sessionEntrySnapshotColumnsDefinition,
 } from "./session-entry-snapshot-values.js";
 import { LEGACY_SESSION_ENTRY_STATE_FIELDS } from "./session-entry-state-format.js";
@@ -103,11 +114,54 @@ function cleanupCandidate(
       : ["pluginExtensions", "pluginExtensionSlotKeys", "pluginNextTurnInjections"]
     ).map((field) => (cleanup.pluginId === undefined ? [field] : [field, cleanup.pluginId])),
   ];
-  return /* kysely-allow-raw: Select plugin state presence without materializing any values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
+  const present = /* kysely-allow-raw: Select plugin state presence without materializing any values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
     (${sql.join(
       paths.map((path) => sql`${jsonType(database.db, sessionEntryJson, path)} IS NOT NULL`),
       sql` OR `,
     )}) ELSE true END`;
+  const key = normalizeSessionKeyPreservingOpaquePeerIds(cleanup.sessionKey);
+  if (!key || isPostgresSqlConnection(database.db)) {
+    return present;
+  }
+
+  // Canonical keys are exact. Session IDs can also match after JavaScript case
+  // folding, so stream the covering ID index before probing any entry JSON.
+  const target = cleanup.sessionKey?.trim().toLowerCase();
+  const ids: string[] = [];
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const query = db.selectFrom("session_nodes").select("current_session_id").distinct();
+  for (const { current_session_id: id } of iterateSqliteQuerySync(database.db, query)) {
+    if (id.trim().toLowerCase() === target) {
+      if (ids.length === SQLITE_BYTE_PAGE_ROWS) {
+        return present;
+      }
+      ids.push(id);
+    }
+  }
+  if (ids.length === 0) {
+    return sessionNodeExpression("session_key", "=", key).and(present);
+  }
+  const keys = db
+    .selectNoFrom((eb) => eb.val(key).as("session_key"))
+    .unionAll(
+      db
+        .selectFrom("session_nodes")
+        .select("session_key")
+        .where("current_session_id", "in", sqliteStringSet(ids)),
+    );
+  return sessionNodeExpression("session_key", "in", keys).and(present);
+}
+
+// Superset of the restart discovery predicate: a stored resume marker, main
+// restart recovery, or a recorded run with no status. Member presence is
+// insensitive to duplicate labels; the caller applies the exact predicate to
+// the decoded entry. Rows the engine cannot decode stay candidates.
+function restartRecoveryCandidate(database: OpenClawAgentReadOnlyDatabase) {
+  const present = (field: string) =>
+    sql`${jsonType(database.db, sessionEntryJson, [field])} IS NOT NULL`;
+  return /* kysely-allow-raw: Select restart candidates by member presence without materializing values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
+    (${present("resumeAfterRestart")} OR ${present("mainRestartRecovery")}
+      OR (${present("lifecycleRunId")} AND NOT ${present("status")})) ELSE true END`;
 }
 
 function readSessionEntryPage(
@@ -115,6 +169,7 @@ function readSessionEntryPage(
   scope: ListScope,
   snapshots: DeferredSnapshots,
   allowOversizedRow = false,
+  unseededKeys?: Set<string>,
 ): ListPage {
   const db = getNodeSqliteKysely<DB>(database.db);
   const {
@@ -139,6 +194,7 @@ function readSessionEntryPage(
     scope.sessionId !== undefined ||
     scope.spawnedBy !== undefined ||
     cleanup !== undefined ||
+    restartRecovery !== undefined ||
     Boolean(cron);
   const preservePending = filtered || keySelection;
   const pending =
@@ -166,6 +222,12 @@ function readSessionEntryPage(
           ? []
           : [eb("spawned_by", "=", scope.spawnedBy.trim().toWellFormed())]),
         ...(cleanup ? [cleanupCandidate(database, cleanup)] : []),
+        ...(restartRecovery
+          ? [
+              eb("session_key", "in", sqliteStringSet(restartRecovery.sessionKeys)),
+              restartRecoveryCandidate(database),
+            ]
+          : []),
         ...(cron ? [eb("session_key", "like", "agent:%:cron:%:run:%")] : []),
         ...(pending ? [eb("session_key", "in", pending)] : []),
       ]),
@@ -176,6 +238,7 @@ function readSessionEntryPage(
   const selected = identities.filter(
     ({ session_key: key, current_session_id: id, created_via }) => {
       if (isInternalSessionEffectsKey(key)) {
+        unseededKeys?.add(key);
         return false;
       }
       if (activeSubagentCandidates !== undefined) {
@@ -351,6 +414,7 @@ function readSessionEntryPage(
       const withSnapshots = rowProjection === "full" || fullSet.has(row.session_key);
       const entry = parseSessionEntryJson(row, "list", withSnapshots);
       if (!entry) {
+        unseededKeys?.add(row.session_key);
         continue;
       }
       validateDeliveryCanonicalSessionEntry(row.session_key, entry);
@@ -493,6 +557,12 @@ export function readSessionStoreProjection(
       if (typeof identity !== "string") {
         throw new Error("Resident session projection requires a durable store");
       }
+      const settledRevision = isPostgresSqlConnection(database.db)
+        ? undefined
+        : readSqliteDatabaseWriteRevision(database.db, { requireSettled: true });
+      const writeToken =
+        settledRevision === undefined ? undefined : readSqliteDatabaseWriteTokenForPath(filename);
+      const unseededKeys = writeToken === undefined ? undefined : new Set<string>();
       const snapshot = beginEngineStoreReadSnapshot(database.db);
       try {
         control.throwIfCancelled();
@@ -506,8 +576,11 @@ export function readSessionStoreProjection(
         };
         do {
           control.throwIfCancelled();
-          const page = readSessionEntryPage(database, scope, [], true);
+          const page = readSessionEntryPage(database, scope, [], true, unseededKeys);
           if (page.entries.length) {
+            for (const summary of page.entries) {
+              summary.entry = projectSessionRowEntry(summary.entry);
+            }
             await sendPage(page.entries);
           }
           scope.afterSessionKey = page.nextSessionKey;
@@ -516,7 +589,17 @@ export function readSessionStoreProjection(
       } finally {
         snapshot.close();
       }
-      return { kind: "session-store-projection", source: { identity, birthtime, filename } };
+      return {
+        kind: "session-store-projection",
+        source: { identity, birthtime, filename },
+        ...(unseededKeys &&
+        writeToken !== undefined &&
+        settledRevision ===
+          readSqliteDatabaseWriteRevision(database.db, { requireSettled: true }) &&
+        writeToken === readSqliteDatabaseWriteTokenForPath(filename)
+          ? { membership: { writeToken, unseededKeys: [...unseededKeys] } }
+          : {}),
+      };
     } finally {
       claim.release();
     }

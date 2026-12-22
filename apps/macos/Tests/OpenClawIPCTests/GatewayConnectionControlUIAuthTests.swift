@@ -494,7 +494,7 @@ struct GatewayConnectionControlUIAuthTests {
                 config: controlUIRoute("wss://claw.invalid"),
                 routeAuthority: 1,
                 deviceAuthGatewayID: gatewayID,
-                openClawIDSession: session)
+                openClawIDTransport: .native(session))
             let connection = GatewayConnection(
                 endpointProvider: { endpoint },
                 supportsSharedEndpointRecovery: false,

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   countDocsWordBudget,
   isBudgetedDocsPath,
@@ -10,7 +10,11 @@ import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 function git(cwd: string, args: string[]) {
   const gitArgs = ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args];
@@ -38,7 +42,7 @@ it("exempts release notes, generated pages and instruction files", () => {
 
 it("refuses growth of a grandfathered page and new pages over the cap", () => {
   const root = tempDirs.make("openclaw-docs-budget-");
-  const { write } = fixtureFiles(root);
+  const { file, read, write } = fixtureFiles(root);
   write("docs/big.md", words(4000));
   write("docs/small.md", words(100));
   write("docs/releases/huge.md", words(9000));
@@ -54,6 +58,24 @@ it("refuses growth of a grandfathered page and new pages over the cap", () => {
 
   write("docs/big.md", words(4150));
   expect(check()).toBe(1);
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", file("summary.md"));
+  try {
+    expect(check()).toBe(1);
+    expect(read("summary.md")).toContain("docs/big.md: 42 &gt; 40");
+    expect(check("--base", "nonexistent")).toBe(1);
+    expect(check("--prune")).toBe(1);
+    vi.stubEnv("GITHUB_REF", "refs/heads/main");
+    write("docs/big.md", words(3900));
+    for (const event of ["push", "schedule"]) {
+      vi.stubEnv("GITHUB_EVENT_NAME", event);
+      expect(check()).toBe(1);
+    }
+  } finally {
+    vi.stubEnv("GITHUB_ACTIONS", "");
+  }
 
   write("docs/big.md", words(4000));
   write("docs/small.md", words(3100));
@@ -64,4 +86,25 @@ it("refuses growth of a grandfathered page and new pages over the cap", () => {
   expect(check()).toBe(1);
   expect(check("--prune")).toBe(0);
   expect(check()).toBe(0);
+});
+
+it("checks committed docs growth against the prepared CI base in a detached checkout", () => {
+  const root = tempDirs.make("openclaw-docs-ci-");
+  const { write } = fixtureFiles(root);
+  write("docs/page.md", words(3000));
+  write("config/docs-word-budget-baseline.txt", "");
+  git(root, ["init"]);
+  git(root, ["add", "."]);
+  git(root, ["commit", "-m", "base"]);
+  write("docs/page.md", words(3100));
+  git(root, ["commit", "-am", "grow page"]);
+  git(root, ["checkout", "--detach"]);
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("CHECKOUT_BASE_SHA", "HEAD^");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(main(root, [])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining("docs/page.md: 31 > 0"));
 });

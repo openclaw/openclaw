@@ -88,7 +88,7 @@ export type GatewayProbeResult = {
   configSnapshot: unknown;
 };
 
-type GatewayProbeDetailLevel = "none" | "presence" | "config" | "full";
+type GatewayProbeDetailLevel = "none" | "presence" | "config" | "full" | "health";
 
 const MIN_PROBE_TIMEOUT_MS = 250;
 const DEVICE_IDENTITY_REQUIRED_CLOSE_CODE = 1008;
@@ -486,6 +486,21 @@ export async function probeGateway(opts: {
               error: null,
               verifiedRead: false,
             });
+            return;
+          }
+          if (detailLevel === "health") {
+            const connected = { ok: true, error: null };
+            if (!hello.features?.methods?.includes("health")) {
+              settleProbe(connected);
+              return;
+            }
+            armProbeTimer(() => settleProbe(connected));
+            try {
+              const health = await client.request("health");
+              settleProbe({ ...connected, verifiedRead: true }, { health });
+            } catch {
+              settleProbe(connected);
+            }
             return;
           }
           armProbeTimer(() => {

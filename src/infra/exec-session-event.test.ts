@@ -3,11 +3,7 @@ import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { parseTelegramTargetForTest } from "../../test/helpers/infra/telegram-targets.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createExecTool } from "../agents/bash-tools.exec-run.js";
@@ -16,6 +12,7 @@ import { TRUNCATED_REPLY_NOTICE_TEXT } from "../agents/embedded-agent-runner/run
 import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run/params.js";
 import { buildPayloads } from "../agents/embedded-agent-runner/run/payloads.test-helpers.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -165,7 +162,7 @@ it.for(completionRoutingCases)(
             receipts.push(receipt);
             return receipt;
           });
-        const modelEntered = createDeferred();
+        const modelEntered = createTestCheckpoint();
         const routeReady = createDeferred();
         const answer = "The job printed RESULT-7F3A.";
         const rawProviderAuthFailure = "⚠️ Provider authentication expired. Sign in again.";
@@ -286,8 +283,7 @@ it.for(completionRoutingCases)(
           await vi.waitFor(() => expect(receipts).toHaveLength(1), { timeout: 5_000 });
           const first = expectDefined(receipts[0], "first ordinary completion");
           if (testCase.changeRoute) {
-            await awaitGateBeforeSettlement(
-              modelEntered.promise,
+            await modelEntered.waitBefore(
               first.settled,
               "Completion settled before entering the model",
             );

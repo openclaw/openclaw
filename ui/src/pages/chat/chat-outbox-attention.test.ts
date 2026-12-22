@@ -132,11 +132,11 @@ it("retains incidents through failed removal and clears them only after canonica
   });
   const retire = () =>
     updateStoredChatComposerQueueItems(host, scope.sessionKey, [{ expected: row, next: null }]);
-  expect(retire()).toBe(false);
+  expect(retire()).toBe("failed");
   expect(listChatOutboxAttention(host)).toHaveLength(1);
   write.mockRestore();
   remove.mockRestore();
-  expect(retire()).toBe(true);
+  expect(retire()).toBe("committed");
   expect(listChatOutboxAttention(host)).toEqual([]);
 });
 

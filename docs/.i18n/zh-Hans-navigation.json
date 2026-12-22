@@ -24,11 +24,7 @@
         },
         {
           "group": "第一步",
-          "pages": [
-            "zh-CN/start/getting-started",
-            "zh-CN/start/wizard",
-            "zh-CN/start/onboarding"
-          ]
+          "pages": ["zh-CN/start/getting-started", "zh-CN/start/onboarding"]
         },
         {
           "group": "指南",
@@ -174,8 +170,7 @@
                 "zh-CN/concepts/memory-builtin",
                 "zh-CN/concepts/memory-honcho",
                 "zh-CN/concepts/memory-search",
-                "zh-CN/concepts/active-memory",
-                "zh-CN/concepts/dreaming"
+                "zh-CN/concepts/active-memory"
               ]
             },
             "zh-CN/concepts/compaction"
@@ -226,9 +221,7 @@
         {
           "group": "浏览器",
           "pages": [
-            "zh-CN/tools/browser",
-            "zh-CN/tools/browser-login",
-            "zh-CN/tools/browser-linux-troubleshooting"
+            "zh-CN/tools/browser"
           ]
         },
         {
@@ -361,7 +354,6 @@
         {
           "group": "macOS 配套应用",
           "pages": [
-            "zh-CN/platforms/mac/dev-setup",
             "zh-CN/platforms/mac/menu-bar",
             "zh-CN/platforms/mac/voicewake",
             "zh-CN/platforms/mac/voice-overlay",
@@ -443,8 +435,7 @@
         {
           "group": "运维专题",
           "pages": [
-            "zh-CN/network",
-            "zh-CN/logging"
+            "zh-CN/network"
           ]
         },
         {
@@ -580,14 +571,6 @@
             "zh-CN/releases/2026.7.1",
             "zh-CN/releases/2026.6.11"
           ]
-        },
-        {
-          "group": "发布流程",
-          "pages": [
-            "zh-CN/reference/RELEASING",
-            "zh-CN/reference/full-release-validation",
-            "zh-CN/reference/release-performance-sweep"
-          ]
         }
       ]
     },
@@ -604,7 +587,6 @@
         {
           "group": "测试与 CI",
           "pages": [
-            "zh-CN/ci",
             "zh-CN/help/scripts"
           ]
         }

@@ -377,12 +377,16 @@ async function agentCommandInternalOwned(
           });
         }
         if (operatorSession && (!persisted || persisted.sessionId !== sessionId)) {
-          throw createSessionWorkStartChangedError(sessionKey);
+          throw createSessionWorkStartChangedError(
+            sessionKey,
+            persisted ? "session replaced" : "session removed",
+          );
         }
         operatorSession?.assertAuthorized(persisted);
       }
       if (sessionEntry && sessionKey && !suppressVisibleSessionEffects) {
         sessionEntry = await prepareCommandSessionDiffBaseline({
+          cfg,
           agentId: sessionAgentId,
           cwd: cwd ?? workspaceDir,
           entry: sessionEntry,
@@ -423,12 +427,7 @@ async function agentCommandInternalOwned(
         });
       }
 
-      if (
-        !isRawModelRun &&
-        sessionKey &&
-        opts.inputProvenance?.kind === "inter_session" &&
-        opts.inputProvenance.sourceTool === "sessions_send"
-      ) {
+      if (!isRawModelRun && sessionKey && opts.inputProvenance?.sourceTool === "sessions_send") {
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
         const { drainFormattedSystemEvents } =
           await import("../auto-reply/reply/session-system-events.js");

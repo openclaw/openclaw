@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { PluginHostCleanupTimeoutError } from "../plugins/host-hook-cleanup-timeout.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -173,8 +174,7 @@ export async function verifyActiveCallDrainLease(
   stateDir: string,
   holdMs = 5_000,
 ) {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   const channelStarted = createDeferredCore();
   const effectsPath = path.join(stateDir, "completed-call.txt");
   await fs.writeFile(effectsPath, "");
@@ -207,8 +207,7 @@ export async function verifyActiveCallDrainLease(
       });
       api.registerGatewayMethod("first.call", async ({ params, respond }) => {
         if (params.hold) {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           await fs.appendFile(effectsPath, "completed\n");
         }
         respond(true, { generation });
@@ -268,7 +267,7 @@ export async function verifyActiveCallDrainLease(
   const originalCall = observeSettlement(Promise.resolve(invoke(true, response)), () => undefined);
   let reloading: ReturnType<typeof observeSettlement> | undefined;
   try {
-    await entered.promise;
+    await gate.entered;
     vi.useFakeTimers();
     reloading = observeSettlement(reload());
     await drainStarted.promise;
@@ -333,7 +332,7 @@ export async function verifyActiveCallDrainLease(
       expect(response).not.toHaveBeenCalled();
       expect(await fs.readFile(effectsPath, "utf8")).toBe("");
     }
-    release.resolve();
+    gate.release();
     expect(await originalCall.promise).toBeUndefined();
     expect(response).toHaveBeenCalledExactlyOnceWith(true, { generation: 1 }, undefined, undefined);
     expect(await fs.readFile(effectsPath, "utf8")).toBe("completed\n");
@@ -373,7 +372,7 @@ export async function verifyActiveCallDrainLease(
     expect(fixture.siblingStart).toHaveBeenCalledOnce();
     expect(fixture.siblingStop).not.toHaveBeenCalled();
   } finally {
-    release.resolve();
+    gate.release();
     try {
       await originalCall.promise;
       vi.useRealTimers();

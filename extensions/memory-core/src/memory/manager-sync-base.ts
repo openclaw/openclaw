@@ -128,6 +128,8 @@ const reindexDatabase = new AsyncLocalStorage<{
 }>();
 
 export abstract class MemoryManagerSyncBase {
+  constructor(protected readonly cliSignal?: AbortSignal) {}
+
   protected abstract publishedDatabase: MemoryIndexDatabase;
   protected closed = false;
   protected syncProviderGeneration: MemorySyncProviderGeneration | null = null;
@@ -242,6 +244,7 @@ export abstract class MemoryManagerSyncBase {
   protected abstract readonly reindexProgress: MemoryReindexProgress | undefined;
 
   protected shouldYieldSessionIndexing(): boolean {
+    this.cliSignal?.throwIfAborted();
     const interrupted =
       this.syncIsBackground &&
       (this.closed ||
@@ -443,6 +446,7 @@ export abstract class MemoryManagerSyncBase {
     targetArchiveFiles?: string[];
     progress?: MemorySyncProgressState;
   }): Promise<void> {
+    this.cliSignal?.throwIfAborted();
     const deferIndex = this.shouldDeferSourceWideBatch();
     const reindexProgress = this.reindexProgress;
     const memoryPlan = params.shouldSyncMemory
@@ -456,6 +460,7 @@ export abstract class MemoryManagerSyncBase {
     if (params.shouldSyncMemory && !deferIndex && reindexProgress) {
       reindexProgress.memoryComplete = true;
     }
+    this.cliSignal?.throwIfAborted();
     if (params.shouldSyncSessions) {
       await this.syncArchiveFiles({
         needsFullReindex: params.needsFullSessionReindex ?? params.needsFullReindex,
@@ -472,6 +477,7 @@ export abstract class MemoryManagerSyncBase {
         memoryPlan.indexItems = remaining;
       }
     }
+    this.cliSignal?.throwIfAborted();
     if (reindexProgress?.yielded) {
       reindexProgress.memoryPlan = this.dirty ? undefined : memoryPlan;
       return;
@@ -566,6 +572,10 @@ export abstract class MemoryManagerSyncBase {
           ? undefined
           : (this.providerKey ?? undefined),
       providerAliases: providerIdentities.slice(1),
+      providerRebuildFrom: initializedProviderIdentities.length
+        ? this.providerRuntime?.indexRebuildFrom
+        : undefined,
+      documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
       configuredSources: resolveConfiguredSourcesForMeta(this.sources),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),

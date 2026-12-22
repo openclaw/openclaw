@@ -107,6 +107,101 @@ async function publishIndex(
   }
   return dbPath;
 }
+it.each(["unchanged", "endpoint", "sources", "scope"])(
+  "rebuilds only an exact predecessor on ordinary search (settings %s)",
+  async (change) => {
+    const requested = "embedding@desk";
+    const settings = { model: requested, cacheEnabled: true, vectorEnabled: false };
+    const cfg = fixture.createConfig(settings);
+    const create = embeddings.createEmbeddingProvider;
+    let upgraded = false;
+    const factory = vi
+      .spyOn(embeddings, "createEmbeddingProvider")
+      .mockImplementation(async (...args) => {
+        const result = await create(...args);
+        const backend = result.provider;
+        if (!backend) {
+          return result;
+        }
+        const model = upgraded ? "embedding-owner" : requested;
+        const key = (name: string) => ({
+          provider: backend.id,
+          baseUrl: upgraded && change === "endpoint" ? "endpoint-b" : "endpoint-a",
+          model: name,
+        });
+        return {
+          ...result,
+          provider: {
+            ...backend,
+            model,
+            embedBatch: async (...inputs) => {
+              const vectors = await backend.embedBatch(...inputs);
+              return upgraded ? vectors.map(() => [1, 0, 0, 1]) : vectors;
+            },
+          },
+          runtime: {
+            ...result.runtime,
+            id: backend.id,
+            cacheKeyData: key(model),
+            ...(upgraded
+              ? { indexRebuildFrom: { model: requested, cacheKeyData: key(requested) } }
+              : {}),
+          },
+        };
+      });
+    try {
+      const dbPath = await publishIndex(cfg);
+      const old = withDatabase(dbPath, readMeta);
+      expect(old.model).toBe(requested);
+      const batches = provider.embedBatchCalls;
+      upgraded = true;
+      const currentConfig = fixture.createConfig({
+        ...settings,
+        sources: change === "sources" ? ["memory", "sessions"] : undefined,
+        sessionMemory: change === "sources",
+        ...(change === "scope" ? { extraPaths: [fixture.paths.memory] } : {}),
+      });
+      const manager = await fixture.getFreshManager(currentConfig, "default");
+      const hits = await manager.search("alpha");
+      if (change !== "unchanged") {
+        expect(manager.status().custom?.indexIdentity).toMatchObject({
+          status: "mismatched",
+          owner: "configuration",
+          code: "model",
+        });
+        expect(hits).toEqual([]);
+        expect(provider.embedBatchCalls).toBe(batches);
+        expect(withDatabase(dbPath, readMeta)).toEqual(old);
+        await closeManager(manager);
+        return;
+      }
+      expect(hits).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+      expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+      await closeManager(manager);
+      const current = withDatabase(dbPath, readMeta);
+      expect(current.model).toBe("embedding-owner");
+      expect(current.providerKey).not.toBe(old.providerKey);
+      const chunks = withDatabase(dbPath, (db) =>
+        db.prepare("SELECT embedding FROM memory_index_chunks").all(),
+      );
+      expect(chunks.length).toBeGreaterThan(0);
+      for (const chunk of chunks) {
+        if (!(chunk.embedding instanceof Uint8Array)) {
+          throw new Error("missing embedding");
+        }
+        expect(decodeMemoryEmbedding(chunk.embedding)).toEqual([1, 0, 0, 1]);
+      }
+      const reopened = await fixture.getFreshManager(cfg, "default");
+      expect(await reopened.search("alpha")).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+      await closeManager(reopened);
+    } finally {
+      factory.mockRestore();
+    }
+  },
+);
+
 it.each([256, 384])(
   "rebuilds a previously ignored %i-wide setting before the first query",
   async (width) => {
