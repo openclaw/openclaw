@@ -16,6 +16,7 @@ import * as memoryState from "../plugins/memory-state.js";
 import * as providerRuntime from "../plugins/provider-runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
@@ -1104,13 +1105,14 @@ describe("keep-warm eligibility", () => {
   });
 
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
-  const inactiveRun = "This agent run is no longer active. Start a new turn to retry.";
+  const inactiveRun = new InactiveAdmittedRunError();
   it.each([
     ["refused before sending", "Cache prewarm is not available with budget thinking.", false, []],
     ["retargeted locally", "Cache prewarm is not available with a changed model route.", false, []],
     ["failed at the provider", "429 rate limited", true, []],
     ["rate limited during preparation", "429 rate limited", true, ["runner_entered"]],
     ["retired locally", inactiveRun, false, ["runner_entered", "attempt_dispatch"]],
+    ["matching provider text", inactiveRun.message, true, ["runner_entered", "attempt_dispatch"]],
     ["without progress information", inactiveRun, true, []],
     [
       "after a model call",
@@ -1119,8 +1121,8 @@ describe("keep-warm eligibility", () => {
       ["runner_entered", "model_call_started", "attempt_dispatch"],
     ],
   ] as const)(
-    "backs off the provider for a ping %s: %s",
-    async (_label, message, backsOff, phases) => {
+    "handles provider backoff for a ping %s",
+    async (_label, failure, backsOff, phases) => {
       await withWarmSession("keep-warm-refusal", async ({ seed, workspaceDir }) => {
         await seed("refused");
         await mockWorker(workspaceDir);
@@ -1128,7 +1130,8 @@ describe("keep-warm eligibility", () => {
           for (const phase of phases) {
             params.onExecutionPhase?.({ phase });
           }
-          return settle({ ok: false, error: new Error(message), cancelled: false });
+          const error = typeof failure === "string" ? new Error(failure) : failure;
+          return settle({ ok: false, error, cancelled: false });
         });
 
         await runPromptCacheKeepWarm(new AbortController().signal);

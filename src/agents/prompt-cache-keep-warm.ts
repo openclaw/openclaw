@@ -49,6 +49,7 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
@@ -724,13 +725,9 @@ function guardWarmRequest(expiresAt: number, kind: "keep-warm" | "idle summary")
       }
     },
     failure(outcome: Extract<SlotOutcome, { ok: false }>) {
-      // The fork can return the local run error as plain text. Missing phase
-      // information and provider refusals during preparation still back off.
-      const retired =
-        entered &&
-        !started &&
-        outcome.error instanceof Error &&
-        outcome.error.message === "This agent run is no longer active. Start a new turn to retry.";
+      // A provider can return the same text. Require the local admission error
+      // and positive evidence that the runner entered before the first call.
+      const retired = entered && !started && outcome.error instanceof InactiveAdmittedRunError;
       return expired || retired ? { ...outcome, cancelled: true } : outcome;
     },
   };
