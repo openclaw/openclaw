@@ -45,7 +45,7 @@ import {
 import { setToolTerminalPresentation } from "./tool-terminal-presentation.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { createGatewayTool } from "./tools/gateway-tool.js";
-import { createOpenClawDelegateToolsForRun } from "./tools/openclaw-delegate-tool.js";
+import { createOpenClawDelegateToolsForRun as createDelegation } from "./tools/openclaw-delegate-tool.js";
 
 const controlNames = [
   TOOL_SEARCH_RAW_TOOL_NAME,
@@ -506,7 +506,7 @@ describe("Tool Search", () => {
       const expected =
         "Read gateway config/schema. Owner request/operator schedule: update.run, restart, update.cleanup.";
       const authorizedTools = filterToolsByPolicy(
-        [createGatewayTool(), ...createOpenClawDelegateToolsForRun({ sessionAgentId: "main" })],
+        [createGatewayTool(), ...createDelegation({ sessionAgentId: "main" }).tools],
         denyOpenClaw ? { deny: ["openclaw"] } : undefined,
       );
       const finalizedTools = finalizeAgentTools({

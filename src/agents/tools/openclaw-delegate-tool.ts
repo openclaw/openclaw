@@ -72,6 +72,12 @@ type DelegateToolOptions = Pick<
   | "abortSignal"
 > & { sessionAgentId: string };
 
+export type OpenClawDelegation = {
+  tools: AnyAgentTool[];
+  /** Absent for sandboxed and system-agent runs, which get no delegation tool. */
+  assertAutoApproveChangesCurrent?: () => void | Promise<void>;
+};
+
 function execDefaultsParams(options: DelegateToolOptions) {
   return {
     cfg: options.config,
@@ -86,10 +92,10 @@ function execDefaultsParams(options: DelegateToolOptions) {
 export async function createOpenClawDelegateToolsForRunAsync(
   options: DelegateToolOptions,
   preparation: PreparedToolConstruction,
-): Promise<AnyAgentTool[]> {
+): Promise<OpenClawDelegation> {
   preparation.assertCurrent();
   if (options.sandboxed || options.sessionAgentId === SYSTEM_AGENT_ID) {
-    return [];
+    return { tools: [] };
   }
   return withPreparedExecDefaults(
     execDefaultsParams(options),
@@ -115,9 +121,9 @@ export function createOpenClawDelegateToolsForRun(
   options: DelegateToolOptions,
   preparedExecDefaults?: ResolvedExecDefaults,
   readExecDefaults?: () => ResolvedExecDefaults,
-): AnyAgentTool[] {
+): OpenClawDelegation {
   if (options.sandboxed || options.sessionAgentId === SYSTEM_AGENT_ID) {
-    return [];
+    return { tools: [] };
   }
   const sessionKey = options.runSessionKey ?? options.agentSessionKey;
   const defaultSessionId = stableDelegationSessionId(sessionKey, options.sessionAgentId);
@@ -137,6 +143,14 @@ export function createOpenClawDelegateToolsForRun(
     const permissionMode =
       options.sessionPermissionPolicy?.mode ?? options.execSession?.permissionMode;
     const agentPath = appendConfigPathSegment("agents.entries", options.sessionAgentId);
+    const executionRestriction = (policy: ResolvedExecDefaults) =>
+      permissionMode !== undefined && permissionMode !== "full"
+        ? `permission mode ${JSON.stringify(permissionMode)}`
+        : options.delegationExecAuthority?.() === "gateway-host" &&
+            policy.effectiveHost === "gateway" &&
+            (policy.security !== "full" || policy.ask !== "off")
+          ? `exec mode ${JSON.stringify(policy.mode)}`
+          : undefined;
     let restriction: string | undefined;
     if (permissionMode !== undefined && permissionMode !== "full") {
       restriction = `This run uses permission mode ${JSON.stringify(permissionMode)}. Review the originating session or its parent in operator settings.`;
@@ -166,6 +180,7 @@ export function createOpenClawDelegateToolsForRun(
     if (restriction) {
       throw new DelegatedChangeApprovalRequiredError(
         `Automatic OpenClaw changes are unavailable. ${restriction} Setting tools.openclaw.autoApproveChanges to true cannot override containment or inherited limits. Request exact approval for an otherwise permitted change. After an operator changes the source restrictions, start a new run. See https://docs.openclaw.ai/gateway/permission-modes#delegated-setup-and-repair.`,
+        executionRestriction(execPolicy),
       );
     }
     const setting =
@@ -173,6 +188,7 @@ export function createOpenClawDelegateToolsForRun(
     if (setting === false) {
       throw new DelegatedChangeApprovalRequiredError(
         "OpenClaw changes require human approval because the effective autoApproveChanges policy is false, including in Full Access. Allow once authorizes this change only. Change tools.openclaw.autoApproveChanges or this agent's override through operator settings to authorize future delegated changes.",
+        executionRestriction(execPolicy),
       );
     }
     if (setting === true) {
@@ -183,18 +199,21 @@ export function createOpenClawDelegateToolsForRun(
     if (permissionMode === "full" && execPolicy.security === "full" && execPolicy.ask === "off") {
       return;
     }
+    const currentExecPolicy =
+      readExecDefaults?.() ?? resolveExecDefaultsLegacy(execDefaultsParams(options));
     // Exec retains this admitted turn's configured surface and model ceilings.
     // Recheck its live host floors without retiring a write on its own config publication.
     if (
       !hasUnrestrictedGatewayExecution({
         execAuthority: options.delegationExecAuthority?.(),
-        execPolicy: readExecDefaults?.() ?? resolveExecDefaultsLegacy(execDefaultsParams(options)),
+        execPolicy: currentExecPolicy,
         workspaceOnly: options.fsPolicy?.workspaceOnly,
         sandboxed: options.sandboxed,
       })
     ) {
       throw new DelegatedChangeApprovalRequiredError(
         "Automatic OpenClaw changes require current unrestricted Gateway execution or an explicit delegation grant. This Default run's effective authority is restricted or has not been established. Allow once authorizes this change only. For automatic delegated changes, choose OpenClaw Full Access or set tools.openclaw.autoApproveChanges (or this agent's override) to true through operator settings.",
+        executionRestriction(currentExecPolicy),
       );
     }
   };
@@ -276,5 +295,5 @@ export function createOpenClawDelegateToolsForRun(
       });
     },
   };
-  return [tool];
+  return { tools: [tool], assertAutoApproveChangesCurrent };
 }

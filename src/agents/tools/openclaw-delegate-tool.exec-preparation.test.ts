@@ -47,7 +47,7 @@ function construct(assertCurrent?: () => void) {
 }
 
 async function expectDelegation(pending: ReturnType<typeof construct>, fullPermission: boolean) {
-  const [tool] = await pending;
+  const [tool] = (await pending).tools;
   expect(tool?.description).toContain(
     fullPermission ? "without asking for approval" : "Changes wait for the user to approve",
   );

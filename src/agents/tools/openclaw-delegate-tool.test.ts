@@ -35,7 +35,7 @@ beforeEach(() => {
 type Options = Omit<Parameters<typeof createTools>[0], "sessionAgentId">;
 const runSessionKey = "agent:main:main";
 function delegate(options: Options = {}) {
-  const [tool] = createTools({ sessionAgentId: "main", runSessionKey, ...options });
+  const [tool] = createTools({ sessionAgentId: "main", runSessionKey, ...options }).tools;
   return tool ?? expect.fail("expected OpenClaw delegation tool");
 }
 function expectUnscoped() {
@@ -233,8 +233,8 @@ it.each<[string, Options, boolean]>([
 
 it("keeps setup self-delegation unavailable even when the configured user agent collides", () => {
   const config = { agents: { entries: { openclaw: { tools: { alsoAllow: ["openclaw"] } } } } };
-  expect(createTools({ sessionAgentId: "openclaw", config })).toEqual([]);
-  expect(createTools({ sessionAgentId: "openclaw" })).toEqual([]);
+  expect(createTools({ sessionAgentId: "openclaw", config })).toEqual({ tools: [] });
+  expect(createTools({ sessionAgentId: "openclaw" })).toEqual({ tools: [] });
   expect(callGateway).not.toHaveBeenCalled();
 });
 
