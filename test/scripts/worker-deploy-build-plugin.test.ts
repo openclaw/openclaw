@@ -65,7 +65,7 @@ describe("worker deploy build plugin", () => {
     );
   });
 
-  it.each(["", 'require("../package.json"); require("../package.json");'])(
+  it.each(["", 'getModuleRequire()("../package.json"); getModuleRequire()("../package.json");'])(
     "rejects changed fs-safe native manifest lookup shape %#",
     (code) => {
       const nativePath = fs.realpathSync(

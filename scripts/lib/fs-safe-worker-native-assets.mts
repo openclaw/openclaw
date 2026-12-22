@@ -12,7 +12,7 @@ export type WorkerNativeAsset = { fileName: string; source: Buffer; sha256: stri
 const registryUrl = "https://registry.npmjs.org/";
 const assetsByIdentity = new Map<string, Promise<WorkerNativeAsset[]>>();
 const nativeLoad =
-  "const loaded = runNativeInitialization(() => require(nativePackageForTarget(target)));";
+  "const loaded = runNativeInitialization(() => getModuleRequire()(nativePackageForTarget(target)));";
 
 /** Use the dependency's existing exact pins; no package installation or host-native lookup. */
 async function resolveWorkerNativePins(rootDir: string, manifestPath: string) {
@@ -195,7 +195,7 @@ ${code.replace(
   if (workerNativeHash("sha256").update(workerNativeBytes(location)).digest("hex") !== asset.sha256) {
     throw new Error("Worker fs-safe native asset integrity mismatch");
   }
-  return require(workerNativePath(location));
+  return getModuleRequire()(workerNativePath(location));
 });`,
 )}`;
 }
