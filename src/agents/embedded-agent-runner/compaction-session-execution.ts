@@ -22,7 +22,6 @@ import {
   isSilentOverflowProneModel,
   resolveEffectiveCompactionMode,
 } from "../agent-settings.js";
-import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { setCompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
 import { pickFallbackThinkingLevel } from "../embedded-agent-helpers/thinking.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
@@ -39,7 +38,6 @@ import { createStandaloneCompactionRequestBudget } from "../sessions/compaction/
 import { getModelRegistryRuntime } from "../sessions/model-registry-runtime.js";
 import { DefaultResourceLoader } from "../sessions/resource-loader.js";
 import { createAgentSession } from "../sessions/sdk.js";
-import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { setSessionModelUsageSink } from "../sessions/session-model-usage.js";
 import { normalizeUsage, type UsageLike } from "../usage.js";
@@ -58,6 +56,7 @@ import {
   startCompactionDiagnosticStream,
 } from "./compaction-session-agent.js";
 import { prepareCompactionSessionReplay } from "./compaction-session-replay.js";
+import { prepareCompactionSessionTools } from "./compaction-session-tools.js";
 import { buildEmbeddedExtensionFactories } from "./extensions.js";
 import { log } from "./logger.js";
 import type { PreparedCompactionRuntime } from "./prepared-compaction-runtime.js";
@@ -69,7 +68,6 @@ import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { estimateLlmBoundaryTokenPressure } from "./run/preemptive-compaction.js";
 import { attemptServerEndpointCompaction } from "./server-endpoint-compaction.js";
-import { readSessionSentTools } from "./session-prompt-state.js";
 import { collectRegisteredToolNames, toSessionToolAllowlist } from "./tool-name-allowlist.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
 import { flushPendingToolResultsAfterIdle } from "./wait-for-idle-before-flush.js";
@@ -94,7 +92,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     effectiveModel,
     runtimePlan,
     runtimePlanModelContext,
-    effectiveTools,
     buildSystemPromptText,
     resolvedMessageProvider,
     sessionAgentId,
@@ -253,27 +250,11 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         })
       : undefined;
     await resourceLoader?.reload();
-    // Summary requests carry no tools; this session's tools only estimate the request the
-    // conversation sends after compaction, so prefer its sent definitions to the registry.
-    const createCustomTools = () =>
-      toToolDefinitions(
-        readSessionSentTools(sessionManager![sessionManagerReadTranscriptBranch]()) ??
-          effectiveTools,
-        {
-          agentId: sessionAgentId,
-          config: params.config,
-          cwd: effectiveCwd,
-          sessionKey: sandboxSessionKey,
-          sessionId: params.sessionId,
-          runId: params.runId,
-          channelId: params.currentChannelId,
-        },
-        undefined,
-      );
-    // The session runtime treats `tools` as a name allowlist during session creation. Pass the
-    // exact OpenClaw-managed registrations so custom tools survive startup.
-    const customTools = preparedCompaction ? [] : createCustomTools();
-
+    const { sentTools, customTools } = prepareCompactionSessionTools(
+      runtime,
+      sessionManager,
+      Boolean(preparedCompaction),
+    );
     let firstAttempt = true;
     while (true) {
       // A thinking retry starts a new attempt; setup/endpoint failures must not reuse its predecessor's cause.
@@ -322,6 +303,10 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
               }),
             assertActive,
           );
+          if (sentTools === undefined) {
+            // Recovery hooks retain the registry; a cold summary has no pinned schemas.
+            session.setActiveToolsByName([]);
+          }
           session.setBaseSystemPrompt(systemPromptText.trim());
         }
         const {

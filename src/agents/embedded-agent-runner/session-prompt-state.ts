@@ -1,3 +1,15 @@
+import {
+  changedPromptRoutePart,
+  matchesSystemPromptModel,
+  parseSystemPromptRouteKey,
+  type ActivePromptModel,
+  type SystemPromptSeriesStatus,
+} from "./session-prompt-route.js";
+export {
+  buildSystemPromptRouteKey,
+  parseSystemPromptRouteKey,
+  type SystemPromptSeriesStatus,
+} from "./session-prompt-route.js";
 /** Transcript-backed prompt projection state cached by an embedded session lifecycle. */
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -67,69 +79,6 @@ type SystemPromptSeries = {
   usageRanking?: ToolUsageRankingSnapshot;
   restart: boolean;
 };
-
-const SYSTEM_PROMPT_ROUTE_PARTS = [
-  "provider",
-  "model",
-  "api",
-  "baseUrl",
-  "inHistorySystemUpdates",
-  "personalProfile",
-  "harness",
-  "surface",
-  "wireModel",
-] as const;
-type SystemPromptRoutePart = (typeof SYSTEM_PROMPT_ROUTE_PARTS)[number];
-type SystemPromptRestartReason =
-  | "new"
-  | "history"
-  | "model-change"
-  | `route:${SystemPromptRoutePart}`;
-export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptRestartReason}`;
-
-/** One owner for the series key layout; saved checkpoints compare these exact bytes. */
-export function buildSystemPromptRouteKey(
-  route: Partial<Record<SystemPromptRoutePart, string | boolean | undefined>>,
-): string {
-  const parts = SYSTEM_PROMPT_ROUTE_PARTS.map((part) => route[part]);
-  if (route.wireModel === undefined || route.wireModel === route.model) {
-    parts.pop();
-  }
-  return JSON.stringify(parts);
-}
-
-export function parseSystemPromptRouteKey(
-  routeKey: unknown,
-): Partial<Record<SystemPromptRoutePart, unknown>> | undefined {
-  if (typeof routeKey !== "string") {
-    return undefined;
-  }
-  let parts: unknown;
-  try {
-    parts = JSON.parse(routeKey);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(parts)) {
-    return undefined;
-  }
-  const route: Partial<Record<SystemPromptRoutePart, unknown>> = {};
-  SYSTEM_PROMPT_ROUTE_PARTS.forEach((part, index) => {
-    route[part] = parts[index];
-  });
-  route.wireModel ??= route.model;
-  return route;
-}
-
-function changedPromptRoutePart(previous: unknown, current: string): SystemPromptRestartReason {
-  const before = parseSystemPromptRouteKey(previous);
-  const after = parseSystemPromptRouteKey(current);
-  const part =
-    before && after
-      ? SYSTEM_PROMPT_ROUTE_PARTS.find((name) => before[name] !== after[name])
-      : undefined;
-  return part ? `route:${part}` : "new";
-}
 
 type ToolSurfaceInput = {
   state: EmbeddedSessionPromptState;
@@ -359,8 +308,20 @@ function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
 }
 
 /** Tools last sent to the provider (undefined before a pin), for compaction estimates. */
-export function readSessionSentTools(entries: SessionEntry[]): AnyAgentTool[] | undefined {
-  return readToolSurfaceCheckpoint(entries)?.tools.map(refusePinnedTool);
+export function readSessionSentTools(
+  entries: SessionEntry[],
+  active?: ActivePromptModel,
+): AnyAgentTool[] | undefined {
+  const pin = readToolSurfaceCheckpoint(entries);
+  // A failed preparation can leave a checkpoint before the fallback records
+  // a model change. Only reuse routed definitions on the original transport.
+  if (active && pin?.routeKey !== undefined) {
+    const route = parseSystemPromptRouteKey(pin.routeKey);
+    if (!route || !matchesSystemPromptModel(route, active)) {
+      return undefined;
+    }
+  }
+  return pin?.tools.map(refusePinnedTool);
 }
 
 /** Unsent preparation belongs to its attempt. */
