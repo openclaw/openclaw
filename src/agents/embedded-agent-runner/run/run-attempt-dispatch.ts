@@ -187,7 +187,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const requireActiveAssertion = (signal?: AbortSignal) => {
     const assertion = runAdmission.resolveAdmittedRunActiveAssertion(admittedRunContext, signal);
     if (!assertion) {
-      throw new Error("embedded attempt reached dispatch without an active admitted run");
+      throw runAdmission.createInactiveAdmittedRunError(
+        admittedRunContext,
+        "embedded attempt reached dispatch without an active admitted run",
+      );
     }
     return assertion;
   };

@@ -50,7 +50,7 @@ import {
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
-import { GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS } from "./plan-models.js";
+import { GOOGLE_STREAMED_TOOL_ARGUMENT_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
 import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
@@ -686,19 +686,20 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
             ? parseGeminiAuth(requestApiKey).headers.Authorization
             : undefined;
           const perUserQuota = model.provider === "google" && bearer !== undefined;
+          // Google otherwise buffers a whole tool call, which can outlast the idle watchdog.
+          const streamFunctionCallArguments =
+            GOOGLE_STREAMED_TOOL_ARGUMENT_MODEL_IDS.has(model.id) &&
+            (perUserQuota ||
+              (model.provider === "google" && isOfficialGoogleAiStudioBaseUrl(model.baseUrl)));
           const source = provider.streamSimple(model, context, {
             ...options,
             apiKey:
               model.provider === "google" && bearer
                 ? bearer.slice("Bearer ".length)
                 : requestApiKey,
+            ...(streamFunctionCallArguments ? { streamFunctionCallArguments } : {}),
             ...(perUserQuota
-              ? {
-                  perUserQuota,
-                  streamFunctionCallArguments: GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS.has(
-                    model.id,
-                  ),
-                }
+              ? { perUserQuota }
               : bearer
                 ? {
                     headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },

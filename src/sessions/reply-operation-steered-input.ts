@@ -4,6 +4,7 @@ import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js
 
 type SteeredInputState = {
   recordings?: Set<UserTurnTranscriptRecorder>;
+  accepted?: Set<UserTurnTranscriptRecorder>;
   sourceReplies: number;
   steers: number;
   steeredAtSourceReplies?: number;
@@ -64,6 +65,18 @@ export function readUnsentTurnRecordings(
     }
   }
   return recordings;
+}
+
+export function recordAcceptedSteeredInput(
+  operation: object,
+  recorder: UserTurnTranscriptRecorder,
+): void {
+  (readState(operation).accepted ??= new Set()).add(recorder);
+}
+
+export function readCommittedSteeredInputs(operation: object | undefined) {
+  const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
+  return Array.from(accepted ?? []).flatMap((recorder) => recorder.getPersistedMessage?.() ?? []);
 }
 
 export function noteReplyOperationSteeredUserInput(operation: object): void {
