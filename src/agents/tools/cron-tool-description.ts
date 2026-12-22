@@ -56,7 +56,7 @@ STREAM CONSENT: creation, source changes and reactivation require current creato
     : `TRIGGERS DISABLED (cron.triggers.enabled=false): triggers, script payloads, stream schedules, and event sources are unavailable. For a conditional watcher, say it is unsupported; never model-poll or silently substitute an unconditional job. Plain time-based schedules remain available.`;
   const silentWatcherCue = params.triggersEnabled ? ' Silent watcher=>mode:"none".' : "";
   const scriptCue = params.triggersEnabled
-    ? " Use triggers/script payloads to skip the model on quiet checks. Scripts reach MCP only through toolsAllow entries <server>__tool or <server>__*. Throw to record script failure (returning {error} succeeds); failures notify from the first one, run output follows delivery."
+    ? " For scheduled agent turns omit job.trigger even if some runs stay quiet. Use a trigger only when a separate read-only check should decide whether to run the payload. Scripts reach MCP only through toolsAllow entries <server>__tool or <server>__*. Throw to record script failure (returning {error} succeeds); failures notify from the first one, run output follows delivery."
     : "";
   return `Schedule saved reminders, recurring work, cross-session follow-ups${params.triggersEnabled ? ", event watchers" : ""}. A one-time wait inside this conversation (CI, a deploy, a short delay) is not an automation: run one background exec that exits when the condition holds. When its running result says the exit wakes this conversation, end the turn; otherwise collect it with process poll. Never model-poll.
 
