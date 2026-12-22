@@ -169,14 +169,18 @@ suite.define(() => {
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
             },
           ]);
-          const pending = async () =>
-            (
-              await rpc<{
-                pendingInputs?: {
-                  items: { runId?: string; queued?: boolean; waitingFor?: string }[];
-                };
-              }>("chat.history", { sessionKey: fixture.key })
-            ).pendingInputs?.items.find((i) => i.runId === runId);
+          const pending = async () => {
+            const { pendingInputs } = await rpc<{
+              pendingInputs?: {
+                waitingFor?: string;
+                items: { runId?: string; queued?: boolean }[];
+              };
+            }>("chat.history", { sessionKey: fixture.key });
+            return {
+              waitingFor: pendingInputs?.waitingFor,
+              queued: pendingInputs?.items.find((input) => input.runId === runId)?.queued,
+            };
+          };
           await expect
             .poll(pending, { timeout: 9000 })
             .toMatchObject({ queued: true, waitingFor: "automation" });
@@ -202,6 +206,7 @@ suite.define(() => {
             }),
           ).toMatchObject({ status: "queued", reason: "incompatible" });
           expect(await pending()).toMatchObject({ queued: true, waitingFor: "automation" });
+          await rpc("sessions.patch", { key: fixture.key, elevatedLevel: "off" });
           await composer.fill("QUEUE_EXPLICIT");
           await composer.press("Control+Enter");
           const explicit = await wire.waitFor(

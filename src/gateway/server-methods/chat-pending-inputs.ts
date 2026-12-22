@@ -165,8 +165,22 @@ export async function readChatPendingInputs(
       PENDING_INPUT_DISPLAY_MAX_BYTES / Math.max(page.items.length, 1),
     ),
   }).messages;
+  let waitingFor: ChatPendingInputsPage["waitingFor"];
+  if (chat && options.queuedRunIds) {
+    for (const runId of options.queuedRunIds) {
+      if (hiddenQueuedRunIds.has(runId)) {
+        continue;
+      }
+      const source = getRpcSourceForGateway(runId, options.resolveGatewayContext, chat);
+      if (source && isWaitingChatInput(source)) {
+        waitingFor = waitingForOwner(source);
+        break;
+      }
+    }
+  }
   return {
     ...page,
+    ...(waitingFor ? { waitingFor } : {}),
     ...(options.includeQueueObservation && hasQueuedInput !== undefined ? { hasQueuedInput } : {}),
     ...(options.queuedRunIds
       ? { queuedCount: Math.max(0, options.queuedRunIds.size - hiddenQueuedRunIds.size) }
@@ -194,9 +208,6 @@ export async function readChatPendingInputs(
           display.steerNow = readSessionControllerSteerNow(source.input);
           if (isWaitingChatInput(source)) {
             display.steerOutcome = source.input.steerOutcome;
-            if (display.queued) {
-              display.waitingFor = waitingForOwner(source);
-            }
             if (isSessionControllerInputBehindStuckRun(source.input)) {
               display.stuck = true;
             }

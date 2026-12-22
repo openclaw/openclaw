@@ -101,7 +101,6 @@ export const ChatPendingInputsPageSchema = closedObject({
       acceptedAt: Type.Number(),
       state: Type.String({ enum: ["queued", "cancelled", "interrupted"] }),
       queued: Type.Optional(Type.Literal(true)),
-      waitingFor: Type.Optional(stringLiteralUnion(["automation", "background"])),
       steerOutcome: Type.Optional(ChatQueuedSteerResultSchema),
       /** Queued behind a turn whose forced cleanup is exhausted; it runs only if that turn clears. */
       stuck: Type.Optional(Type.Literal(true)),
@@ -130,6 +129,7 @@ export const ChatPendingInputsPageSchema = closedObject({
   ),
   total: Type.Integer({ minimum: 0 }),
   hasQueuedInput: Type.Optional(Type.Boolean()),
+  waitingFor: Type.Optional(stringLiteralUnion(["automation", "background"])),
   queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });

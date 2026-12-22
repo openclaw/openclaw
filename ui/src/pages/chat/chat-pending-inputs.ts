@@ -38,29 +38,18 @@ export function isPendingInputDismissHidden(view: ChatPendingInputView, id: stri
 
 export function reconcileQueuedInputs(
   state: ChatState,
-  queued: ChatPendingInputsPage["items"],
+  queued: ChatPendingInputView["queuedInputs"],
   page: ChatPendingInputsPage,
   receipts?: ChatInputReceipts,
   queriedRunIds: readonly string[] = [],
-): ChatPendingInputsPage["items"] {
+): ChatPendingInputView["queuedInputs"] {
   if (page.queuedCount === 0) {
     return [];
   }
   const completePage = page.nextBefore === undefined && page.items.length === page.total;
   const observed = new Map(receipts?.map((receipt) => [receipt.runId, receipt]));
   const queried = new Set(receipts === undefined ? [] : queriedRunIds);
-  const owner = page.items.find((input) => input.queued);
-  const current = new Map<string, ChatPendingInputsPage["items"][number]>();
-  if (!completePage) {
-    for (const input of queued) {
-      current.set(
-        input.id,
-        owner && input.waitingFor !== owner.waitingFor
-          ? { ...input, waitingFor: owner.waitingFor }
-          : input,
-      );
-    }
-  }
+  const current = new Map((completePage ? [] : queued).map((input) => [input.id, input]));
   for (const input of page.items) {
     if (input.queued) {
       current.set(input.id, input);
@@ -68,17 +57,26 @@ export function reconcileQueuedInputs(
       current.delete(input.id);
     }
   }
-  const retained = [...current.values()].filter((input) => {
+  const retained: ChatPendingInputView["queuedInputs"] = [];
+  for (const input of current.values()) {
     const receipt = input.runId ? observed.get(input.runId) : undefined;
-    return receipt
-      ? receipt.state === "pending" && receipt.queued
-      : !input.runId || !queried.has(input.runId);
-  });
+    if (
+      receipt
+        ? receipt.state !== "pending" || !receipt.queued
+        : input.runId && queried.has(input.runId)
+    ) {
+      continue;
+    }
+    retained.push(
+      input.waitingFor === page.waitingFor ? input : { ...input, waitingFor: page.waitingFor },
+    );
+  }
   const localRunId = state.chatRunId;
   if (
     localRunId &&
     !state.chatStream &&
-    retained.some((input) => input.runId === localRunId && input.queued && input.waitingFor)
+    page.waitingFor &&
+    retained.some((input) => input.runId === localRunId)
   ) {
     reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
   }

@@ -49,7 +49,7 @@ function describePendingInputMessage(
 }
 
 export function preparePendingInputQueueItems(
-  inputs: ChatPendingInputsPage["items"],
+  inputs: import("./chat-pending-inputs.types.ts").ChatPendingInputView["queuedInputs"],
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
 ): ChatQueueDisplayItem[] {

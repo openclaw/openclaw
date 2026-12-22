@@ -37,6 +37,7 @@ import {
 } from "./reply-operation-run-state.js";
 import { withQuestionCreator } from "./reply-run-question.test-support.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
+import { shouldWaitForAutomation } from "./steering-delivery-preparation.js";
 
 const text = "candidate committed answer";
 type QueueOptions = Parameters<typeof steerActiveSessionWithOptionalDeliveryWait>[2];
@@ -59,6 +60,18 @@ function startSteer(
 }
 
 describe("question response custody through reply adoption", () => {
+  it("lets an announcing job answer a channel while keeping web chat separate", () => {
+    const runId = "announcing-channel";
+    registerAgentRunContext(runId, {
+      cronRunsByJobId: new Map([["job", { nextCheckEnabled: false }]]),
+    });
+    try {
+      expect(shouldWaitForAutomation(runId, "telegram")).toBe(false);
+      expect(shouldWaitForAutomation(runId, "webchat")).toBe(true);
+    } finally {
+      clearAgentRunContext(runId);
+    }
+  });
   const owners = ["hidden", "silent", "checking", "no_change"];
   it.for(owners)("queues behind %s runs", async (mode, { signal }) => {
     const key = `agent:main:${mode}-followup`;
