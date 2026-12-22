@@ -623,6 +623,23 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "explains how to retry a missing explicit shell before asking for approval",
+    async () => {
+      await withTempDir("openclaw-missing-shell-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "job.sh"), "# inert");
+        expect(
+          await prepareSystemRunMutableFileApproval({ command: "./missing/sh ./job.sh", cwd }),
+        ).toMatchObject({
+          ok: false,
+          message: expect.stringMatching(
+            /absolute executable path.*working directory.*no approval request/i,
+          ),
+        });
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "requires literal words through the script operand",
     async () => {
       await withTempDir("openclaw-script-words-", async (rawCwd) => {

@@ -439,7 +439,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
         wrapperArgv: segment.wrapperArgv,
       }));
     const external = [...launchers];
-    const effective = segment.resolution?.policyBlocked && segment.resolution.effectiveArgv;
+    const effective = segment.resolution?.blockedWrapper && segment.resolution.effectiveArgv;
     const invocation = effective ? unwrapArgvForMutableOperand(effective) : undefined;
     if (invocation?.uncertainCwd) {
       return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
@@ -468,9 +468,10 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
         }
         return {
           ok: false,
-          message: execution.rawExecutable.startsWith("~")
-            ? "SYSTEM_RUN_DENIED: the launcher path is ambiguous. Retry with the intended absolute executable path and an explicit working directory."
-            : "SYSTEM_RUN_DENIED: approval requires a resolved executable",
+          message:
+            execution === primary || execution.rawExecutable.startsWith("~")
+              ? "SYSTEM_RUN_DENIED: the launcher path is ambiguous or unresolved. Retry with the intended absolute executable path and an explicit working directory. No approval request was created."
+              : "SYSTEM_RUN_DENIED: approval requires a resolved executable",
         };
       }
       if (await isAmbiguousShellScriptPath(execution.rawExecutable, params.cwd)) {

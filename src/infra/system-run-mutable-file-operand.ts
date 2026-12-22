@@ -155,10 +155,10 @@ export function unwrapSystemRunMutableFileOperandArgv(argv: string[]): string[] 
 }
 
 function resolveMutableShellStep(command: string[]) {
-  const { policyArgv } = resolveExecWrapperTrustPlan(command);
+  const { policyArgv, blockedWrapper } = resolveExecWrapperTrustPlan(command);
   const target = unwrapArgvForMutableOperand(policyArgv);
   const executable = normalizeExecutableToken(target.argv[0] ?? "");
-  return { ...target, executable, policyArgv };
+  return { ...target, executable, policyArgv, blockedWrapper };
 }
 
 export function resolveMutablePosixShell(command: string[]) {
@@ -467,6 +467,9 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
   const blocked = hasBlockingRisk(parsed);
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
     const target = resolveMutableShellStep(step.argv);
+    if (target.blockedWrapper === "command") {
+      return true;
+    }
     if (!isPosixScriptShell(target.executable)) {
       if (await shellStepNeedsStableBinding(target.policyArgv, cwd, target)) {
         return true;
@@ -721,7 +724,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       return {
         ok: false,
         reason: "unsupported-command-shape",
-        message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
+        message:
+          "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command. Retry the executable directly by absolute path with an explicit working directory.",
       };
     }
     return { ok: true, argvIndex: null };

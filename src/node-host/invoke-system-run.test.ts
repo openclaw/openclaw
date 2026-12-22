@@ -1256,9 +1256,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "does not drop a blank env utility or script argument to match a shorter grant",
-    async () => {
+  it.skipIf(process.platform === "win32").each(["/usr/bin/env", "/usr/bin/nice"])(
+    "does not drop a blank utility after %s to match a script grant",
+    async (launcher) => {
       const cwd = fixtureDir("blank-utility-");
       const pattern = executable(cwd, "job.sh");
       const argPattern = commandResolution.buildCwdBoundHashedArgPattern([pattern, "report"], cwd);
@@ -1266,12 +1266,50 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
       );
       const invoke = (args: string[]) =>
-        runLocal({ security: "allowlist", ask: "off", cwd, command: ["/usr/bin/env", ...args] });
+        runLocal({ security: "allowlist", ask: "off", cwd, command: [launcher, ...args] });
       for (const blank of ["", " "]) {
-        const denied = await invoke([blank, "/bin/sh", "./job.sh", "", "report"]);
-        expect(denied.runCommand).not.toHaveBeenCalled();
+        for (const tail of [["report"], ["", "report"]]) {
+          const denied = await invoke([blank, "/bin/sh", "./job.sh", ...tail]);
+          expect(denied.runCommand).not.toHaveBeenCalled();
+        }
       }
       expectOk((await invoke(["/bin/sh", "./job.sh", "report"])).sendInvokeResult);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "requires an unambiguous final shell in env command text",
+    async () => {
+      const cwd = fixtureDir("env-shell-");
+      const homeBin = path.join(sharedOpenClawHome, "bin");
+      const literalBin = path.join(cwd, "~", "bin");
+      fs.mkdirSync(homeBin, { recursive: true });
+      fs.mkdirSync(literalBin, { recursive: true });
+      const home = executable(homeBin, "sh");
+      const literal = executable(literalBin, "sh");
+      executable(cwd, "job.sh");
+      const invoke = (shell: string, pattern: string) => {
+        const argPattern = commandResolution.buildCwdBoundHashedArgPattern(
+          [pattern, "./job.sh", "report"],
+          cwd,
+        );
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
+        );
+        return runLocal({
+          security: "allowlist",
+          ask: "off",
+          cwd,
+          command: ["/bin/sh", "-c", `/usr/bin/env '${shell}' ./job.sh report`],
+        });
+      };
+      await withEnvAsync({ HOME: sharedOpenClawHome }, async () => {
+        const ambiguous = await invoke("~/bin/sh", home);
+        expect(ambiguous.runCommand).not.toHaveBeenCalled();
+        expectError(ambiguous.sendInvokeResult, "absolute executable path");
+        expectOk((await invoke(home, home)).sendInvokeResult);
+        expectOk((await invoke("./~/bin/sh", literal)).sendInvokeResult);
+      });
     },
   );
 

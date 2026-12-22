@@ -591,6 +591,7 @@ describe("hardenApprovedExecutionPaths", () => {
       fs.writeFileSync(path.join(cwd, "job.sh"), "# inert", { mode: 0o755 });
       for (const command of [
         "command /bin/sh - -x report",
+        "command -p /bin/sh - -x report",
         "! /bin/sh - -x report",
         "! ./job.sh",
         "exec /bin/sh - -x report",

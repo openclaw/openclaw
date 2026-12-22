@@ -94,6 +94,15 @@ export function isPosixScriptShell(executable: string): boolean {
   return shell !== "fish" && POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell);
 }
 
+function unresolvedHomeLauncher(
+  token: string,
+  shellCommand: boolean,
+): ExecutableResolution | undefined {
+  return shellCommand && /^~[\\/]/u.test(token)
+    ? { kind: "executable", rawExecutable: token, executableName: path.basename(token) }
+    : undefined;
+}
+
 export async function resolveCommandResolutionFromArgv(
   argv: string[],
   cwd?: string,
@@ -107,16 +116,16 @@ export async function resolveCommandResolutionFromArgv(
   if (!rawExecutable) {
     return null;
   }
+  const posixShell = isPosixScriptShell(rawExecutable);
+  const ambiguous = unresolvedHomeLauncher(rawExecutable, posixShell && !options?.literalArgv);
   const resolutionOptions = {
     cwd,
     env,
     literalArgv: options?.literalArgv,
-    useCache:
-      plan.shellInlineCommand === null && isPosixScriptShell(rawExecutable)
-        ? false
-        : options?.useCache,
+    useCache: plan.shellInlineCommand === null && posixShell ? false : options?.useCache,
   };
-  const execution = await buildExecutableResolution(rawExecutable, resolutionOptions);
+  const execution =
+    ambiguous ?? (await buildExecutableResolution(rawExecutable, resolutionOptions));
   const policyRawExecutable = plan.policyArgv[0]?.trim();
   return {
     kind: "command",
@@ -127,7 +136,7 @@ export async function resolveCommandResolutionFromArgv(
         : execution,
     effectiveArgv,
     wrapperChain: plan.wrapperChain,
-    policyBlocked: plan.policyBlocked,
+    policyBlocked: plan.policyBlocked || Boolean(ambiguous),
     blockedWrapper: plan.blockedWrapper,
   };
 }
@@ -137,19 +146,13 @@ export async function resolveExternalLauncher(
   params: { cwd?: string; env?: NodeJS.ProcessEnv; shellCommand: boolean },
 ): Promise<ShellLauncher> {
   const rawExecutable = argv[0] ?? "";
-  if (params.shellCommand && /^~[\\/]/u.test(rawExecutable)) {
-    return {
-      kind: "executable",
-      rawExecutable,
-      executableName: path.basename(rawExecutable),
-      argv,
-    };
-  }
-  const execution = await buildExecutableResolution(rawExecutable, {
-    ...params,
-    useCache: false,
-    literalArgv: true,
-  });
+  const execution =
+    unresolvedHomeLauncher(rawExecutable, params.shellCommand) ??
+    (await buildExecutableResolution(rawExecutable, {
+      ...params,
+      useCache: false,
+      literalArgv: true,
+    }));
   return { ...execution, argv };
 }
 
@@ -381,6 +384,7 @@ const compiledAllowlistEntries = new WeakMap<
   ExecAllowlistEntry,
   {
     pattern: string;
+    literal: boolean;
     argPattern: string | undefined;
     platform: NodeJS.Platform;
     matches: (target: string) => boolean;
@@ -390,8 +394,10 @@ const compiledAllowlistEntries = new WeakMap<
 
 function prepareAllowlistEntry(entry: ExecAllowlistEntry, pattern: string) {
   let prepared = compiledAllowlistEntries.get(entry);
+  const literal = entry.source === "allow-always";
   if (
     prepared?.pattern !== pattern ||
+    prepared.literal !== literal ||
     prepared.argPattern !== entry.argPattern ||
     prepared.platform !== process.platform
   ) {
@@ -403,9 +409,10 @@ function prepareAllowlistEntry(entry: ExecAllowlistEntry, pattern: string) {
     }
     prepared = {
       pattern,
+      literal,
       argPattern: entry.argPattern,
       platform: process.platform,
-      matches: compileExecAllowlistPattern(pattern),
+      matches: compileExecAllowlistPattern(pattern, { literal }),
       argRegex,
     };
     compiledAllowlistEntries.set(entry, prepared);

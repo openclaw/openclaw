@@ -646,6 +646,56 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "checks the option-like script name even when its target has an ordinary name",
+  async () => {
+    const f = systemShellFixture();
+    const pattern = f.write("job.sh");
+    const shell = f.exe("bash");
+    fs.symlinkSync("job.sh", path.join(f.dir, "-x"));
+    const grants = [
+      { pattern, source: "allow-always" as const, argPattern: f.hash([pattern, "report"]) },
+    ];
+    await f.reject("./bash -- -x report", grants);
+    await f.expectAllowed("bash -- -x report", grants, true);
+    await f.expectAllowed(
+      "./bash -- -x report",
+      [{ pattern: shell, argPattern: "^-- -x report$" }],
+      true,
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "saves the literal direct executable selected through env",
+  async () => {
+    const f = fixture();
+    fs.mkdirSync(path.join(f.dir, "~", "bin"), { recursive: true });
+    const tool = f.write("~/bin/tool", "", true);
+    const analysis = await f.analyze(["/usr/bin/env", "~/bin/tool", "report"]);
+    const entry = { pattern: tool, argPattern: f.hash([tool, "report"]) };
+    expect(await f.patterns(analysis)).toEqual([entry]);
+    expect(await f.allowed(analysis, [{ ...entry, source: "allow-always" }])).toBe(true);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "matches a saved executable with a blank argument only by its literal filename",
+  async () => {
+    const f = fixture();
+    const pattern = f.exe("job?.sh");
+    f.exe("job1.sh");
+    const literal = await f.analyze(["./job?.sh", "", "report"]);
+    const sibling = await f.analyze(["./job1.sh", "", "report"]);
+    const argPattern = f.hash([pattern, "", "report"]);
+    expect(await f.patterns(literal)).toEqual([{ pattern, argPattern }]);
+    const rules = [{ pattern, argPattern, source: "allow-always" as const }];
+    expect(await f.allowed(sibling, rules)).toBe(false);
+    expect(await f.allowed(literal, rules)).toBe(true);
+    expect(await f.allowed(sibling, [{ pattern }])).toBe(true);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "keeps generated script grants literal and manual globs usable",
   async () => {
     const f = systemShellFixture();

@@ -1046,7 +1046,7 @@ async function resolveShellScriptCandidate(
   }
   const trustPath = realPath ?? candidate;
   const interpreter = segment.argv[0] ?? "";
-  const optionLike = posix && /^[+-]/u.test(path.basename(trustPath));
+  const optionLike = posix && [token, trustPath].some((name) => /^[+-]/u.test(path.basename(name)));
   const reusable =
     (!oneShot && !optionLike) ||
     (await isTrustedSystemExecutable(interpreter, segment.resolution?.execution));
@@ -1174,7 +1174,7 @@ async function collectAllowAlwaysPatterns(
   depth: number,
   out: AllowAlwaysPattern[],
 ) {
-  if (depth >= 3) {
+  if (depth >= 3 || inputSegment.resolution?.policyBlocked) {
     return;
   }
 
@@ -1193,20 +1193,7 @@ async function collectAllowAlwaysPatterns(
   if (trustPlan.policyBlocked) {
     return;
   }
-  const segment =
-    trustPlan.argv === inputSegment.argv
-      ? inputSegment
-      : {
-          raw: trustPlan.argv.join(" "),
-          argv: trustPlan.argv,
-          sourceArgv: inputSegment.sourceArgv,
-          resolution: await resolveCommandResolutionFromArgv(
-            trustPlan.argv,
-            params.cwd,
-            params.env,
-            (params.platform ?? undefined) as NodeJS.Platform | undefined,
-          ),
-        };
+  const segment = { ...inputSegment, argv: trustPlan.argv };
 
   const candidatePath = await resolveExecutionTargetTrustPath(segment.resolution, params.cwd);
   if (!candidatePath) {
