@@ -251,7 +251,7 @@ async function recordRecoveryFailure(
   owner: QueuedDeliveryOwner,
   error: string,
   record = failDelivery,
-): Promise<"failed" | "already-gone"> {
+): Promise<"retry" | "already-gone"> {
   try {
     await owner.fail(record, error);
   } catch (failure) {
@@ -259,7 +259,7 @@ async function recordRecoveryFailure(
       return "already-gone";
     }
   }
-  return "failed";
+  return "retry";
 }
 
 async function settleQueuedFailure(
@@ -994,12 +994,11 @@ async function drainQueuedEntry(
         stateContext,
       );
     }
-    const failure = await recordRecoveryFailure(
+    return await recordRecoveryFailure(
       owner,
       errMsg,
       isProvenDeliveryNotSentError(err) ? failDeliveryBeforePlatformSend : failDelivery,
     );
-    return failure === "failed" ? "retry" : failure;
   } finally {
     releaseWriterAuthority?.();
     generation?.release();

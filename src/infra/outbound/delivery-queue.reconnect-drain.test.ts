@@ -233,6 +233,9 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
       durableFinal: { capabilities: { reconcileUnknownSend: true }, reconcileUnknownSend },
     });
     deliver.mockImplementation(async (params) => {
+      if (params.deliveryQueueId !== id) {
+        return [{ channel: "directchat", messageId: "correction" }];
+      }
       assert(params.deliveryProducerClaimId, "Expected recovered producer ownership");
       await markDeliveryPlatformSendAttemptStarted(
         id,
@@ -255,15 +258,19 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
       recoveryState: "send_attempt_started",
       platformSendStartedAt: leased.platformSendStartedAt,
     });
+    const correction = await enqueue();
+    reconcileUnknownSend.mockRejectedValueOnce(new Error("lookup timed out"));
     await drain({ onPending });
-    expect(reconcileUnknownSend).toHaveBeenCalledOnce();
-    expect(deliver).toHaveBeenCalledOnce();
+    expect(deliver).not.toHaveBeenCalled();
+    await drain({ selectEntry: () => ({ match: true, bypassBackoff: true }) });
+    expect(reconcileUnknownSend).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls.map(([entry]) => entry.deliveryQueueId)).toEqual([id, correction]);
     expect((await pending()).map((entry) => entry.id)).toEqual([otherId]);
 
     onPending.mockClear();
     await drain({ onPending });
     expect(onPending).not.toHaveBeenCalled();
-    expect(deliver).toHaveBeenCalledOnce();
+    expect(deliver).toHaveBeenCalledTimes(2);
   });
 
   it("bounds stop admission independently of queued backlog size", async () => {
