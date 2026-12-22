@@ -12,7 +12,10 @@ import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
 import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
-import { captureUserMessageExcerptResolver } from "./tools/user-message-excerpt.js";
+import {
+  captureUserMessageExcerptResolver,
+  selectLatestAuthorMessages,
+} from "./tools/user-message-excerpt.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export type OpenClawPluginToolOptions = Pick<
@@ -60,6 +63,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "sandbox"
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
+  | "resolveSessionExec"
   | "pluginExecutionAuthority"
 > & {
   pluginToolSandbox?: {
@@ -201,7 +205,9 @@ export function resolveOpenClawPluginToolInputs(params: {
         ? options.memoryFlush.resolveUserMessageExcerpt
         : getCurrentUserMessages &&
           ((excerpt: string) =>
-            captureUserMessageExcerptResolver(getCurrentUserMessages())(excerpt)),
+            captureUserMessageExcerptResolver(selectLatestAuthorMessages(getCurrentUserMessages()))(
+              excerpt,
+            )),
       assertMemoryAudienceCurrent: options?.memoryAudience
         ? () => assertMemoryAudienceCurrent(options.memoryAudience!)
         : undefined,

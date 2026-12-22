@@ -35,6 +35,7 @@ import {
 } from "./model-input.js";
 import {
   materializeConfiguredProviderModelRows,
+  recordDefaultedReasoning,
   recordModelThinkingDefaults,
 } from "./model-provider-rows.js";
 import { recordSelectedOmlxDefaults } from "./omlx-model-defaults.js";
@@ -54,8 +55,8 @@ type ProviderPolicyDefaultsOptions = {
 let warnedAboutMainKey = false;
 
 export const DEFAULT_MODEL_ALIASES: Readonly<Record<string, string>> = {
-  opus: "anthropic/claude-opus-5-5",
-  sonnet: "anthropic/claude-sonnet-5-5",
+  opus: "anthropic/claude-opus-5-6",
+  sonnet: "anthropic/claude-sonnet-5-6",
 
   gpt: "openai/gpt-5.4",
   "gpt-mini": "openai/gpt-5.4-mini",
@@ -283,7 +284,7 @@ export function applyModelDefaults(
 
         const api = raw.api ?? providerApi;
         const exact = resolveCatalogModel(providerId, id);
-        const vendor = !exact && api === "openai-completions" ? resolveVendorAlias(id) : undefined;
+        const vendor = exact ? undefined : resolveVendorAlias(id, { api });
         const defaults =
           vendor &&
           projectOpenAICompatibleDefaults(resolveCatalogModel(vendor.provider, vendor.id));
@@ -406,6 +407,9 @@ export function applyModelDefaults(
         }
         if (recordOmissions) {
           recordSelectedOmlxDefaults(model, result, providerMaxTokens);
+        }
+        if (typeof raw.reasoning !== "boolean" && catalogModel?.reasoning === undefined) {
+          recordDefaultedReasoning(result);
         }
         return result;
       });

@@ -154,6 +154,7 @@ export type SqliteSessionArchivePruningDiagnostics = {
 export type SqliteSessionWriteDiagnostics = SqliteSessionReclamationDiagnostics & {
   artifactPreparation?: SqliteSessionArtifactPreparationDiagnostics;
   reclamationAdmission?: SqliteSessionReclamationAdmissionDiagnostics;
+  caller?: Error;
 };
 
 export type SessionTranscriptInstance = SessionEntrySummary & {

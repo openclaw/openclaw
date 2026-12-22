@@ -9,7 +9,6 @@ export type ChatAttachmentControlsProps = {
   suggestionComposer?: boolean;
   uploadConfig?: ApplicationConfigCapability;
   attachmentLimits?: ChatAttachmentLimits;
-  selectionContextOnly?: boolean;
   commentsEditable?: boolean;
   attachmentReads?: ChatAttachmentReadLifecycle;
   attachments?: ChatAttachment[];

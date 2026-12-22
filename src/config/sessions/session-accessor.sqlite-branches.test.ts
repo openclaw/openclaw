@@ -2,9 +2,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as sqliteRuntime from "../../infra/node-sqlite.js";
 import { estimateRetainedDataSize } from "../../infra/retained-data-size.js";
+import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
+import {
+  readSqliteDatabaseScopedWriteTokenForPath,
+  sqliteSessionIdWriteScope,
+} from "../../infra/sqlite-database-admission.js";
+import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
+import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as storeWriterQueue from "../../shared/store-writer-queue.js";
@@ -14,6 +23,7 @@ import {
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { openOpenClawAgentSqliteWorkerStoreV2 } from "../../state/openclaw-agent-worker-store.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -52,6 +62,14 @@ import {
   maintenanceConfig,
 } from "./session-cold-storage.test-support.js";
 import * as transcriptIndex from "./session-transcript-index.js";
+import type { TranscriptProjectionRebuildOperations } from "./session-transcript-projection-publication.worker.js";
+import {
+  appendPreparedSessionTranscriptProjectionChunkInTransaction,
+  claimPreparedSessionTranscriptProjectionInTransaction,
+  deletePreparedSessionTranscriptProjectionChunkInTransaction,
+  finalizePreparedSessionTranscriptProjectionInTransaction,
+  prepareSessionTranscriptProjection,
+} from "./session-transcript-projection-rebuild.js";
 import {
   waitForSessionTranscriptIndexReconcilesInStateDir,
   waitForSessionTranscriptProjection,
@@ -99,6 +117,108 @@ async function seedWideBranchSession(
 }
 
 describe("SQLite session branches", () => {
+  it.each([false, true])(
+    "keeps unrelated branches cached throughout projection rebuilds (worker=%s)",
+    async (worker) => {
+      const { env, scope } = await createSession();
+      const sibling = await createSiblingSession({
+        env,
+        sessionId: "projection-sibling",
+        sessionKey: "agent:main:projection-sibling",
+        headline: "Sibling conversation",
+      });
+      await waitForSessionTranscriptIndexReconcilesInStateDir(env.OPENCLAW_STATE_DIR);
+      const database = openOpenClawAgentDatabase({ agentId, env });
+      const prepared = prepareSessionTranscriptProjection(database.db, sibling.sessionId);
+      assert(prepared);
+      const { activeRows: projectedRows, ftsRows, ...plan } = prepared;
+      const searchRows = [...ftsRows];
+      const publication = worker
+        ? await openOpenClawAgentSqliteWorkerStoreV2<TranscriptProjectionRebuildOperations>(
+            { agentId, env, path: database.path },
+            { version: 2, assertCurrent() {} },
+            {
+              moduleUrl: resolveRuntimeWorkerUrl(
+                runtimeProcessEntrypoints.sessionTranscriptProjectionPublication,
+              ),
+              input: undefined,
+            },
+          )
+        : undefined;
+      try {
+        await publication?.prepare();
+        const retained = await listSessionBranches(scope);
+        const siblingBefore = await listSessionBranches(sibling);
+        const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+        const token = (id: string) =>
+          readSqliteDatabaseScopedWriteTokenForPath(database.path, [sqliteSessionIdWriteScope(id)]);
+        const retainedToken = token(scope.sessionId);
+        let siblingToken = token(sibling.sessionId);
+        expect(retainedToken).toBeTypeOf("string");
+        expect(siblingToken).toBeTypeOf("string");
+        const claim = { sessionId: sibling.sessionId, claimId: -1 };
+        const commands: SqliteWorkerCommand<TranscriptProjectionRebuildOperations>[] = [
+          { type: "claim", input: { plan, claimId: claim.claimId } },
+          { type: "deleteChunk", input: { ...claim, maxRowsPerTable: 512 } },
+          { type: "appendChunk", input: { ...claim, activeRows: projectedRows } },
+          { type: "appendChunk", input: { ...claim, ftsRows: searchRows } },
+          { type: "finalize", input: { plan, claimId: claim.claimId } },
+        ];
+        for (const command of commands) {
+          const result = publication
+            ? await publication.execute(command, () => {})
+            : runSqliteImmediateTransactionSync(database.db, () => {
+                switch (command.type) {
+                  case "claim":
+                    return claimPreparedSessionTranscriptProjectionInTransaction(
+                      database.db,
+                      command.input.plan,
+                      command.input.claimId,
+                    );
+                  case "deleteChunk":
+                    return deletePreparedSessionTranscriptProjectionChunkInTransaction(
+                      database.db,
+                      command.input,
+                    );
+                  case "appendChunk":
+                    return appendPreparedSessionTranscriptProjectionChunkInTransaction(
+                      database.db,
+                      command.input,
+                    );
+                  case "finalize":
+                    return {
+                      finalized: finalizePreparedSessionTranscriptProjectionInTransaction(
+                        database.db,
+                        command.input.plan,
+                        command.input.claimId,
+                      ),
+                    };
+                }
+              });
+          if (command.type === "claim") {
+            expect(result).toBe(true);
+          } else if (command.type === "deleteChunk") {
+            expect(result).toEqual({ hasMore: false });
+          } else if (command.type === "finalize") {
+            expect(result).toMatchObject({ finalized: true });
+          }
+          expect(
+            token(scope.sessionId),
+            "Projection writes must preserve the unrelated session token",
+          ).toBe(retainedToken);
+          expect(token(sibling.sessionId)).not.toBe(siblingToken);
+          siblingToken = token(sibling.sessionId);
+          await expect(listSessionBranches(scope)).resolves.toEqual(retained);
+          expect(reads).not.toHaveBeenCalled();
+        }
+        await expect(listSessionBranches(sibling)).resolves.toEqual(siblingBefore);
+        expect(reads).toHaveBeenCalledTimes(1);
+      } finally {
+        await publication?.close();
+      }
+    },
+  );
+
   it("bounds wide-session cache retention without promoting background rewrites", async () => {
     const { env, scope } = await createSession();
     const siblings = await Promise.all(
@@ -368,7 +488,7 @@ describe("SQLite session branches", () => {
     );
     const archive = readSessionColdTranscript(fixture.database(), historicalId);
     const source = { readIdentity: readDatabasePathIdentitySync(storePath) };
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const release = createDeferredCore<undefined>();
     const held = coldStorage.restoreSessionColdTranscript(fixture.scope, undefined, {
       target: { ...fixture.scope, path: storePath },
@@ -384,8 +504,8 @@ describe("SQLite session branches", () => {
     const controller = new AbortController();
     let canceled: ReturnType<typeof listSessionBranches> | undefined;
     try {
-      await awaitGateBeforeSettlement(entered.promise, held, "Restore did not enter its queue");
-      const queued = createDeferredCore();
+      await entered.waitBefore(held, "Restore did not enter its queue");
+      const queued = createTestCheckpoint();
       const enqueue = storeWriterQueue.runQueuedStoreWrite;
       const spy = vi.spyOn(storeWriterQueue, "runQueuedStoreWrite").mockImplementation((input) => {
         const result = enqueue(input);
@@ -395,11 +515,7 @@ describe("SQLite session branches", () => {
         return result;
       });
       canceled = listSessionBranches({ ...fixture.scope, signal: controller.signal });
-      await awaitGateBeforeSettlement(
-        queued.promise,
-        canceled,
-        "Branch read did not queue restoration",
-      );
+      await queued.waitBefore(canceled, "Branch read did not queue restoration");
       controller.abort();
       await withinTest(expect(canceled).resolves.toEqual({ status: "failed" }), signal);
       spy.mockRestore();

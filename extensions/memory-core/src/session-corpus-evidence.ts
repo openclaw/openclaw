@@ -5,7 +5,7 @@ import {
   readMemoryCoreWorkspaceEntries,
   SESSION_EVIDENCE_NAMESPACE,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
 
 export type SessionEvidence = {
   source: string;

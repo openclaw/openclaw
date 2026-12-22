@@ -24,7 +24,10 @@ const h = usePlacementStoreFixture(
   beforeAll,
 );
 beforeAll(async () => {
-  await advancePlacementFixtureToActive(h.store, h.database, session);
+  await advancePlacementFixtureToActive(h.store, h.database, {
+    ...session,
+    executionMode: "worker-turn",
+  });
 });
 afterEach(() => vi.restoreAllMocks());
 async function claim(name: string) {

@@ -37,6 +37,7 @@ export type WorkerRequestObservation = {
   threadId?: number;
   startedAt?: number;
   timing?: DiagnosticWorkerRequestFields["timing"];
+  lockHolderOperation?: string;
   recordTransactions?(count: number): void;
   started(
     this: void,
@@ -124,6 +125,7 @@ export function trackWorkerRequest(
     phase: DiagnosticWorkerRequestFields["phase"],
     queueWaitMs?: number,
     durationMs?: number,
+    lockHolderOperation?: string,
   ) => {
     if (!areDiagnosticsEnabledForProcess()) {
       return;
@@ -147,6 +149,7 @@ export function trackWorkerRequest(
       ...(queueWaitMs === undefined ? {} : { queueWaitMs }),
       ...(durationMs === undefined ? {} : { durationMs }),
       ...(completedTiming ? { timing: completedTiming } : {}),
+      ...(lockHolderOperation ? { lockHolderOperation } : {}),
     } satisfies DiagnosticWorkerRequestFields;
     runWithDiagnosticTraceContext(trace, () => emitTrustedDiagnosticEvent(event));
   };
@@ -235,6 +238,7 @@ export function trackWorkerRequest(
         "completed",
         undefined,
         startedAt === undefined ? undefined : performance.now() - startedAt,
+        observation.lockHolderOperation,
       );
     },
   };

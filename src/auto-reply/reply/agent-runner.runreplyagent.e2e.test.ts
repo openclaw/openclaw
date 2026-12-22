@@ -15,10 +15,14 @@ import {
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
   FailoverError,
 } from "../../agents/failover/error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
+} from "../../agents/failover/user-copy.js";
 import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
+  fallbackModelAttemptOptions,
   runFallbackModelAttempt,
   runInitialModelFallbackAttempt,
   type TestModelFallbackRunnerParams,
@@ -33,6 +37,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import type { OpenClawConfig, TypingMode } from "../../config/types.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import {
   buildHandledBeforeAgentReplyPayloads,
@@ -67,6 +72,7 @@ import { createReplyQueueFixture } from "./agent-runner.runreplyagent.queue.test
 import { registerRequiredReplyCompletionCases } from "./agent-runner.runreplyagent.required-reply.cases.js";
 import { registerSteeringReceiptCases } from "./agent-runner.runreplyagent.steering-receipts.cases.js";
 import { registerWaitingStatusCases } from "./agent-runner.runreplyagent.waiting-status.cases.js";
+import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import type { HistoryEntry } from "./history.types.js";
@@ -228,12 +234,10 @@ function makeCompletedFallbackRunner(
   ];
   return async <T>(params: Parameters<typeof modelFallbackModule.runWithModelFallback<T>>[0]) => ({
     outcome: "completed" as const,
-    result: await runFallbackModelAttempt(
-      params,
-      provider,
-      model,
-      attempts.at(-1)?.reason ?? "unknown",
-    ),
+    result: await params.run(provider, model, {
+      ...fallbackModelAttemptOptions(params, attempts.at(-1)?.reason ?? "unknown"),
+      previousAttempts: attempts,
+    }),
     provider,
     model,
     attempts,
@@ -2629,13 +2633,9 @@ describe("runReplyAgent typing", () => {
       } else {
         expect(typing.startTypingOnText).toHaveBeenCalledWith(typingText);
       }
-      if (expected === undefined) {
-        expect(onToolResult).not.toHaveBeenCalled();
-      } else {
-        expect(onToolResult).toHaveBeenCalledExactlyOnceWith(expected);
-        if (!("text" in expected)) {
-          expect(onToolResult.mock.calls[0]?.[0].text).toBeUndefined();
-        }
+      expect(onToolResult).toHaveBeenCalledExactlyOnceWith(expected);
+      if (!("text" in expected)) {
+        expect(onToolResult.mock.calls[0]?.[0].text).toBeUndefined();
       }
     },
   );
@@ -3339,33 +3339,95 @@ describe("runReplyAgent typing", () => {
     },
   );
 
-  it("keeps fallback transition notices when block streaming has no final text", async () => {
-    const sessionEntry = makeSessionEntry();
-    const sessionStore = { main: sessionEntry };
+  it("sends one fallback notice per backup without blocking the next attempt", async () => {
+    const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onBlockReply = vi.fn();
 
-    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
-      await params.onBlockReply?.({ text: "streamed answer" });
-      return { payloads: [], meta: {} };
-    });
+    const error = new FailoverError("quota", { reason: "rate_limit" });
+    state.runEmbeddedAgentMock
+      .mockRejectedValueOnce(error)
+      .mockImplementationOnce(async (params: AgentRunParams) => {
+        await params.onBlockReply?.({ text: "streamed answer" });
+        return { payloads: [], meta: {} };
+      });
     const fallbackSpy = vi
       .spyOn(modelFallbackModule, "runWithModelFallback")
-      .mockImplementationOnce(makeCompletedFallbackRunner(fireworksCooldownFallback()));
+      .mockImplementationOnce(async (params) => {
+        const fallback = fireworksCooldownFallback();
+        const context = expectDefined(
+          getAgentRunContext(params.runId ?? ""),
+          "fallback run context",
+        );
+        context.transcriptContinuation = { unsettledTail: false };
+        await expect(
+          makeCompletedFallbackRunner({ ...fallback, provider: "claude-cli", model: "claude" })(
+            params,
+          ),
+        ).rejects.toMatchObject({ name: "TranscriptContinuationUnsupportedError" });
+        expect(onBlockReply).not.toHaveBeenCalled();
+        const backup = { provider: "google", model: "gemini-2.5-flash" };
+        await expect(makeCompletedFallbackRunner({ ...fallback, ...backup })(params)).rejects.toBe(
+          error,
+        );
+        expect(
+          await params.canFallbackAfterError?.({ ...backup, error, attempt: 2, total: 3 }),
+        ).toBe(true);
+        return makeCompletedFallbackRunner({
+          ...fallback,
+          attempts: [...fallback.attempts, { ...backup, reason: "rate_limit", error: "quota" }],
+        })(params);
+      });
     try {
       const { run } = createMinimalRun({
         blockStreamingEnabled: true,
         opts: { onBlockReply },
         sessionEntry,
         sessionStore,
+        storePath,
         sessionKey: "main",
       });
       const res = await run();
       const payloads = Array.isArray(res) ? res : res ? [res] : [];
 
-      expect(onBlockReply).toHaveBeenCalled();
-      expect(payloads).toHaveLength(1);
-      expect(payloads[0]?.text).toContain("Model Fallback:");
-      expect(payloads[0]?.text).not.toContain("streamed answer");
+      await fallbackSpy.mock.results[0]?.value;
+      expect(onBlockReply).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          isFallbackNotice: true,
+          text: expect.stringContaining("Model Fallback:"),
+        }),
+      );
+      expect(onBlockReply.mock.calls[1]?.[0]).toMatchObject({
+        isFallbackNotice: true,
+        text: expect.stringContaining("deepinfra/"),
+      });
+      expect(onBlockReply.mock.calls[2]?.[0]).toMatchObject({ text: "streamed answer" });
+      expect(payloads).toHaveLength(0);
+    } finally {
+      fallbackSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    { outcome: "delivered", pending: false, retry: false },
+    { outcome: "delivered-not-visible", pending: true, retry: false },
+    { outcome: "failed-before-deliver", pending: false, retry: true },
+  ] as const)("settles a queued fallback notice: $outcome", async ({ outcome, pending, retry }) => {
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "final" }], meta: {} });
+    const fallbackSpy = vi
+      .spyOn(modelFallbackModule, "runWithModelFallback")
+      .mockImplementationOnce(makeCompletedFallbackRunner(fireworksCooldownFallback()));
+    try {
+      const onBlockReply = vi.fn(() =>
+        setBlockReplyDelivery(Promise.resolve({ outcome, pending })),
+      );
+      const { run } = createMinimalRun({ blockStreamingEnabled: true, opts: { onBlockReply } });
+      const res = await run();
+      const payloads = Array.isArray(res) ? res : res ? [res] : [];
+      expect(onBlockReply).toHaveBeenCalledOnce();
+      expect(payloads.map((payload) => payload.text)).toEqual(
+        retry ? [expect.stringContaining("Model Fallback:"), "final"] : ["final"],
+      );
     } finally {
       fallbackSpy.mockRestore();
     }
@@ -3531,7 +3593,7 @@ describe("runReplyAgent typing", () => {
         case "genericExternal": {
           const classification = classifyEmbeddedAgentRunResultForModelFallback({
             ...candidate,
-            result: { payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }], meta: {} },
+            result: { payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }], meta: {} },
           });
           if (!classification || "error" in classification || !classification.reason) {
             throw new Error("Expected the external failure payload to produce fallback facts");

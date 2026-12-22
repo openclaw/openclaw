@@ -102,6 +102,9 @@ function buildEntry(
 }
 
 function groupKey(entry: DeviceInventoryEntry): string {
+  if (entry.id.startsWith("ssh:")) {
+    return entry.id;
+  }
   const name = entry.displayName?.toLowerCase();
   if (name) {
     return `name:${name}`;

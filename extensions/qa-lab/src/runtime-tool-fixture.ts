@@ -737,6 +737,22 @@ export async function runRuntimeToolFixture(
         `expected ${provider} failure-path tool failure output for ${toolName}${diagnostics}`,
       );
     }
+    if (toolName === "ls" && metadata.required) {
+      const args = request.executedRequest?.args;
+      const target = happy ? "." : "runtime-tool-fixture-missing-directory";
+      const requestedPath = isRecord(args) ? args.path : undefined;
+      const output = request.outputRequest?.text ?? "";
+      if (
+        typeof requestedPath !== "string" ||
+        path.resolve(env.gateway.workspaceDir, requestedPath) !==
+          path.resolve(env.gateway.workspaceDir, target) ||
+        (happy
+          ? !output.includes("runtime-tool-fixture-edit.txt")
+          : !/\bENOENT\b|no such file or directory/iu.test(output))
+      ) {
+        failFixture(`expected linked ${provider} ls ${phase} evidence for ${target}`);
+      }
+    }
     assertPatchArguments(request.executedRequest?.args, happy ? "add" : "update", provider);
     if (
       !happy &&

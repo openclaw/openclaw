@@ -91,7 +91,9 @@ const enChatSession = {
       current: "Reactions on this message",
     },
     sessionHeader: {
+      sideChat: "Side chat",
       people: "People",
+      participants: "Participants",
       mentionRejected: "Couldn’t insert the mention. Return to the message box and try again.",
       mentionsTruncated: "Some people are not included. Type @ in the composer to search.",
       mention: "Mention",
@@ -146,8 +148,7 @@ const enChatSession = {
       dismissing: "Dismissing…",
       dismissed: "Dismissed",
       reopening: "Restoring answer…",
-      dismissedReason: "You can still answer this question later.",
-      dismissedNotice: "Question dismissed. Work continues.",
+      dismissedNotice: "Question dismissed.",
       pendingOne: "{count} unanswered question",
       pendingMany: "{count} unanswered questions",
       inComposer: "Answer above the message box.",
@@ -169,17 +170,15 @@ const enChatSession = {
       video: "YouTube video",
     },
     rail: {
-      collapse: "Collapse side chat",
       show: "Show side chat",
-      clear: "Clear side chat",
-      selectionTooLong:
-        "These comments are too long for Side chat. Use a shorter selection or comment.",
     },
     thread: {
       search: "Search loaded messages",
       searchPlaceholder: "Search loaded messages…",
       closeSearch: "Close search",
       loading: "Loading conversation…",
+      showContext: "Show context",
+      hideContext: "Hide context",
       showEarlier: "Show earlier",
       retryEarlier: "Retry earlier messages",
       earlierUnavailable: "Couldn’t load earlier messages. Try again.",
@@ -217,8 +216,6 @@ const enChatSession = {
     },
     pendingInputs: {
       sendNow: "Send now",
-      steerBlocked: "Waiting for the current step to finish",
-      steerUnavailable: "The agent will see this before its next reply.",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
       },

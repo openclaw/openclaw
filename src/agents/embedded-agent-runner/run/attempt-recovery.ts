@@ -201,7 +201,38 @@ export async function recoverEmbeddedRunAttempt(input: {
       { config: params.config },
     );
   };
-  const toolsAllowContinuation = settledToolsAllowContinuation(attempt, settledEvidence);
+  const assistantSignal =
+    attemptAssistant?.stopReason === "error"
+      ? buildAssistantFailoverSignal(attemptAssistant)
+      : undefined;
+  const assistantFailure = assistantSignal
+    ? classifyFailoverSignal(assistantSignal, {
+        providerPlugin: runtime.providerRuntimeHandle?.plugin,
+      })
+    : null;
+  const retryFailure = promptError
+    ? resolveFailoverClassificationFromError(promptError, preparedRuntime.provider)
+    : assistantFailure;
+  const retryPolicy = retryFailure?.kind === "reason" ? retryFailure : undefined;
+  const providerTransportFailed = attemptAssistant?.diagnostics?.some(
+    (diagnostic) => diagnostic.type === "provider_transport_failure",
+  );
+  const failureReason = promptError
+    ? failoverReasonFromClassification(retryFailure)
+    : (retryPolicy?.reason ??
+      (idleTimedOut ||
+      (attemptAssistant && providerTransportFailed && isRetryableAssistantError(attemptAssistant))
+        ? "timeout"
+        : null));
+  const allowSettledAsync =
+    settledEvidence.allToolsProvenSettled &&
+    attempt.itemLifecycle.activeCount === 0 &&
+    (failureReason === "rate_limit" || failureReason === "billing" || failureReason === "auth");
+  const toolsAllowContinuation = settledToolsAllowContinuation(
+    attempt,
+    settledEvidence,
+    allowSettledAsync,
+  );
   const settledTools = settledEvidence.allToolsProvenSettled && toolsAllowContinuation;
   const recoveryAssistant = currentAttemptCompletedAssistant ?? attemptAssistant;
   const emptyLengthStop = isEmptyLengthStop(recoveryAssistant, runtime.contextTokenBudget, attempt);
@@ -220,7 +251,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   const canResumeStep =
     !runtime.pluginHarnessOwnsTransport &&
     !promptError &&
-    canContinueSettledTranscript(attempt, settledEvidence);
+    canContinueSettledTranscript(attempt, settledEvidence, allowSettledAsync);
   const canRetryPrompt =
     !attempt.yieldDetected &&
     !attempt.clientToolCalls &&
@@ -356,15 +387,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     recordRecoveryDecision("accepted", "item_conflict");
     return retry();
   }
-  const assistantSignal =
-    attemptAssistant?.stopReason === "error"
-      ? buildAssistantFailoverSignal(attemptAssistant)
-      : undefined;
-  const assistantFailure = assistantSignal
-    ? classifyFailoverSignal(assistantSignal, {
-        providerPlugin: runtime.providerRuntimeHandle?.plugin,
-      })
-    : null;
   const assistantOverflowClassification =
     assistantOverflowCandidate === attemptAssistant
       ? assistantFailure
@@ -373,20 +395,6 @@ export async function recoverEmbeddedRunAttempt(input: {
             providerPlugin: runtime.providerRuntimeHandle?.plugin,
           })
         : null;
-  const retryFailure = promptError
-    ? resolveFailoverClassificationFromError(promptError, preparedRuntime.provider)
-    : assistantFailure;
-  const retryPolicy = retryFailure?.kind === "reason" ? retryFailure : undefined;
-  const providerTransportFailed = attemptAssistant?.diagnostics?.some(
-    (diagnostic) => diagnostic.type === "provider_transport_failure",
-  );
-  const failureReason = promptError
-    ? failoverReasonFromClassification(retryFailure)
-    : (retryPolicy?.reason ??
-      (idleTimedOut ||
-      (attemptAssistant && providerTransportFailed && isRetryableAssistantError(attemptAssistant))
-        ? "timeout"
-        : null));
   const compactionSelection = resolveCompactionLiveModelSelection({
     current: {
       provider: preparedRuntime.provider,
@@ -673,21 +681,27 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
-  if (!currentAttemptReplaySafe || !attempt.replayMetadata.replaySafe) {
-    const runContext = getAgentRunContext(params.runId);
-    const canFallback =
-      runInput.fallbackConfigured &&
-      params.isFinalFallbackAttempt === false &&
-      runContext !== undefined;
+  const runContext = getAgentRunContext(params.runId);
+  const canFallback =
+    runInput.fallbackConfigured &&
+    params.isFinalFallbackAttempt === false &&
+    runContext !== undefined;
+  const quotaHandoff =
+    canFallback && (failureReason === "rate_limit" || failureReason === "billing");
+  if (
+    !currentAttemptReplaySafe ||
+    !attempt.replayMetadata.replaySafe ||
+    (quotaHandoff && settledRunTools && canContinueTranscript && canContinueToolResults)
+  ) {
     const canRepairCurrentStep =
       currentAttemptReplaySafe &&
       failureReason !== "rate_limit" &&
       (Boolean(promptError) || attemptAssistant?.stopReason === "error");
     const canRecoverRejection =
-      !promptError &&
-      ((failureReason === "auth" &&
-        (canFallback || Boolean(runtime.lastProfileId || runtime.runtimeAuthState))) ||
-        (failureReason === "rate_limit" && canFallback));
+      quotaHandoff ||
+      (!promptError &&
+        (failureReason === "auth" || failureReason === "billing") &&
+        (canFallback || Boolean(runtime.lastProfileId || runtime.runtimeAuthState)));
     if (
       !(canRepairCurrentStep || canRecoverRejection) ||
       outputLimitFailure ||
@@ -714,7 +728,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       runContext.transcriptContinuation = continuation;
     }
     if (
-      failureReason !== "rate_limit" &&
+      (failureReason !== "rate_limit" || Boolean(promptError)) &&
       (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal)
     ) {
       sessionPromptState.markOwnedTranscriptRetry();

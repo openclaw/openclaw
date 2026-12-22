@@ -122,7 +122,7 @@ describe("queued cancellation during adapter preparation", () => {
     releases.push(() => caller.abort());
     return caller;
   }
-  function dispatch(params: Partial<Parameters<typeof deliverOutboundPayloads>[0]> = {}) {
+  function dispatch(params: Partial<Parameters<typeof deliverOutboundPayloads>[0]>) {
     const delivery = deliverOutboundPayloads({
       ...destination,
       payloads: [{ text: "question" }],
@@ -131,7 +131,7 @@ describe("queued cancellation during adapter preparation", () => {
     pending.push(delivery.catch(() => undefined));
     return delivery;
   }
-  function start(params: Partial<Parameters<typeof deliverOutboundPayloads>[0]> = {}) {
+  function start(params: Partial<Parameters<typeof deliverOutboundPayloads>[0]>) {
     const id = createDeferred<string>();
     const operation = dispatch({
       onDeliveryIntent: ({ id: value }) => id.resolve(value),

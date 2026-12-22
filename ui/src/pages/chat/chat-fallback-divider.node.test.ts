@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { projectChatDisplayMessages } from "../../../../src/gateway/chat-display-projection.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 
@@ -210,6 +211,92 @@ describe("model fallback transcript dividers", () => {
         item.kind === "notice" || item.kind === "divider" ? [item] : [],
       );
 
+    const prompt = (message: object, tokens: number) => ({
+      ...message,
+      usage: { contextUsage: { state: "available", promptTokens: tokens } },
+    });
+
+    it("keeps a silent backup's handoff after the next turn and reload", () => {
+      const silent = {
+        ...reply("b", 1500),
+        content: "NO_REPLY",
+        __openclaw: {
+          id: "hidden",
+          runId: "run-1",
+          contextHandoff: { previousModel: "fixture/a", omitted: 0 },
+        },
+      };
+      const mirror = {
+        ...notice,
+        openclawDeliveryMirror: {
+          ...notice.openclawDeliveryMirror,
+          fromModel: "fixture/failed",
+          toModel: "fixture/b",
+          reason: "rate_limit",
+        },
+      };
+      const history = [userTurn(1000), silent, mirror];
+      const live = buildItems({
+        messages: [history[0]],
+        liveContextHandoff: {
+          runId: "run-1",
+          route: "fixture/b",
+          previousModel: "fixture/a",
+          omitted: 0,
+          sentAt: 1400,
+        },
+      }).find((item) => item.kind === "notice");
+      expect(live?.label).toBe("Context handoff fixture/a → fixture/b");
+      for (const rows of [history, [...history, userTurn(3000)]]) {
+        const projected = projectChatDisplayMessages(rows);
+        expect(projected).toHaveLength(rows.length - 1);
+        expect(transitions(projected)).toMatchObject([
+          {
+            kind: "notice",
+            label: live?.label,
+            description: "Reason: rate limit",
+            handoffDetail: "Context handoff done",
+          },
+        ]);
+      }
+      for (const other of [
+        notice,
+        {
+          ...mirror,
+          openclawDeliveryMirror: { ...mirror.openclawDeliveryMirror, runId: " run-1 " },
+        },
+        {
+          ...mirror,
+          openclawDeliveryMirror: { ...mirror.openclawDeliveryMirror, runId: "other" },
+          __openclaw: { ...mirror["__openclaw"], runId: "other" },
+        },
+      ]) {
+        expect(transitions(projectChatDisplayMessages([silent, other]))).toMatchObject([
+          { kind: "divider" },
+        ]);
+      }
+      expect(mirror["__openclaw"]).not.toHaveProperty("contextHandoff");
+    });
+
+    it("keeps a handoff before its prompt when a later fallback supplies the reason", () => {
+      const items = buildItems({
+        messages: [
+          userTurn(1000),
+          reply("b", 2000, { previousModel: "fixture/a", omitted: 12 }),
+          fallback(3000, "fixture/a", "fixture/b"),
+        ],
+      });
+      expect(items).toMatchObject([
+        {
+          kind: "notice",
+          label: "Context handoff fixture/a → fixture/b",
+          description: "Reason: empty response",
+        },
+        { kind: "group", role: "user" },
+        { kind: "group", role: "assistant" },
+      ]);
+    });
+
     it("marks a cold return of the same model once, without a model change", () => {
       const items = transitions([
         reply("a", 1000),
@@ -231,30 +318,23 @@ describe("model fallback transcript dividers", () => {
       expect(items[0]).not.toHaveProperty("modelChange");
     });
 
-    it("shows the prompt shrinking from the last reply to the cold return", () => {
-      const prompt = (message: object, tokens: number) => ({
-        ...message,
-        usage: { contextUsage: { state: "available", promptTokens: tokens } },
-      });
+    it("shows the recorded prompt size before a cold return with a notice in between", () => {
+      const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+      const idle = { omitted: 221, idle: true, promptTokensBefore: 271_090 };
       const items = transitions([
-        prompt(reply("a", 1000), 182_400),
+        prompt(reply("a", 1000), 271_090),
+        { ...notice, timestamp: 1500, openclawDeliveryMirror: undefined, usage: zero },
         userTurn(2000),
-        prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
+        prompt(reply("a", 3000, idle), 77_938),
       ]);
       expect(items).toEqual([
-        expect.objectContaining({ label: "Idle compacted · 182.4k → 24.1k tokens" }),
+        expect.objectContaining({ label: "Idle compacted · 271.1k → 77.9k tokens" }),
       ]);
     });
 
-    it("drops the sizes when the reply before the return reports no usable prompt size", () => {
-      const prompt = (message: object, tokens: number) => ({
-        ...message,
-        usage: { contextUsage: { state: "available", promptTokens: tokens } },
-      });
+    it("shows no sizes for a cold return recorded without them", () => {
       const items = transitions([
         prompt(reply("a", 1000), 182_400),
-        userTurn(1500),
-        { ...reply("a", 1800), usage: { contextUsage: { state: "unavailable" } } },
         userTurn(2000),
         prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
       ]);
@@ -262,14 +342,17 @@ describe("model fallback transcript dividers", () => {
     });
 
     it("shows the prompt shrinking across a handoff inline and on hover", () => {
-      const prompt = (message: object, tokens: number) => ({
-        ...message,
-        usage: { contextUsage: { state: "available", promptTokens: tokens } },
-      });
       const items = transitions([
         prompt(reply("a", 1000), 182_400),
         switchTo("b", "a", 2000),
-        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }), 24_100),
+        prompt(
+          reply("b", 3000, {
+            previousModel: "fixture/a",
+            omitted: 12,
+            promptTokensBefore: 182_400,
+          }),
+          24_100,
+        ),
         userTurn(4000),
       ]);
       expect(items).toEqual([
@@ -282,10 +365,6 @@ describe("model fallback transcript dividers", () => {
     });
 
     it("labels the running turn's switch from its live handoff until a reply records it", () => {
-      const prompt = (message: object, tokens: number) => ({
-        ...message,
-        usage: { contextUsage: { state: "available", promptTokens: tokens } },
-      });
       const live = {
         runId: "run-live",
         route: "fixture/b",
@@ -315,7 +394,14 @@ describe("model fallback transcript dividers", () => {
       ]);
       const saved = [
         ...running,
-        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }), 24_100),
+        prompt(
+          reply("b", 3000, {
+            previousModel: "fixture/a",
+            omitted: 12,
+            promptTokensBefore: 182_400,
+          }),
+          24_100,
+        ),
       ];
       expect(build(saved, null)).toEqual([
         expect.objectContaining({
@@ -326,15 +412,14 @@ describe("model fallback transcript dividers", () => {
     });
 
     it("compares the prompt sizes without implying a share when the prompt grows", () => {
-      const prompt = (message: object, tokens: number) => ({
-        ...message,
-        usage: { contextUsage: { state: "available", promptTokens: tokens } },
-      });
       // A bounded view after a short chat plus a long new request can be larger than before.
       const items = transitions([
         prompt(reply("a", 1000), 20_000),
         switchTo("b", "a", 2000),
-        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 2 }), 30_000),
+        prompt(
+          reply("b", 3000, { previousModel: "fixture/a", omitted: 2, promptTokensBefore: 20_000 }),
+          30_000,
+        ),
       ]);
       expect(items).toEqual([
         expect.objectContaining({

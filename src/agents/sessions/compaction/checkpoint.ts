@@ -1,6 +1,9 @@
 import { projectOpenAITools } from "@openclaw/ai/internal/openai";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
-import { resolveFailedAssistantReplay } from "@openclaw/ai/internal/shared";
+import {
+  matchesContextOverflowMessage,
+  resolveFailedAssistantReplay,
+} from "@openclaw/ai/internal/shared";
 import {
   PROVIDER_DEFERRED_TOOL_NAMES,
   type ProviderStreamOptions,
@@ -717,8 +720,8 @@ export function createColdCheckpointRequest(params: {
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    // Pin the deferred catalog so selection and serialization see the same one.
     const deferred =
+      // SAFETY: Provider options may carry the optional pinned catalog symbol; otherwise use the checkpoint callback.
       (params.options as ProviderStreamOptions)[PROVIDER_DEFERRED_TOOL_NAMES] ??
       params.getDeferredToolNames?.();
     const isNative = nativeToolNames(params.model, params.tools, deferred);
@@ -757,7 +760,9 @@ export function createColdCheckpointRequest(params: {
       response.stopReason === "error" &&
       !isProviderRefusalAssistantError(response) &&
       !isRateLimitErrorMessage(response.errorMessage ?? "") &&
-      (isContextOverflow(response) || isContextOverflowErrorFromTables(response.errorMessage)) &&
+      (isContextOverflow(response) ||
+        isContextOverflowErrorFromTables(response.errorMessage) ||
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large")) &&
       extractObservedOverflowTokenCount(response.errorMessage) === undefined
     ) {
       const sentHistory = messages.reduce(

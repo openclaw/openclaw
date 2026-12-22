@@ -13,14 +13,13 @@ read_when:
 title: "iOS app"
 ---
 
-Availability: The official iPhone app is available on the [App Store](https://apps.apple.com/app/openclaw-ai-that-does-things/id6780396132). Local development builds can also run from source.
+Install the iPhone app from the [App Store](https://apps.apple.com/app/openclaw-ai-that-does-things/id6780396132).
 
 The app requires iOS 26.2 or iPadOS 26.2 or later.
 
 ## What it does
 
 - Connects to a Gateway over WebSocket (LAN or tailnet) and exposes node capabilities: Screen snapshot, Camera capture, Location, Talk mode, Voice wake, and opt-in [Health summaries](/platforms/ios-healthkit).
-- Receives `node.invoke` commands and reports node status events.
 - Provides native Chat, Sessions, Automations, approvals, agent questions, and a read-only workspace browser (**Agents → Files**). **Settings → Advanced** opens the embedded Dashboard for everything else.
 
 ## Requirements
@@ -132,6 +131,7 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Chat is the single text-and-voice surface. Selecting a session opens its chat; tap the chat title and choose **Dashboard** to open its dashboard.
 
+- **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the earlier conversation as context. Tap **Show context** to read it. If the agent is busy, Side chat starts at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
 - **Offline outbox**: text sent while disconnected is queued per Gateway (up to 50 messages), sent in order on reconnect, and expires after 48 hours. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
 - **Not sent**: tap it or touch and hold the message for **Try Again**, **Edit**, or **Discard**. If the final attempt is rejected, the text returns to the composer with **Not sent: … Your message is back in the composer.** **May not have sent** means delivery is uncertain; retrying can send a duplicate.
 - **While a reply runs**: Send uses the Gateway's [queue mode](/concepts/queue) and `/steer` works as a slash command. Touch and hold Send for **Steer Now** or **Queue Next**.
@@ -201,15 +201,15 @@ If the Gateway answers with a plain-text or JSON HTTP error (for example with `g
 
 ## Share extension
 
-The share extension shows **Sent** only after the Gateway accepts the request. Rejected messages stay in the sheet with an error. Share text is limited to 20,000 UTF-16 code units. It reuses the app's TLS pin and custom headers; reconnect the app after upgrading to refresh them.
+The share extension shows **Sent** once the Gateway accepts the request. Rejected messages stay in the sheet with an error. Share text is limited to 20,000 characters. After an app upgrade, reconnect the app once so sharing keeps working.
 
-A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to `agent.request`; sessions bound to a device folder accept images only. The Gateway applies `agents.defaults.mediaMaxMb` and `gateway.http.endpoints.responses.files`, and returns `unsupported_attachment_type` or `attachment_too_large`. The iOS share extension does not offer documents yet.
+A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to `agent.request`; sessions bound to a device folder accept images only. `agents.defaults.mediaMaxMb` and `gateway.http.endpoints.responses.files` set the limits. Errors are `unsupported_attachment_type` and `attachment_too_large`. The share extension does not offer documents yet.
 
 ## Voice wake + talk mode
 
-- Voice Wake and Talk mode are under **Settings → Voice & Talk**; use the inline Talk control in Chat for realtime voice. Voice Wake sends recognized commands to the active session.
+- Voice Wake and Talk mode are under **Settings → Voice & Talk**; use the inline Talk control in Chat for realtime voice. Each device starts and stops its own Talk, even in a shared conversation. Voice Wake sends recognized commands to the active session.
 - OpenAI realtime Talk uses client-owned WebRTC when `talk.realtime.transport` is `webrtc`; an explicit `gateway-relay` configuration stays Gateway-owned. See [Talk mode](/nodes/talk).
-- Talk-capable iOS nodes advertise the `talk` capability and can declare `talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once`. The Gateway allows these by default for trusted Talk-capable nodes.
+- Talk-capable iOS nodes support `talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once`. The Gateway allows these by default for trusted nodes.
 - iOS may suspend background audio; treat voice features as best-effort when the app is not active.
 
 ### Start live voice with Siri or Shortcuts
@@ -231,7 +231,7 @@ Pair the Watch with the iPhone in Apple's Watch app, install OpenClaw from **Wat
 
 The iPhone must stay available to relay messages, and both apps must be up to date. A **queued** label does not mean the Gateway processed the message. The spoken-reply wait expires after 90 seconds with **Spoken reply timed out. Check Chat on iPhone.**; the Gateway run continues. Messages expire 48 hours after submission.
 
-If delivery stalls, open **Settings → Accessories → Apple Watch → Message Delivery** on iPhone. **Delivery uncertain** means the phone cannot tell whether a send arrived; check Chat before resending. **Needs review** and **Older copies to review** hold messages you can copy to Chat or discard. Delivery state lives in [app-local SQLite journals](/reference/database-schemas#apple-companion-delivery-journals).
+If delivery stalls, open **Settings → Accessories → Apple Watch → Message Delivery** on iPhone. **Delivery uncertain** means the phone cannot tell whether a send arrived; check Chat before resending. **Needs review** and **Older copies to review** hold messages you can copy to Chat or discard.
 
 ### Standalone voice
 
@@ -262,7 +262,7 @@ Setup:
 3. Open OpenClaw on the Watch before the setup code expires.
 4. Verify the separate Apple Watch row with `openclaw nodes status`.
 
-The setup code holds a short-lived bootstrap credential; treat it like a password. Companion chat, approvals, and `watch.*` notifications stay on the iPhone relay. A `watch.notify` receipt reports Watch delivery or queuing, not completion of the best-effort iPhone notification mirror; cancellation cannot recall work already handed to WatchConnectivity.
+The setup code holds a short-lived credential; treat it like a password. Companion chat, approvals, and `watch.*` notifications stay on the iPhone relay.
 
 | Surface       | Commands                       | Notes                                                   |
 | ------------- | ------------------------------ | ------------------------------------------------------- |
@@ -285,21 +285,15 @@ In **Settings → Notifications**, turn on **Allow Notifications**, then **Agent
 
 Official iOS builds send push through an external relay, so the Gateway never receives the raw APNs token and needs no relay token or APNs key. App Store builds use the hosted relay at `https://ios-push-relay.openclaw.ai`, which is hardcoded.
 
-1. Install the official iOS app and pair it to the Gateway.
-2. The app publishes `push.apns.register` once it has an APNs token, the operator session is connected, and relay registration succeeds.
-3. `push.test`, reconnect wakes, and wake nudges then use the stored relay registration. Connecting to a different Gateway registers again.
+Install the official app and pair it. It registers for push by itself. Use `push.test` to check it. Connecting to a different Gateway registers again.
 
-Custom relays need a separate iOS build whose relay URL matches the Gateway's `gateway.push.apns.relay.baseUrl` (env override: `OPENCLAW_APNS_RELAY_BASE_URL`). See [relay-backed push setup](/gateway/configuration/common-tasks). The `OPENCLAW_PUSH_RELAY_BASE_URL` build-time env var affects only local and sandbox iOS builds.
+Custom relays need a separate iOS build whose relay URL matches the Gateway's `gateway.push.apns.relay.baseUrl` (env override: `OPENCLAW_APNS_RELAY_BASE_URL`). See [relay-backed push setup](/gateway/configuration/common-tasks). The build-time variable `OPENCLAW_PUSH_RELAY_BASE_URL` affects only local and sandbox iOS builds.
 
 ## Authentication and trust flow
 
-The relay ensures that only genuine OpenClaw iOS builds from Apple can use it, and that a Gateway can push only to devices paired with it.
+The relay accepts only genuine OpenClaw iOS builds from Apple, verified with App Attest and the App Store receipt. Each registration is tied to one Gateway, so another Gateway cannot push to your device. The relay holds the APNs credentials and raw token; your Gateway never stores them.
 
-1. `iOS app -> gateway`: the app pairs normally and calls `gateway.identity.get`.
-2. `iOS app -> relay`: the app registers with App Attest proof and a StoreKit app transaction JWS. Local Xcode builds cannot pass this check.
-3. `gateway identity delegation`: the relay returns a relay handle and a send grant bound to that Gateway identity.
-4. `gateway -> relay`: the Gateway stores them from `push.apns.register` and signs each send. Another Gateway cannot reuse the registration.
-5. `relay -> APNs`: the relay holds the APNs credentials and raw token; the Gateway never stores them.
+## Push for local builds
 
 Local and manual builds use direct APNs, so the Gateway host needs APNs credentials:
 
@@ -309,7 +303,7 @@ export OPENCLAW_APNS_KEY_ID="KEYID"
 export OPENCLAW_APNS_PRIVATE_KEY_P8="$(cat /path/to/AuthKey_KEYID.p8)"
 ```
 
-`apps/ios/fastlane/.env` only holds App Store Connect auth (`APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`). To store the key on the Gateway host:
+`apps/ios/fastlane/.env` is only for App Store Connect auth. To store the key on the Gateway host:
 
 ```bash
 mkdir -p ~/.openclaw/credentials/apns
@@ -323,12 +317,9 @@ Do not commit the `.p8` file or place it under the repo checkout.
 
 ## Background alive beacons
 
-When iOS wakes the app for a silent push, background refresh, or significant-location event, the app reconnects briefly and calls `node.event` with `event: "node.presence.alive"`. The Gateway records `lastSeenAtMs`/`lastSeenReason` for the paired node.
+When a silent push, background refresh, or significant-location event wakes the app, it reconnects briefly and calls `node.event` with `event: "node.presence.alive"`. The Gateway records `lastSeenAtMs` and `lastSeenReason`. Queued chat messages get up to 8 seconds to send during a push or refresh wake.
 
-- Queued chat messages get up to 8 seconds to send during a push or refresh wake.
-- A connected node skips the beacon if the last one is less than 10 minutes old. Significant-location wakes run only while disconnected, at most once every 3 minutes.
-- The app counts a beacon as recorded only when the response includes `handled: true`.
-- Turning off Background App Refresh for OpenClaw stops refresh wakes, not push or location wakes.
+Turning off Background App Refresh for OpenClaw stops refresh wakes, not push or location wakes.
 
 ## Computer Use relationship
 
