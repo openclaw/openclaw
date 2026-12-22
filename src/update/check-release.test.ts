@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as legacy from "../config/sessions/legacy-store-inspection.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
@@ -79,6 +80,30 @@ it.each([
     }
   },
 );
+
+it("stops a bulk chat import across agents before switching and admits the retry", async ({
+  onTestFinished,
+}) => {
+  const dirs = ["main", "second"].map((agent) => path.join(root, "agents", agent, "sessions"));
+  for (const dir of dirs) {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "sessions.json"), "{}");
+  }
+  const listing = vi
+    .spyOn(legacy, "listLegacySessionTranscriptFiles")
+    .mockImplementation((dir) =>
+      Array.from({ length: 30_000 }, (_, i) => path.join(dir, `${i}.jsonl`)),
+    );
+  onTestFinished(() => listing.mockRestore());
+  const before = listDirectoryTreeStrictSync(root);
+  expect(await checkRelease()).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("doctor --session-sqlite import --session-sqlite-all-agents"),
+  });
+  expect(listDirectoryTreeStrictSync(root)).toEqual(before);
+  listing.mockRestore();
+  expect((await checkRelease()).ok).toBe(true);
+});
 
 it.runIf(process.platform === "linux")(
   "refuses a repair that would replace a mounted config",

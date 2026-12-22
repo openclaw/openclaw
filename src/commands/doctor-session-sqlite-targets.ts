@@ -14,6 +14,7 @@ import {
   type SessionStoreTarget as ResolvedSessionStoreTarget,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { isPathInside } from "../infra/path-guards.js";
 import {
   canonicalMigrationFilePath,
@@ -33,6 +34,7 @@ import {
   normalizeAgentIdStrict,
 } from "../routing/session-key.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { backupBulkSessionSources, bulkSessionSources } from "./doctor-session-sqlite-bulk.js";
 import type { HistoricalArchiveSources } from "./doctor-session-sqlite-discovery.js";
 import type {
   DoctorSessionSqliteMode,
@@ -45,6 +47,29 @@ import {
 } from "./doctor-sqlite-maintenance-lock.js";
 
 type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
+
+export function needsOfflineSessionImport(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
+  const { targets } = resolveDoctorSessionSqliteTargets({
+    cfg,
+    env,
+    allAgents: true,
+    mode: "import",
+  });
+  return Boolean(
+    bulkSessionSources(
+      targets.filter(
+        (target) =>
+          !readDeferredPluginSessionImport({
+            target,
+            cfg,
+            env,
+            sqlitePath: resolveTargetSqlitePath(target, env),
+            purpose: "readiness",
+          }),
+      ),
+    ),
+  );
+}
 
 export async function prepareDoctorSessionSqliteTargets(
   params: DoctorSessionSqliteOptions & {
@@ -78,10 +103,18 @@ export async function prepareDoctorSessionSqliteTargets(
       integrityCheck: params.mode === "import" ? params.integrityCheck : "full",
     });
   };
+  let bulkImport = false;
   if (params.mode === "import" && params.invocationPurpose !== "startup") {
+    if (params.allAgents && params.authority && !params.env.OPENCLAW_UPDATE_IN_PROGRESS) {
+      const sources = bulkSessionSources(resolved.targets);
+      if (sources) {
+        await backupBulkSessionSources(sources, params.authority);
+        bulkImport = true;
+      }
+    }
     await repairEntryStates(resolved.targets);
   }
-  return { ...resolved, repairEntryStates };
+  return { ...resolved, repairEntryStates, bulkImport };
 }
 
 export function assertDoctorSessionSqliteTargetsNotAliased(

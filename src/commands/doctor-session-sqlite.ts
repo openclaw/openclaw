@@ -154,6 +154,7 @@ export async function runDoctorSessionSqlite(
     integrityCheck: options.integrityCheck,
   });
   const {
+    bulkImport,
     targets: resolvedTargets,
     knownTargets,
     repairEntryStates,
@@ -286,6 +287,7 @@ export async function runDoctorSessionSqlite(
         verifyMissingIndex,
         cfg,
         env,
+        bulkImport,
         startup: options.invocationPurpose === "startup",
         mode: options.mode,
         integrityCheck: options.integrityCheck ?? options.retainedRecoveryIntegrityCheck,
@@ -736,6 +738,7 @@ async function inspectOrMigrateTarget(params: {
   archiveTargets?: LegacyArchiveTarget[];
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
+  bulkImport?: boolean;
   startup?: boolean;
   mode: Exclude<DoctorSessionSqliteMode, "restore">;
   target: SessionStoreTarget;
@@ -955,7 +958,7 @@ async function inspectOrMigrateTarget(params: {
       params.target,
       records,
       report,
-      "before-archive",
+      params.bulkImport ? "validate" : "before-archive",
       params.env,
     );
     updateManifest(validationPassed ? "passed" : "failed");

@@ -1,6 +1,8 @@
 import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
 import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
+import { bulkSessionSources } from "../commands/doctor-session-sqlite-bulk.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
@@ -13,6 +15,7 @@ import {
 } from "../config/io.read-helpers.js";
 import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -25,6 +28,7 @@ import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
+import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
@@ -118,7 +122,40 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       }
       config = projected;
     }
-    const { metadataRows } = await preflightStateUpgrade(env, config);
+    const { metadataRows, registeredAgents } = await preflightStateUpgrade(env, config);
+    const candidates = resolveAllAgentSessionStoreCandidateTargetsSync(config, {
+      env,
+      registeredDatabases: registeredAgents,
+    });
+    if (
+      bulkSessionSources(candidates) &&
+      (await withArtifactPreservingStateReads(async () => {
+        const { needsOfflineSessionImport } =
+          await import("../commands/doctor-session-sqlite-targets.js");
+        return needsOfflineSessionImport(config, env);
+      }))
+    ) {
+      const command = formatCliCommand(
+        "openclaw doctor --session-sqlite import --session-sqlite-all-agents",
+        env,
+      );
+      const published = resolveRuntimeServiceBuildId()?.startsWith(`${VERSION}-release-`);
+      const source = published ? `openclaw@${VERSION}` : "./openclaw.tgz";
+      return refuse(
+        [
+          "Your chat history is too large to import during an update.",
+          `Run \`${formatCliCommand("openclaw gateway stop", env)}\` when you can take OpenClaw offline.`,
+          ...(published
+            ? []
+            : [
+                "Save the update package as openclaw.tgz in an empty folder and run the import there.",
+              ]),
+          `Use the new Doctor to back up and import your chats with \`npm exec --package=${source} -- ${command}\`.`,
+          "If interrupted, repeat the import. After it succeeds, start OpenClaw and retry the update.",
+          "Learn more at https://docs.openclaw.ai/cli/doctor/sqlite-maintenance#large-chat-histories",
+        ].join(" "),
+      );
+    }
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
