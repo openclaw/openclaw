@@ -351,10 +351,6 @@
   --skeleton-highlight-strength: 12%;
   --skeleton-sweep-width: 50%;
   --skeleton-base-raised: color-mix(in srgb, var(--muted) 15%, transparent);
-  --text-shimmer-duration: 2.4s;
-  --text-shimmer-easing: ease-in-out;
-  --text-shimmer-highlight-strength: 100%;
-  --text-shimmer-sweep-width: 30%;
   --motion-sheet-duration: 441ms;
   --motion-sheet: 441ms
     linear(
@@ -1093,31 +1089,9 @@ textarea,
   }
 }
 
-@keyframes text-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: -100% 0;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .text-shimmer.text-shimmer {
-    background-image: linear-gradient(
-      90deg,
-      var(--muted) 0%,
-      var(--muted) calc(50% - var(--text-shimmer-sweep-width) / 2),
-      color-mix(in srgb, var(--text) var(--text-shimmer-highlight-strength), var(--muted)) 50%,
-      var(--muted) calc(50% + var(--text-shimmer-sweep-width) / 2),
-      var(--muted) 100%
-    );
-    background-size: 200% 100%;
-    background-repeat: repeat-x;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
+@media (forced-colors: none) {
+  .text-shimmer {
+    -webkit-text-fill-color: var(--text);
   }
 }
 

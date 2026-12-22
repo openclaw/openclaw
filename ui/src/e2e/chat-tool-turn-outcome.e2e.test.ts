@@ -458,7 +458,7 @@ suite.define(() => {
     await context.close();
   });
 
-  it("shimmers a running purpose and headline only until each call settles", async () => {
+  it("brightens a running purpose and headline only until each call settles", async () => {
     const { context, page, gateway } = await openChat([
       narration("Ready for the purpose wave proof.", Date.now()),
     ]);
@@ -496,35 +496,32 @@ suite.define(() => {
       });
       await emit(++seq, "item", item);
     };
-    const shimmering = () =>
+    const liveLabels = () =>
       page.evaluate(() =>
-        document
-          .getAnimations()
-          .filter((animation) => (animation as CSSAnimation).animationName === "text-shimmer")
-          .map((animation) => ((animation.effect as KeyframeEffect).target as Element).textContent),
+        [...document.querySelectorAll(".text-shimmer")].map((element) => element.textContent),
       );
 
     await progress("first", "Search sessions for release notes", "running");
-    await expect.poll(shimmering).toEqual(["Search sessions for release notes"]);
+    await expect.poll(liveLabels).toEqual(["Search sessions for release notes"]);
 
     await progress("first", "Search sessions for release notes", "completed");
-    await expect.poll(shimmering).toEqual([]);
+    await expect.poll(liveLabels).toEqual([]);
 
     await progress("second", "Read the matching notes", "running");
     await page.locator(".chat-activity-group__label--running").waitFor();
     await expect
       .poll(() => page.locator(".chat-activity-group__label--running").textContent())
       .toBe("Read the matching notes");
-    await expect.poll(shimmering).toEqual(["Read the matching notes"]);
+    await expect.poll(liveLabels).toEqual(["Read the matching notes"]);
     await page.locator(".chat-activity-group__summary").click();
-    await expect.poll(shimmering).toEqual(["Read the matching notes"]);
+    await expect.poll(liveLabels).toEqual(["Read the matching notes"]);
 
     await progress("second", "Read the matching notes", "completed");
-    await expect.poll(shimmering).toEqual([]);
+    await expect.poll(liveLabels).toEqual([]);
     await context.close();
   });
 
-  it("stops the active tool wave on failure and keeps diagnostics behind disclosure", async () => {
+  it("stops highlighting the active tool on failure and keeps diagnostics behind disclosure", async () => {
     const { context, page, gateway } = await openChat([
       narration("Ready for the running tool wave proof.", Date.now()),
     ]);
@@ -564,19 +561,16 @@ suite.define(() => {
     await page.locator('.chat-activity-group__summary[aria-expanded="false"]').click();
     const runningRow = page.locator(".chat-tool-row--running");
     await runningRow.waitFor();
-    const wave = await runningRow.locator(".chat-tool-row__cmd").evaluate((node) => {
+    const running = await runningRow.locator(".chat-tool-row__cmd").evaluate((node) => {
+      const probe = node.ownerDocument.createElement("span");
+      probe.style.color = "var(--text)";
+      node.ownerDocument.body.append(probe);
+      const text = getComputedStyle(probe).color;
+      probe.remove();
       const style = getComputedStyle(node);
-      return {
-        animationName: style.animationName,
-        backgroundClip: style.getPropertyValue("-webkit-background-clip") || style.backgroundClip,
-        fill: style.webkitTextFillColor,
-        image: style.backgroundImage,
-      };
+      return { still: style.animationName, bright: style.webkitTextFillColor === text };
     });
-    expect(wave.animationName).toBe("text-shimmer");
-    expect(wave.backgroundClip).toBe("text");
-    expect(wave.fill).toBe("rgba(0, 0, 0, 0)");
-    expect(wave.image).toContain("linear-gradient");
+    expect(running).toEqual({ still: "none", bright: true });
     await captureToolActivityProof(page, "tool-row-running-text-wave");
 
     await emit(3, "tool", {

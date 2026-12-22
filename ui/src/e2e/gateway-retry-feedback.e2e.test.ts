@@ -47,7 +47,7 @@ suite.define(() => {
         });
         const spinner = await spinnerLocator.elementHandle();
         expect(await spinner!.evaluate((element) => getComputedStyle(element).animationName)).toBe(
-          "btn-spinner-spin",
+          "run-breathe",
         );
         const animation = await spinner!.evaluateHandle((element) => element.getAnimations()[0]!);
         await animation.evaluate((current) => {
