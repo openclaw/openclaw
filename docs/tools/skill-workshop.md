@@ -123,6 +123,9 @@ openclaw skills workshop restore deploy-staging --version <version-id>
 Restore saves the current copy before replacing it, so an undo can itself be
 undone. A skill that was just created has no earlier version; archive it instead.
 
+OpenClaw skips `node_modules` directories when restoring a skill. If the scripts use npm packages,
+reinstall them from the restored `package.json` before running the scripts.
+
 ## Drafts
 
 Set `plugins.entries.skill-workshop.config.autonomous.mode` to `"propose"` to review background
