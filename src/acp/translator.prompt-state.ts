@@ -52,7 +52,9 @@ export type AcpPendingApprovalRelay = {
   runId: string;
   sessionId: string;
   state: "active" | "completed";
-  /** User decision captured while the gateway was unreachable; replayed on reconnect. */
+  revoked?: boolean;
+  resolving?: Promise<boolean>;
+  permissionRequest?: AbortController;
   pendingDecision?: GatewayExecApprovalDecision;
 };
 

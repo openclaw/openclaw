@@ -5,6 +5,7 @@ import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-s
 import { recoverTerminalReplyWithMessages } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { isApprovalStaleError } from "../infra/approval-errors.js";
 import {
   extractToolCallContent,
   extractToolCallLocations,
@@ -304,9 +305,13 @@ export class AcpTranslatorAgentEvents {
       if (relay.sessionId !== sessionId || relay.runId !== runId) {
         continue;
       }
-      this.approvalRelays.delete(approvalId);
       if (relay.state === "active") {
-        void this.resolveGatewayApproval(approvalId, "deny");
+        relay.revoked = true;
+        relay.pendingDecision = "deny";
+        relay.permissionRequest?.abort();
+        void this.retryApprovalRelayDecision(relay);
+      } else {
+        this.approvalRelays.delete(approvalId);
       }
     }
   }
@@ -376,12 +381,21 @@ export class AcpTranslatorAgentEvents {
     relay: AcpPendingApprovalRelay,
     approvalEvent: GatewayExecApprovalEvent,
   ): Promise<void> {
-    let resolved = false;
     let decision: GatewayExecApprovalDecision | undefined;
     try {
-      const details = await this.getGatewayApprovalDetails(relay.approvalId);
+      let details: GatewayExecApprovalDetails | undefined;
+      try {
+        details = await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
+          id: relay.approvalId,
+        });
+      } catch (err) {
+        if (isApprovalStaleError(err)) {
+          this.completeApprovalRelay(relay);
+          return;
+        }
+        this.log(`approval relay hydrate failed for ${relay.approvalId}: ${String(err)}`);
+      }
       if (!this.isApprovalRelayActive(relay)) {
-        resolved = await this.resolveGatewayApproval(relay.approvalId, "deny");
         return;
       }
 
@@ -390,42 +404,49 @@ export class AcpTranslatorAgentEvents {
         event: approvalEvent,
         details,
       });
+      relay.permissionRequest = new AbortController();
       try {
-        const response = await this.connection.request("session/request_permission", request);
+        const response = await this.connection.request("session/request_permission", request, {
+          cancellationSignal: relay.permissionRequest.signal,
+        });
         decision = resolveGatewayDecisionFromPermissionOutcome(response, request.options);
       } catch (err) {
         this.log(`approval relay request failed for ${relay.approvalId}: ${String(err)}`);
       }
-
-      const selectedDecision = this.isApprovalRelayActive(relay) && decision ? decision : "deny";
-      resolved = await this.resolveGatewayApproval(relay.approvalId, selectedDecision);
     } finally {
-      const current = this.approvalRelays.get(relay.approvalId);
-      if (current === relay && current.state === "active") {
-        if (resolved) {
-          // Keep completed relays until prompt cleanup as replay/dedup sentinels.
-          current.state = "completed";
-        } else if (decision) {
-          // Approval broadcasts have no catch-up replay. Retain the user's
-          // decision until reconnect or a duplicate event can deliver it.
-          current.pendingDecision = decision;
-        } else {
-          this.approvalRelays.delete(relay.approvalId);
-        }
-      }
+      relay.permissionRequest = undefined;
+    }
+    if (this.isApprovalRelayActive(relay)) {
+      relay.pendingDecision = decision ?? "deny";
+      await this.retryApprovalRelayDecision(relay);
     }
   }
 
   private async retryApprovalRelayDecision(relay: AcpPendingApprovalRelay): Promise<void> {
+    if (relay.resolving) {
+      await relay.resolving;
+    }
     const decision = relay.pendingDecision;
-    // Prompt cleanup revokes relay ownership. A detached stored decision must
-    // never race its cleanup denial at the Gateway authorization boundary.
-    if (!decision || !this.isApprovalRelayActive(relay)) {
+    const revoked = !this.isApprovalRelayActive(relay);
+    if (
+      !decision ||
+      relay.resolving ||
+      this.approvalRelays.get(relay.approvalId) !== relay ||
+      (revoked && decision !== "deny")
+    ) {
       return;
     }
-    const resolved = await this.resolveGatewayApproval(relay.approvalId, decision);
-    if (!resolved || !this.isApprovalRelayActive(relay)) {
-      return;
+    relay.resolving = this.resolveGatewayApproval(relay.approvalId, decision);
+    const resolved = await relay.resolving;
+    relay.resolving = undefined;
+    if (resolved) {
+      this.completeApprovalRelay(relay);
+    }
+  }
+
+  private completeApprovalRelay(relay: AcpPendingApprovalRelay): void {
+    if (this.approvalRelays.get(relay.approvalId) === relay && !this.isApprovalRelayActive(relay)) {
+      this.approvalRelays.delete(relay.approvalId);
     }
     relay.pendingDecision = undefined;
     relay.state = "completed";
@@ -434,19 +455,6 @@ export class AcpTranslatorAgentEvents {
   async replayApprovalDecisionsOnReconnect(): Promise<void> {
     for (const relay of this.approvalRelays.values()) {
       await this.retryApprovalRelayDecision(relay);
-    }
-  }
-
-  private async getGatewayApprovalDetails(
-    approvalId: string,
-  ): Promise<GatewayExecApprovalDetails | null> {
-    try {
-      return await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
-        id: approvalId,
-      });
-    } catch (err) {
-      this.log(`approval relay hydrate failed for ${approvalId}: ${String(err)}`);
-      return null;
     }
   }
 
@@ -462,13 +470,14 @@ export class AcpTranslatorAgentEvents {
       return true;
     } catch (err) {
       this.log(`approval relay resolve failed for ${approvalId}: ${String(err)}`);
-      return false;
+      return isApprovalStaleError(err);
     }
   }
 
   private isApprovalRelayActive(relay: AcpPendingApprovalRelay): boolean {
     return (
       this.approvalRelays.get(relay.approvalId) === relay &&
+      !relay.revoked &&
       relay.state === "active" &&
       this.pendingPrompts.get(relay.sessionId)?.idempotencyKey === relay.runId
     );

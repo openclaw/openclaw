@@ -1,6 +1,8 @@
+import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { GatewayClientRequestError } from "../gateway/client.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { AcpGatewayAgent } from "./translator.js";
 import { createPromptScenario, expectSingleCall } from "./translator.scenario.test-support.js";
@@ -45,6 +47,7 @@ function tool(runId: string, toolCallId: string, name = "exec", command?: string
 async function createHarness(
   params: {
     sessions?: string[];
+    lookup?: Promise<unknown>;
     allowedDecisions?: string[];
     requestPermission?: Mock;
     resolveApproval?: (params?: Record<string, unknown>) => unknown;
@@ -60,6 +63,9 @@ async function createHarness(
     send: (sendParams) => ({ status: "started", runId: sendParams?.idempotencyKey }),
     request: (method, requestParams) => {
       if (method === "exec.approval.get") {
+        if (params.lookup) {
+          return params.lookup;
+        }
         return {
           commandText: "echo hydrated",
           allowedDecisions: params.allowedDecisions ?? ["allow-once", "allow-always", "deny"],
@@ -100,26 +106,15 @@ async function createHarness(
   };
 }
 
-function disconnectedResolution(repeat = false) {
-  const resolve = vi.fn().mockRejectedValueOnce(new Error("gateway not connected"));
-  return repeat ? resolve.mockResolvedValue({}) : resolve.mockResolvedValueOnce({});
+function disconnectedResolution() {
+  return vi.fn().mockRejectedValueOnce(new Error("gateway not connected")).mockResolvedValue({});
 }
 
 function approvalRelay(agent: AcpGatewayAgent, approvalId: string) {
   const internal = agent as unknown as {
     approvalRelays: Map<string, { pendingDecision?: unknown }>;
-    promptStream: {
-      agentEvents: { retryApprovalRelayDecision: (relay: unknown) => Promise<void> };
-    };
   };
-  const relay = internal.approvalRelays.get(approvalId);
-  return {
-    decision: relay?.pendingDecision,
-    retry: () =>
-      internal.promptStream.agentEvents.retryApprovalRelayDecision(
-        expectDefined(relay, "active approval relay"),
-      ),
-  };
+  return internal.approvalRelays.get(approvalId);
 }
 
 it.each([
@@ -235,7 +230,7 @@ it.each(["duplicate event", "gateway reconnect"])(
     }
     permission.resolve({ outcome: { outcome: "selected", optionId: "allow-once" } });
     await vi.waitFor(() =>
-      expect(approvalRelay(h.agent, "approval-retry").decision).toBe("allow-once"),
+      expect(approvalRelay(h.agent, "approval-retry")?.pendingDecision).toBe("allow-once"),
     );
     expect(resolveApproval).toHaveBeenCalledTimes(1);
     if (trigger === "gateway reconnect") {
@@ -247,31 +242,129 @@ it.each(["duplicate event", "gateway reconnect"])(
   },
 );
 
-it("does not retry a stored decision after prompt cleanup revokes its relay", async () => {
-  const resolveApproval = disconnectedResolution(true);
+it("replaces an undelivered allow with only a denial after cancellation", async () => {
+  const resolveApproval = disconnectedResolution().mockRejectedValueOnce(
+    new Error("gateway not connected"),
+  );
   const h = await createHarness({ resolveApproval });
   const approvalId = "approval-revoked";
   await h.send(approval(h.runId, approvalId));
-  await vi.waitFor(() => expect(approvalRelay(h.agent, approvalId).decision).toBe("allow-once"));
-  const { retry } = approvalRelay(h.agent, approvalId);
+  await vi.waitFor(() =>
+    expect(approvalRelay(h.agent, approvalId)?.pendingDecision).toBe("allow-once"),
+  );
+  h.agent.handleGatewayDisconnect("1006: connection lost");
   await h.cleanup();
-  await retry();
+  expect(approvalRelay(h.agent, approvalId)?.pendingDecision).toBe("deny");
+  h.agent.handleGatewayReconnect();
+  await setImmediate();
   expect(resolveApproval.mock.calls).toEqual([
     [{ id: approvalId, decision: "allow-once" }],
     [{ id: approvalId, decision: "deny" }],
+    [{ id: approvalId, decision: "deny" }],
+  ]);
+  expect(approvalRelay(h.agent, approvalId)).toBeUndefined();
+});
+
+it("denies once when approval details arrive after cancellation", async () => {
+  const lookup = createDeferredCore<unknown>();
+  const h = await createHarness({ lookup: lookup.promise });
+  await h.send(approval(h.runId));
+  await h.cleanup();
+  lookup.resolve({ host: "gateway" });
+  await setImmediate();
+  expect(h.requestPermission).not.toHaveBeenCalled();
+  expect(h.resolutions()).toEqual([
+    ["exec.approval.resolve", { id: "approval-1", decision: "deny" }],
   ]);
 });
 
-it("does not allow execution when the prompt is cancelled during client permission UI", async () => {
+it("cancels the editor request and denies once despite a late permission response", async () => {
   const permission = createDeferredCore<unknown>();
   const h = await createHarness({ requestPermission: vi.fn(() => permission.promise) });
+  const requests = vi.spyOn(h.connection, "request");
   await h.send(approval(h.runId));
   await vi.waitFor(() => expect(h.requestPermission).toHaveBeenCalledTimes(1));
   await h.cleanup();
+  const cancelled = requests.mock.calls[0]?.[2]?.cancellationSignal?.aborted;
   permission.resolve({ outcome: { outcome: "selected", optionId: "allow-once" } });
-  await vi.waitFor(() => {
-    const decisions = h.resolutions().map(([, params]) => params?.decision);
-    expect(decisions).toContain("deny");
-    expect(decisions).not.toContain("allow-once");
+  await setImmediate();
+  expect(h.resolutions()).toEqual([
+    ["exec.approval.resolve", { id: "approval-1", decision: "deny" }],
+  ]);
+  expect(cancelled).toBe(true);
+});
+
+it.each(["delivered", "expired", "already resolved"])(
+  "retries an offline cancellation without a run ID and drops it once %s",
+  async (outcome) => {
+    const permission = createDeferredCore<unknown>();
+    const resolveApproval = vi.fn().mockRejectedValueOnce(new Error("gateway not connected"));
+    if (outcome !== "delivered") {
+      resolveApproval.mockRejectedValueOnce(
+        new GatewayClientRequestError({
+          code: "INVALID_REQUEST",
+          message: "approval unavailable",
+          details: {
+            reason: outcome === "expired" ? "APPROVAL_NOT_FOUND" : "APPROVAL_ALREADY_RESOLVED",
+          },
+        }),
+      );
+    }
+    const h = await createHarness({
+      requestPermission: vi.fn(() => permission.promise),
+      resolveApproval,
+    });
+    await h.send(rawApproval("offline"));
+    await vi.waitFor(() => expect(h.requestPermission).toHaveBeenCalledTimes(1));
+    h.agent.handleGatewayDisconnect("1006: connection lost");
+    await h.cleanup();
+    h.agent.handleGatewayReconnect();
+    await setImmediate();
+    await h.expectResolution("offline", "deny", 2);
+    expect(approvalRelay(h.agent, "offline")).toBeUndefined();
+    permission.resolve({ outcome: { outcome: "selected", optionId: "allow-once" } });
+    await setImmediate();
+    h.agent.handleGatewayReconnect();
+    await setImmediate();
+    expect(resolveApproval).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("keeps a cancelled approval away from a replacement prompt during recovery", async () => {
+  const permission = createDeferredCore<unknown>();
+  const retry = createDeferredCore<unknown>();
+  const resolveApproval = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("gateway not connected"))
+    .mockReturnValue(retry.promise);
+  const h = await createHarness({
+    requestPermission: vi.fn(() => permission.promise),
+    resolveApproval,
   });
+  const event = rawApproval("old");
+  await h.send(event);
+  await vi.waitFor(() => expect(h.requestPermission).toHaveBeenCalledTimes(1));
+  h.agent.handleGatewayDisconnect("1006: connection lost");
+  await h.cleanup();
+  permission.resolve({ outcome: { outcome: "selected", optionId: "allow-once" } });
+  await setImmediate();
+  h.agent.handleGatewayReconnect();
+  const next = await h.active();
+  await h.send(event);
+  retry.resolve({});
+  await setImmediate();
+  await h.finish(next, { message: { role: "assistant", content: [] } });
+  await h.expectResolution("old", "deny", 2);
+});
+
+it("does not race a cancellation denial against a decision already accepted", async () => {
+  const ack = createDeferredCore<unknown>();
+  const h = await createHarness({ resolveApproval: () => ack.promise });
+  await h.send(approval(h.runId));
+  await h.expectResolution("approval-1");
+  await h.cleanup();
+  ack.resolve({});
+  await setImmediate();
+  await h.expectResolution("approval-1");
+  expect(approvalRelay(h.agent, "approval-1")).toBeUndefined();
 });
