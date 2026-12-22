@@ -67,10 +67,8 @@ const loadTelegramMessageContextRuntime = createLazyRuntimeModule(
 type TelegramMessageContextPayload = Awaited<ReturnType<typeof buildTelegramInboundContextPayload>>;
 type TelegramStatusReactionController = Omit<StatusReactionController, "clear">;
 
-export type TelegramMessageContext = {
+export type TelegramMessageContext = TelegramMessageContextPayload & {
   cfg: BuildTelegramMessageContextParams["cfg"];
-  ctxPayload: TelegramMessageContextPayload["ctxPayload"];
-  turn: TelegramMessageContextPayload["turn"];
   primaryCtx: BuildTelegramMessageContextParams["primaryCtx"];
   msg: BuildTelegramMessageContextParams["primaryCtx"]["message"];
   chatId: BuildTelegramMessageContextParams["primaryCtx"]["message"]["chat"]["id"];
@@ -88,7 +86,6 @@ export type TelegramMessageContext = {
   historyKey?: string;
   historyLimit: BuildTelegramMessageContextParams["historyLimit"];
   route: Awaited<ReturnType<typeof resolveTelegramConversationRoute>>["route"];
-  skillFilter: TelegramMessageContextPayload["skillFilter"];
   sendTyping: () => Promise<void>;
   sendRecordVoice: () => Promise<void>;
   sendChatActionHandler: BuildTelegramMessageContextParams["sendChatActionHandler"];
@@ -423,7 +420,7 @@ export const buildTelegramMessageContext = async ({
     isGroup && requireMention && bodyResult.effectiveWasMentioned && !bodyResult.commandSource
       ? await resolveSenderMedia?.()
       : undefined;
-  const { ctxPayload, skillFilter, turn } = await buildTelegramInboundContextPayload({
+  const payload = await buildTelegramInboundContextPayload({
     ...inboundContext,
     ...(senderMedia ? { allMedia: [...allMedia, ...senderMedia.media] } : {}),
     conversationAvatar: resolveDirectAvatar?.(primaryCtx, cfg),
@@ -447,6 +444,7 @@ export const buildTelegramMessageContext = async ({
     topicName,
     sessionRuntime,
   });
+  const { ctxPayload } = payload;
   if (options?.cancelledQueuedCount) {
     ctxPayload.CommandCancelledQueuedCount = options.cancelledQueuedCount;
   }
@@ -561,8 +559,7 @@ export const buildTelegramMessageContext = async ({
 
   return {
     cfg,
-    ctxPayload,
-    turn,
+    ...payload,
     primaryCtx,
     msg,
     chatId,
@@ -576,7 +573,6 @@ export const buildTelegramMessageContext = async ({
     historyKey: bodyResult.historyKey ?? "",
     historyLimit,
     route,
-    skillFilter,
     sendTyping,
     sendRecordVoice,
     sendChatActionHandler,

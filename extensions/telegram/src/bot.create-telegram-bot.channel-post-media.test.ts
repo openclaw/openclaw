@@ -201,14 +201,9 @@ const commandEntities = (text: string, offset = 0) => [
 
 function expectTelegramDownloadWarning(messageId: number, warning?: string, chatId = 1234) {
   expect(sendMessageSpy).toHaveBeenCalledWith(
-    chatId,
+    String(chatId),
     warning ?? "⚠️ Failed to download media. Please try again.",
-    expect.objectContaining({
-      reply_parameters: expect.objectContaining({
-        message_id: messageId,
-        allow_sending_without_reply: true,
-      }),
-    }),
+    expect.objectContaining({ reply_to_message_id: messageId, allow_sending_without_reply: true }),
   );
 }
 

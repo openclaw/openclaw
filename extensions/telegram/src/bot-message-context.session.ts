@@ -47,6 +47,14 @@ import { TELEGRAM_REPLY_CHAIN_MAX_DEPTH } from "./message-cache.js";
 import { resolveTelegramPromptMediaPath } from "./prompt-media-path.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 
+const ALBUM_MEDIA_NOUNS: Record<TelegramMediaRef["kind"], string> = {
+  image: "images",
+  video: "videos",
+  audio: "audio",
+  document: "files",
+  sticker: "stickers",
+};
+
 type TelegramInboundContextPayload = BuiltChannelInboundEventContext & {
   From: string;
   To: string;
@@ -137,6 +145,7 @@ export async function buildTelegramInboundContextPayload(
   params: BuildTelegramInboundContextPayloadParams,
 ): Promise<{
   ctxPayload: TelegramInboundContextPayload;
+  mediaDownloadNotice?: string;
   skillFilter: string[] | undefined;
   turn: {
     storePath: string;
@@ -351,6 +360,21 @@ export async function buildTelegramInboundContextPayload(
       : unavailableMedia[0]?.reason === "oversize"
         ? `file exceeds ${unavailableMedia[0].limit} limit`
         : "download failed";
+  const failed = unavailableMedia.length;
+  const first = unavailableMedia[0];
+  let mediaDownloadNotice: string | undefined;
+  if (first && allMedia.length > 1) {
+    const kind = allMedia[0]?.kind;
+    const noun =
+      kind && allMedia.every((media) => media.kind === kind)
+        ? ALBUM_MEDIA_NOUNS[kind]
+        : "attachments";
+    mediaDownloadNotice = `⚠️ Received ${allMedia.length - failed} of ${allMedia.length} ${noun} — ${failed} could not be fetched and ${failed === 1 ? "was" : "were"} skipped.`;
+  } else if (first?.reason === "download-failed") {
+    mediaDownloadNotice = "⚠️ Failed to download media. Please try again.";
+  } else if (first?.detail) {
+    mediaDownloadNotice = `⚠️ ${first.detail}`;
+  }
   const appendMediaUnavailableNotice = (text: string) =>
     unavailableMedia.length > 0
       ? formatInboundMediaUnavailableText({
@@ -726,6 +750,7 @@ export async function buildTelegramInboundContextPayload(
 
   return {
     ctxPayload,
+    mediaDownloadNotice,
     skillFilter,
     turn: {
       storePath,
