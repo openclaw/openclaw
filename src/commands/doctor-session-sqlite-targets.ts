@@ -113,6 +113,13 @@ export function createMigrationTargetInput(
   };
 }
 
+// Explicit selectors allow ASCII case folding, but never rewriting or truncation.
+function doctorAgentSelector(trimmed: string): string | undefined {
+  const selector = trimmed.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const result = normalizeAgentIdStrict(selector);
+  return result.ok && result.value === selector ? result.value : undefined;
+}
+
 // Direct store migrations are scoped by path; broader agent discovery needs runtime config.
 export function resolveStrictDoctorSessionSqliteAgentId(
   agent: string | undefined,
@@ -126,13 +133,13 @@ export function resolveStrictDoctorSessionSqliteAgentId(
       "--session-sqlite-agent must not be empty. Supply an agent ID or omit --session-sqlite-agent.",
     );
   }
-  const normalized = normalizeAgentIdStrict(trimmed);
-  if (!normalized.ok) {
+  const normalized = doctorAgentSelector(trimmed);
+  if (!normalized) {
     throw new Error(
       `Unknown agent id "${trimmed}". Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
     );
   }
-  return normalized.value;
+  return normalized;
 }
 
 export function resolveDoctorSessionSqliteConfig(
@@ -147,10 +154,8 @@ export function resolveDoctorSessionSqliteConfig(
   if (options.agent === undefined) {
     return { agents: { entries: { [LEGACY_IMPLICIT_AGENT_ID]: {} } } };
   }
-  const normalized = normalizeAgentIdStrict(options.agent.trim());
-  return normalized.ok
-    ? { agents: { entries: { [normalized.value]: {} } } }
-    : { agents: { entries: {} } };
+  const normalized = doctorAgentSelector(options.agent.trim());
+  return normalized ? { agents: { entries: { [normalized]: {} } } } : { agents: { entries: {} } };
 }
 
 export function resolveDoctorSessionSqliteMaintenancePaths(

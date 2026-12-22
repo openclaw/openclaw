@@ -38,7 +38,14 @@ describe("doctor session sqlite explicit store owner", () => {
         resolveDoctorSessionSqliteTargets({ mode, agent: "main", cfg, env }).targets,
       ).toHaveLength(1);
 
-      for (const invalidAgent of ["客服", "---", "🚀"] as const) {
+      for (const invalidAgent of [
+        "客服",
+        "ma in",
+        "K",
+        "---",
+        "🚀",
+        `_${"a".repeat(62)}-b`,
+      ] as const) {
         expect(() =>
           resolveDoctorSessionSqliteTargets({ mode, agent: invalidAgent, cfg, env }),
         ).toThrow(`Unknown agent id "${invalidAgent}"`);
@@ -57,7 +64,7 @@ describe("doctor session sqlite explicit store owner", () => {
   it("does not synthesize a main entry when --store is paired with an empty or unrepresentable --agent", () => {
     const root = tempDirs.make("openclaw-doctor-store-invalid-");
     const store = path.join(root, "sessions.json");
-    for (const badAgent of ["", "   ", "客服"] as const) {
+    for (const badAgent of ["", "   ", "客服", "ma in", "K", `_${"a".repeat(62)}-b`] as const) {
       const cfg = resolveDoctorSessionSqliteConfig({
         mode: "import",
         store,
@@ -108,12 +115,8 @@ describe("doctor session sqlite explicit store owner", () => {
     };
     const env = { ...process.env, OPENCLAW_STATE_DIR: root };
 
-    const report = resolveDoctorSessionSqliteTargets({
-      mode: "inspect",
-      agent: rawAgent,
-      cfg,
-      env,
-    });
-    expect(report.targets).toEqual([]);
+    expect(() =>
+      resolveDoctorSessionSqliteTargets({ mode: "inspect", agent: rawAgent, cfg, env }),
+    ).toThrow(`Unknown agent id "${rawAgent}"`);
   });
 });
