@@ -48,6 +48,7 @@ import {
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
+import { validateSandboxBindsBeforeRestart } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 export { allocateSandboxContainer, buildSandboxCreateArgs } from "./container-allocation.js";
@@ -463,6 +464,10 @@ async function ensureSandboxContainerLifecycle<T>(
     }
     params.assertCurrent?.();
     if (!running) {
+      validateSandboxBindsBeforeRestart(containerName, {
+        ...params.cfg.docker,
+        allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
+      });
       phases.mark("attempt.setup.sandbox.backend.container_start");
       await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
     }

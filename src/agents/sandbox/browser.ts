@@ -60,7 +60,10 @@ import { readBrowserRegistry, updateBrowserRegistry } from "./registry.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import { isToolAllowed } from "./tool-policy.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
-import { validateNetworkMode } from "./validate-sandbox-security.js";
+import {
+  validateNetworkMode,
+  validateSandboxBindsBeforeRestart,
+} from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 const HOT_BROWSER_WINDOW_MS = 5 * 60 * 1000;
@@ -438,7 +441,14 @@ async function ensureSandboxBrowserContainer(
       await execDocker(args, commandGuard);
     });
   }
+  const bindCheck = {
+    ...browserDockerCfg,
+    allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
+  };
   if (!hasContainer || !running) {
+    if (hasContainer) {
+      validateSandboxBindsBeforeRestart(containerName, bindCheck);
+    }
     params.assertCurrent?.();
     await execDocker(["start", containerName], commandGuard);
   }
@@ -502,6 +512,7 @@ async function ensureSandboxBrowserContainer(
         const currentState = await dockerContainerState(containerName);
         params.assertCurrent?.();
         if (currentState.exists && !currentState.running) {
+          validateSandboxBindsBeforeRestart(containerName, bindCheck);
           params.assertCurrent?.();
           await execDocker(["start", containerName], commandGuard);
         }

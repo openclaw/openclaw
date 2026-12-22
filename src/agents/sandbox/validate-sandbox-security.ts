@@ -18,6 +18,7 @@ import {
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
 import { getBlockedNetworkModeReason } from "./network-mode.js";
+import type { SandboxDockerConfig } from "./types.js";
 
 // Targeted denylist: host paths that should never be exposed inside sandbox containers.
 const BLOCKED_HOST_PATHS = [
@@ -307,6 +308,26 @@ function validateBindMounts(
         }
       }
     }
+  }
+}
+
+// Engines resolve bind sources again on every start, so restarting a retained container
+// repeats the bind check that creating it ran.
+export function validateSandboxBindsBeforeRestart(
+  containerName: string,
+  cfg: SandboxDockerConfig & { allowedSourceRoots: string[] },
+): void {
+  try {
+    validateBindMounts(cfg.binds, {
+      allowedSourceRoots: cfg.allowedSourceRoots,
+      allowSourcesOutsideAllowedRoots: cfg.dangerouslyAllowExternalBindSources === true,
+      allowReservedContainerTargets: cfg.dangerouslyAllowReservedContainerTargets === true,
+    });
+  } catch (error) {
+    throw new Error(
+      `Sandbox container "${containerName}" was not restarted. ${error instanceof Error ? error.message : String(error)} ` +
+        "If a link now sits at that bind source path, put the original directory back at that path and retry.",
+    );
   }
 }
 
