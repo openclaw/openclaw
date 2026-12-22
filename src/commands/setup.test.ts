@@ -73,6 +73,24 @@ afterEach(() => {
 });
 
 describe("setupCommand", () => {
+  it("keeps the working config when workspace creation fails", async () => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const prior = { workspace: path.join(home, "working") };
+      const original = await writeConfig({ agents: { defaults: prior, entries: { main: prior } } });
+      const workspace = path.join(home, "denied");
+      const mkdir = fs.mkdir;
+      vi.spyOn(fs, "mkdir").mockImplementation(async (dir, options) => {
+        if (dir === workspace) {
+          throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+        }
+        return mkdir(dir, options);
+      });
+
+      await expect(setupCommand({ workspace }, runtime)).rejects.toMatchObject({ code: "EACCES" });
+      expect(await readConfig()).toBe(original);
+    });
+  });
+
   it.each([
     { json: false, skipBootstrap: false },
     { json: true, skipBootstrap: false },
