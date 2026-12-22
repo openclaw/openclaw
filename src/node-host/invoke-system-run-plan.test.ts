@@ -554,18 +554,34 @@ describe("hardenApprovedExecutionPaths", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32").each(["! node ./job.js", "! ./link/../job.sh"])(
-    "refuses a hidden mutable file in %s",
-    async (command) => {
-      const cwd = createFixtureDir("openclaw-hidden-file-");
-      fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
-      fs.symlinkSync("sub/dir", path.join(cwd, "link"));
-      fs.writeFileSync(path.join(cwd, "sub", "job.sh"), "# inert", { mode: 0o755 });
-      fs.writeFileSync(path.join(cwd, "job.js"), "");
-      expect(await shellPlan(command, cwd)).toEqual(DENIED_RUNTIME_APPROVAL);
-      requireSuccess(await shellPlan(`echo '${command}'`, cwd));
+  it.skipIf(process.platform === "win32").each(["--help", "--version"])(
+    "preserves a standalone env %s request",
+    async (option) => {
+      const command = ["/usr/bin/env", option];
+      const prepared = await buildSystemRunApprovalPlan({ command });
+      requireSuccess(prepared);
+      expect(prepared.plan.argv).toEqual(command);
     },
   );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      "! node ./job.js",
+      "! ./link/../job.sh",
+      "! node --trace-warnings ./job.js ./data.json",
+      "! . ./sub/job.sh",
+      "! ./sub/jo?.sh",
+    ])("refuses a hidden mutable file in %s", async (command) => {
+    const cwd = createFixtureDir("openclaw-hidden-file-");
+    fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+    fs.symlinkSync("sub/dir", path.join(cwd, "link"));
+    fs.writeFileSync(path.join(cwd, "sub", "job.sh"), "# inert", { mode: 0o755 });
+    fs.writeFileSync(path.join(cwd, "job.js"), "");
+    fs.writeFileSync(path.join(cwd, "data.json"), "{}");
+    expect(await shellPlan(command, cwd)).toEqual(DENIED_RUNTIME_APPROVAL);
+    requireSuccess(await shellPlan(`echo '${command}'`, cwd));
+  });
 
   it.skipIf(process.platform === "win32")(
     "rejects an unbound shell script behind a builtin or nested command",

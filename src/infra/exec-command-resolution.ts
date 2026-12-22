@@ -68,13 +68,15 @@ export async function resolveExecutableRealPath(
 }
 
 async function buildExecutableResolution(
-  rawExecutable: string,
+  token: string,
   params: {
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     useCache?: boolean;
+    literalArgv?: boolean;
   },
 ): Promise<ExecutableResolution> {
+  const rawExecutable = params.literalArgv && /^~[\\/]/u.test(token) ? `./${token}` : token;
   const resolvedPath = await resolveExecutableCandidatePath(rawExecutable, params);
   const resolvedRealPath = await resolveExecutableRealPath(resolvedPath);
   const executableName = resolvedPath ? path.basename(resolvedPath) : rawExecutable;
@@ -97,7 +99,7 @@ export async function resolveCommandResolutionFromArgv(
   cwd?: string,
   env?: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
-  options?: { useCache?: boolean },
+  options?: { useCache?: boolean; literalArgv?: boolean },
 ): Promise<CommandResolution | null> {
   const plan = resolveExecWrapperTrustPlan(argv, undefined, platform);
   const effectiveArgv = plan.argv;
@@ -108,6 +110,7 @@ export async function resolveCommandResolutionFromArgv(
   const resolutionOptions = {
     cwd,
     env,
+    literalArgv: options?.literalArgv,
     useCache:
       plan.shellInlineCommand === null && isPosixScriptShell(rawExecutable)
         ? false
@@ -134,8 +137,7 @@ export async function resolveExternalLauncher(
   params: { cwd?: string; env?: NodeJS.ProcessEnv; shellCommand: boolean },
 ): Promise<ShellLauncher> {
   const rawExecutable = argv[0] ?? "";
-  const homePrefix = /^~[\\/]/u.test(rawExecutable);
-  if (homePrefix && params.shellCommand) {
+  if (params.shellCommand && /^~[\\/]/u.test(rawExecutable)) {
     return {
       kind: "executable",
       rawExecutable,
@@ -143,14 +145,11 @@ export async function resolveExternalLauncher(
       argv,
     };
   }
-  const execution = await buildExecutableResolution(
-    homePrefix ? `./${rawExecutable}` : rawExecutable,
-    {
-      cwd: params.cwd,
-      env: params.env,
-      useCache: false,
-    },
-  );
+  const execution = await buildExecutableResolution(rawExecutable, {
+    ...params,
+    useCache: false,
+    literalArgv: true,
+  });
   return { ...execution, argv };
 }
 

@@ -456,7 +456,7 @@ async function resolveMutableFileOperandIndex(
 
 async function hasUnboundShellScript(command: string, cwd: string | undefined): Promise<boolean> {
   const parsed = await explainShellCommand(command).catch(() => null);
-  if (!parsed?.ok) {
+  if (!parsed?.ok || parsed.risks.some((risk) => risk.kind === "dynamic-executable")) {
     return true;
   }
   const parsedWrappers = new Set(
@@ -468,13 +468,7 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
     const target = resolveMutableShellStep(step.argv);
     if (!isPosixScriptShell(target.executable)) {
-      const raw = target.argv[0] ?? "";
-      if (
-        (looksLikeExplicitPathToken(raw) && (await isAmbiguousShellScriptPath(raw, cwd))) ||
-        (await resolveMutableFileOperandIndex(target.policyArgv, cwd, target)) !== null ||
-        (isMutableScriptRunner(target.executable) &&
-          (await resolveDirectScriptExecutableIndex(target, cwd)) !== null)
-      ) {
+      if (await shellStepNeedsStableBinding(target.policyArgv, cwd, target)) {
         return true;
       }
       continue;
@@ -545,18 +539,23 @@ async function shellPayloadNeedsStableBinding(
     }
     argv = plan.argv;
   }
-  if (
-    (await resolveMutableFileOperandIndex(argv, cwd)) !== null ||
-    (await requiresStableInterpreterApprovalBindingWithShellCommand({
-      argv,
-      cwd,
-      shellCommand: null,
-    }))
-  ) {
-    return true;
-  }
+  return await shellStepNeedsStableBinding(argv, cwd);
+}
+
+async function shellStepNeedsStableBinding(
+  argv: string[],
+  cwd: string | undefined,
+  unwrapped = unwrapArgvForMutableOperand(argv),
+): Promise<boolean> {
   const firstToken = readTrimmedArgToken(argv, 0);
-  if (firstToken === "." || firstToken === "source") {
+  const raw = unwrapped.argv[0] ?? "";
+  if (
+    firstToken === "." ||
+    firstToken === "source" ||
+    (looksLikeExplicitPathToken(raw) && (await isAmbiguousShellScriptPath(raw, cwd))) ||
+    (await requiresStableInterpreterBinding(argv, cwd, unwrapped)) ||
+    (await resolveMutableFileOperandIndex(argv, cwd, unwrapped)) !== null
+  ) {
     return true;
   }
   if (!(await resolvesToExistingFile(firstToken, cwd))) {
@@ -572,29 +571,21 @@ async function shellPayloadNeedsStableBinding(
   return await isLikelyScriptLikePath(resolvedPath);
 }
 
-async function requiresStableInterpreterApprovalBindingWithShellCommand(params: {
-  argv: string[];
-  shellCommand: string | null;
-  cwd: string | undefined;
-}): Promise<boolean> {
-  const unwrapped = unwrapArgvForMutableOperand(params.argv);
-  if (unwrapped.opaqueMultiplexerSeen) {
-    return true;
-  }
-  if (params.shellCommand !== null) {
-    return await shellPayloadNeedsStableBinding(
-      params.shellCommand,
-      params.cwd,
-      normalizeExecutableToken(unwrapped.argv[0] ?? ""),
-    );
-  }
-  if (await pnpmDlxInvocationNeedsFailClosedBinding(params.argv, params.cwd)) {
+async function requiresStableInterpreterBinding(
+  argv: string[],
+  cwd: string | undefined,
+  unwrapped: ReturnType<typeof unwrapArgvForMutableOperand>,
+): Promise<boolean> {
+  if (
+    unwrapped.opaqueMultiplexerSeen ||
+    (await pnpmDlxInvocationNeedsFailClosedBinding(argv, cwd))
+  ) {
     return true;
   }
   const directExecutable = readTrimmedArgToken(unwrapped.argv, 0);
   if (
     looksLikeExplicitPathToken(directExecutable) &&
-    !(await resolvesToExistingFile(directExecutable, params.cwd))
+    !(await resolvesToExistingFile(directExecutable, cwd))
   ) {
     return true;
   }
@@ -678,7 +669,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   if (unwrapped.uncertainCwd) {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options",
+      message:
+        "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.",
     };
   }
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
@@ -720,13 +712,12 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   }
   const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
   if (argvIndex === null) {
-    if (
-      await requiresStableInterpreterApprovalBindingWithShellCommand({
-        argv: params.argv,
-        shellCommand: params.shellCommand,
-        cwd: params.cwd,
-      })
-    ) {
+    const unbound =
+      params.shellCommand === null
+        ? await requiresStableInterpreterBinding(params.argv, params.cwd, unwrapped)
+        : unwrapped.opaqueMultiplexerSeen ||
+          (await shellPayloadNeedsStableBinding(params.shellCommand, params.cwd, executable));
+    if (unbound) {
       return {
         ok: false,
         reason: "unsupported-command-shape",

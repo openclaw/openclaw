@@ -126,7 +126,15 @@ export async function hardenApprovedExecutionPaths(params: {
         "SYSTEM_RUN_DENIED: the executable path is ambiguous. Retry with the intended absolute executable path and an explicit working directory.",
     };
   }
-  const resolution = await resolveCommandResolutionFromArgv(params.argv, hardened.cwd);
+  const resolution = await resolveCommandResolutionFromArgv(
+    params.argv,
+    hardened.cwd,
+    undefined,
+    process.platform,
+    {
+      literalArgv: true,
+    },
+  );
   if (
     params.argv.length === 0 ||
     params.shellCommand !== null ||

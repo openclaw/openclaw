@@ -187,7 +187,10 @@ export function inspectEnvInvocation(
   argv: string[],
   depth = 0,
 ): { prelude: ParsedEnvInvocationPrelude | null; uncertainCwd: boolean } {
-  if (normalizeExecutableToken(argv[0] ?? "") !== "env") {
+  if (
+    normalizeExecutableToken(argv[0] ?? "") !== "env" ||
+    (argv.length === 2 && (argv[1] === "--help" || argv[1] === "--version"))
+  ) {
     return { prelude: null, uncertainCwd: false };
   }
   if (depth > MAX_ENV_SPLIT_PAYLOAD_DEPTH) {

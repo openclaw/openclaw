@@ -818,6 +818,9 @@ describe("mutable file operand binding", () => {
       const startup = cannotBind + "shell startup files";
       const environment = cannotBind + "shell startup environment";
       const runtime = cannotBind + "runtime code-loading or cwd options";
+      const dispatch =
+        cannotBind +
+        "dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.";
       const cases: Array<[input: string | string[], message: string | null, startupEnv?: boolean]> =
         [
           [["sh", "-s", "job.sh"], startup],
@@ -846,11 +849,12 @@ describe("mutable file operand binding", () => {
           [["php", "-d", "auto_prepend_file=loader.php", "app.php"], runtime],
           [["deno", "run", "--config", "deno.json", "app.ts"], runtime],
           ["cd sub && sh script.sh", cannotBind + "commands after cwd changes"],
-          [["env", "-C", "sub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
-          [["env", "-Csub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
-          [["env", "-C", "sub", "-v", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
-          [["env", "-v", "-C", "sub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
-          [["env", "env", "-C", "sub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
+          [["env", "-C", "sub", "sh", "script.sh"], dispatch],
+          [["env", "-Csub", "sh", "script.sh"], dispatch],
+          [["env", "-C", "sub", "-v", "sh", "script.sh"], dispatch],
+          [["env", "-v", "-C", "sub", "sh", "script.sh"], dispatch],
+          [["env", "env", "-C", "sub", "sh", "script.sh"], dispatch],
+          [["env", "--unknown", "sh", "script.sh"], dispatch],
           ["sh missing.sh", "SYSTEM_RUN_DENIED: approval requires an existing script operand"],
           [
             "command-that-does-not-exist",

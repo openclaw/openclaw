@@ -1164,12 +1164,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([".", "~/bin"])(
-    "rechecks direct env launchers in %s and the script after local authorization",
-    async (prefix) => {
+  it.skipIf(process.platform === "win32").each([
+    [".", "LANG=C"],
+    ["~/bin", "LANG=C"],
+    ["~/bin", ""],
+  ])(
+    "rechecks direct env launchers in %s with %s and the script after local authorization",
+    async (prefix, assignment) => {
       const cwd = fixtureDir("env-identity-");
-      const targets = [`${prefix}/nice`, `${prefix}/sh`, "./job.sh"];
-      const command = ["/usr/bin/env", "LANG=C", ...targets];
+      const targets = [...(assignment ? [`${prefix}/nice`] : []), `${prefix}/sh`, "./job.sh"];
+      const command = ["/usr/bin/env", ...(assignment ? [assignment] : []), ...targets];
       fs.mkdirSync(path.join(cwd, prefix), { recursive: true });
       const homeBin = path.join(sharedOpenClawHome, "bin");
       fs.mkdirSync(homeBin, { recursive: true });
@@ -1249,6 +1253,25 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expectOk(result.sendInvokeResult);
         expect(result.runCommand).toHaveBeenCalledTimes(1);
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not drop a blank env utility or script argument to match a shorter grant",
+    async () => {
+      const cwd = fixtureDir("blank-utility-");
+      const pattern = executable(cwd, "job.sh");
+      const argPattern = commandResolution.buildCwdBoundHashedArgPattern([pattern, "report"], cwd);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
+      );
+      const invoke = (args: string[]) =>
+        runLocal({ security: "allowlist", ask: "off", cwd, command: ["/usr/bin/env", ...args] });
+      for (const blank of ["", " "]) {
+        const denied = await invoke([blank, "/bin/sh", "./job.sh", "", "report"]);
+        expect(denied.runCommand).not.toHaveBeenCalled();
+      }
+      expectOk((await invoke(["/bin/sh", "./job.sh", "report"])).sendInvokeResult);
     },
   );
 
