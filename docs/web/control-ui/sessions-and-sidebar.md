@@ -101,14 +101,13 @@ above the composer. You cannot send messages until the move succeeds.
 
 ## New session names
 
-OpenClaw names a session from your first message, in the language you wrote it in. To
-do this, it sends up to 1,000 characters to the agent's
-[utility model](/gateway/config-agents/models) while you type. It sends no attachments.
-Incognito sessions and slash commands are not named this way.
+While you type, the [utility model](/gateway/config-agents/models) can suggest a title
+in your language from up to 1,000 characters, without attachments. Incognito and
+slash commands skip draft naming.
 
-If naming fails, you see a shortened first message or "New session", and the next
-message tries again. A saved title does not change by itself. To change it, use
-**Rename**.
+For [brief openings](/concepts/session#how-messages-are-routed), the sidebar shows
+your message until the first reply helps name the chat. If naming fails, the next
+message retries. Saved titles change only with **Rename**.
 
 New worktree branches use the session title, or a two-word random name. Names you enter
 yourself are kept.
@@ -176,13 +175,14 @@ the owner choice.
 - **System sessions** shows internal GitHub publication records.
 - The filter button shows a dot when **Status** is not Active.
 
-**Zones.** With **Custom groups**, the list has **Pinned**, custom groups (the
-session `category`), **Other** (ungrouped chats), **Groups** (group and room
-conversations), and **Coding** (worktree or exec-node sessions, which show a
-`repo · branch` line and the node host, ACP harness sessions, and external CLI
-catalogs). Coding starts collapsed. **Project** buckets by repository or workspace
-checkout, **Person** by owner, and **None** shows one flat list. The main session is
-under Home.
+**Zones.** With **Custom groups**, unassigned chats, including coding chats,
+appear in **Other**. Pins, custom groups, group conversations and CLI catalogs
+stay separate. **Project** groups by checkout, **Person** by owner, and **None**
+shows a flat list. **Home** opens the main session.
+
+In **Other**, even without its heading, **Show more** flags hidden activity and
+attention while connected. Saved **Coding** chats remain accessible offline
+after upgrading. Reconnect for more.
 
 **Custom groups.** The **+** in a group header starts a session in that group. The group
 menu offers **New session defaults** (working directory and Local or Worktree),

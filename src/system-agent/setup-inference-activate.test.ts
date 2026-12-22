@@ -828,6 +828,25 @@ describe("setup activation credentials and configuration", () => {
     expect(readAuthStore(setup.agentDir).profiles[originalProfileId]).toEqual(originalCredential);
   });
 
+  it("retries a key saved by onboarding without reloading an already enabled provider", async () => {
+    const setup = await fixture({ authMethod: "api_key" });
+    await saveProfile(setup, "openai:pending", setup.config, {
+      ...credential,
+      setup: {
+        replacement: false,
+        modelRef,
+        pluginId: "openai",
+        authChoice: "fixture-login",
+        configJson: JSON.stringify({ plugins: { entries: { openai: { enabled: true } } } }),
+      },
+    });
+
+    expect(await setup.activate("saved-auth:openai%3Apending")).toMatchObject({ ok: true });
+    const { sourceConfig } = await readSnapshot();
+    expect(sourceConfig.plugins).toEqual(setup.config.plugins);
+    expect(primaryModel(sourceConfig.agents?.defaults?.model)).toBe(modelRef + "@openai:pending");
+  });
+
   it("discovers persisted API keys without cached candidates or login", async () => {
     const setup = await fixture({ authMethod: "api_key" });
     await saveProfile(setup, "openai:fixture");

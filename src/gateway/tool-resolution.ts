@@ -22,6 +22,7 @@ import {
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
+import { bindHostSkillCatalog } from "../agents/harness/host-skills.js";
 import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import {
@@ -49,6 +50,7 @@ import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
 } from "../agents/tool-policy-pipeline.js";
+import { explicitlyGrantsSkillRead } from "../agents/tool-policy-shared.js";
 import {
   collectExplicitAllowlist,
   collectExplicitDenylist,
@@ -388,6 +390,16 @@ export async function resolveGatewayScopedTools(
       },
       sessionAgentId,
     ),
+    installedSkills:
+      (!sandboxed || sandbox) && explicitlyGrantsSkillRead(params)
+        ? bindHostSkillCatalog({
+            snapshot: params.skillsSnapshot,
+            workspaceDir,
+            sandbox,
+            readable: true,
+            assertCurrent: assertInvocationCurrent,
+          })()
+        : undefined,
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
