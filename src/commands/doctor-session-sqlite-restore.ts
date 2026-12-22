@@ -163,15 +163,16 @@ async function reconcileRestorePublications(
         );
       }
       if (
-        !sourcePath &&
-        !context.manifest.completedAt &&
         target.validationBeforeArchive === "passed" &&
         isRegularFileWithoutFollowingSymlinks(target.storePath)
       ) {
         const completed = new Set(target.completedMoves.map(migrationMoveKey));
         const planned = target.plannedMoves.filter(
           (move) =>
-            completed.has(migrationMoveKey(move)) || !isUnpublishedMigrationMove(move, target),
+            (sourcePath !== undefined &&
+              canonicalMigrationFilePath(sourcePath) !== move.sourcePath) ||
+            completed.has(migrationMoveKey(move)) ||
+            !isUnpublishedMigrationMove(move, target),
         );
         if (planned.length !== target.plannedMoves.length) {
           assertDoctorSqliteMaintenancePathsNotAliased(
