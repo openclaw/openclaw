@@ -174,6 +174,12 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
     }
     throw error;
   });
+  if (workspace.workspaceNotice) {
+    params.runtimeContextFragments = [
+      ...(params.runtimeContextFragments ?? []),
+      { kind: "runtime-instruction", text: workspace.workspaceNotice },
+    ];
+  }
   phases.mark("attempt.setup.finalize");
   const { effectiveWorkspace } = workspace;
 

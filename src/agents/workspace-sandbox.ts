@@ -26,7 +26,10 @@ import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
 import { recordRegistryWorktreeActivity } from "./worktrees/registry.js";
-import { resolveSessionWorktree } from "./worktrees/session-lifecycle.js";
+import {
+  resolveSessionWorktree,
+  WORKTREE_RECREATED_NOTICE,
+} from "./worktrees/session-lifecycle.js";
 
 export type WorkspaceSandboxParams = Pick<
   EmbeddedRunAttemptParams,
@@ -46,10 +49,11 @@ export type WorkspaceSandboxParams = Pick<
   | "requireWorkspaceOnly"
   | "workspaceDir"
   | "nativePlacementSandbox"
-> & {
-  admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
-  placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
-};
+> &
+  Partial<Pick<EmbeddedRunAttemptParams, "runId" | "sessionForkRequest">> & {
+    admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
+    placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
+  };
 
 function assertSandboxCwd(requestedCwd: string | undefined, workspaceDir: string) {
   if (requestedCwd && requestedCwd !== workspaceDir) {
@@ -147,6 +151,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   const sandboxSessionKey = params.sandboxSessionKey?.trim() || sessionKey;
   let preparedWorktreePath: string | undefined;
   let sessionWorktreePath: string | undefined;
+  let workspaceNotice: string | undefined;
   let fullAccessConsentSessionId: string | undefined;
   let grant: SandboxExecutionGrant | undefined;
   let placementRequired = false;
@@ -200,7 +205,13 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         updatedAt: entry.updatedAt,
         assertCurrent,
         turn: true,
+        ...(params.sessionForkRequest
+          ? {}
+          : { restore: { signal: params.abortSignal, runId: params.runId } }),
       });
+      if (prepared?.recreated) {
+        workspaceNotice = WORKTREE_RECREATED_NOTICE;
+      }
       if (prepared) {
         await recordRegistryWorktreeActivity(
           prepared.context.environment,
@@ -305,6 +316,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
           effectiveWorkspace,
           resolvedWorkspace,
           ...(sessionWorktreePath ? { sessionWorktreePath } : {}),
+          ...(workspaceNotice ? { workspaceNotice } : {}),
           sessionPermissionRoot,
           sessionPermissionPolicy,
           sandbox,

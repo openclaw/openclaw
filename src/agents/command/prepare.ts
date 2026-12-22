@@ -63,7 +63,10 @@ import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../timeout.js";
 import { ensureAgentWorkspace } from "../workspace.js";
 import { acquireWorktreeRunLease, resolveWorktreeForPath } from "../worktrees/run-lease.js";
-import { resolveSessionWorktree } from "../worktrees/session-lifecycle.js";
+import {
+  resolveSessionWorktree,
+  WORKTREE_RECREATED_NOTICE,
+} from "../worktrees/session-lifecycle.js";
 import { loadAcpManagerRuntime } from "./runtime-loaders.js";
 import { resolveSession } from "./session.js";
 import type { AgentCommandOpts } from "./types.js";
@@ -431,9 +434,22 @@ export async function prepareAgentCommandExecution(
             updatedAt: sessionEntryRaw.updatedAt,
             assertCurrent: assertPreparationCurrent,
             turn: true,
-          }).then((prepared) =>
-            prepared ? { record: prepared.worktree, context: prepared.context } : undefined,
-          )
+            restore: {
+              signal: commandOpts.abortSignal,
+              runId: commandOpts.runId?.trim() || sessionId,
+            },
+          }).then((prepared) => {
+            if (prepared?.recreated) {
+              commandOpts = {
+                ...commandOpts,
+                runtimeContextFragments: [
+                  ...(commandOpts.runtimeContextFragments ?? []),
+                  { kind: "runtime-instruction", text: WORKTREE_RECREATED_NOTICE },
+                ],
+              };
+            }
+            return prepared ? { record: prepared.worktree, context: prepared.context } : undefined;
+          })
         : await resolveWorktreeForPath({
             sessionEntry: sessionEntryRaw,
             candidatePaths: [resolvedCwd ?? workspaceDir, workspaceDir],
@@ -529,7 +545,9 @@ export async function prepareAgentCommandExecution(
         acpResolution = await resolveAcpSession(sessionKey);
         assertAcpPreparationCurrent();
       }
-      const acpRuntimeContext = projectRuntimeContextFragments(opts.runtimeContextFragments ?? []);
+      const acpRuntimeContext = projectRuntimeContextFragments(
+        commandOpts.runtimeContextFragments ?? [],
+      );
       const body =
         !isRawModelRun && acpResolution?.kind === "ready"
           ? [

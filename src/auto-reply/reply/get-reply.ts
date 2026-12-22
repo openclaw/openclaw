@@ -882,6 +882,35 @@ async function resolveReplyFromConfig(
     }
     const modelLevels = await resolveRunModelLevels(preparedModelProfile);
 
+    let workspaceNotice: string | undefined;
+    const worktreeEntry = sessionEntryHandle?.getCurrent() ?? sessionEntry;
+    if (sessionKey && worktreeEntry.worktree) {
+      const { resolveSessionWorktree, WORKTREE_RECREATED_NOTICE } =
+        await import("../../agents/worktrees/session-lifecycle.js");
+      try {
+        const prepared = await resolveSessionWorktree({
+          binding: worktreeEntry.worktree,
+          label: worktreeEntry.label ?? worktreeEntry.displayName,
+          sessionKey,
+          createdAt: worktreeEntry.createdAt,
+          updatedAt: worktreeEntry.updatedAt,
+          assertCurrent: () => preparedReplyOpts?.abortSignal?.throwIfAborted(),
+          turn: true,
+          restore: {
+            signal: preparedReplyOpts?.abortSignal,
+            runId: preparedReplyOpts?.runId,
+            onStart: () => typing.startTypingLoop(),
+          },
+        });
+        workspaceNotice = prepared?.recreated ? WORKTREE_RECREATED_NOTICE : undefined;
+      } catch (error) {
+        if (isSessionWorkStartInvalidatedError(error)) {
+          return rejectSessionPreparation(error);
+        }
+        throw error;
+      }
+    }
+
     let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
       ? new Map(
           (finalized.media ?? []).flatMap((fact, index) =>
@@ -964,6 +993,7 @@ async function resolveReplyFromConfig(
         ...directiveResult.result,
         ...(selectPreparedLinks ? { selectPreparedLinks } : {}),
         ...(unavailableMediaIndexes ? { unavailableMediaIndexes } : {}),
+        ...(workspaceNotice ? { workspaceNotice } : {}),
         ctx,
         sessionCtx,
         runtimePolicySessionKey,

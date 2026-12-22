@@ -14,7 +14,8 @@ export async function prepareCronSessionWorktree(params: {
   workspaceDir: string;
   cwd?: string;
   assertCurrent: () => void;
-}): Promise<{ workspaceDir: string; cwd?: string; lease?: CronWorkspaceLease }> {
+  signal?: AbortSignal;
+}): Promise<{ workspaceDir: string; cwd?: string; lease?: CronWorkspaceLease; notice?: string }> {
   const binding = params.entry?.worktree;
   if (!binding) {
     return { workspaceDir: params.workspaceDir, cwd: params.cwd };
@@ -60,10 +61,23 @@ export async function prepareCronSessionWorktree(params: {
     }
     return { workspaceDir, cwd };
   };
+  const { resolveSessionWorktree, WORKTREE_RECREATED_NOTICE } =
+    await import("../agents/worktrees/session-lifecycle.js");
+  const prepared = await resolveSessionWorktree({
+    binding,
+    label: params.entry?.label ?? params.entry?.displayName,
+    sessionKey: params.sessionKey,
+    createdAt: params.entry?.createdAt,
+    updatedAt: params.entry?.updatedAt,
+    assertCurrent: params.assertCurrent,
+    turn: true,
+    restore: { signal: params.signal },
+  });
+  const notice = prepared?.recreated ? WORKTREE_RECREATED_NOTICE : undefined;
   await validateWorktree();
   const lease = await acquireWorktreeRunLease(binding.id);
   try {
-    return { ...(await validateWorktree()), lease };
+    return { ...(await validateWorktree()), lease, ...(notice ? { notice } : {}) };
   } catch (error) {
     await lease.release();
     throw error;

@@ -58,6 +58,7 @@ export async function prepareCronSessionWorkspace(params: {
     defaultWorkspaceDir: params.defaultWorkspaceDir,
     parentBinding: params.childParent?.binding,
     assertCurrent,
+    signal: abortSignal,
   });
   try {
     const provisioning = await (
@@ -97,6 +98,7 @@ async function resolveCronSessionWorkspace(params: {
   defaultWorkspaceDir: string;
   parentBinding?: CronParentWorkspaceBinding;
   assertCurrent: () => void;
+  signal?: AbortSignal;
 }): Promise<
   { workspaceDir: string; cwd?: string; lease?: CronWorkspaceLease } & ExecutionSkillWorkspace
 > {
@@ -134,6 +136,7 @@ async function resolveCronSessionWorkspace(params: {
     workspaceDir,
     cwd,
     assertCurrent: params.assertCurrent,
+    signal: params.signal,
   });
   return {
     ...selected,

@@ -33,6 +33,7 @@ export type RunPreparedReplyParams = {
   commandSource?: string;
   allowTextCommands: boolean;
   unavailableMediaIndexes?: ReadonlySet<number>;
+  workspaceNotice?: string;
   selectPreparedLinks?: (edited: string) => string;
   directives: InlineDirectives;
   defaultActivation: "always" | "mention";

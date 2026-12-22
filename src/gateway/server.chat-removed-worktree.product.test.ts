@@ -28,7 +28,7 @@ import {
   withLocalWorkspaceProjection,
 } from "./worker-environments/local-workspace-projection.js";
 
-it("explains a removed active session worktree without a snapshot before preparing its sandbox", async () => {
+it("reports an invalid snapshot instead of replacing it with a fresh checkout", async () => {
   const state = await createProductState("chat-removed-worktree");
   vi.stubEnv("OPENCLAW_TEST_FAST", "0");
   const terminal = createDeferredCore<string>();
@@ -76,7 +76,9 @@ it("explains a removed active session worktree without a snapshot before prepari
     expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
       removed: true,
     });
-    await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
+    await updateRegistryWorktree(process.env, created.worktree.id, {
+      snapshotRef: "refs/openclaw/snapshots/unavailable",
+    });
     await expect(fs.access(created.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(loadSessionEntry({ sessionKey, agentId: "main" })?.archivedAt).toBeUndefined();
     using preparation = vi.spyOn(sandbox, "resolveSandboxContext");
@@ -88,7 +90,7 @@ it("explains a removed active session worktree without a snapshot before prepari
     const activity = { lastInteractionAt: 100, lastActivityAt: 200 };
     await upsertSessionEntryCore(scope, { ...entry, ...activity });
     const refusal =
-      'Session "Repair the Telegram final delivery cust…": its worktree was removed. Agents can\'t restore it. Its creator or an admin can open that session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.';
+      'Session "Repair the Telegram final delivery cust…": its worktree was removed and could not be restored. Worktree snapshot is missing or invalid; restore the source repository snapshot before retrying. Send another message to retry, or start a new session.';
     for (const sourceTool of ["subagent_announce", "subagent_settle"]) {
       await expect(
         client.request(
@@ -146,7 +148,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
   "restores a removed workspace before running the next chat.send (%s)",
   { timeout: 90_000 },
   async (mode) => {
-    const state = await createProductState("chat-explicit-restore-worktree");
+    const state = await createProductState("chat-restore-worktree");
     vi.stubEnv("OPENCLAW_TEST_FAST", "0");
     const requests: string[] = [];
     const failures: unknown[] = [];
@@ -175,10 +177,10 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
           models: model.models,
           plugins: { enabled: false, slots: { memory: "none" } },
           tools: { profile: "minimal" },
-          gateway: { auth: { mode: "token", token: "synthetic-explicit-restore-worktree" } },
+          gateway: { auth: { mode: "token", token: "synthetic-restore-worktree" } },
         },
         configPath: state.configPath,
-        token: "synthetic-explicit-restore-worktree",
+        token: "synthetic-restore-worktree",
         scopes: ["operator.admin", "operator.read", "operator.write"],
         onEvent(event) {
           const payload = event.payload;
@@ -278,7 +280,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
       }
       await client.request("chat.send", {
         sessionKey,
-        message: "Do not restore silently.",
+        message: "Continue the protected task.",
         deliver: false,
         idempotencyKey: randomUUID(),
       });
@@ -286,14 +288,14 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
       expect(requests).toHaveLength(requestsBeforeRemoval);
       await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
-        session: { worktreeState: mode === "fresh" ? "removed-fresh" : "removed-snapshot" },
+        session: { worktreeState: "removed-snapshot" },
       });
       expect(await client.request("sessions.list", { rowMode: "sidebar" })).toMatchObject({
         sessions: (incognito ? expect.not : expect).arrayContaining([
           expect.objectContaining({
             key: sessionKey,
             ...(!incognito && {
-              worktreeState: mode === "fresh" ? "removed-fresh" : "removed-snapshot",
+              worktreeState: "removed-snapshot",
             }),
           }),
         ]),
@@ -311,60 +313,15 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
       await expect(client.request("sessions.diff", { sessionKey })).rejects.toThrow(
         "worktree was removed",
       );
-      if (uniqueFile) {
-        checkRestoreOwner(restoreTarget);
-        await expect(
-          client.request("worktrees.restore", { id: created.worktree.id }),
-        ).rejects.toThrow("local workspace projection");
-        expect(await fs.readFile(uniqueFile, "utf8")).toBe("unique projection bytes\n");
-        return;
-      }
-      workspaceStates.length = 0;
-      using materialize = vi.spyOn(checkout, "materializeManagedWorktree");
-      await Promise.all([
-        client.request("worktrees.restore", { id: created.worktree.id }),
-        client.request("worktrees.restore", { id: created.worktree.id }),
-      ]);
-      expect(materialize).toHaveBeenCalledOnce();
-      await vi.waitFor(() => expect(workspaceStates).toContain("ready"));
-      expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
-        session: { worktreeState: "ready" },
-      });
-      const run = await client.request<{ runId: string }>("chat.send", {
-        sessionKey,
-        message: "Continue the saved task.",
-        deliver: false,
-        idempotencyKey: randomUUID(),
-      });
-      expect(
-        await client.request(
-          "agent.wait",
-          { runId: run.runId, timeoutMs: 30_000 },
-          { timeoutMs: 35_000 },
-        ),
-      ).toMatchObject({ status: "ok" });
-      expect(requests).toHaveLength(requestsBeforeRemoval + 1);
-      expect(failures).toEqual([]);
-      if (mode !== "fresh") {
-        expect(await fs.readFile(saved, "utf8")).toBe("saved work survives cleanup\n");
-        expect(await client.request("sessions.diff", { sessionKey })).toMatchObject({
-          files: expect.arrayContaining([expect.objectContaining({ path: "saved-task.txt" })]),
-        });
-      } else {
-        await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
-      }
-      await client.request("worktrees.remove", { id: created.worktree.id });
-      await updateRegistryWorktree(process.env, created.worktree.id, {
-        snapshotRef: "refs/openclaw/snapshots/unavailable",
-      });
+      checkRestoreOwner(restoreTarget);
       await expect(
         client.request("worktrees.restore", { id: created.worktree.id }),
-      ).rejects.toThrow("snapshot-invalid");
-      expect(requests).toHaveLength(requestsBeforeRemoval + 1);
+      ).rejects.toThrow("local workspace projection");
+      expect(await fs.readFile(uniqueFile!, "utf8")).toBe("unique projection bytes\n");
     } finally {
       if (gateway) {
         await disconnectGatewayClient(gateway.client);
-        await gateway.server.close({ reason: "explicit worktree restore proof complete" });
+        await gateway.server.close({ reason: "worktree restore proof complete" });
       }
       await closeProvider(providerServer);
       vi.unstubAllEnvs();

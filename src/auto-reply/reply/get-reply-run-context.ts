@@ -681,6 +681,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         ),
       };
     }
+    if (params.workspaceNotice) {
+      currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
+        { kind: "runtime-instruction", text: params.workspaceNotice },
+      ]);
+    }
     if (requestGitCredit) {
       currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
         { kind: "runtime-instruction", text: requestGitCredit },
