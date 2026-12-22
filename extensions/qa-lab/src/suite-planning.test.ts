@@ -45,6 +45,23 @@ describe("qa suite planning helpers", () => {
     const scenarios = ["   ", " Matrix "].map((channel) => makeScenario("channel", { channel }));
     expect(scenarios.map(normalizeQaSuiteScenarioChannel)).toEqual([undefined, "matrix"]);
   });
+  it.each(["slack-codex-approval-exec-native", "slack-codex-approval-plugin-native"])(
+    "starts %s with the guardian already active before Slack configuration",
+    (id) => {
+      const scenario = requireFlowScenario(readQaScenarioById(id));
+      const config = applyPatches([scenario], {
+        plugins: { entries: { codex: { config: { appServer: { command: "codex" } } } } },
+      });
+      expect(config).toMatchObject({
+        plugins: {
+          entries: {
+            codex: { enabled: true, config: { appServer: { mode: "guardian", command: "codex" } } },
+          },
+        },
+        tools: { exec: { mode: "ask" } },
+      });
+    },
+  );
 
   it("keeps programmatic suite output dirs within the repo root", async () => {
     const repoRoot = await makeRoot("qa-suite-existing-root-");
