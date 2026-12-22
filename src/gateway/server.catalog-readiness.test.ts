@@ -1,9 +1,6 @@
 import { expect, it } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -126,12 +123,10 @@ it("delivers catalog results and progress while unrelated session rows are being
       );
       void publication.catch(() => {});
       const local = list("local", { progressId, allowPartialResults: true });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          reading.promise,
-          local,
-          "the catalog returned before the session read started",
-        ),
+      await waitForGate(
+        reading.promise,
+        local,
+        "the catalog returned before the session read started",
         signal,
       );
       const [localResult, publishedResult, progress] = await withinTest(

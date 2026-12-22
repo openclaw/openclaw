@@ -19,6 +19,7 @@ import {
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { trajectoryFilesForDeletion } from "../trajectory/runtime-log.js";
 import { findOverlappingWorkspaceAgentIds } from "./agent-delete-safety.js";
 import { assertAgentSessionStoreDeletionBlocker } from "./agent-delete-session-store-safety.js";
 import {
@@ -295,6 +296,19 @@ export async function prepareAgentDeleteDatabases(
     const relative = path.relative(agentDir, fileGroup[0] ?? agentDir);
     return relative.startsWith("..") || path.isAbsolute(relative);
   });
+  if (deletion?.entry.deleteFiles && relocatedFileGroups.length) {
+    const logs: string[] = [];
+    for (const [databasePath] of relocatedFileGroups) {
+      if (databasePath) {
+        for (const file of await trajectoryFilesForDeletion(databasePath)) {
+          logs.push(file);
+        }
+      }
+    }
+    if (logs.length) {
+      await deletion.fenceDatabasePaths([...deletion.entry.databasePaths, ...logs]);
+    }
+  }
   return {
     agentDirs: resolveAgentDeleteRuntimeDirs(agentId, agentDir, registeredDatabases),
     registrationPaths: [...registeredDatabasePaths],

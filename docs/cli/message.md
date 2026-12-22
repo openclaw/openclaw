@@ -37,6 +37,11 @@ manifest lists the action in
 Local actions, broadcasts, dry-runs, and commands that need local channel
 discovery retain local config and plugin preparation.
 
+For single-target actions, a bare channel ID, alias, or target prefix is not a
+destination when the channel comes only from sole-channel discovery. Use a
+qualified recipient or set `--channel` explicitly, even when a directory entry
+has that same name. Broadcast destination handling is unchanged.
+
 ## Agent ownership
 
 `openclaw message` uses the configured
@@ -164,9 +169,13 @@ openclaw message member info --channel msteams \
 
 When a local Gateway owns the state directory, it sends the message and
 records the session route. The CLI uses the Gateway's authorization and media
-rules for that send. If the Gateway cannot confirm the outcome, check the
-destination before retrying. With the Gateway stopped, channels that support
+rules for that send. If the Gateway cannot confirm whether it accepted the message,
+check the destination before retrying. With the Gateway stopped, channels that support
 direct delivery can still send from the CLI.
+
+When the Gateway keeps a message for recovery, the command exits successfully
+and reports pending delivery, not a confirmed send. Do not resend that message.
+With `--json`, `payload.status` is `delivery_queued` and `payload.delivered` is `false`.
 
 ```bash
 openclaw message send --channel discord \
@@ -175,7 +184,7 @@ openclaw message send --channel discord \
 
 - `--media <path-or-url>`: attach image/audio/video/document (local path or
   URL). Repeat to send multiple files in order; Telegram groups consecutive
-  photos into [albums](/channels/telegram/media#photo-albums).
+  photos into [albums](/channels/telegram/rich-messages-and-media#photo-albums).
 - `--presentation <json>`: shared payload with `text`, `context`, `divider`,
   `chart`, `table`, `buttons`, and `select` blocks, rendered per channel
   capability. See [Message Presentation](/plugins/message-presentation).
@@ -357,6 +366,11 @@ list. Use `--channel all` to target every configured provider.
 If any target fails, is suppressed, or only partially delivers, the broadcast
 exits nonzero. Text output identifies failed targets; JSON reports `ok: false`
 and retains every target's result, including failures returned by channel plugins.
+
+Targets accepted for recovery appear as pending, not failed or delivered. Do not
+resend to those targets. The command exits successfully when every target was
+sent or accepted for recovery. In JSON, pending targets have `ok: true`,
+`payload.status: "delivery_queued"`, and `payload.delivered: false`.
 
 ## Related
 

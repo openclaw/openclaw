@@ -7,11 +7,17 @@ import {
 } from "../../agents/worktrees/preparation-timing.js";
 import {
   areDiagnosticsEnabledForProcess,
+  onInternalDiagnosticEvent,
   onTrustedInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
 import {
   measureDiagnosticsTimelineSpan as measureSpan,
   measureDiagnosticsTimelineSpanSync as measureSpanSync,
@@ -80,15 +86,19 @@ test.each([false, true])(
 );
 
 test.each(["startup", "steer", "queued"] as const)(
-  "acknowledgement splits overlapping phases into request and %s observations",
+  "acknowledgement splits overlapping phases into request and %s interval observations",
   async (stage) => {
     setDiagnosticsEnabledForProcess(true);
+    const epoch = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => epoch + clock);
     const events: DiagnosticEventPayload[] = [];
-    const stop = onTrustedInternalDiagnosticEvent((event) => events.push(event), {
-      include: ["diagnostic.phase.completed"],
-    });
+    const stop = onTrustedInternalDiagnosticEvent(
+      markTrustedOtelDiagnosticListener((event: DiagnosticEventPayload) => events.push(event)),
+      { include: ["diagnostic.phase.completed"] },
+    );
     using _ = { [Symbol.dispose]: stop };
-    const { info, diagnostics } = createDiagnostics();
+    const trace = createDiagnosticTraceContext();
+    const { info, diagnostics } = runWithDiagnosticTraceContext(trace, () => createDiagnostics());
     const request = diagnostics.scope("persist")!;
     diagnostics.setRunIdentity("synthetic-session", "synthetic-run");
     at(10, () => request.mark("response"));
@@ -117,16 +127,112 @@ test.each(["startup", "steer", "queued"] as const)(
     diagnostics.finish();
     expect(diagnostics.scope("worktree")).toBeUndefined();
     await waitForDiagnosticEventsDrained();
+    const interval = (name: string, startedAt: number, endedAt: number, phaseStage: string) => ({
+      name: `chat.send.${name}`,
+      startedAt: epoch + startedAt,
+      endedAt: epoch + endedAt,
+      durationMs: endedAt - startedAt,
+      details: {
+        stage: phaseStage,
+        sessionId: "synthetic-session",
+        runId: "synthetic-run",
+        interval: true,
+      },
+      trace,
+    });
+    const total = (name: string, durationMs: number, phaseStage: string, intervals: number) => ({
+      name: `chat.send.${name}`,
+      durationMs,
+      details: {
+        stage: phaseStage,
+        sessionId: "synthetic-session",
+        runId: "synthetic-run",
+        intervals,
+      },
+      trace,
+    });
     expect(events).toMatchObject([
-      { name: "chat.send.persist", durationMs: 10, details: { stage: "request" } },
-      { name: "chat.send.snapshot", durationMs: 5, details: { stage: "request" } },
-      { name: "chat.send.response", durationMs: 5, details: { stage: "request" } },
-      { name: "chat.send.snapshot", durationMs: 2_000, details: { stage } },
-      { name: "chat.send.dispatch", durationMs: 200, details: { stage } },
+      interval("persist", 0, 10, "request"),
+      interval("response", 10, 15, "request"),
+      interval("snapshot", 10, 15, "request"),
+      total("persist", 10, "request", 1),
+      total("snapshot", 5, "request", 1),
+      total("response", 5, "request", 1),
+      interval("snapshot", 15, 815, stage),
+      interval("snapshot", 15, 1_215, stage),
+      interval("dispatch", 1_215, 1_415, stage),
+      total("snapshot", 2_000, stage, 2),
+      total("dispatch", 200, stage, 1),
     ]);
     expect(info).toHaveBeenCalledOnce();
   },
 );
+
+test("phase subscribers outside the trace exporter see one total per phase", async () => {
+  setDiagnosticsEnabledForProcess(true);
+  const durations = { exporter: 0, trusted: 0, sdk: 0 };
+  const sum =
+    (key: keyof typeof durations) =>
+    (event: DiagnosticEventPayload): void => {
+      if (event.type === "diagnostic.phase.completed" && event.name === "chat.send.persist") {
+        durations[key] += event.durationMs ?? 0;
+      }
+    };
+  const filter = { include: ["diagnostic.phase.completed"] } as const;
+  const stops = [
+    onTrustedInternalDiagnosticEvent(markTrustedOtelDiagnosticListener(sum("exporter")), filter),
+    onTrustedInternalDiagnosticEvent(sum("trusted"), filter),
+    onInternalDiagnosticEvent(sum("sdk"), {
+      ...filter,
+      includeTrusted: ["diagnostic.phase.completed"],
+    }),
+  ];
+  using _ = { [Symbol.dispose]: () => stops.forEach((stop) => stop()) };
+  const clone = vi.spyOn(globalThis, "structuredClone");
+  const { diagnostics } = createDiagnostics();
+  const persist = diagnostics.scope("persist")!;
+  at(10, persist.finish);
+  diagnostics.finish();
+  await waitForDiagnosticEventsDrained();
+  expect(durations).toEqual({ exporter: 20, trusted: 10, sdk: 10 });
+  expect(clone).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: "diagnostic.phase.completed", name: "chat.send.persist" }),
+  );
+});
+
+test("aggregate phase totals survive when trace interval detail is truncated", async () => {
+  setDiagnosticsEnabledForProcess(true);
+  const events: DiagnosticEventPayload[] = [];
+  const stop = onTrustedInternalDiagnosticEvent(
+    markTrustedOtelDiagnosticListener((event: DiagnosticEventPayload) => events.push(event)),
+    { include: ["diagnostic.phase.completed"] },
+  );
+  using _ = { [Symbol.dispose]: stop };
+  const { diagnostics } = createDiagnostics();
+  for (let index = 0; index < 256; index += 1) {
+    diagnostics.observeSpan("persist.stage", undefined, 1);
+  }
+  const dispatch = diagnostics.scope("dispatch")!;
+  at(clock + 40, dispatch.finish);
+  diagnostics.finish();
+  await waitForDiagnosticEventsDrained();
+  expect(
+    events.filter(
+      (event) => event.type === "diagnostic.phase.completed" && !event.details?.interval,
+    ),
+  ).toMatchObject([
+    {
+      name: "chat.send.dispatch",
+      durationMs: 40,
+      details: { stage: "request", intervalsTruncated: true },
+    },
+    {
+      name: "chat.send.detail.persist.stage",
+      durationMs: 256,
+      details: { stage: "request", intervals: 256 },
+    },
+  ]);
+});
 
 test("error unwinding retires scopes without diagnostic failures replacing the send error", async () => {
   const { info, diagnostics } = createDiagnostics(
@@ -184,7 +290,7 @@ test("steer dispatch separates a long prepared reply from preparation", async ()
     expect.objectContaining({
       name: "chat.send.run",
       durationMs: 476_382,
-      details: { stage: "steer" },
+      details: { stage: "steer", intervals: 1 },
     }),
   );
 });

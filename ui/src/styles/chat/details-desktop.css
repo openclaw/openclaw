@@ -5,10 +5,10 @@
   border-radius: 0;
   background: transparent;
   line-height: 24px;
-}
 
-.chat-details-desktop-section + .chat-details-desktop-section {
-  border-top: 1px solid var(--details-separator);
+  & + .chat-details-desktop-section {
+    border-top: 1px solid var(--details-separator);
+  }
 }
 
 .chat-details-desktop-section__heading {
@@ -22,10 +22,10 @@
   font-size: 13px;
   line-height: 24px;
   cursor: var(--cursor-action);
-}
 
-.chat-details-desktop-section__heading::-webkit-details-marker {
-  display: none;
+  &::-webkit-details-marker {
+    display: none;
+  }
 }
 
 .chat-details-desktop-section__title {
@@ -76,11 +76,11 @@
 .chat-details-desktop-section__heading:has(.chat-details-desktop-section__count) {
   align-items: baseline;
   padding-block: 2px;
-}
 
-.chat-details-desktop-section__heading:has(.chat-details-desktop-section__count) > svg {
-  order: 1;
-  align-self: center;
+  & > svg {
+    order: 1;
+    align-self: center;
+  }
 }
 
 .chat-details-desktop-section__count {
@@ -167,7 +167,6 @@
   :is(
     .chat-details-desktop-section__metadata,
     .chat-details-people__role,
-    .chat-details-people__count,
     .chat-details__badge,
     .chat-environment__counts,
     .chat-environment__counts > span,
@@ -416,72 +415,66 @@
   .chat-environment__counts > span:is(.chat-environment__added, .chat-environment__removed) {
     font-weight: 500;
   }
+
+  & .task-progress-details__plan .session-progress-card__step {
+    --details-row-height: 30px;
+    min-height: var(--details-row-height);
+    padding-block: var(--details-row-padding-block);
+    font-size: var(--details-row-font-size);
+    line-height: var(--details-row-line-height);
+  }
+
+  & .task-progress-details--desktop[data-desktop-details] .session-progress-card__step {
+    column-gap: var(--details-row-gap);
+  }
+
+  & .session-progress-card__runtime {
+    color: var(--muted);
+    font-size: var(--details-meta-font-size);
+    font-weight: 400;
+  }
+
+  & .task-progress-details__plan .session-progress-card__step-marker {
+    flex-basis: var(--details-row-icon-slot);
+    width: var(--details-row-icon-slot);
+    height: var(--details-row-line-height);
+  }
+
+  & .session-progress-card__step-text {
+    font-size: var(--details-row-font-size);
+  }
+
+  & .session-progress-card__markdown :is(p, li) {
+    font-size: inherit;
+    line-height: inherit;
+  }
+
+  & .chat-pr--summary .chat-pr__actions-trigger {
+    margin-inline-end: -6px;
+  }
+
+  & .chat-details-processes__stop {
+    margin-inline-end: -4px;
+  }
+
+  & .session-progress-card__options svg {
+    width: var(--details-row-icon-size);
+    height: var(--details-row-icon-size);
+  }
+
+  & .chat-details-processes__view-all {
+    padding-inline-start: calc(var(--details-row-icon-slot) + var(--details-row-gap));
+  }
+
+  & .chat-outputs__name {
+    color: var(--text);
+  }
+
+  & .chat-outputs__row .chat-outputs__icon {
+    color: var(--muted);
+  }
 }
 
 .chat-details-desktop-environment:not(:first-child) > .chat-details-desktop-section {
   border-top: 1px solid var(--details-separator);
-}
-
-.chat-details .chat-details-desktop-body .task-progress-details__plan .session-progress-card__step {
-  --details-row-height: 30px;
-  min-height: var(--details-row-height);
-  padding-block: var(--details-row-padding-block);
-  font-size: var(--details-row-font-size);
-  line-height: var(--details-row-line-height);
-}
-
-.chat-details
-  .chat-details-desktop-body
-  .task-progress-details--desktop[data-desktop-details]
-  .session-progress-card__step {
-  column-gap: var(--details-row-gap);
-}
-
-.chat-details .chat-details-desktop-body .session-progress-card__runtime {
-  color: var(--muted);
-  font-size: var(--details-meta-font-size);
-  font-weight: 400;
-}
-
-.chat-details
-  .chat-details-desktop-body
-  .task-progress-details__plan
-  .session-progress-card__step-marker {
-  flex-basis: var(--details-row-icon-slot);
-  width: var(--details-row-icon-slot);
-  height: var(--details-row-line-height);
-}
-
-.chat-details .chat-details-desktop-body .session-progress-card__step-text {
-  font-size: var(--details-row-font-size);
-}
-
-.chat-details .chat-details-desktop-body .session-progress-card__markdown :is(p, li) {
-  font-size: inherit;
-  line-height: inherit;
-}
-
-.chat-details .chat-details-desktop-body .chat-pr--summary .chat-pr__actions-trigger {
-  margin-inline-end: -6px;
-}
-
-.chat-details .chat-details-desktop-body .chat-details-processes__stop {
-  margin-inline-end: -4px;
-}
-
-.chat-details .chat-details-desktop-body .session-progress-card__options svg {
-  width: var(--details-row-icon-size);
-  height: var(--details-row-icon-size);
-}
-
-.chat-details .chat-details-desktop-body .chat-details-processes__view-all {
-  padding-inline-start: calc(var(--details-row-icon-slot) + var(--details-row-gap));
-}
-
-.chat-details .chat-details-desktop-body .chat-outputs__name {
-  color: var(--text);
-}
-
-.chat-details .chat-details-desktop-body .chat-outputs__row .chat-outputs__icon {
-  color: var(--muted);
 }

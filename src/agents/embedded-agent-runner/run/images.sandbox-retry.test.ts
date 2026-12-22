@@ -99,8 +99,8 @@ it("records a lost sandbox image once across a real session tool loop and later 
             typeof entry.content === "string"
               ? entry.content
               : entry.content.map((part) => {
-                  if (part.type === "video") {
-                    throw new Error("Unexpected video in image-only fixture");
+                  if (part.type !== "image" && part.type !== "text") {
+                    throw new Error(`Unexpected ${part.type} in image-only fixture`);
                   }
                   return part;
                 }),

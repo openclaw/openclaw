@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { Skill } from "../../src/skills/loading/skill-contract.js";
 import type { SkillEntry, SkillSnapshot } from "../../src/skills/types.js";
-import type { DB } from "../../src/state/openclaw-agent-db.generated.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -68,11 +67,8 @@ const { replaceSessionEntry } = await import("../../src/config/sessions/session-
 const { createTrajectoryRuntimeRecorder } = await import("../../src/trajectory/runtime.js");
 const { closeOpenClawAgentDatabasesAsync } = await import("../../src/state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
-const { withOpenClawAgentDatabaseReadOnly } =
-  await import("../../src/state/openclaw-agent-db-readonly.js");
-const { getNodeSqliteKysely, executeSqliteQuerySync } =
-  await import("../../src/infra/kysely-sync.js");
-const { readTrajectoryPayload } = await import("../../src/trajectory/runtime-payload.js");
+const { loadSqliteTrajectoryRuntimeEventRowsSync } =
+  await import("../../src/trajectory/runtime-store.sqlite.js");
 const env = {
   HOME: "/synthetic/home",
   USERPROFILE: "C:\\Synthetic\\User",
@@ -461,27 +457,13 @@ try {
   await recorder.flush();
   assert.equal(recorder.describeFlushState(), undefined);
   await closeOpenClawAgentDatabasesAsync();
-  const persisted = withOpenClawAgentDatabaseReadOnly(
-    (database) => {
-      const db = getNodeSqliteKysely<DB>(database.db);
-      return executeSqliteQuerySync(
-        database.db,
-        db
-          .selectFrom("trajectory_runtime_events")
-          .select(["seq", "event_json", "event_payload", "event_codec", "event_utf8_bytes"])
-          .where("run_id", "=", "synthetic-skills-run")
-          .orderBy("seq"),
-      ).rows;
-    },
-    { agentId: "main" },
-  );
-  assert(persisted.found);
-  assert.equal(persisted.value.length, goldens.length);
+  const persisted = loadSqliteTrajectoryRuntimeEventRowsSync(target);
+  assert.equal(persisted.length, goldens.length);
   const normalized =
-    persisted.value
-      .map((row) => {
-        const line = readTrajectoryPayload(row);
-        const event = JSON.parse(line);
+    persisted
+      .map(({ event }) => {
+        assert.equal(event.runId, "synthetic-skills-run");
+        const line = JSON.stringify(event);
         assert.equal(typeof event.ts, "string");
         return line.replace(`"ts":${JSON.stringify(event.ts)}`, '"ts":"<timestamp>"');
       })

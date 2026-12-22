@@ -32,11 +32,13 @@ const templates = useAutoCleanupTempDirTracker(afterAll);
 let template: string | undefined;
 const errors = vi.fn();
 beforeEach(() => {
+  vi.stubEnv("GITHUB_ACTIONS", "");
   errors.mockClear();
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(errors);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   observedBatches.current = undefined;
   vi.restoreAllMocks();
 });

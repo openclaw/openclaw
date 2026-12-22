@@ -118,10 +118,15 @@ export async function discoverAuthStorageFacts(
   authStorage: AuthStorage;
   store: import("./auth-profiles/types.js").AuthProfileStore;
   credentials: import("./agent-auth-credentials.js").AgentCredentialMap;
+  selectedProfileIds: ReadonlyMap<string, string>;
 }> {
   const facts =
     options?.skipCredentials === true
-      ? { store: { version: 1, profiles: {} }, credentials: {} }
+      ? {
+          store: { version: 1, profiles: {} },
+          credentials: {},
+          selectedProfileIds: new Map<string, string>(),
+        }
       : await resolveAgentDiscoveryAuthFacts(agentDir, options);
   return { ...facts, authStorage: AuthStorage.inMemory(facts.credentials) };
 }

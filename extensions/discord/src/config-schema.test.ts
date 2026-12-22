@@ -12,6 +12,13 @@ function invalid(config: unknown) {
   return res.error.issues;
 }
 
+it("only enables linked DM roles on a specific Discord account", () => {
+  const entry = { dmAllowRoles: ["maintainer"] };
+  expect(schema.parse({ accounts: { work: entry } }).accounts?.work).toMatchObject(entry);
+  expect(schema.safeParse(entry).success).toBe(false);
+  expect(schema.safeParse({ accounts: { work: { dmAllowRoles: [" "] } } }).success).toBe(false);
+});
+
 it.each([
   ["2026.7.2-beta.3", true],
   ["2026.7.2-beta.4", false],

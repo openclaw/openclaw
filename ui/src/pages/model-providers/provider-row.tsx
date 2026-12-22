@@ -163,11 +163,14 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
   if (!result) {
     return undefined;
   }
+  const summary = probeStatus(result);
   return (
     <div class="model-providers__probe" role="status">
-      <div class="model-providers__probe-summary">
-        <SettingsStatus {...probeStatus(result)} />
-      </div>
+      {summary && (
+        <div class="model-providers__probe-summary">
+          <SettingsStatus {...summary} />
+        </div>
+      )}
       <For each={result.results}>
         {(target) => (
           <div class="model-providers__probe-target">

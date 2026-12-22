@@ -2,6 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   collectManifestModelIdNormalizationPolicies,
   normalizeConfiguredProviderCatalogModelId,
+  stripSelfProviderModelPrefix,
 } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   asFiniteNumber,
@@ -15,6 +16,11 @@ import {
   mergeConfiguredThinkingLevelMap,
 } from "../agents/model-catalog-metadata.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
+import { SELF_HOSTED_DEFAULT_CONTEXT_WINDOW } from "../agents/self-hosted-provider-defaults.js";
+import {
+  projectOpenAICompatibleDefaults,
+  resolveVendorAlias,
+} from "../agents/vendor-model-alias.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import {
@@ -29,6 +35,7 @@ import {
 } from "./model-input.js";
 import {
   materializeConfiguredProviderModelRows,
+  recordDefaultedReasoning,
   recordModelThinkingDefaults,
 } from "./model-provider-rows.js";
 import { recordSelectedOmlxDefaults } from "./omlx-model-defaults.js";
@@ -48,14 +55,14 @@ type ProviderPolicyDefaultsOptions = {
 let warnedAboutMainKey = false;
 
 export const DEFAULT_MODEL_ALIASES: Readonly<Record<string, string>> = {
-  opus: "anthropic/claude-opus-5-5",
-  sonnet: "anthropic/claude-sonnet-5-5",
+  opus: "anthropic/claude-opus-5-6",
+  sonnet: "anthropic/claude-sonnet-5-6",
 
   gpt: "openai/gpt-5.4",
   "gpt-mini": "openai/gpt-5.4-mini",
   "gpt-nano": "openai/gpt-5.4-nano",
 
-  gemini: "google/gemini-4-argon",
+  gemini: "google/gemini-4-carbon",
   "gemini-flash": "google/gemini-3.8-flash",
   "gemini-flash-lite": "google/gemini-3.5-flash-lite",
 };
@@ -233,10 +240,19 @@ export function applyModelDefaults(
     const modelIdNormalizationPolicies = manifestRegistry
       ? collectManifestModelIdNormalizationPolicies(manifestRegistry.plugins)
       : undefined;
+    const catalogProviders = new Set(Object.keys(providerConfig).map(normalizeProviderId));
+    for (const provider of Object.values(providerConfig)) {
+      for (const model of provider.models ?? []) {
+        const vendor = resolveVendorAlias(model.id);
+        if (vendor) {
+          catalogProviders.add(vendor.provider);
+        }
+      }
+    }
     const resolveCatalogModel = buildManifestCatalogModelLookup(
       manifestRegistry,
       modelIdNormalizationPolicies,
-      new Set(Object.keys(providerConfig).map(normalizeProviderId)),
+      catalogProviders,
     );
     for (const [providerId, provider] of Object.entries(providerConfig)) {
       const normalizedProvider = materializeConfiguredProviderModelRows(
@@ -266,7 +282,20 @@ export function applyModelDefaults(
         const raw = model as ModelDefinitionLike;
         const id = raw.id;
 
-        const catalogModel = resolveCatalogModel(providerId, id);
+        const api = raw.api ?? providerApi;
+        const exact = resolveCatalogModel(providerId, id);
+        const vendor = exact ? undefined : resolveVendorAlias(id, { api });
+        const defaults =
+          vendor &&
+          projectOpenAICompatibleDefaults(resolveCatalogModel(vendor.provider, vendor.id));
+        const catalogModel: Partial<CatalogSeedModel> | undefined =
+          exact ??
+          (defaults && {
+            ...defaults,
+            api,
+            baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl,
+            ...(raw.reasoning === false && { compat: undefined, thinkingLevelMap: undefined }),
+          });
         const reasoning =
           typeof raw.reasoning === "boolean" ? raw.reasoning : (catalogModel?.reasoning ?? false);
 
@@ -280,32 +309,34 @@ export function applyModelDefaults(
           raw.cost.cacheRead !== cost.cacheRead ||
           raw.cost.cacheWrite !== cost.cacheWrite ||
           raw.cost.tieredPricing !== cost.tieredPricing;
+        // A gateway may require the provider prefix on the wire. Borrow only token limits.
+        const bareId = stripSelfProviderModelPrefix(providerId, id);
+        const limits =
+          catalogModel ?? (bareId !== id ? resolveCatalogModel(providerId, bareId) : undefined);
         const contextWindow =
           asPositiveFiniteNumber(raw.contextWindow) ??
-          asPositiveFiniteNumber(catalogModel?.contextWindow);
+          asPositiveFiniteNumber(limits?.contextWindow) ??
+          (vendor && ["sglang", "vllm"].includes(normalizeProviderId(providerId))
+            ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW
+            : undefined);
         const contextTokens =
           asPositiveFiniteNumber(raw.contextTokens) ??
-          asPositiveFiniteNumber(catalogModel?.contextTokens);
+          asPositiveFiniteNumber(limits?.contextTokens);
 
         const maxTokenContextWindow = contextWindow ?? DEFAULT_CONTEXT_TOKENS;
-        const defaultMaxTokens =
-          providerMaxTokens !== undefined
-            ? Math.min(providerMaxTokens, maxTokenContextWindow)
-            : resolveDefaultModelMaxTokens(
-                Math.min(contextTokens ?? maxTokenContextWindow, maxTokenContextWindow),
-              );
         const rawMaxTokens =
           asPositiveFiniteNumber(raw.maxTokens) ??
-          asPositiveFiniteNumber(catalogModel?.maxTokens) ??
-          defaultMaxTokens;
+          providerMaxTokens ??
+          asPositiveFiniteNumber(limits?.maxTokens) ??
+          resolveDefaultModelMaxTokens(
+            Math.min(contextTokens ?? maxTokenContextWindow, maxTokenContextWindow),
+          );
         const maxTokens = resolveNormalizedProviderModelMaxTokens({
           providerId,
           modelId: id,
           contextWindow: maxTokenContextWindow,
           rawMaxTokens,
         });
-        const api = raw.api ?? providerApi;
-
         const matchingCatalog =
           catalogModel &&
           (raw.compat === undefined || raw.thinkingLevelMap === undefined) &&
@@ -376,6 +407,9 @@ export function applyModelDefaults(
         }
         if (recordOmissions) {
           recordSelectedOmlxDefaults(model, result, providerMaxTokens);
+        }
+        if (typeof raw.reasoning !== "boolean" && catalogModel?.reasoning === undefined) {
+          recordDefaultedReasoning(result);
         }
         return result;
       });

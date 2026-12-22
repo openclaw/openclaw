@@ -159,6 +159,7 @@ export async function revokeParticipantSessionToolGrant(params: {
   target: SessionSharingTarget;
   person: string;
   tool: string;
+  stopRunningWork: boolean;
   assertCurrent: () => void;
 }): Promise<{ changed: boolean; stop?: ReturnType<typeof stopWorkStartedBy> }> {
   const { context, target, person, tool } = params;
@@ -174,6 +175,9 @@ export async function revokeParticipantSessionToolGrant(params: {
     sessionKey: target.canonicalKey,
     agentId: target.agentId,
   });
+  if (!params.stopRunningWork) {
+    return { changed };
+  }
   return {
     changed,
     stop: stopWorkStartedBy(context, {

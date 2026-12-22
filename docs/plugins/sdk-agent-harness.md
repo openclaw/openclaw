@@ -106,8 +106,13 @@ eight child pages below. The anchors from the single-page version still resolve 
 
 ## Current limitations
 
-- The public import path is generic, but some attempt/result type aliases
-  still carry legacy names for compatibility.
+- Keep your existing imports from `openclaw/plugin-sdk/agent-harness` and
+  `openclaw/plugin-sdk/agent-harness-runtime`. Both paths are deprecated and
+  remain available. There is no replacement path or removal date. Retirement
+  requires a shipped public replacement and a verified migration of an external
+  plugin. Check the [registration example](/plugins/sdk-agent-harness/registration)
+  and [V2 parameter imports](/plugins/sdk-agent-harness/user-input-and-execution)
+  when migrating individual exports.
 - Third-party harness installation is experimental. Prefer provider plugins
   until you need a native session runtime.
 - Harness switching is supported across turns. Do not switch harnesses in the
@@ -120,6 +125,6 @@ eight child pages below. The anchors from the single-page version still resolve 
 - [Runtime Helpers](/plugins/sdk-runtime)
 - [Provider Plugins](/plugins/sdk-provider-plugins)
 - [Codex Harness](/plugins/codex-harness)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
 - [Copilot SDK harness](/plugins/copilot)
 - [Model Providers](/concepts/model-providers)

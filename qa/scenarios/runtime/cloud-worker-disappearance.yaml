@@ -5,6 +5,8 @@ scenario:
   surface: gateway
   category: gateway.session-apis
   coverage:
+    primary:
+      - containers.worker-loss-persistence
     secondary:
       - gateway.session-apis-sessions-list
       - gateway.restart-and-stop-gateway-restart
@@ -19,7 +21,7 @@ scenario:
   docsRefs:
     - docs/gateway/cloud-workers.md
     - docs/concepts/qa-e2e-automation.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/gateway/worker-environments/placement-pending-failure.ts
     - src/gateway/worker-environments/placement-dispatch-recovery.ts

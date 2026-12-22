@@ -6,7 +6,7 @@ import type { MediaUnderstandingProviderMetadata } from "../../packages/media-un
 import type { PluginCategorySlug } from "../../packages/plugin-package-contract/src/index.js";
 import type { ChannelMessageActionName } from "../channels/plugins/message-action-names.js";
 import type { ChannelConfigRuntimeSchema } from "../channels/plugins/types.config.js";
-import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
+import type { ChannelAccountKeyPolicyInput } from "../routing/account-lookup.js";
 import type { ConfigUiHint, ConfigUiGroup } from "../shared/config-ui-hints-types.js";
 import type { JsonSchemaObject } from "../shared/json-schema.types.js";
 import type { DoctorSessionRouteStateOwner } from "./doctor-session-route-state-owner-types.js";
@@ -284,7 +284,12 @@ export type PluginManifestSecretInputContracts = {
   paths: PluginManifestSecretInputPath[];
 };
 
+export type PluginManifestConfigArgvPath =
+  | string
+  | { path: string; normalization: "trim-drop-empty" };
+
 export type PluginManifestConfigContracts = {
+  argvPaths?: PluginManifestConfigArgvPath[];
   compatibilityMigrationPaths?: string[];
   compatibilityRuntimePaths?: string[];
   dangerousFlags?: PluginManifestDangerousConfigFlag[];
@@ -302,6 +307,13 @@ export type PluginManifestTranscriptSource = {
   autoStart?: Partial<
     Record<(typeof TRANSCRIPT_SOURCE_LOCATOR_FIELDS)[number], "optional" | "required">
   >;
+};
+
+export type PluginManifestRecipe = {
+  kind: string;
+  version: number;
+  id: string;
+  spec: Record<string, unknown>;
 };
 
 export type PluginManifestBackupResource = {
@@ -350,7 +362,7 @@ export type PluginManifest = {
   contextEngineIds?: string[];
   reload?: PluginManifestReload;
   channels?: string[];
-  channelAccountKeyPolicies?: Record<string, ChannelAccountKeyPolicy>;
+  channelAccountKeyPolicies?: Record<string, ChannelAccountKeyPolicyInput>;
   providers?: string[];
   providerNames?: Record<string, string>;
   managesOwnAvailability?: boolean;
@@ -394,6 +406,7 @@ export type PluginManifest = {
   contracts?: PluginManifestContracts;
   decisionModels?: PluginManifestDecisionModel[];
   transcriptSources?: Record<string, PluginManifestTranscriptSource>;
+  recipes?: PluginManifestRecipe[];
   mediaUnderstandingProviderMetadata?: Record<string, MediaUnderstandingProviderMetadata>;
   imageGenerationProviderMetadata?: Record<string, PluginManifestCapabilityProviderMetadata>;
   videoGenerationProviderMetadata?: Record<string, PluginManifestCapabilityProviderMetadata>;

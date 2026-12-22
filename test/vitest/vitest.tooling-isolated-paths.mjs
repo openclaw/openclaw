@@ -2,7 +2,6 @@ export const toolingIsolatedTestFiles = [
   "test/model-request-provider-policy.test.ts",
   "test/codex-account-usage.integration.test.ts",
   "test/scripts/upgrade-survivor-migration-chain.test.ts",
-  "test/worker-browser-config.test.ts",
   "src/cli/update-cli/update-command-legacy-finalize.test.ts",
   "test/helpers/openclaw-test-instance.acquisition.test.ts",
   "test/ollama-linklocal.transport.integration.test.ts",

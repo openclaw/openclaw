@@ -61,14 +61,7 @@ export function projectMcpOAuthCredentialsStatus(
         : {}),
     };
   }
-  if (
-    store.clientInformation ||
-    store.codeVerifier ||
-    store.discoveryState ||
-    store.lastAuthorizationUrl ||
-    store.redirectUrl ||
-    store.pendingAuthorizationChallenge
-  ) {
+  if (store.lastAuthorizationUrl && store.codeVerifier && store.redirectUrl) {
     return { state: "pending-authorization" };
   }
   return { state: "unauthenticated" };

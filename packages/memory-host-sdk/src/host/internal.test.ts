@@ -576,8 +576,6 @@ describe("memory host SDK package internals", () => {
       const outsideDir = path.join(tmpDir, "outside");
       fsSync.mkdirSync(outsideDir, { recursive: true });
       fsSync.writeFileSync(path.join(outsideDir, "shared-user.md"), "# Outside user profile");
-      fsSync.writeFileSync(path.join(tmpDir, "USER.md"), "# placeholder, replaced below");
-      fsSync.unlinkSync(path.join(tmpDir, "USER.md"));
       expect(
         tryCreateSymlink(path.join(outsideDir, "shared-user.md"), path.join(tmpDir, "USER.md")),
       ).toBe(true);
@@ -610,10 +608,9 @@ describe("memory host SDK package internals", () => {
     },
   );
 
-  it("allows top-level dreams path casing variants", () => {
+  it("allows user notes but excludes retired diaries", () => {
     expect(isMemoryPath("USER.md")).toBe(true);
-    expect(isMemoryPath("dreams.md")).toBe(true);
-    expect(isMemoryPath("DREAMS.md")).toBe(true);
+    expect(isMemoryPath("DREAMS.md")).toBe(false);
   });
 
   it("builds markdown and multimodal file entries", async () => {
@@ -786,9 +783,6 @@ describe("memory host SDK package internals", () => {
       `${"a".repeat(900)}\n${"b".repeat(100)}`,
       `${"b".repeat(100)}\n${"c".repeat(1450)}`,
     ]);
-    for (const chunk of chunks) {
-      expect(chunk.text.length).toBeLessThanOrEqual(1600);
-    }
   });
 
   it.each([

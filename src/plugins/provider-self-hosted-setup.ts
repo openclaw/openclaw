@@ -10,6 +10,7 @@ import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
 } from "../agents/self-hosted-provider-defaults.js";
+import { resolveVendorAlias } from "../agents/vendor-model-alias.js";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
@@ -85,6 +86,21 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
     maxTokens:
       params.maxTokens ?? savedModel?.maxTokens ?? resolveDefaultModelMaxTokens(contextWindow),
   };
+  if (!savedModel && resolveVendorAlias(params.modelId)) {
+    const declaration: Partial<ModelDefinitionConfig> = configuredModel;
+    if (params.input === undefined) {
+      delete declaration.input;
+    }
+    if (params.reasoning === undefined) {
+      delete declaration.reasoning;
+    }
+    if (params.contextWindow === undefined) {
+      delete declaration.contextWindow;
+    }
+    if (params.maxTokens === undefined) {
+      delete declaration.maxTokens;
+    }
+  }
   const models = [...(savedProvider?.models ?? [])];
   const modelIndex = models.findIndex((entry) => entry.id === model?.id);
   if (modelIndex === -1) {

@@ -83,6 +83,19 @@ extension OpenClawChatGatewayTransport {
         _ = try await self.requestChatGateway(request)
     }
 
+    public func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage? {
+        let target = self.sessionTarget(for: sessionKey, overrideAgentID: nil)
+        let data = try await self.requestChatGateway(OpenClawChatGatewayRequests.fullMessage(
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            messageID: messageID))
+        let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)
+        guard result.ok, let encodedMessage = result.message else { return nil }
+        return try JSONDecoder().decode(
+            OpenClawChatMessage.self,
+            from: JSONEncoder().encode(encodedMessage))
+    }
+
     public func listCommands(sessionKey: String) async throws -> [OpenClawChatCommandChoice] {
         let request = OpenClawChatGatewayRequests.commandsList(
             sessionKey: sessionKey,

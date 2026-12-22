@@ -17,6 +17,7 @@ import { setupSessionCreateTestHarness } from "./server.sessions.create.test-sup
 import {
   dispatchInboundMessageMock,
   gatewayReplyMock,
+  onceMessage,
   prepareGatewayReplyRuntimeForTest,
   rpcReq,
   testState,
@@ -25,11 +26,12 @@ import {
 import { sessionStoreEntry } from "./test/server-sessions.test-helpers.js";
 import * as welcomeCards from "./welcome-plugin-recommendations.js";
 
-const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
+const { createSessionStoreDir, getHarness, openClient } = setupSessionCreateTestHarness();
 
 // This harness runs no config reloader, so acknowledge the identity write the way one would.
 let stopApplyingConfig: (() => void) | undefined;
-beforeEach(() => {
+beforeEach(async () => {
+  await getHarness().server.startupSettled;
   stopApplyingConfig = registerRuntimeConfigWriteListener((event) => {
     getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
   });
@@ -39,13 +41,15 @@ afterEach(() => {
   testState.agentsConfig = undefined;
 });
 
-test("fresh setup opens an empty saved welcome without dispatching or replaying", async () => {
+test("fresh setup opens an empty saved welcome without dispatching or replaying", async ({
+  signal,
+}) => {
   await createSessionStoreDir();
   const { ws } = await openClient();
   try {
     const list = () => rpcReq(ws, "sessions.list", { excludeSystem: true, excludeCron: true });
     expect(await list()).toMatchObject({ ok: true, payload: { sessions: [] } });
-    const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {});
+    const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {}, signal);
     expect(created).toMatchObject({
       ok: true,
       payload: { sessionKey: "agent:main:dashboard:welcome", agentId: "main" },
@@ -124,6 +128,47 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
     await closeGatewayTestWebSocket(ws);
   }
 });
+
+test.each([false, true])(
+  "acknowledges welcome requests only after session admission (opt-in: %s)",
+  async (offered) => {
+    const { storePath } = await createSessionStoreDir();
+    const sessionKey = "agent:main:dashboard:welcome";
+    await writeSessionStore({
+      storePath,
+      entries: { [sessionKey]: sessionStoreEntry("completed-welcome") },
+    });
+    const { ws } = await openClient({ caps: offered ? ["long-operation-receipts-v1"] : [] });
+    try {
+      const method = "openclaw.setup.welcome.start";
+      expect(await rpcReq(ws, method, { sessionKey: "demo" })).toMatchObject({
+        ok: false,
+        error: { code: ErrorCodes.FORBIDDEN },
+      });
+      const frames: unknown[] = [];
+      const finished = onceMessage<{
+        type: string;
+        id: string;
+        ok: boolean;
+        payload?: { status?: string };
+      }>(ws, (frame) => {
+        if (frame.type !== "res" || frame.id !== "welcome") {
+          return false;
+        }
+        frames.push({ ok: frame.ok, payload: frame.payload });
+        return frame.payload?.status !== "accepted";
+      });
+      ws.send(JSON.stringify({ type: "req", id: "welcome", method, params: { sessionKey } }));
+      await finished;
+      expect(frames).toEqual([
+        ...(offered ? [{ ok: true, payload: { status: "accepted" } }] : []),
+        { ok: true, payload: { started: false } },
+      ]);
+    } finally {
+      await closeGatewayTestWebSocket(ws);
+    }
+  },
+);
 
 test("a welcome turn the Gateway refuses stays saved for the next attempt", async () => {
   await createSessionStoreDir();

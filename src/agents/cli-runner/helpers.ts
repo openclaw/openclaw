@@ -40,9 +40,11 @@ import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
+import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
 
@@ -88,6 +90,7 @@ export function resolveCliRunQueueKey(params: {
 }
 
 export async function buildCliAgentSystemPrompt(params: {
+  promptContribution?: ProviderSystemPromptContribution;
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   requesterProfileId?: string;
   prepareSessionProjectGuidance?: () => Promise<string | undefined>;
@@ -164,6 +167,7 @@ export async function buildCliAgentSystemPrompt(params: {
     },
   });
   return buildConfiguredAgentSystemPrompt({
+    promptContribution: params.promptContribution,
     config: params.config,
     prepareSessionProjectGuidance: params.prepareSessionProjectGuidance,
     preparedModelRuntime: params.preparedModelRuntime,
@@ -216,11 +220,8 @@ export function resolveSystemPromptUsage(params: {
   const when = params.backend.systemPromptWhen ?? "first";
   if (
     !systemPrompt ||
-    when === "never" ||
     (when === "first" && !params.isNewSession) ||
-    (!params.backend.systemPromptArg?.trim() &&
-      !params.backend.systemPromptFileArg?.trim() &&
-      !params.backend.systemPromptFileConfigKey?.trim())
+    !canTransportSystemPrompt(params.backend)
   ) {
     return null;
   }

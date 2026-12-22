@@ -139,6 +139,7 @@ private final class QuickChatDraft {
     var store: OpenClawChatSQLiteTranscriptCache?
     var text = ""
     var dirty = false
+    var resolvingDefault = false
     var loaded = false
     var load: Task<Void, Never>?
     var writesInFlight = 0
@@ -487,9 +488,7 @@ final class QuickChatModel {
         async let permissionStatus = self.permissionStatusProvider(Self.trackedPermissions)
 
         let agentsResult = try? await self.agentsProvider()
-        if agentsResult != nil, self.offlineDraftOwner != nil {
-            await self.draft.load?.value
-        }
+        await self.draft.load?.value
 
         let status = await permissionStatus
         guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
@@ -941,27 +940,35 @@ final class QuickChatModel {
             editing.address?.gatewayID == next?.gatewayID && self.targetSessionOverride == nil
         // Settlement owns the submitted text. Transfer only what remains after its acknowledgement.
         if resolvingDefault, editing.submittedRevision != nil { return }
-        self.parkDraft(editing)
+        let transferring = resolvingDefault && !editing.text.isEmpty
+        if !transferring { self.parkDraft(editing) }
         guard let next else {
             self.draft = QuickChatDraft()
             return
         }
         let draft = self.pendingDraftWrites[next] ?? QuickChatDraft(next)
         draft.store = self.draftStore
-        if resolvingDefault, let prior = editing.address, editing.dirty, !editing.text.isEmpty {
+        if transferring, let prior = editing.address {
             draft.text = OpenClawChatComposerDraft.appending(editing.text, to: draft.text)
             draft.dirty = true
+            draft.resolvingDefault = true
             self.pendingDraftWrites.removeValue(forKey: prior)
         }
         self.draft = draft
-        guard let store = self.draftStore, let owner, !draft.loaded, draft.load == nil else { return }
+        guard let store = self.draftStore, !draft.loaded, draft.load == nil else { return }
         draft.load = Task {
+            if owner == nil {
+                let transfer = self.pendingDraftWrites.values.first {
+                    $0.resolvingDefault && $0.address?.gatewayID == next.gatewayID
+                }
+                await transfer?.load?.value
+            }
             let stored = await store.quickChatDraft(for: owner)
             draft.load = nil
             guard let stored else { return }
             draft.text = OpenClawChatComposerDraft.appending(draft.text, to: stored)
             draft.loaded = true
-            if self.draft !== draft {
+            if self.draft !== draft || draft.resolvingDefault {
                 self.parkDraft(draft)
             }
         }
@@ -974,12 +981,12 @@ final class QuickChatModel {
             return
         }
         self.pendingDraftWrites[address] = draft
-        guard draft.submittedRevision != draft.revision, let store = draft.store, let target = address.target,
-              draft.loaded else { return }
+        guard draft.submittedRevision != draft.revision, let store = draft.store, draft.loaded else { return }
         let text = draft.text
         draft.writesInFlight += 1
-        store.saveQuickChatDraft(text, for: target) { saved in
+        store.saveQuickChatDraft(text, for: address.target, resolvingDefault: draft.resolvingDefault) { saved in
             draft.writesInFlight -= 1
+            if saved { draft.resolvingDefault = false }
             guard saved, draft.writesInFlight == 0, draft.text.utf8.elementsEqual(text.utf8) else { return }
             draft.dirty = false
             if draft.submittedRevision == nil, self.pendingDraftWrites[address] === draft {

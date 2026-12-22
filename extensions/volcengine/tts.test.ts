@@ -98,7 +98,7 @@ describe("Volcengine speech provider", () => {
   });
 
   async function withSpeechDefaults(
-    overrides: { voice?: string; speed?: number },
+    overrides: { voice?: string; speed?: number; outputFormat?: "mp3" | "opus" },
     check: (speech: typeof provider) => Promise<void>,
   ) {
     vi.resetModules();
@@ -262,6 +262,32 @@ describe("Volcengine speech provider", () => {
   ])("$name responses", ({ name, code, params, secret, failure, status, error }) => {
     const mockAudio = () =>
       mockResponse(Response.json({ code, data: Buffer.from("voice-audio").toString("base64") }));
+
+    it("selects the profile codec for playback and keeps voice notes on Opus", async () => {
+      await withSpeechDefaults({ outputFormat: "opus" }, async (profiled) => {
+        for (const [speech, target] of [
+          [profiled, "audio-file"],
+          [profiled, "voice-note"],
+          [provider, "voice-note"],
+        ] as const) {
+          fetchWithSsrFGuardMock.mockClear();
+          const release = mockAudio();
+          const result = await synthesize(params, { target }, speech);
+          expect(requestBody()).toMatchObject(
+            code === 0
+              ? { req_params: { audio_params: { format: "ogg_opus", sample_rate: 24_000 } } }
+              : { audio: { encoding: "ogg_opus" } },
+          );
+          expect(result).toEqual({
+            audioBuffer: Buffer.from("voice-audio"),
+            outputFormat: "opus",
+            fileExtension: ".opus",
+            voiceCompatible: target === "voice-note",
+          });
+          expect(release).toHaveBeenCalledTimes(1);
+        }
+      });
+    });
 
     it("resolves profile speed and overrides before encoding neutral speed", async () => {
       await withSpeechDefaults({ speed: 1.25 }, async (profiled) => {

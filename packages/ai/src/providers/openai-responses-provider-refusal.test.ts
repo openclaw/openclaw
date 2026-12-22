@@ -11,7 +11,10 @@ const model = makeOpenAIProviderModel("openai-responses");
 
 it.each(
   (["http", "error", "nested-error", "response.failed"] as const).flatMap((failureShape) =>
-    ["misalignment_policy_violation", "invalid_prompt"].map((code) => ({ failureShape, code })),
+    ["misalignment_policy_violation", "cyber_policy", "invalid_prompt"].map((code) => ({
+      failureShape,
+      code,
+    })),
   ),
 )(
   "classifies API-key $code on $failureShape without enabling continuation",
@@ -53,6 +56,16 @@ it.each(
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(output).toMatchObject({ api: "openai-responses", stopReason: "error", errorCode: code });
+    if (code === "cyber_policy") {
+      expect(output.diagnostics).toEqual([
+        {
+          type: "provider_refusal",
+          timestamp: expect.any(Number),
+          details: { provider: "openai", category: "cyber" },
+        },
+      ]);
+      return;
+    }
     if (code !== "misalignment_policy_violation") {
       expect(output.diagnostics?.some((entry) => entry.type === "provider_refusal")).not.toBe(true);
       return;

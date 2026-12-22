@@ -21,13 +21,14 @@ import { resolveSandboxToolPolicyForAgent } from "../agents/sandbox/tool-policy.
 import { iterateSandboxBindRefusals } from "../agents/sandbox/validate-sandbox-security.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { normalizeAnyChannelId, normalizeChatChannelId } from "../channels/registry.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveAgentMainSessionKey, resolveSessionStorePathCore } from "../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   buildAgentMainSessionKey,
-  normalizeAgentId,
+  normalizeAgentIdStrict,
   normalizeMainKey,
   parseAgentSessionKey,
   toAgentStoreSessionKey,
@@ -42,7 +43,7 @@ type SandboxExplainOptions = {
   json: boolean;
 };
 
-const SANDBOX_DOCS_URL = "https://docs.openclaw.ai/sandbox";
+const SANDBOX_DOCS_URL = "https://docs.openclaw.ai/cli/sandbox";
 
 const resolveExplainChannelId = (candidate?: string | null): string | undefined =>
   normalizeAnyChannelId(candidate) ?? normalizeChatChannelId(candidate) ?? undefined;
@@ -58,9 +59,15 @@ export async function sandboxExplainCommand(
   if (opts.agent !== undefined && !requestedAgent) {
     throwExpectedCliError("--agent must not be blank");
   }
-  const requestedAgentId = requestedAgent ? normalizeAgentId(requestedAgent) : undefined;
-  if (requestedAgentId) {
-    resolveConfiguredAgentId(cfg, requestedAgentId);
+  let requestedAgentId: string | undefined;
+  if (requestedAgent) {
+    const normalized = normalizeAgentIdStrict(requestedAgent);
+    if (!normalized.ok) {
+      throwExpectedCliError(
+        `Invalid --agent id. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
+      );
+    }
+    requestedAgentId = resolveConfiguredAgentId(cfg, normalized.value);
   }
   const resolvedAgentId = resolveSessionAgentId({
     sessionKey: requestedSession,
@@ -371,7 +378,10 @@ export async function sandboxExplainCommand(
   for (const keyLocal of payload.fixIt) {
     lines.push(terminalText`  - ${keyLocal}`);
   }
-  lines.push("", `${key("Docs:")} ${formatDocsLink("/sandbox", "docs.openclaw.ai/sandbox")}`);
+  lines.push(
+    "",
+    `${key("Docs:")} ${formatDocsLink("/cli/sandbox", "docs.openclaw.ai/cli/sandbox")}`,
+  );
 
   runtime.log(`${lines.join("\n")}\n`);
 }

@@ -6,8 +6,9 @@ import {
 import type { ApplicationContext } from "../../app/context.ts";
 import { createGatewayControlUiReloadOptions } from "../../app/gateway-control-ui-reload.ts";
 import { promptComposerNotifications } from "../../app/notifications-auto-prompt.ts";
-import { loadLocalUserIdentity, loadSettings, patchSettings } from "../../app/settings.ts";
+import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { retryStaleChunkReloadWhenReachable } from "../../app/stale-chunk-reload.ts";
+import { loadLocalUserIdentity } from "../../app/user-identity.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
@@ -28,12 +29,13 @@ import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
 } from "./chat-history-events.ts";
 import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
 import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-session-presentation.ts";
 import { initializeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { removeQueuedMessage } from "./chat-queue.ts";
+import { locateVisibleQueuedMessage, removeQueuedMessage } from "./chat-queue.ts";
 import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
@@ -124,7 +126,7 @@ export function createPageState(
   const presentedFields = {
     settings,
     inlineCommandPresentation: page.inlineCommandPresentation,
-    chatSessionCommandCatalog: undefined as ChatPageHost["chatSessionCommandCatalog"],
+    chatSessionCommandCatalog: undefined,
     assistantName: assistantIdentity.name,
     assistantAvatar: assistantIdentity.avatar,
     assistantAvatarStatus: assistantIdentity.avatarStatus ?? null,
@@ -150,8 +152,6 @@ export function createPageState(
     chatSending: false,
     chatDisplayedLeafEntryId: undefined as string | null | undefined,
     chatBranches: [],
-    chatBranchesSessionKey: null,
-    chatBranchesConnectionEpoch: null,
     chatReplyTarget: null,
     senderAgentAvatars: undefined,
     chatAvatarUrl: null,
@@ -165,6 +165,7 @@ export function createPageState(
       context.gateway.snapshot.client,
     ),
     chatModelSelectionPolicy: undefined,
+    chatModelRecording: undefined,
     chatModelCatalogRetired: false,
     chatModelCatalogError: null,
     chatModelCatalogRefreshFailed: undefined,
@@ -200,6 +201,8 @@ export function createPageState(
     sessions: context.sessions,
     readChatAgentsList: () =>
       context.agents.state.client === state.client ? context.agents.state.agentsList : null,
+    hasPendingStoredInitialTurn: (sessionKey: string) =>
+      context.placementStartup.hasPendingStoredTurn(sessionKey),
     hasPendingInitialTurn: (sessionKey: string) =>
       context.placementStartup.hasPendingTurn(sessionKey),
     chatSubmissions: context.chatSubmissions,
@@ -228,6 +231,7 @@ export function createPageState(
     chatRunStatus: null,
     compactionStatus: null,
     fallbackStatus: null,
+    chatContextHandoff: null,
     observerDigest: null,
     knownAgentRunIds: new Set(),
     waitingApprovalStatuses: new Map(),
@@ -273,9 +277,14 @@ export function createPageState(
     sessionWorkspaceState: undefined,
   }) as unknown as ChatPageHost;
 
+  state.onChatSendDispatched = (client, runId) =>
+    context.connectionBootstrap.prioritizeReconnect(client, { host: state, runId });
   state.cacheChatAvatarSource = (agentId, source) =>
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
-  state.refreshCurrentChat = () => refreshPageChat(state);
+  state.refreshCurrentChat = () =>
+    refreshPageChat(state, {
+      historyLoad: loadChatHistory(state, { supersedeInFlight: true, fresh: true }),
+    });
   state.resetToolStream = () => resetToolStream(state);
   state.resetChatInputHistoryNavigation = () => resetChatInputHistoryNavigation(state);
   state.scrollToBottom = (options) => {
@@ -341,6 +350,9 @@ export function createPageState(
     if (cancelPendingQueuedChatInput(state, id)) {
       return;
     }
+    if (!locateVisibleQueuedMessage(state, id)) {
+      return;
+    }
     if (isQueuedMessageBeingEdited(state, id)) {
       setChatError(state, QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR);
       return;
@@ -359,7 +371,9 @@ export function createPageState(
   state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id, { source: "user" });
   state.steerQueuedChatMessage = (id) => steerQueuedChatMessage(state, id);
   state.moveQueuedChatMessage = (id, targetId) => {
-    moveQueuedChatMessage(state, id, targetId);
+    if (locateVisibleQueuedMessage(state, id) && locateVisibleQueuedMessage(state, targetId)) {
+      moveQueuedChatMessage(state, id, targetId);
+    }
   };
   state.editQueuedChatMessage = (id) => {
     if (beginQueuedMessageEdit(state, id) === "unavailable") {
@@ -579,7 +593,14 @@ export function createPageState(
   state.handleCloseImage = () => {
     invalidateImageLightbox(state);
   };
-  projectChatFields(chatHistoryRequests(state), ["historyLoad", "acceptedHistory", "branchQuery"]);
+  // Accepting a new client must republish its rows even when their bytes match
+  // the previous client's retained branch list.
+  projectChatFields(chatHistoryRequests(state), [
+    "historyLoad",
+    "acceptedHistory",
+    "branchQuery",
+    "branchDataScope",
+  ]);
   {
     let value = state.chatQueue;
     const queue = projectSource(state, {

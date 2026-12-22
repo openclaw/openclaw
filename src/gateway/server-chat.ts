@@ -16,6 +16,7 @@ import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js"
 import { normalizeVerboseLevel } from "../auto-reply/thinking.js";
 import { normalizeAgentPlanSteps } from "../channels/streaming.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -23,6 +24,11 @@ import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import {
+  isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -382,11 +388,11 @@ export function createAgentEventHandler({
     clearPendingTerminalLifecycleError(evt.runId, evt.lifecycleGeneration);
     const terminalPersistence =
       sessionKey && projectSessionLifecycle
-        ? persistGatewaySessionLifecycleEventForEvent({
+        ? sessionLifecyclePublisher.persist({
             sessionKey,
             agentId: sessionAgentId,
             event: evt,
-            ...(clientRunId !== evt.runId ? { clientRunId } : {}),
+            clientRunId,
           })
         : undefined;
     if (!replyDispatchOwnsCompletion) {
@@ -529,6 +535,13 @@ export function createAgentEventHandler({
             const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
               publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
+            const showProviderDetails = isProviderErrorDetailsEnabled(
+              getRuntimeConfigSnapshot() ?? undefined,
+              "direct",
+            );
+            if (!showProviderDetails && errorDetail) {
+              delete errorDetail.providerErrorMessagePreview;
+            }
             const payload = {
               ...terminalPayload,
               state: "error" as const,
@@ -540,7 +553,14 @@ export function createAgentEventHandler({
                   }
                 : {}),
               errorMessage: errorMessage
-                ? (renderCodexAppServerFailureCopy(errorMessage) ?? errorMessage)
+                ? (renderCodexAppServerFailureCopy(errorMessage) ??
+                  (showProviderDetails
+                    ? errorMessage
+                    : publicNotice
+                      ? stripProviderErrorDetails(errorMessage)
+                      : typeof evt.data.errorNotice === "string"
+                        ? stripProviderErrorDetails(evt.data.errorNotice)
+                        : renderProviderErrorWithoutDetails(errorMessage, errorDetail)))
                 : undefined,
               ...(terminalErrorKind && { errorKind: terminalErrorKind }),
               ...(terminalSuppressErrorNotice ? { suppressErrorNotice: true } : {}),
@@ -579,7 +599,9 @@ export function createAgentEventHandler({
                 return;
               }
               if (notice !== undefined) {
-                payload.errorMessage = notice;
+                payload.errorMessage = showProviderDetails
+                  ? notice
+                  : stripProviderErrorDetails(notice);
                 delete payload.errorDetail?.providerErrorMessagePreview;
               }
               sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
@@ -696,6 +718,7 @@ export function createAgentEventHandler({
       return;
     }
     const now = Date.now();
+    const first = run.deltaSentAt === undefined;
     run.deltaSentAt = now;
     const spawnedBy = resolveChatSessionSpawnedBy(sessionKey, getSessionRowProjection);
     const deliveryKey = JSON.stringify([
@@ -728,7 +751,7 @@ export function createAgentEventHandler({
       liveText: liveTextDelivery(
         chatRunState,
         clientRunId,
-        broadcastDelta.replace
+        first || !text
           ? undefined
           : {
               key: deliveryKey,
@@ -880,6 +903,10 @@ export function createAgentEventHandler({
     nodeSendToSession,
   });
 
+  const preambleClears = new WeakMap<
+    ReturnType<typeof chatRunState.getOrCreate>,
+    { event: AgentEventRuntimePayload; sessionKey: string; agentId?: string }
+  >();
   const handleEvent = (evt: AgentEventRuntimePayload) => {
     const isCurrent = shouldProcessOwnedEvent.bind(
       null,
@@ -905,7 +932,54 @@ export function createAgentEventHandler({
     } = resolveEventSession(evt);
     const generation = lifecyclePhase !== null && resolveActiveLifecycleGenerationForRun(evt.runId);
     transcriptPublication.observeAgentEvent(evt, clientRunId, isCurrent);
-    const eventForClients = prepareAgentWirePayload(evt, clientRunId, chatRunState, isCurrent);
+    const eventForClients = prepareAgentWirePayload(
+      evt,
+      clientRunId,
+      chatRunState,
+      isCurrent,
+      evt.stream !== "lifecycle" ||
+        isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "direct"),
+    );
+    if (
+      evt.stream === "item" &&
+      evt.data.kind === "preamble" &&
+      evt.data.source === "codex-app-server" &&
+      evt.assistantSource?.itemId &&
+      !evt.assistantProjection &&
+      isControlUiVisible &&
+      !isAborted
+    ) {
+      const run = chatRunState.runs.get(clientRunId);
+      const clear = run && preambleClears.get(run);
+      if (run && clear) {
+        preambleClears.delete(run);
+        const occurrence = evt.assistantSource.itemId;
+        if (
+          clear.event.seq + 1 === evt.seq &&
+          clear.event.runId === evt.runId &&
+          clear.event.contextClaimId === evt.contextClaimId &&
+          clear.event.lifecycleGeneration === evt.lifecycleGeneration &&
+          clear.sessionKey === sessionKey &&
+          clear.agentId === sessionAgentId &&
+          clear.event.data.occurrenceId === occurrence &&
+          run.assistantOccurrenceId === occurrence &&
+          run.assistantScope?.itemId === evt.data.itemId &&
+          run.assistantSnapshot === "" &&
+          !run.rawOffset &&
+          !run.managedMediaUrls?.size &&
+          !run.canvasBlocks?.length &&
+          !run.liveTextGroup?.signal.aborted &&
+          run.bufferIsCurrent?.() !== false &&
+          isCurrent() &&
+          !run.assistantItems?.get(occurrence)?.committed
+        ) {
+          const retained = chatRunState.resolveBuffer(clientRunId);
+          if (!retained.suppress || run.rawBuffer === "") {
+            eventForClients.preamble = { retainedText: retained.suppress ? "" : retained.text };
+          }
+        }
+      }
+    }
     const recordsInFlightProgress = chatLink
       ? isControlUiVisible
       : isActiveEmbeddedRunId(evt.runId);
@@ -1030,8 +1104,36 @@ export function createAgentEventHandler({
         !suppressAssistant && !evt.assistantProjection ? evt.assistantAppendBase : undefined;
       const run = chatRunState.getOrCreate(clientRunId);
       const hadRawText = Boolean(run.rawBuffer);
+      preambleClears.delete(run);
+      const clearing =
+        isControlUiVisible &&
+        evt.stream === "assistant" &&
+        !evt.assistantProjection &&
+        !evt.assistantSource &&
+        input.replace &&
+        input.text === "" &&
+        input.delta === "" &&
+        input.itemId &&
+        run.assistantScope?.itemId === input.itemId &&
+        input.occurrenceId &&
+        run.assistantOccurrenceId === input.occurrenceId &&
+        run.assistantItems?.get(input.occurrenceId);
+      const hadPreview =
+        clearing &&
+        !clearing.committed &&
+        typeof clearing.start === "number" &&
+        clearing.start < (clearing.end ?? 0) &&
+        clearing.end === run.rawBuffer?.length &&
+        !run.rawOffset &&
+        run.display?.textScope === run.assistantScope &&
+        run.display?.current.suppress === false &&
+        run.display.current.text.length > 0 &&
+        run.display.sentText === run.display.current.text;
       const hasRawText =
         chatRunState.updateBuffer(clientRunId, input, evt.assistantSource, appendBase) > 0;
+      if (hadPreview && sessionKey && input.itemId && input.occurrenceId && hasAudience) {
+        preambleClears.set(run, { event: evt, sessionKey, agentId: sessionAgentId });
+      }
       if (!hasAudience) {
         run.bufferIsCurrent = isCurrent;
         return;

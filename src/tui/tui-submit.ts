@@ -50,8 +50,13 @@ export function createEditorSubmitHandler(params: {
   sendMessage: (value: string) => Promise<void> | void;
   handleBangLine: (value: string) => Promise<void> | void;
   onSubmitError: (action: TuiSubmitAction, error: unknown) => void;
+  hasPendingAttachments?: () => boolean;
   admitMessage?: (value: string, snapshot?: TuiChatSubmitSnapshot) => TuiChatSubmitAdmission;
   onBlockedMessageSubmit?: (admission: TuiChatSubmitBlock) => void;
+  onStartupQueueSubmit?: (
+    value: string,
+    admission: TuiChatSubmitBlock,
+  ) => "queued" | "already-queued" | "handled" | "decline";
 }) {
   const clearEditorIfEmpty = () => {
     if (!params.editor.getText?.()) {
@@ -67,10 +72,11 @@ export function createEditorSubmitHandler(params: {
   return (text: string, snapshot?: TuiChatSubmitSnapshot) => {
     const raw = text;
     const value = raw.trim();
+    const hasAttachments = params.hasPendingAttachments?.() === true;
     const action = resolveEditorSubmitAction(raw);
     const trimChangesAction = resolveEditorSubmitAction(value) !== action;
 
-    if (!value) {
+    if (!value && !hasAttachments) {
       clearEditorIfEmpty();
       return;
     }
@@ -99,13 +105,27 @@ export function createEditorSubmitHandler(params: {
       ? params.admitMessage?.(value, snapshot)
       : params.admitMessage?.(value)) ?? { status: "allowed" };
     if (admission.status === "blocked") {
+      if (admission.reason === "disconnected" || admission.reason === "session-loading") {
+        const queued = params.onStartupQueueSubmit?.(value, admission) ?? "decline";
+        if (queued === "queued" || queued === "handled") {
+          clearEditorIfEmpty();
+          if (value && !trimChangesAction) {
+            params.editor.addToHistory(value);
+          }
+          return;
+        }
+        if (queued === "already-queued") {
+          restoreBlockedEditor(trimChangesAction ? raw : value);
+          return;
+        }
+      }
       restoreBlockedEditor(trimChangesAction ? raw : value);
       params.onBlockedMessageSubmit?.(admission);
       return;
     }
 
     clearEditorIfEmpty();
-    if (!trimChangesAction) {
+    if (value && !trimChangesAction) {
       params.editor.addToHistory(value);
     }
     runSubmitAction("message", () => params.sendMessage(value), params.onSubmitError);

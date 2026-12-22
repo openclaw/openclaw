@@ -22,7 +22,11 @@ import {
   installSqliteTempTrackingSchema,
 } from "../../infra/sqlite-schema-facts.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import type { TranscriptIndexProgress } from "./session-transcript-index-maintenance.js";
+import {
+  didTranscriptIndexTraversalAdvance,
+  type TranscriptIndexBacklogRequest,
+  type TranscriptIndexProgress,
+} from "./session-transcript-index-maintenance.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
   listSessionsNeedingTranscriptIndexReconcile,
@@ -64,6 +68,21 @@ const admissionSeeks = createSqliteQueryCache((db) => {
     const [first, ...remaining] = scanTables.map((table) => {
       const source =
         table === "openclaw_transcript_index_pending" ? kysely.withSchema("temp") : kysely;
+      // A range scan already yields distinct IDs on these three primary keys.
+      // Event and FTS rows still need to skip over repeated IDs.
+      if (
+        table === "session_windows" ||
+        table === "session_transcript_index_state" ||
+        table === "openclaw_transcript_index_pending"
+      ) {
+        let page = source.selectFrom(table).select("session_id");
+        if (after) {
+          page = page.where("session_id", ">", after);
+        }
+        return kysely
+          .selectFrom(page.orderBy("session_id").limit(MAX_SESSIONS).as("candidate"))
+          .select("session_id");
+      }
       const keys = source.withRecursive("session_keys", (query) => {
         let firstKey = query
           .selectFrom(table)
@@ -143,6 +162,7 @@ function installStatusTracking(db: DatabaseSync, schemaVersion: number): void {
 export function maintainSessionTranscriptIndexStatus(
   db: EngineConnection,
   readinessOnly = false,
+  backlog?: TranscriptIndexBacklogRequest,
 ): TranscriptIndexProgress & { sessionIds: string[] } {
   if (!db.isTransaction) {
     throw new Error("Transcript projection status requires its writer transaction");
@@ -332,6 +352,22 @@ export function maintainSessionTranscriptIndexStatus(
         .where("id", "=", 1),
     );
   }
+  const progress = {
+    hasMore: siblingWriteRevision === undefined || !state.complete || hasUnknown,
+    traversalComplete,
+    traversal: {
+      schemaVersion: schema.schemaVersion,
+      completedTraversals: state.completed_traversals,
+    },
+  };
+  if (
+    backlog &&
+    progress.hasMore &&
+    !traversalComplete &&
+    !didTranscriptIndexTraversalAdvance(backlog.previous, progress.traversal)
+  ) {
+    return { ...progress, sessionIds: [] };
+  }
   const sessionIds = resetPending
     ? pending.filter((row) => row.state === 1).map((row) => row.session_id)
     : executeSqliteQuerySync(
@@ -348,11 +384,6 @@ export function maintainSessionTranscriptIndexStatus(
     ...(readinessOnly && !traversalComplete && pending.some((row) => row.state === 1)
       ? { foundPendingInBatch: true }
       : {}),
-    hasMore: siblingWriteRevision === undefined || !state.complete || hasUnknown,
-    traversalComplete,
-    traversal: {
-      schemaVersion: schema.schemaVersion,
-      completedTraversals: state.completed_traversals,
-    },
+    ...progress,
   };
 }

@@ -1,4 +1,6 @@
 import { sliceToolResultTextToBudget } from "../agents/embedded-agent-runner/tool-result-text-budget.js";
+import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
+import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -9,13 +11,17 @@ import {
 import { wrapExternalContent } from "../security/external-content.js";
 import { STARTUP_INTERRUPTED_ERROR } from "./execution-error-constants.js";
 import type { CronJobScratchState } from "./scratch-contract.js";
+import { resolveCronRunToolsAllow } from "./tools-allow.js";
 import type { CronJob } from "./types.js";
 
 function appendCronUnattendedRunPreamble(
   commandBody: string,
-  opts: { externalHook: boolean; restartContinuation?: boolean },
+  opts: { externalHook: boolean; automationsAllowed: boolean; restartContinuation?: boolean },
 ) {
-  const core = `This is an unattended scheduled run. Nobody is present to clarify or approve, so complete the task with what you have. Your final reply is the deliverable — not a plan, an acknowledgement, or a request for input. If the job requires a status, digest, or report every run, return the requested report even when nothing changed. Do not record no_change or return ${SILENT_REPLY_TOKEN} for a required report. For a conditional alert, return the alert as the final reply when the condition is met. Otherwise keep unchanged state and repeated known blockers quiet: reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer. Recording an outcome is optional and does not replace a requested reply. If OpenClaw’s automations tool is available, use {"action":"record_result","outcome":"no_change"} only for an intentionally quiet check. Routine upkeep that leaves nothing for a person to read, such as a keep-alive or a sync that worked, is no_change, not done. For a meaningful result, use progress, done, blocked, or needs_attention with a trimmed 1–2000-character summary, e.g. {"action":"record_result","outcome":"done","summary":"Sent the invoice."}. Reserve blocked and needs_attention for problems the Gateway operator must act on; they stay flagged in Automations across quiet no_change checks until a later run records progress or done. A routine report or alert that reached its recipients records done (or progress), even when the message asks recipients to act. If unavailable, skip recording. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently. If you cannot complete the task, explain what blocked it and what you tried.`;
+  const recordingGuidance = opts.automationsAllowed
+    ? ` Recording an outcome is optional and does not replace a requested reply. If OpenClaw’s automations tool is available, use {"action":"record_result","outcome":"no_change"} only for an intentionally quiet check. Routine upkeep that leaves nothing for a person to read, such as a keep-alive or a sync that worked, is no_change, not done. For a meaningful result, use progress, done, blocked, or needs_attention with a trimmed 1–2000-character summary, e.g. when mail succeeds but the calendar reader fails: {"action":"record_result","outcome":"progress","summary":"Processed available items","checks":[{"id":"mail","verified":true},{"id":"calendar","requestRepair":"Reader failed"}]}. Reserve blocked and needs_attention for problems the Gateway operator must act on; they stay flagged in Automations across quiet no_change checks until a later run records progress or done. A routine report or alert that reached its recipients records done (or progress), even when the message asks recipients to act. If unavailable, skip recording.`
+    : "";
+  const core = `This is an unattended scheduled run. Nobody is present to clarify or approve, so complete the task with what you have. Your final reply is the deliverable — not a plan, an acknowledgement, or a request for input. If the job requires a status, digest, or report every run, return the requested report even when nothing changed. Do not ${opts.automationsAllowed ? "record no_change or " : ""}return ${SILENT_REPLY_TOKEN} for a required report. For a conditional alert, return the alert as the final reply when the condition is met. Otherwise keep unchanged state and repeated known blockers quiet: reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.${recordingGuidance} ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently. If you cannot complete the task, explain what blocked it and what you tried.`;
   const childResultGuidance =
     "A `sessions_yield` for child sessions does not resume this automation turn; the scheduler delivers child output under the job's delivery policy. Yield for children only when child output is the deliverable. If you need to synthesize child results to finish the job, collect them in this turn with `collect=true` and `agents_wait` when available, or do the work directly.";
   const trustedExtra =
@@ -28,7 +34,9 @@ function appendCronUnattendedRunPreamble(
 }
 
 export function buildCronCommandBody(params: {
-  job: Pick<CronJob, "id" | "name" | "payload"> & Partial<Pick<CronJob, "state">>;
+  job: Pick<CronJob, "id" | "name"> &
+    Partial<Pick<CronJob, "state">> &
+    Parameters<typeof resolveCronRunToolsAllow>[0];
   cfg: OpenClawConfig;
   message: string;
   baseSessionKey: string;
@@ -60,11 +68,17 @@ export function buildCronCommandBody(params: {
   }
   commandBody = appendCronUnattendedRunPreamble(commandBody, {
     externalHook: isExternalHook,
+    automationsAllowed: isRuntimeToolAllowed(AUTOMATIONS_TOOL_NAME, resolveCronRunToolsAllow(job)),
     restartContinuation: job.state?.lastError === STARTUP_INTERRUPTED_ERROR,
   });
   const previousResult = job.state?.lastMeaningfulResult;
   if (previousResult) {
     commandBody += `\n\nPrevious meaningful automation result:\n${JSON.stringify(previousResult)}`;
+  }
+  const pendingChecks = job.state?.checkFailures;
+  if (pendingChecks?.length) {
+    const ids = pendingChecks.map(({ id }) => id);
+    commandBody += `\n\nChecks awaiting verification: ${JSON.stringify(ids)}`;
   }
   return { sourcePromptPrefix, isExternalHook, commandBody };
 }

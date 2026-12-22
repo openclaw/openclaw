@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { withGuardedFetchRequestAuthority } from "../../../infra/net/fetch-request-authority.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readClaimingHookAdmission } from "../../../plugins/hook-claim-admission.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
@@ -162,6 +163,11 @@ export async function resolveHookModelSelection(
     assertCurrent();
     await params.awaitSessionDiffBaseline?.();
     assertCurrent();
+    const prepare = scheduledNoticePrompt(params.hookContext?.runId);
+    if (prepare && hookRunner.hasHooks("before_model_resolve")) {
+      await prepare();
+      assertCurrent();
+    }
     try {
       const event: PluginHookBeforeModelResolveEvent = params.attachments
         ? { prompt: params.prompt, attachments: params.attachments }

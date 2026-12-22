@@ -479,6 +479,9 @@ export async function createVerifiedSqliteSnapshot(
     };
 
     if (retained) {
+      if (options.captureSource) {
+        throw new Error("Trajectory capture requires a fresh SQLite source snapshot");
+      }
       const current = captureSqlitePrivateSnapshotFamily(
         retained.prepared.location,
         retained.family.root,
@@ -498,16 +501,24 @@ export async function createVerifiedSqliteSnapshot(
         sourcePath,
         options.integrity,
       );
+      // Physical copies choose their SQLite cut internally, so require the staged
+      // file generation to stay unchanged through source acquisition.
+      await options.captureSource?.stage();
       const prepared = await acquireSource(() =>
-        prepareSqliteReadOnlyLocation(sourcePath, { preserveSourceArtifacts: true }),
+        prepareSqliteReadOnlyLocation(sourcePath, {
+          preserveSourceArtifacts: true,
+          ...(options.captureSource ? { shared: false as const } : {}),
+        }),
       );
       return withPreparedSqliteSnapshot(prepared, async (privateSourcePath) => {
+        await options.captureSource?.validate();
         await reportAcquired(privateSourcePath);
         return verifyAndPublishSqliteSnapshot(options, privateSourcePath, recordSourceIntegrity);
       });
     }
     if (options.sourceAcquisition) {
       const acquisition = options.sourceAcquisition;
+      await options.captureSource?.stage();
       const prepared = await acquireSource(() =>
         acquisition.preserveSourceArtifacts
           ? prepareSqliteReadOnlyCopyInProcess(sourcePath, acquisition.stagingRoot)
@@ -521,23 +532,37 @@ export async function createVerifiedSqliteSnapshot(
       return withPreparedSqliteSnapshot(
         prepared,
         async (privateSourcePath) => {
+          await options.captureSource?.validate();
           await reportAcquired(privateSourcePath);
           return verifyAndPublishSqliteSnapshot(options, privateSourcePath);
         },
         cleanupOptions,
       );
     }
+    await options.captureSource?.stage();
     const prepared = await acquireSource(() =>
-      withSqliteSnapshotSource(sourcePath, async (snapshotSourcePath) => {
-        const sourceBytes = options.onStage ? (await fs.stat(snapshotSourcePath)).size : 0;
-        options.onStage?.("online-copy", "start", sourceBytes);
-        return createOnlineReadOnlyBackup(
-          snapshotSourcePath,
-          path.dirname(options.targetPath),
-          undefined,
-          options.onProgress,
-        );
-      }),
+      withSqliteSnapshotSource(
+        sourcePath,
+        async (snapshotSourcePath) => {
+          const sourceBytes = options.onStage ? (await fs.stat(snapshotSourcePath)).size : 0;
+          options.onStage?.("online-copy", "start", sourceBytes);
+          const privateSource = snapshotSourcePath !== sourcePath;
+          // A hot rollback journal is recovered into a private source first.
+          // Check the log generation before the later copy of that frozen source.
+          if (privateSource) {
+            await options.captureSource?.validate();
+          }
+          return createOnlineReadOnlyBackup(
+            snapshotSourcePath,
+            path.dirname(options.targetPath),
+            undefined,
+            options.onProgress,
+            privateSource ? undefined : options.captureSource?.captureSource,
+          );
+        },
+        undefined,
+        options.captureSource?.stage,
+      ),
     ).catch((error: unknown) => {
       throw new Error(
         `SQLite database cannot be snapshotted safely: ${options.sourcePath}. ${formatErrorMessage(error)}`,

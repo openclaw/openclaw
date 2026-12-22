@@ -53,7 +53,7 @@ const configurePreflight =
       allow: ["memory-core"],
       load: { paths: [path.resolve("extensions/memory-core")] },
       slots: { memory: "memory-core" },
-      entries: { "memory-core": { enabled: true, config: { dreaming: { enabled: false } } } },
+      entries: { "memory-core": { enabled: true } },
     },
   });
 
@@ -161,5 +161,4 @@ async function seedLongSession(totalTokens: number, fixtureName: string) {
       },
     });
   }
-  return scope;
 }

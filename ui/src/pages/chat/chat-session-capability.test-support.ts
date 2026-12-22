@@ -52,6 +52,7 @@ export function createSessionCapabilityFixture(
     deletionState: () => undefined,
     acknowledgeHiddenRuns: async () => [],
     think: () => undefined,
+    isModelPatchPending: () => false,
     settingsPreview: () => undefined,
     archiveVisibility: archiveState.visibility,
     beginArchive: archiveState.beginPending,

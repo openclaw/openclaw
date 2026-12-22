@@ -10,6 +10,9 @@ test("encodeKeySequence maps common keys and modifiers", () => {
   const ctrlC = encodeKeySequence({ keys: ["C-c"] });
   expect(ctrlC.data).toEqual(Buffer.from("\x03"));
 
+  const ctrlDigits = encodeKeySequence({ keys: ["C-3", "C-4", "C-5", "C-6", "C-7"] });
+  expect(ctrlDigits.data).toEqual(Buffer.from("\x1b\x1c\x1d\x1e\x1f"));
+
   const altX = encodeKeySequence({ keys: ["M-x"] });
   expect(altX.data).toEqual(Buffer.from("\x1bx"));
 

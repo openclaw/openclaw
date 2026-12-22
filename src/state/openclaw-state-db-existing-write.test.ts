@@ -121,6 +121,16 @@ it("runs a requested QUICK check and never scans an unchecked writer", () => {
   expect(readValues(options.path)).toEqual(["quick write", "full write"]);
 });
 
+it("keeps existing-state writes on synchronous=FULL", () => {
+  // Update ledger, restart-intent and interruption writes must survive power loss as committed.
+  const options = fixture();
+  expect(
+    writeExisting(({ db }) => db.prepare("PRAGMA synchronous").get(), options, contract),
+  ).toEqual({
+    synchronous: 2,
+  });
+});
+
 it("writes to an existing additive subset across reopen", () => {
   const options = fixture(true);
   const additive = { ...contract, initializeAdditiveSchema: true };

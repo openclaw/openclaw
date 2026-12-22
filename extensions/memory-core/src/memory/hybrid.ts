@@ -22,6 +22,7 @@ export type HybridSearchResult<TSource extends HybridSource = HybridSource> = {
   vectorScore: number;
   textScore: number;
   snippet: string;
+  displaySnippet?: string;
   source: TSource;
   importance?: number;
   triggers?: string;
@@ -129,6 +130,7 @@ export async function mergeHybridResults<TSource extends HybridSource>(params: {
     }
     if (r.snippet && r.snippet.length > 0) {
       existing.snippet = r.snippet;
+      existing.displaySnippet = r.displaySnippet;
     }
     byId.set(r.id, existing);
   }
@@ -179,6 +181,7 @@ export async function mergeHybridResults<TSource extends HybridSource>(params: {
         projectKey: entry.projectKey,
       },
       entry.provenance ? { provenance: entry.provenance } : {},
+      entry.displaySnippet ? { displaySnippet: entry.displaySnippet } : {},
     );
   });
 

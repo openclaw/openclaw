@@ -66,11 +66,12 @@ it("decodes only the window's sessions, and only the fields the overview reads",
     const decodeFacts = vi.spyOn(sessionUsageSchema, "decodeSessionNodeUsageFacts");
     const { db } = openOpenClawAgentDatabase({ agentId: "main" });
     const original = db.prepare.bind(db);
-    const visibilityColumns: string[] = [];
+    const visibilityPlans: string[] = [];
     const prepare = vi.spyOn(db, "prepare").mockImplementation((query: string) => {
       const statement = original(query);
-      if (query.includes(" AS member")) {
-        visibilityColumns.push(...statement.columns().map(({ name }) => name));
+      if (query.includes("$.visibility") && query.includes("$.incognito")) {
+        const plan = original(`EXPLAIN QUERY PLAN ${query}`).all() as Array<{ detail: string }>;
+        visibilityPlans.push(...plan.map((row) => row.detail));
       }
       return statement;
     });
@@ -93,7 +94,11 @@ it("decodes only the window's sessions, and only the fields the overview reads",
       });
       expect("report" in result && result.report.population).toBe(2);
       expect("report" in result && result.report.tableTotals.tokens).toBe(200);
-      expect(visibilityColumns).toEqual(["session_key", "shared", "member"]);
+      expect(
+        visibilityPlans.some((detail) =>
+          detail.includes("USING COVERING INDEX idx_agent_session_nodes_usage_restricted"),
+        ),
+      ).toBe(true);
       const decoded = parse.mock.calls.map(([record]) => JSON.stringify(record));
       expect(decoded.length).toBeGreaterThan(0);
       expect(decodeFacts).toHaveBeenCalledTimes(decoded.length);

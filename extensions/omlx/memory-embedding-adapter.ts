@@ -1,4 +1,5 @@
 import type { MemoryEmbeddingProviderAdapter } from "openclaw/plugin-sdk/embedding-provider-adapter";
+import { getEmbeddingProvider } from "openclaw/plugin-sdk/embedding-providers";
 import { findNormalizedProviderKey } from "openclaw/plugin-sdk/provider-model-metadata";
 import {
   OMLX_API_KEY_ENV_VAR,
@@ -11,10 +12,16 @@ export const omlxEmbeddingProvider: MemoryEmbeddingProviderAdapter = {
   id: OMLX_PROVIDER_ID,
   transport: "remote",
   authProviderId: OMLX_PROVIDER_ID,
+  // Project through the same adapter as create. A second prefix can be part of the model ID.
+  resolveIndexModel: (model, provider) =>
+    getEmbeddingProvider("openai-compatible")?.resolveIndexModel?.(
+      model,
+      provider?.trim() || OMLX_PROVIDER_ID,
+    ) ?? model,
   create: async (options) => {
-    const { embeddingProviderOwnsDestination, getMemoryEmbeddingProvider } =
+    const { embeddingProviderOwnsDestination } =
       await import("openclaw/plugin-sdk/memory-core-host-engine-embeddings");
-    const adapter = getMemoryEmbeddingProvider("openai-compatible", options.config);
+    const adapter = getEmbeddingProvider("openai-compatible", options.config);
     if (!adapter) {
       throw new Error("The OpenAI-compatible embedding provider is unavailable.");
     }

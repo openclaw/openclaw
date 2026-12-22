@@ -4,6 +4,7 @@ import type { readSessionTranscriptModelContext } from "../../config/sessions/se
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import type {
   SessionContextSeedRequest,
+  SessionModelContextForkRead,
   SessionModelContextLimits,
   SessionTranscriptContextSelection,
   SessionTranscriptContextSnapshot,
@@ -111,6 +112,7 @@ export async function readSessionManagerModelContextAsync<T>(
     signal?: AbortSignal;
     through?: TranscriptEntryAnchor;
     limits?: SessionModelContextLimits;
+    forkRead?: SessionModelContextForkRead;
   },
   consume: (context: ReturnType<typeof readSessionTranscriptModelContext>) => T,
   manager?: object,
@@ -144,6 +146,7 @@ export async function readSessionManagerModelContextAsync<T>(
       through,
       limits,
       true,
+      options.forkRead,
     ),
   );
   options.signal?.throwIfAborted();

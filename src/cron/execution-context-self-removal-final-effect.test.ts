@@ -12,8 +12,7 @@ const { resolveAdmittedRunActiveAssertion } = await import("../agents/admitted-r
 const { createAdmittedGatewayToolCallerIdentity, withGatewayToolCallerIdentity } =
   await import("../agents/tools/gateway-caller-context.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
-const { prepareCronRunAdmission } = await import("./run-admission.js");
+const { prepareScheduledTestRun } = await import("./execution-context-run.test-support.js");
 
 type Outcome = { ok: true; details: unknown } | { ok: false; error: string };
 
@@ -56,27 +55,12 @@ async function removeOwnJobFromCliRun(settleDuringRemove: boolean) {
     });
 
     vi.mocked(fixture.runIsolatedAgentJob).mockImplementation(async ({ executionIdentity }) => {
-      const occurrence = await admitScheduledOccurrence({
+      const { occurrence, admission } = await prepareScheduledTestRun({
         cfg: fixture.cfg,
         job,
-        agentId: "main",
-        trigger: "cron",
-      });
-      const admission = prepareCronRunAdmission({
-        cfg: fixture.cfg,
-        agentId: "main",
-        runId: "run-1",
         sessionKey: runKey,
-        jobId: job.id,
-        deliveryAttemptFence: null,
+        toolsAllow: ["*"],
         resolveGatewayContext: () => fixture.context,
-        scheduledExecution: await occurrence.mint({
-          cfg: fixture.cfg,
-          agentId: "main",
-          runId: "run-1",
-          runSessionKey: runKey,
-          toolsAllow: ["*"],
-        }),
       });
       const invocation: { nextCheckEnabled: boolean; assertCurrent: () => void; closed?: boolean } =
         { nextCheckEnabled: false, assertCurrent: () => {} };
