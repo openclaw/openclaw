@@ -145,7 +145,7 @@ suite.define(() => {
           colorScheme: "dark",
         });
         await context.addInitScript(() => {
-          const key = "openclaw:control-ui:community-invite:v2";
+          const key = "openclaw:control-ui:community-invite:v3";
           if (localStorage.getItem(key) === null) {
             localStorage.setItem(key, JSON.stringify({ dismissedAtMs: 1770000000000 }));
           }

@@ -14,6 +14,7 @@ import {
 } from "../../infra/runtime-worker-url.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { startOpenClawIdIngressListener, type TunnelApiHandler } from "./ingress-listener.js";
+import type { BrowserChannelOwner } from "./tunnel-channel-owner.js";
 import { stagedKeyPath } from "./tunnel-child/keyfile.js";
 import {
   parseTunnelToGatewayMessage,
@@ -119,17 +120,21 @@ export async function startTunnelRuntime(params: {
   log: RuntimeLogger;
   onStatus?: (status: TunnelSupervisorStatus) => void;
   handleApi?: TunnelApiHandler;
+  answerBrowserChannel?: BrowserChannelOwner;
 }) {
   const { keyPath, socketPath } = resolveTunnelPaths(params.settings.stateDir);
   const listener = await startOpenClawIdIngressListener({
     socketPath,
     gatewayServer: params.gatewayServer,
     log: params.log,
-    ...(params.handleApi ? { handleApi: params.handleApi } : {}),
+    ...(params.answerBrowserChannel
+      ? { channel: (id: number, peer: string) => supervisor.resolveChannel(id, peer) }
+      : { handleApi: params.handleApi }),
   });
   const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
   const supervisor = createTunnelSupervisor({
     launch: { entry, execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1) },
+    answerBrowserChannel: params.answerBrowserChannel,
     startMessage: () => {
       const expectedEndpointKey = params.boundEndpointKey();
       return {

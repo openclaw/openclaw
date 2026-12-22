@@ -5,6 +5,7 @@ import {
 } from "@openclaw/fs-safe/guest";
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
+import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
 import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
@@ -183,7 +184,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }),
       signal: params.signal,
     });
-    return parseDirectoryEntries(result.stdout.toString("utf8"));
+    return omitOpenClawIdKeys(
+      path.posix.join(pinned.mountRootPath, pinned.relativeParentPath),
+      parseDirectoryEntries(result.stdout.toString("utf8")),
+    );
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {
@@ -681,6 +685,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         `Sandbox path escapes allowed mounts; cannot ${params.action}: ${params.containerPath}`,
       );
     }
+    assertNotOpenClawIdKey(path.posix.join(canonicalPath, basename));
     if (params.requireWritable && !mount.writable) {
       throw new Error(
         `Sandbox path is read-only; cannot ${params.action}: ${params.containerPath}`,

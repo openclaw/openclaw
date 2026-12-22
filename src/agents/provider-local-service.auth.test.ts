@@ -10,6 +10,7 @@ import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import * as localServiceProcess from "./provider-local-service-process.js";
 import {
   attachModelProviderLocalService,
@@ -259,14 +260,10 @@ describe("local service credential authority", () => {
     const { state, model, acquire } = fixture;
     const firstLease = await acquire();
     const pid = currentPid();
-    const entered = createDeferredCore();
-    const reconciled = createDeferredCore();
+    const gate = createEnteredGate();
     const target = attachModelProviderRuntimePluginHandle(model, {
       plugin: {
-        reconcileLocalService: async () => {
-          entered.resolve();
-          await reconciled.promise;
-        },
+        reconcileLocalService: gate.wait,
       },
     } as never);
     const pending = buildGuardedModelFetch(target)(`${target.baseUrl}/chat/completions`, {
@@ -275,9 +272,9 @@ describe("local service credential authority", () => {
       body: "{}",
     });
     const rejected = expect(pending).rejects.toThrow(retired);
-    await entered.promise;
+    await gate.entered;
     state.current = false;
-    reconciled.resolve();
+    gate.release();
     await rejected;
     expect(state).toMatchObject({ modelRequests: 0, revokedProbes: 0 });
     expect(currentPid()).toBe(pid);

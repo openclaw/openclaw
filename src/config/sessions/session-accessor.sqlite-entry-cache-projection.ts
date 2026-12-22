@@ -20,6 +20,7 @@ import {
 } from "./session-accessor.sqlite-participant-projection.js";
 import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import type { ValidatedSessionMetadata } from "./session-canonical-key.js";
+import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
 import type { SessionEntrySnapshot } from "./session-entry-snapshots.js";
 import type { SessionEntry } from "./types.js";
 
@@ -27,7 +28,7 @@ type SessionEntryCacheTables = Pick<OpenClawAgentKyselyDatabase, "session_nodes"
 
 export function loadSessionEntrySnapshot(
   database: SessionEntryCacheDatabase,
-  projection: "full" | "list" = "list",
+  projection: SessionEntryProjection = "list",
   prepared?: ValidatedSessionMetadata,
   deferParticipants = false,
 ): SessionEntryCacheSnapshot {
@@ -114,24 +115,32 @@ export function projectSessionEntryCacheUpdate(
   snapshots?: readonly SessionEntrySnapshot[],
 ): SessionEntry | undefined {
   const parsedEntry = parseSessionEntryJson({ entry_json: entryJson }, "list");
-  if (parsedEntry && snapshotEntry) {
-    const cold =
-      snapshots !== undefined
-        ? Object.fromEntries(
-            snapshots.map(({ field, valueJson }) => [field, JSON.parse(valueJson)]),
-          )
-        : structuredClone({
-            ...(snapshotEntry.sessionDiffBaseline !== undefined
-              ? { sessionDiffBaseline: snapshotEntry.sessionDiffBaseline }
-              : {}),
-            ...(snapshotEntry.skillsSnapshot !== undefined
-              ? { skillsSnapshot: snapshotEntry.skillsSnapshot }
-              : {}),
-            ...(snapshotEntry.systemPromptReport !== undefined
-              ? { systemPromptReport: snapshotEntry.systemPromptReport }
-              : {}),
-          });
-    Object.assign(parsedEntry, cold);
-  }
-  return parsedEntry ? projectSessionEntryCacheMetadata(parsedEntry, sideMetadata) : undefined;
+  const entry = parsedEntry
+    ? projectSessionEntryCacheMetadata(parsedEntry, sideMetadata)
+    : undefined;
+  return entry && snapshotEntry
+    ? projectFullSessionEntryCacheUpdate(entry, snapshotEntry, snapshots)
+    : entry;
+}
+
+export function projectFullSessionEntryCacheUpdate(
+  entry: SessionEntry,
+  snapshotEntry: SessionEntry,
+  snapshots?: readonly SessionEntrySnapshot[],
+): SessionEntry {
+  const cold =
+    snapshots !== undefined
+      ? Object.fromEntries(snapshots.map(({ field, valueJson }) => [field, JSON.parse(valueJson)]))
+      : structuredClone({
+          ...(snapshotEntry.sessionDiffBaseline !== undefined
+            ? { sessionDiffBaseline: snapshotEntry.sessionDiffBaseline }
+            : {}),
+          ...(snapshotEntry.skillsSnapshot !== undefined
+            ? { skillsSnapshot: snapshotEntry.skillsSnapshot }
+            : {}),
+          ...(snapshotEntry.systemPromptReport !== undefined
+            ? { systemPromptReport: snapshotEntry.systemPromptReport }
+            : {}),
+        });
+  return freezeJsonSnapshot({ ...entry, ...cold });
 }

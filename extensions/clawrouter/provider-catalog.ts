@@ -148,7 +148,10 @@ function parseCatalogRoute(value: unknown): CatalogRoute | undefined {
   };
 }
 
-function parseCatalogInput(value: unknown): Array<"text" | "image"> | undefined {
+function parseCatalogInput(
+  value: unknown,
+  endpointSpecific = false,
+): ModelDefinitionConfig["input"] | undefined {
   if (value === undefined) {
     return undefined;
   }
@@ -161,7 +164,8 @@ function parseCatalogInput(value: unknown): Array<"text" | "image"> | undefined 
     return ["text"];
   }
   const input = value.filter(
-    (modality): modality is "text" | "image" => modality === "text" || modality === "image",
+    (modality): modality is "text" | "image" | "audio" =>
+      modality === "text" || modality === "image" || (endpointSpecific && modality === "audio"),
   );
   return input.length > 0 ? input : ["text"];
 }
@@ -355,6 +359,7 @@ function buildRoutedModel(
     upstreamModel = upstream;
   } else if (cohereChat) {
     api = "openai-completions";
+    endpoint = cohereChat.endpoint;
     baseUrl = cohereChat.url.slice(0, -"/chat/completions".length);
     upstreamModel = upstream;
   } else if (provider.id === "cohere") {
@@ -462,11 +467,23 @@ function buildRoutedModel(
   const providerPrefix = `${provider.id}/`;
   const modelLabel = id.startsWith(providerPrefix) ? id.slice(providerPrefix.length) : id;
   let thinkingLevelMap: ModelDefinitionConfig["thinkingLevelMap"];
+  let thinkingLevels: string[] | undefined;
   if (supportedReasoningEfforts) {
     thinkingLevelMap = {};
     const supported = new Set(supportedReasoningEfforts);
     for (const [effort, level] of CLAWROUTER_REASONING_EFFORT_LEVELS) {
       thinkingLevelMap[level] = supported.has(effort) ? effort : null;
+    }
+    if (
+      provider.id === "openai" &&
+      api === "openai-responses" &&
+      asOptionalRecord(asOptionalRecord(row?.requestParameters)?.responses)
+        ?.persistentReasoningDeadline === "24h"
+    ) {
+      thinkingLevels = Object.entries(thinkingLevelMap).flatMap(([level, effort]) =>
+        effort ? [level] : [],
+      );
+      thinkingLevels.push("persistent");
     }
   }
   const permittedTiers =
@@ -491,6 +508,7 @@ function buildRoutedModel(
   const nativeFacts = NATIVE_MODEL_FACT_PROVIDERS.has(provider.id) ? identityFacts : undefined;
   const compat = {
     ...nativeFacts?.compat,
+    ...(thinkingLevels ? { thinkingLevels } : {}),
     ...(provider.id === "mistral" && api === "openai-completions"
       ? { ...MISTRAL_MODEL_TRANSPORT_PATCH, supportsReasoningEffort: false }
       : {}),
@@ -518,7 +536,7 @@ function buildRoutedModel(
     ...(Object.keys(compat).length > 0 ? { compat } : {}),
     ...(nativeFacts?.mediaInput ? { mediaInput: nativeFacts.mediaInput } : {}),
     ...(identityFacts?.family ? { family: identityFacts.family } : {}),
-    input: parseCatalogInput(endpointFacts?.input) ??
+    input: parseCatalogInput(endpointFacts?.input, true) ??
       parseCatalogInput(row?.input) ??
       identityFacts?.input ?? ["text"],
     cost: pricing
@@ -550,6 +568,7 @@ function buildRoutedModel(
         ? Math.min(endpointMaxTokens, pricingMaxTokens)
         : (endpointMaxTokens ?? pricingMaxTokens ?? DEFAULT_MAX_TOKENS),
     params: {
+      ...(thinkingLevels ? { persistentReasoning: { api, baseUrl, deadline: "24h" } } : {}),
       [ROUTE_METADATA_KEY]: {
         api,
         baseUrl,

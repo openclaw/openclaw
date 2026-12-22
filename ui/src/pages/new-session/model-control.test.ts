@@ -509,6 +509,103 @@ describe("configured defaults", () => {
     };
   }
 
+  it("keeps an explicit model link distinct from a case variant when defaults arrive again", async () => {
+    const { control, load, settled } = setupDefaults();
+    const initialModel = "openai/OTHER-MODEL";
+    load({ initialModel });
+    await settled();
+    expect(control.modelForSubmission()).toBe(initialModel);
+    load({ initialModel });
+    await settled();
+    expect(control.modelForSubmission()).toBe(initialModel);
+  });
+
+  it.each([false, true])(
+    "uses a ready default alias without overriding a pinned runtime (reversed: %s)",
+    async (reversed) => {
+      const aliases = [
+        testModel("codex", "default-model", {
+          available: false,
+          unavailableReason: "missing-auth",
+          agentRuntime: { id: "codex", source: "provider" },
+        }),
+        testModel("openai", "default-model", {
+          available: true,
+          agentRuntime: { id: "openclaw", source: "provider" },
+        }),
+      ];
+      const orderedAliases = reversed ? aliases.toReversed() : aliases;
+      const { control, context } = setup(orderedAliases, [], agent);
+      control.load(context, "main", true, { agent });
+      await control.metadataRead;
+      expect(control.modelSelectionBlockedReason(agent)).toBeUndefined();
+      const target = (runtime: string) =>
+        modelTarget.resolveDraftModelTarget(
+          "openai/default-model",
+          undefined,
+          orderedAliases,
+          runtime,
+        )?.entry;
+      expect(target("codex")?.unavailableReason).toBe("missing-auth");
+      expect(target("openclaw")?.available).toBe(true);
+    },
+  );
+
+  it.each([false, true])(
+    "checks the linked model's account before Send (reversed: %s)",
+    async (reversed) => {
+      const rows = [
+        testModel("fixture", "Voice", { available: false, unavailableReason: "missing-auth" }),
+        testModel("fixture", "voice", { available: true }),
+      ];
+      const { control, context } = setup(reversed ? rows.toReversed() : rows);
+      control.load(context, "main", true, { agent, initialModel: "fixture/Voice" });
+      await control.metadataRead;
+      expect(control.modelForSubmission()).toBe("fixture/Voice");
+      expect(control.modelSelectionBlockedReason(agent)).toContain("No account is available");
+      control.selectModel("fixture/voice");
+      expect(control.modelForSubmission()).toBe("fixture/voice");
+      expect(control.modelSelectionBlockedReason(agent)).toBeUndefined();
+    },
+  );
+
+  it("keeps the linked model when only effort changed before a defaults refresh", async () => {
+    const initialModel = "openai/OTHER-MODEL";
+    const { control, context } = setup(
+      [
+        ...models,
+        testModel("openai", "OTHER-MODEL", {
+          reasoning: true,
+          thinkingLevels: levels(["low", "high"]),
+        }),
+      ],
+      [],
+      agent,
+    );
+    control.load(context, "main", true, { agent, initialModel });
+    await control.metadataRead;
+    expect(control.modelForSubmission()).toBe(initialModel);
+    const props = control.renderProps({ context, agent, agentId: "main", sending: false });
+    props.onThinkingSelect?.("low", props.sessionKey);
+    control.load(context, "main", true, { agent });
+    expect(control.thinkingLevel).toBe("low");
+    expect(control.modelForSubmission()).toBe(initialModel);
+  });
+
+  it("keeps the linked model while restoring late speed and Access preferences", async () => {
+    const { control, load, settled } = setupDefaults();
+    const initialModel = agent.model.primary;
+    load({ initialModel, preference: null });
+    await settled();
+    load();
+    await settled();
+    expect({
+      model: control.modelForSubmission(),
+      fastMode: control.fastMode,
+      access: control.accessProgramForSubmission(),
+    }).toEqual({ model: initialModel, fastMode: true, access: preference.cyberAccessProgram });
+  });
+
   it("preserves URL intent until the next agent", async () => {
     const { control, load, settled } = setupDefaults();
     load({ initialModel: preference.model });
@@ -665,6 +762,132 @@ it("keeps a saved Fast preference without offering it on a route that excludes p
   expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("true");
   find("speed-option", "off")!.click();
   expect(control.fastMode).toBe(false);
+});
+
+it.each(["model", "runtime"] as const)(
+  "clears an Ultrafast draft only on an explicit unsupported %s switch",
+  async (switchKind) => {
+    const agent = { id: "main", model: { primary: "openai/gpt-5.6-luna" } };
+    const { context, control, find } = setup([
+      {
+        ...luna,
+        reasoning: true,
+        available: true,
+        supportsFastMode: true,
+        serviceTiers: ["default", "priority"],
+      },
+      {
+        ...sol,
+        available: true,
+        supportsFastMode: true,
+        serviceTiers: ["default", "priority", "ultrafast"],
+        agentRuntime: { id: "openclaw", source: "model" },
+        runtimeChoices: [
+          {
+            agentRuntime: { id: "codex", source: "model" },
+            available: true,
+            supportsFastMode: true,
+            serviceTiers: ["default", "priority"],
+          },
+        ],
+      },
+    ]);
+    control.load(context, "main", true, { agent, preference: { fastMode: "ultrafast" } });
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    expect(control.fastMode).toBe("ultrafast");
+    control.selectModel("");
+    expect(control.fastMode).toBe("ultrafast");
+
+    control.selectModel("openai/gpt-5.6-sol");
+    expect(control.fastMode).toBe("ultrafast");
+    if (switchKind === "model") {
+      find("model-option", "openai/gpt-5.6-luna")!.click();
+    } else {
+      find("model-runtime", "codex")!.click();
+    }
+    expect(control.modelForSubmission()).toBe(switchKind === "model" ? "" : "openai/gpt-5.6-sol");
+    expect(control.agentRuntime).toBe(switchKind === "model" ? undefined : "codex");
+    expect(control.fastMode).toBeUndefined();
+    expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("true");
+  },
+);
+
+it.each(["unsupported", "supported", "unknown", "runtime", "proxy", "default"] as const)(
+  "submits a restored Ultrafast preference without rewriting it (%s)",
+  async (route) => {
+    const model = "openai/speed-fixture";
+    const { context } = contextWith([
+      testModel("openai", "speed-fixture", {
+        supportsFastMode: true,
+        supportsServiceTierRecovery: route !== "proxy",
+        ...(route === "unknown"
+          ? {}
+          : { serviceTiers: route === "supported" ? ["ultrafast"] : ["default", "priority"] }),
+        ...(route === "runtime"
+          ? {
+              serviceTiers: ["ultrafast"],
+              runtimeChoices: [
+                {
+                  agentRuntime: { id: "codex", source: "model" },
+                  supportsFastMode: true,
+                  serviceTiers: ["default", "priority"],
+                },
+              ],
+            }
+          : {}),
+      }),
+    ]);
+    context.config.current.newSessionModelDefaults = "last-used";
+    if (route === "default") {
+      Object.assign(context.sessions.state.result!.defaults!, {
+        model: "speed-fixture",
+        modelProvider: "openai",
+      });
+    }
+    const { state, persistModelPreference } = createRepositoryFixture();
+    const control = managed.track(state.modelControl);
+    const preference = {
+      model: route === "default" ? "" : model,
+      fastMode: "ultrafast" as const,
+      ...(route === "runtime" ? { agentRuntime: "codex" } : {}),
+    };
+    control.load(context, "main", true, { preference });
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    const params = buildSelectedSessionCreateParams(state, {
+      message: "Restored speed proof",
+      visibility: "normal",
+    });
+    expect(params.model).toBe(route === "default" ? undefined : model);
+    expect(params.fastMode).toBe("ultrafast");
+    expect(control.fastMode).toBe("ultrafast");
+    expect(preference.fastMode).toBe("ultrafast");
+    expect(persistModelPreference).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a fresh explicit speed choice in the create request after catalog refresh", async () => {
+  const model = testModel("openai", "speed-fixture", {
+    available: true,
+    supportsFastMode: true,
+    serviceTiers: ["default", "ultrafast"],
+  });
+  const { context, request } = contextWith([model]);
+  const { state } = createRepositoryFixture();
+  const control = managed.track(state.modelControl);
+  control.load(context, "main", true);
+  await control.metadataRead;
+  control.selectModel("openai/speed-fixture");
+  controlElement(renderControl(control, context, "main"), "speed-option", "ultrafast")!.click();
+  request.mockResolvedValue({ models: [{ ...model, serviceTiers: ["default", "priority"] }] });
+  control.invalidate();
+  control.load(context, "main", true);
+  await control.metadataRead;
+  expect(
+    buildSelectedSessionCreateParams(state, {
+      message: "Explicit speed proof",
+      visibility: "normal",
+    }),
+  ).toMatchObject({ model: "openai/speed-fixture", fastMode: "ultrafast" });
 });
 
 it("clears speed when switching to a provider without a wire mapping", async () => {

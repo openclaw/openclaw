@@ -110,7 +110,6 @@ async function seedTask(state: OpenClawTestState, profileId: string) {
       createdActor,
       updatedAt: Date.now(),
       spawnedCwd: root,
-      worktree: { id: "task-pr-parent-checkout", branch, repoRoot: root },
     },
   );
   for (const [index, number] of numbers.entries()) {
@@ -331,7 +330,7 @@ suite.define(() => {
               await page.addInitScript(() => {
                 localStorage.setItem("openclaw:sidebar:sessions:collapsed-sections", "[]");
                 localStorage.setItem(
-                  "openclaw:control-ui:community-invite:v2",
+                  "openclaw:control-ui:community-invite:v3",
                   JSON.stringify({ dismissedAtMs: 1770000000000 }),
                 );
               });

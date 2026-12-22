@@ -77,6 +77,7 @@ export async function main() {
     sourceRoots: messagingTmpdirGuardSourceRoots,
     skipRelativePath: (relPath) =>
       relPath.startsWith("extensions/") && classifyBundledExtensionSourcePath(relPath).isTestLike,
+    shouldParseSource: (content) => content.includes("tmpdir") || content.includes("\\"),
     findCallLines: findMessagingTmpdirCallLines,
     header: "Found os.tmpdir()/tmpdir() usage in messaging/channel runtime sources:",
     footer:

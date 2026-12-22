@@ -5,8 +5,20 @@ import { listThinkingLevels } from "./thinking.js";
 
 let cachedCommands: ChatCommandDefinition[] | null = null;
 
+export function resolveUsageCostArgument(args?: string) {
+  const value = normalizeOptionalLowercaseString(args);
+  return value?.startsWith("cost") ? value : undefined;
+}
+
 export function getChatCommands(): ChatCommandDefinition[] {
-  return (cachedCommands ??= buildBuiltinChatCommands({ listThinkingLevels }));
+  if (!cachedCommands) {
+    cachedCommands = buildBuiltinChatCommands({ listThinkingLevels });
+    const usage = cachedCommands.find((command) => command.key === "usage");
+    if (usage) {
+      usage.activeRunSafe = (args) => resolveUsageCostArgument(args) === "cost";
+    }
+  }
+  return cachedCommands;
 }
 
 export function listReservedChatSlashCommandNames(extraNames: string[] = []): Set<string> {

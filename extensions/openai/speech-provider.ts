@@ -14,6 +14,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   resolveOpenAIProviderConfigRecord,
   resolveOpenAIRealtimeRequestHeaders,
@@ -120,7 +121,7 @@ function normalizeOpenAIProviderConfig(
         : normalizeOptionalString(raw.apiKey),
     baseUrl,
     model: normalizeOptionalString(raw.model) ?? "gpt-4o-mini-tts",
-    voice: normalizeOptionalString(raw.voice) ?? "coral",
+    voice: normalizeOptionalString(raw.voice) ?? OPENAI_SPEECH_DEFAULTS.voice,
     speed: normalizeOpenAISpeechSpeed(raw.speed, baseUrl),
     instructions: normalizeOptionalString(raw.instructions),
     responseFormat: normalizeOpenAISpeechResponseFormat(raw.responseFormat),
@@ -184,9 +185,13 @@ async function requestOpenAISpeech(
   if (!apiKey) {
     throw new Error("OpenAI API key missing");
   }
-  const responseFormat =
+  const responseFormat: OpenAiSpeechResponseFormat =
     config.responseFormat ??
-    (isGroqSpeechBaseUrl(config.baseUrl) ? "wav" : req.target === "voice-note" ? "opus" : "mp3");
+    (isGroqSpeechBaseUrl(config.baseUrl)
+      ? "wav"
+      : req.target === "voice-note"
+        ? "opus"
+        : OPENAI_SPEECH_DEFAULTS.outputFormat);
   const { resolveGeneratedMediaMaxBytes } =
     await import("openclaw/plugin-sdk/media-generation-runtime");
   const { text, timeoutMs } = req;
@@ -236,6 +241,7 @@ async function requestOpenAISpeech(
       body: requestBody,
     },
     timeoutMs,
+    signal: req.signal,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
     capture: false,
     pinDns: debugProxyFetchPatchInstalled ? false : undefined,

@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
@@ -765,6 +766,30 @@ it.each(["chat.history", "chat.startup"] as const)(
         queuedCount: 1,
         items: [{ runId: "retained-20" }],
       });
+      await appendTranscriptMessage(scope, {
+        eventId: "receipt-delta-message",
+        message: { role: "assistant", content: "Receipt delta" },
+      });
+      const receiptClient = queueObservationClient(true);
+      const receiptParams = {
+        sessionKey: scope.sessionKey,
+        cursor: retainedPage.deltaCursor,
+        limit: 1,
+        inputRunIds: ["retained-0", "retained-1"],
+      };
+      const fullDelta = await read(context, receiptParams, method, receiptClient);
+      receiptClient.connect.caps?.push(GATEWAY_CLIENT_CAPS.CHAT_HISTORY_COMPACT_DELTA);
+      const compactDelta = await read(context, receiptParams, method, receiptClient);
+      expect(compactDelta).toMatchObject({
+        kind: "delta",
+        messages: [{ messageId: "receipt-delta-message" }],
+        inputReceipts: retainedPage.inputReceipts,
+        inputConsumptions: retainedPage.inputConsumptions,
+        pendingInputs: retainedPage.pendingInputs,
+      });
+      expect(compactDelta.inputReceipts).toEqual(fullDelta.inputReceipts);
+      expect(compactDelta.inputConsumptions).toEqual(fullDelta.inputConsumptions);
+      expect(compactDelta.pendingInputs).toEqual(fullDelta.pendingInputs);
       expect(requestRpcSourceCancellation(retainedSource, undefined)).toBe(true);
       retained[0]?.finish("cancelled", "failed");
       await retained[0]?.settled?.();

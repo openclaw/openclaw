@@ -29,7 +29,6 @@ import {
   type PluginStateKeyedStore,
 } from "../../plugin-state/plugin-state-store.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
-import { loadBundledPluginPublicArtifactModuleSync } from "../../plugins/public-surface-loader.js";
 import type {
   MemoryPluginRuntime,
   RegisteredMemorySearchManager,
@@ -185,7 +184,6 @@ describe("memory.search gateway method", () => {
 
   it("keeps CLI result limits, session scope, and rebuild diagnostics when routed", async () => {
     const cfg = createConfig(testState.workspaceDir);
-    cfg.plugins = { entries: { "memory-core": { config: { dreaming: { enabled: false } } } } };
     const manager = createStubManager();
     const notice = { sequence: 0, warning: "" };
     manager.status.mockReturnValue({
@@ -320,28 +318,10 @@ describe("memory.search gateway method", () => {
     });
   });
 
-  it("records routed recalls before replying and refuses revoked or mismatched owners", async () => {
+  it("returns routed results and refuses revoked or mismatched owners", async () => {
     const cfg = createConfig(testState.workspaceDir);
-    const { configureMemoryCoreDreamingState } = loadBundledPluginPublicArtifactModuleSync<{
-      configureMemoryCoreDreamingState: (
-        openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
-      ) => void;
-    }>({ dirName: "memory-core", artifactBasename: "runtime-api.js" });
     let current = true;
-    let revokeOnRecall = false;
     const instance = new PluginInstance("memory-core");
-    instance.run(() =>
-      configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) => {
-        const store = createPluginStateKeyedStore<T>("memory-core", {
-          ...options,
-          env: testState.env,
-        });
-        if (revokeOnRecall && options.namespace === "short-term-recall") {
-          current = false;
-        }
-        return store;
-      }),
-    );
     const manager = createStubManager();
     manager.status.mockReturnValue({
       backend: "builtin",
@@ -362,11 +342,6 @@ describe("memory.search gateway method", () => {
     getActiveMemorySearchManagerCore.mockResolvedValue({
       manager,
       searchForCli: instance.wrap(searchForCli),
-    });
-    const recalls = createPluginStateKeyedStore<{ value: { recallCount: number } }>("memory-core", {
-      namespace: "short-term-recall",
-      maxEntries: 50_000,
-      env: testState.env,
     });
     try {
       await withOwner(cfg, async (expectedOwnerId) => {
@@ -401,9 +376,6 @@ describe("memory.search gateway method", () => {
           "memory.search.owner",
         );
         expect(response).toHaveBeenCalledWith(true, { results: [hit] }, undefined);
-        expect((await recalls.entries()).map((entry) => entry.value.value.recallCount)).toEqual([
-          1,
-        ]);
         manager.search.mockImplementationOnce(async () => {
           current = false;
           return [hit];
@@ -415,28 +387,6 @@ describe("memory.search gateway method", () => {
           () => current,
         );
         expect(revoked).not.toHaveBeenCalledWith(true, expect.anything(), undefined);
-        expect((await recalls.entries()).map((entry) => entry.value.value.recallCount)).toEqual([
-          1,
-        ]);
-        current = true;
-        revokeOnRecall = true;
-        const duringRecall = await invokeMemorySearch(
-          { query: "tea", expectedOwnerId },
-          cfg,
-          "memory.search.owner",
-          () => current,
-        );
-        expect(current).toBe(false);
-        expect(duringRecall).not.toHaveBeenCalledWith(true, expect.anything(), undefined);
-        const locks = createPluginStateKeyedStore("memory-core", {
-          namespace: "short-term-locks",
-          maxEntries: 4096,
-          env: testState.env,
-        });
-        expect(await locks.entries()).toEqual([]);
-        expect((await recalls.entries()).map((entry) => entry.value.value.recallCount)).toEqual([
-          1,
-        ]);
       });
     } finally {
       await instance.dispose();
@@ -754,24 +704,22 @@ describe("memory.search gateway method", () => {
   });
 
   it("shares one service-owned index and format repair across Gateway searches", async () => {
-    const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
-      createMemoryRuntime: (host: { runInBackgroundContext: <T>(run: () => T) => T }) => Omit<
-        MemoryPluginRuntime,
-        "getMemorySearchManager"
-      > & {
+    const { createMemoryRuntime } = await vi.importActual<{
+      createMemoryRuntime: (host: {
+        openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
+        runInBackgroundContext: <T>(run: () => T) => T;
+      }) => Omit<MemoryPluginRuntime, "getMemorySearchManager"> & {
         getMemorySearchManager: (
           params: Parameters<MemoryPluginRuntime["getMemorySearchManager"]>[0],
         ) => Promise<{ manager: MemorySearchManager | null; error?: string }>;
       };
-      configureMemoryCoreDreamingState: (
-        openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
-      ) => void;
     }>("../../../extensions/memory-core/runtime-api.js");
-    const memoryRuntime = createMemoryRuntime({ runInBackgroundContext: (run) => run() });
     const stateEnv = testState.env;
-    configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
-      createPluginStateKeyedStore<T>("memory-core", { ...options, env: stateEnv }),
-    );
+    const memoryRuntime = createMemoryRuntime({
+      runInBackgroundContext: (run) => run(),
+      openKeyedStore: <T>(options: OpenKeyedStoreOptions) =>
+        createPluginStateKeyedStore<T>("memory-core", { ...options, env: stateEnv }),
+    });
     const cfg: OpenClawConfig = {
       ...createConfig(testState.workspaceDir),
       plugins: { enabled: false },

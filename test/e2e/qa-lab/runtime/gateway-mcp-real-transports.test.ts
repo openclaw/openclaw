@@ -90,3 +90,16 @@ it("sets explicit timeouts for each plugin-tools MCP request", async () => {
     expect(request.mock.calls[0]?.at(-1)).toEqual({ timeout: 180_000 });
   }
 });
+
+it.runIf(process.env.OPENCLAW_QA_REAL_GATEWAY === "1")(
+  "retries a real pre-dispatch Gateway refusal before negotiating the MCP protocol",
+  async () => {
+    const proof = await testing.runMcpGatewayStartupRetryProof({
+      repoRoot: path.resolve(import.meta.dirname, "../../../.."),
+      artifactBase: tempDirs.make("openclaw-mcp-retry-"),
+      scenarioId: "mcp-gateway-connect-startup-retry",
+    });
+    expect(proof).toMatch(/startup retries=[1-9]/u);
+  },
+  180_000,
+);

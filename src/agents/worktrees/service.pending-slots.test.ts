@@ -1,11 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as backoff from "../../infra/backoff.js";
 import * as gitExec from "../../infra/git-exec.js";
@@ -24,6 +20,11 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
 import * as stateLease from "../../state/openclaw-state-lease.js";
+import {
+  createTestCheckpoint,
+  createEnteredGate,
+  waitForGate,
+} from "../entered-gate.test-support.js";
 import { WORKTREE_CREATE_LEASE_SCOPE, WORKTREE_MUTATION_LEASE_SCOPE } from "./capacity-contract.js";
 import {
   WorktreeCapacityContentionError,
@@ -60,27 +61,51 @@ describe("managed worktree pending slots", () => {
     service = new ManagedWorktreeService({ env, getConfig: () => config });
   });
 
+  function createFromHead(name: string) {
+    return service.create({ repoRoot, name, baseRef: "HEAD" });
+  }
+
+  function probeAllocationLease() {
+    return stateLease.withOpenClawStateLeaseAsync(
+      { scope: WORKTREE_CREATE_LEASE_SCOPE, key: "capacity", leaseMs: 60_000, waitMs: 0 },
+      captureWorktreeRunEndContext(env),
+      async () => {},
+    );
+  }
+
+  function isMaterialization(args: readonly string[]) {
+    return args.includes("read-tree") && args.includes("-u");
+  }
+
   function holdMaterialization() {
     const entered = [createDeferred<string>(), createDeferred<string>()];
     const waiting = [...entered];
     const release = createDeferred();
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-      if (args[0] === "read-tree" && args.includes("-u")) {
+      if (isMaterialization(args)) {
         waiting.shift()?.resolve(cwd);
         await release.promise;
       }
       return await execute(cwd, args, options);
     });
-    return { entered, release };
+    function waitForCheckout(
+      creating: Promise<unknown>,
+      signal: AbortSignal,
+      index = 0,
+      message = "Checkout did not materialize",
+    ) {
+      return waitForGate(entered[index]!.promise, creating, message, signal);
+    }
+    return { release, waitForCheckout };
   }
 
-  function observePendingWait(id: string) {
+  function observeLeaseWait(scope: string, key: string) {
     const waiting = createDeferred();
     const acquire = stateLease.withOpenClawStateLeaseAsync;
     vi.spyOn(stateLease, "withOpenClawStateLeaseAsync").mockImplementation(
       (options, context, run) => {
-        if (options.scope === WORKTREE_MUTATION_LEASE_SCOPE && options.key === id) {
+        if (options.scope === scope && options.key === key) {
           waiting.resolve();
         }
         return acquire(options, context, run);
@@ -97,7 +122,7 @@ describe("managed worktree pending slots", () => {
     const readme = path.join(checkout, "README.md");
     await fs.writeFile(readme, "local edit\n");
 
-    await expect(service.create({ repoRoot, name: "occupied", baseRef: "HEAD" })).rejects.toThrow(
+    await expect(createFromHead("occupied")).rejects.toThrow(
       "branch already exists: openclaw/occupied. Choose an unused worktree name or omit the name to generate one.",
     );
     expect(await readPendingWorktrees(env)).toEqual([]);
@@ -131,19 +156,15 @@ describe("managed worktree pending slots", () => {
   });
 
   async function holdLease(scope: string, key: string) {
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const holder = stateLease.withOpenClawStateLeaseAsync(
       { scope, key, leaseMs: 60_000, waitMs: 0 },
       captureWorktreeRunEndContext(env),
-      async () => {
-        entered.resolve();
-        await release.promise;
-      },
+      gate.wait,
     );
-    await awaitGateBeforeSettlement(entered.promise, holder, "Holder did not acquire its lease");
+    await gate.waitForEntry(holder, "Holder did not acquire its lease");
     return async () => {
-      release.resolve();
+      gate.release();
       await holder;
     };
   }
@@ -228,17 +249,13 @@ describe("managed worktree pending slots", () => {
       const execute = gitExec.executeGitCommand;
       vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
         const result = await execute(cwd, args, options);
-        if (args[0] === "read-tree" && args.includes("-u")) {
+        if (isMaterialization(args)) {
           clock += 2 * 60_000;
         }
         return result;
       });
       try {
-        const created = await service.create({
-          repoRoot,
-          name: "slow-preparation",
-          baseRef: "HEAD",
-        });
+        const created = await createFromHead("slow-preparation");
         expect(clock).toBe((admissionMinutes + 2) * 60_000);
         expect(await service.listRegistryRecords()).toEqual([created]);
         expect(await readPendingWorktrees(env)).toEqual([]);
@@ -253,43 +270,30 @@ describe("managed worktree pending slots", () => {
     const run = gitWorker.runGitWorkerOperation;
     vi.spyOn(gitWorker, "runGitWorkerOperation").mockImplementation(async (operation, options) => {
       if (operation.type === "worktree.eviction-source") {
-        await stateLease.withOpenClawStateLeaseAsync(
-          { scope: WORKTREE_CREATE_LEASE_SCOPE, key: "capacity", leaseMs: 60_000, waitMs: 0 },
-          captureWorktreeRunEndContext(env),
-          async () => {},
-        );
+        await probeAllocationLease();
       }
       return run(operation, options);
     });
-    const created = await service.create({ repoRoot, name: "source-inspection", baseRef: "HEAD" });
+    const created = await createFromHead("source-inspection");
     expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
     expect(await readPendingWorktrees(env)).toEqual([]);
   });
 
   it("keeps Git name discovery outside capacity admission", async ({ signal }) => {
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
       if (args[0] === "show-ref" || args[0] === "for-each-ref") {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       }
       return execute(cwd, args, options);
     });
-    const creating = service.create({ repoRoot, name: "name-discovery", baseRef: "HEAD" });
+    const creating = createFromHead("name-discovery");
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, creating, "Git name discovery did not start"),
-        signal,
-      );
-      await stateLease.withOpenClawStateLeaseAsync(
-        { scope: WORKTREE_CREATE_LEASE_SCOPE, key: "capacity", leaseMs: 60_000, waitMs: 0 },
-        captureWorktreeRunEndContext(env),
-        async () => {},
-      );
+      await gate.waitForEntry(creating, "Git name discovery did not start", signal);
+      await probeAllocationLease();
     } finally {
-      release.resolve();
+      gate.release();
       await Promise.allSettled([creating]);
     }
     const created = await creating;
@@ -299,30 +303,12 @@ describe("managed worktree pending slots", () => {
 
   it("overlaps materialization after releasing the allocation lease", async ({ signal }) => {
     const held = holdMaterialization();
-    const creating = [service.create({ repoRoot, name: "first", baseRef: "HEAD" })];
+    const creating = [createFromHead("first")];
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          held.entered[0]!.promise,
-          creating[0]!,
-          "First checkout did not materialize",
-        ),
-        signal,
-      );
-      await stateLease.withOpenClawStateLeaseAsync(
-        { scope: WORKTREE_CREATE_LEASE_SCOPE, key: "capacity", leaseMs: 60_000, waitMs: 0 },
-        captureWorktreeRunEndContext(env),
-        async () => {},
-      );
-      creating.push(service.create({ repoRoot, name: "second", baseRef: "HEAD" }));
-      await withinTest(
-        awaitGateBeforeSettlement(
-          held.entered[1]!.promise,
-          creating[1]!,
-          "Second checkout did not materialize",
-        ),
-        signal,
-      );
+      await held.waitForCheckout(creating[0]!, signal, 0, "First checkout did not materialize");
+      await probeAllocationLease();
+      creating.push(createFromHead("second"));
+      await held.waitForCheckout(creating[1]!, signal, 1, "Second checkout did not materialize");
       expect(await readPendingWorktrees(env)).toHaveLength(2);
       expect(await service.listRegistryRecords()).toEqual([]);
     } finally {
@@ -364,17 +350,13 @@ describe("managed worktree pending slots", () => {
         withRollback: selected.withRollback,
       });
     };
-    const held = createDeferred();
-    const release = createDeferred();
+    const heldGate = createEnteredGate();
     const commonDir = await requireGit(repoRoot, ["rev-parse", "--git-common-dir"]);
-    const predecessor = gitExec.enqueueGitRefMutation(repoRoot, commonDir, async () => {
-      held.resolve();
-      await release.promise;
-    });
+    const predecessor = gitExec.enqueueGitRefMutation(repoRoot, commonDir, heldGate.wait);
     const operations: Promise<unknown>[] = [predecessor];
     try {
-      await withinTest(held.promise, signal);
-      const queued = createDeferred();
+      await withinTest(heldGate.entered, signal);
+      const queued = createTestCheckpoint();
       const enqueue = gitExec.enqueueGitRefMutation;
       vi.spyOn(gitExec, "enqueueGitRefMutation").mockImplementation((cwd, common, run, abort) => {
         if (cwd === repoRoot) {
@@ -384,34 +366,17 @@ describe("managed worktree pending slots", () => {
       });
       const first = create(0, "project-first");
       operations.push(first);
-      await withinTest(
-        awaitGateBeforeSettlement(queued.promise, first, "First creator did not enter Git queue"),
-        signal,
-      );
-      const sourceWaiting = createDeferred();
-      const acquire = stateLease.withOpenClawStateLeaseAsync;
-      vi.spyOn(stateLease, "withOpenClawStateLeaseAsync").mockImplementation(
-        (options, context, run) => {
-          if (options.scope === "projects.checkout" && options.key === repoRoot) {
-            sourceWaiting.resolve();
-          }
-          return acquire(options, context, run);
-        },
-      );
+      await queued.waitBefore(first, "First creator did not enter Git queue", signal);
+      const sourceWaiting = observeLeaseWait("projects.checkout", repoRoot);
       const second = create(1, "project-second");
       operations.push(second);
-      await withinTest(
-        awaitGateBeforeSettlement(sourceWaiting.promise, second, "Second creator did not wait"),
-        signal,
-      );
+      await waitForGate(sourceWaiting, second, "Second creator did not wait", signal);
       const unrelated = create(2, "project-unrelated");
       operations.push(unrelated);
-      const completed = await withinTest(
-        awaitGateBeforeSettlement(
-          unrelated,
-          second,
-          "Busy project settled before the unrelated repository could finish",
-        ),
+      const completed = await waitForGate(
+        unrelated,
+        second,
+        "Busy project settled before the unrelated repository could finish",
         signal,
       );
       expect(completed.materialized).toBe(true);
@@ -421,16 +386,14 @@ describe("managed worktree pending slots", () => {
       ]);
       const continued = holdPastProjectDeadline(signal);
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            continued.waiting.promise,
-            second,
-            "Accepted registered-source creation settled before the source became available",
-          ),
+        await waitForGate(
+          continued.waiting.promise,
+          second,
+          "Accepted registered-source creation settled before the source became available",
           signal,
         );
       } finally {
-        release.resolve();
+        heldGate.release();
         continued.release.resolve();
       }
       const results = await Promise.all([first, second, unrelated]);
@@ -447,7 +410,7 @@ describe("managed worktree pending slots", () => {
         sourceRoot: repoRoot,
       });
     } finally {
-      release.resolve();
+      heldGate.release();
       await Promise.allSettled(operations);
     }
   });
@@ -467,7 +430,7 @@ describe("managed worktree pending slots", () => {
       const project = await registerProjectRegistry({ path: repoRoot }, { env });
       const selected = await selectStoredProjectRegistry(project.id, { env, signal });
       expect(selected).toBeDefined();
-      const setupCompleted = createDeferred<string>();
+      const setupCompleted = createTestCheckpoint<string>();
       const returnSetup = createDeferred();
       const execute = commandExec.runCommandWithTimeout;
       vi.spyOn(commandExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
@@ -490,31 +453,25 @@ describe("managed worktree pending slots", () => {
         withRollback: selected!.withRollback,
       };
       const creating = service.createWithOutcome(params);
-      const sourceEntered = createDeferred();
-      const releaseSource = createDeferred();
+      const sourceGate = createEnteredGate();
       let holder: Promise<void> | undefined;
       let continued: ReturnType<typeof holdPastProjectDeadline> | undefined;
       try {
-        const checkout = await withinTest(
-          awaitGateBeforeSettlement(setupCompleted.promise, creating, "Setup did not complete"),
+        const checkout = await setupCompleted.waitBefore(
+          creating,
+          "Setup did not complete",
           signal,
         );
         holder = selected!.withCurrent(async () => {
-          sourceEntered.resolve();
-          await withinTest(releaseSource.promise, signal);
+          await withinTest(sourceGate.hold(), signal);
         });
-        await withinTest(
-          awaitGateBeforeSettlement(sourceEntered.promise, holder, "Source holder did not enter"),
-          signal,
-        );
+        await sourceGate.waitForEntry(holder, "Source holder did not enter", signal);
         continued = holdPastProjectDeadline(signal);
         returnSetup.resolve();
-        await withinTest(
-          awaitGateBeforeSettlement(
-            continued.waiting.promise,
-            creating,
-            "Completed setup failed instead of waiting to publish",
-          ),
+        await waitForGate(
+          continued.waiting.promise,
+          creating,
+          "Completed setup failed instead of waiting to publish",
           signal,
         );
         expect(await fs.readFile(path.join(checkout, "setup-count"), "utf8")).toBe("setup\n");
@@ -522,7 +479,7 @@ describe("managed worktree pending slots", () => {
         expect((await readPendingWorktrees(env)).map(({ record }) => record.name)).toEqual([
           "completed-setup",
         ]);
-        releaseSource.resolve();
+        sourceGate.release();
         continued.release.resolve();
         const created = await creating;
         expect(created.materialized).toBe(true);
@@ -536,7 +493,7 @@ describe("managed worktree pending slots", () => {
         expect(await readPendingWorktrees(env)).toEqual([]);
       } finally {
         returnSetup.resolve();
-        releaseSource.resolve();
+        sourceGate.release();
         continued?.release.resolve();
         await Promise.allSettled([creating, ...(holder ? [holder] : [])]);
       }
@@ -553,21 +510,13 @@ describe("managed worktree pending slots", () => {
         signal: caller.signal,
       });
       expect(selected).toBeDefined();
-      const entered = createDeferred();
-      const release = createDeferred();
-      const holder = selected!.withCurrent(async () => {
-        entered.resolve();
-        await release.promise;
-      });
-      await entered.promise;
+      const gate = createEnteredGate();
+      const holder = selected!.withCurrent(gate.wait);
+      await gate.entered;
       let clock = 0;
       vi.spyOn(performance, "now").mockImplementation(() => clock);
       vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async () => {
-        await stateLease.withOpenClawStateLeaseAsync(
-          { scope: WORKTREE_CREATE_LEASE_SCOPE, key: "capacity", leaseMs: 60_000, waitMs: 0 },
-          captureWorktreeRunEndContext(env),
-          async () => {},
-        );
+        await probeAllocationLease();
         if (ending === "abort") {
           caller.abort(new Error("Stop waiting for project"));
         } else {
@@ -589,7 +538,7 @@ describe("managed worktree pending slots", () => {
           await expect(creating).rejects.toThrow(/timed out.*openclaw worktrees gc/);
         }
       } finally {
-        release.resolve();
+        gate.release();
         await Promise.allSettled([holder]);
       }
       expect(await service.listRegistryRecords()).toEqual([]);
@@ -601,17 +550,10 @@ describe("managed worktree pending slots", () => {
   it("publishes a reserved checkout while another creator holds allocation", async ({ signal }) => {
     config.worktreeMaxCount = 1;
     const held = holdMaterialization();
-    const creating = service.create({ repoRoot, name: "publish-reserved", baseRef: "HEAD" });
+    const creating = createFromHead("publish-reserved");
     let releaseAllocation: (() => Promise<void>) | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          held.entered[0]!.promise,
-          creating,
-          "Checkout did not materialize",
-        ),
-        signal,
-      );
+      await held.waitForCheckout(creating, signal);
       expect(await readPendingWorktrees(env)).toHaveLength(1);
       releaseAllocation = await holdLease(WORKTREE_CREATE_LEASE_SCOPE, "capacity");
       vi.spyOn(backoff, "sleepWithAbort").mockRejectedValue(
@@ -632,57 +574,45 @@ describe("managed worktree pending slots", () => {
   it("counts pending slots at admission and keeps them out of eviction", async ({ signal }) => {
     config.worktreeMaxCount = 1;
     const held = holdMaterialization();
-    const creating = service.create({ repoRoot, name: "pending", baseRef: "HEAD" });
+    const creating = createFromHead("pending");
     const creates = [creating];
     const operations: Promise<unknown>[] = [creating];
     try {
-      const checkoutPath = await withinTest(
-        awaitGateBeforeSettlement(
-          held.entered[0]!.promise,
-          creating,
-          "Checkout did not materialize",
-        ),
-        signal,
-      );
+      const checkoutPath = await held.waitForCheckout(creating, signal);
       const pending = await readPendingWorktrees(env);
       expect(pending).toHaveLength(1);
       expect(pending[0]!.record.path).toBe(checkoutPath);
-      const waiting = observePendingWait(pending[0]!.record.id);
-      const overflow = service.create({ repoRoot, name: "overflow", baseRef: "HEAD" });
+      const waiting = observeLeaseWait(WORKTREE_MUTATION_LEASE_SCOPE, pending[0]!.record.id);
+      const overflow = createFromHead("overflow");
       creates.push(overflow);
       operations.push(overflow);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          waiting,
-          overflow,
-          "Cap contender did not wait for the pending slot",
-        ),
+      await waitForGate(
+        waiting,
+        overflow,
+        "Cap contender did not wait for the pending slot",
         signal,
       );
-      const markerPath = path.join(checkoutPath, ".git");
-      const marker = await fs.readFile(markerPath);
-      await fs.unlink(markerPath);
-      try {
+      async function expectProtectedFromGc(directory: string) {
         const collecting = service.gc();
         operations.push(collecting);
         const collection = await withinTest(collecting, signal);
         expect(collection.removed).toEqual([]);
         expect(collection.orphansDeleted).toBe(0);
         expect(collection.orphansRetired).toBe(0);
-        expect((await fs.stat(checkoutPath)).isDirectory()).toBe(true);
+        expect((await fs.stat(directory)).isDirectory()).toBe(true);
+      }
+      const markerPath = path.join(checkoutPath, ".git");
+      const marker = await fs.readFile(markerPath);
+      await fs.unlink(markerPath);
+      try {
+        await expectProtectedFromGc(checkoutPath);
       } finally {
         await fs.writeFile(markerPath, marker);
       }
       const replacingPath = path.join(env.OPENCLAW_STATE_DIR!, "materializing-checkout");
       await fs.rename(checkoutPath, replacingPath);
       try {
-        const collecting = service.gc();
-        operations.push(collecting);
-        const collection = await withinTest(collecting, signal);
-        expect(collection.removed).toEqual([]);
-        expect(collection.orphansDeleted).toBe(0);
-        expect(collection.orphansRetired).toBe(0);
-        expect((await fs.stat(path.dirname(checkoutPath))).isDirectory()).toBe(true);
+        await expectProtectedFromGc(path.dirname(checkoutPath));
       } finally {
         await fs.mkdir(path.dirname(checkoutPath), { recursive: true });
         await fs.rename(replacingPath, checkoutPath);
@@ -719,27 +649,20 @@ describe("managed worktree pending slots", () => {
         ownerId: collision === "name" ? "agent:main:second" : owner.ownerId,
       };
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            held.entered[0]!.promise,
-            creating,
-            "Checkout did not materialize",
-          ),
-          signal,
-        );
+        await held.waitForCheckout(creating, signal);
         const pending = await readPendingWorktrees(env);
         expect(pending).toHaveLength(1);
         const waiting =
-          collision === "owner" ? observePendingWait(pending[0]!.record.id) : undefined;
+          collision === "owner"
+            ? observeLeaseWait(WORKTREE_MUTATION_LEASE_SCOPE, pending[0]!.record.id)
+            : undefined;
         const duplicate = service.create(contender);
         operations.push(duplicate);
         if (waiting) {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              waiting,
-              duplicate,
-              "Owner contender did not wait for its pending checkout",
-            ),
+          await waitForGate(
+            waiting,
+            duplicate,
+            "Owner contender did not wait for its pending checkout",
             signal,
           );
         } else {
@@ -761,18 +684,16 @@ describe("managed worktree pending slots", () => {
   );
 
   it("lets a queued owner retry after the original creation rolls back", async ({ signal }) => {
-    const entered = createDeferred();
-    const release = createDeferred();
-    const waiting = createDeferred();
+    const gate = createEnteredGate();
+    const waiting = createTestCheckpoint();
     const retrySettled = createDeferred();
     const failure = new Error("synthetic first materialization failure");
     const execute = gitExec.executeGitCommand;
     let failMaterialization = true;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-      if (failMaterialization && args[0] === "read-tree" && args.includes("-u")) {
+      if (failMaterialization && isMaterialization(args)) {
         failMaterialization = false;
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         throw failure;
       }
       return await execute(cwd, args, options);
@@ -808,10 +729,7 @@ describe("managed worktree pending slots", () => {
     const first = service.create(params);
     const operations: Promise<unknown>[] = [first];
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, first, "First checkout did not materialize"),
-        signal,
-      );
+      await gate.waitForEntry(first, "First checkout did not materialize", signal);
       const pending = await readPendingWorktrees(env);
       expect(pending).toHaveLength(1);
       pendingId = pending[0]!.record.id;
@@ -821,15 +739,8 @@ describe("managed worktree pending slots", () => {
         () => retrySettled.resolve(),
         () => retrySettled.resolve(),
       );
-      await withinTest(
-        awaitGateBeforeSettlement(
-          waiting.promise,
-          retry,
-          "Retry did not wait for the pending checkout",
-        ),
-        signal,
-      );
-      release.resolve();
+      await waiting.waitBefore(retry, "Retry did not wait for the pending checkout", signal);
+      gate.release();
       await expect(withinTest(first, signal)).rejects.toThrow(failure.message);
       const created = await withinTest(retry, signal);
       expect(created.id).not.toBe(pendingId);
@@ -837,7 +748,7 @@ describe("managed worktree pending slots", () => {
       expect((await service.listRegistryRecords()).map(({ id }) => id)).toEqual([created.id]);
       expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
     } finally {
-      release.resolve();
+      gate.release();
       retrySettled.resolve();
       await Promise.allSettled(operations);
     }
@@ -847,17 +758,15 @@ describe("managed worktree pending slots", () => {
     "recovers a creator that dies while a %s contender waits for custody",
     async (contention, { signal }) => {
       config.worktreeMaxCount = 1;
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const failure = new CommandProcessCleanupError();
       const execute = gitExec.executeGitCommand;
       let firstMaterialization = true;
       vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-        if (firstMaterialization && args[0] === "read-tree" && args.includes("-u")) {
+        if (firstMaterialization && isMaterialization(args)) {
           firstMaterialization = false;
           await fs.writeFile(path.join(cwd, "partial.txt"), "uncertain native output\n");
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           throw failure;
         }
         return await execute(cwd, args, options);
@@ -866,14 +775,11 @@ describe("managed worktree pending slots", () => {
       const crashed = service.create({ repoRoot, name: "crashed", baseRef: "HEAD", ...owner });
       const operations: Promise<unknown>[] = [crashed];
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, crashed, "Checkout did not materialize"),
-          signal,
-        );
+        await gate.waitForEntry(crashed, "Checkout did not materialize", signal);
         const [pending] = await readPendingWorktrees(env);
         expect(pending).toBeDefined();
         const record = pending!.record;
-        const waiting = observePendingWait(record.id);
+        const waiting = observeLeaseWait(WORKTREE_MUTATION_LEASE_SCOPE, record.id);
         const retry = service.create({
           repoRoot,
           suggestedName: "crashed",
@@ -882,12 +788,9 @@ describe("managed worktree pending slots", () => {
           ownerId: contention === "owner" ? owner.ownerId : "agent:main:replacement",
         });
         operations.push(retry);
-        await withinTest(
-          awaitGateBeforeSettlement(waiting, retry, "Contender did not wait for checkout custody"),
-          signal,
-        );
+        await waitForGate(waiting, retry, "Contender did not wait for checkout custody", signal);
         markPendingOwnerDead(record);
-        release.resolve();
+        gate.release();
         await expect(withinTest(crashed, signal)).rejects.toThrow(failure.message);
         const replacement = await withinTest(retry, signal);
         expect(replacement.name).toMatch(/^crashed-[0-9a-f]{6}$/);
@@ -898,7 +801,7 @@ describe("managed worktree pending slots", () => {
         expect(await readPendingWorktrees(env)).toEqual([{ record, state: "recovering" }]);
         expect((await service.listRegistryRecords()).map(({ id }) => id)).toEqual([replacement.id]);
       } finally {
-        release.resolve();
+        gate.release();
         await Promise.allSettled(operations);
       }
     },
@@ -908,61 +811,45 @@ describe("managed worktree pending slots", () => {
     "rolls back the slot and registration after %s fails",
     async (stage) => {
       config.worktreeMaxCount = 1;
-      const execute = gitExec.executeGitCommand;
       const failure = new Error(`synthetic ${stage} failure`);
       let failedPath: string | undefined;
-      const injection =
-        stage === "publication"
-          ? vi
-              .spyOn(registry, "insertRegistryWorktree")
-              .mockImplementationOnce(async (_env, record) => {
-                failedPath = record.path;
-                throw failure;
-              })
-          : vi
-              .spyOn(gitExec, "executeGitCommand")
-              .mockImplementation(async (cwd, args, options) => {
-                if (args[0] === "read-tree" && args.includes("-u")) {
-                  failedPath = cwd;
-                  throw failure;
-                }
-                return await execute(cwd, args, options);
-              });
-      await expect(service.create({ repoRoot, name: "retry", baseRef: "HEAD" })).rejects.toThrow(
-        failure.message,
-      );
+      const injection = vi
+        .spyOn(registry, "insertRegistryWorktree")
+        .mockImplementationOnce(async (_env, record) => {
+          failedPath = record.path;
+          throw failure;
+        });
+      await expect(createFromHead("retry")).rejects.toThrow(failure.message);
       injection.mockRestore();
       expect(await readPendingWorktrees(env)).toEqual([]);
       expect(await service.listRegistryRecords()).toEqual([]);
       expect(failedPath).toBeDefined();
       await expect(fs.stat(failedPath!)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await requireGit(repoRoot, ["branch", "--list", "openclaw/retry"])).toBe("");
-      const retry = await service.create({ repoRoot, name: "retry", baseRef: "HEAD" });
+      const retry = await createFromHead("retry");
       expect(await fs.readFile(path.join(retry.path, "README.md"), "utf8")).toBe("base\n");
     },
   );
 
   it.each(["worker"] as const)(
     "reclaims a crashed owner's slot while retaining an uncertain %s checkout for recovery",
-    async (kind) => {
+    async () => {
       config.worktreeMaxCount = 1;
       const execute = gitExec.executeGitCommand;
-      const failure =
-        kind === "worker"
-          ? new SqliteWorkerError("synthetic unknown materialization outcome", "outcome-unknown")
-          : new CommandProcessCleanupError();
+      const failure = new SqliteWorkerError(
+        "synthetic unknown materialization outcome",
+        "outcome-unknown",
+      );
       const materialization = vi
         .spyOn(gitExec, "executeGitCommand")
         .mockImplementation(async (cwd, args, options) => {
-          if (args[0] === "read-tree" && args.includes("-u")) {
+          if (isMaterialization(args)) {
             await fs.writeFile(path.join(cwd, "partial.txt"), "uncertain native output\n");
             throw failure;
           }
           return await execute(cwd, args, options);
         });
-      await expect(service.create({ repoRoot, name: "crashed", baseRef: "HEAD" })).rejects.toThrow(
-        failure.message,
-      );
+      await expect(createFromHead("crashed")).rejects.toThrow(failure.message);
       materialization.mockRestore();
       const pending = await readPendingWorktrees(env);
       expect(pending).toHaveLength(1);
@@ -989,7 +876,7 @@ describe("managed worktree pending slots", () => {
       expect(await fs.readFile(path.join(record.path, "partial.txt"), "utf8")).toBe(
         "uncertain native output\n",
       );
-      const replacement = await service.create({ repoRoot, name: "replacement", baseRef: "HEAD" });
+      const replacement = await createFromHead("replacement");
       expect(await fs.readFile(path.join(replacement.path, "README.md"), "utf8")).toBe("base\n");
       expect((await service.listRegistryRecords()).map(({ id }) => id)).toEqual([replacement.id]);
       expect(await fs.readFile(path.join(record.path, "partial.txt"), "utf8")).toBe(

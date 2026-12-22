@@ -23,6 +23,11 @@ export function normalizePersistedSteerTargetRunId(value: unknown): string | und
   return normalized && normalized.length <= STEER_TARGET_RUN_ID_MAX_CHARS ? normalized : undefined;
 }
 
+export function isSteeredTurnInput(message: object): boolean {
+  const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  return typeof meta?.steerTargetRunId === "string";
+}
+
 export function buildChannelUserTurnSender(ctx: MsgContext): UserTurnInput["sender"] {
   const id = normalizeOptionalString(ctx.SenderId);
   return {
@@ -237,12 +242,18 @@ export function applyTranscriptSenderIdentityToWrite(
   return Object.assign({ ...next }, { __openclaw: redacted });
 }
 
+function holdRecordingForReplay(message: PersistedUserTurnMessage): PersistedUserTurnMessage {
+  return message["__openclaw"]?.chatSendRuntime?.recordingRevision
+    ? { ...message, excludeFromContext: true }
+    : message;
+}
+
 export function preparePersistedUserTurnMessageForTranscriptWrite(
   message: PersistedUserTurnMessage,
   params: Pick<UserTurnMessagePersistenceParams, "agentId" | "sessionKey" | "beforeMessageWrite">,
 ): PersistedUserTurnMessage | undefined {
   if (!params.beforeMessageWrite) {
-    return message;
+    return holdRecordingForReplay(message);
   }
   const originalIdempotencyKey = Reflect.get(message, "idempotencyKey");
   const idempotencyKey =
@@ -347,5 +358,5 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   if (Object.keys(protectedMeta).length > 0) {
     protectedMessage["__openclaw"] = protectedMeta;
   }
-  return protectedMessage;
+  return holdRecordingForReplay(protectedMessage);
 }

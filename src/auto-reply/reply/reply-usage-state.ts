@@ -14,8 +14,9 @@ function projectHookUsage(usage?: NormalizedUsage): PluginHookReplyUsageState["u
   if (!usage) {
     return undefined;
   }
-  const { input, output, cacheRead, cacheWrite, total } = usage;
-  return { input, output, cacheRead, cacheWrite, total };
+  const { input, output, cacheRead, cacheWrite, cacheTelemetry, cacheUnmeasuredInput, total } =
+    usage;
+  return { input, output, cacheRead, cacheWrite, cacheTelemetry, cacheUnmeasuredInput, total };
 }
 
 export function buildReplyUsageState(

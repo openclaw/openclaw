@@ -91,6 +91,24 @@ describe("embedded lifecycle", () => {
     });
   });
 
+  it("reports a lost Persistent response chain to the live chat and history", async () => {
+    const failure = Object.assign(
+      new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      ),
+      { code: "persistent_chain_lost" },
+    );
+    const agent = new Agent({ streamFn: () => Promise.reject(failure) });
+    await agent.prompt("Verify the completed action.");
+    const onAgentEvent = vi.fn();
+    await handleAgentEnd(createContext(agent.state.messages.at(-1), { onAgentEvent }));
+    expectEvent(onAgentEvent, {
+      phase: "error",
+      error: expect.stringContaining("Persistent lost the response chain"),
+      errorObservation: expect.objectContaining({ providerErrorCode: "persistent_chain_lost" }),
+    });
+  });
+
   it("omits raw HTML auth bodies from console diagnostics", async () => {
     const { ctx, onAgentEvent } = errorContext(
       "403 <!DOCTYPE html><html><body>Access denied</body></html>",
@@ -116,13 +134,14 @@ describe("embedded lifecycle", () => {
     {
       raw: "x-api-key: sk-abcdefghijklmnopqrstuvwxyz123456",
       secret: "sk-abcdefghijklmnopqrstuvwxyz123456",
-      error: "LLM request failed.",
+      error: "LLM request failed.\n\nError details: x-api-key: ***",
       observation: { providerRuntimeFailureKind: "unclassified" },
     },
     {
       raw: '{"type":"error","error":{"type":"server_error","message":"Upstream failed synthetic-private-tool-output x-api-key: SECRET_CANARY_69737"}}',
       secret: "SECRET_CANARY_69737",
-      error: "⚠️ The AI service is having trouble. Please try again in a moment.",
+      error:
+        "⚠️ The AI service is having trouble. Please try again in a moment.\n\nError details: Upstream failed synthetic-private-tool-output x-api-key: ***",
       observation: {
         providerErrorType: "server_error",
         providerErrorMessagePreview: "Upstream failed synthetic-private-tool-output x-api-key: ***",
@@ -131,7 +150,7 @@ describe("embedded lifecycle", () => {
   ])(
     "redacts provider diagnostics before publishing: $secret",
     async ({ raw, secret, error, observation }) => {
-      const { ctx, onAgentEvent } = errorContext(raw);
+      const { ctx, onAgentEvent } = errorContext(raw, { errorCode: "opaque-provider-code" });
       await handleAgentEnd(ctx);
       expect(warnMeta(ctx)).not.toHaveProperty("error");
       expect(warnMeta(ctx)).not.toHaveProperty("rawErrorPreview");
@@ -141,6 +160,7 @@ describe("embedded lifecycle", () => {
       );
       expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain(secret);
       expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain("rawError");
+      expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain("opaque-provider-code");
       expectEvent(onAgentEvent, {
         phase: "error",
         error,
@@ -149,6 +169,27 @@ describe("embedded lifecycle", () => {
       });
     },
   );
+  it("classifies a rejected key from provider facts before redaction", async () => {
+    const { ctx, onAgentEvent } = errorContext(
+      '401 {"error":{"message":"Incorrect API key provided: sk-synthetic-opaque-key","code":"invalid_api_key"}}',
+      {
+        provider: "fixture",
+        model: "test-model",
+      },
+    );
+    await handleAgentEnd(ctx);
+    expect(onAgentEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          errorObservation: expect.objectContaining({
+            providerErrorCode: "api_key_rejected",
+            httpStatus: 401,
+          }),
+        }),
+      }),
+    );
+  });
+
   it("sanitizes model and provider console control characters", async () => {
     const { ctx } = errorContext("connection refused", {
       provider: "anthropic\u009b\u001b]8;;https://evil.test\u0007",
@@ -345,7 +386,7 @@ describe("embedded lifecycle", () => {
         phase: "error",
         error:
           "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-        errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "timeout" }),
+        errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "connection" }),
         livenessState: "blocked",
       });
     },

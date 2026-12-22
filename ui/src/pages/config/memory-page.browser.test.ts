@@ -26,7 +26,7 @@ function mountMemory(settings = false) {
         <section class="content-header content-header--page hub-page-header hub-page-header--stacked"
           style="transition: none">
           <div class="hub-page-header__title">Memory</div>
-          <div class="hub-page-header__tabs">Overview Memories Dreams Settings</div>
+          <div class="hub-page-header__tabs">Overview Memories Settings</div>
           <div class="hub-page-header__actions">Agent</div>
         </section>
         <div class="memory-page__panel" ${settings ? "" : 'style="height: 200px"'}>

@@ -6,26 +6,27 @@ read_when:
 title: "Security"
 ---
 
-OpenClaw ships with conservative defaults. On a regular host install the Gateway binds to loopback; most chat channels answer an unknown DM sender with a pairing code instead of processing the message; and group access is allowlisted, usually behind a mention gate. The exceptions are deliberate and documented: container images default to an exposed bind (pair that with auth - see the [exposure runbook](/gateway/security/exposure-runbook)), and a few workspace channels such as ClickClack trust workspace membership by default - each channel page states its exact defaults. Run on those defaults and you are in good shape, and one command tells you if you have drifted:
+OpenClaw's defaults are conservative:
+
+- The Gateway listens on loopback only. Containers are the exception and need auth; see the [exposure runbook](/gateway/security/exposure-runbook).
+- Most channels answer an unknown DM sender with a pairing code. A few workspace channels, such as ClickClack, trust all workspace members.
+- Groups must be on an allowlist, and most require a mention.
+
+To check whether your setup has drifted from safe settings, run:
 
 ```bash
 openclaw security audit
 ```
 
-The pages below are the deep end: the trust model, what the audit checks, and how to harden further as you expose more surface.
-
 <Note>
-  **One trust boundary per gateway.** This guidance assumes one trusted
-  boundary per gateway: a single operator, or a team whose members trust
-  each other. Group chats and [multi-user](/concepts/multi-user) operation
-  are supported deployments inside that boundary. OpenClaw is not a hostile
-  multi-tenant security boundary for mutually adversarial users sharing one
-  agent or gateway. For mixed-trust or adversarial-user operation, split
-  trust boundaries: separate gateway + credentials, ideally separate OS
-  users or hosts.
+  **One trust boundary per Gateway.** Use one Gateway for yourself, or for a
+  team whose members trust each other. Group chats and
+  [multi-user](/concepts/multi-user) setups are fine inside that boundary.
+  OpenClaw does not isolate hostile users who share a Gateway. Give them
+  separate Gateways and credentials, ideally on separate OS users or hosts.
 </Note>
 
-Agents with message-tool access can send across conversations and channel providers by default. If your deployment needs messaging confined to the current provider or conversation, configure [cross-provider messaging restrictions](/gateway/security/tool-permissions#cross-provider-messaging).
+By default, agents with the message tool can send to any conversation and channel. To limit this, set [cross-provider messaging restrictions](/gateway/security/tool-permissions#cross-provider-messaging).
 
 ## Security pages
 
@@ -45,8 +46,8 @@ Harden a deployment:
 - [Browser control risks](/gateway/security/browser-control) - What a real browser exposes, and the SSRF policy that bounds it.
 - [Network exposure](/gateway/security/network-exposure) - Bind, firewall, discovery, Gateway auth, Tailscale, reverse proxy, dangerous flags.
 - [Secrets, storage, and logs](/gateway/security/secrets-and-storage) - What lands on disk, which files hold credentials, and what transcripts contain.
-- [Secure file operations](/gateway/security/secure-file-operations) - Root-bounded file access, atomic writes, and archive extraction helpers.
-- [Dependency locking](/gateway/security/dependency-locking) - How published packages pin and resolve their dependency graph.
+- [Secure file operations](/gateway/security/secure-file-operations) - Native file-access settings, Windows credential checks, and path rules.
+- [Dependency locking](/gateway/security/dependency-locking) - How packages pin and check their npm dependencies.
 
 Expose and operate:
 
@@ -62,7 +63,7 @@ Run it from the CLI:
 
 ## Where each section moved
 
-Every anchor this page used to publish still resolves here. Each entry below carries the original anchor and links to its new home.
+Links to old sections of this page still work. Each entry points to the section's new page.
 
 **[Security trust model](/gateway/security/trust-model)**
 

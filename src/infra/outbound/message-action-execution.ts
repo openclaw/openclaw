@@ -115,7 +115,7 @@ export function projectGatewayQueuedDeliveryResult(error: unknown) {
   return {
     status: "delivery_queued",
     delivered: false as const,
-    message: `Delivery is pending: ${error.message}. The gateway owns retry or reconciliation; delivery is not yet confirmed. Do not resend it.`,
+    message: `Delivery is pending: ${error.message.replace(/\.$/, "")}. Do not resend it.`,
   };
 }
 
@@ -178,12 +178,21 @@ export async function executeGatewayAction(
   const executionMode =
     channelPlugin.actions?.resolveExecutionMode?.({ action: params.action, args: ctx.params }) ??
     "local";
+  const sourceSend =
+    params.action === "send" &&
+    ctx.input.actionOrigin === "message-tool" &&
+    ctx.input.messageActionAuthorization?.toolContext?.currentChannelProvider === ctx.channel;
   const supportsCanonicalGatewayDelivery =
     (executionMode === "gateway" ||
-      (Boolean(ctx.input.messageActionAuthorization?.scheduled && ctx.gateway.request) &&
+      ((sourceSend ||
+        Boolean(ctx.input.messageActionAuthorization?.scheduled && ctx.gateway.request)) &&
         channelPlugin.outbound?.deliveryMode === "gateway")) &&
     ((params.action === "send" &&
-      Boolean(channelPlugin.message?.send?.text || channelPlugin.outbound?.sendText)) ||
+      Boolean(
+        channelPlugin.message?.send?.text ||
+        channelPlugin.outbound?.sendText ||
+        channelPlugin.outbound?.sendPayload,
+      )) ||
       (params.action === "poll" && Boolean(channelPlugin.outbound?.sendPoll))) &&
     (!channelPlugin.actions?.handleAction ||
       channelPlugin.actions.supportsAction?.({ action: params.action }) === false);

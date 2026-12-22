@@ -62,7 +62,7 @@ export const cronScratchHandlers: GatewayRequestHandlers = {
   "cron.scratch.set": scopedCronJobHandler(
     "cron.scratch.set",
     validateCronScratchSetParams,
-    async (request, { jobId, callerScope, job }) => {
+    async (request, { human, jobId, callerScope, job }) => {
       const { params, respond, context, client } = request;
       const p = params;
       const defaultAgentId = context.cron.getDefaultAgentId();
@@ -81,6 +81,7 @@ export const cronScratchHandlers: GatewayRequestHandlers = {
       }
       try {
         const scopeGuard = resolveCronMutationCommitGuard(request, {
+          human,
           callerScope,
           jobId,
           allowCurrentJob: true,

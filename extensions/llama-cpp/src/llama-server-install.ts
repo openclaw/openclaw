@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import fs, { createWriteStream, type BigIntStats, type Stats } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -371,19 +372,27 @@ export async function downloadVerifiedFile(params: {
   }
 }
 
-async function runServerCommand(
+export async function runServerCommand(
   command: string,
   args: string[],
   signal?: AbortSignal,
   timeoutMs = PROBE_TIMEOUT_MS,
   formatError: (error: Error, stderr: string) => Error = formatRuntimeDependencyError,
+  launch?: { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals },
 ): Promise<string> {
   return await new Promise((resolve, reject) => {
-    execFile(
+    if (launch) {
+      signal?.throwIfAborted();
+    }
+    // execFile abort sends SIGTERM even with a custom timeout signal. Own cancellation
+    // for background probes so a server ignoring SIGTERM cannot outlive the Gateway.
+    let kill: ReturnType<typeof addAbortListener> | undefined;
+    const child = execFile(
       command,
       args,
-      { timeout: timeoutMs, signal, windowsHide: true },
+      { ...launch, timeout: timeoutMs, signal: launch ? undefined : signal, windowsHide: true },
       (error, stdout, stderr) => {
+        kill?.[Symbol.dispose]();
         if (error) {
           reject(
             signal?.aborted
@@ -395,6 +404,11 @@ async function runServerCommand(
         }
       },
     );
+    if (launch && signal) {
+      kill = addAbortListener(signal, () => {
+        child?.kill(launch.killSignal);
+      });
+    }
   });
 }
 
@@ -425,6 +439,8 @@ function validateServerVersionOutput(command: string, version: string): void {
   }
 }
 
+export const CUDA_DEVICE_PATTERN = /^\s*CUDA\d+: .+\(\d+ MiB, \d+ MiB free\)$/mu;
+
 async function validateCudaServer(
   command: string,
   asset: LlamaServerAsset,
@@ -432,7 +448,7 @@ async function validateCudaServer(
 ): Promise<void> {
   if (asset.backend === "cuda") {
     const devices = await runServerCommand(command, ["--list-devices"], signal);
-    if (!/^\s*CUDA\d+: .+\(\d+ MiB, \d+ MiB free\)$/mu.test(devices)) {
+    if (!CUDA_DEVICE_PATTERN.test(devices)) {
       throw new Error(
         "The verified llama-server could not initialize an NVIDIA CUDA device. Update the NVIDIA driver and rerun setup, or configure a compatible llama-server manually. CPU fallback was not activated.",
       );

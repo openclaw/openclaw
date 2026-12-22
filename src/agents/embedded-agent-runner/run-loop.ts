@@ -6,6 +6,7 @@ import { withProviderRateLimitRetryDeadline } from "../../llm/provider-rate-limi
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import {
+  createInactiveAdmittedRunError,
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
@@ -15,6 +16,10 @@ import type { FailoverReason } from "../failover/signal.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
+import {
+  persistedUserTurnKey,
+  turnHoldsToolFailureInstruction,
+} from "../tool-outcome-instructions.js";
 import type { ToolOutcomeObservation } from "../tool-outcome-observation.js";
 import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
@@ -174,6 +179,10 @@ export async function runPreparedEmbeddedLoop(
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
     terminalToolPresentation.observe(observation);
     turnTaintState.observe(observation);
+    terminalRetryState.completionCheck?.uncheckedFileChanges?.observe(
+      observation,
+      terminalToolPresentation.allocatedCount(),
+    );
   };
   let lastRetryFailoverReason: FailoverReason | null = null;
   let codexAppServerRecoveryRetries = 0;
@@ -197,6 +206,7 @@ export async function runPreparedEmbeddedLoop(
     params.sessionPersistence !== "detached" &&
     !(params.sessionManager && !params.sessionManager.getSessionTarget());
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
+    retryState: refresh.providerRetries,
     runInput: admittedRunInput,
     preparedRuntime,
     getSessionId: () => sessionPromptState.sessionId,
@@ -233,7 +243,10 @@ export async function runPreparedEmbeddedLoop(
     while (true) {
       abortSignal?.throwIfAborted();
       if (!assertAdmittedActive) {
-        throw new Error("embedded run requires an active admitted run");
+        throw createInactiveAdmittedRunError(
+          preparedRuntime.admittedRunContext,
+          "embedded run requires an active admitted run",
+        );
       }
       assertAdmittedActive();
       providerReview.beginAttempt();
@@ -389,14 +402,13 @@ export async function runPreparedEmbeddedLoop(
         providerReview.failure(error);
         if (
           error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
-          runRetryBudget.attemptsDispatched === 1 &&
           transcriptContinuation === undefined &&
           params.pluginRuntimeRefreshContinuation !== true &&
           refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
         ) {
           input.laneController.throwIfAborted();
           log.warn(
-            `prepared model runtime publication superseded before the first request; refreshing runtime generation ` +
+            `prepared model runtime publication superseded before the attempt request; refreshing runtime generation ` +
               `(${refresh.supersededRuntimeRetries + 1}/${MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES}) ` +
               `runId=${params.runId} sessionId=${params.sessionId}`,
           );
@@ -411,7 +423,16 @@ export async function runPreparedEmbeddedLoop(
               },
               assertAdmittedActive,
               turnTaintState.isTainted,
-              { continueFromTranscript: false },
+              {
+                continueFromTranscript:
+                  runRetryBudget.attemptsDispatched > 1 &&
+                  sessionPromptState.activePrompt.persisted &&
+                  params.modelRun !== true &&
+                  params.promptMode !== "none",
+                includeToolFailureInstruction:
+                  sessionPromptState.activePrompt.includeToolFailureInstruction,
+                prompt: sessionPromptState.activePrompt.override,
+              },
             ),
           );
         }
@@ -473,7 +494,10 @@ export async function runPreparedEmbeddedLoop(
         accumulatedReplayState = normalizedAttempt.replayState;
         if (refusal?.category !== "misalignment" && permissionChanges.prepareRestart()) {
           input.laneController.throwIfAborted();
-          sessionPromptState.continueFromCurrentTranscript({ unsettledTail: true });
+          sessionPromptState.continueFromCurrentTranscript({
+            unsettledTail: true,
+            transcript: normalizedAttempt.attempt.messagesSnapshot,
+          });
           recordRunRetry(runRetryBudget, "progress_continuation");
           continue;
         }
@@ -539,7 +563,11 @@ export async function runPreparedEmbeddedLoop(
                 params.modelRun !== true &&
                 params.promptMode !== "none",
               includeToolFailureInstruction:
-                sessionPromptState.activePrompt.includeToolFailureInstruction,
+                sessionPromptState.activePrompt.includeToolFailureInstruction &&
+                !turnHoldsToolFailureInstruction(
+                  attempt.messagesSnapshot,
+                  persistedUserTurnKey(params.userTurnTranscriptRecorder),
+                ),
             },
           );
           return providerReview.finish(supersededContinuation);

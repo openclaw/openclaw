@@ -1,6 +1,6 @@
 import type { ErrorShape, EventFrame, HelloOk } from "@openclaw/gateway-protocol";
 import type { GatewayClientMode, GatewayClientName } from "@openclaw/gateway-protocol/client-info";
-import type { GatewayProtocolRequestTiming } from "./pending-request.js";
+import type { GatewayProtocolRequestTiming, GatewayRequestTrace } from "./pending-request.js";
 import type { GatewayProtocolRequestError } from "./protocol-request.js";
 
 export type GatewayClientCloseInfo = {
@@ -133,6 +133,8 @@ export type GatewayProtocolClientOptions<TPlan> = {
   onActivity?: (responseId?: string) => void;
   onTiming?: (timing: GatewayProtocolTiming<TPlan>) => void;
   onRequestTiming?: (timing: GatewayProtocolRequestTiming) => void;
+  /** Starts a client span for one request; its W3C traceparent rides on the request frame. */
+  traceRequest?: (method: string) => GatewayRequestTrace | undefined;
   onCallbackError?: (label: string, error: unknown) => void;
   handshake:
     | { mode: "fallback"; timeoutMs: number }

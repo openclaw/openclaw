@@ -10,7 +10,7 @@
 | Custom HTML/SVG         | `show_widget`               | Set `pin: true`; update by stable name |
 | Trusted plugin widget   | `dashboard widget_put`      | Requires an advertised `pluginKind`    |
 | Visible browser state   | Browser-control tool        | Inspect, click, type, screenshot       |
-| Client panes and panels | `screen`                    | Commands connected capable clients     |
+| Client panes and panels | `screen`                    | Targets the requesting browser         |
 
 ## Recommended build sequence
 
@@ -23,11 +23,11 @@
 7. Choose a split or expanded dashboard panel.
 8. Read again, then verify the rendered UI.
 
-The Dashboard tool's focus and presentation commands need a connected Control
-UI. They can return unavailable even though board storage is healthy.
-`focus_tab` opens the side panel. Call `set_presentation` after focusing the tab:
-`presentation: "expanded"` expands it; `"split"` restores a split view using the
-current panel layout.
+`focus_tab` and `set_presentation` broadcast to eligible connected Control UI
+clients. They can return unavailable even when board storage works.
+To show a tab now, focus it first, then choose `"expanded"` or `"split"`.
+Save a requested shared default independently with `set_default_presentation`,
+even without a connected browser.
 
 ## Choose the owning session
 
@@ -76,16 +76,11 @@ The session is the durable sidebar object. A board is not a separate session or
 navigation page.
 
 - `sessions patch` can pin and organize the session.
-- `dashboard focus_tab` broadcasts a focus command. A connected Control UI
-  opens the dashboard panel and saves the session's dashboard preference.
-- **Expand side panel** fills the task area; **Collapse** brings chat back beside
+- **Expand side panel** fills the task area. **Collapse** brings chat back beside
   the dashboard. Closing the panel returns to chat alone.
-- Sessions with a stored board appear in the `/dashboards` gallery, regardless
-  of their saved view. Selecting a card opens its owning chat with the dashboard
-  panel expanded.
-
-The active tab and side-panel layout are per-device UI state. The dashboard
-preference is server-side session state.
+- Sessions with stored boards appear in `/dashboards`. Opening a linked card
+  uses the viewer's personal override or the shared default. Active tabs and
+  panel layouts are device-specific.
 
 ## Verification checklist
 
@@ -104,9 +99,8 @@ preference is server-side session state.
 - Dedicated dashboards appear as the intended pinned session row; a tab name
   alone is not sidebar proof.
 
-Source documentation:
+Further reading:
 
-- `docs/web/dashboards.md`
-- `docs/web/dashboard-architecture.md`
-- `docs/tools/screen.md`
-- `docs/tools/show-widget.md`
+- [Session Dashboards](https://docs.openclaw.ai/web/dashboards)
+- [Screen](https://docs.openclaw.ai/tools/screen)
+- [Show widget](https://docs.openclaw.ai/tools/show-widget)

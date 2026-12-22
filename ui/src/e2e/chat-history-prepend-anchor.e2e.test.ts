@@ -25,7 +25,7 @@ import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.t
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
-  it("recalls older prompts after returning to the draft", async () => {
+  async function openRecallPage(truncated: boolean) {
     const page = await newChatPage(suite, {
       locale: "en-US",
       serviceWorkers: "block",
@@ -37,7 +37,11 @@ suite.define(() => {
       203: "Latest prompt",
     };
     const message = (seq: number) => ({
-      __openclaw: { id: `recall-${seq}`, seq },
+      __openclaw: {
+        id: `recall-${seq}`,
+        seq,
+        ...(truncated && seq === 203 ? { truncated: true } : {}),
+      },
       role: prompts[seq] ? "user" : "assistant",
       content: textContent(
         prompts[seq] ?? `History entry ${seq}. ${"History detail. ".repeat(20)}`,
@@ -48,6 +52,13 @@ suite.define(() => {
       sessionKey: "agent:main:main",
       sessions: [{ key: "agent:main:main", sessionId: "recall-session" }],
       methodResponses: {
+        "chat.message.get": {
+          ok: true,
+          message: {
+            role: "user",
+            content: textContent("Latest prompt, including the final instruction."),
+          },
+        },
         "chat.startup": {
           messages: Array.from({ length: 80 }, (_, index) => message(index + 203)),
           hasMore: true,
@@ -84,6 +95,11 @@ suite.define(() => {
     await thread.getByText(/^History entry 282\./).waitFor();
     await waitForChatScrollIdle(page);
     expect(await gateway.getRequests("chat.history")).toHaveLength(0);
+    return { page, thread, textarea, gateway, recallPrompt };
+  }
+
+  it("recalls older prompts after returning to the draft", async () => {
+    const { page, thread, gateway, recallPrompt } = await openRecallPage(false);
     await recallPrompt("ArrowUp", "Latest prompt");
     await recallPrompt("ArrowDown", "");
 
@@ -105,6 +121,29 @@ suite.define(() => {
     await recallPrompt("ArrowDown", "Recent prompt");
     await recallPrompt("ArrowDown", "Latest prompt");
     await recallPrompt("ArrowDown", "");
+  });
+
+  it("recovers the complete loaded prompt then recalls an unloaded prompt without scrolling", async () => {
+    const { thread, textarea, gateway, recallPrompt } = await openRecallPage(true);
+    await textarea.fill("Unsent draft");
+    await textarea.press("Home");
+    await recallPrompt("ArrowUp", "Latest prompt, including the final instruction.");
+    const complete = await gateway.getRequests("chat.message.get");
+    expect(complete.map(({ params }) => params)).toEqual([
+      expect.objectContaining({ messageId: "recall-203", sessionId: "recall-session" }),
+    ]);
+    const before = await thread.evaluate((el) => el.scrollTop);
+    await recallPrompt("ArrowUp", "Recent prompt");
+    await recallPrompt("ArrowUp", "Earlier prompt");
+    expect(await thread.getByText("Earlier prompt", { exact: true }).count()).toBe(0);
+    expect(await thread.evaluate((el) => el.scrollTop)).toBe(before);
+    const older = await gateway.getRequests("chat.history");
+    expect(older.map(({ params }) => params)).toEqual([
+      expect.objectContaining({ cursor: "older-recall" }),
+    ]);
+    await recallPrompt("ArrowDown", "Recent prompt");
+    await recallPrompt("ArrowDown", "Latest prompt, including the final instruction.");
+    await recallPrompt("ArrowDown", "Unsent draft");
   });
 
   {

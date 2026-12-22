@@ -89,7 +89,10 @@ type CachedChatProjections = Partial<Record<ChatItemsProjection, CachedChatItems
   initialTurnId: BuildChatItemsProps["initialTurnId"];
 };
 const chatItemsByPane = new Map<string, Map<string, CachedChatProjections>>();
-const chatItemsGenerations = new WeakMap<readonly RenderChatItem[], number>();
+const chatItemsMetadata = new WeakMap<
+  readonly RenderChatItem[],
+  { generation: number; liveStreamIndex: number; targets?: ChatInputOrderState["targets"] }
+>();
 const toolCardStateBySession = new Map<string, ToolCardExpansionState>();
 const expandedUserMessagesBySession = new Map<string, Map<string, boolean>>();
 const expansionMapVersions = new WeakMap<ReadonlyMap<string, unknown>, number>();
@@ -151,6 +154,11 @@ const CHAT_ITEM_FIELDS = {
   notice: [
     "text",
     "label",
+    "handoffDetail",
+    "handoffMetric",
+    "description",
+    "failure",
+    "files",
     "handoffBoundary",
     "activityBoundary",
     "startsTurn",
@@ -348,19 +356,39 @@ function updateCachedLiveStream(cached: CachedChatItems, input: BuildChatItemsPr
   if (live.onset) {
     cached.items = cached.items.toSpliced(live.index, input.runFinalizing ? 1 : 0, next);
     live.onset = undefined;
-    chatItemsGenerations.set(cached.items, ++cached.generation);
+    recordChatItemsGeneration(cached);
   } else {
     cached.items[live.index] = next;
   }
   return true;
 }
 
-export function findLiveStreamIndex(items: readonly RenderChatItem[]): number {
+function recordChatItemsGeneration(
+  cached: CachedChatItems,
+  targets?: ChatInputOrderState["targets"],
+) {
+  const live = cached.liveStream;
+  chatItemsMetadata.set(cached.items, {
+    generation: ++cached.generation,
+    targets,
+    liveStreamIndex: live && !live.onset ? live.index : -1,
+  });
+}
+
+function scanLiveStreamIndex(items: readonly RenderChatItem[]): number {
   return items.findIndex((item) => item.kind === "stream" && item.isStreaming);
 }
 
+export function findLiveStreamIndex(items: readonly RenderChatItem[]): number {
+  return chatItemsMetadata.get(items)?.liveStreamIndex ?? scanLiveStreamIndex(items);
+}
+
+export function chatInputTargetRunId(items: readonly RenderChatItem[], key: string) {
+  return chatItemsMetadata.get(items)?.targets?.get(key);
+}
+
 export function getChatItemsGeneration(items: readonly RenderChatItem[]): number {
-  return chatItemsGenerations.get(items) ?? 0;
+  return chatItemsMetadata.get(items)?.generation ?? 0;
 }
 
 export function buildCachedChatItems(
@@ -382,7 +410,7 @@ export function buildCachedChatItems(
   );
   if (projections.initialTurnId !== input.initialTurnId) {
     projections.initialTurnId = input.initialTurnId;
-    projections.inputOrder.keys = [];
+    projections.inputOrder = { keys: [] };
     for (const cached of [projections.visible, projections.unfiltered]) {
       if (cached) {
         cached.input = null;
@@ -455,13 +483,12 @@ export function buildCachedChatItems(
         buildChatItems(input, projections.inputOrder, "transcript", facts),
       );
   cached.facts = prepended?.facts ?? facts;
-  chatItemsGenerations.set(items, ++cached.generation);
   cached.input = input;
   cached.items = items;
   const onset = cached.facts.streamOnset;
   const liveStreamIndex = onset
     ? items.findIndex((item) => item.kind === "reading-indicator" && item.key === onset.key)
-    : findLiveStreamIndex(items);
+    : scanLiveStreamIndex(items);
   cached.liveStream =
     liveStreamIndex < 0
       ? null
@@ -472,6 +499,7 @@ export function buildCachedChatItems(
           prefix: accumulatedStreamText(input.streamSegments, sanitizeStreamText),
           ownedCanvas: collectOwnedCanvasPreviews(items),
         };
+  recordChatItemsGeneration(cached, projections.inputOrder.targets);
   return items;
 }
 

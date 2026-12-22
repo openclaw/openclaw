@@ -29,7 +29,6 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
-import { runBtwSideQuestion } from "./btw.js";
 import { makeModel } from "./embedded-agent-runner/model.test-harness.js";
 import { createContextEngineLogicalTurnLease } from "./harness/context-engine-logical-turn.js";
 import {
@@ -49,6 +48,7 @@ import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.res
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
 import { observeSettlement } from "./promise-settlement.test-support.js";
+import { runSessionSideFork } from "./session-side-fork.js";
 
 function fixtureProvider(name = "model", apiKey = "synthetic-test-key") {
   return {
@@ -136,6 +136,7 @@ it.each(["BTW parent close", "BTW parent close during acquisition"])(
           getRegistry: getPluginRuntimeGenerationRegistry,
           requestSignal,
           abortRegistry,
+          toolCalls: [] as unknown[],
           abortObserved: createDeferredCore(),
           entered: createDeferredCore(),
           finish: createDeferredCore(),
@@ -166,7 +167,8 @@ module.exports = {
       id: ${JSON.stringify(pluginId)}, label: "Fixture harness", authBootstrap: "harness",
       supports: () => ({ supported: true, priority: 100 }),
       runAttempt: async () => { throw new Error("Only side questions may run"); },
-      async runSideQuestion() {
+      async runSideQuestion(params) {
+        bridge.toolCalls.push(params.toolCalls);
         try {
           bridge.requestSignal.current = bridge.getRequestSignal();
           const observeAbort = () => {
@@ -227,7 +229,7 @@ module.exports = {
         const acquisitionEntered = createDeferredCore();
         const acquisitionFinish = createDeferredCore();
         const cancellationReason = new Error("BTW parent closed");
-        let sideQuestion: ReturnType<typeof runBtwSideQuestion> | undefined;
+        let sideQuestion: ReturnType<typeof runSessionSideFork> | undefined;
         try {
           first = await acquireReadOnlyPreparedModelRuntime(input, { catalogMode: "static" });
           const original = expectDefined(connections[0], "original provider registration");
@@ -239,7 +241,13 @@ module.exports = {
             };
           }
           sideQuestion = owner.track(() =>
-            runBtwSideQuestion({
+            runSessionSideFork({
+              owner: "btw",
+              prompt: "What is the answer?",
+              tools: [],
+              // Native tools cannot be narrowed to this list, so read-only forks deny tool calls.
+              optionalTools: ["read"],
+              readOnly: true,
               cfg: config,
               agentId: "main",
               agentDir: input.agentDir,
@@ -290,6 +298,7 @@ module.exports = {
           expect(original.database.isOpen).toBe(true);
           bridge.cleanupFinish.resolve();
           expect(await sideQuestion).toEqual({ text: "42" });
+          expect(bridge.toolCalls).toEqual(["deny"]);
           await bridge.abortObserved.promise;
           expect(bridge.abortRegistry.current === first.snapshot.pluginRegistry).toBe(true);
           await owner.drain();

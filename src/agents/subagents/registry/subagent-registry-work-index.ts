@@ -8,6 +8,7 @@ export function needsSubagentActivation(entry: SubagentRunRecord): boolean {
   return (
     entry.execution.status !== "terminal" ||
     entry.cleanupCompletedAt === undefined ||
+    (entry.lateExecCompletion !== undefined && !entry.lateExecCompletion.settled) ||
     Boolean(
       hasPendingRequesterTurnResult(entry) ||
       entry.requesterSettleWake ||

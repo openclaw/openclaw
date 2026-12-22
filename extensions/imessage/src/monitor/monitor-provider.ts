@@ -30,12 +30,10 @@ import {
   upsertChannelPairingRequest,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
-import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import { isInboundPathAllowed, kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
-import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveTextChunkLimit, type GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import {
@@ -95,6 +93,7 @@ import {
   warnGroupAllowlistDropPerChatOnce,
   warnGroupAllowlistMisconfigOnce,
 } from "./group-allowlist-warnings.js";
+import { createIMessageGroupHistory } from "./group-history.js";
 import {
   IMESSAGE_RECOVERY_MAX_AGE_MS,
   IMESSAGE_RECOVERY_MAX_ROWS,
@@ -109,7 +108,7 @@ import {
 } from "./inbound-processing.js";
 import { createIMessageDurableIngress, type IMessageIngressLifecycle } from "./ingress.js";
 import { createLoopRateLimiter } from "./loop-rate-limiter.js";
-import { stageIMessageAttachments } from "./media-staging.js";
+import { createIMessageAttachmentMediaFact, stageIMessageAttachments } from "./media-staging.js";
 import { createPollCommentFolder } from "./poll-comment.js";
 import { renderIMessagePollBody } from "./poll-render.js";
 import { resolveIMessageReactionContext } from "./reaction-context.js";
@@ -213,17 +212,15 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   const historyLimit = resolvePromptHistoryLimit(
     imessageCfg.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
   );
-  const groupHistories = new Map<string, HistoryEntry[]>();
+  const groupHistory = createIMessageGroupHistory();
+  const groupHistories = groupHistory.histories;
   const sentMessageCache = createSentMessageCache();
   const selfChatCache = new SelfChatCache();
   const loopRateLimiter = createLoopRateLimiter();
   const textLimit = resolveTextChunkLimit(cfg, "imessage", accountInfo.accountId);
   const allowFrom = normalizeStringEntries(imessageCfg.allowFrom);
   const configuredGroupAllowFrom = imessageCfg.groupAllowFrom;
-  const groupAllowFrom = normalizeStringEntries(
-    configuredGroupAllowFrom ??
-      (imessageCfg.allowFrom && imessageCfg.allowFrom.length > 0 ? imessageCfg.allowFrom : []),
-  );
+  const groupAllowFrom = normalizeStringEntries(configuredGroupAllowFrom ?? imessageCfg.allowFrom);
   const allowLegacyConversationAllowFromForGroup = configuredGroupAllowFrom == null;
   const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
   const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy({
@@ -309,24 +306,16 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   const durableRecoveryCursorRowids = new Set<number>();
   const failedRecoveryCursorRowids = new Set<number>();
 
-  function minSetValue(values: ReadonlySet<number>): number | null {
-    let min: number | null = null;
-    for (const value of values) {
-      min = min === null ? value : Math.min(min, value);
-    }
-    return min;
-  }
-
   async function advanceRecoveryCursorAfterDurableEnqueue(rowid: number): Promise<void> {
     if (catchupCfg.enabled) {
       return;
     }
     failedRecoveryCursorRowids.delete(rowid);
     durableRecoveryCursorRowids.add(rowid);
-    const maxDurableRowid = Math.max(...durableRecoveryCursorRowids);
-    const holdFloor = minSetValue(failedRecoveryCursorRowids);
-    const nextCursorRowid =
-      holdFloor !== null && maxDurableRowid >= holdFloor ? holdFloor - 1 : maxDurableRowid;
+    let nextCursorRowid = Math.max(...durableRecoveryCursorRowids);
+    for (const failedRowid of failedRecoveryCursorRowids) {
+      nextCursorRowid = Math.min(nextCursorRowid, failedRowid - 1);
+    }
 
     if (nextCursorRowid >= 0 && nextCursorRowid > latestAdvancedRecoveryCursorRowid) {
       await advanceIMessageRecoveryCursor(
@@ -399,23 +388,25 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           }
           try {
             if (admissionLifecycle.abortSignal.aborted) {
+              groupHistory.release(entries);
               await abandon();
               return;
             }
-            const combined =
-              entries.length === 1
-                ? expectDefined(entries[0], "single iMessage dispatch entry").message
-                : combineIMessagePayloads(entries.map((entry) => entry.message));
+            const combined = combineIMessagePayloads(entries.map((entry) => entry.message));
             await handleMessageNow(combined, admissionLifecycle);
+            groupHistory.release(entries, true);
             await settle();
           } catch (err) {
+            groupHistory.release(entries);
             await abandon();
             runtime.error?.(`imessage: inbound dispatch failed: ${String(err)}`);
           }
         },
       });
     },
-    onError: (err) => {
+    onCancel: groupHistory.release,
+    onError: (err, entries) => {
+      groupHistory.release(entries);
       runtime.error?.(`imessage debounce flush failed: ${String(err)}`);
     },
   });
@@ -468,20 +459,23 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       }
       return;
     }
+    await advanceLiveCatchupCursor(cursor, "live");
+  }
+
+  async function advanceLiveCatchupCursor(
+    cursor: { lastSeenMs: number; lastSeenRowid: number },
+    source: "live" | "pending live",
+  ): Promise<void> {
     try {
       await advanceIMessageCatchupCursor(accountInfo.accountId, cursor, catchupCfg);
     } catch (err) {
-      runtime.error?.(`imessage catchup: failed to advance live cursor: ${String(err)}`);
+      runtime.error?.(`imessage catchup: failed to advance ${source} cursor: ${String(err)}`);
     }
   }
 
   async function flushPendingLiveCatchupCursorAdvances(): Promise<void> {
     for (const cursor of pendingLiveCatchupCursorAdvances.splice(0)) {
-      try {
-        await advanceIMessageCatchupCursor(accountInfo.accountId, cursor, catchupCfg);
-      } catch (err) {
-        runtime.error?.(`imessage catchup: failed to advance pending live cursor: ${String(err)}`);
-      }
+      await advanceLiveCatchupCursor(cursor, "pending live");
     }
   }
 
@@ -503,8 +497,8 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       const contentType = attachment.mime_type?.trim() || undefined;
       return { contentType, kind: kindFromMime(contentType) ?? "unknown" };
     });
-    const rawMediaAttachments = mediaCandidates.map((attachment, index) => {
-      const fact = mediaFacts[index] ?? { kind: "unknown" as const };
+    const rawMediaAttachments = mediaCandidates.map((attachment) => {
+      const fact = createIMessageAttachmentMediaFact(attachment);
       const attachmentPath = attachment.original_path?.trim();
       if (!attachmentPath || attachment.missing) {
         return fact;
@@ -528,14 +522,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   }
 
   async function handleMessageNow(
-    rawMessage: IMessagePayload,
+    message: IMessagePayload,
     ingressLifecycle?: IMessageIngressLifecycle,
   ) {
-    const message = await repairMessageConversationAnchor(rawMessage);
-    if (!message) {
-      return;
-    }
-
     const pollFoldAtMs = message.created_at ? Date.parse(message.created_at) : Number.NaN;
     if (message.poll) {
       pollCommentFolder.rememberPoll(message.guid, pollFoldAtMs, message.sender);
@@ -637,10 +626,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     }
 
     if (decision.kind === "pairing") {
-      const sender = (message.sender ?? "").trim();
-      if (!sender) {
-        return;
-      }
       await createChannelPairingChallengeIssuer({
         channel: "imessage",
         accountId: accountInfo.accountId,
@@ -662,7 +647,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           logVerbose(`imessage pairing request sender=${decision.senderId}`);
         },
         sendPairingReply: async (text) => {
-          await sendMessageIMessage(sender, text, {
+          await sendMessageIMessage(senderForKey, text, {
             config: cfg,
             client: getActiveClient(),
             maxBytes: mediaMaxBytes,
@@ -701,10 +686,8 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     const privateApiStatus = await probeIMessagePrivateApi(cliPath, probeTimeoutMs);
     const supportsTyping = imessageRpcSupportsMethod(privateApiStatus, "typing");
     const supportsRead = imessageRpcSupportsMethod(privateApiStatus, "read");
-    if (privateApiStatus.available) {
-      if (!supportsTyping || !supportsRead) {
-        warnIfImsgUpgradeNeeded.fireOnce(privateApiStatus.rpcMethods, runtime);
-      }
+    if (privateApiStatus.available && (!supportsTyping || !supportsRead)) {
+      warnIfImsgUpgradeNeeded.fireOnce(privateApiStatus.rpcMethods, runtime);
     }
     const configuredTypingMode =
       resolveAgentConfig(cfg, decision.route.agentId)?.typingMode ??
@@ -786,7 +769,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         })
       : 0;
     const dmHistory =
-      !decision.isGroup && dmHistoryLimit > 0 && !previousTimestamp
+      dmHistoryLimit > 0 && !previousTimestamp
         ? await resolveIMessageDmHistoryContext({
             client: getActiveClient(),
             message,
@@ -797,21 +780,22 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         : undefined;
     // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
     const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"];
-    const { ctxPayload, chatTarget, imessageTo } = await buildIMessageInboundContext({
-      cfg,
-      accountService: imessageCfg.service,
-      decision: contextDecision,
-      message,
-      previousTimestamp,
-      remoteHost,
-      historyLimit,
-      groupHistories,
-      dmHistory,
-      buildContext: pluginChannelRuntime.inbound.buildContext,
-      media: {
-        facts: mediaAttachments,
-      },
-    });
+    const { ctxPayload, chatTarget, imessageTo, historyRows, capturedHistory } =
+      await buildIMessageInboundContext({
+        cfg,
+        accountService: imessageCfg.service,
+        decision: contextDecision,
+        message,
+        previousTimestamp,
+        remoteHost,
+        historyLimit,
+        groupHistories,
+        dmHistory,
+        buildContext: pluginChannelRuntime.inbound.buildContext,
+        media: {
+          facts: mediaAttachments,
+        },
+      });
 
     const updateTarget = chatTarget || imessageTo;
     const pinnedMainDmOwner = resolvePinnedMainDmOwnerFromAllowlist({
@@ -859,14 +843,13 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           : undefined,
     });
 
-    const dispatcherOptions = {
-      ...replyPipeline,
-      humanDelay: resolveHumanDelayConfig(cfg, decision.route.agentId),
-    };
     const delivery: ChannelInboundTurnPlan["delivery"] = {
       durable: ctxPayload.To
         ? {
             to: ctxPayload.To,
+            ...(decision.isGroup && decision.replyContext?.id && ctxPayload.MessageSidFull
+              ? { replyToId: ctxPayload.MessageSidFull }
+              : {}),
             deps: {
               imessage: createIMessageEchoCachingSend({
                 accountId: accountInfo.accountId,
@@ -978,14 +961,25 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
             isGroup: decision.isGroup,
             historyKey: decision.historyKey,
             historyMap: groupHistories,
+            capturedEntries: capturedHistory,
             limit: historyLimit,
           },
           delivery,
           dispatcherOptions: {
-            ...dispatcherOptions,
+            ...replyPipeline,
+            humanDelay: resolveHumanDelayConfig(cfg, decision.route.agentId),
             onSettled: () => stopEarlyDirectTyping?.(),
           },
           replyOptions: {
+            pendingGroupHistory:
+              decision.historyKey && historyRows?.length && ctxPayload.InboundHistory
+                ? groupHistory.pending(
+                    decision.historyKey,
+                    historyRows,
+                    ctxPayload.InboundHistory,
+                    historyLimit,
+                  )
+                : undefined,
             ...(ingressLifecycle ? bindIngressLifecycleToReplyOptions(ingressLifecycle) : {}),
             disableBlockStreaming:
               typeof configuredBlockStreaming === "boolean" ? !configuredBlockStreaming : undefined,
@@ -1047,6 +1041,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   };
 
   const ingress = createIMessageDurableIngress({
+    groupHistory,
     accountId: accountInfo.accountId,
     runtime,
     dispatchPriority: async (message, _lifecycle, receivedAt, provenance) => {
@@ -1125,9 +1120,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     },
   });
 
-  if (opts.abortSignal?.aborted) {
-    return;
-  }
   const abort = opts.abortSignal;
 
   for (let attempt = 1; attempt <= WATCH_SUBSCRIBE_MAX_ATTEMPTS; attempt++) {

@@ -44,6 +44,7 @@ import {
 } from "./attempt-session-prepare.js";
 import { createEmbeddedAttemptSessionResources } from "./attempt-session-settle.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
+import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -94,7 +95,7 @@ async function appendOversizedCacheSnapshot(manager: SessionManager) {
   state.frozen.add("prior-result");
   state.sourceHashByKey.set("prior-result", "synthetic-source");
   state.replacements.set("prior-result", {
-    content: [{ type: "text", text: "x".repeat(64_000) }],
+    texts: ["x".repeat(64_000)],
   });
   await persistToolResultProjections(state, (type, data) =>
     manager.appendCustomEntryAsync(type, data),
@@ -113,10 +114,12 @@ export async function withInterruptedTurn(
     revoke: () => void;
   }) => Promise<void>,
   options: {
+    runId?: string;
     interruptedTurn?: boolean;
     partialText?: string;
     toolProgress?: boolean;
     settledPrefix?: boolean;
+    longPrefix?: boolean;
     oversizedMetadata?: boolean;
     compactedInput?: boolean;
     selectedOwner?: boolean;
@@ -128,12 +131,13 @@ export async function withInterruptedTurn(
   } = {},
 ) {
   await withOpenClawTestState({ label: "interrupted-keyed-replay" }, async (state) => {
-    const runId = "interrupted-keyed-replay";
+    const sessionId = "interrupted-keyed-replay";
+    const runId = options.runId ?? sessionId;
     const agentId = options.sharedStore ? "ops" : "main";
     const target = {
       agentId,
-      sessionId: runId,
-      sessionKey: `agent:${agentId}:${runId}`,
+      sessionId,
+      sessionKey: `agent:${agentId}:${sessionId}`,
       storePath: options.sharedStore
         ? state.statePath("shared.sqlite")
         : path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
@@ -145,7 +149,8 @@ export async function withInterruptedTurn(
       sessionId: target.sessionId,
       updatedAt: 1,
       lifecycleRevision: "current-generation",
-      activeWriterRunId: runId,
+      // The admitted writer fence normalizes its pin; the request run ID remains opaque.
+      activeWriterRunId: runId.trim(),
     });
     const makeRecorder = (retry = false) =>
       createUserTurnTranscriptRecorder({
@@ -162,7 +167,9 @@ export async function withInterruptedTurn(
       const seed = await SessionManager.openAsync(target, state.workspaceDir);
       await seed.appendMessageAsync({
         role: "user",
-        content: "Earlier settled question",
+        content: options.longPrefix
+          ? "Earlier settled question. ".repeat(8192)
+          : "Earlier settled question",
         timestamp: 1,
         idempotencyKey: `${runId}:earlier`,
       } as never);
@@ -325,6 +332,17 @@ export async function withInterruptedTurn(
         },
         prepare: (onCreated, extra) =>
           prepareEmbeddedAttemptSessionManager({
+            transcriptPolicy: resolveAttemptTranscriptPolicy({
+              runtimePlan: attempt.runtimePlan,
+              runtimePlanModelContext: {
+                workspaceDir: state.workspaceDir,
+                modelApi: attempt.model.api,
+                model: attempt.model,
+              },
+              provider: attempt.provider,
+              modelId: attempt.modelId,
+              config: attempt.config,
+            }),
             ...extra,
             attempt,
             assertCurrent: extra?.assertCurrent ?? assertCurrent,
@@ -435,7 +453,6 @@ export async function withReplaySession(
         toolResultMaxChars: 4000,
         toolResultPromptProjectionState: promptState.toolResults,
         trajectoryRecorder: null,
-        transcriptLeafId: prepared.sessionManager.getLeafId(),
         transcriptPrompt: attempt.prompt,
         runtimeContextMessage: buildRuntimeContextCustomMessage("Current runtime context"),
         promptActiveSession: (text, opts) =>

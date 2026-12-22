@@ -18,6 +18,7 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
 import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -26,7 +27,10 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { hasReplySteeringRequesterMismatch } from "../../sessions/session-controller.message-join.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
-import { runAfterReplyOperationClear } from "../../sessions/session-controller.state.js";
+import {
+  isReplyOperationCleanupExhausted,
+  runAfterReplyOperationClear,
+} from "../../sessions/session-controller.state.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -75,7 +79,10 @@ import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-
 import { resolveReplyTurnKind } from "./reply-turn-kind.js";
 import { createReplyTurnRotationEvidence } from "./reply-turn-rotation.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
-import { resolveSourceReplyExpectation } from "./source-reply-delivery-mode.js";
+import {
+  resolveEffectiveRunTerminalReplyExpectation,
+  resolveSourceReplyExpectation,
+} from "./source-reply-delivery-mode.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 import { createTypingSignaler } from "./typing-mode.js";
 export async function runReplyAgent(
@@ -158,12 +165,15 @@ export async function runReplyAgent(
           "reply:partial_delivered",
         ),
     });
-    if (replyOperationRunState && isRequiredReplyExpectation(replyExpectation)) {
+    const effectiveReplyExpectation =
+      resolveEffectiveRunTerminalReplyExpectation(followupRun.run, replyExpectation) ??
+      replyExpectation;
+    if (replyOperationRunState && isRequiredReplyExpectation(effectiveReplyExpectation)) {
       replyOperationRunState.continueStalledTurn = () => false;
     }
     if (replyOperationRunState) {
       replyOperationRunState.replyCompletion = resolveReplyCompletion(
-        followupRun.run.terminalReplyExpectation,
+        effectiveReplyExpectation,
         "empty",
       );
     }
@@ -299,6 +309,19 @@ export async function runReplyAgent(
       resetTriggered,
     });
     if (activeRunQueueAction === "enqueue-followup") {
+      if (followupRun.run.scheduledAutomation) {
+        const rotations = createReplyTurnRotationEvidence({
+          sessionKey: sessionKey ?? followupRun.run.sessionKey ?? "",
+          controller: controllerInput.mailbox.owner,
+          activeAtAdmission: activeReplyOperation,
+        });
+        const waiting = rotations.observeAdmission();
+        followupRun.queuedRotationEvidence = () => {
+          waiting.recordCompletions();
+          return rotations;
+        };
+        void controllerInput.settlement.promise.then(waiting.dispose, waiting.dispose);
+      }
       bindReplyOperationQueueDisposition(followupRun, replyOperationRunState);
       const enqueued = await enqueueReplySourceAdmission({
         options: explicitFollowup ? opts : undefined,
@@ -361,6 +384,14 @@ export async function runReplyAgent(
       });
       const queuedOperationOwner =
         controllerInput.mailbox.owner.active ?? activeReplyOperation ?? providedReplyOperation;
+      if (
+        replyOperationRunState &&
+        queuedOperationOwner &&
+        isReplyOperationCleanupExhausted(queuedOperationOwner)
+      ) {
+        replyOperationRunState.queuedBehindStuckRun = true;
+        markSessionControllerInputQueuedBehindStuckRun(controllerInput);
+      }
       if (queuedOperationOwner) {
         scheduleFollowupDrainAfterReplyOperationClear({
           operation: queuedOperationOwner,
@@ -561,6 +592,12 @@ export async function runReplyAgent(
       const executePrepared = () =>
         executePreparedReplyAgentRun({
           ...params,
+          ...(turn.queued.restoredVoicePrompt
+            ? {
+                commandBody: turn.queued.prompt,
+                transcriptCommandBody: turn.queued.transcriptPrompt,
+              }
+            : {}),
           activeSessionStore,
           admitUserTurn,
           recordPendingDelivery,

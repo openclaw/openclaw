@@ -36,6 +36,7 @@ import {
 import { type JsdomResourceTracking, trackJsdomResources } from "./jsdom-resources.ts";
 import { trackNativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 import { repositoryTestApiPublications } from "./repository-test-api-publications.ts";
+import { sqliteTestAgentResources } from "./sqlite-test-close-diagnostic.ts";
 import {
   drainSqliteTestAgentOwner,
   drainSqliteTestSingletons,
@@ -62,7 +63,9 @@ type ModuleExecutionInfo = Map<string, ModuleExecution>;
 
 type ModuleMocker = {
   reset?: () => void;
-  pendingMockResolution: Promise<void>;
+  resolveMocks: () => Promise<void>;
+  registeringMocks: Promise<void> | undefined;
+  constructor: { pendingIds: readonly unknown[] };
 };
 
 type TestRunnerInternals = {
@@ -427,17 +430,22 @@ async function drainMockerResolveMocks(mocker: ModuleMocker | undefined): Promis
   if (!mocker) {
     return;
   }
-  while (true) {
-    const tail = mocker.pendingMockResolution;
-    await tail;
-    if (mocker.pendingMockResolution === tail) {
-      return;
+  const failures: unknown[] = [];
+  do {
+    try {
+      await mocker.resolveMocks();
+    } catch (error) {
+      failures.push(error);
     }
+  } while (mocker.registeringMocks || mocker.constructor.pendingIds.length);
+  if (failures.length) {
+    throw new AggregateError(failures, "Mock resolution failed during file cleanup");
   }
 }
 
 export default class OpenClawNonIsolatedRunner extends TestRunner {
   declare onTaskUpdate: VitestTestRunner["onTaskUpdate"];
+  private reportSqliteCloseWait = false;
 
   override importFile(...args: Parameters<TestRunner["importFile"]>) {
     if (!this.config.isolate || this.config.name === "unit" || this.config.name === "ui") {
@@ -460,7 +468,11 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
   override async onBeforeRunTask(test: RunnerTask) {
     restoreRealTimers();
     restoreNativeTimerGlobals();
-    await settleSqliteTestAgentCloses();
+    const previous = this.reportSqliteCloseWait;
+    this.reportSqliteCloseWait = test.meta.reportSqliteCloseWait === true;
+    await settleSqliteTestAgentCloses(
+      previous || this.reportSqliteCloseWait ? "before-test" : undefined,
+    );
     await super.onBeforeRunTask(test);
     this.rememberSqliteAgentOwner();
   }
@@ -484,7 +496,7 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
   override async onBeforeTryTask(test: RunnerTask, options: TestTryOptions) {
     restoreRealTimers();
     restoreNativeTimerGlobals();
-    await settleSqliteTestAgentCloses();
+    await settleSqliteTestAgentCloses(this.reportSqliteCloseWait ? "before-attempt" : undefined);
     super.onBeforeTryTask(test, options);
   }
 
@@ -541,7 +553,8 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
     if (!this.config.isolate) {
       await drain("dynamic imports", () => vi.dynamicImportSettled());
     }
-    await settleSqliteTestAgentCloses();
+    await settleSqliteTestAgentCloses(this.reportSqliteCloseWait ? "after-file" : undefined);
+    this.reportSqliteCloseWait = false;
     const testHome = getSharedTestHome();
     for (const [phase, run] of [
       ["mock restoration", () => vi.restoreAllMocks()],
@@ -591,9 +604,7 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
     }
     if (!hasRetainedSqliteTestCustody()) {
       const drained = await drain("agent database custody", async () => {
-        const resources = readGlobalSingleton(
-          Symbol.for("openclaw.agentDatabaseAsyncResources"),
-        ) as { active: ReadonlySet<unknown>; closing: ReadonlyMap<unknown, unknown> } | undefined;
+        const resources = sqliteTestAgentResources();
         if (resources && (resources.active.size > 0 || resources.closing.size > 0)) {
           const { closeOpenClawAgentDatabasesAsync } = await vi.importActual<
             typeof import("../src/state/openclaw-agent-db-lifecycle.js")

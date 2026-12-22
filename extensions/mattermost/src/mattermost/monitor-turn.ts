@@ -13,6 +13,8 @@ import {
   listMessageReceiptPlatformIds,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
+import type { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import type { MattermostPost } from "./client.js";
 import { createMattermostDraftStream } from "./draft-stream.js";
@@ -43,9 +45,12 @@ type MattermostInboundTurnParams = {
   historyKey: string | null;
   historyLimit: number;
   channelHistories: Map<string, HistoryEntry[]>;
+  capturedHistory: Readonly<ReturnType<ReturnType<typeof createChannelHistoryWindow>["capture"]>>;
   pinnedMainDmOwner: string | null;
   botLoopProtection?: ChannelBotLoopProtectionFacts;
   turnAdoptionLifecycle?: MattermostIngressLifecycle;
+  pendingGroupHistory?: GetReplyOptions["pendingGroupHistory"];
+  queuedMessage?: NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>["queuedMessage"];
 };
 
 export async function dispatchMattermostInboundTurn(
@@ -426,15 +431,23 @@ export async function dispatchMattermostInboundTurn(
             isGroup: Boolean(historyKey),
             historyKey: historyKey ?? undefined,
             historyMap: channelHistories,
+            capturedEntries: params.capturedHistory,
             limit: historyLimit,
           },
           dispatcherOptions,
           delivery,
           replyOptions: {
+            pendingGroupHistory: params.pendingGroupHistory,
             progressPreambleEnabled: draftProgressEnabled,
             commentaryProgressEnabled: progressDraft.commentaryProgressEnabled,
             ...(turnAdoptionLifecycle
-              ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle)
+              ? {
+                  turnAdoptionLifecycle: {
+                    ...bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle)
+                      .turnAdoptionLifecycle,
+                    queuedMessage: params.queuedMessage,
+                  },
+                }
               : {}),
             allowProgressCallbacksWhenSourceDeliverySuppressed: draftProgressEnabled
               ? true
@@ -480,19 +493,21 @@ export async function dispatchMattermostInboundTurn(
               }
               return false;
             },
-            onPlanUpdate: async (payloadValue) => {
-              if (!draftProgressEnabled || payloadValue.phase !== "update") {
-                return false;
-              }
-              const boundarySettled = enterBlockPreviewActivity("tool");
-              const progressSettled = progressDraft.pushPlanProgress(payloadValue.steps, {
-                explanation: payloadValue.explanation,
-                explanationFormat: payloadValue.explanationFormat,
-              });
-              hasStreamedPreview = true;
-              const [, visible] = await Promise.all([boundarySettled, progressSettled]);
-              return visible;
-            },
+            onPlanUpdate: draftProgressEnabled
+              ? async (payloadValue) => {
+                  if (payloadValue.phase !== "update") {
+                    return false;
+                  }
+                  const boundarySettled = enterBlockPreviewActivity("tool");
+                  const progressSettled = progressDraft.pushPlanProgress(payloadValue.steps, {
+                    explanation: payloadValue.explanation,
+                    explanationFormat: payloadValue.explanationFormat,
+                  });
+                  hasStreamedPreview = true;
+                  const [, visible] = await Promise.all([boundarySettled, progressSettled]);
+                  return visible;
+                }
+              : undefined,
             onToolStart: (payload) => progressDraft.pushToolEvent(payload),
             onItemEvent: async (payloadLocal) => {
               if (!draftProgressEnabled) {

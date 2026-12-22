@@ -71,7 +71,6 @@ try {
     await store.appendUtteranceForSession(session, { text: "second" });
   }
 
-  // Seeding may capture source workers. Retire them before the first emitted read capture.
   await closeRuntime();
   await writeSealedRuntimeProcessFixture(fileURLToPath(new URL("./", emitted)), "worker", {
     workerNativeLifecycle: resolveRuntimeProcessEntrypointUrl("workerNativeLifecycle"),

@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { createSyntheticSourceInfo, type Skill } from "../../src/skills/loading/skill-contract.js";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -172,11 +173,7 @@ await yieldTurn();
 const profiler = values.allocations ? new inspector.Session() : undefined;
 profiler?.connect();
 if (profiler) {
-  await profiler.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startConnectedHeapSampling(profiler, 16384);
 }
 const gc: { kind: number; duration: number }[] = [];
 const observer = new PerformanceObserver((list) => {
@@ -208,9 +205,7 @@ observer.disconnect();
 let allocatedBytes: number | undefined;
 if (profiler) {
   const { profile } = await profiler.post("HeapProfiler.stopSampling");
-  const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   profiler.disconnect();
 }
 assert.equal(result.length, 32);

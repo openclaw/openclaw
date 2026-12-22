@@ -14,6 +14,7 @@ import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
 import {
   installDurableServiceCli,
   isDisposableEntrypoint,
@@ -36,6 +37,7 @@ import {
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
 import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
   GatewayServiceDefinitionBackupReceipt,
@@ -72,7 +74,6 @@ import {
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
-import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/environment.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
@@ -89,7 +90,7 @@ export function mergeInstallInvocationEnv(params: {
   const normalizeInstallEnvKey = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const currentEnv: NodeJS.ProcessEnv = {};
   for (const [rawKey, rawValue] of Object.entries(
-    omitSecretEgressProxyEnvironment(params.env, platform),
+    omitProcessLocalServiceEnv(params.env, platform),
   )) {
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (!key || isDangerousHostEnvVarName(key)) {
@@ -101,7 +102,12 @@ export function mergeInstallInvocationEnv(params: {
     return currentEnv;
   }
   const preservedServiceEnv: NodeJS.ProcessEnv = {};
-  for (const [rawKey, rawValue] of Object.entries(params.existingServiceEnv)) {
+  for (const [rawKey, rawValue] of Object.entries(
+    omitProcessLocalServiceEnv(params.existingServiceEnv, platform),
+  )) {
+    if (rawValue === undefined) {
+      continue;
+    }
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (!key) {
       continue;
@@ -215,6 +221,16 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     env: process.env,
     existingServiceEnv,
   });
+  const containerBlock = existingManagedCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "gateway",
+        wrapperPath: opts.wrapper ?? installEnv[OPENCLAW_WRAPPER_ENV_KEY],
+      });
+  if (containerBlock) {
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
+    return;
+  }
   const readForInstall = async <T extends object>(
     read: () => Promise<T>,
     snapshotOf?: (value: T) => ConfigFileSnapshot,
@@ -676,6 +692,20 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         definitionTransaction,
       });
     };
+  if (
+    !opts.runtime &&
+    !opts.runtimePath &&
+    !opts.expectedRuntimePin &&
+    !opts.restoreServiceCli &&
+    !wrapperPath &&
+    !isUpdateOwnedGatewayServiceCommand() &&
+    !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+  ) {
+    const { tryAdoptManagedGatewayPackage } = await import("./lifecycle.js");
+    if ((await tryAdoptManagedGatewayPackage(service, "start", json)) === false) {
+      return;
+    }
+  }
   const successMessage = opts.stageOnly
     ? "Gateway service files refreshed without starting the service."
     : `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;

@@ -9,6 +9,7 @@ import {
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type * as replyRunSettle from "../auto-reply/reply/reply-run-finalization-lease.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { registerTurnObjectOwner, settleTurnObjectOwner } from "../infra/turn-object-census.js";
 import { markDiagnosticRunProgress } from "../logging/diagnostic-run-activity.js";
@@ -22,6 +23,7 @@ import {
   type ReplyOperationEvent,
   type ReplyOperationResult,
 } from "./reply-operation-state.js";
+import { noteReplyOperationSourceReply } from "./reply-operation-steered-input.js";
 import {
   flushReplyOperationAfterClear,
   registerFollowupAdmissionBarrier,
@@ -53,6 +55,7 @@ import {
   clearReplyRunState,
   evictReplyOperationByOperation,
   getAttachedBackend,
+  getOperationBackendRunIds,
   hasReplyOperationExecutionStarted,
   isReplyOperationAbortable,
   addSessionControllerEntryAlias,
@@ -64,7 +67,10 @@ import {
   resolveReplyOperationAgentId,
   runAfterReplyOperationClear,
 } from "./session-controller.state.js";
-import { backendReadyByOperation } from "./session-controller.storage.js";
+import {
+  backendReadyByOperation,
+  lifecycleAdmissionByOperation,
+} from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
 import {
@@ -148,6 +154,13 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
           : "ok",
     );
     watchdog.close();
+    toolAuthority.releaseSnapshot();
+    const admission = lifecycleAdmissionByOperation.get(operation);
+    if (admission) {
+      lifecycleAdmissionByOperation.set(operation, {
+        databaseIdentity: admission.databaseIdentity,
+      });
+    }
     ownerSettlement.resolve(undefined);
     releaseSessionControllerOperation(operation);
   };
@@ -410,17 +423,11 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     },
     turnKind: params.turnKind === "direct" ? "visible" : (params.turnKind ?? "visible"),
     lifecycleGeneration,
-    get routeThreadId() {
-      return params.routeThreadId;
-    },
-    get originatingLeafEntryId() {
-      return params.originatingLeafEntryId;
-    },
+    routeThreadId: params.routeThreadId,
+    originatingLeafEntryId: params.originatingLeafEntryId,
     abortSignal: controller.signal,
     watchdog,
-    get resetTriggered() {
-      return params.resetTriggered;
-    },
+    resetTriggered: params.resetTriggered,
     get terminalRecovery() {
       return terminalRecovery;
     },
@@ -519,6 +526,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       sourceReply = startReplyInput(sourceReply);
     },
     markSourceReplyDelivered() {
+      noteReplyOperationSourceReply(operation);
       if (!sourceReply.delivered) {
         sourceReply.delivered = true;
         sourceReplyListeners.forEach((listener) => listener());
@@ -695,6 +703,12 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       const stop = watchdog.describeStop();
       staleExpiryReason ??= stop.staleReason;
       apply({ type: "freeze" });
+      for (const runId of getOperationBackendRunIds(operation) ?? []) {
+        const owned = getAgentRunContext(runId);
+        if (owned) {
+          owned.watchdogStopped = true;
+        }
+      }
       setResult({ kind: "failed", code: "run_stalled" });
       detachUpstreamAbort();
       abortInternally(stop.error);

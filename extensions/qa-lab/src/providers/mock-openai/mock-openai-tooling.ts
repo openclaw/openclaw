@@ -70,7 +70,7 @@ export function readTargetFromPrompt(prompt: string) {
   }
 
   if (/\bdocs?\b/i.test(prompt)) {
-    return "repo/docs/help/testing.md";
+    return "repo/contributing/help/testing.md";
   }
   if (/\bscenario|kickoff|qa\b/i.test(prompt)) {
     return "QA_KICKOFF_TASK.md";

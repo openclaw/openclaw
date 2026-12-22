@@ -18,6 +18,7 @@ import type { CapturedSessionEntryReadSource } from "../../config/sessions/sessi
 import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
+import { adoptCommittedTranscriptTurnWriter } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   captureOwnedTranscriptWriteAssertion,
   SessionTranscriptWriterClaimReboundError,
@@ -46,7 +47,7 @@ import type {
   CliPreToolText,
   CliUsage,
 } from "../cli-output-contracts.js";
-import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import { buildCliTranscriptCounters, resolveCliTranscriptUsage } from "../cli-transcript-usage.js";
 import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
   awaitAgentEndSideEffects,
@@ -57,13 +58,19 @@ import {
   finalizeHarnessContextEngineTurn,
   runHarnessContextEngineMaintenance,
 } from "../harness/context-engine-lifecycle.js";
+import type { ContextHandoffRecord } from "../harness/context-handoff.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { USAGE_COST_COMPONENTS } from "../usage.js";
+import {
+  cacheCoverageFields,
+  mergeCacheTelemetry,
+  unmeasuredCacheInput,
+  USAGE_COST_COMPONENTS,
+} from "../usage.js";
 import {
   cliAssistantItemId,
   cliInterimAssistantItemId,
@@ -102,6 +109,14 @@ export function collectCliNativeReplies(
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
+      onNativeReplyPhase: (externalIds: readonly string[], phase: "commentary") => {
+        for (const id of externalIds) {
+          const reply = replies.get(id);
+          if (reply) {
+            reply.phase = phase;
+          }
+        }
+      },
     },
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
@@ -161,6 +176,20 @@ export async function persistApprovedCliUserTurnTranscript(
   if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
     recorder.markBlocked();
   }
+  // A passing before_agent_run gate can defer the writer claim until this commit.
+  adoptCommittedTranscriptTurnWriter(params.sessionEntry, persisted?.sessionEntry);
+  const replayPrompt = params.imagePrompt ?? params.prompt;
+  if (
+    recorder.hasPersisted() &&
+    !recorder.isBlocked() &&
+    !reusingPersistedTurn &&
+    recorder.getPersistedMessage?.()?.content !== replayPrompt
+  ) {
+    await recorder.captureModelPromptProjection?.(replayPrompt, () => {
+      params.abortSignal?.throwIfAborted();
+      params.assertCurrent?.();
+    });
+  }
   if (persisted && !reusingPersistedTurn) {
     void notifyCliUserMessagePersisted(params, persisted.message, "CLI user turn persistence");
   }
@@ -175,8 +204,10 @@ export async function buildCliAssistantTranscriptUsage(params: {
   turnUsage?: CliUsage;
   childUsage?: Awaited<ReturnType<typeof readClaudeChildUsage>>;
 }): Promise<{ usage: Usage; costUsd?: number }> {
-  const counters = buildCliTranscriptCounters(params.usage, params.turnUsage);
   const reported = params.turnUsage ?? params.usage;
+  const counters = buildCliTranscriptCounters(
+    params.turnUsage ? resolveCliTranscriptUsage(params.usage, params.turnUsage) : reported,
+  );
   const parentMeasured =
     reported && USAGE_COST_COMPONENTS.some((key) => reported[key] !== undefined);
   if (params.childUsage) {
@@ -193,7 +224,10 @@ export async function buildCliAssistantTranscriptUsage(params: {
     let measured = Boolean(parentCost);
     let partial = params.childUsage.incomplete || !parentCost;
     counters.contextUsage ??= { state: "unavailable" };
+    let unmeasured = unmeasuredCacheInput(counters);
     for (const { model, usage } of params.childUsage.calls) {
+      counters.cacheTelemetry = mergeCacheTelemetry(counters, usage);
+      unmeasured += unmeasuredCacheInput(usage);
       const rates = ratesFor(model);
       const cost = rates && estimateTranscriptUsageCost(usage, rates);
       for (const key of USAGE_COST_COMPONENTS) {
@@ -213,6 +247,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
         partial = true;
       }
     }
+    Object.assign(counters, cacheCoverageFields(counters, unmeasured));
     counters.cost.status = measured ? (partial ? "partial" : "complete") : "unavailable";
     return { usage: counters, ...(!partial ? { costUsd: counters.cost.total } : {}) };
   }
@@ -229,26 +264,6 @@ export async function buildCliAssistantTranscriptUsage(params: {
   return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
 }
 
-function buildCliTranscriptCounters(
-  lastCallUsage: CliUsage | undefined,
-  turnUsage: CliUsage | undefined,
-): Usage {
-  const usage: CliTranscriptUsage | undefined = turnUsage
-    ? resolveCliTranscriptUsage(lastCallUsage, turnUsage)
-    : lastCallUsage;
-  const counters = buildUsageWithNoCost({
-    input: usage?.input,
-    output: usage?.output,
-    cacheRead: usage?.cacheRead,
-    cacheWrite: usage?.cacheWrite,
-    totalTokens: usage?.total,
-  });
-  if (usage?.cacheWrite1h) {
-    counters.cacheWrite1h = usage.cacheWrite1h;
-  }
-  return usage?.contextUsage ? { ...counters, contextUsage: usage.contextUsage } : counters;
-}
-
 export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
@@ -260,8 +275,11 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
+  phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
+  /** The switch view this run's reseed was served; the final reply records it. */
+  contextHandoff?: ContextHandoffRecord;
 }): Promise<{
   owned: boolean;
   cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
@@ -319,9 +337,11 @@ export async function persistCliAssistantTranscript(params: {
           : {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
+              phase: reply.phase,
             }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
+        contextHandoff: params.contextHandoff,
       });
     }
   }
@@ -399,7 +419,14 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
       message: {
-        ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
+        ...(nativeMetadata || params.contextHandoff
+          ? {
+              __openclaw: {
+                ...nativeMetadata,
+                ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
+              },
+            }
+          : {}),
         ...narration,
         ...buildAssistantMessage({
           model: {
@@ -407,7 +434,22 @@ export async function persistCliAssistantTranscript(params: {
             provider: runParams.provider,
             id: params.modelId,
           },
-          content: usageOnly ? [] : [{ type: "text", text: params.text }],
+          content: usageOnly
+            ? []
+            : [
+                {
+                  type: "text",
+                  text: params.text,
+                  ...((narration || params.phase) &&
+                    params.stopReason === "stop" && {
+                      textSignature: JSON.stringify({
+                        v: 1,
+                        id: idempotencyKey,
+                        phase: "commentary",
+                      }),
+                    }),
+                },
+              ],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,

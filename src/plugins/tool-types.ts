@@ -102,6 +102,11 @@ type OpenClawPluginToolContextBase = {
 export type OpenClawPluginToolContext<Version extends 1 | 2 = 1> = Version extends 2
   ? OpenClawPluginToolContextBase & {
       assertInvocationCurrent: () => void;
+      sessionExec?: (input: {
+        argv: readonly string[];
+        timeoutSeconds?: number;
+        signal?: AbortSignal;
+      }) => ReturnType<AnyAgentTool["execute"]>;
       runtimeContext?: { models?: PluginRequesterModels };
     }
   : OpenClawPluginToolContextBase;

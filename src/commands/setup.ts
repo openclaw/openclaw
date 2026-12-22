@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -14,6 +15,7 @@ import {
 } from "../config/agent-roster-provenance.js";
 import { getConfigValueAtPath } from "../config/config-paths.js";
 import { applyImplicitAgentRosterDefaults } from "../config/implicit-agent-roster.js";
+import { resolveConfigPath } from "../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -31,13 +33,32 @@ export async function setupCommand(
   opts?: SetupOptions,
   runtime: RuntimeEnv = defaultRuntime,
 ): Promise<void> {
+  const workspace = opts?.workspace?.trim();
+  const issue = workspace
+    ? (await import("../wizard/setup.workspace.js")).inspectSetupWorkspacePath(workspace)
+    : undefined;
+  if (issue && (!issue.missingLinkTarget || existsSync(resolveConfigPath()))) {
+    return rejectWorkspace(opts, runtime, issue.message);
+  }
   return await runWithLocalStateOwner({
     method: "setup",
     params: {},
     target: "agent roster and workspace",
-    onForeignOwner: (scope) => setupWithGatewayOwner(opts, runtime, scope),
-    runLocal: () => setupUnderOwner(opts, runtime),
+    onForeignOwner: (scope) =>
+      issue
+        ? rejectWorkspace(opts, runtime, issue.message)
+        : setupWithGatewayOwner(opts, runtime, scope),
+    runLocal: () => setupUnderOwner(opts, runtime, issue?.message),
   });
+}
+
+async function rejectWorkspace(
+  opts: SetupOptions | undefined,
+  runtime: RuntimeEnv,
+  message: string,
+): Promise<void> {
+  const { rejectOnboardingOption } = await import("./onboard-options.js");
+  rejectOnboardingOption(opts ?? {}, runtime, `Invalid --workspace: ${message}`);
 }
 
 async function readSetupConfig(
@@ -233,12 +254,19 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
   };
 }
 
-async function setupUnderOwner(opts: SetupOptions | undefined, runtime: RuntimeEnv): Promise<void> {
+async function setupUnderOwner(
+  opts: SetupOptions | undefined,
+  runtime: RuntimeEnv,
+  missingTargetError?: string,
+): Promise<void> {
   const prepared = await readSetupConfig(opts, runtime);
   if (!prepared) {
     return;
   }
   const { snapshot, configPath } = prepared;
+  if (snapshot.exists && missingTargetError) {
+    return rejectWorkspace(opts, runtime, missingTargetError);
+  }
   const plan = await planSetupConfig(snapshot, opts);
   const { workspace, selectedAgentId } = plan;
 
@@ -260,6 +288,9 @@ async function setupUnderOwner(opts: SetupOptions | undefined, runtime: RuntimeE
       runtime.log(`Warning: ${warning}`);
     }
   }
+
+  const workspaceDir = resolveUserPath(workspace);
+  await fs.mkdir(workspaceDir, { recursive: true });
 
   if (plan.configChanged) {
     const { replaceConfigFile } = await import("../config/config.js");
@@ -290,8 +321,6 @@ async function setupUnderOwner(opts: SetupOptions | undefined, runtime: RuntimeE
     );
   }
 
-  const workspaceDir = resolveUserPath(workspace);
-  await fs.mkdir(workspaceDir, { recursive: true });
   if (!opts?.json) {
     runtime.log(
       `Workspace OK: ${displayPath(workspaceDir)} (${STARTER_FILES_NOTE[plan.starterFiles]})`,

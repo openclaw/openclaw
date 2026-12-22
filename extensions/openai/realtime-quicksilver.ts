@@ -1,5 +1,7 @@
 import type { RealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_GPT_LIVE_API_DEFAULTS } from "./model-profiles/gpt-live-api.generated.js";
+import { OPENAI_GPT_LIVE_SUBSCRIPTION_DEFAULTS } from "./model-profiles/gpt-live-subscription.generated.js";
 
 export const OPENAI_GPT_LIVE_MODEL_PREFIX = "gpt-live";
 
@@ -8,7 +10,11 @@ const OPENAI_GPT_LIVE_CODEX_MODELS = [
   "gpt-live-1-codex",
   OPENAI_GPT_LIVE_OAUTH_ONLY_MODEL,
 ] as const;
-export const OPENAI_GPT_LIVE_MODELS = ["gpt-live-1", ...OPENAI_GPT_LIVE_CODEX_MODELS] as const;
+export const OPENAI_GPT_LIVE_MODELS = [
+  "gpt-live-1",
+  "gpt-live-1.2",
+  ...OPENAI_GPT_LIVE_CODEX_MODELS,
+] as const;
 const OPENAI_GPT_LIVE_API_VOICES = [
   "alloy",
   "ash",
@@ -51,7 +57,12 @@ export type OpenAIGptLiveVoice =
   | (typeof OPENAI_GPT_LIVE_UNLISTED_VOICES)[number];
 
 export function isOpenAIGptLiveApiModel(model: string | undefined): boolean {
-  return model?.trim().toLowerCase() === "gpt-live-1";
+  const normalized = model?.trim().toLowerCase();
+  return normalized === "gpt-live-1" || normalized === "gpt-live-1.2";
+}
+
+export function supportsOpenAIGptLiveVideo(model: string | undefined): boolean {
+  return model?.trim().toLowerCase() === "gpt-live-1.2";
 }
 
 export function isOpenAIGptLiveSubscriptionModel(model: string | undefined): boolean {
@@ -68,19 +79,27 @@ export function isSupportedOpenAIGptLiveModel(model: string | undefined): boolea
 }
 
 export function resolveOpenAIQuicksilverVoice(model: string, value: unknown): OpenAIGptLiveVoice {
-  const voices = resolveOpenAIQuicksilverVoices(model);
-  const defaultVoice = isOpenAIGptLiveSubscriptionModel(model) ? "cove" : "marin";
+  const { voices, defaultVoice } = resolveOpenAIQuicksilverVoicePolicy(model);
   const normalized = normalizeOptionalLowercaseString(value);
   return voices.find((voice) => voice === normalized) ?? defaultVoice;
 }
 
-function resolveOpenAIQuicksilverVoices(model: string): readonly OpenAIGptLiveVoice[] {
+function resolveOpenAIQuicksilverVoicePolicy(model: string) {
   if (isOpenAIGptLiveApiModel(model)) {
-    return OPENAI_GPT_LIVE_API_VOICES;
+    return {
+      voices: OPENAI_GPT_LIVE_API_VOICES,
+      defaultVoice:
+        OPENAI_GPT_LIVE_API_DEFAULTS.voice satisfies (typeof OPENAI_GPT_LIVE_API_VOICES)[number],
+    };
   }
-  return isOpenAIGptLiveSubscriptionModel(model)
-    ? OPENAI_GPT_LIVE_VOICES
-    : OPENAI_GPT_LIVE_UNLISTED_VOICES;
+  if (isOpenAIGptLiveSubscriptionModel(model)) {
+    return {
+      voices: OPENAI_GPT_LIVE_VOICES,
+      defaultVoice:
+        OPENAI_GPT_LIVE_SUBSCRIPTION_DEFAULTS.voice satisfies (typeof OPENAI_GPT_LIVE_VOICES)[number],
+    };
+  }
+  return { voices: OPENAI_GPT_LIVE_UNLISTED_VOICES, defaultVoice: "marin" } as const;
 }
 
 export function isOpenAIGptLiveModel(model: string | undefined): boolean {
@@ -109,7 +128,7 @@ export function resolveOpenAIQuicksilverVoiceCapabilities(model: string): {
   voiceSelectionPolicy: "allowlist-default";
 } {
   return {
-    voices: resolveOpenAIQuicksilverVoices(model),
+    voices: resolveOpenAIQuicksilverVoicePolicy(model).voices,
     voiceSelectionPolicy: "allowlist-default",
   };
 }

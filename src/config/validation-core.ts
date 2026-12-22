@@ -9,7 +9,11 @@ import {
   resolveConfiguredAgentId,
   resolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
-import { resolveSandboxDockerEnv, resolveSandboxScope } from "../agents/sandbox/config-contract.js";
+import {
+  resolveSandboxBackendId,
+  resolveSandboxDockerEnv,
+  resolveSandboxScope,
+} from "../agents/sandbox/config-contract.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { LEGACY_AGENT_ROSTER_RULES } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
 import {
@@ -380,7 +384,10 @@ function collectSandboxContainerEnvIssues(
   for (const agent of effectiveAgents) {
     const agentSandbox = agent?.entry.sandbox;
     const scope = resolveSandboxScope({ scope: agentSandbox?.scope ?? defaultSandbox?.scope });
-    const backend = agentSandbox?.backend?.trim() || defaultSandbox?.backend?.trim() || "docker";
+    const backend = resolveSandboxBackendId({
+      agentBackend: agentSandbox?.backend,
+      globalBackend: defaultSandbox?.backend,
+    });
     if (backend !== "docker" && backend !== "podman") {
       continue;
     }

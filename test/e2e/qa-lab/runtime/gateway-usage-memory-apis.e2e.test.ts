@@ -3,7 +3,6 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "../../../../src/config/config.js";
 import {
@@ -162,7 +161,6 @@ it("projects usage and memory over authenticated RPC", { timeout: TEST_TIMEOUT_M
   try {
     await state.writeConfig(config);
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearModelAuthStatusUsageCache();
 
     await captureRuntimeConfigAsyncReader()();
