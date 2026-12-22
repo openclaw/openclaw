@@ -16,9 +16,12 @@ SQLite keeps the space freed by deletes inside the database file. Run a `compact
 command after a large cleanup to give that space back to the disk. Compaction
 keeps your data and does not change retention settings.
 
-If `openclaw update` cannot convert a database because disk space is low or
-another process has it open, it prints the compaction command to run later and
-continues.
+`compact` also lets a database that uses `auto_vacuum=NONE` return freed space on
+its own later. `openclaw update repair`, and updates started by a release before
+2026.12.1, make this change for you. Later updates, Gateway startup, and
+`openclaw doctor --fix` do not. If an update cannot convert a database because disk
+space is low or another process has it open, it prints the compaction command to
+run later and continues.
 
 On Linux, Doctor and updates refuse to run while child processes remain from a
 stopped Gateway service. Check the service status and journal, stop the remaining

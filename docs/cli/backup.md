@@ -230,6 +230,8 @@ Use a repository only for these backups, owned by you, with `chmod 700 <reposito
 Stop the Gateway before you restore a PostgreSQL store. After you restore an older database, run `openclaw doctor --fix`.
 
 <Warning>
+Do not store backup files in Git LFS; OpenClaw cannot restore them. If a Git LFS rule in `.gitattributes` changes the files, the backup stops before it replaces anything. Remove the rule for those paths or use a separate repository, then create and verify a new backup. If you delete `.gitattributes`, commit the deletion before you retry.
+
 Git history is permanent. Without `--exclude-secrets`, it contains your credentials, so push only to a private remote.
 </Warning>
 
