@@ -55,7 +55,7 @@ import {
   isSessionEventSteerEligible,
   promptToolsAllowRestrictsTools,
 } from "../../tool-policy-scope.js";
-import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
+import { isToolExecutionAllowed, readToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { listsFixedToolSet } from "../../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
@@ -196,13 +196,21 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
+  const restrictions =
+    toolsAllowWithForcedRuntimeTools &&
+    readToolAllowlistIntersection(toolsAllowWithForcedRuntimeTools);
+  const toolFree =
+    attempt.disableTools === true ||
+    (restrictions?.some((allow) => allow.length === 0) ??
+      toolsAllowWithForcedRuntimeTools?.length === 0);
   const fixedListing =
+    !toolFree &&
     attempt.trigger !== "memory" &&
     !attempt.disableToolSearch &&
     listsFixedToolSet(attempt.sessionKey);
   const toolsAllowGated = grant !== undefined && fixedListing;
   const toolConstructionPlan = resolveHostToolConstructionPlan({
-    disableTools: attempt.disableTools,
+    disableTools: toolFree,
     isRawModelRun,
     toolsEnabled,
     toolsAllow: toolsAllowGated ? undefined : (exact ?? toolsAllowWithForcedRuntimeTools),
@@ -654,6 +662,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSearchCatalogRef,
       toolSurfaceRuntime,
       fixedListing,
+      toolFree,
       toolSearchConfig,
       toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,

@@ -468,30 +468,32 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     const fixture = createHistoryFixture();
     const { input } = fixture;
     const read = createStubTool("read");
-    const turn = async (enabled: boolean) => {
+    const turn = async (enabled: boolean, toolFree = false) => {
       input.attempt.model = { ...input.attempt.model, compat: { supportsTools: enabled } };
       input.toolBase.toolsEnabled = supportsModelTools(input.attempt.model);
-      const tools = input.toolBase.toolsEnabled && !input.attempt.disableTools ? [read] : [];
+      input.attempt.disableTools = toolFree;
+      input.toolBase.toolFree = toolFree;
+      const tools = input.toolBase.toolsEnabled && !toolFree ? [read] : [];
       input.toolCatalog.effectiveTools = tools;
       input.bundleTools.uncompactedEffectiveTools = tools;
       const current =
         buildModelToolsUnavailablePrompt(input.toolBase.toolsEnabled) ?? "Read is available.";
       const runtime = await fixture.prepare();
-      const prompt = await runtime.prepareSystemPromptUpdate!(current);
-      prompt.commit?.();
+      const prompt = await runtime.prepareSystemPromptUpdate?.(current);
+      prompt?.commit?.();
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
-      const listed = pinTools(tools) as AnyAgentTool[];
+      const listed: AnyAgentTool[] = pinTools?.(tools) ?? tools;
       await fixture.persist(runtime);
-      expect(prompt.systemPrompt).toBe(current);
+      if (!toolFree) {
+        expect(prompt?.systemPrompt).toBe(current);
+      }
       expect(listed.map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name));
       if (tools.length > 0) {
         expect(listed[0]?.execute).toBe(read.execute);
       }
       return runtime.state.systemPromptSeries;
     };
-    input.attempt.disableTools = true;
-    await turn(true);
-    input.attempt.disableTools = false;
+    await turn(true, true);
     await turn(true);
     expect(await turn(true)).toBe("pinned");
     expect(await turn(false)).toBe("restarted:route:surface");
@@ -942,8 +944,9 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     },
   );
 
-  it("renders the frozen directory ranking after disabling the lab without a boundary", async () => {
-    const { input, prepare } = createFixture();
+  it("keeps the prompt and frozen directory ranking across a tool-free turn with the lab off", async () => {
+    const { input, prepare, persist } = createHistoryFixture();
+    input.toolBase.toolSearchControlsEnabledForRun = true;
     const first = await prepare();
     const entries = Array.from({ length: 24 }, (_, index) => {
       const name = `archive_tool_${String(index).padStart(2, "0")}_${"x".repeat(36)}`;
@@ -962,6 +965,15 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       orderedToolIds: [favored.id],
       newcomers: Object.fromEntries(entries.map(({ id }) => [id, 100])),
     };
+    (await first.prepareSystemPromptUpdate!("Original instructions")).commit?.();
+    await persist(first);
+    input.toolBase.toolSearchControlsEnabledForRun = false;
+    input.toolBase.toolFree = true;
+    const summary = await prepare();
+    (await summary.prepareSystemPromptUpdate?.("Summary only"))?.commit?.();
+    await persist(summary);
+    input.toolBase.toolFree = false;
+    input.toolBase.toolSearchControlsEnabledForRun = true;
     const toolSearchCatalogRef = {
       current: {
         entries,
@@ -1014,7 +1026,9 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     } finally {
       historyReady.resolve();
     }
-    await preparation;
+    const resumed = await preparation;
+    const prompt = await resumed.prepareSystemPromptUpdate!("Updated instructions");
+    expect(prompt.systemPrompt).toBe("Original instructions");
     expect(mocks.prepareAgentSession.mock.calls.at(-1)![0].initialSystemPrompt).toContain(
       favored.name,
     );

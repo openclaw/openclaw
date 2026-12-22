@@ -167,6 +167,7 @@ async function plan(
       toolsEnabled: options.toolsEnabled ?? true,
       messageToolAvailable: true,
       fixedListing: false,
+      toolFree: options.disableTools === true,
       toolsRaw: uncompactedTools,
     } satisfies Parameters<typeof prepareEmbeddedAttemptToolCatalog>[0]["preparedToolBase"];
     const result = await prepareEmbeddedAttemptToolCatalog({

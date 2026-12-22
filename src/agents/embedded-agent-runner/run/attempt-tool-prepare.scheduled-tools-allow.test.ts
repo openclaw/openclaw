@@ -576,6 +576,8 @@ it("builds a registration-denied tool for the owner's list and refuses it for th
 });
 
 it("narrows an isolated cron session to its allowlist and keeps a shared session's list fixed", async () => {
+  const summary = await prepareTools({ ...scheduled, toolsAllow: [] });
+  expect(summary.listed).toEqual([]);
   const isolated = await prepareTools({
     ...scheduled,
     runId: "iso",

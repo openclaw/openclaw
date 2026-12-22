@@ -161,8 +161,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     effectiveWorkspace,
     sessionAgentId,
   };
-  const usesSystemPromptSeries =
+  const preparesSessionPrompt =
     !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
+  const usesSystemPromptSeries = preparesSessionPrompt && !toolBase.toolFree;
   // A model withdrawing tool support invalidates both the instructions and the
   // saved tool schemas. Narrower execution permissions alone keep their pin.
   const toolSurface = !toolBase.toolsEnabled
@@ -430,9 +431,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         if (forkPin) {
           return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);
         }
-        if (attempt.disableTools) {
-          return tools;
-        }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
@@ -539,12 +537,13 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     { config: attempt.config },
   );
   if (
-    usesSystemPromptSeries &&
+    preparesSessionPrompt &&
     !forkPin &&
     (!input.activeContextEngine || input.activeContextEngine.info.id === "legacy") &&
     activeSession.messages.some(isPromptUpdate) &&
-    resolveSessionSystemPromptSeries({ ...promptSeriesInput(), state: { ...sessionPromptState } })
-      .restart
+    (toolBase.toolFree ||
+      resolveSessionSystemPromptSeries({ ...promptSeriesInput(), state: { ...sessionPromptState } })
+        .restart)
   ) {
     activeSession.agent.state.messages = activeSession.messages.filter(
       (message) => !isPromptUpdate(message),
