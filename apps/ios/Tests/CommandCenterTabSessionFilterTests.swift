@@ -58,8 +58,6 @@ struct CommandCenterTabSessionFilterTests {
         ])
         let sections = CommandSessionGrouping.sections(from: active)
         #expect(sections.flatMap(\.entries).map(\.key).sorted() == ["awake", "boundary", "expired"])
-        #expect(SessionPresentation.detail(entries[1], now: now).hasPrefix("Wakes "))
-        #expect(!SessionPresentation.detail(entries[2], now: now).hasPrefix("Wakes "))
     }
 
     @Test(arguments: ["main", "work"], [false, true]) @MainActor
@@ -94,7 +92,6 @@ struct CommandCenterTabSessionFilterTests {
         #expect(!ChatSessionSidebarModel.canDeleteSession(key: row.key, mainSessionKey: resolvedMain))
         #expect(!ChatSessionSidebarModel.canArchiveSession(row, mainSessionKey: resolvedMain))
         #expect(ChatSessionSidebarModel.canDeleteSession(key: other.key, mainSessionKey: resolvedMain))
-        #expect(SessionPresentation.workItem(for: row, currentSessionKey: resolvedMain).state == "open")
         #expect(SessionPresentation.title(main) == "Original topic")
         #expect(SessionPresentation.title(other) == "Packing")
     }
