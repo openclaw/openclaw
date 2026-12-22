@@ -87,7 +87,6 @@ import {
   renderGatewayPortHealthDiagnostics,
   renderRestartDiagnostics,
   terminateStaleGatewayPids,
-  waitForGatewayHttpReadiness,
   waitForGatewayHealthyListener,
   waitForGatewayHealthyRestart,
 } from "./restart-health.js";
@@ -97,6 +96,7 @@ import {
   renderGatewayServiceStopHints,
   renderGatewayServiceUninstallHints,
 } from "./shared.js";
+import { waitForGatewayStartReadiness } from "./start-readiness.js";
 import { repairLoadedGatewayServiceForStart } from "./start-repair.js";
 import type { DaemonLifecycleOptions } from "./types.js";
 
@@ -337,17 +337,14 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
           return { exitedPort: port };
         }
       }
-      const [health, readiness] = await Promise.all([
-        healthCheck,
-        waitForGatewayHttpReadiness({
-          config: context.config,
-          port,
-          attempts,
-          deadlineAt,
-          delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
-          signal: getAsyncWorkSignal(),
-        }),
-      ]);
+      const [health, readiness] = await waitForGatewayStartReadiness(healthCheck, {
+        config: context.config,
+        port,
+        attempts,
+        deadlineAt,
+        delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
+        signal: getAsyncWorkSignal(),
+      });
       if (health.healthy && readiness.healthz === 200 && readiness.readyz === 200) {
         if (health.operatorScopeWarning) {
           warnings.push(health.operatorScopeWarning);
