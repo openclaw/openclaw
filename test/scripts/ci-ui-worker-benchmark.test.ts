@@ -217,6 +217,21 @@ describe("UI worker-count measurement", () => {
     }
   });
 
+  it("seals release evidence without scheduling the manual worker pilot", () => {
+    const workflow = readWorkflow(".github/workflows/openclaw-performance.yml");
+    const context = {
+      eventName: "workflow_dispatch",
+      inputs: {
+        mode: "qa-lab",
+        profile: "release",
+        dispatch_id: "full-release-validation-77-1",
+        publish_reports: false,
+      },
+    } as const;
+    expect(evaluateWorkflow(workflow.jobs.ui_worker_pilot.if, context)).toBe(false);
+    expect(evaluateWorkflow(workflow.jobs.seal_release_child_evidence.if, context)).toBe(true);
+  });
+
   it.skipIf(process.platform === "win32")(
     "records hosted setup failures and preserves an existing terminal result",
     () => {

@@ -69,7 +69,10 @@ export type InitialUserTurnReplayPreparation = (
 ) => Promise<((onAdmitted: () => void) => Promise<void>) | undefined>;
 
 type CurrentTurnReplayWitness = CurrentTurnReplaySelection & { anchor: TranscriptEntryAnchor };
-type InitialPersistedUserTurn = { anchor: TranscriptEntryAnchor | undefined };
+type InitialPersistedUserTurn = {
+  anchor: TranscriptEntryAnchor | undefined;
+  reuse?: SessionManagerTranscriptCohort["reuse"];
+};
 
 function isInterruptedTurnEntry(
   entry: SessionEntry,
@@ -234,7 +237,19 @@ export function prepareInitialPersistedUserTurnCohort(params: {
         if (selected.current) {
           recorder.markRuntimePersisted(message, selected.current.anchor, { appended: false });
         }
-        initial = { anchor: selected.current?.anchor };
+        const target = sessionManager.getSessionTarget();
+        initial = {
+          anchor: selected.current?.anchor,
+          reuse:
+            selected.current && target && prepared.kind === "bounded"
+              ? {
+                  target,
+                  identity: owner.identity,
+                  admission: selection.replayValidation?.admission,
+                  snapshot: prepared.snapshot,
+                }
+              : undefined,
+        };
       }
     },
     readInitial: () => initial,
@@ -350,6 +365,7 @@ export async function preparePersistedCurrentUserTurn(params: {
     consume: (prepared: CurrentTurnReplayWitness | undefined) => void,
     initial?: TranscriptEntryAnchor,
     replayStart?: SessionTranscriptWatermark | null,
+    reuse?: InitialPersistedUserTurn["reuse"],
   ) => {
     let selection: { entryId: string; generation: string | null } | undefined = initial;
     let consumed = false;
@@ -409,6 +425,8 @@ export async function preparePersistedCurrentUserTurn(params: {
               }
             },
             signal,
+            initial !== undefined && !refresh,
+            refresh ? undefined : reuse,
           );
           if (consumed) {
             return witness;
@@ -509,6 +527,10 @@ export async function preparePersistedCurrentUserTurn(params: {
         ? sessionManager[sessionManagerReadTranscriptStart]()
         : undefined;
     return async (onAdmitted) => {
+      const reuse = params.initial?.reuse;
+      if (params.initial) {
+        params.initial.reuse = undefined;
+      }
       await readCurrentTurn(
         replaySignal,
         () => {
@@ -520,6 +542,7 @@ export async function preparePersistedCurrentUserTurn(params: {
         },
         initial,
         replayStart,
+        reuse,
       );
     };
   };

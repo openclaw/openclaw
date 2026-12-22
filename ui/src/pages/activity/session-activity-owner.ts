@@ -1,6 +1,8 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
+import { monotonicNow } from "../../../../src/shared/monotonic-time.ts";
+import { isCronSessionDisplayKey } from "../../../../src/shared/session-list-visibility.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
@@ -10,9 +12,14 @@ import type { PresenceViewer } from "../../lib/presence-users.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { createSessionEventRefreshCoordinator } from "../../lib/sessions/event-refresh-coordinator.ts";
-import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { requestSessionListParams } from "../../lib/sessions/session-requests.ts";
 import { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
+import {
+  createExistingSessionMatcher,
+  hasSessionChangedAncestorCoverage,
+  parseSessionChangedEvent,
+} from "../../lib/sessions/session-row-reconcile.ts";
 import {
   canonicalSessionActivityLocation,
   readSessionActivityChange,
@@ -28,6 +35,41 @@ import {
 
 export const ACTIVITY_SUMMARY_ENSURE_METHOD = "sessions.activitySummary.ensure";
 const SUMMARY_BATCH_SIZE = 20;
+const SEARCH_EVENT_QUIET_MS = 5_000;
+const SEARCH_EVENT_MAX_DELAY_MS = 15_000;
+
+function searchedSessionListExcludesChange(result: SessionsListResult, payload: unknown): boolean {
+  const parsed = parseSessionChangedEvent(payload);
+  if (!parsed) {
+    return false;
+  }
+  const [change, event, row] = parsed;
+  if (
+    event.catalogChanged === true ||
+    event.phase === "reset" ||
+    change.reason === "sharing" ||
+    change.reason === "profile-identity" ||
+    !Array.isArray(event.ancestorSessions) ||
+    event.ancestorSessions.length > 0 ||
+    (Array.isArray(event.ancestorSessionRefs) && event.ancestorSessionRefs.length > 0)
+  ) {
+    return false;
+  }
+  const excluded =
+    isSubagentSessionKey(change.key) ||
+    isCronSessionDisplayKey(change.key) ||
+    change.reason === "activity-summary";
+  return (
+    excluded &&
+    !result.sessions.some(createExistingSessionMatcher(change.key, change.agentId)) &&
+    hasSessionChangedAncestorCoverage(result.sessions, change.key, [
+      typeof row.parentSessionKey === "string" ? row.parentSessionKey : undefined,
+      typeof row.controlOwnerSessionKey === "string" ? row.controlOwnerSessionKey : undefined,
+      typeof row.spawnedBy === "string" ? row.spawnedBy : undefined,
+      typeof row.sidebarParentKey === "string" ? row.sidebarParentKey : undefined,
+    ])
+  );
+}
 
 function summaryRowKey(row: Pick<GatewaySessionRow, "key" | "agentId">): string {
   const { agentId, key } = row;
@@ -91,6 +133,7 @@ export function createSessionActivity(notify: () => void) {
     | undefined;
   let read: { promise: Promise<void> } | undefined;
   let summaryPending: AbortController | undefined;
+  let settledSummaries: WeakRef<SessionsListResult> | undefined;
   const summaryAttempts = new Map<string, string>();
   const summaryRetries = new Set<string>();
   let summariesAllowed = false;
@@ -101,13 +144,21 @@ export function createSessionActivity(notify: () => void) {
   const observesPageLifecycle =
     typeof document !== "undefined" && typeof globalThis.addEventListener === "function";
   let pageActive = !observesPageLifecycle || document.visibilityState !== "hidden";
+  let searchBurstDeadline = 0;
+  let searchEventTimer: ReturnType<typeof setTimeout> | undefined;
   const eventRefresh = createSessionEventRefreshCoordinator({
     active: pageActive,
     refresh: () => load(currentClient, currentFilters, "refresh"),
   });
+  function cancelSearchRefresh(): void {
+    clearTimeout(searchEventTimer);
+    searchEventTimer = undefined;
+    searchBurstDeadline = 0;
+  }
   function resetSummaries(): void {
     summaryPending?.abort();
     summaryPending = undefined;
+    settledSummaries = undefined;
     summaryAttempts.clear();
     summaryRetries.clear();
   }
@@ -139,6 +190,7 @@ export function createSessionActivity(notify: () => void) {
   function suspendRequests(): void {
     runningRequest?.controller.abort();
     runningRequest = undefined;
+    cancelSearchRefresh();
     eventRefresh.reset();
     pendingRequest?.presentation.resolve();
     pendingRequest?.controller.abort();
@@ -174,6 +226,7 @@ export function createSessionActivity(notify: () => void) {
     ) {
       return;
     }
+    settledSummaries = undefined;
     summaryAttempts.delete(summaryRowKey(row));
     summaryRetries.add(summaryRowKey(row));
     void ensureSummaries();
@@ -208,6 +261,9 @@ export function createSessionActivity(notify: () => void) {
       eventRefresh.schedule();
       return;
     }
+    if (settledSummaries?.deref() === currentResult) {
+      return;
+    }
     if (summaryAttempts.size || summaryRetries.size) {
       // Any writable occurrence keeps a tracked key alive, even if its recap is current.
       const unseen = new Set([...summaryAttempts.keys(), ...summaryRetries]);
@@ -226,6 +282,7 @@ export function createSessionActivity(notify: () => void) {
     }
     const candidates = currentResult.sessions.filter((row) => needsSummary(row));
     if (candidates.length === 0) {
+      settledSummaries = new WeakRef(currentResult);
       return;
     }
     const pending = new AbortController();
@@ -350,10 +407,14 @@ export function createSessionActivity(notify: () => void) {
 
   const handlePageLifecycle = (event: Event): void => {
     const leaving = event.type === "pagehide";
-    const interrupted = pendingRequest !== undefined || summaryPending !== undefined;
+    const interrupted =
+      pendingRequest !== undefined ||
+      summaryPending !== undefined ||
+      searchEventTimer !== undefined;
     pageActive = !leaving && document.visibilityState !== "hidden";
     if (!pageActive) {
       resetSummaries();
+      cancelSearchRefresh();
     }
     eventRefresh.setActive(pageActive, leaving || interrupted);
   };
@@ -361,12 +422,19 @@ export function createSessionActivity(notify: () => void) {
   function invalidate(payload?: unknown): void {
     if (connected && currentClient && currentFilters) {
       const event = asNullableRecord(payload);
-      const reason = event?.reason;
+      const reason = event?.reason ?? asNullableRecord(event?.session)?.reason;
       if (reason === "sharing" || reason === "profile-identity") {
         void load(currentClient, currentFilters, "authority");
         return;
       }
       if (forbidden) {
+        return;
+      }
+      if (
+        currentFilters.query &&
+        currentResult &&
+        searchedSessionListExcludesChange(currentResult, payload)
+      ) {
         return;
       }
       const change = readSessionActivityChange(payload);
@@ -396,7 +464,27 @@ export function createSessionActivity(notify: () => void) {
           return;
         }
       }
-      eventRefresh.schedule();
+      if (
+        pageActive &&
+        currentFilters.query &&
+        typeof key === "string" &&
+        event?.catalogChanged !== true &&
+        event?.phase !== "reset"
+      ) {
+        const now = monotonicNow();
+        searchBurstDeadline ||= now + SEARCH_EVENT_MAX_DELAY_MS;
+        clearTimeout(searchEventTimer);
+        searchEventTimer = setTimeout(
+          () => {
+            cancelSearchRefresh();
+            eventRefresh.wake();
+          },
+          Math.min(searchBurstDeadline - now, SEARCH_EVENT_QUIET_MS),
+        );
+      } else {
+        cancelSearchRefresh();
+        eventRefresh.schedule();
+      }
     }
   }
 
@@ -433,6 +521,7 @@ export function createSessionActivity(notify: () => void) {
     forbidden = true;
     runningUnavailable = false;
     runningOnly = false;
+    cancelSearchRefresh();
     eventRefresh.absorb();
     currentResult = undefined;
     resolvedPersonId = undefined;
@@ -561,6 +650,7 @@ export function createSessionActivity(notify: () => void) {
     }
     pendingRequest?.presentation.resolve();
     pendingRequest?.controller.abort();
+    cancelSearchRefresh();
     eventRefresh.absorb();
     const pending = {
       controller: new AbortController(),

@@ -107,6 +107,7 @@ export type InternalPackageInstallCommonParams = PackageInstallCommonParams & {
   onEffectiveMode?: (mode: "install" | "update") => void;
   prepareOnly?: boolean;
   repairDependencies?: Record<string, string>;
+  sourceArchivePath?: string;
 };
 
 export function isUnavailableNpmTarget(result: { ok: false; code?: string }): boolean {

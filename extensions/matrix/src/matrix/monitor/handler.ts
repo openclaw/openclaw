@@ -161,6 +161,12 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
 
         const relates = asOptionalRecord(content["m.relates_to"]);
         if (relates?.rel_type === RelationType.Replace) {
+          logger.info("skipping room message", {
+            roomId,
+            eventId,
+            reason: "replacement",
+            targetEventId: typeof relates.event_id === "string" ? relates.event_id : undefined,
+          });
           return undefined;
         }
         if (hasBundledMatrixReplacementRelation(event)) {

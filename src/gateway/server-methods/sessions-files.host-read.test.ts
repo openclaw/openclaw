@@ -253,6 +253,14 @@ it("stats only the references a preview would open", async () => {
     "src/readme.md",
   ];
 
+  await expect
+    .poll(() =>
+      fixture.files.ok("stat", {
+        files: [{ path: "readme.md", messageEntryId: "entry-1" }],
+      }),
+    )
+    .toEqual({ sessionKey, files: [{ path: "readme.md", status: "file" }] });
+
   const full = await fixture.files.ok("stat", {
     files: paths.map((filePath) => ({ path: filePath, messageEntryId: "entry-1" })),
   });

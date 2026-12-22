@@ -15,6 +15,7 @@ Leaving Labs at either default: follow [Labs graduation](../.agents/skills/labs-
 ## State Ownership And Async Results
 
 - Gateway owns shared state and authorization. Use existing stores and contracts. Views own presentation, not session or config decisions.
+- Per-reply usage, prompt size and cost come from the Gateway's projected `usage` (canonical counters, `contextUsage`) or the session row; the session row names the current provider. Never rebuild them from transcript rows: a zero-usage notice broke the idle divider and context growth (#227821). `pnpm check:ui-server-owned-ratchet` enforces this.
 - Scope requests and caches by connection, agent and session. Check owner and generation before publishing. Background results may update their cache, never foreground selection. Reconcile optimistic edits with the [original target](../src/gateway/AGENTS.md#write-target-and-outcome). Show recovery without undoing newer edits.
 - Block only on first paint. Load, refresh and retry each source independently.
 
@@ -65,7 +66,7 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 
 ## Stylesheet Policy
 
-- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing.
+- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing. Selector allowances only shrink.
 - Use `src/styles/base.css` tokens. New tabs get pointer cursors, mutations the default arrow. Justify new Stylelint breakpoints in the PR.
 - `main.runtime.ts` alone loads `components/kbd.css`. Never reload `styles.css` content from lazy JS. Resolve ties by specificity. Nest only in sections being rewritten. No `@layer` without computed-style parity on every mocked dev route.
 - `node --import ./scripts/tsx.mjs scripts/audit-control-ui-dead-css.mts` is advisory. Verify before deletion. Extend dynamic-stem detection, not the allowlist.

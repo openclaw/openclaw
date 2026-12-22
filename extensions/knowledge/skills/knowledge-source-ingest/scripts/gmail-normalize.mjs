@@ -370,7 +370,8 @@ const link = (account, threadId) =>
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const excerpt = (text) => {
   const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > EXCERPT ? flat.slice(0, EXCERPT) + "…" : flat;
+  const cap = /[\uDC00-\uDFFF]/.test(flat[EXCERPT] ?? "") ? EXCERPT - 1 : EXCERPT;
+  return flat.length > EXCERPT ? flat.slice(0, cap) + "…" : flat;
 };
 const named = (entry) => (entry.name ? entry.name + " <" + entry.address + ">" : entry.address);
 

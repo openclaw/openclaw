@@ -70,9 +70,13 @@ export function projectChatStatusEvent(
   return Value.Check(ChatStatusEventSchema, payload) ? payload : undefined;
 }
 
-function projectChatWireDelta(value: unknown): ChatEvent {
+function chatDeliveryDelta(value: unknown) {
   // SAFETY: the private delivery key binds this callback to the typed chat producer.
-  const { message: _message, ...payload } = value as Extract<ChatEvent, { state: "delta" }>;
+  return value as Extract<ChatEvent, { state: "delta" }>;
+}
+
+function projectChatWireDelta(value: unknown): ChatEvent {
+  const { message: _message, ...payload } = chatDeliveryDelta(value);
   return payload;
 }
 
@@ -348,11 +352,16 @@ export function mergeAgentTextPayload(previous: unknown, next: unknown): AgentEv
 }
 
 export function mergeChatTextPayload(previous: unknown, next: unknown): ChatEvent {
-  type Delta = Extract<ChatEvent, { state: "delta" }>;
-  // SAFETY: only append deltas use this callback; replacements and terminal events flush it.
-  const payload = next as Delta;
-  // SAFETY: both values share the same chat-delta delivery key and buffering generation.
-  return { ...payload, deltaText: `${(previous as Delta).deltaText}${payload.deltaText}` };
+  const payload = chatDeliveryDelta(next);
+  if (payload.replace) {
+    return payload;
+  }
+  const prior = chatDeliveryDelta(previous);
+  return {
+    ...payload,
+    ...(prior.replace ? { replace: true } : {}),
+    deltaText: `${prior.deltaText}${payload.deltaText}`,
+  };
 }
 
 export function cancelPendingLiveTextFlush(

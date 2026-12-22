@@ -361,6 +361,11 @@ framing or compression, without another serialization or per-row work. No cursor
 offset, identifier, text, or raw limit values become labels; each observed
 combination uses one sample in the shared cap.
 
+`openclaw_chat_history_resets_total{shape,reason}` counts the `reset` replies among
+those requests. The reason is decided where the Gateway already decides to reset, with
+no extra reads, and travels out-of-band: the reply itself is still `{ kind: "reset" }`.
+At most 54 combinations exist (6 shapes, 9 reasons).
+
 `openclaw_cron_list_requests_total` uses `source`, `scope`, `compact`, and `page`,
 with at most 24 label combinations. `source` has the same meaning as for model
 catalog reads. `scope` records parameter presence: `session` when `sessionKey` is
@@ -375,7 +380,7 @@ attribution. Each observed combination uses one sample in the existing budget.
 Queue metrics use a closed `lane` vocabulary: `main`, `system-agent`,
 `system-agent-inference`, `cron`, `cron-nested`, `hook-dispatch`, `background`,
 `restart-recovery`, `subagent`, `active-memory`, `nested`, `session`, `cli`,
-`context-engine-turn-maintenance`, `dreaming-narrative`, `voice`, `talk`,
+`context-engine-turn-maintenance`, `voice`, `talk`,
 `workboard`, `facetime`, and `unknown`. Scoped suffixes are omitted and custom
 prefixes become `unknown`; full lane identities remain in diagnostic events.
 `openclaw_queue_lane_size` reports the last observed individual lane depth within

@@ -281,7 +281,7 @@ export function retainSessionHistoryWorkerDatabase(
                 return runSessionReadWithCapacityWait(
                   () => {
                     const attemptRemaining = remainingTime();
-                    return requestLane.pool.run(
+                    return requestLane.pool.runDatabaseRead(
                       () => {
                         assertCurrent();
                         assertAgentCreationClaimAliases(readOptions);
@@ -509,6 +509,7 @@ export async function runProcessHeldHistoryTask(
           return { kind: "cli-process-history", request };
         },
         {
+          diagnosticOperation: "cli-process-history",
           timeoutMs: 60_000,
           onRequest,
           signal,

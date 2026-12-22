@@ -4,10 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
-import { loadTranscriptEventsSync } from "../../../config/sessions/session-accessor.sqlite-read.js";
+import {
+  loadTranscriptEventsSync,
+  readTranscriptEventRows,
+} from "../../../config/sessions/session-accessor.sqlite-read.js";
 import * as transcriptReaders from "../../../config/sessions/session-transcript-execution-read.js";
 import * as transcriptPresence from "../../../config/sessions/session-transcript-message-presence.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../../config/sessions/session-transcript-projection-error.js";
+import * as transcriptCohort from "../../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import * as historyReaders from "../../../config/sessions/session-transcript-worker-readers.js";
 import {
@@ -19,12 +23,18 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import type { Context } from "../../../llm/types.js";
 import { recordGatewaySessionRunFailure } from "../../../sessions/session-run-error.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { closeOpenClawAgentDatabaseByPathAsync } from "../../../state/openclaw-agent-db.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../../state/openclaw-agent-db-readonly.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
+  openOpenClawAgentDatabase,
+} from "../../../state/openclaw-agent-db.js";
+import { runOpenClawAgentWriteAdmission } from "../../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import {
   createTestAdmittedRunContext,
   withTestRunAdmission,
 } from "../../admitted-run-context.test-support.js";
+import { waitForGate } from "../../entered-gate.test-support.js";
 import {
   createAssistant,
   holdAssistantResponse,
@@ -34,6 +44,7 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
+import { sessionManagerReloadTranscriptCohort } from "../../sessions/session-manager-core.js";
 import {
   sessionManagerPrepareCurrentTurnReplay,
   sessionManagerReadInitialContext,
@@ -54,6 +65,164 @@ import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
+  it.for(["fresh", "resumed", "compacted", "long", "tool-result-heavy", "aborted"] as const)(
+    "preserves the model history and stored transcript bytes for %s runs",
+    async (shape, ctx) => {
+      await withInterruptedTurn(
+        false,
+        async (fixture) => {
+          const readStoredBytes = () => {
+            const rows = withOpenClawAgentDatabaseReadOnly(
+              (database) =>
+                readTranscriptEventRows(database, fixture.target.sessionId).map(
+                  (row) => row.eventJson,
+                ),
+              { agentId: fixture.target.agentId, path: fixture.target.storePath },
+            );
+            if (!rows.found) {
+              throw new Error("Expected a persisted transcript");
+            }
+            return rows.value;
+          };
+          const bytesBefore = readStoredBytes();
+          const readCohort = transcriptCohort.readSessionTranscriptCohort;
+          const replay = async (readWhileReserved: boolean) => {
+            const createReaders = historyReaders.createSessionHistoryWorkerReaders;
+            let replayBytes = 0;
+            using workerReads = vi
+              .spyOn(historyReaders, "createSessionHistoryWorkerReaders")
+              .mockImplementation((runRequest) => {
+                const readers = createReaders(runRequest);
+                return {
+                  ...readers,
+                  async readTranscript(input, signal) {
+                    const result = await readers.readTranscript(input, signal);
+                    if (input.caller === "model-reload" && result.kind === "bounded") {
+                      replayBytes += result.snapshot.serializedBytes ?? 0;
+                    }
+                    return result;
+                  },
+                };
+              });
+            using observed = vi
+              .spyOn(transcriptCohort, "readSessionTranscriptCohort")
+              .mockImplementation(async (...args) => {
+                const [database, scope, read, consume, assertCurrent, signal, caller, selected] =
+                  args;
+                if (!selected) {
+                  return readCohort(...args);
+                }
+                openOpenClawAgentDatabase(database);
+                const entered = createDeferredCore();
+                const release = createDeferredCore();
+                const hydrated = createDeferredCore();
+                let writerSettled = false;
+                const writer = runOpenClawAgentWriteAdmission(database, async () => {
+                  entered.resolve();
+                  await release.promise;
+                  writerSettled = true;
+                });
+                await awaitGateBeforeSettlement(entered.promise, writer, "Writer did not enter");
+                const pending = readCohort(
+                  database,
+                  scope,
+                  async () => {
+                    const result = await read();
+                    expect(writerSettled).toBe(!readWhileReserved);
+                    hydrated.resolve();
+                    return result;
+                  },
+                  (result) => {
+                    expect(writerSettled).toBe(true);
+                    return consume(result);
+                  },
+                  assertCurrent,
+                  signal,
+                  caller,
+                  readWhileReserved,
+                );
+                try {
+                  if (readWhileReserved) {
+                    await waitForGate(
+                      hydrated.promise,
+                      pending,
+                      "Replay published early",
+                      ctx.signal,
+                    );
+                  }
+                  release.resolve();
+                  return await pending;
+                } finally {
+                  release.resolve();
+                  await Promise.allSettled([writer, pending]);
+                }
+              });
+            const prepared = await fixture.prepare();
+            const reloadCohort = prepared.sessionManager[sessionManagerReloadTranscriptCohort];
+            using reload = readWhileReserved
+              ? undefined
+              : vi
+                  .spyOn(prepared.sessionManager, sessionManagerReloadTranscriptCohort)
+                  .mockImplementation((selection, consume, signal, speculative) =>
+                    reloadCohort.call(
+                      prepared.sessionManager,
+                      selection,
+                      consume,
+                      signal,
+                      speculative,
+                    ),
+                  );
+            try {
+              const admit = expectDefined(
+                await prepared.prepareInitialUserTurnReplay?.(),
+                "prepared replay admission",
+              );
+              const onAdmitted = vi.fn();
+              await admit(onAdmitted);
+              expect(onAdmitted).toHaveBeenCalledOnce();
+              expect(workerReads).toHaveBeenCalled();
+              if (reload) {
+                expect(reload).toHaveBeenCalled();
+              }
+              expect(observed.mock.calls.filter((call) => call[7])).toHaveLength(1);
+              const { messages } =
+                await prepared.sessionManager[sessionManagerReadInitialContext]();
+              expect(readStoredBytes()).toEqual(bytesBefore);
+              return {
+                messages: JSON.stringify(normalizeMessagesForLlmBoundary(messages)),
+                replayBytes,
+              };
+            } finally {
+              await cleanupEmbeddedAttemptResources({
+                sessionManager: prepared.sessionManager,
+                flushPendingToolResultsAfterIdle: async () => {},
+              });
+            }
+          };
+          const baseline = await replay(false);
+          const candidate = await replay(true);
+          expect(candidate.messages).toBe(baseline.messages);
+          expect(baseline.replayBytes).toBeGreaterThan(0);
+          if (shape === "tool-result-heavy") {
+            expect(candidate.replayBytes).toBe(baseline.replayBytes);
+          } else {
+            expect(candidate.replayBytes).toBe(0);
+          }
+        },
+        {
+          selectedOwner: true,
+          admittedReceipt: true,
+          interruptedTurn: shape === "aborted",
+          settledPrefix: shape !== "fresh",
+          longPrefix: shape === "long",
+          compactedInput: shape === "compacted",
+          toolProgress: shape === "tool-result-heavy",
+          oversizedMetadata: shape === "tool-result-heavy",
+        },
+      );
+    },
+  );
+
   it.each([
     "foreign",
     "same-run",

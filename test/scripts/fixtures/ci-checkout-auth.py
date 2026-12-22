@@ -367,7 +367,7 @@ finally:
 Path.cwd().parent.joinpath("checkout-complete").touch()
 if phase == "base":
     base = os.environ["CHECKOUT_BASE_SHA"]
-    assert owner.git_output(os.getcwd(), "rev-parse", "refs/remotes/origin/ci-check-base").strip() == base
+    assert owner.git_output(os.getcwd(), "rev-parse", "refs/remotes/origin/ci-ratchet-base").strip() == base
     diff = owner.git_output(os.getcwd(), "diff", "--unified=0", base + "..HEAD", "--", "payload.txt")
     assert "-checkout must hydrate this promised blob\\n+current checkout\\n" in diff
 else:

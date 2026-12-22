@@ -149,6 +149,10 @@ export function verifyPublishedSessionColdArchive(
   }
 }
 
+export function decompressSessionColdArchive(bytes: Uint8Array) {
+  return zlib.zstdDecompressSync(bytes, { maxOutputLength: MAX_COLD_ARCHIVE_BYTES });
+}
+
 export function* decodeSessionColdRecords(
   bytes: Uint8Array,
   archive: Pick<
@@ -157,7 +161,7 @@ export function* decodeSessionColdRecords(
   > & { first_seq?: number },
   admitEnvelope?: (byteLength: number) => void,
 ): Generator<SessionColdRecord> {
-  const decoded = zlib.zstdDecompressSync(bytes, { maxOutputLength: MAX_COLD_ARCHIVE_BYTES });
+  const decoded = decompressSessionColdArchive(bytes);
   admitEnvelope?.(decoded.byteLength);
   let headerSeen = false;
   let eventCount = 0;

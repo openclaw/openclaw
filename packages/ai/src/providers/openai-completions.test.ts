@@ -658,21 +658,26 @@ describe("openai-completions stop-reason tool-call guard", () => {
     expect(eventTypes.filter((type) => type === "thinking_end")).toHaveLength(1);
   });
 
-  it("replays the original Google signature after a streamed tool call", async () => {
-    const gemini = { ...createModel(8192), provider: "google", id: "google/gemini-3-flash" };
-    const extra = { google: { thought_signature: "opaque-signature" } };
+  const signature = "opaque-signature";
+  it.each([
+    ["openai", { extra_content: { google: { thought_signature: signature } } }],
+    ["google", { provider_specific_fields: { thought_signature: signature } }],
+    ["openai", { thought_signature: '{"opaque":"signed"}' }],
+    ["openai", { function: { thought_signature: "opaque" } }],
+  ] as const)("replays the streamed signature field on %s: %j", async (provider, fields) => {
+    const route = { ...createModel(8192), provider };
     const call = {
       index: 0,
       id: "call_1",
       type: "function" as const,
-      function: { name: "lookup", arguments: "{}" },
-      extra_content: extra,
+      ...fields,
+      function: { name: "lookup", arguments: "{}", ...("function" in fields && fields.function) },
     };
     mockChunksRef.chunks = [deltaChunk({ tool_calls: [call] }), makeFinishChunk("tool_calls")];
 
     const tools = [{ name: "lookup", description: "Lookup", parameters: { type: "object" } }];
-    const assistant = await request(gemini, { ...context, tools }).result();
-    const { messages } = await capturePayload(gemini, {
+    const assistant = await request(route, { ...context, tools }).result();
+    const { messages } = await capturePayload(route, {
       tools,
       messages: [
         ...context.messages,
@@ -680,11 +685,9 @@ describe("openai-completions stop-reason tool-call guard", () => {
         makeTextToolResult("call_1", "lookup", "ok", false, 3),
       ],
     });
+    const { index: _, ...expected } = call;
     expect(messages).toContainEqual(
-      expect.objectContaining({
-        role: "assistant",
-        tool_calls: [expect.objectContaining({ id: "call_1", extra_content: extra })],
-      }),
+      expect.objectContaining({ role: "assistant", tool_calls: [expected] }),
     );
   });
 

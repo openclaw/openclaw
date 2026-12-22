@@ -9,7 +9,7 @@ doc-schema-version: 1
 
 This page preserves implementation details and compatibility notes as optional
 background. The required invariants stay in the
-[update implementation contract](https://docs.openclaw.ai/install/updating#update-implementation-contract).
+[update implementation contract](https://github.com/openclaw/openclaw/blob/main/src/update/AGENTS.md#update-implementation-contract).
 
 ## Implementation notes
 
@@ -331,7 +331,7 @@ The release CLI uses one client deadline for Gateway requests, status polling,
 restart requests, and a capability-consent retry through a replacement Gateway.
 It retains the latest Gateway-acknowledged `runId` through unavailable status and
 CLI errors, and prints the ID at acknowledgement in human output. An ID alone does
-not confirm completion. See [status and history](https://docs.openclaw.ai/cli/update/status-and-history) for
+not confirm completion. See [status and history](https://docs.openclaw.ai/cli/update#update-status) for
 JSON output shapes.
 Expiry stops client work and joins connection cleanup; it does not cancel an
 accepted server update or invalidate a published trial. Run `openclaw update status`

@@ -127,6 +127,36 @@ async function retireOriginalInputs(fixture: Fixture) {
   };
 }
 
+it("retains a recording queued before destinations were saved for an explicit resend", async () => {
+  const created = await createFixture();
+  await using fixture = created.fixture;
+  expectStarted(await fixture.send());
+  const retained = await retireOriginalInputs(fixture);
+  const inputId = retained.queuedInputIds[0]!;
+  const database = openOpenClawAgentDatabase({
+    agentId: fixture.scope.agentId,
+    path: retained.target.storePath,
+  });
+  const media = [{ url: "media://inbound/mic.wav", contentType: "audio/wav", nativeAudio: true }];
+  database.db
+    .prepare(
+      "UPDATE session_pending_inputs SET message_json = json_set(message_json, '$.__openclaw.media', json(?)) WHERE input_id = ?",
+    )
+    .run(JSON.stringify(media), inputId);
+
+  await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+  await fixture.finishDispatch();
+  expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+    {
+      id: inputId,
+      state: "cancelled",
+      endCause: "restart-unrecoverable",
+      message: { __openclaw: { media } },
+    },
+  ]);
+});
+
 it("restores participation and literal commands from durable restart custody", async () => {
   const created = await createFixture("agent:main:dashboard:participation-queue");
   await using fixture = created.fixture;
@@ -350,6 +380,7 @@ it("retries relinquished startup input after a post-staging authority outage exa
     "deferred startup replay",
   );
   expect(deferred.error).toMatchObject({ message: outage.message });
+  expect(deferred.retryScriptWake).toBe(false);
   expect(authority).toHaveBeenCalledOnce();
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   expect((await readSessionQueuedInputPage(retained.target)).rows).toMatchObject([

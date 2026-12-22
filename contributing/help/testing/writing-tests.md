@@ -39,7 +39,7 @@ PRs state both.
   in `scripts/lib/ci-node-test-plan.mts`. Weigh PR risk against release detection;
   keep coverage without duplicate release tests. Preserve assigned configs and
   process/timer policies; product E2E/live stays separate. See
-  [maintainer-tooling routing](https://docs.openclaw.ai/ci/scope-and-routing/node-test-lanes).
+  [maintainer-tooling routing](../../ci/scope-and-routing/node-test-lanes.md).
 - Inject clocks; do not add real timers, sleeps, or polling. Claim ports through
   `src/test-utils/port-claims.ts`, isolate each file's state, and reuse suite-level
   Gateway/process fixtures; never boot one per test when a suite-level fixture

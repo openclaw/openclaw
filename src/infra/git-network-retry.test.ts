@@ -4,6 +4,7 @@ import * as execRunner from "../process/exec-runner.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import * as processExec from "../process/exec.js";
 import type { CommandOptions, SpawnResult } from "../process/exec.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { executeGitCommand, executeGitCommandBytes } from "./git-exec.js";
 import { withGitNetworkRetry } from "./git-network-retry.js";
@@ -40,10 +41,7 @@ beforeEach(() => {
   networkLog.warn.mockClear();
   results(failure);
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 function results(...attempts: SpawnResult[]) {
   const next = async (argv: string[], options: number | Omit<Attempt, "argv">) => {

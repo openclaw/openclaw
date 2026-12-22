@@ -1,6 +1,8 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { SqliteSessionMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
 import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import { pruneRegisteredAgentToolUsage } from "../config/sessions/tool-usage.js";
@@ -159,6 +161,7 @@ export function startGatewayMaintenanceTimers(params: {
         stores: Awaited<ReturnType<typeof resolveAllAgentSessionStoreTargetsAsync>>;
         storeIndex: number;
         cursor?: string;
+        pageRetry?: "preservation" | WorkerTaskError["recheckCapacity"];
         archived: number;
       }
     | undefined;
@@ -402,6 +405,12 @@ export function startGatewayMaintenanceTimers(params: {
             return;
           }
           try {
+            if (typeof sweep.pageRetry === "function") {
+              const blocked = sweep.pageRetry();
+              if (blocked) {
+                throw new WorkerTaskError(blocked.message, "overloaded");
+              }
+            }
             const page = await reconcileSubagentArchivePage({
               cfg,
               store,
@@ -414,11 +423,32 @@ export function startGatewayMaintenanceTimers(params: {
             if (scheduler.signal.aborted) {
               return;
             }
+            // Both cases share one retry on the next admitted tick, with fresh protection checks.
+            if (
+              !sweep.pageRetry &&
+              error instanceof SqliteSessionMutationConflictError &&
+              (error.operationLabel === "personal session pins changed" ||
+                error.operationLabel === "unfinished GitHub publications changed")
+            ) {
+              sweep.pageRetry = "preservation";
+              return;
+            }
+            if (
+              !sweep.pageRetry &&
+              error instanceof WorkerTaskError &&
+              error.code === "overloaded" &&
+              error.capacityAvailable &&
+              error.recheckCapacity
+            ) {
+              sweep.pageRetry = error.recheckCapacity;
+              return;
+            }
             sweep.cursor = undefined;
             params.logHealth.error(
               "Subagent archive maintenance deferred a store: " + formatError(error),
             );
           }
+          sweep.pageRetry = undefined;
           if (sweep.cursor === undefined) {
             sweep.storeIndex += 1;
           }
