@@ -101,17 +101,17 @@ it.each(
     (kind) => kind === "managed" || process.platform !== "win32",
   ),
 )("loads the staged production %s runtime without neighboring assets", async (kind) => {
-  const runtimeEntry =
-    kind === "managed"
-      ? MANAGED_HANDOFF_RUNTIME_ENTRY
-      : packageActivationRuntimeEntrypoint.distWorkerPath;
-  const entryName = runtimeEntry.replace(/\.mjs$/u, "");
-  const config = buildConfigs.find(
-    ({ entry }) => typeof entry === "object" && entry !== null && Object.hasOwn(entry, entryName),
-  );
-  if (!config) {
-    throw new Error("Missing production managed handoff build config");
-  }
+  const runtimeEntry = MANAGED_HANDOFF_RUNTIME_ENTRY;
+  const productionConfig = (file: string) => {
+    const entryName = file.replace(/\.mjs$/u, "");
+    const config = buildConfigs.find(
+      ({ entry }) => typeof entry === "object" && entry !== null && Object.hasOwn(entry, entryName),
+    );
+    if (!config) {
+      throw new Error(`Missing production build config for ${file}`);
+    }
+    return config;
+  };
   const root = realpathSync(tempDirs.make("openclaw-handoff-build-"));
   const outDir = path.join(root, "build");
   const directory = path.join(root, "stage");
@@ -150,7 +150,14 @@ it.each(
       expect(commandFacts(runCommand(command, action!))).toMatchObject({ operationId, phase });
     }
   };
-  const buildOptions: InlineConfig = { ...config, outDir };
+  const recoveryCli = packageActivationRuntimeEntrypoint.distWorkerPath;
+  const buildOptions: InlineConfig = { ...productionConfig(runtimeEntry), outDir };
+  if (kind === "package") {
+    await withFixtureBuild({ ...productionConfig(recoveryCli), outDir }, async () => {
+      expect(lstatSync(path.join(outDir, recoveryCli)).size).toBeLessThan(1024);
+    });
+    buildOptions.clean = false;
+  }
   await withFixtureBuild(buildOptions, async () => {
     const runtimeWorker = await vi.importActual<
       typeof import("../../src/infra/runtime-worker-url.js")
@@ -257,6 +264,29 @@ it.each(
       };
       const prepared = (preparedPackage = await prepare());
       entry = resolvePackageActivationHelper(prepared.anchor);
+      const operationId = prepared.journal.read().descriptor.operationId;
+      expect(
+        commandFacts(
+          spawnSync(
+            resolveTestNodeExecPath(),
+            [
+              path.join(outDir, recoveryCli),
+              "--anchor",
+              prepared.anchor,
+              "--operation",
+              operationId,
+              "status",
+            ],
+            childOptions,
+          ),
+        ),
+      ).toMatchObject({ operationId, phase: "prepared" });
+      expect(
+        collectPackageDistImportErrors({
+          files: packageFiles.filter((file) => file !== `dist/${runtimeEntry}`),
+          readText: readPackageText,
+        }),
+      ).toContain(`dist/${recoveryCli} imports missing dist/${runtimeEntry}`);
     }
 
     rmSync(outDir, { recursive: true });

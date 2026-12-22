@@ -21,9 +21,7 @@ function createSealedRecoveryBuildConfig(entry: typeof managedHandoffRuntimeEntr
     new URL("../../src/shared/freebsd-process-identity.ts", import.meta.url),
   );
   const nativeLoader = fileURLToPath(
-    entry === managedHandoffRuntimeEntrypoint
-      ? new URL("../../src/infra/update-managed-service-handoff-native-loader.ts", import.meta.url)
-      : new URL("../../src/infra/package-update-activation-native-loader.ts", import.meta.url),
+    new URL("../../src/infra/update-managed-service-handoff-native-loader.ts", import.meta.url),
   );
   return {
     entry: {

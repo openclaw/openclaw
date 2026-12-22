@@ -16,6 +16,7 @@ import { routeLogsToStderr } from "../logging/console.js";
 import { installDatabaseProcessRole } from "./database-engine/admission-scope.js";
 import { resolveDatabaseEngineSelection } from "./database-engine/config.js";
 import { installDatabaseEngineSelection } from "./database-engine/context.js";
+import { runPackageActivationCli } from "./package-update-activation-sealed.js";
 import { preparePostgresPoolForUpdate } from "./postgres-sync/pool.js";
 import { registerSealedRuntimeProcessEntrypoints } from "./runtime-process-url.js";
 import { readManagedHandoffUpdateRun } from "./update-managed-service-handoff-interrupted.js";
@@ -26,9 +27,11 @@ import {
   recordUpdateRunVerification,
 } from "./update-run-ledger.js";
 
+Object.assign(import.meta, { runPackageActivationCli });
 routeLogsToStderr();
 registerSealedRuntimeProcessEntrypoints("managedHandoff", import.meta.url);
 
+export { runPackageActivationCli };
 export { parseLaunchctlJob } from "../daemon/launchctl-job.js";
 export { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 export { classifyUpdateOutcome } from "../shared/update-outcome-classification.js";

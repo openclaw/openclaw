@@ -16,7 +16,6 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, posix as pathPosix, relative, win32 as pathWin32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectPackageRootImports } from "../src/infra/package-root-imports.js";
-import { packageActivationRuntimeEntrypoint } from "../src/infra/package-update-activation-runtime-assets.js";
 import {
   readRuntimeDependencyOwnership,
   RUNTIME_DEPENDENCY_OWNERSHIP_RELATIVE_PATH,
@@ -76,10 +75,6 @@ const MAX_INSTALLED_ROOT_DIST_JS_FILES = 20_000;
 const MAX_INSTALLED_WORKER_DIST_JS_FILES = 10_000;
 const MAX_INSTALLED_BUNDLED_PLUGIN_FILES = 20_000;
 const ROOT_DIST_JAVASCRIPT_MODULE_FILE_RE = /\.(?:c|m)?js$/u;
-const SELF_CONTAINED_RUNTIME_PATHS = new Set([
-  packageActivationRuntimeEntrypoint.distWorkerPath,
-  managedHandoffRuntimeEntrypoint.distWorkerPath,
-]);
 const OPTIONAL_OR_EXTERNALIZED_RUNTIME_IMPORTS = new Set([
   "@a2ui/markdown-it",
   "@discordjs/opus",
@@ -583,7 +578,7 @@ function readInstalledRootDistJavaScriptFile(
 ): InstalledRootDistJavaScriptReadResult {
   const relativePath = relative(join(packageRoot, "dist"), filePath).replaceAll("\\", "/");
   const selfContained =
-    SELF_CONTAINED_RUNTIME_PATHS.has(relativePath) ||
+    relativePath === managedHandoffRuntimeEntrypoint.distWorkerPath ||
     (workerArtifacts?.has(`dist/${relativePath}`) &&
       !WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(pathPosix.basename(relativePath)));
   const maxBytes = selfContained

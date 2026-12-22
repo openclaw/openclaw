@@ -47,9 +47,9 @@ export function snapshotActivationFiles(directory: string) {
 export function mockInertSealedHelper(root: string) {
   const resolveRuntimeWorkerUrl = runtimeWorker.resolveRuntimeWorkerUrl;
   const helper = path.join(root, "sealed.mjs");
-  fs.writeFileSync(helper, "// inert sealed helper bytes\n");
+  fs.writeFileSync(helper, "import.meta.runPackageActivationCli = () => {}\n");
   vi.spyOn(runtimeWorker, "resolveRuntimeWorkerUrl").mockImplementation((entry) =>
-    entry.sourceWorkerName === "package-update-activation-sealed"
+    entry.sourceWorkerName === "update-managed-service-handoff-sealed"
       ? pathToFileURL(helper)
       : resolveRuntimeWorkerUrl(entry),
   );
