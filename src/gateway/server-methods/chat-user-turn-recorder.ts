@@ -8,6 +8,7 @@ import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import { normalizeMessageClientSources } from "../../chat/message-client-source.js";
+import { readMessageWorkContext } from "../../chat/work-context.js";
 import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -19,7 +20,6 @@ import {
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
-import { isOriginalVisibleUserInput } from "../../sessions/session-self-snooze.js";
 import type {
   UserTurnInput,
   PersistedUserTurnMessage,
@@ -478,18 +478,42 @@ export function createGatewayChatUserTurnController(params: {
       const message = recorder.getPersistedMessage?.();
       const pending = recorder.getPendingInputMessage?.();
       const input = message ?? pending;
-      if (input && !isOriginalVisibleUserInput(input)) {
-        return null;
+      if (input) {
+        if (
+          input.display === false ||
+          input.excludeFromContext ||
+          input["__openclaw"]?.lateMedia === true ||
+          input["__openclaw"]?.beforeAgentRunBlocked !== undefined
+        ) {
+          return null;
+        }
+        const origin = input.provenance;
+        if (origin && origin.kind !== "external_user") {
+          return origin.kind === "inter_session" &&
+            (origin.sourceTool === "sessions_spawn" || origin.sourceTool === "sessions_create")
+            ? undefined
+            : null;
+        }
       }
       if (anchor && message) {
         return Promise.resolve({ anchor: { ...anchor, storePath: session.storePath }, message });
       }
-      return !admission.admittedSessionEntry ||
-        (pending &&
-          !admission.admittedSessionEntry.titleFallbackReady &&
-          isThinTitleOpening(stripInboundMetadata(request.workContext?.text ?? request.rawMessage)))
-        ? committedInput.promise
-        : undefined;
+      if (!admission.admittedSessionEntry) {
+        return committedInput.promise;
+      }
+      if (pending && !admission.admittedSessionEntry.titleFallbackReady) {
+        const text =
+          readMessageWorkContext(pending)?.text ??
+          extractTextFromChatContent(pending.content, {
+            joinWith: "\n",
+            normalizeText: (value) => value,
+          }) ??
+          "";
+        if (isThinTitleOpening(stripInboundMetadata(text))) {
+          return committedInput.promise;
+        }
+      }
+      return undefined;
     },
     replyContextFieldsPromise,
     getSessionInitializationOptions: () => ({

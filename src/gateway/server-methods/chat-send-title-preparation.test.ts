@@ -132,6 +132,9 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       dispatcher.sendFinalReply(
         setReplyPayloadMetadata({ text: "Still waiting" }, { continuationStatus: true }),
       );
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata({ text: "Synthetic command output" }, { commandReply: true }),
+      );
       const hidden = { text: "Hidden reply", display: false };
       dispatcher.sendFinalReply(hidden);
       await dispatcher.waitForIdle();
