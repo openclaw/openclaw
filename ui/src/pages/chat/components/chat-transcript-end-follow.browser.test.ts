@@ -451,18 +451,27 @@ it.each([null, 400, 380])(
 );
 
 it.each([
-  [120, 0],
-  [-120, 0],
-  [120, 11],
-  [-120, 11],
-])(
-  "preserves wheel intent through late growth (%i, %i px above the viewport)",
-  async (deltaY, earlierGrowth) => {
+  [{ deltaY: 120 }, 0, true],
+  [{ deltaY: -120 }, 0, false],
+  [{ deltaY: 120 }, 11, true],
+  [{ deltaY: -120 }, 11, false],
+  [{ deltaX: 120 }, 11, true],
+  ["tap", 0, true],
+] as const)(
+  "preserves scroll intent through late growth (%j, %i px above the viewport)",
+  async (input, earlierGrowth, follows) => {
     const { host, thread, extent, row, dock, distance } = await mountFollowingFixture(true);
 
     await new Promise<void>((resolve) => {
       setTimeout(() => {
-        thread.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+        if (input === "tap") {
+          const touches = [new Touch({ identifier: 1, target: row })];
+          const init = { bubbles: true, changedTouches: touches };
+          row.dispatchEvent(new TouchEvent("touchstart", { ...init, touches }));
+          row.dispatchEvent(new TouchEvent("touchend", init));
+        } else {
+          thread.dispatchEvent(new WheelEvent("wheel", input));
+        }
         const earlier = host.querySelector<HTMLElement>('[data-virtual-row-key="earlier"] > div')!;
         earlier.style.height = `${400 + earlierGrowth}px`;
         (row.firstElementChild as HTMLElement).style.height = "1100px";
@@ -471,8 +480,8 @@ it.each([
     });
     await expect.poll(() => extent.offsetHeight).toBe(1500 + earlierGrowth);
     await settleFrames();
-    expect(distance()).toBe(deltaY > 0 ? 0 : 200);
-    if (deltaY > 0) {
+    expect(distance()).toBe(follows ? 0 : 200);
+    if (follows) {
       expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(
         dock.getBoundingClientRect().top,
       );

@@ -327,6 +327,46 @@ it.each(["grows", "rolls out"])("retries a budget sweep when a selected run %s",
   });
 });
 
+it.each([10, 200])(
+  "records into a held archive log without rereading its %i rows",
+  async (count) => {
+    await withTrajectoryState("held", async ({ target }) => {
+      const { sessionId } = target;
+      const history = await Promise.all(
+        Array.from({ length: count }, (_, seq) => {
+          const row = createTrajectoryEvent({
+            sessionId,
+            runId: "old",
+            seq,
+            type: "tool.result",
+            payloadSize: 8192,
+          });
+          return logs.encodeLogRecord({ ...row, line: JSON.stringify(row) }, seq, Date.now());
+        }),
+      );
+      const file = logs.trajectoryLogPath(target.storePath, sessionId);
+      await logs.publishTrajectoryLog(file, { sessionId, records: history }, () => {});
+      setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryArchiveGuard: true } } });
+      const recorder = await createRecorder(target, {
+        runId: "active",
+        maxRuntimeFileBytes: 65536,
+      });
+      recorder.recordEvent("first");
+      await recorder.flush();
+      await retention.accepted;
+      const read = vi.spyOn(logs, "readTrajectoryLog");
+      for (const type of ["second", "third"]) {
+        recorder.recordEvent(type);
+        await recorder.flush();
+      }
+      expect(read).not.toHaveBeenCalled();
+      expect((await logs.readTrajectoryLog(file))?.records.map((row) => row.seq)).toEqual(
+        Array.from({ length: count + 3 }, (_, seq) => seq),
+      );
+    });
+  },
+);
+
 it
   .skipIf(process.platform === "win32")
   .each([

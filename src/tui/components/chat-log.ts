@@ -317,14 +317,20 @@ export class ChatLog extends Container {
     return component;
   }
 
-  addPendingUser(runId: string, text: string) {
+  addPendingUser(runId: string, text: string, options?: { images?: readonly TuiImageSource[] }) {
     const existing = this.pendingUsers.get(runId);
     if (existing) {
       existing.text = text;
       existing.component.setText(text);
+      if (options?.images) {
+        existing.component.setImages(options.images);
+      }
       return existing.component;
     }
     const component = new MarkdownMessageComponent("user", text, this.imageRenderer);
+    if (options?.images?.length) {
+      component.setImages(options.images);
+    }
     this.pendingUsers.set(runId, { component, text });
     this.appendNonSystem(component);
     return component;

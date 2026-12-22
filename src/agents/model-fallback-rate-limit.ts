@@ -29,6 +29,7 @@ import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 type CandidateRateLimit = { eligible: boolean; retryAt?: number };
 type RateLimitSnapshot = ReadonlyMap<ModelFallbackCandidate, CandidateRateLimit>;
 type RateLimitContext = {
+  onEligibilityChangeAt?: (at: number) => void;
   cfg: OpenClawConfig | undefined;
   agentId?: string;
   agentDir?: string;
@@ -124,6 +125,23 @@ type FallbackAuthContext = RateLimitContext & {
   preparedModels?: PreparedModelRuntimeSnapshot["fallbackRateLimitModels"];
 };
 
+export function resolveFallbackAuthProfileId(
+  params: Pick<FallbackAuthContext, "candidate" | "cfg" | "authStore" | "userLockedAuthProfileId">,
+) {
+  const { candidate, cfg, authStore } = params;
+  const userProfileId = params.userLockedAuthProfileId;
+  const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
+  return userProfileId &&
+    (!userProfile ||
+      isStoredCredentialCompatibleWithAuthProvider({
+        cfg,
+        provider: candidate.provider,
+        credential: userProfile,
+      }))
+    ? userProfileId
+    : candidate.configuredFallbackProfileId;
+}
+
 function prepareFallbackCandidateAuth(
   params: FallbackAuthContext,
   allowTransientCooldownProbe: boolean,
@@ -150,18 +168,7 @@ function prepareFallbackCandidateAuth(
   if (allowTransientCooldownProbe && runtime !== "openclaw" && runtime !== "auto") {
     return undefined;
   }
-  const userProfileId = params.userLockedAuthProfileId;
-  const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
-  const authProfileId =
-    userProfileId &&
-    (!userProfile ||
-      isStoredCredentialCompatibleWithAuthProvider({
-        cfg,
-        provider: candidate.provider,
-        credential: userProfile,
-      }))
-      ? userProfileId
-      : candidate.configuredFallbackProfileId;
+  const authProfileId = resolveFallbackAuthProfileId(params);
   if (authProfileId && !authStore?.profiles[authProfileId]) {
     return undefined;
   }
@@ -195,7 +202,10 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
     if (
       candidate.routeOrigin !== "requested" &&
       params.sessionId &&
-      isFallbackCandidateSkipped({ sessionId: params.sessionId, ...candidate, authScope })
+      isFallbackCandidateSkipped(
+        { sessionId: params.sessionId, ...candidate, authScope },
+        params.onEligibilityChangeAt,
+      )
     ) {
       return { eligible: false };
     }
@@ -209,6 +219,7 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
       return { eligible: true };
     }
     let retryAt = Infinity;
+    let expiresAt = Infinity;
     const profile = attempt.kind === "profile" ? authStore?.profiles[attempt.profileId] : undefined;
     const source = attempt.plan.credentialSource;
     const direct = source?.kind === "direct" ? source.evidence : undefined;
@@ -242,6 +253,10 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
         return { eligible: true };
       }
       retryAt = Math.min(retryAt, state.retryAt);
+      expiresAt = Math.min(expiresAt, state.expiresAt);
+    }
+    if (Number.isFinite(expiresAt)) {
+      params.onEligibilityChangeAt?.(Math.ceil(expiresAt));
     }
     return { eligible: true, ...(Number.isFinite(retryAt) ? { retryAt } : {}) };
   } catch (error) {

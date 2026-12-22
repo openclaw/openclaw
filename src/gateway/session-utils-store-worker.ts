@@ -65,6 +65,8 @@ export type GatewaySessionEntryReadPlan = {
 export async function resolveGatewaySessionStoreTargetInWorker(
   params: GatewaySessionStoreLookupParams & {
     assertActive?: () => void;
+    /** One session a request waits on. Store listings and child entries stay bulk. */
+    pointRead?: true;
     signal?: AbortSignal;
     onSelected?: (target: GatewaySessionStoreTargetWithStore) => void;
     appendTargetRead?: boolean;
@@ -195,7 +197,7 @@ async function prepareGatewaySessionStoreReadInWorker(
           env: { ...(params.env ?? process.env) },
           captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
         },
-        undefined,
+        params.pointRead,
         params.signal,
       )
     ).inventory!,
@@ -204,7 +206,13 @@ async function prepareGatewaySessionStoreReadInWorker(
   const readCustody = retainPlan
     ? candidates.map((candidate) => ({ sourcePath: candidate.path, candidates: [candidate] }))
     : undefined;
-  const inventoryRead = prepareSessionStoreTargetInventoryRead({ ...inventory, candidates });
+  const inventoryRead = prepareSessionStoreTargetInventoryRead(
+    { ...inventory, candidates },
+    undefined,
+    undefined,
+    undefined,
+    params.pointRead,
+  );
   const captured = new Map<
     GatewaySessionStoreRead,
     {
@@ -284,6 +292,7 @@ async function prepareGatewaySessionStoreReadInWorker(
             snapshotFields:
               typeof read.options.projection === "object" ? read.options.projection : undefined,
             env: inventory.env,
+            pointRead: params.pointRead,
           })),
           (loaded) => {
             assertCurrent();

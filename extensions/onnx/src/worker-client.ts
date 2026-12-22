@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerEnv,
   spawnOomScoreAdjusted as spawn,
 } from "openclaw/plugin-sdk/process-runtime";
 import { Guard } from "typebox/guard";
@@ -194,7 +195,7 @@ export class InferenceWorkerClient {
 
   private start(request: Operation): void {
     const child = spawn(process.execPath, resolveRuntimeWorkerArgv(this.workerUrl), {
-      env: workerEnv(),
+      env: resolveRuntimeWorkerEnv(this.workerUrl, workerEnv()),
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "ignore", "ignore", "ipc"],

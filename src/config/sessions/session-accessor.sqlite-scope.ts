@@ -204,6 +204,9 @@ export async function runExclusiveSqliteSessionWrite<T>(
       ? { artifactPreparation: artifactPreparationLogFields(diagnostics.artifactPreparation) }
       : {}),
     elapsedMs: Math.round(completedAt - startedAt),
+    ...(timing.backgroundDeferralMs !== undefined
+      ? { backgroundDeferralMs: Math.round(timing.backgroundDeferralMs) }
+      : {}),
     ...(timing.startedAt !== undefined && timing.finishedAt !== undefined
       ? {
           queueWaitMs: Math.round(timing.startedAt - startedAt),

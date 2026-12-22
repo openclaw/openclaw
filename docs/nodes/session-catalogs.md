@@ -12,20 +12,17 @@ sidebarTitle: "Session catalogs"
 Session catalogs list native Codex, Claude, OpenCode, Pi, and shared OpenClaw
 sessions from the Gateway and paired nodes in the sessions sidebar.
 
-Listing waits up to one second per provider. A slow provider returns
-`catalog.pending: true`, with its last page for the same caller and query when
-one exists, and late results appear on the next list. A failed enumeration can
-return the last page with `catalog.error.code: "catalog_stale"` and the
-underlying error. Other providers stay usable. If the Gateway logs
-`Session catalog progress update failed; refresh the catalog to retry.`, refresh
-the catalog.
+A slow provider returns `catalog.pending: true`, and its late results appear on the
+next list. If a provider fails, you can get its last page with
+`catalog.error.code: "catalog_stale"` and the underlying error. If the Gateway logs
+`Session catalog progress update failed; refresh the catalog to retry.`, refresh the
+catalog.
 
 ## Import transcripts
 
-Import a native transcript into OpenClaw's durable session store to keep it after
-the source tool cleans up its history or the source computer becomes unavailable.
-In the sessions sidebar, open a catalog row's menu and choose **Import to OpenClaw**.
-The success notification offers **Open imported session** when the copy is ready.
+Import a native transcript to keep a copy in OpenClaw after the source tool cleans
+up its history or the source computer goes away. In the sessions sidebar, open a
+catalog row's menu and choose **Import to OpenClaw**.
 
 From the CLI, import one transcript or all visible catalog rows:
 
@@ -41,132 +38,97 @@ providers. Use `--catalog <id>` to filter a bulk import and `--source-home <id>`
 to select an individual transcript from a particular source home. See
 [sessions CLI](/cli/sessions) for connection options and bulk-import output.
 
-Import works with any readable catalog, including sources on the Gateway,
-headless paired nodes, the macOS app, and the Linux app. The source must be
-reachable during import. The imported copy is an ordinary OpenClaw session owned
-by the selected agent, with source provenance and an untrusted-reference notice.
-Imported copies start as [drafts](/concepts/multi-user#drafts), visible only to
-their creator and Gateway admins; publish through the session sharing controls
-to share them. When drafts are disabled, copies follow the Gateway's default
-visibility. Re-importing keeps the copy's current visibility. The Control UI and
-CLI `--all` use the catalog row's name as the title when available; a
-single-session CLI import uses `Imported <catalog label> session`. RPC callers
-can supply `displayName` (1–500 characters) for a new copy; re-importing never
-renames it. Importing does not resume or fork the native session, and the
-source transcript stays unchanged.
+Import works with any readable catalog on the Gateway or a paired node. The source
+must be reachable during import. The copy is an ordinary OpenClaw session owned by
+the selected agent. The source transcript stays unchanged, and the native session
+is not resumed or forked.
 
-Re-importing the same catalog, host, source home, and thread for that agent
-updates the same OpenClaw session. Only previously unseen transcript items are
-appended; an unchanged source adds zero items. This is an explicit sync: later
-native messages are preserved when you import again.
-
-Import keeps the catalog's transcript text and tool display, not the original
-native files. Each import keeps up to 50,000 transcript items or 64 MiB of
-history, newest first. If older items are omitted, the result has
-`complete: false` and the CLI warns that the copy is incomplete.
-`importedItems` counts newly appended items; `totalItems` counts all items read.
-Continuation seeds are limited to 200 items and 512 KiB.
-
-Import requires `operator.write` and the same row visibility as reading a
-catalog transcript. In multi-user mode, non-admin callers can import only rows
-they may read. Revoking access stops further copying; content already imported remains.
-Importing does not adopt the native session or change what its catalog row
-opens.
+- **Visibility:** copies start as [drafts](/concepts/multi-user#drafts), visible only
+  to their creator and Gateway admins. When drafts are disabled, copies follow the
+  Gateway's default visibility. Publish or share through the session's sharing controls.
+- **Re-importing:** importing the same thread again for the same agent adds only new
+  items to the existing copy. Its title and visibility do not change.
+- **Title:** the Control UI and CLI `--all` use the catalog row's name when available.
+  A single-session CLI import uses `Imported <catalog label> session`. RPC callers
+  can supply `displayName` (1–500 characters) for a new copy.
+- **Limits:** each import keeps up to 50,000 items or 64 MiB, newest first. If older
+  items are omitted, the result has `complete: false` and the CLI warns you.
+  `importedItems` counts new items; `totalItems` counts all items read. Continuing a
+  native session in Chat brings over at most 200 items and 512 KiB.
+- **Permissions:** import requires `operator.write` and permission to read the row.
+  Revoking access does not remove content already imported.
 
 ## Codex sessions and transcripts
 
-The official `codex` plugin can expose non-archived Codex sessions on a
-headless node host or native macOS node. Catalog registration does not depend on
-`supervision.enabled`, which gates only the agent-facing supervision tools.
-Set `sessionCatalog.enabled: false` in the Codex plugin config to disable the
-operator catalog and paired-node catalog commands without disabling the
-provider or harness.
-The plugin must still be active on both computers, and the node setting remains
-local consent: enabling only the Gateway cannot read another computer's Codex
-state.
+The official `codex` plugin lists non-archived Codex sessions on a headless node host
+or native macOS node. It must be active on both the Gateway and the node. To turn
+off the catalog without disabling the provider or harness, set
+`sessionCatalog.enabled: false` in the Codex plugin config. `supervision.enabled`
+gates only the agent-facing supervision tools.
 
-The node advertises the versioned read-only
-`codex.appServer.threads.list.v1` and
-`codex.appServer.thread.turns.list.v1` commands. A native node host with the
-Codex CLI available also advertises `codex.terminal.resume.v1`. Approve the node pairing
-upgrade when those commands first appear. A failing host does not affect other hosts.
+The node advertises `codex.appServer.threads.list.v1` and
+`codex.appServer.thread.turns.list.v1` for reading, plus `codex.terminal.resume.v1`
+when the Codex CLI is available on a native node host. Approve the node pairing
+upgrade when those commands first appear.
 
-Paired-node rows appear as a **Codex** group in the normal sessions sidebar.
-Within each host, rows group by project folder by default; a working directory
-under `.claude/worktrees/<name>` folds into its origin repository, and project
-groups collapse like other sidebar sections. Use the folder icon in the catalog
-header to flatten or restore the project groups. The same grouping applies to
-the Claude sessions catalog.
-Selecting a row opens its transcript in the normal Chat pane, with tool calls in
-ordinary tool cards. Missing outcomes stay unknown. Tool output previews are
-text-only and limited to 500 characters. Recorded Canvas, MCP app, and embed
-directives stay inert. Use the row menu, the viewer header, or the **Open Codex/Claude sessions in** preference to start `codex resume <thread-id>` in the operator terminal on the computer that owns the session. The paired-node terminal path is an allowlisted PTY relay owned by the Codex plugin, not arbitrary node command execution.
+Rows appear under **Codex** in the sessions sidebar, grouped by project folder. Use
+the folder icon in the catalog header to flatten the groups.
 
-The terminal relay is separate from paired-node Chat continuation. A connected
-node that advertises and permits both catalog commands plus
-`codex.cli.session.resume` can continue a stored or idle interactive thread for
-an operator with `operator.admin`. Later messages run native Codex CLI resume
-against that thread on the node and return the final text, without streaming.
-Nodes without the required commands remain readable without Chat continuation.
-Paired-node **Archive** is unavailable.
+Select a row to read its transcript in Chat. Tool output previews are text-only and
+limited to 500 characters. To continue in a terminal on the computer that owns the
+session, use the row menu, the viewer header, or the **Open Codex/Claude sessions
+in** preference. It runs `codex resume <thread-id>`.
 
-On the Gateway computer, stored and idle rows can start a distinct model-locked
-Chat branch. Either can be archived only after the operator confirms that no
-other Codex client is using it; a stored row's live activity remains unknown.
+To continue a stored or idle thread from Chat on a paired node, you need
+`operator.admin` and a node that allows both catalog commands plus
+`codex.cli.session.resume`. Replies arrive as final text, without streaming.
+**Archive** is unavailable for paired nodes.
+
+On the Gateway computer, a stored or idle row can start a separate Chat branch locked
+to its model. Before archiving one, confirm that no other Codex client is using it.
 Active rows cannot branch or archive.
 
-See [Supervise Codex sessions](/plugins/codex-supervision) for setup,
-pagination, local and paired-node continuation, and the metadata security boundary.
+See [Supervise Codex sessions](/plugins/codex-supervision) for setup and security.
 
 ## Claude sessions and transcripts
 
-The bundled `anthropic` plugin discovers non-archived Claude CLI and Claude
-Desktop sessions on the Gateway and paired nodes by default. Set
-`plugins.entries.anthropic.config.sessionCatalog.enabled: false` to disable the
-operator catalog and paired-node catalog commands without disabling Anthropic
-models or the Claude CLI backend.
-A remote macOS app node advertises
-`anthropic.claude.sessions.list.v1` and `anthropic.claude.sessions.read.v1`
-when the Anthropic plugin is enabled and its Claude projects directory exists:
-`$CLAUDE_CONFIG_DIR/projects/` when the app's environment sets
-`CLAUDE_CONFIG_DIR`, otherwise `~/.claude/projects/`. Approve the node pairing
-upgrade when those commands first appear.
+The bundled `anthropic` plugin lists non-archived Claude CLI and Claude Desktop
+sessions on the Gateway and paired nodes by default. To turn off the catalog without
+disabling Anthropic models or the Claude CLI backend, set
+`plugins.entries.anthropic.config.sessionCatalog.enabled: false`.
 
-The catalog reads Claude Desktop metadata from
-`~/Library/Application Support/Claude/claude-code-sessions` on macOS. For Windows
-MSIX installs, it reads `claude-code-sessions` in the app's package-family
-directory under `%LOCALAPPDATA%\Claude-Data`.
+| Source                         | Location                                                                                        |
+| ------------------------------ | ----------------------------------------------------------------------------------------------- |
+| Claude CLI                     | `$CLAUDE_CONFIG_DIR/projects/` when set, otherwise `~/.claude/projects/`                        |
+| Claude Desktop, macOS          | `~/Library/Application Support/Claude/claude-code-sessions`                                     |
+| Claude Desktop, Windows (MSIX) | `claude-code-sessions` in the app's package-family directory under `%LOCALAPPDATA%\Claude-Data` |
 
-A native node host with the Claude CLI available also advertises
-`anthropic.claude.terminal.resume.v1`. Eligible CLI and Desktop rows can open
-`claude --resume <session-id>` in the operator terminal on their owning host.
-This is a takeover of the native session; unlike OpenClaw adoption, it does not
-fork the Claude session first.
+A node advertises `anthropic.claude.sessions.list.v1` and
+`anthropic.claude.sessions.read.v1` when the plugin is enabled and the projects
+directory exists. Approve the node pairing upgrade when they first appear.
 
-The catalog lists interactive (`cli`) and headless Agent SDK (`sdk-cli`) Claude
-sessions. Claude Desktop metadata supplies Desktop titles and archive state and
-wins when both sources describe the same session. Large transcripts load page
-by page.
+A native node host with the Claude CLI also advertises
+`anthropic.claude.terminal.resume.v1`. Eligible rows can then open
+`claude --resume <session-id>` in a terminal on their own host. This takes over the
+native session instead of forking it.
 
-Catalog RPCs keep their normal method scopes: `sessions.catalog.list` and
-`sessions.catalog.read` require `operator.read`; `sessions.catalog.continue`,
-`sessions.catalog.import`, and `sessions.catalog.archive` require `operator.write`.
+The catalog lists interactive (`cli`) and headless Agent SDK (`sdk-cli`) sessions.
 
-Catalog visibility also follows the authenticated caller. An `operator.admin`
-connection sees every discovered row. When the Gateway has durable profiles for
-fewer than two people, catalog visibility is unchanged and rows remain unfiltered.
-On a multi-user Gateway, a non-admin connection sees and can read, continue,
-import, or archive only rows whose recorded `createdActor.id` matches the caller's Gateway
-profile. Unattributed host CLI or desktop sessions are hidden from those callers.
-This is a privacy boundary inside one trusted Gateway, not hostile-user
-isolation. See
-[Multi-user mode](/concepts/multi-user).
+`sessions.catalog.list` and `sessions.catalog.read` require `operator.read`.
+`sessions.catalog.continue`, `sessions.catalog.import`, and `sessions.catalog.archive`
+require `operator.write`.
 
-A Gateway-local Claude CLI row can be adopted from the normal Chat composer:
-OpenClaw imports bounded visible history, resumes with `--fork-session` on the
-first turn, and leaves the source transcript untouched.
+An `operator.admin` connection sees every row. On a Gateway with profiles for two or
+more people, other callers see and use only rows whose `createdActor.id` matches
+their own profile. Host CLI or desktop sessions with no recorded creator are hidden
+from them. This is a privacy boundary inside one trusted Gateway, not isolation from
+hostile users. See [Multi-user mode](/concepts/multi-user).
 
-A headless node host can opt into the same continuation flow:
+You can continue a Claude CLI row on the Gateway from Chat. OpenClaw imports recent
+visible history and forks the session on the first turn, so the source transcript
+stays unchanged.
+
+To allow the same on a headless node host, set this on the node:
 
 ```json5
 {
@@ -178,64 +140,50 @@ A headless node host can opt into the same continuation flow:
 }
 ```
 
-The node advertises `agent.cli.claude.run.v1` only when this node-local setting
-is enabled and the `claude` executable resolves on that node. The Gateway cannot
-enable it remotely. The command also passes through the node's existing exec
-approval policy. When all three Claude commands are advertised and permitted by
-the Gateway's node command policy, a Claude CLI
-row on that node becomes continuable: OpenClaw imports bounded history, binds
-the adopted session to the node and its catalog-reported working directory, and
-runs each one-shot `claude -p` turn there. The first turn still uses
-`--fork-session`, preserving the source transcript.
+The Gateway cannot enable this remotely. It also needs the `claude` executable on the
+node, and the Gateway's node command policy must permit all three Claude commands,
+including `agent.cli.claude.run.v1`. Turns run on the node in the session's working
+directory and follow the node's exec approval policy.
 
-Node-placed turns use the node's Claude defaults. They do not receive the
-Gateway MCP config or Gateway skills, cannot reseed from a Gateway transcript,
-and reject attachments and images. Claude
-Desktop rows, macOS app nodes, and nodes without the run command are
-view-only.
+These turns use the node's Claude defaults. They do not receive the Gateway's MCP
+config or skills, and they reject attachments and images. Claude Desktop rows, macOS
+app nodes, and nodes without the run command are view-only.
 
 ## OpenCode and Pi sessions
 
-The bundled OpenCode and ACPX plugins also discover read-only native session
-catalogs on the Gateway and paired nodes. A node advertises
-`opencode.sessions.list.v1` / `opencode.sessions.read.v1` when the `opencode`
-CLI is installed, and `acpx.pi.sessions.list.v1` / `acpx.pi.sessions.read.v1`
-when Pi's session directory exists. Approve the node pairing upgrade when new
-commands first appear. When the matching CLI is also available, the node adds
-`opencode.terminal.resume.v1` or `acpx.pi.terminal.resume.v1`; the existing row
-menu and viewer header can then reopen the selected session in its owning
-terminal with `opencode --session <id>` or `pi --session <id>`.
+The bundled OpenCode and ACPX plugins list read-only native sessions on the Gateway
+and paired nodes. Both catalogs are on by default; turn them off in the Control UI
+under **Config > Plugins**. Approve the node pairing upgrade when new commands first
+appear.
 
-OpenCode reads through its official CLI JSON/export surface. Pi reads its
-documented JSONL session store, including project and global `settings.json`
-session directories plus `PI_CODING_AGENT_DIR` and
-`PI_CODING_AGENT_SESSION_DIR` overrides. Both catalogs are enabled by default;
-turn them off in the Web UI under **Config > Plugins**.
+| Catalog  | Node commands                                            | Requires               | Terminal command, when the CLI is available               |
+| -------- | -------------------------------------------------------- | ---------------------- | --------------------------------------------------------- |
+| OpenCode | `opencode.sessions.list.v1`, `opencode.sessions.read.v1` | `opencode` CLI         | `opencode --session <id>` (`opencode.terminal.resume.v1`) |
+| Pi       | `acpx.pi.sessions.list.v1`, `acpx.pi.sessions.read.v1`   | Pi's session directory | `pi --session <id>` (`acpx.pi.terminal.resume.v1`)        |
 
-Terminal resume uses the stored session working directory and the same
-allowlisted duplex PTY relay as Codex and Claude. It does not expose arbitrary
-node command execution.
+Pi reads the session directories in project and global `settings.json`, plus the
+`PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` overrides.
 
 ## Activity probe failures
 
-For adopted Claude or Pi sessions on the Gateway, an unreadable transcript produces
-a `plugins/session-catalog` warning with the path and recovery guidance. Check that
-the Gateway can read the file. Probing retries automatically; an access failure does not mean the transcript
-was deleted.
+If a Claude or Pi transcript on the Gateway cannot be read, the Gateway logs a
+`plugins/session-catalog` warning with the path. Check that the Gateway can read the
+file. The warning does not mean the transcript was deleted, and the check retries
+automatically.
 
 ## OpenClaw sessions and transcripts
 
 The bundled [Session Share plugin](/plugins/session-share) publishes selected
-native OpenClaw sessions from a source Gateway to a paired receiver Gateway.
-The source node host runs as the same user with the source Gateway's state
-directory. Enable the plugin on both sides, choose source session groups, and
-connect with only `openclaw.sessions.list.v1` and
-`openclaw.sessions.read.v1` in `--commands`. The optional
-`openclaw.sessions.catalog.list.v1` and `openclaw.sessions.catalog.read.v1` pair
-adds relationship filters and **Open original**; see
-[Session Share](/plugins/session-share#open-original-on-a-paired-node).
+OpenClaw sessions from a source Gateway to a paired receiver Gateway.
+
+1. Enable the plugin on both sides and choose the source session groups.
+2. Run the source node host as the same user, with the source Gateway's state directory.
+3. Connect with only `openclaw.sessions.list.v1` and `openclaw.sessions.read.v1` in
+   `--commands`. Add `openclaw.sessions.catalog.list.v1` and
+   `openclaw.sessions.catalog.read.v1` for relationship filters and
+   [**Open original**](/plugins/session-share#open-original-on-a-paired-node).
 
 The receiver shows read-only rows under the source node in **OpenClaw sessions**.
-Viewers need permission to view others' sessions on role-restricted Gateways.
-This does not permit continuation, terminal access, or worker execution on the
-source. It is separate from hosting new sessions on a node, described in [Session hosting](/nodes/session-hosting).
+Viewers need permission to view others' sessions on role-restricted Gateways. They
+cannot continue sessions, open terminals, or run work on the source. To run new
+sessions on a node, see [Session hosting](/nodes/session-hosting).

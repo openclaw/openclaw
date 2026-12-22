@@ -13,6 +13,7 @@ import { normalizeContextUsage, normalizeUsage } from "../agents/usage.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
   isSilentAssistantTranscriptMessage,
@@ -503,11 +504,26 @@ export function sanitizeChatHistoryMessage(
       entry.role === "custom" && entry.customType === "openclaw.project-move"
         ? readRecord(entry.details)?.projectName
         : undefined;
+    const task =
+      entry.role === "custom" && entry.customType === "subagent-completion-notice"
+        ? readRecord(entry.details)
+        : undefined;
+    const taskDetails =
+      typeof task?.waiting === "boolean"
+        ? {
+            waiting: task.waiting,
+            ...(typeof task.childSessionKey === "string" &&
+            isSubagentSessionKey(task.childSessionKey)
+              ? { childSessionKey: task.childSessionKey }
+              : {}),
+          }
+        : undefined;
     const projectedDetails =
       conflictDetails ??
       toolResultDetails?.details ??
       runFailureDetails ??
       modelChangeDetails ??
+      taskDetails ??
       (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
       entry.details = projectedDetails;

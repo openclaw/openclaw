@@ -145,7 +145,9 @@ export function usePrefixStabilityJourney() {
         ) {
           return {
             tool: "exec",
-            args: { command: `yes overflow-chunk-${chunk + 1} | head -c ${OVERFLOW_CHUNK_CHARS}` },
+            args: {
+              command: `node -e 'console.log(JSON.stringify({chunk:"overflow-chunk-${chunk + 1}",padding:"x".repeat(${OVERFLOW_CHUNK_CHARS})}))'`,
+            },
           };
         }
         return { text: `other ${otherRequests.length}` };

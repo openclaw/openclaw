@@ -387,6 +387,7 @@ export function createChatSendMessageInjectionStarter(params: {
               },
             }),
           ),
+          orchestratorProfileId: params.sourceRef.adapter.createSessionsAsUser?.profileId,
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
           steeringTiming: input.steer?.timing,

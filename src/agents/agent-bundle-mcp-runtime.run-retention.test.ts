@@ -82,7 +82,7 @@ it.each(["legacy", "modern"])("releases run scopes while %s MCP streams stay ope
              manifestRegistry: { plugins: [] },
              cfg: {
                plugins: { enabled: false },
-               mcp: { servers: { probe: { transport: "streamable-http", url: server.url + "/mcp" } } },
+               mcp: { servers: { probe: { transport: "streamable-http", url: server.url + "/mcp/" + run } } },
              },
            });
            try {
@@ -106,7 +106,17 @@ it.each(["legacy", "modern"])("releases run scopes while %s MCP streams stay ope
        await new Promise((resolve) => setTimeout(resolve, 10));
      }
      assert.equal(streams.size, runs, "each session runtime keeps its MCP stream open");
-     await expectLiveObjects(scopes, 0);
+     try {
+       await expectLiveObjects(scopes, 0);
+     } catch (error) {
+       console.error("Retained MCP run scopes:", scopes.flatMap((ref, index) =>
+         ref.deref() === undefined ? [] : [{
+           run: Math.floor(index / 2),
+           scope: index % 2 === 0 ? "work" : "plugin",
+         }],
+       ));
+       throw error;
+     }
      console.log("released run scopes with " + streams.size + " open " + ${JSON.stringify(era)} + " streams");
      await manager.disposeAll();
      await scheduler.stop();

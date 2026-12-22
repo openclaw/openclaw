@@ -591,7 +591,11 @@ export async function runOpenClawAgentWorkerWrite<T>(
       try {
         await waitForStoreWriterDrain(queue, Math.ceil(remaining), signal);
       } finally {
-        budget.deferredMs += performance.now() - waitingAt;
+        const deferredMs = performance.now() - waitingAt;
+        budget.deferredMs += deferredMs;
+        if (timing) {
+          timing.backgroundDeferralMs = (timing.backgroundDeferralMs ?? 0) + deferredMs;
+        }
       }
       queue = admission.queues.get(storePath);
     }
