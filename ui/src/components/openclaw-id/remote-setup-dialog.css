@@ -1,0 +1,101 @@
+.openclaw-id-owner-dialog.remote-setup {
+  --openclaw-modal-width: 736px;
+}
+.remote-setup .openclaw-id-devices.id-reset {
+  padding: clamp(18px, 4vw, 36px);
+  font-size: calc(15px * var(--control-ui-text-scale, 1));
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.remote-setup .openclaw-id-devices__title {
+  font-size: calc(24px * var(--control-ui-text-scale, 1));
+  letter-spacing: -0.025em;
+}
+.remote-setup .id-reset__body {
+  gap: 16px;
+  margin-top: 20px;
+  min-height: 0;
+}
+.remote-setup__eyebrow,
+.remote-setup__later,
+.remote-setup__row small,
+.remote-setup__state {
+  display: block;
+  color: var(--muted);
+  font-size: calc(13px * var(--control-ui-text-scale, 1));
+}
+.remote-setup__eyebrow {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.remote-setup__later {
+  margin: 14px 0 0;
+}
+.remote-setup__address {
+  color: var(--text-strong);
+  font-size: 1.13em;
+}
+.remote-setup__row,
+.remote-setup__binding {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+}
+.remote-setup__binding,
+.remote-setup__approval,
+.remote-setup__invites {
+  border: 1px solid var(--border);
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-accent);
+}
+.remote-setup__binding code {
+  font-size: 1.12em;
+  letter-spacing: 0.055em;
+}
+.remote-setup__approval .id-reset__body {
+  margin: 0;
+  overflow: visible;
+}
+.remote-setup__row > div {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.remote-setup__row > .field {
+  flex: 1 0 100%;
+}
+.remote-setup__row .btn {
+  flex-shrink: 0;
+}
+.remote-setup__rows .remote-setup__row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.remote-setup__state.complete {
+  color: var(--ok);
+  font-weight: 600;
+}
+.remote-setup__invites p {
+  color: var(--muted);
+  font-size: 0.92em;
+}
+.remote-setup__invites ul {
+  list-style: none;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  padding: 12px 0 0;
+  margin: 12px 0 0;
+  border-top: 1px solid var(--border);
+}
+.remote-setup .id-reset__confirm {
+  align-items: center;
+  cursor: var(--cursor-action);
+}
+.remote-setup .id-reset__confirm input {
+  flex-shrink: 0;
+}

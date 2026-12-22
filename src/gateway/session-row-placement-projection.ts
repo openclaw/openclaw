@@ -495,7 +495,15 @@ export function createSessionRowPlacementProjection(
         }
         const read = acquireRead(requested, "exact");
         try {
-          const snapshot = await read.result;
+          const snapshot = prepareSelection
+            ? (
+                await Promise.all([
+                  read.result,
+                  (async () =>
+                    runWithMainThreadTask(task, prepareSelectedRows, "session-rows:prepare"))(),
+                ])
+              )[0]
+            : await read.result;
           assertActive();
           for (let pending = prepare(); pending; pending = prepare()) {
             await pending;

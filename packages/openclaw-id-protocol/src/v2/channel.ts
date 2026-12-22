@@ -25,7 +25,7 @@ export type BrowserChannel = Readonly<{
   serverKey: IrohEndpointKey;
   channelBinding: Bytes;
   keys: BrowserDeviceKeys;
-  role: "owner" | "member";
+  role: "owner" | "member" | "node";
   grantId: string;
   scopeDigest: string;
 }>;
@@ -51,7 +51,7 @@ async function channel(input: BrowserChannel) {
       revision >= 0 &&
       grantId.trim() &&
       grantId.length <= 256 &&
-      (role === "owner" || role === "member"),
+      (role === "owner" || role === "member" || role === "node"),
   );
   digest(routeDigest);
   digest(scopeDigest);

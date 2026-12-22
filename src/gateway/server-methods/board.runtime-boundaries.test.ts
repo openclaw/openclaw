@@ -34,6 +34,7 @@ import { makeClient } from "../server-broadcast.test-helpers.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import { createBoardHarness as createHarness } from "./board.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 const reviewWidgetApproval = vi.hoisted(() => vi.fn());
@@ -271,13 +272,9 @@ describe("board gateway runtime boundaries", () => {
       resetGatewayWorkAdmission();
       releaseDocument.resolve({ html: "<p>canvas</p>", cspSandbox: "scripts" });
       await pending.request;
-      expect(pending.respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          message: expect.stringContaining("dashboard unavailable"),
-        }),
-      );
+      expectRpcError(pending.respond, {
+        message: expect.stringContaining("dashboard unavailable"),
+      });
       expect(await widgets(harness.store)).toEqual([]);
       expect(socket.events).not.toContain("board.changed");
 

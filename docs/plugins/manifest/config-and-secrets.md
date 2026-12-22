@@ -8,11 +8,11 @@ title: "Manifest config and secret fields"
 sidebarTitle: "Config and secret fields"
 ---
 
-Manifest fields that generic core config helpers read: dangerous-flag detection, SecretRef migration targets, legacy path narrowing, and secret provider presets. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
+Manifest fields for config and secrets that OpenClaw reads without loading your plugin code. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
 
 ## configContracts reference
 
-Use `configContracts` for manifest-owned config behavior that generic core helpers need without importing plugin runtime: executable argument review, dangerous-flag detection, SecretRef migration targets, and legacy config-path narrowing.
+`configContracts` declares executable argument review, dangerous flags, SecretRef paths, and legacy config paths.
 
 ```json
 {
@@ -40,21 +40,21 @@ Use `configContracts` for manifest-owned config behavior that generic core helpe
 }
 ```
 
-| Field                         | Required | Type                   | What it means                                                                                                                                                                                                                          |
-| ----------------------------- | -------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `argvPaths`                   | No       | `(string \| object)[]` | Executable argument paths relative to `plugins.entries.<id>.config`. See [argvPaths entries](#argvpaths-entries).                                                                                                                      |
-| `compatibilityMigrationPaths` | No       | `string[]`             | Root-relative config paths that indicate this plugin's setup-time compatibility migrations might apply. Lets generic runtime config reads skip every plugin setup surface when the config never references the plugin.                 |
-| `compatibilityRuntimePaths`   | No       | `string[]`             | Root-relative compatibility paths this plugin can service during runtime before plugin code fully activates. Use this for legacy surfaces that should narrow bundled candidate sets without importing every compatible plugin runtime. |
-| `dangerousFlags`              | No       | `object[]`             | Config literals that `openclaw doctor` should flag as insecure or dangerous when enabled. See [dangerousFlags entries](#dangerousflags-entries).                                                                                       |
-| `secretInputs`                | No       | `object`               | Config paths under `plugins.entries.<id>.config` for SecretRef migration, audit, startup materialization, and optional runtime owner isolation. See [secretInputs paths](#secretinputs-paths).                                         |
+| Field                         | Required | Type                   | What it means                                                                                                                                    |
+| ----------------------------- | -------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `argvPaths`                   | No       | `(string \| object)[]` | Executable argument paths relative to `plugins.entries.<id>.config`. See [argvPaths entries](#argvpaths-entries).                                |
+| `compatibilityMigrationPaths` | No       | `string[]`             | Root-relative config paths that mean this plugin's setup-time migrations might apply.                                                            |
+| `compatibilityRuntimePaths`   | No       | `string[]`             | Root-relative legacy paths this plugin can serve at runtime before it fully activates.                                                           |
+| `dangerousFlags`              | No       | `object[]`             | Config literals that `openclaw doctor` should flag as insecure or dangerous when enabled. See [dangerousFlags entries](#dangerousflags-entries). |
+| `secretInputs`                | No       | `object`               | Config paths under `plugins.entries.<id>.config` that accept SecretRefs. See [secretInputs paths](#secretinputs-paths).                          |
 
 ### argvPaths entries
 
-Declare executable argument lists that require contextual credential redaction during delegated configuration approval. Each path is dot-separated, ends in `args`, and supports `*` for a map key or array entry. The sibling `command` field identifies the executable. For example, `workers.*.args` covers every configured worker without treating unrelated plugin arrays as commands.
+Declare executable argument lists that may contain credentials, so OpenClaw can hide them when someone approves a config change. Each path is dot-separated, ends in `args`, and supports `*` for a map key or array entry. The sibling `command` field identifies the executable. For example, `workers.*.args` covers every configured worker.
 
-String entries describe literal argv: empty and whitespace-only strings remain separate arguments. If the runtime parser trims each argument and drops empty entries, use `{ "path": "appServer.args", "normalization": "trim-drop-empty" }`. This lets approval redaction find the actual credential value without hiding a later argument on literal argv surfaces.
+A string entry describes literal arguments, including empty ones. If your plugin trims each argument and drops empty entries, use `{ "path": "appServer.args", "normalization": "trim-drop-empty" }` so the right value is hidden.
 
-The shared approval view preserves the command and ordinary arguments while hiding recognized credential values. Delegated edits must submit the complete argument list as a string array. If a plugin also accepts a string form, users can submit the equivalent array or use the local config CLI. This metadata does not change the plugin's configuration schema or runtime parser.
+Delegated edits must submit the complete argument list as a string array, even if your plugin also accepts a string.
 
 ### dangerousFlags entries
 
@@ -69,22 +69,22 @@ Each `dangerousFlags` entry supports:
 
 `secretInputs` supports:
 
-| Field                   | Required | Type       | What it means                                                                                                                                                                                                                                                                                                                                                             |
-| ----------------------- | -------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bundledDefaultEnabled` | No       | `boolean`  | Override bundled-plugin default enablement when deciding whether this SecretRef surface is active. Use this when the plugin is bundled but the surface should stay inactive until explicitly enabled in config.                                                                                                                                                           |
-| `paths`                 | Yes      | `object[]` | Secret-shaped config paths, each with `path` (dot-separated, relative to `plugins.entries.<id>.config`, supports `*` wildcards), optional `expected` (`"string"` is the only accepted value), and optional `ownerKind` (`"capability"` or `"route"`). A declared owner isolates only that exact matched path when resolution fails; its owner id is the full config path. |
+| Field                   | Required | Type       | What it means                                                                                                                                                                                                                                                                   |
+| ----------------------- | -------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bundledDefaultEnabled` | No       | `boolean`  | For bundled plugins: set `false` when this SecretRef surface should stay inactive until it is enabled in config.                                                                                                                                                                |
+| `paths`                 | Yes      | `object[]` | Secret config paths. Each has `path` (dot-separated, relative to `plugins.entries.<id>.config`, supports `*`), optional `expected` (only `"string"`), and optional `ownerKind` (`"capability"` or `"route"`). With an `ownerKind`, a resolution failure affects only that path. |
 
-Capability owners fail cold when their provider is unavailable, so a stale credential never remains active. Route owners may retain the last-known-good value while their full plugin config and provider definition stay unchanged.
+When a secret cannot be resolved, a `capability` stops working rather than using a stale credential. A `route` may keep its last working value while its plugin config and provider definition stay unchanged.
 
-Declared paths also control Settings redaction, including wildcards and fields behind local schema references. Structured SecretRefs retain `source` and `provider` while `id` is concealed; plaintext secrets are fully concealed. Unrelated Settings saves preserve the original reference. Changing its source or provider requires an explicit identifier.
+Settings hides the values at declared paths. A SecretRef still shows its `source` and `provider`; its `id` is hidden. To change the source or provider, enter the identifier again.
 
-For plugins declaring `secretInputs`, `configSchema` validates the pre-resolution source config paired with the runtime config. A valid SecretRef is not rejected because its resolved credential is a string with a different shape. Invalid plaintext source values still fail validation. Runtime loading, CLI registration, and root command discovery use the same rule; plugins receive resolved values with defaults selected from the source config, without changing either input.
+`configSchema` validates the config as written, before secrets are resolved. A valid SecretRef passes even where the schema expects another shape; invalid plaintext still fails. Your plugin receives resolved values.
 
-Concrete paths preserve literal record keys and array indices: `headers["X.Trace"]` remains distinct from `headers.X.Trace`, and record key `["0"]` remains distinct from array index `[0]`. Plugin IDs containing dots are quoted the same way, such as `plugins.entries["example.plugin"].config.headers["X.Trace"]`.
+In paths, record keys that contain dots are quoted, as in `plugins.entries["example.plugin"].config.headers["X.Trace"]`.
 
 ## secretProviderIntegrations reference
 
-Use `secretProviderIntegrations` when a plugin can publish a reusable SecretRef exec provider preset. OpenClaw reads this metadata before plugin runtime loads, stores plugin ownership in `secrets.providers.<alias>.pluginIntegration`, and leaves actual secret resolution to the SecretRef runtime. Presets are exposed only for bundled plugins and installed plugins discovered from the managed plugin install roots, such as git and ClawHub installs.
+Use `secretProviderIntegrations` to publish a reusable SecretRef exec provider preset. Presets are offered only for bundled plugins and plugins installed through OpenClaw, such as git and ClawHub installs.
 
 ```json
 {
@@ -100,7 +100,7 @@ Use `secretProviderIntegrations` when a plugin can publish a reusable SecretRef 
 }
 ```
 
-The map key is the integration id. If `providerAlias` is omitted, OpenClaw uses the integration id as the SecretRef provider alias. Provider aliases must match the normal SecretRef provider alias pattern, for example `team-secrets` or `onepassword-work`.
+The map key is the integration id. `providerAlias` defaults to it, and must be a valid SecretRef provider alias, for example `team-secrets` or `onepassword-work`.
 
 When an operator selects the preset, OpenClaw writes a provider reference like:
 
@@ -120,8 +120,11 @@ When an operator selects the preset, OpenClaw writes a provider reference like:
 }
 ```
 
-At startup/reload, OpenClaw resolves that provider by loading current plugin manifest metadata, checking that the owning plugin is installed and active, and materializing the exec command from the manifest. Disabling or removing the plugin revokes the provider for active SecretRefs. Operators who want standalone exec configuration can still write manual `command`/`args` providers directly.
+Disabling or removing the plugin revokes the provider for active SecretRefs.
 
-`source` accepts a single value, `"exec"`. `command` must be `${node}`, and `args[0]` must be a `./` plugin-root-relative resolver script. OpenClaw materializes it at startup/reload to the current Node executable and the absolute in-plugin script path. The script and every directory between it and the plugin root must be owned by the current user or root and must not be world-writable; group write is allowed, matching plugin discovery. Node options such as `--require`, `--import`, `--loader`, `--env-file`, `--eval`, and `--print` are not part of the manifest preset contract. Operators who need non-Node commands can configure standalone manual exec providers directly.
+- `source` must be `"exec"` and `command` must be `${node}`, which runs the current Node executable.
+- `args[0]` must be a `./` resolver script relative to the plugin root. Node options such as `--require`, `--loader`, and `--env-file` are not supported.
+- The script and every directory between it and the plugin root must be owned by the current user or root and must not be world-writable.
+- `timeoutMs`, `noOutputTimeoutMs`, `maxOutputBytes`, `jsonOnly`, `env`, and `passEnv` work as in any SecretRef exec provider. `trustedDirs` is ignored.
 
-OpenClaw derives `trustedDirs` for manifest presets from the plugin root and, for `${node}` presets, the current Node executable directory. Manifest-authored `trustedDirs` are ignored. Other exec provider options such as `timeoutMs`, `noOutputTimeoutMs`, `maxOutputBytes`, `jsonOnly`, `env`, and `passEnv` pass through to the normal SecretRef exec provider config.
+For a non-Node command, operators can configure an exec provider by hand; see [Secrets](/gateway/secrets).
