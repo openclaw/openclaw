@@ -181,15 +181,22 @@ it("preserves advertised audio input modalities and honors explicit audio denial
       {
         id: "vendor/inactive-first",
         active: false,
+        context_length: 999999,
+        input_modalities: ["text", "image"],
         capabilities: { completion_chat: false, audio_input: { supported: false } },
       },
-      { id: "vendor/inactive-first", input_modalities: ["text", "audio"] },
+      {
+        id: "vendor/inactive-first",
+        context_length: 32000,
+        input_modalities: ["text", "audio"],
+      },
     ]);
     const byId = new Map(dupModels.map((model) => [model.id, model]));
     expect(byId.get("vendor/dup-omni")?.input).not.toContain("audio");
     expect(byId.get("vendor/dup-omni")?.inference).toEqual({ chat: true, audioInput: false });
     expect(byId.get("vendor/dup-ignored")?.input).toEqual(["text", "audio"]);
     expect(byId.get("vendor/inactive-first")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("vendor/inactive-first")?.contextWindow).toBe(32000);
     expect(byId.get("vendor/inactive-first")?.inference).toBeUndefined();
   }
 });

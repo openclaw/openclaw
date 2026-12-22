@@ -146,6 +146,7 @@ export function projectProviderCatalogSnapshotRows(
           effectiveChat &&
           chat === undefined &&
           base.chatEvidence === undefined &&
+          base.decision === undefined &&
           base.audioInput === undefined
             ? undefined
             : { ...base, chat: effectiveChat };

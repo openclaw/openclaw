@@ -1,6 +1,7 @@
 import {
   buildLiveModelProviderConfig,
   collectEligibleLiveModelCapabilities,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogStringField,
   readLiveModelChatCapability,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
@@ -143,7 +144,10 @@ export async function discoverKilocodeModels(
     projectRows(rows: readonly unknown[]): ModelDefinitionConfig[] {
       const validEntries: Array<{ id: string; entry: GatewayModelEntry }> = [];
       for (const rawEntry of rows) {
-        const id = readLiveModelCatalogStringField(rawEntry, "id");
+        if (!isRecord(rawEntry)) {
+          continue;
+        }
+        const id = readEligibleOpenAICompatibleLiveModelId(rawEntry);
         try {
           const entry = asGatewayModelEntry(rawEntry);
           if (!id || entry.architecture?.output_modalities?.includes("image")) {

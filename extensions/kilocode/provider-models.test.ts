@@ -231,11 +231,16 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
         ...chatModel,
         id: "vendor/inactive-first",
         active: false,
+        context_length: 999999,
+        supported_parameters: ["tools"],
+        architecture: { input_modalities: ["text", "image"] },
         capabilities: { completion_chat: false, audio_input: { supported: false } },
       },
       {
         ...chatModel,
         id: "vendor/inactive-first",
+        context_length: 32000,
+        supported_parameters: [],
         architecture: { input_modalities: ["text", "audio"] },
       },
     ]);
@@ -244,11 +249,11 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
       inference: { chat: true, audioInput: false },
     });
     expect(modelById(dupModels, "vendor/dup-ignored")?.input).toEqual(["text", "audio"]);
-    expect(modelById(dupModels, "vendor/inactive-first")?.input).toEqual([
-      "text",
-      "image",
-      "audio",
-    ]);
+    expect(modelById(dupModels, "vendor/inactive-first")).toMatchObject({
+      input: ["text", "audio"],
+      contextWindow: 32000,
+      compat: { supportsTools: false },
+    });
     expect(modelById(dupModels, "vendor/inactive-first")?.inference).toBeUndefined();
   }
 });

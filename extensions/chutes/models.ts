@@ -2,6 +2,7 @@ import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-r
 import {
   buildLiveModelProviderConfig,
   collectEligibleLiveModelCapabilities,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogStringField,
   readLiveModelChatCapability,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
@@ -82,7 +83,7 @@ export async function discoverChutesModels(
           continue;
         }
         const entry = row as ChutesModelEntry;
-        const id = normalizeOptionalString(entry.id) ?? "";
+        const id = readEligibleOpenAICompatibleLiveModelId(entry);
         if (!id || seen.has(id)) {
           continue;
         }
