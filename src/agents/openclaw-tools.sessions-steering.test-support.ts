@@ -87,6 +87,10 @@ export async function setSessionsSendTestActiveRun(
   requesterSessionKey: string | undefined,
   config: OpenClawConfig,
   storeScope?: string,
+  operator?: {
+    requesterOrigin: ReturnType<typeof createSessionsSendTestCaller>["requesterOrigin"];
+    authority: NonNullable<Parameters<typeof prepareSystemAgentRunAdmission>[5]>;
+  },
 ) {
   const caller = createSessionsSendTestCaller(requesterSessionKey);
   const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? "main";
@@ -100,7 +104,14 @@ export async function setSessionsSendTestActiveRun(
   const operation = getSessionControllerOperation(sessionKey, target);
   const runId = handle.runId ?? `sessions-target:${sessionId}`;
   const sessionFile = `/tmp/${sessionId}.jsonl`;
-  const admission = prepareSystemAgentRunAdmission(config, runId, agentId, "sessions-send-test");
+  const admission = prepareSystemAgentRunAdmission(
+    config,
+    runId,
+    agentId,
+    "sessions-send-test",
+    undefined,
+    operator?.authority,
+  );
   const ready = createDeferred();
   const closed = createDeferred();
   const completion = (async () => {
@@ -121,7 +132,7 @@ export async function setSessionsSendTestActiveRun(
           config,
           provider: "openai",
           modelId: "gpt-test",
-          requesterOrigin: caller.requesterOrigin,
+          requesterOrigin: operator?.requesterOrigin ?? caller.requesterOrigin,
         },
         undefined,
         async (prepared) => {

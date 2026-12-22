@@ -106,7 +106,11 @@ export async function notifySessionsSendSession(params: {
   };
   const event = selection.operatorAuthority
     ? await runWithInProcessGatewaySessionMutation(
-        { sessionKey: params.sessionKey, agentId: params.targetAgentId },
+        {
+          sessionKey: params.sessionKey,
+          agentId: params.targetAgentId,
+          resolveGatewayContext: getGatewayToolCallerIdentity()?.gatewayContextResolver,
+        },
         (assertCurrent) => {
           assertCurrent();
           return enqueue();
@@ -331,6 +335,7 @@ export async function trySessionsSendActiveRunDelivery(
               sessionKey: params.sessionKey,
               sessionId: activeRunSessionId,
               agentId: params.sendParams.agentId,
+              resolveGatewayContext: getGatewayToolCallerIdentity()?.gatewayContextResolver,
             },
             activeOperation,
             selection.assertCurrent,

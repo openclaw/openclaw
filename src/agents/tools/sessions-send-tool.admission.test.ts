@@ -4,32 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import {
-  appendTranscriptMessage,
-  replaceSessionEntry,
-} from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  captureGatewayDeviceRevocation,
-  readGatewayDeviceSourceAuthority,
-} from "../../gateway/device-revocation.js";
+import { readGatewayDeviceSourceAuthority } from "../../gateway/device-revocation.js";
 import { readInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import * as operatorCapture from "../../gateway/operator-run-authority.js";
 import * as operatorContinuation from "../../gateway/server-plugin-in-process-dispatch.js";
-import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
-import {
-  createContext,
-  createOperatorClient,
-} from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
+import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import { readSessionSendDeliveryAdmission } from "../../gateway/session-send-delivery.js";
 import { createDiagnosticToolExecutionLiveness } from "../../infra/diagnostic-tool-execution-liveness.js";
 import { drainSystemEvents, peekSystemEvents } from "../../infra/system-events.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
-import {
-  getPluginRuntimeGatewayRequestScope,
-  withPluginRuntimeGatewayRequestScope,
-} from "../../plugins/runtime/gateway-request-scope.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
@@ -54,169 +42,44 @@ import { createEmbeddedRunHandle } from "../embedded-agent-runner/runs.test-supp
 import { withPreparedEmbeddedRunToolAuthority } from "../harness/tool-authority.runtime.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import {
+  createDurableSessionsSendTestRun,
   createSessionsSendTestCaller,
   setSessionsSendTestActiveRun,
 } from "../openclaw-tools.sessions-steering.test-support.js";
-import "../test-helpers/fast-openclaw-tools-sessions.js";
+import { captureRequesterOrigin } from "../requester-origin.js";
 import {
   readFollowupRequest,
   SessionFollowupCompletion,
 } from "../subagents/completion/session-followup-completion.js";
+import "../test-helpers/fast-openclaw-tools-sessions.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
-import * as inProcessGateway from "./in-process-gateway.js";
-import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
+import {
+  requesterSessionKey,
+  targetSessionKey,
+  targetIdentity,
+  runId,
+  config,
+  type GatewayRequest,
+  unexpectedRequest,
+  mockGateway,
+  mockAgentGateway,
+  operatorFixture,
+  createTool,
+  execute,
+  putSession,
+  interceptGateway,
+  requestParams,
+  assertPendingAtGate,
+  inOperatorScope,
+  completeRun,
+} from "./sessions-send-admission.test-support.js";
 import * as sessionsSendExecutor from "./sessions-send-executor.js";
 import * as sessionsSendFollowup from "./sessions-send-followup-custody.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
-import * as sessionsSendDelivery from "./sessions-send-tool.delivery.js";
-import { createSessionsSendTool } from "./sessions-send-tool.js";
 
 vi.mock("./sessions-send-tool.a2a.js", () => ({
   runSessionsSendA2AFlow: vi.fn(async () => {}),
 }));
-
-const requesterSessionKey = "agent:main:main";
-const targetSessionKey = "agent:main:dashboard:admission-target";
-const targetIdentity = {
-  agentId: "main",
-  sessionKey: targetSessionKey,
-  sessionId: "target-session",
-};
-const runId = "sessions-send-admission-run";
-const config = {
-  agents: { ownership: "explicit", entries: { main: {} } },
-  session: { mainKey: "main", scope: "per-sender" },
-  tools: { sessions: { visibility: "all" }, agentToAgent: { enabled: true } },
-} satisfies OpenClawConfig;
-
-type GatewayRequest = Parameters<AgentToolGatewayRequestCaller>[0];
-function unexpectedRequest(request: GatewayRequest): never {
-  throw new Error(`Unexpected Gateway method: ${request.method}`);
-}
-function mockGateway(
-  handle: (request: GatewayRequest) => Promise<unknown> = async (request) =>
-    unexpectedRequest(request),
-  list = false,
-) {
-  return vi.fn().mockImplementation((request: GatewayRequest) => {
-    if (request.method === "sessions.resolve") {
-      return Promise.resolve({ key: targetSessionKey, agentId: "main" });
-    }
-    if (list && request.method === "sessions.list") {
-      return Promise.resolve({
-        sessions: [{ key: targetSessionKey, agentId: "main", kind: "direct" }],
-      });
-    }
-    return handle(request);
-  });
-}
-function mockAgentGateway(handle: (request: GatewayRequest) => Promise<unknown>, list = false) {
-  return mockGateway(
-    async (request) => (request.method === "agent" ? handle(request) : unexpectedRequest(request)),
-    list,
-  );
-}
-function operatorFixture(name: string) {
-  const context = createContext([], () => config);
-  const owner = createOperatorClient({ profileName: `${name}-owner`, scopes: ["operator.write"] });
-  const source = captureGatewayDeviceRevocation(
-    context,
-    { deviceId: `${name}-device`, role: "operator" },
-    () => true,
-  );
-  return { context, owner, source };
-}
-function createTool(options: Parameters<typeof createSessionsSendTool>[0] = {}) {
-  return createSessionsSendTool({
-    agentSessionKey: requesterSessionKey,
-    config,
-    idempotencyKey: runId,
-    ...options,
-  });
-}
-function execute(
-  tool: ReturnType<typeof createTool>,
-  id: string,
-  input: Record<string, unknown> = {},
-) {
-  return tool.execute(id, {
-    sessionKey: targetSessionKey,
-    message: "Continue the task",
-    mode: "followup",
-    timeoutSeconds: 0,
-    ...input,
-  });
-}
-function putSession(sessionKey: string, entry: Parameters<typeof replaceSessionEntry>[1]) {
-  return replaceSessionEntry({ agentId: "main", sessionKey }, entry);
-}
-function interceptGateway(callGateway: AgentToolGatewayRequestCaller) {
-  const gateway = vi
-    .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
-    .mockImplementation(callGateway);
-  const mutation = vi
-    .spyOn(sessionsSendDelivery, "callSessionsSendGateway")
-    .mockImplementation(callGateway);
-  return () => {
-    gateway.mockRestore();
-    mutation.mockRestore();
-  };
-}
-function requestParams(callGateway: ReturnType<typeof mockGateway>, method: string) {
-  return callGateway.mock.calls
-    .filter(([request]) => request.method === method)
-    .map(([request]) => request.params);
-}
-function assertPendingAtGate<T>(gate: Promise<void>, pending: Promise<T>, label: string) {
-  return awaitGateBeforeSettlement(
-    gate,
-    pending.then((result) => {
-      throw new Error(`${label} settled early: ${JSON.stringify(result)}`);
-    }),
-    `${label} did not reach its gate`,
-  );
-}
-function inOperatorScope<T>(
-  context: ReturnType<typeof createContext>,
-  owner: ReturnType<typeof createOperatorClient>,
-  source: ReturnType<typeof captureGatewayDeviceRevocation>,
-  work: () => Promise<T>,
-) {
-  return withPluginRuntimeGatewayRequestScope(
-    {
-      client: owner,
-      context,
-      isWebchatConnect: () => false,
-      hasCurrentClientAuthority: source.isCurrent,
-    },
-    () =>
-      withOperatorToolGatewayAuthority(
-        {
-          authenticatedUserProfile: owner.authenticatedUserProfile,
-          scopes: owner.connect.scopes ?? [],
-        },
-        work,
-      ),
-  );
-}
-async function completeRun(request: GatewayRequest, sessionKey: string, sessionId: string) {
-  if (!isRecord(request.params) || typeof request.params.runId !== "string") {
-    throw new Error("Expected agent wait run ID");
-  }
-  await appendTranscriptMessage(
-    { agentId: "main", sessionKey, sessionId },
-    {
-      message: {
-        role: "assistant",
-        __openclaw: { runId: request.params.runId },
-        phase: "final_answer",
-        stopReason: "stop",
-        content: [{ type: "text", text: "Task complete" }],
-      },
-    },
-  );
-  return { status: "ok", terminalReply: { disposition: "visible", text: "Task complete" } };
-}
 
 async function trackActualReplyFlow() {
   const { runSessionsSendA2AFlow: runActualFlow } = await vi.importActual<
@@ -473,6 +336,79 @@ describe("sessions_send dispatch admission", () => {
         error: expect.stringContaining("communication"),
       });
       expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["active", "notify"] as const)(
+    "uses the caller's bound Gateway for %s peer delivery outside a request",
+    async (mode) => {
+      const { context, owner, source } = operatorFixture("bound-send");
+      const projection = await createSessionRowProjection({
+        cfg: config,
+        context,
+        modelCatalog: [],
+      });
+      bindSessionRowProjection(context, () => projection);
+      const grant = await operatorCapture.captureGatewayOperatorRunAuthority({
+        client: owner,
+        context,
+        hasCurrentClientAuthority: source.isCurrent,
+      });
+      const requesterOrigin = captureRequesterOrigin({
+        sessionKey: requesterSessionKey,
+        operatorProfileId: owner.authenticatedUserProfile?.profileId,
+      });
+      if (!grant || !requesterOrigin) {
+        throw new Error("Missing test caller");
+      }
+      const { handle, queueMessage } = createDurableSessionsSendTestRun("active-peer");
+      const close =
+        mode === "active"
+          ? await setSessionsSendTestActiveRun(
+              "target-session",
+              handle,
+              targetSessionKey,
+              requesterSessionKey,
+              config,
+              undefined,
+              { requesterOrigin, authority: grant.authority },
+            )
+          : undefined;
+      try {
+        const result = await withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: requesterSessionKey,
+            operatorAuthority: grant.authority,
+            requesterOrigin,
+            gatewayContextResolver: () => context,
+          },
+          () =>
+            createTool({ callGateway: mockGateway() }).execute("peer-delivery", {
+              sessionKey: targetSessionKey,
+              message: "Review the updated report",
+              timeoutSeconds: 0,
+              mode: mode === "notify" ? "notify" : "steer",
+            }),
+        );
+        if (mode === "notify") {
+          expect(result.details).toMatchObject({ status: "queued", runStarted: false });
+          expect(drainSystemEvents(targetSessionKey)).toEqual([
+            expect.stringContaining("Review the updated report"),
+          ]);
+        } else {
+          expect(result.details).toMatchObject({
+            status: "accepted",
+            targetDisposition: "steered",
+          });
+          expect(queueMessage).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await close?.();
+        grant.release();
+        source.release();
+        projection.dispose();
+      }
     },
   );
 

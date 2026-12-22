@@ -1,3 +1,4 @@
+import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import {
   captureOperatorToolGatewayContinuationContext,
   runWithInProcessGatewaySessionMutation,
@@ -13,7 +14,12 @@ import { captureGatewayToolCallerAssertion } from "./gateway-caller-context.js";
 
 /** The recipient owns accepted input until commit or cancellation, independently of the sender. */
 export async function queueSessionsSendSteeringWithCustody(
-  target: { sessionKey: string; sessionId: string; agentId: string },
+  target: {
+    sessionKey: string;
+    sessionId: string;
+    agentId: string;
+    resolveGatewayContext?: GatewayContextResolver;
+  },
   operation: ReplyOperation,
   assertSelectionCurrent: () => void,
   queue: (
