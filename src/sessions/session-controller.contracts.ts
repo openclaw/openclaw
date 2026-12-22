@@ -600,6 +600,8 @@ export type SessionControllerMailbox = {
   /** People's inputs run in a row while something else waited. */
   personStreak: number;
   preparing?: boolean;
+  /** A wake is already due if the pending restart is called off. */
+  restartWait?: boolean;
   /** Why the last selection pass selected nothing and the input it refused, for wait diagnostics only. */
   selectionRefusal?: { reason: string; input: SessionControllerInput };
   wake(): void;

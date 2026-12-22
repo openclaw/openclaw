@@ -156,6 +156,26 @@ function selectNextInTurnOrder(
   return eligible[index];
 }
 
+/** A restart can still be called off; then the mailbox picks again by itself. One wait per mailbox. */
+function wakeMailboxAfterRestartFence(mailbox: SessionControllerMailbox): void {
+  if (mailbox.restartWait) {
+    return;
+  }
+  mailbox.restartWait = true;
+  void runInDetachedAsyncContext(waitForGatewayRestartFenceSettlement)
+    .then(() => {
+      mailbox.restartWait = false;
+      if (!isGatewayRestartDraining()) {
+        mailbox.wake();
+      }
+    })
+    .catch((error: unknown) => {
+      defaultRuntime.error?.(
+        "mailbox wake after restart failed for " + mailbox.key + ": " + String(error),
+      );
+    });
+}
+
 function selectSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
 ): MailboxSelection | undefined {
@@ -185,15 +205,7 @@ function selectSessionControllerMailbox(
     return undefined;
   }
   if (!first.ready && !first.task && isGatewayRestartDraining()) {
-    const resume = mailbox.dispatchEnabled;
-    mailbox.dispatchEnabled = false;
-    // A restart can still be called off; then this mailbox picks again by itself.
-    void waitForGatewayRestartFenceSettlement().then(() => {
-      if (!isGatewayRestartDraining()) {
-        mailbox.dispatchEnabled ||= resume;
-        mailbox.wake();
-      }
-    });
+    wakeMailboxAfterRestartFence(mailbox);
     mailbox.selectionRefusal = { reason: "gateway-draining", input: first };
     return undefined;
   }
@@ -340,7 +352,7 @@ async function prepareSessionControllerMailboxSelection(
     retry = !(error instanceof AgentDatabaseExecutionAdmissionClosedError);
     if (!(error instanceof FollowupRunDeferredError)) {
       if (isGatewayRestartDrainError(error)) {
-        mailbox.dispatchEnabled = false;
+        wakeMailboxAfterRestartFence(mailbox);
         retry = false;
       } else {
         defaultRuntime.error?.(
