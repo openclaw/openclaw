@@ -438,16 +438,29 @@ describe("native Talk action ownership through public plugin registration", () =
     "checks the controlling call at real final insertion while the backend stays live (%s)",
     async ([scenario, transition], { signal }) => {
       const retainedDigest = createDeferredCore<() => void>();
+      const injectedDigestReaderFailure = new Error("injected digest reader failure");
       let digestFailureInjected = false;
       const warn = vi.spyOn(console, "warn");
+      const unrelatedExpiry = vi.fn();
       if (transition === "closed") {
         const schedule = globalThis.setTimeout;
         vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) => {
-          if (ms === clientVoiceSessionTesting.digestDeliveryPolicy.failureRetentionMs) {
+          const lastWarning = warn.mock.calls.at(-1)?.[0];
+          if (
+            ms === clientVoiceSessionTesting.digestDeliveryPolicy.failureRetentionMs &&
+            typeof lastWarning === "string" &&
+            lastWarning.includes(injectedDigestReaderFailure.message)
+          ) {
             retainedDigest.resolve(() => callback(...args));
           }
           return schedule(callback, ms, ...args);
         });
+        clearTimeout(
+          setTimeout(
+            unrelatedExpiry,
+            clientVoiceSessionTesting.digestDeliveryPolicy.failureRetentionMs,
+          ),
+        );
       }
       const { session } = await createTestSession();
       const { response: providerStream, release: finish } = holdAssistantResponse("Task finished.");
@@ -505,7 +518,7 @@ describe("native Talk action ownership through public plugin registration", () =
                     Object.keys(request).length === 1
                   ) {
                     digestFailureInjected = true;
-                    return Promise.reject(new Error("injected digest reader failure"));
+                    return Promise.reject(injectedDigestReaderFailure);
                   }
                   return prepare(request, ...options);
                 });
@@ -562,7 +575,7 @@ describe("native Talk action ownership through public plugin registration", () =
               await withinTest(retainedDigest.promise, signal);
               expect(digestFailureInjected).toBe(true);
               expect(warn).toHaveBeenCalledWith(
-                expect.stringContaining("injected digest reader failure"),
+                expect.stringContaining(injectedDigestReaderFailure.message),
               );
             }
           } finally {
@@ -580,6 +593,7 @@ describe("native Talk action ownership through public plugin registration", () =
         warn.mockClear().mockImplementation(() => {});
         try {
           (await retainedDigest.promise)();
+          expect(unrelatedExpiry).not.toHaveBeenCalled();
           expect(warn).not.toHaveBeenCalled();
         } finally {
           clientVoiceSessionTesting.reset();
