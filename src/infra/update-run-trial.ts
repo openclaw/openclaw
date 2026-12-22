@@ -1,5 +1,5 @@
 import { redactSensitiveText } from "../logging/redact.js";
-import type { Trial } from "../update/store.js";
+import { readTrial, type Trial } from "../update/store.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
 import { UPDATE_RESTART_WAIT_STEP, type UpdateRunRecord } from "./update-run-record.js";
 import {
@@ -9,7 +9,18 @@ import {
   recordUpdateRunVerificationAsync,
 } from "./update-run-write.async.js";
 
-export async function recordUpdateRestartFence(runId: string, fenceAtMs: number): Promise<void> {
+export async function recordUpdateRestartFence(
+  explicitRunId: string | undefined,
+  fenceAtMs: number,
+): Promise<void> {
+  let runId = explicitRunId;
+  if (runId === undefined) {
+    const trial = await readTrial().catch(() => null);
+    if (trial?.phase !== "pending" || !trial.runId || trial.createdAt > fenceAtMs) {
+      return;
+    }
+    runId = trial.runId;
+  }
   await recordUpdateRunStepAsync(runId, {
     step: UPDATE_RESTART_WAIT_STEP,
     status: "completed",
