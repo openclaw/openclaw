@@ -338,7 +338,7 @@ Before an isolated run starts, OpenClaw checks reachable local endpoints for con
 
 Client-side preflight timeouts are not cached. The next scheduled run checks the endpoint again instead of inheriting a timeout from another run.
 
-The local check opens and closes a TCP connection without sending HTTP requests or provider credentials, so authenticated local servers do not log spurious `/models` authorization failures. TLS, authentication, and model errors are handled by inference. Endpoints routed through a managed proxy defer connectivity checks to inference instead of testing a direct connection.
+The local check opens and closes a TCP connection without sending HTTP requests or provider credentials, so authenticated local servers do not log spurious `/models` authorization failures. TLS, authentication, and model errors are handled by inference. Endpoints routed through a managed proxy defer connectivity checks to inference instead of testing a direct connection. For `openai-completions`, this also applies to explicit and applicable environment proxies. If `NO_PROXY` makes the connection direct, OpenClaw still checks it.
 
 ### Job scratch and quiet results
 
