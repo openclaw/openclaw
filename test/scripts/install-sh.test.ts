@@ -644,7 +644,7 @@ NODE
   it.each(["root", "sudo", "without sudo"])("handles the Alpine apk path (%s)", (mode) => {
     const root = mode === "root";
     const result = runInstallShell(`${strictInstaller}
-      PATH="$HOME"
+      ${mode === "without sudo" ? 'PATH="$HOME"' : ""}
       OS=linux
       ${mode === "sudo" ? 'sudo() { [[ "$*" == "-n true" ]]; }' : ""}
       install_build_tools_linux() { return 0; }
