@@ -136,10 +136,7 @@ export function runWithOperatorToolGatewayCleanupContext<T>(run: () => T): T {
       authority.operatorRoleActor ??
       scope?.client?.internal?.operatorRoleActor ??
       (authority.authenticatedUserProfile
-        ? {
-            kind: "operator",
-            profileId: authority.authenticatedUserProfile.profileId,
-          }
+        ? { kind: "operator", profileId: authority.authenticatedUserProfile.profileId }
         : undefined),
   });
   return runOutsideOperatorToolGatewayAuthority(() =>
@@ -335,7 +332,7 @@ export function resolveInProcessGatewayDispatch(
   params: unknown,
   options?: DispatchGatewayMethodInProcessOptions,
 ): ResolvedInProcessGatewayDispatch {
-  const inheritedOperatorAuthority = readOperatorToolGatewayAuthority();
+  const inheritedAuthority = readOperatorToolGatewayAuthority();
   const scope = getPluginRuntimeGatewayRequestScope();
   const agentRuntimeIdentity = readInProcessAgentRuntimeIdentity(options);
   const caller = getGatewayToolCallerIdentity();
@@ -360,7 +357,7 @@ export function resolveInProcessGatewayDispatch(
   const operatorRunAuthority =
     selection?.operatorAuthority ??
     caller?.operatorAuthority ??
-    inheritedOperatorAuthority?.operatorRunAuthority ??
+    inheritedAuthority?.operatorRunAuthority ??
     scope?.client?.internal?.operatorRunAuthority;
   // A registered settle cohort owns its wake after the spawning tool has finished.
   // Qualify that live owner before replacing the tool lifetime at admission.
@@ -401,13 +398,10 @@ export function resolveInProcessGatewayDispatch(
     runtimeAuthority?.assertCurrent,
     assertSettleWakeCurrent,
     !isHostOwnedAgentRun || !operatorRunAuthority
-      ? composeSessionSourceAssertion(
-          [inheritedOperatorAuthority?.assertCurrent],
-          (assertSource) => {
-            inheritedOperatorAuthority?.signal.throwIfAborted();
-            assertSource();
-          },
-        )
+      ? composeSessionSourceAssertion([inheritedAuthority?.assertCurrent], (assertSource) => {
+          inheritedAuthority?.signal.throwIfAborted();
+          assertSource();
+        })
       : undefined,
     operatorRunAuthority?.assertCurrent,
   ]);
@@ -426,9 +420,9 @@ export function resolveInProcessGatewayDispatch(
     scopedActor?.kind === "operator" &&
     scopedActor.profileId === caller?.operatorAuthority?.profileId;
   const explicitSystemActor =
-    !scope?.client && !inheritedOperatorAuthority ? options?.operatorRoleActor : undefined;
+    !scope?.client && !inheritedAuthority ? options?.operatorRoleActor : undefined;
   const verifiedOperatorAuthority =
-    inheritedOperatorAuthority ??
+    inheritedAuthority ??
     (scopedOperatorProfile?.profileId
       ? {
           authenticatedUserProfile: scopedOperatorProfile,
@@ -448,13 +442,10 @@ export function resolveInProcessGatewayDispatch(
     (operatorRunAuthority
       ? { kind: "operator", profileId: operatorRunAuthority.profileId }
       : undefined) ??
-    inheritedOperatorAuthority?.operatorRoleActor ??
+    inheritedAuthority?.operatorRoleActor ??
     (isHostOwnedAgentRun
-      ? inheritedOperatorAuthority?.authenticatedUserProfile
-        ? {
-            kind: "operator",
-            profileId: inheritedOperatorAuthority.authenticatedUserProfile.profileId,
-          }
+      ? inheritedAuthority?.authenticatedUserProfile
+        ? { kind: "operator", profileId: inheritedAuthority.authenticatedUserProfile.profileId }
         : (scopedRoleActor ??
           (scopedOperatorProfile?.profileId
             ? { kind: "operator", profileId: scopedOperatorProfile.profileId }
@@ -501,9 +492,7 @@ export function resolveInProcessGatewayDispatch(
       ? intersectOperatorScopes(selectedScopes, scope.client.connect.scopes ?? [])
       : (selectedScopes ??
         operatorAuthority?.scopes ??
-        (options?.syntheticScopeMode !== undefined
-          ? inheritedOperatorAuthority?.scopes
-          : undefined) ??
+        (options?.syntheticScopeMode !== undefined ? inheritedAuthority?.scopes : undefined) ??
         (operatorRoleActor?.kind === "operator"
           ? (verifiedOperatorAuthority?.scopes ?? scope?.client?.connect.scopes ?? [])
           : undefined));
@@ -726,11 +715,11 @@ export function resolveInProcessGatewayDispatch(
     isWebchatConnect,
     operatorSourceClient: operatorRunAuthority
       ? { ...client, internal: { ...client.internal, operatorRunAuthority } }
-      : inheritedOperatorAuthority
+      : inheritedAuthority
         ? createSyntheticPluginRuntimeClient({
-            authenticatedUserProfile: inheritedOperatorAuthority.authenticatedUserProfile,
-            operatorRoleActor: inheritedOperatorAuthority.operatorRoleActor,
-            scopes: [...inheritedOperatorAuthority.scopes],
+            authenticatedUserProfile: inheritedAuthority.authenticatedUserProfile,
+            operatorRoleActor: inheritedAuthority.operatorRoleActor,
+            scopes: [...inheritedAuthority.scopes],
           })
         : (scope?.client ?? client),
     hasCurrentClientAuthority:
