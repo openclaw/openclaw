@@ -144,6 +144,14 @@ function dailyNoteDay(sourcePath: string) {
   return /^(\d{4}-\d{2}-\d{2})(?:-[a-z0-9]+)*\.md$/u.exec(path.basename(sourcePath))?.[1];
 }
 
+function matchesSourceInstant(text: string, value: string) {
+  const instants = text.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu);
+  return instants?.some((stamp) => {
+    const instant = stamp.replace(/T(\d{2}:\d{2})(?=Z|[+-])/u, "T$1:00");
+    return validSourceDate(instant) && Date.parse(instant) === Date.parse(value);
+  });
+}
+
 export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearning) {
   const day = dailyNoteDay(sourcePath);
   if (!day) {
@@ -182,12 +190,9 @@ export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearni
       }
       if (excerpt.includes(text)) {
         if (value.includes("T")) {
-          const instants = text.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu);
-          if (instants) {
-            return instants.some((stamp) => {
-              const instant = stamp.replace(/T(\d{2}:\d{2})(?=Z|[+-])/u, "T$1:00");
-              return validSourceDate(instant) && Date.parse(instant) === Date.parse(value);
-            });
+          const match = matchesSourceInstant(text, value);
+          if (match !== undefined) {
+            return match;
           }
           const midnightBound =
             (field === "valid_from" || field === "expires_at") &&
@@ -280,19 +285,29 @@ export const memoryNoteExtraction = {
       }
       const claim: MemoryImportLearning["items"][number] = { kind: item.kind, text: excerpt };
       for (const field of dateFields) {
-        const date = item[field];
+        const proposed = item[field];
         if (
-          typeof date !== "string" ||
+          typeof proposed !== "string" ||
           (field === "due_at" && claim.kind !== "commitment") ||
-          !Check(RememberItem.properties[field], date) ||
-          !(validSourceDate(date) || (field === "occurred_at" && isOccurrencePeriod(date)))
+          !(validSourceDate(proposed) || (field === "occurred_at" && isOccurrencePeriod(proposed)))
         ) {
+          continue;
+        }
+        const date =
+          (field === "valid_from" || field === "expires_at") && proposed.includes("T")
+            ? new Date(proposed).toISOString()
+            : proposed;
+        if (!Check(RememberItem.properties[field], date)) {
           continue;
         }
         const candidate = { ...claim, [field]: date };
         const day = date.slice(0, 10);
         const month = date.slice(0, 7);
-        if (!excerpt.includes(date)) {
+        const timestamp =
+          date.includes("T") &&
+          (matchesSourceInstant(excerpt, date) ??
+            (excerpt.includes(date.slice(11, 16)) && statesCalendarDate(excerpt, day)));
+        if (!timestamp && !excerpt.includes(date)) {
           const today =
             field === "occurred_at" && day === dailyNoteDay(sourcePath)
               ? excerpt.match(/\btoday\b/iu)?.[0]

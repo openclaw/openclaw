@@ -210,7 +210,7 @@ it("continues the selected import after a failed read and model reply, then retr
   const notes = [
     "The lab closes on Mondays. Visitors must be escorted.",
     "The label is Rowan.",
-    "2026-03-03: Alice joined the platform team.\nBob moved to Zurich.\nMay shipped parcel #204812 today.\nIris left on March 3, 2026.\nThe studio opened in Sept 2025.\nThe printer arrived yesterday.",
+    "2026-03-03: Alice joined the platform team.\nBob moved to Zurich.\nMay shipped parcel #204812 today.\nIris left on March 3, 2026 at 17:00 UTC.\nThe studio opened in Sept 2025.\nThe printer arrived yesterday.\nThe pass expires on 2026-03-03T17:00:00+00:00.\nThe permit starts at 2026-03-03T17:00:00Z.",
   ];
   for (const [index, text] of notes.entries()) {
     await writeFile(path.join(workspace, "memory", `2026-03-0${index + 1}.md`), text);
@@ -255,8 +255,8 @@ it("continues the selected import after a failed read and model reply, then retr
               },
               {
                 kind: "event",
-                excerpt: "Iris left on March 3, 2026.",
-                occurred_at: "2026-03-03",
+                excerpt: "Iris left on March 3, 2026 at 17:00 UTC.",
+                occurred_at: "2026-03-03T17:00:00Z",
               },
               {
                 kind: "event",
@@ -270,6 +270,16 @@ it("continues the selected import after a failed read and model reply, then retr
                 sourceRelativeDates: {
                   occurred_at: { quote: "The printer arrived yesterday.", expression: "yesterday" },
                 },
+              },
+              {
+                kind: "fact",
+                excerpt: "The pass expires on 2026-03-03T17:00:00+00:00.",
+                expires_at: "2026-03-03T17:00:00Z",
+              },
+              {
+                kind: "fact",
+                excerpt: "The permit starts at 2026-03-03T17:00:00Z.",
+                valid_from: "2026-03-03T12:00:00-05:00",
               },
             ];
       return {
@@ -323,13 +333,22 @@ it("continues the selected import after a failed read and model reply, then retr
     ["Alice", "2026-03-03"],
     ["Bob", undefined],
     ["parcel", "2026-03-03"],
-    ["Iris", "2026-03-03"],
+    ["Iris", "2026-03-03T17:00:00Z"],
     ["studio", "2025-09"],
     ["printer", "2026-03-02"],
   ] as const) {
     const { hits } = await f.ui("grep", { query, kind: "claim" });
     expect(hits).toHaveLength(1);
-    expect((await f.detail(hits[0].record.id)).occurredAt).toBe(day);
+    expect.soft((await f.detail(hits[0].record.id)).occurredAt).toBe(day);
+  }
+  for (const [query, field] of [
+    ["pass expires", "expires_at"],
+    ["permit starts", "valid_from"],
+  ] as const) {
+    const { hits } = await f.ui("grep", { query, kind: "claim", lifecycle: "all" });
+    expect(hits).toHaveLength(1);
+    const claim = await f.detail(hits[0].record.id);
+    expect(Date.parse(claim.metadata[field])).toBe(Date.parse("2026-03-03T17:00:00Z"));
   }
 
   expect((await run(false)).text).toMatch(
