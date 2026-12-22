@@ -315,6 +315,7 @@ async function resolveBundledWebProviders(params: {
   kind: "search" | "fetch";
   sourceConfig: OpenClawConfig;
   context: ResolverContext;
+  inspectionMode?: "setup";
   configuredBundledPluginId?: string;
   hasCustomPluginRisk: boolean;
   installRecords: Record<string, PluginInstallRecord>;
@@ -368,6 +369,7 @@ async function resolveBundledWebProviders(params: {
   return resolve({
     config: params.sourceConfig,
     env,
+    ...(params.inspectionMode ? { mode: params.inspectionMode } : {}),
     ...(onlyPluginIds ? { onlyPluginIds } : {}),
     ...(origin ? { origin } : {}),
     manifestRecords: params.context.manifestRegistry?.plugins,
@@ -380,6 +382,7 @@ export async function resolveRuntimeWebTools(params: {
   sourceConfig: OpenClawConfig;
   resolvedConfig: OpenClawConfig;
   context: ResolverContext;
+  inspectPluginContracts?: boolean;
   allowUnavailableSecretOwners?: boolean;
   forceColdRefKeys?: ReadonlySet<string>;
 }) {
@@ -474,6 +477,7 @@ export async function resolveRuntimeWebTools(params: {
           kind,
           sourceConfig: params.sourceConfig,
           context: params.context,
+          ...(params.inspectPluginContracts ? { inspectionMode: "setup" } : {}),
           configuredBundledPluginId,
           hasCustomPluginRisk,
           installRecords: providerInstallRecords,

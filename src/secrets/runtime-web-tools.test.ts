@@ -129,6 +129,7 @@ async function runRuntimeWebTools(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   manifestRegistry?: Parameters<typeof createResolverContext>[0]["manifestRegistry"];
+  inspectPluginContracts?: boolean;
   allowUnavailableSecretOwners?: boolean;
 }) {
   const sourceConfig = structuredClone(params.config);
@@ -142,6 +143,7 @@ async function runRuntimeWebTools(params: {
     sourceConfig,
     resolvedConfig,
     context,
+    inspectPluginContracts: params.inspectPluginContracts,
     allowUnavailableSecretOwners: params.allowUnavailableSecretOwners,
   });
   return { ...result, resolvedConfig, context };
@@ -289,6 +291,28 @@ describe("runtime web tools resolution", () => {
       env: context.env,
       manifestRecords: manifestRegistry.plugins,
     });
+  });
+
+  it("loads web-provider contracts through setup inspection when requested", async () => {
+    const manifestRegistry = {
+      plugins: [
+        createPluginManifestRecordFixture({
+          id: "firecrawl",
+          contracts: { webFetchProviders: ["firecrawl"] },
+        }),
+      ],
+    };
+
+    await runRuntimeWebTools({
+      manifestRegistry,
+      config: firecrawlConfig(envRef("FIRECRAWL_API_KEY"), { provider: "firecrawl" }),
+      env: {
+        FIRECRAWL_API_KEY: "firecrawl-key", // pragma: allowlist secret
+      },
+      inspectPluginContracts: true,
+    });
+
+    expect(fallbackFetch).toHaveBeenCalledWith(expect.objectContaining({ mode: "setup" }));
   });
 
   it("does not auto-select a keyless provider when no credentials are configured", async () => {

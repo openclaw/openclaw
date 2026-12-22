@@ -47,7 +47,9 @@ export type ResolvePluginWebProvidersParams = {
   pendingStateMigrations?: PluginLoadOptions["pendingStateMigrations"];
 };
 
-export type ResolveRuntimeWebProvidersParams = Omit<ResolvePluginWebProvidersParams, "mode">;
+export type ResolveRuntimeWebProvidersParams = Omit<ResolvePluginWebProvidersParams, "mode"> & {
+  mode?: ResolvePluginWebProvidersParams["mode"];
+};
 
 export type WebProviderRuntimeResolution<TEntry> = {
   contract: "webSearchProviders" | "webFetchProviders";
