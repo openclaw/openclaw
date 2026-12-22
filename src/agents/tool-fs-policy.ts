@@ -46,28 +46,40 @@ export function resolveToolFsConfig(params: { cfg?: OpenClawConfig; agentId?: st
   };
 }
 
-export function resolveOpenClawToolsFsPolicy(params: {
+type OpenClawToolsFsPolicyParams = {
   cfg?: OpenClawConfig;
   agentId?: string;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   participationCeiling?: ParticipationCeiling;
   attachmentReadRoot?: string;
-}): ToolFsPolicy | undefined {
+};
+
+function resolveOpenClawToolsFsPolicyValues(params: OpenClawToolsFsPolicyParams): ToolFsPolicy {
   const sessionPolicy = params.sessionPermissionPolicy
     ? resolveSessionPermissionCoreToolPolicy(params.sessionPermissionPolicy)
     : undefined;
   const workspaceOnly =
     params.participationCeiling !== undefined ||
     (sessionPolicy?.workspaceOnly ?? resolveEffectiveToolFsWorkspaceOnly(params));
-  if (!workspaceOnly) {
-    return undefined;
-  }
   return {
-    workspaceOnly: true,
-    readOnly: resolveEffectiveSessionReadOnly(params),
+    workspaceOnly,
+    ...(workspaceOnly ? { readOnly: resolveEffectiveSessionReadOnly(params) } : {}),
     ...(params.sessionPermissionPolicy ? { root: params.sessionPermissionPolicy.root } : {}),
     ...(params.attachmentReadRoot ? { readOnlyRoots: [params.attachmentReadRoot] } : {}),
   };
+}
+
+export function resolveOpenClawToolsFsPolicy(
+  params: OpenClawToolsFsPolicyParams,
+): ToolFsPolicy | undefined {
+  const policy = resolveOpenClawToolsFsPolicyValues(params);
+  return policy.workspaceOnly ? policy : undefined;
+}
+
+export function resolveOpenClawMediaToolsFsPolicy(
+  params: OpenClawToolsFsPolicyParams,
+): ToolFsPolicy {
+  return resolveOpenClawToolsFsPolicyValues(params);
 }
 
 export function resolveEffectiveToolFsWorkspaceOnly(params: {

@@ -37,8 +37,10 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
+const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
 
 beforeEach(() => {
+  mintMcpLoopbackClientGrant.mockClear();
   const nativeBackend = buildAnthropicCliBackend();
   cliBackendsTesting.setDepsForTest({
     resolvePluginSetupCliBackend: () => undefined,
@@ -58,7 +60,7 @@ beforeEach(() => {
       port: 31783,
       ownerToken: "loopback-owner-token",
     }),
-    mintMcpLoopbackClientGrant: vi.fn(createTestMcpLoopbackClientGrant),
+    mintMcpLoopbackClientGrant,
     bindMcpLoopbackClientGrantAdmission: () => true,
     revokeMcpLoopbackClientGrant: () => true,
     revokeMintedMcpLoopbackClientGrant: () => true,
@@ -218,5 +220,28 @@ it("a before_prompt_build web_search cap keeps native WebSearch", async () => {
     config: { session: { store: sessionTarget.storePath }, ...googleModelKey },
   });
   expect(context.params.cliToolAvailability?.native).toEqual(["WebSearch"]);
+  await context.preparedBackend.cleanup?.();
+});
+
+it("a before_prompt_build view_image and web_search cap withholds host media read", async () => {
+  vi.mocked(getGlobalHookRunner).mockReturnValue({
+    hasHooks: (name: string) => name === "before_prompt_build",
+    runBeforePromptBuild: async () => ({ toolsAllow: ["view_image", "web_search"] }),
+  } as never);
+  const { sessionTarget } = fixture.session;
+  const context = await fixture.prepare({
+    sessionKey: sessionTarget.sessionKey,
+    sessionId: sessionTarget.sessionId,
+    provider: "claude-cli",
+    model: "opus",
+    config: { session: { store: sessionTarget.storePath }, ...googleModelKey },
+  });
+  expect(context.params.cliToolAvailability?.native).toEqual(["WebSearch"]);
+  expect(context.params.cliToolAvailability?.openClaw).toContain("view_image");
+  expect(context.params.cliToolAvailability?.openClaw).not.toContain("read");
+  const grantContext = mintMcpLoopbackClientGrant.mock.calls.at(-1)?.[0]?.context;
+  expect(grantContext?.toolsAllow).toContain("view_image");
+  expect(grantContext?.toolsAllow).not.toContain("read");
+  expect(grantContext?.admittedReadAllowed).toBe(false);
   await context.preparedBackend.cleanup?.();
 });

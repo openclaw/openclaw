@@ -68,7 +68,9 @@ vi.mock("../tools/gateway.js", () => ({
   },
 }));
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
-const nativeAuthority = vi.fn((_tools: readonly string[] | null) => true);
+const nativeAuthority = vi.fn(
+  (_tools: readonly string[] | null, _options?: { admittedReadAllowed?: boolean }) => true,
+);
 let mintGrant: ReturnType<typeof mockCliMcpPreparation>["mint"];
 
 beforeEach(() => {
@@ -128,9 +130,10 @@ it.each<[string, OpenClawConfig, boolean, boolean, boolean, string[]?]>([
       const capture = expectDefined(preparedBackend.mcpClientGrantCapture, "capture");
       capture.activate("fixture-capture", () => {});
       capture.captureNativeTools?.(["Read", "WebSearch"]);
-      expect(nativeAuthority).toHaveBeenLastCalledWith(
-        openClaw ? (native ? ["read", "web_search"] : ["read"]) : [],
-      );
+      const expectedCapabilities = openClaw ? (native ? ["read", "web_search"] : ["read"]) : [];
+      expect(nativeAuthority).toHaveBeenLastCalledWith(expectedCapabilities, {
+        admittedReadAllowed: expectedCapabilities.includes("read"),
+      });
       const argv = expectDefined(
         context.backendResolved.resolveExecutionArgs?.({
           config: cfg,

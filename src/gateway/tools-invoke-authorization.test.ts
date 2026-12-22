@@ -51,12 +51,13 @@ const runtime = vi.hoisted(() => {
       blocked: false as const,
       params,
     })),
-    createTools: vi.fn<() => Promise<FixtureTool[]>>(async () =>
-      ["session_status", "plugin_doctor"].map((name) => ({
-        name,
-        parameters: { type: "object", properties: {} },
-        execute,
-      })),
+    createTools: vi.fn<(options?: { mediaHostReadAllowed?: boolean }) => Promise<FixtureTool[]>>(
+      async () =>
+        ["session_status", "plugin_doctor"].map((name) => ({
+          name,
+          parameters: { type: "object", properties: {} },
+          execute,
+        })),
     ),
     execute,
     callGateway: vi.fn(async () => ({ ok: true })),
@@ -100,6 +101,29 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
     headers: { "content-type": "application/json", "x-openclaw-scopes": scopes },
     body: JSON.stringify(body),
   });
+
+it.each([false, true])(
+  "keeps direct tools.invoke media host read authority closed: owner=%s",
+  async (senderIsOwner) => {
+    await withToolsInvokeTestState({ label: "media-host-read-authority" }, async () => {
+      runtime.cfg = {
+        plugins: { enabled: false },
+        tools: { profile: "coding" },
+        agents: { entries: { main: {} } },
+      };
+      runtime.createTools.mockClear();
+      await invokeGatewayTool({
+        cfg: runtime.cfg,
+        input: { name: "session_status" },
+        senderIsOwner,
+        toolCallIdPrefix: "rpc",
+      });
+      expect(vi.mocked(runtime.createTools).mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ mediaHostReadAllowed: false }),
+      );
+    });
+  },
+);
 
 it.each(["HTTP", "WebSocket"])(
   "binds admitted scopes during direct %s tool preparation and execution",

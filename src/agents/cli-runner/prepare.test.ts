@@ -433,7 +433,9 @@ describe("prepareCliRunContext", () => {
   ) {
     const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
     const projectNativeToolAuthority = vi.fn((_tools: readonly string[]) => capabilities);
-    const captureNativeToolAuthority = vi.fn((_names: readonly string[] | null) => true);
+    const captureNativeToolAuthority = vi.fn(
+      (_names: readonly string[] | null, _options?: { admittedReadAllowed?: boolean }) => true,
+    );
     setCliRunnerPrepareTestDeps({
       getActiveMcpLoopbackRuntime: vi.fn(createLoopbackRuntime),
       mintMcpLoopbackClientGrant,
@@ -2259,7 +2261,9 @@ describe("prepareCliRunContext", () => {
     const ensureMcpLoopbackServer = vi.fn(createTestMcpLoopbackServer);
     const createMcpLoopbackServerConfig = vi.fn(createTestMcpLoopbackServerConfig);
     const activateMcpLoopbackClientGrantCapture = vi.fn(() => ({
-      captureNativeToolAuthority: vi.fn((_names: readonly string[] | null) => true),
+      captureNativeToolAuthority: vi.fn(
+        (_names: readonly string[] | null, _options?: { admittedReadAllowed?: boolean }) => true,
+      ),
       prepareWorkspaceBinding: () => {
         throw new Error("No child workspaces in this test.");
       },
@@ -2337,7 +2341,12 @@ describe("prepareCliRunContext", () => {
     expect(projectedConfig).toEqual(expect.any(Object));
     expect(authProfileStore).toMatchObject({ version: 1, profiles: {} });
     expect(authProfileStoreAgentDir).toEqual(expect.any(String));
-    expect(projectedContext).toEqual(grantContext);
+    const { admittedReadAllowed: _admittedReadAllowed, ...projectionGrantContext } = expectDefined(
+      grantContext,
+      "grant context",
+    );
+    expect(projectedContext).toEqual(projectionGrantContext);
+    expect(grantContext?.admittedReadAllowed).toBe(true);
     expect(projectedAuthoring).toBe(skillLibraryAuthoring);
     expect(mintMcpLoopbackClientGrant).toHaveBeenLastCalledWith(
       expect.objectContaining({ skillLibraryAuthoring }),
@@ -2435,11 +2444,19 @@ describe("prepareCliRunContext", () => {
             ? {}
             : { cliToolAvailability: { native: selected, openClaw: ["message"] } },
         );
+      if (selected === undefined) {
+        expect(projectNativeToolAuthority).not.toHaveBeenCalled();
+      } else {
+        expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(selected);
+        projectNativeToolAuthority.mockClear();
+      }
       capture.activate("native-capture", () => {});
       observe(observed);
 
       expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(projected);
-      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(capabilities);
+      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(capabilities, {
+        admittedReadAllowed: capabilities.length > 0,
+      });
     },
   );
 
@@ -2480,14 +2497,19 @@ describe("prepareCliRunContext", () => {
       capture.activate("native-capture", () => {});
       observe(["Read"]);
       expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(["Read"]);
-      expect(captureNativeToolAuthority.mock.calls).toEqual([[null], [["read"]]]);
+      expect(captureNativeToolAuthority.mock.calls).toEqual([
+        [null, { admittedReadAllowed: false }],
+        [["read"], { admittedReadAllowed: true }],
+      ]);
       projectNativeToolAuthority.mockClear();
 
       if (invalidProjection) {
         projectNativeToolAuthority.mockReturnValue(["Bash"]);
       }
       expect(() => observe(tools)).toThrow(error);
-      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(null);
+      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(null, {
+        admittedReadAllowed: false,
+      });
       if (invalidProjection) {
         expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(["Read", "Bash"]);
       } else {

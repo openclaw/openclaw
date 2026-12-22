@@ -4,6 +4,7 @@ import type { AgentToolsConfig } from "../config/types.tools.js";
 import {
   resolveEffectiveToolFsRootExpansionAllowed,
   resolveEffectiveToolFsWorkspaceOnly,
+  resolveOpenClawMediaToolsFsPolicy,
   resolveOpenClawToolsFsPolicy,
 } from "./tool-fs-policy.js";
 
@@ -96,6 +97,11 @@ describe("resolveEffectiveToolFsRootExpansionAllowed", () => {
 });
 
 describe("resolveOpenClawToolsFsPolicy", () => {
+  it("leaves unrestricted callers undefined for shared policy", () => {
+    expect(resolveOpenClawToolsFsPolicy({ cfg: {}, agentId: "main" })).toBeUndefined();
+    expect(resolveOpenClawToolsFsPolicy(policy({ fs: { workspaceOnly: false } }))).toBeUndefined();
+  });
+
   it("lets an explicit session permission mode decide and pins its root", () => {
     expect(
       resolveOpenClawToolsFsPolicy({
@@ -144,5 +150,32 @@ describe("resolveOpenClawToolsFsPolicy", () => {
         },
       }),
     ).toMatchObject({ readOnly: true, workspaceOnly: true });
+  });
+});
+
+describe("resolveOpenClawMediaToolsFsPolicy", () => {
+  it("keeps an explicit unrestricted policy for media tools", () => {
+    expect(resolveOpenClawMediaToolsFsPolicy({ cfg: {}, agentId: "main" })).toEqual({
+      workspaceOnly: false,
+    });
+    expect(resolveOpenClawMediaToolsFsPolicy(policy({ fs: { workspaceOnly: false } }))).toEqual({
+      workspaceOnly: false,
+    });
+  });
+
+  it("preserves session root and attachment roots for media tools", () => {
+    expect(
+      resolveOpenClawMediaToolsFsPolicy({
+        ...policy({ fs: { workspaceOnly: true } }),
+        sessionPermissionPolicy: { mode: "full", root: "/work/root" },
+      }),
+    ).toEqual({ workspaceOnly: false, root: "/work/root" });
+    expect(
+      resolveOpenClawMediaToolsFsPolicy({
+        cfg: {},
+        agentId: "main",
+        attachmentReadRoot: "/x",
+      }),
+    ).toEqual({ workspaceOnly: false, readOnlyRoots: ["/x"] });
   });
 });

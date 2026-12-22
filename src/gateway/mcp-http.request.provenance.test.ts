@@ -20,6 +20,7 @@ describe("MCP current-conversation provenance", () => {
       currentChannelId: "room:caller-selected",
       currentThreadTs: "caller-thread",
       currentConversationOrigin: "caller-token",
+      admittedReadAllowed: false,
     });
   });
 
@@ -38,6 +39,7 @@ describe("MCP current-conversation provenance", () => {
       currentChannelId: undefined,
       currentThreadTs: undefined,
       currentConversationOrigin: "server-session",
+      admittedReadAllowed: false,
     });
   });
 
@@ -55,6 +57,7 @@ describe("MCP current-conversation provenance", () => {
               senderIsOwner: false,
               currentChannelId: "channel:bound",
               currentThreadTs: "bound-thread",
+              admittedReadAllowed: true,
             },
             captureKey: "capture-test",
             row: {},
@@ -70,6 +73,7 @@ describe("MCP current-conversation provenance", () => {
       currentChannelId: "channel:bound",
       currentThreadTs: "bound-thread",
       currentConversationOrigin: "run-bound-grant",
+      admittedReadAllowed: true,
     });
   });
 });

@@ -268,7 +268,10 @@ describe("mcp-grant-store", () => {
 
   it("replaces native authority only from the current observed capture", async () => {
     const grant = mintClient({
-      context: { nativeCronCreatorToolAllowlist: ["read", "exec"] },
+      context: {
+        nativeCronCreatorToolAllowlist: ["read", "exec"],
+        admittedReadAllowed: true,
+      },
       admittedRunContext: await admitted("run-native-authority"),
     });
     const params = grantParams(grant.token, "capture-native");
@@ -283,9 +286,11 @@ describe("mcp-grant-store", () => {
     observed.push("exec");
     expect(pending?.isCurrent()).toBe(false);
     expect(resolveClient(params)?.context.nativeCronCreatorToolAllowlist).toEqual(["read"]);
+    expect(resolveClient(params)?.context.admittedReadAllowed).toBe(false);
 
-    expect(capture.captureNativeToolAuthority([])).toBe(true);
+    expect(capture.captureNativeToolAuthority([], { admittedReadAllowed: false })).toBe(true);
     expect(resolveClient(params)?.context.nativeCronCreatorToolAllowlist).toEqual([]);
+    expect(resolveClient(params)?.context.admittedReadAllowed).toBe(false);
     expect(activateCapture(params)).toBeTruthy();
     expect(resolveClient(params)?.context.nativeCronCreatorToolAllowlist).toBeNull();
     expect(capture.captureNativeToolAuthority(["exec"])).toBe(false);

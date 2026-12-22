@@ -141,6 +141,18 @@ it("loads Gateway media with workspace-only access while rejecting outside files
   }
 });
 
+it("keeps unrestricted fsPolicy from expanding host media without admitted read authority", async () => {
+  const workspaceDir = tempDirs.make("openclaw-media-policy-workspace-");
+  const outsidePath = path.join(tempDirs.make("openclaw-media-policy-host-"), "private.png");
+  await fs.writeFile(outsidePath, png);
+  const tool = createMediaTool("view_image", {
+    workspaceDir,
+    fsPolicy: { workspaceOnly: false },
+  });
+
+  await expectOutside(tool.execute("outside-image", { path: outsidePath }));
+});
+
 it("loads session-worktree images with workspaceOnly=true", async () => {
   const { outsidePath, options } = await sessionFiles("shared.png");
   const imagePath = path.join(options.cwd, "screenshot.png");
