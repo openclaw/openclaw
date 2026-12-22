@@ -270,9 +270,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   effectiveSessionsGrouping(): SidebarSessionsGrouping {
-    return (
-      this.sidebarSnapshot?.grouping ??
-      (this.sidebarAgentsMode === "roster" ? "none" : this.sessionsGrouping)
+    return this.sidebarAgentsMode === "roster" ? "none" : this.sessionsGrouping;
+  }
+
+  protected sessionPage(sectionId: string) {
+    return sidebarSessionPagination(
+      this.sidebarSnapshot?.grouping ?? this.effectiveSessionsGrouping(),
+      sectionId,
     );
   }
 
@@ -580,9 +584,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       () => restoreSnapshotNavigation(model, canLoadMore),
     );
     const route = this.sidebarRouteSelection();
-    const limit = this.sessionData.visibleSessionLimits.get(
-      sidebarSessionPagination(this.effectiveSessionsGrouping(), "ungrouped").key,
-    );
+    const limit = this.sessionData.visibleSessionLimits.get(this.sessionPage("ungrouped").key);
     const collapsed = this.collapsedSessionSections.has("ungrouped");
     return this.snapshotPage.read(
       () => [navigation, route, limit, collapsed],

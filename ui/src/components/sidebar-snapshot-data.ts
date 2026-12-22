@@ -250,7 +250,6 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
     return { ...model, sections };
   }
   const other = sections.find(({ id }) => id === "ungrouped");
-  const collapsedSections = model.collapsedSections.filter((id) => id !== "work");
   const rows: SidebarSnapshotSession[] = [];
   const chats = other?.rows ?? [];
   const roster = model.roster;
@@ -282,9 +281,17 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
   const renderHeader =
     model.entries.some((entry) => entry.startsWith("session:")) ||
     sections.some((section) => section !== other && section.renderHeader);
-  const collapsed = renderHeader && collapsedSections.includes("ungrouped");
+  const collapsedSections = model.collapsedSections.filter(
+    (id) => id !== "work" && (renderHeader || id !== "ungrouped"),
+  );
+  const collapsed = collapsedSections.includes("ungrouped");
   const { initialLimit } = sidebarSessionPagination(model.grouping ?? "category", "ungrouped");
-  const visibleLimit = Math.max(initialLimit, other?.visibleLimit ?? 0, work.visibleLimit);
+  const visibleLimit = Math.max(
+    initialLimit,
+    other?.visibleLimit ?? 0,
+    work.visibleLimit,
+    work.visibleRowCount + (other?.visibleRowCount ?? 0),
+  );
   const merged: SnapshotSection = {
     id: "ungrouped",
     rows,

@@ -402,8 +402,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
 
   setVisibleSessionLimit(sectionId: string, limit: number): void {
     const grouped = this.sidebarAgentsMode === "roster" && sectionId.startsWith("agent:");
-    const grouping = this.effectiveSessionsGrouping();
-    const { key, initialLimit } = sidebarSessionPagination(grouping, sectionId);
+    const { key, initialLimit } = this.sessionPage(sectionId);
     const previousLimit =
       (grouped ? this.rosterVisibleSessionLimits : this.sessionData.visibleSessionLimits).get(
         key,
@@ -429,10 +428,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   resetVisibleSessionLimit(sectionId: string): void {
-    this.setVisibleSessionLimit(
-      sectionId,
-      sidebarSessionPagination(this.effectiveSessionsGrouping(), sectionId).initialLimit,
-    );
+    this.setVisibleSessionLimit(sectionId, this.sessionPage(sectionId).initialLimit);
   }
 
   async loadMoreSidebarSessions(requestedSections?: ReadonlySet<string>): Promise<void> {
