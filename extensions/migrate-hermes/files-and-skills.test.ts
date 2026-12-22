@@ -241,6 +241,21 @@ describe("Hermes files and skills", () => {
     await missing(path.join(h.workspaceDir, "skills/review"));
   });
 
+  it("copies skills with non-English names", async () => {
+    await h.write("skills/代码审查/SKILL.md", "# 代码审查\n");
+    await h.write("skills/团队/r\u00e9sum\u00e9/SKILL.md", "# Résumé\n");
+    const plan = await h.plan();
+    expect(
+      plan.items
+        .filter((entry) => entry.kind === "skill")
+        .map((entry) => entry.id)
+        .toSorted(),
+    ).toEqual(["skill:代码审查", "skill:团队:r-sum"].toSorted());
+    expect((await h.apply({ reportDir: h.reportDir })).summary.errors).toBe(0);
+    expect(await read(h.workspaceDir, "skills/代码审查/SKILL.md")).toBe("# 代码审查\n");
+    expect(await read(h.workspaceDir, "skills/r-sum/SKILL.md")).toBe("# Résumé\n");
+  });
+
   it("preserves late-created copy targets", async () => {
     await h.write("AGENTS.md", "# Hermes agents\n");
     const ctx = h.context({ reportDir: h.reportDir });

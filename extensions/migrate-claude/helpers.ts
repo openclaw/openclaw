@@ -30,12 +30,19 @@ export async function isDirectory(dirPath: string): Promise<boolean> {
   return (await safeStat(dirPath))?.isDirectory() === true;
 }
 
-export function sanitizeName(name: string): string {
+function replaceNameChars(name: string, unsafe: RegExp): string {
   return name
     .trim()
     .toLowerCase()
-    .replaceAll(/[^a-z0-9._-]+/g, "-")
+    .replaceAll(unsafe, "-")
     .replaceAll(/^-+|-+$/g, "");
+}
+
+export function sanitizeName(name: string): string {
+  return (
+    replaceNameChars(name, /[^a-z0-9._-]+/g) ||
+    replaceNameChars(name.normalize("NFC"), /[^\p{L}\p{M}\p{N}._-]+/gu)
+  );
 }
 
 export async function readJsonObject(

@@ -33,6 +33,18 @@ const EXCLUDED_SKILL_DIRS = new Set([
 ]);
 const SKILL_SUPPORT_DIRS = new Set(["references", "templates", "assets", "scripts"]);
 
+function sanitizeSkillName(name: string): string {
+  return (
+    sanitizeName(name) ||
+    name
+      .normalize("NFC")
+      .trim()
+      .toLowerCase()
+      .replaceAll(/[^\p{L}\p{M}\p{N}._-]+/gu, "-")
+      .replaceAll(/^-+|-+$/g, "")
+  );
+}
+
 async function discoverSkillRoots(root: string): Promise<string[]> {
   const orgRoot = path.join(root, "_org");
   const activeOrg = (await readText(path.join(orgRoot, ".active_org")))?.trim();
@@ -69,7 +81,7 @@ export async function buildSkillItems(params: {
   }
   const plannedSkills: PlannedSkill[] = [];
   for (const source of await discoverSkillRoots(params.source.skillsDir)) {
-    const name = sanitizeName(path.basename(source));
+    const name = sanitizeSkillName(path.basename(source));
     if (!name) {
       continue;
     }
@@ -83,7 +95,7 @@ export async function buildSkillItems(params: {
       id: `skill:${path
         .relative(params.source.skillsDir, source)
         .split(path.sep)
-        .map(sanitizeName)
+        .map(sanitizeSkillName)
         .filter(Boolean)
         .join(":")}`,
       name,

@@ -75,7 +75,7 @@ async function collectCommandFiles(
     const parsed = path.parse(relative);
     const namespace = sanitizeName(parsed.dir.replaceAll(path.sep, "-"));
     const commandName = sanitizeName(parsed.name);
-    const name = sanitizeName(["claude-command", namespace, commandName].filter(Boolean).join("-"));
+    const name = ["claude-command", namespace, commandName].filter(Boolean).join("-");
     if (!name) {
       continue;
     }
