@@ -2191,6 +2191,7 @@ describe("ci workflow guards", () => {
       false,
     );
     expect(ratchet.env.CHECKOUT_BASE_SHA).toBe("${{ needs.preflight.outputs.diff_base_revision }}");
+    expect(workflow.jobs["check-docs"].env.CHECKOUT_BASE_SHA).toBe(ratchet.env.CHECKOUT_BASE_SHA);
     for (const selected of ["true", "false"]) {
       for (const result of ["success", "failure", "cancelled", "skipped", "in_progress"]) {
         for (const nodeSelected of ["true", "false"]) {
