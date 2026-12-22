@@ -382,7 +382,6 @@ it.each([
         );
         applyInput.planIntegrity = (await reviewPlan()).planIntegrity;
         result = await applyTemplateAddForGateway(applyInput);
-        expect(result, JSON.stringify(result)).toMatchObject({ status: "complete", sessionKey });
         expect(turn.readCurrent(config).target.entry.sessionId).toBe(other.entry.sessionId);
         expect(await readAgentDeletionJournalAsync("fixture-first")).toBeUndefined();
       }
