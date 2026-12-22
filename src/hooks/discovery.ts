@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
@@ -87,6 +88,7 @@ function loadHookFromDir(
       const safeCandidatePath = withOpenedRootFileSync(
         {
           absolutePath: candidatePath,
+          warn,
           rootPath: params.hookDir,
           boundaryLabel: "hook directory",
         },
@@ -193,7 +195,7 @@ function readRootFileUtf8(
   params: { absolutePath: string; rootPath: string; boundaryLabel: string; maxBytes: number },
   warn?: HookDiscoveryWarning,
 ): string | null {
-  return withOpenedRootFileSync(params, (opened) => {
+  return withOpenedRootFileSync({ ...params, warn }, (opened) => {
     try {
       return readFileDescriptorBoundedSync(opened.fd, params.maxBytes).toString("utf-8");
     } catch (err) {
@@ -216,6 +218,7 @@ function withOpenedRootFileSync<T>(
     absolutePath: string;
     rootPath: string;
     boundaryLabel: string;
+    warn?: HookDiscoveryWarning;
   },
   read: (opened: { fd: number; path: string }) => T,
 ): T | null {
@@ -226,6 +229,9 @@ function withOpenedRootFileSync<T>(
     rejectSymlinks: false,
   });
   if (!opened.ok) {
+    if (opened.error instanceof FsSafeError && opened.error.code === "hardlink") {
+      params.warn?.(`Skipping hard-linked hook file: ${params.absolutePath}`);
+    }
     return null;
   }
   try {
