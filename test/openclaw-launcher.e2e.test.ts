@@ -770,6 +770,36 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
     }
   });
 
+  it("stops before setup when the install is missing its platform helper, and still answers --version", async () => {
+    const { platformHelperPackageName } = await import("../install-completeness.mjs");
+    const helper = platformHelperPackageName("@openclaw/fs-safe");
+    expect(helper).toBeTruthy();
+    await fs.mkdir(path.join(root, "node_modules", "@openclaw", "fs-safe"), { recursive: true });
+    await writeFixture(
+      "node_modules/@openclaw/fs-safe/package.json",
+      JSON.stringify({
+        name: "@openclaw/fs-safe",
+        version: "0.28.2",
+        optionalDependencies: { [helper]: "0.28.2" },
+      }),
+    );
+    await writeEntry('process.stdout.write("runtime-loaded\\n");');
+    writePackage("2026.12.22");
+    const env = { HOME: root, OPENCLAW_HOME: root, NODE_DISABLE_COMPILE_CACHE: "1" };
+
+    const result = await runPreloadedLauncher("", ["onboard"], { env });
+
+    expectOutput(result, "", 1);
+    expect(result.stderr).toContain("openclaw: this copy is incomplete");
+    expect(result.stderr).toContain(helper);
+    expect(result.stderr).toContain("the supported Node first");
+    expect(result.stderr).toContain("npm install -g openclaw@latest");
+
+    const version = await runPreloadedLauncher("", ["--version"], { env });
+    expect(version.status, version.stderr).toBe(0);
+    expect(version.stdout).toContain("2026.12.22");
+  });
+
   it("prints recovery guidance before legacy-incompatible modules can load", async () => {
     const result = await runPreloadedLauncher(
       [
