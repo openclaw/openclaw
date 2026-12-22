@@ -161,7 +161,14 @@ function installCapturedPluginModuleResolver(bun: BunPluginRuntime | undefined):
           const target = resolveCapturedPluginModule((owner) =>
             owner.prepare(request, importer, kind),
           );
-          return target ? { path: target, namespace: "file" } : undefined;
+          if (!target) {
+            return undefined;
+          }
+          const url = target.startsWith("file:") ? new URL(target) : undefined;
+          return {
+            path: url ? `${fileURLToPath(url)}${url.search}${url.hash}` : target,
+            namespace: "file",
+          };
         });
       },
     });
