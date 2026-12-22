@@ -195,20 +195,36 @@ it.each(
   },
 );
 
-it("suggests starting the gateway when the locally derived target refuses connections", async () => {
+it.each([
+  { mode: "local", override: "none", hint: true },
+  { mode: "local", override: "same", hint: true },
+  { mode: "local", override: "different", hint: false },
+  { mode: "remote", override: "same", hint: false },
+  { mode: undefined, override: "none", hint: false },
+])("startup advice: mode=$mode port=$override", async ({ mode, override, hint }) => {
   const root = tempDirs.make("openclaw-gateway-local-refused-");
+  const port = await getFreePort();
   const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
+    mode,
     auth: { mode: "none" },
-    port: await getFreePort(),
+    port: override === "different" ? port - 1 : port,
   });
-
   const result = await runIsolatedGatewayCli({
-    args: ["gateway", "health", "--timeout", "250"],
+    args: [
+      "gateway",
+      "health",
+      "--timeout",
+      "250",
+      ...(override === "none" ? [] : ["--port", String(port)]),
+    ],
     root,
     stateDir,
     configPath,
   });
-
+  if (!hint) {
+    expectUnreachableGatewayTransportFailure(result, "text");
+    return;
+  }
   expect(result).toMatchObject({ code: 1, signal: null });
   expect(result.stderr).toBe(
     "Couldn't connect to OpenClaw.\n" +

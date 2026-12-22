@@ -11,6 +11,7 @@ export class GatewayTransportError extends Error {
   readonly code?: number;
   readonly reason?: string;
   readonly socketCode?: string;
+  readonly matchesLocalGatewayConfig?: boolean;
   readonly timeoutMs?: number;
   readonly requestDispatched?: boolean;
 
@@ -21,6 +22,7 @@ export class GatewayTransportError extends Error {
     code?: number;
     reason?: string;
     socketCode?: string;
+    matchesLocalGatewayConfig?: boolean;
     timeoutMs?: number;
     requestDispatched?: boolean;
   }) {
@@ -36,6 +38,9 @@ export class GatewayTransportError extends Error {
     }
     if (params.socketCode !== undefined) {
       this.socketCode = params.socketCode;
+    }
+    if (params.matchesLocalGatewayConfig !== undefined) {
+      this.matchesLocalGatewayConfig = params.matchesLocalGatewayConfig;
     }
     if (params.timeoutMs !== undefined) {
       this.timeoutMs = params.timeoutMs;
@@ -157,6 +162,7 @@ export function isGatewayUnreachableSocketError(error: Error): boolean {
 export function createGatewayUnreachableTransportError(params: {
   cause: Error;
   connectionDetails: GatewayConnectionDetails;
+  matchesLocalGatewayConfig?: boolean;
   requestDispatched?: boolean;
 }): GatewayTransportError {
   const code = extractErrorCodeOrErrno(params.cause);
@@ -164,11 +170,14 @@ export function createGatewayUnreachableTransportError(params: {
     kind: "closed",
     reason: firstGatewayErrorLine(params.cause.message),
     socketCode: code,
+    matchesLocalGatewayConfig: params.matchesLocalGatewayConfig,
     connectionDetails: params.connectionDetails,
     requestDispatched: params.requestDispatched,
     message: [
       `Gateway not reachable at ${projectGatewayUrlForDiagnostics(params.connectionDetails.url)}${code ? ` (${code})` : ""}.`,
-      "Start it with `openclaw gateway run` or check `openclaw gateway status`.",
+      code === "ECONNREFUSED" && params.matchesLocalGatewayConfig === false
+        ? "Check `openclaw gateway status`."
+        : "Start it with `openclaw gateway run` or check `openclaw gateway status`.",
       params.connectionDetails.message,
     ].join("\n"),
   });

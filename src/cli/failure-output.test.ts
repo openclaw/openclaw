@@ -114,6 +114,7 @@ it.each<{
       message: diagnostic,
       requestDispatched,
       ...(socketCode ? { socketCode } : {}),
+      matchesLocalGatewayConfig: urlSource === "local loopback",
       connectionDetails: { url, urlSource, message: diagnostic },
     });
     const output = failure(error, ["agent"]).join("\n");

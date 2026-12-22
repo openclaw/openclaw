@@ -272,9 +272,9 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   ) {
     const error = options.error;
     const showStartHint =
-      !error.requestDispatched &&
+      error.requestDispatched === false &&
       error.socketCode === "ECONNREFUSED" &&
-      error.connectionDetails.urlSource === "local loopback" &&
+      error.matchesLocalGatewayConfig === true &&
       (commandPath[0] === "agent" || (commandPath[0] === "gateway" && commandPath[1] === "health"));
     return [
       error.kind === "timeout"
