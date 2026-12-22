@@ -13,6 +13,7 @@ import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-loc
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readTranscriptMessages } from "../sessions/user-turn-transcript.test-support.js";
 import "../agents/ai-transport-runtime-host.js";
 import {
   withOpenClawTestState,
@@ -183,43 +184,93 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("refuses the Agents API primary and preserves the saved cap on a configured fallback", async () => {
+function withAgentsApiPrimary(
+  check: (fixture: Fixture) => Promise<void>,
+  backupResponse?: (body: string) => string,
+) {
+  return withFallbackFixture(async (fixture) => {
+    const { cfg, state } = fixture;
+    const fetch = globalThis.fetch;
+    const unexpectedTransport = vi.fn((): never => {
+      throw new Error("Unexpected non-loopback inference request");
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      return url.hostname === "127.0.0.1" ? fetch(input, init) : unexpectedTransport();
+    });
+    cfg.models!.providers!.openai = {
+      ...loopbackProviderConfig("https://api.openai.com/v1"),
+      agentRuntime: { id: "agentsapi" },
+    };
+    cfg.plugins = {
+      ...cfg.plugins,
+      allow: ["openai", "agentsapi"],
+      entries: { agentsapi: { enabled: true } },
+    };
+    cfg.tools = { profile: "full" };
+    cfg.agents!.defaults!.models!["openai/gpt-4.1"] = { agentRuntime: { id: "agentsapi" } };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await check(fixture);
+    expect(unexpectedTransport).not.toHaveBeenCalled();
+  }, backupResponse);
+}
+
+it("honors a saved Gateway execution pin with and without a configured backup", async () => {
+  await withAgentsApiPrimary(async ({ hits, reload, run, state }) => {
+    const pin = { version: 1, host: "gateway" } as const;
+    const requirement = { version: 1, target: pin, grantIndex: 0 } as const;
+    const loadPinned = async (id: string, fallbacks: string[]) => {
+      const stored = await reload({
+        ...legacyPinnedJob(id, { toolsAllow: ["*"], fallbacks }),
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        toolsAllowExecTarget: pin,
+        toolsAllowExecTargetRequirement: requirement,
+      });
+      expect(stored).toMatchObject({
+        payload: { toolsAllow: ["*"], fallbacks },
+        toolsAllowExecTarget: pin,
+        toolsAllowExecTargetRequirement: requirement,
+      });
+      return stored;
+    };
+    const refused = await run(await loadPinned("gateway-placement", []));
+    expect(refused.status, refused.error).toBe("error");
+    expect(refused.error).toContain("commands to run on the Gateway");
+    expect(hits.backup).toHaveLength(0);
+
+    const completed = await run(await loadPinned("gateway-placement-backup", ["backup/gpt-4.1"]));
+    expect(completed.status, completed.error).toBe("ok");
+    expect(completed).toMatchObject({
+      provider: "backup",
+      model: "gpt-4.1",
+      outputText: "served by backup provider",
+    });
+    expect(hits).toEqual({ primary: [], backup: ["Bearer key-backup"] });
+    const messages = await readTranscriptMessages({
+      sessionId: completed.sessionId!,
+      sessionKey: completed.sessionKey!,
+      storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+    });
+    expect(
+      messages.some((message) => message.role === "assistant" && message.stopReason === "stop"),
+    ).toBe(true);
+    expect(
+      messages.some(
+        (message) =>
+          message.role === "toolResult" ||
+          (Array.isArray(message.content) &&
+            message.content.some((part) => part?.type === "toolCall")),
+      ),
+    ).toBe(false);
+  });
+});
+
+it("preserves the saved tool cap when the configured backup runs after an Agents API refusal", async () => {
   const toolsOffered: string[][] = [];
   const observedResults: string[] = [];
-  await withFallbackFixture(
-    async ({ cfg, hits, reload, run, state }) => {
-      const fetch = globalThis.fetch;
-      const unexpectedTransport = vi.fn((): never => {
-        throw new Error("Unexpected non-loopback inference request");
-      });
-      vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-        const url = new URL(input instanceof Request ? input.url : input);
-        return url.hostname === "127.0.0.1" ? fetch(input, init) : unexpectedTransport();
-      });
-      cfg.models!.providers!.openai = {
-        ...loopbackProviderConfig("https://api.openai.com/v1"),
-        agentRuntime: { id: "agentsapi" },
-      };
-      cfg.plugins = {
-        ...cfg.plugins,
-        allow: ["openai", "agentsapi"],
-        entries: { agentsapi: { enabled: true } },
-      };
-      cfg.tools = { profile: "full" };
-      cfg.agents!.defaults!.models!["openai/gpt-4.1"] = { agentRuntime: { id: "agentsapi" } };
-      await state.writeConfig(cfg);
-      setRuntimeConfigSnapshot(cfg);
-      const pin = { version: 1, host: "gateway" } as const;
-      const pinned = {
-        ...legacyPinnedJob("gateway-placement", { toolsAllow: ["*"], fallbacks: [] }),
-        scheduledToolPolicy: { version: 1, mode: "trusted" } as const,
-        toolsAllowExecTarget: pin,
-        toolsAllowExecTargetRequirement: { version: 1, target: pin, grantIndex: 0 } as const,
-      };
-      const refused = await run(await reload(pinned));
-      expect(refused.status, refused.error).toBe("error");
-      expect(refused.error).toContain("commands to run on the Gateway");
-      expect(hits.backup).toHaveLength(0);
+  await withAgentsApiPrimary(
+    async ({ hits, reload, run, state }) => {
       await mkdir(state.workspaceDir, { recursive: true });
       await writeFile(path.join(state.workspaceDir, "fixture.txt"), "fixture file result");
       const capped = {
@@ -227,7 +278,7 @@ it("refuses the Agents API primary and preserves the saved cap on a configured f
           toolsAllow: ["read"],
           fallbacks: ["backup/gpt-4.1"],
         }),
-        scheduledToolPolicy: pinned.scheduledToolPolicy,
+        scheduledToolPolicy: { version: 1, mode: "trusted" } as const,
       };
       const completed = await run(await reload(capped));
       expect(completed.status, completed.error).toBe("ok");
@@ -244,7 +295,6 @@ it("refuses the Agents API primary and preserves the saved cap on a configured f
       expect(await readFile(path.join(state.workspaceDir, "fixture.txt"), "utf8")).toBe(
         "fixture file result",
       );
-      expect(unexpectedTransport).not.toHaveBeenCalled();
     },
     (raw) => {
       const request: {
