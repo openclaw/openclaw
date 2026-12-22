@@ -424,15 +424,20 @@ it.each([
   const { storePath } = await makeStorePath();
   const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
   const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(async () => undefined);
-  const cron = new CronService(
-    cronTestDeps({
-      storePath,
-      cronConfig: { failureAlert: { enabled: true, after: 1 } },
-      runIsolatedAgentJob: async () => ({ status: "error", error: "timeout" }),
-      sendCronFailureAlert: send,
-      runCronFailureRepair: repair,
-    }),
+  const runIsolatedAgentJob = vi.fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>(
+    async () => ({ status: "error", error: "timeout" }),
   );
+  const service = () =>
+    new CronService(
+      cronTestDeps({
+        storePath,
+        cronConfig: { failureAlert: { enabled: true, after: 1 } },
+        runIsolatedAgentJob,
+        sendCronFailureAlert: send,
+        runCronFailureRepair: repair,
+      }),
+    );
+  let cron = service();
   try {
     await cron.start();
     const input = cronTestInput({ ...initial, declarationKey: "moved-report" });
@@ -441,18 +446,51 @@ it.each([
       declarationKey: input.declarationKey,
       delivery: { mode: "announce", ...move.delivery },
     });
-    await cron.add(replacement);
+    let preview: CronStoredJob | undefined;
+    const result = await cron.add(replacement, {
+      validateJob: (planned) => {
+        preview = structuredClone(planned);
+      },
+    });
+    const saved = expectDefined("job" in result ? result.job : undefined, "saved declaration");
     expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
+    const expectDirectAlert = async () => {
+      await cron.run(job.id, "force");
+      expect(repair).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(1);
+      const alert = expectDefined(send.mock.calls[0]?.[0], "failure alert");
+      expect([alert.channel, alert.to, alert.threadId, alert.accountId]).toEqual([
+        "telegram",
+        b,
+        77,
+        undefined,
+      ]);
+      send.mockClear();
+    };
+    await expectDirectAlert();
+    runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
     await cron.run(job.id, "force");
-    expect(repair).not.toHaveBeenCalled();
-    expect(send).toHaveBeenCalledTimes(1);
-    const alert = expectDefined(send.mock.calls[0]?.[0], "failure alert");
-    expect([alert.channel, alert.to, alert.threadId, alert.accountId]).toEqual([
-      "telegram",
-      b,
-      77,
-      undefined,
-    ]);
+    cron.stop();
+
+    const stored = expectDefined((await loadCronStore(storePath)).jobs[0], "stored job");
+    cron = service();
+    await cron.start();
+    const reloaded = expectDefined(await cron.readJob(job.id), "reloaded job");
+    const planned = expectDefined(preview, "declaration preview");
+    if (initial === alertAccount) {
+      const destination = expectDefined(planned.delivery?.failureDestination, "direct marker");
+      expect(Object.hasOwn(destination, "threadId")).toBe(true);
+      expect(destination.threadId).toBeUndefined();
+    }
+    for (const entry of [saved, stored, reloaded]) {
+      expect
+        .soft(resolveCronOperatorExecutionRevision(entry))
+        .toBe(resolveCronOperatorExecutionRevision(planned));
+      expect.soft(entry.delivery).toStrictEqual(planned.delivery);
+      expect.soft(entry.failureAlert).toStrictEqual(planned.failureAlert);
+    }
+    expect(reloaded.state.lastFailureAlertAtMs).toBeUndefined();
+    await expectDirectAlert();
   } finally {
     cron.stop();
   }
