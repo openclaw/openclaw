@@ -1,5 +1,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { runWithMainThreadTaskStep } from "../infra/main-thread-stall.js";
 import type { PluginHookGatewayCronService } from "../plugins/hook-gateway.types.js";
 import type { createHookRunner } from "../plugins/hooks.js";
 import type { PluginRegistry } from "../plugins/registry.js";
@@ -70,12 +71,14 @@ export async function runGatewayStartupObservers(params: {
         }
       };
       try {
-        await resumeMarkedSessions({
-          context,
-          signal: params.signal,
-          log: params.log,
-          onPrepared: unlock,
-        });
+        await runWithMainThreadTaskStep("startup:session-resume", () =>
+          resumeMarkedSessions({
+            context,
+            signal: params.signal,
+            log: params.log,
+            onPrepared: unlock,
+          }),
+        );
       } catch (error) {
         params.signal.throwIfAborted();
         params.log.warn(`Restart resume discovery failed: ${String(error)}`);
