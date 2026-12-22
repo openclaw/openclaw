@@ -90,6 +90,7 @@ itWithTrigramFts(
         expect((await search("有虫 退款 supplier", limit))[0]).toBe("zh-worms");
         expect((await search("worms refund supplier", limit))[0]).toBe("en-worms");
       }
+      expect(await search("有虫 退款 eggs", 1)).toEqual(["zh-worms"]);
       expect(await search("有虫 退款", 4)).toEqual(["zh-worms"]);
     } finally {
       db.close();
