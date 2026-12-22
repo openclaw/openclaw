@@ -8,6 +8,7 @@ import * as inspector from "node:inspector";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getCallSites } from "node:util";
 import { isMainThread, threadId } from "node:worker_threads";
 
 /** @typedef {{kind:string, at:number, data:Record<string,unknown>}} Observation */
@@ -400,19 +401,15 @@ function installZalouserFixture() {
   }
   /** @param {string} phase @param {string} [requestPath] */
   function witness(phase, requestPath) {
-    const previous = Error.stackTraceLimit;
-    Error.stackTraceLimit = 40;
-    const stack = new Error().stack ?? "";
-    Error.stackTraceLimit = previous;
     const caller = [];
-    for (const frame of stack.split("\n")) {
-      const match = frame.match(/(?:\()(file:\/\/[^)]+|\/[^)]+):(\d+):(\d+)\)?$/);
-      if (!match) {
+    // Use physical call sites; formatted or source-mapped stacks cannot attest the staged files.
+    for (const { scriptName } of getCallSites(40, { sourceMap: false })) {
+      if (!scriptName.startsWith("file:") && !path.isAbsolute(scriptName)) {
         continue;
       }
       try {
         const filename = realpathSync(
-          match[1].startsWith("file:") ? fileURLToPath(match[1]) : match[1],
+          scriptName.startsWith("file:") ? fileURLToPath(scriptName) : scriptName,
         );
         const relative = path.relative(root, filename);
         if (relative.startsWith("..") || path.isAbsolute(relative)) {
