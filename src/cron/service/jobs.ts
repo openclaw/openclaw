@@ -464,6 +464,9 @@ export function applyJobPatch(
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
+    if (Object.hasOwn(statePatch, "nextRunAtMs")) {
+      statePatch.forcePreservedNextRunAtMs = statePatch.nextRunAtMs;
+    }
     job.state = { ...job.state, ...statePatch };
   }
   if (patch.enabled === true) {
