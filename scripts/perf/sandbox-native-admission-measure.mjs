@@ -417,12 +417,7 @@ async function measured(name, sessionKey, expected) {
   };
 }
 const runtimeIds = () =>
-  engine([
-    "ps",
-    "-aq",
-    "--no-trunc",
-    ...(backend === "docker" ? ["--filter", `name=${prefix}`] : []),
-  ])
+  engine(["ps", "-aq", "--no-trunc"])
     .trim()
     .split("\n")
     .filter(Boolean)
