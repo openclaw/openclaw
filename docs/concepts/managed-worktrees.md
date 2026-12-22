@@ -253,13 +253,13 @@ Session rows store `worktree: { id, branch, repoRoot }`.
 
 ### Reset, archive, and delete
 
-| Action                          | Worktree                                                                                                                                                                                                               |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/new`, `/reset`, or idle reset | Kept.                                                                                                                                                                                                                  |
-| Plain **New Chat**              | The old one is left to cleanup.                                                                                                                                                                                        |
-| Archive                         | Snapshotted and removed in the background.                                                                                                                                                                             |
-| Unarchive                       | Branch and saved changes restored, or a retry prompt while cleanup runs. A message also reopens the session, and [restores its workspace](#restore-a-removed-workspace). After the 30-day retention, start a new task. |
-| Delete                          | Snapshotted and removed, even with unpushed work. If it cannot be removed, `worktreePreserved` gives the reason.                                                                                                       |
+| Action                          | Worktree                                                                                                                                                                                                             |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/new`, `/reset`, or idle reset | Kept.                                                                                                                                                                                                                |
+| Plain **New Chat**              | The old one is left to cleanup.                                                                                                                                                                                      |
+| Archive                         | Snapshotted and removed in the background.                                                                                                                                                                           |
+| Unarchive                       | Branch and saved changes restored, or a retry prompt while cleanup runs. A channel message also reopens it and [restores its workspace](#restore-a-removed-workspace). After the 30-day retention, start a new task. |
+| Delete                          | Snapshotted and removed, even with unpushed work. If it cannot be removed, `worktreePreserved` gives the reason.                                                                                                     |
 
 `sessions.delete` with `archivedOnly: true` returns before cleanup; check `runEndCleanup` in `worktrees.list`.
 
@@ -267,14 +267,13 @@ To move a conversation from a managed worktree back to its original folder, call
 
 ### Restore a removed workspace
 
-Send a message. OpenClaw restores the conversation's workspace, then answers that message. This works in the Control UI, the apps, connected channels, the CLI, and automations that use the conversation (`--session session:<key>`). The first reply waits for the checkout, for up to five minutes.
+Send a message from any app, channel, or the CLI. OpenClaw restores the workspace, then answers. Automations using the conversation (`--session session:<key>`) also restore it. The checkout can take up to five minutes.
 
-- With a snapshot, the workspace returns with its uncommitted work.
-- Without a snapshot, OpenClaw recreates the branch, or the base if the branch is gone. The agent is told that uncommitted files may be missing.
-- If the snapshot is invalid, or another checkout uses the branch or folder, the reply gives the reason. OpenClaw does not replace the workspace. Fix the cause, then send another message.
-- If the worktree storage is offline, reconnect it, then send another message. OpenClaw does not create a second checkout.
+- With a snapshot, uncommitted work returns.
+- Without one, OpenClaw recreates the branch, or the base if the branch is gone, and tells the agent uncommitted files may be missing.
+- If the snapshot is invalid, the storage is offline, or another checkout uses the branch or folder, the reply gives the reason. Fix the cause, then send another message.
 
-Opening a conversation or viewing its changes does not restore the workspace. Administrators can also restore one in **Settings > Worktrees**, and the person who started the conversation can call `worktrees.restore`. If archiving paused an automation, [turn it on again](/automation/cron-jobs/troubleshooting).
+Viewing a conversation does not restore it. Administrators can also use **Settings > Worktrees**. The conversation's creator can call `worktrees.restore`. If archiving paused an automation, [turn it on again](/automation/cron-jobs/troubleshooting).
 
 ## Troubleshoot creation
 
