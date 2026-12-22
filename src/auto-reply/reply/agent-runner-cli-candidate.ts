@@ -18,6 +18,7 @@ import {
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -57,6 +58,7 @@ import {
 import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import { readSourceReplyDeliveryRuntime } from "./source-reply-delivery-runtime.js";
@@ -70,6 +72,7 @@ export async function runCliFallbackCandidate(
 ): ReturnType<typeof runCliAgentWithLifecycle> {
   assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const turn = params.turn;
+  const scribe = turn.followupRun.run.toolBindings?.knowledge_scribe;
   const audio = promptAudioInput({
     media: turn.followupRun.media,
     replyOperation: turn.replyOperation,
@@ -93,7 +96,7 @@ export async function runCliFallbackCandidate(
     await deliverCompactionNoticePayload(
       createCompactionNoticePayload({
         phase,
-        currentMessageId: turn.sessionCtx.MessageSidFull ?? turn.sessionCtx.MessageSid,
+        currentMessageId: resolveSessionReplyMessageId(turn.sessionCtx),
         applyReplyToMode: turn.applyReplyToMode,
       }),
       turn.opts?.onBlockReply ?? turn.onCompactionNoticePayload,
@@ -430,6 +433,7 @@ export async function runCliFallbackCandidate(
               params.turn.followupRun.run.cliSessionBindingFacts?.sourceReplyDeliveryMode,
             ),
             ...buildReplyRunStateParams(turn.followupRun.run),
+            ...(isMemoryScribeSelection(scribe) && { toolBindings: { knowledge_scribe: scribe } }),
             diagnosticOwner,
             publishContext,
             sessionId: turn.followupRun.run.sessionId,

@@ -98,6 +98,7 @@ export type TransportDropScenario = {
   providerRetryMaxDelayMs?: number;
   providerRetryMaxRetries?: number;
   providerRequestTimeoutExplicit?: boolean;
+  runTimeoutMs?: number;
   replayState?: EmbeddedRunReplayState;
   terminal?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["terminal"];
   usage?: AssistantMessage["usage"];
@@ -323,6 +324,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runParams: {
         runId: "run:transport-drop",
         config: scenario.config,
+        timeoutMs: scenario.runTimeoutMs,
         retryConnectionErrors: scenario.retryConnectionErrors,
         isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
       } as Parameters<typeof createEmbeddedRunFailoverRetryController>[0]["runInput"]["runParams"],

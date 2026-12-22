@@ -674,6 +674,7 @@ export function createUserTurnTranscriptRecorder(
         (result) => {
           if (result) {
             refreshAdmission(result.admission, result.message);
+            notifyOriginalInputCommitted({ anchor: result.admission, message: result.message });
           }
         },
         handlePersistenceError,

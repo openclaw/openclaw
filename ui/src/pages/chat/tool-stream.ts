@@ -253,7 +253,7 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
   }
   if (
     !acceptsToolStreamSession(host, payload) ||
-    (boundedContext && ownsChatRun(host, payload.runId))
+    (boundedContext && payload.data.webchatNotice === true)
   ) {
     return true;
   }
@@ -327,9 +327,11 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
       : payload.seq);
   const noticeKey =
     `${systemNotice ? "system" : "guardian"}:${payload.runId}:` +
-    (phase === "warning"
-      ? `warning:${payload.seq}`
-      : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
+    (boundedContext
+      ? "context_bounded"
+      : phase === "warning"
+        ? `warning:${payload.seq}`
+        : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
   const current = host.guardianNotices ?? [];
   const kind =
     phase === "strict_review_required"
