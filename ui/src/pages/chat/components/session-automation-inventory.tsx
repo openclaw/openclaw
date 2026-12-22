@@ -25,7 +25,12 @@ const pauseHistory = new WeakMap<
   Map<string, Map<string, PauseReceipt>>
 >();
 
-function sessionPauses(scope: ReturnType<typeof gatewayPresentationScope>, key: string) {
+function sessionPauses(
+  source: ApplicationGateway,
+  identity: { sessionKey: string; agentId?: string },
+) {
+  const scope = gatewayPresentationScope(source);
+  const key = JSON.stringify([source.snapshot.selfUser?.id, identity.agentId, identity.sessionKey]);
   const sessions = pauseHistory.get(scope) ?? new Map<string, Map<string, PauseReceipt>>();
   pauseHistory.set(scope, sessions);
   const jobs = () => sessions.get(key);
@@ -160,17 +165,10 @@ export function createSessionAutomationInventory(
       canCallGatewayMethod(source?.snapshot, "cron.list", "operator.read", {
         requireAdvertisement: false,
       });
-    const nextScope = source && gatewayPresentationScope(source);
-    const nextPresentationScope = nextScope?.key ?? 0;
+    const nextPresentationScope = source ? gatewayPresentationScope(source).key : 0;
     const retain =
       sameSession && nextPresentationScope !== 0 && nextPresentationScope === presentationScope;
-    pausedTogether =
-      next.cronSessionFilter && nextScope
-        ? sessionPauses(
-            nextScope,
-            JSON.stringify([source?.snapshot.selfUser?.id, identity.agentId, identity.sessionKey]),
-          )
-        : undefined;
+    pausedTogether = next.cronSessionFilter && source ? sessionPauses(source, identity) : undefined;
     failedAction = retain ? (pendingBatch?.action ?? failedAction) : undefined;
     pendingBatch = undefined;
     refreshRequired = Boolean(failedAction);
@@ -382,7 +380,9 @@ export function createSessionAutomationInventory(
         } catch (error) {
           failed = true;
           if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "FORBIDDEN") {
-            break;
+            if (!isRecord(error.details) || error.details.code !== "CRON_STREAM_APPROVAL_ENDED") {
+              break;
+            }
           }
         }
       }
@@ -446,17 +446,24 @@ export function createSessionAutomationInventory(
           const unsubscribeEvents = source.subscribeEvents((event) => {
             if (current() && (event.event === "cron" || isCronInventoryInvalidation(event))) {
               if (event.event === "sessions.changed" && isRecord(event.payload)) {
-                const { sessionKey: changedKey, reason } = event.payload;
-                if (
-                  reason !== "profile-identity" &&
-                  typeof changedKey === "string" &&
-                  changedKey &&
-                  changedKey !== cron.cronSessionFilter?.sessionKey &&
-                  changedKey !== key
-                ) {
-                  return;
-                }
+                const { sessionKey: changedKey, reason, agentId } = event.payload;
                 const cleared = reason === "archive" || reason === "delete" || reason === "reset";
+                if (reason !== "profile-identity" && typeof changedKey === "string" && changedKey) {
+                  const changed = resolveUiConversationIdentity(
+                    source.snapshot,
+                    changedKey,
+                    typeof agentId === "string" ? agentId : undefined,
+                  );
+                  if (
+                    changed.sessionKey !== cron.cronSessionFilter?.sessionKey ||
+                    (changed.agentId && changed.agentId !== cron.cronSessionFilter.sessionAgentId)
+                  ) {
+                    if (cleared) {
+                      sessionPauses(source, changed).clear();
+                    }
+                    return;
+                  }
+                }
                 if (pendingBatch && pendingBatch.interrupted !== "cleared") {
                   pendingBatch.interrupted = cleared ? "cleared" : "access";
                 }

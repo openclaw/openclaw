@@ -577,7 +577,7 @@ it("keeps undo scoped across sessions and retries only outstanding changes in bo
     job.configRevision = String(job.updatedAtMs);
     return job;
   });
-  const { gateway } = automationGateway(request, ["operator.admin"]);
+  const { gateway, publishEvent } = automationGateway(request, ["operator.admin"]);
   const view = mountDetails({ pullRequestsGateway: gateway });
   await advance();
   const click = async (name: RegExp) => {
@@ -604,10 +604,22 @@ it("keeps undo scoped across sessions and retries only outstanding changes in bo
   await click(/Pause all/);
   await click(/Resume/);
   expect(writes.slice(6)).toEqual(["one:off", "two:off", "one:on", "two:on"]);
+  await click(/Pause all/);
+  view.update({ sessionKey: "agent:main:other" });
+  await advance();
+  publishEvent({
+    type: "event",
+    event: "sessions.changed",
+    payload: { reason: "reset", sessionKey: view.initial.sessionKey },
+  });
+  view.update({ sessionKey: view.initial.sessionKey });
+  await advance();
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
 });
 
 it("does not resume edited, independently re-paused, or newly restricted jobs", async () => {
-  const jobs = ["changed", "paused", "restricted", "same"].map((id) =>
+  let denyOnce = true;
+  const jobs = ["changed", "paused", "restricted", "denied", "same"].map((id) =>
     createCronJob(id, id, { schedule: { kind: "every", everyMs: 600_000 }, canManage: true }),
   );
   const request = createGatewayRequestMock(async (method, params) => {
@@ -619,6 +631,13 @@ it("does not resume edited, independently re-paused, or newly restricted jobs", 
       return params.compact ? { ...page, jobs: jobs.map(compactCronJobFixture) } : page;
     }
     const job = jobs.find((item) => item.id === params.id)!;
+    if (job.id === "denied" && !job.enabled && denyOnce) {
+      denyOnce = false;
+      throw new GatewayProtocolRequestError({
+        code: "FORBIDDEN",
+        details: { code: "CRON_STREAM_APPROVAL_ENDED" },
+      });
+    }
     job.enabled = isRecord(params.patch) && params.patch.enabled === true;
     job.updatedAtMs += 1;
     job.configRevision = "after-pause";
@@ -645,12 +664,21 @@ it("does not resume edited, independently re-paused, or newly restricted jobs", 
   await advance();
   expect(
     request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
-  ).toEqual([{ id: "same", expectedConfigRevision: "after-pause", patch: { enabled: true } }]);
+  ).toEqual([
+    { id: "denied", expectedConfigRevision: "after-pause", patch: { enabled: true } },
+    { id: "same", expectedConfigRevision: "after-pause", patch: { enabled: true } },
+  ]);
   expect(view.getByRole("alert").textContent).toMatch(/resume/);
   const restricted = jobs.find((job) => job.id === "restricted")!;
   jobs.splice(jobs.indexOf(restricted), 1);
   publish({ ...gateway.snapshot, client: createTestGatewayClient(request) });
   await advance();
+  request.mockClear();
+  view.getByRole("button", { name: /Resume/ }).click();
+  await advance();
+  expect(
+    request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
+  ).toEqual([{ id: "denied", expectedConfigRevision: "after-pause", patch: { enabled: true } }]);
   expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
   restricted.canManage = true;
   jobs.push(restricted);
