@@ -1831,6 +1831,11 @@ describe("release validation no-push transport", () => {
           consumer.steps?.indexOf(download) ?? -1,
         );
         const loadArtifact = step(consumer, `Verify and load ${label} image artifact`);
+        if (docker) {
+          for (const imageStep of [binding, download, loadArtifact]) {
+            expect(imageStep.if).toContain("steps.plan.outputs.needs_e2e_image == '1'");
+          }
+        }
         expect(loadArtifact.env).toMatchObject(
           outputRefs(owner, {
             ARCHIVE_SHA256: "image_archive_sha256",
