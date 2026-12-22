@@ -102,6 +102,7 @@ describe("exec control command guard", () => {
       "printf 'a\tb\n'",
       `printf '%s' 'a # /approve abc123 allow-once' "openclaw channels login"`,
       "echo ok # /approve abc123 allow-once",
+      "printf '%s' {1..2}\ncat <<'EOF'\n/approve abc123 allow-once\nEOF",
       "cat <<'EOF'\n\t/approve abc123 allow-once\nopenclaw channels login\nEOF",
     ]) {
       await expect(detectUnsafeExecControlShellCommand(command)).resolves.toBe(null);

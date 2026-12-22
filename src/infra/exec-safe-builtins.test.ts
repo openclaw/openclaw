@@ -194,7 +194,11 @@ describe.skipIf(process.platform === "win32")(
 
     it("does not auto-allow a predicate with ANSI-C quoting and a following glob", async () => {
       const result = await evaluate(String.raw`test $'\0\''?v benign`);
-      expect(result.analysisOk).toBe(true);
+      expect(result.analysisOk).toBe(false);
+      expect(result.authorizationPlan).toMatchObject({
+        ok: false,
+        reason: "ambiguous-token-separator",
+      });
       expect(result.allowlistSatisfied).toBe(false);
     });
 

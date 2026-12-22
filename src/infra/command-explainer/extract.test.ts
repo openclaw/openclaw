@@ -220,7 +220,8 @@ describe("command explainer tree-sitter runtime", () => {
   it("retains the inspection span of touching wrapper fields", async () => {
     const source = "  sh -c 'true'\\$suffix";
     const explanation = await explainShellCommand(source);
-    expect(explanation.ok).toBe(false);
+    expect(explanation.ok).toBe(true);
+    expectRisk(explanation.risks, { kind: "ambiguous-token-separator" });
     expect(explanation.topLevelCommands[0]?.span.startIndex).toBe(2);
   });
 

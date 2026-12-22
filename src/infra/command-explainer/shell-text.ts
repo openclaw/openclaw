@@ -53,9 +53,13 @@ function readShellText(
   quoting: "unquoted" | "double" | "ansi-c",
   sourceOffsets?: number[],
 ) {
-  let lossy = false;
   const prefix = quoting === "double" ? '"' : quoting === "ansi-c" ? "$'" : "";
-  const hasQuotes = prefix && text.startsWith(prefix) && text.endsWith(prefix.slice(-1));
+  const hasQuotes =
+    prefix &&
+    text.length > prefix.length &&
+    text.startsWith(prefix) &&
+    text.endsWith(prefix.slice(-1));
+  let lossy = quoting === "ansi-c" && !hasQuotes;
   const bodyStart = hasQuotes ? prefix.length : 0;
   const body = hasQuotes ? text.slice(bodyStart, -1) : text;
   let decoded = "";
@@ -74,6 +78,9 @@ function readShellText(
     const ch = body.charAt(index);
     const next = body[index + 1];
     const sourceOffset = bodyStart + index;
+    if (quoting === "ansi-c" && (ch === "'" || (ch === "\\" && next === undefined))) {
+      lossy = true;
+    }
     if (
       ch !== "\\" ||
       next === undefined ||
@@ -167,14 +174,13 @@ export function shellWordValue(node: TreeSitterNode, shell?: string): ShellWordV
     case "command_name":
     case "concatenation": {
       const parts = node.children;
-      if (
-        node.type === "command_name" ? parts.length === 0 : hasUnescapedDynamicPattern(node.text)
-      ) {
+      if (parts.length === 0) {
         return {
           kind: hasUnescapedDynamicPattern(node.text) ? "dynamic" : "literal",
           value: decodeShellText(node.text),
         };
       }
+      const pattern = node.type === "concatenation" && hasUnescapedDynamicPattern(node.text);
       let value = "";
       let dynamic = false;
       let uncertain = false;
@@ -182,14 +188,11 @@ export function shellWordValue(node: TreeSitterNode, shell?: string): ShellWordV
         const partValue = shellWordValue(part, shell);
         uncertain ||= partValue.uncertain === true;
         value += partValue.value;
-        if (partValue.kind !== "literal") {
-          dynamic = true;
-          if (node.type === "command_name") {
-            break;
-          }
-        }
+        dynamic ||= partValue.kind === "dynamic";
       }
-      return { kind: dynamic ? "dynamic" : "literal", value, uncertain };
+      return pattern
+        ? { kind: "dynamic", value: decodeShellText(node.text), uncertain }
+        : { kind: dynamic ? "dynamic" : "literal", value, uncertain };
     }
     case "word":
       return {

@@ -54,6 +54,7 @@ import type {
 
 type MutableExplanation = {
   shapes: Set<CommandShape>;
+  nestedShapes: Set<CommandShape>;
   commands: RecordedCommandStep[];
   operatorSources: CommandOperatorSource[];
   risks: CommandRisk[];
@@ -907,27 +908,27 @@ function recordStandaloneAssignment(
   });
 }
 
-function recordShape(node: TreeSitterNode, output: MutableExplanation): void {
+function recordShape(node: TreeSitterNode, shapes: Set<CommandShape>): void {
   if (
     (node.type === "program" || node.type === "list") &&
     (hasDirectChildType(node, ";") || node.namedChildren.filter(isCommandLikeNode).length > 1)
   ) {
-    output.shapes.add("sequence");
+    shapes.add("sequence");
   }
   if (hasDirectChildType(node, "&")) {
-    output.shapes.add("background");
+    shapes.add("background");
   }
   if (node.type === "list") {
     if (hasDirectChildType(node, "&&")) {
-      output.shapes.add("and");
+      shapes.add("and");
     }
     if (hasDirectChildType(node, "||")) {
-      output.shapes.add("or");
+      shapes.add("or");
     }
   }
   const shape = STATEMENT_SHAPES.get(node.type);
   if (shape) {
-    output.shapes.add(shape);
+    shapes.add(shape);
   }
 }
 
@@ -1039,6 +1040,7 @@ function recordCommandRisks(
   if (inlineEval) {
     output.risks.push({
       kind: "inline-eval",
+      hit: inlineEval,
       command: inlineEval.normalizedExecutable,
       flag: inlineEval.flag,
       span,
@@ -1145,7 +1147,8 @@ function visitNode(
   conditional: boolean,
   calls: FunctionAction[],
 ): CommandContext {
-  recordShape(node, output);
+  const inWrapperPayload = state.wrapperPayloadDepth > 0;
+  recordShape(node, inWrapperPayload ? output.nestedShapes : output.shapes);
 
   const span = spanFromNode(node, state.spanBase);
   let childContext = context;
@@ -1155,8 +1158,7 @@ function visitNode(
     output.risks.push({ kind: "line-continuation", span });
   }
   if (hasAmbiguousTokens(node, source)) {
-    output.hasParseError ||= state.wrapperPayloadDepth === 0;
-    output.risks.push({ kind: "ambiguous-token-separator", span });
+    output.risks.push({ kind: "ambiguous-token-separator", span, inWrapperPayload });
   }
 
   if (node.type === "function_definition") {
@@ -1235,8 +1237,7 @@ function visitNode(
       });
     } else if (parsed) {
       if (parsed.uncertain || hasIncompleteShellWords(source, node, nameNode, parsed)) {
-        output.hasParseError ||= state.wrapperPayloadDepth === 0;
-        output.risks.push({ kind: "ambiguous-token-separator", span });
+        output.risks.push({ kind: "ambiguous-token-separator", span, inWrapperPayload });
       }
       const commandId = `command-${output.commands.length}`;
       const step: RecordedCommandStep = {
@@ -1848,6 +1849,7 @@ export async function explainShellCommand(
   try {
     const output: MutableExplanation = {
       shapes: new Set(),
+      nestedShapes: new Set(),
       commands: [],
       operatorSources: [],
       risks: [],
@@ -1883,7 +1885,8 @@ export async function explainShellCommand(
     const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
     return {
       ok: !output.hasParseError,
-      shapes: [...output.shapes],
+      shapes: [...new Set([...output.shapes, ...output.nestedShapes])],
+      outerShapes: [...output.shapes],
       topLevelCommands,
       nestedCommands,
       operators,

@@ -70,8 +70,9 @@ describe("exec authorization renderer", () => {
       "shell expansion in enforced arguments",
     ],
     ["cat ~/secret", "enforced", ["allowlist"], "shell expansion in enforced arguments"],
+    [String.raw`test $'\0\''?v benign`, "enforced", ["safeBuiltins"], "ambiguous-token-separator"],
     [
-      String.raw`test $'\0\''?v benign`,
+      String.raw`test $'a\''?v benign`,
       "enforced",
       ["safeBuiltins"],
       "shell expansion in enforced arguments",

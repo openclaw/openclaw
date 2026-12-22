@@ -95,6 +95,33 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(result.allowlistSatisfied).toBe(expected);
   });
 
+  it.each([
+    ["bash", "true $'x\\\\' && printf sample # '", false],
+    ["bash", "true $'x\\'y'", true],
+    ["dash", "true \"*\"$'x\\' && printf sample # '", false],
+    ["dash", "true \"*\"'data'", true],
+  ] as const)("checks quote boundaries in %s for %s", async (shell, command, allowed) => {
+    const result = await evaluate(command, { shellArgv: [shell, "-c", command] });
+    expect(result.allowlistSatisfied).toBe(allowed);
+  });
+
+  it("preserves strict inline inspection on the matching wrapper in a chain", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "bash");
+    const command = "true && bash -c 'python3 -c pass'";
+    const result = await evaluate(command, {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern, argPattern: "^-c python3 -c pass$" }],
+    });
+    expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "allowlist"]);
+    expect(detectInlineEvalInSegments(result.segments.slice(0, 1))).toBeNull();
+    expect(detectInlineEvalInSegments(result.segments.slice(1))).toMatchObject({
+      normalizedExecutable: "python3",
+      flag: "-c",
+    });
+  });
+
   it.each(["manual", "generated"])("compares %s rules in the executing shell", async (source) => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "tool");
@@ -126,6 +153,18 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       });
       expect(result.allowlistSatisfied, shell + " " + command).toBe(expected);
     }
+  });
+
+  it.each([" > sink", " &"])("keeps %s outside the exact wrapper grant", async (suffix) => {
+    const cwd = makeExecApprovalsTempDir();
+    const command = "sh -c 'true {1..2}'";
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: makeExecutable(cwd, "sh"), argPattern: "^-c true [{]1[.][.]2[}]$" }],
+    };
+    expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate(command + suffix, options)).allowlistSatisfied).toBe(false);
   });
 
   it.each(["true ==\nother", "./job == apple", "true > result", "python3 -c 'pass' ==\ntrue"])(

@@ -137,19 +137,27 @@ function riskInsidePromptOnlyStep(risk: CommandRisk, explanation: CommandExplana
   );
 }
 
-export function findUnanalyzableRisk(
+export function wrapperCoversBlockingSyntax(
   explanation: CommandExplanation,
-  outside?: CommandStep,
-): CommandRisk | undefined {
-  return explanation.risks.find(
-    (entry) => UNANALYZABLE_RISKS.has(entry.kind) && (!outside || !riskInsideStep(entry, outside)),
+  step: CommandStep,
+): boolean {
+  return (
+    !(explanation.outerShapes ?? explanation.shapes).some((shape) =>
+      UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES.has(shape),
+    ) &&
+    explanation.risks.every((risk) => {
+      if (risk.kind === "ambiguous-token-separator" && !risk.inWrapperPayload) {
+        return false;
+      }
+      return !UNANALYZABLE_RISKS.has(risk.kind) || riskInsideStep(risk, step);
+    })
   );
 }
 
 export function hasBlockingRisk(
   explanation: CommandExplanation,
 ): CommandRisk["kind"] | CommandExplanation["shapes"][number] | null {
-  const risk = findUnanalyzableRisk(explanation);
+  const risk = explanation.risks.find((entry) => UNANALYZABLE_RISKS.has(entry.kind));
   if (risk) {
     return risk.kind;
   }

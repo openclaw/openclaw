@@ -2,7 +2,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalArgv, detectInlineEvalInSegments } from "./command-analysis/risks.js";
+import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
@@ -18,7 +18,7 @@ import {
   type ShellChainOperator,
 } from "./exec-approvals-analysis.js";
 import {
-  findUnanalyzableRisk,
+  wrapperCoversBlockingSyntax,
   hasBlockingRisk,
   hasUnquotedShellExpansionSource,
   NON_REUSABLE_RISKS,
@@ -494,6 +494,14 @@ function createCandidate(params: {
   const isDirectShellWrapper =
     params.transport.kind === "direct" &&
     extractBindableShellWrapperInlineCommand(params.segment.argv);
+  if (isDirectShellWrapper) {
+    for (const risk of params.risks) {
+      if (risk.kind === "inline-eval" && riskInsideStep(risk, params.step)) {
+        params.segment.nestedInlineEval = risk.hit;
+        break;
+      }
+    }
+  }
   const stepPromptReasons = stepReasons(params.step, params.risks);
   const stepNonReusableReasons = stepReasons(params.step, params.risks, NON_REUSABLE_RISKS);
   const preludeReasons = hasCommandPrelude(params.step)
@@ -727,7 +735,7 @@ async function planFromExplanation(params: {
       topLevelStep &&
       shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
       !params.explanation.shapes.includes("top-level-special-assignment") &&
-      !findUnanalyzableRisk(params.explanation, topLevelStep),
+      wrapperCoversBlockingSyntax(params.explanation, topLevelStep),
     );
   if (!params.explanation.ok || !topLevelStep || (blockingRisk && !canFallBackToExactWrapper)) {
     const inspection: ExecCommandSegment[] = [];
@@ -808,15 +816,6 @@ async function planFromExplanation(params: {
     topLevelSteps,
     nestedSteps,
   });
-  if (!payloadPlan && canFallBackToExactWrapper && topLevelSteps[0]) {
-    for (const step of params.explanation.nestedCommands) {
-      const hit = detectInlineEvalArgv(step.argv);
-      if (hit) {
-        topLevelSteps[0].segment.nestedInlineEval = hit;
-        break;
-      }
-    }
-  }
   const groups =
     payloadPlan ??
     groupsFromSteps({

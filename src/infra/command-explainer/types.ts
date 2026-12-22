@@ -1,3 +1,5 @@
+import type { InterpreterInlineEvalHit } from "../command-analysis/inline-eval.js";
+
 export type CommandContext =
   | "top-level"
   | "command-substitution"
@@ -65,7 +67,7 @@ export type CommandOperator = {
 };
 
 export type CommandRisk = { span: SourceSpan } & (
-  | { kind: "inline-eval"; command: string; flag: string }
+  | { kind: "inline-eval"; command: string; flag: string; hit: InterpreterInlineEvalHit }
   | {
       kind: "shell-wrapper";
       executable: string;
@@ -88,7 +90,7 @@ export type CommandRisk = { span: SourceSpan } & (
   | { kind: "alias" }
   | { kind: "function-definition"; name: string }
   | { kind: "line-continuation" }
-  | { kind: "ambiguous-token-separator" }
+  | { kind: "ambiguous-token-separator"; inWrapperPayload: boolean }
   | { kind: "heredoc" }
   | { kind: "here-string" }
   | { kind: "redirect" }
@@ -98,6 +100,7 @@ export type CommandRisk = { span: SourceSpan } & (
 export type CommandExplanation = {
   ok: boolean;
   shapes: CommandShape[];
+  outerShapes?: CommandShape[];
   topLevelCommands: CommandStep[];
   nestedCommands: CommandStep[];
   operators?: CommandOperator[];
