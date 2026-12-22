@@ -1,8 +1,17 @@
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
-import type { ApplicationGateway } from "./gateway.ts";
+import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
+import { isRestrictedSessionGuest } from "./operator-access.ts";
 
 /** Visitor Access plugin method; its presence in hello is the only feature gate. */
 export const GUEST_WELCOME_ENSURE_METHOD = "visitor-access.welcome.ensure";
+
+/** Guest welcome owns the landing for restricted guests on Gateways that offer it. */
+export function guestWelcomeApplies(snapshot: Pick<ApplicationGatewaySnapshot, "hello">): boolean {
+  return (
+    isGatewayMethodAdvertised(snapshot, GUEST_WELCOME_ENSURE_METHOD) === true &&
+    isRestrictedSessionGuest(snapshot.hello?.auth ?? null)
+  );
+}
 
 /** Hidden covers idle, the first in-flight call, ready, and not applicable. */
 export type GuestWelcomePresentation =

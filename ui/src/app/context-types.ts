@@ -135,7 +135,9 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly connectionBootstrap: ConnectionBootstrapCoordinator;
   readonly agents: AgentCapability;
   /** Admitted local routing defaults, never a discoverable agent roster. */
-  readonly offlineSessionDefaults?: Pick<AgentsListResult, "mainKey" | "scope"> | null;
+  readonly offlineSessionDefaults?:
+    | (Pick<AgentsListResult, "mainKey" | "scope"> & { homeRequiresConfirmation?: boolean })
+    | null;
   readonly agentIdentity: AgentIdentityCapability;
   readonly agentSelection: AgentSelectionCapability;
   /** Configured agent targeted by Settings, independent of chat/session selection. */
