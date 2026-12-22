@@ -320,6 +320,29 @@ describe("plugins cli list", () => {
     expect(logs).toContain(cleanDoctorMessage);
   });
 
+  it.each([
+    [undefined, undefined, "openclaw"],
+    ["default", undefined, "openclaw --profile default"],
+    ["work", undefined, "openclaw --profile work"],
+    ["dev", undefined, "openclaw --profile dev"],
+    [undefined, "demo", "openclaw --container demo"],
+  ])("scopes registry repairs (profile=%s, container=%s)", async (profile, container, cli) => {
+    const env = { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+    await withEnvAsync(env, async () => {
+      inspectRegistry.mockResolvedValueOnce({
+        state: "missing",
+        refreshReasons: ["missing"],
+        differences: [],
+        current: { plugins: [] },
+      });
+      const command = `${cli} plugins registry --refresh`;
+      await plugins("registry");
+      expect.soft(logs.join("\n")).toContain(`Repair: ${command}`);
+      mockRegistryInspection("old.js", "new.js");
+      await expect(plugins("registry", "--refresh")).rejects.toThrow(command);
+    });
+  });
+
   it("refreshes the persisted plugin registry on request", async () => {
     refreshRegistry.mockResolvedValue({
       plugins: [
