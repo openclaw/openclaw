@@ -35,6 +35,22 @@ export function isAmazonErgoModel(model: Pick<ProviderRuntimeModel, "id" | "para
   return id === AMAZON_ERGO_ID || model.params?.canonicalModelId === AMAZON_ERGO_ID;
 }
 
+// Bedrock serves OpenAI GPT reasoning models (for example `us.openai.gpt-6.2-sol`)
+// through Converse. gpt-oss uses a different request field and is excluded.
+const BEDROCK_OPENAI_GPT_ID = /^openai\.gpt-\d/;
+
+export function isBedrockOpenAiGptModel(
+  model: Pick<ProviderRuntimeModel, "id" | "params">,
+): boolean {
+  const canonical = model.params?.canonicalModelId;
+  const id = (typeof canonical === "string" ? canonical : model.id)
+    .split("/")
+    .at(-1)
+    ?.toLowerCase()
+    .replace(/^(?:us|eu|apac|jp|au|ca|in|global)\./, "");
+  return id !== undefined && BEDROCK_OPENAI_GPT_ID.test(id);
+}
+
 export function isClaude5BedrockModel(model: Pick<ProviderRuntimeModel, "id" | "params">): boolean {
   return usesClaude5RequestContract(model);
 }
