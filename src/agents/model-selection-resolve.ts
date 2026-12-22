@@ -3,7 +3,6 @@
  *
  * This module resolves configured fallbacks and explicit model selections.
  */
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { type ModelRef, normalizeProviderId } from "./model-ref-shared.js";
 import {
   buildModelAliasIndex,
