@@ -111,16 +111,30 @@ export function resolveVoiceProviderCandidates(params: {
     candidates.push(candidate);
     seenProviders.add(candidate.provider);
   };
-  const refs = resolveSupportedVoiceModelRefs({
-    config: params.voiceModelConfig,
+  const config = asOptionalRecord(params.voiceModelConfig);
+  const [configuredPrimary] = resolveSupportedVoiceModelRefs({
+    config:
+      typeof params.voiceModelConfig === "string"
+        ? params.voiceModelConfig
+        : { primary: config?.primary, timeoutMs: config?.timeoutMs },
     providers: params.providers,
   });
+  const fallbacks = resolveSupportedVoiceModelRefs({
+    config: { fallbacks: config?.fallbacks, timeoutMs: config?.timeoutMs },
+    providers: params.providers,
+  });
+  const refs = configuredPrimary ? [configuredPrimary, ...fallbacks] : fallbacks;
   const primaryRef = refs.find((ref) => ref.provider === primary);
   addCandidate(primaryRef ? { provider: primary, voiceModel: primaryRef } : { provider: primary });
   for (const voiceModel of refs) {
-    if (voiceModel !== primaryRef) {
-      addCandidate({ provider: voiceModel.provider, voiceModel });
+    if (voiceModel === primaryRef && voiceModel === configuredPrimary) {
+      continue;
     }
+    const candidate = { provider: voiceModel.provider, voiceModel };
+    if (voiceModel !== configuredPrimary && !seenProviders.has(voiceModel.provider)) {
+      addCandidate(candidate);
+    }
+    addCandidate(candidate);
   }
   for (const provider of params.providers) {
     if (!seenProviders.has(provider.id)) {

@@ -138,6 +138,23 @@ describe("TTS runtime native voice-note routing", () => {
     });
   });
 
+  it.each([undefined, "pinned"])(
+    "keeps fallback-only models without repeating a promoted attempt (%s)",
+    async (pin) => {
+      installSpeechProviders([
+        createMockSpeechProvider("mock", { models: ["pinned", "fallback"] }),
+      ]);
+      synthesizeMock.mockRejectedValueOnce(new Error("unavailable"));
+      if (pin) {
+        synthesizeMock.mockRejectedValueOnce(new Error("fallback unavailable"));
+      }
+      const cfg = mockConfig(pin ? { modelId: pin } : {});
+      cfg.agents = { defaults: { voiceModel: { fallbacks: ["mock/fallback"] } } };
+      const result = await synthesizeSpeech({ text: "Fallback only.", cfg });
+      expect(result.attemptedProviders).toEqual(pin ? ["mock", "mock"] : ["mock"]);
+    },
+  );
+
   it.each(["provider", "persona", "directive"] as const)(
     "produces fallback audio after the explicit %s model fails",
     async (pinSource) => {

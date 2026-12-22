@@ -1,4 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { logVerbose } from "../globals.js";
@@ -297,7 +298,11 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
     }`,
   );
 
+  const attemptedVoiceModels = new Set<NonNullable<VoiceProviderCandidate["voiceModel"]>>();
   for (const { provider, voiceModel } of providers) {
+    if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
+      continue;
+    }
     const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
@@ -318,6 +323,11 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           provider: candidateProvider,
           cfg,
           voiceModel,
+          onVoiceModelApplied: () => {
+            if (voiceModel) {
+              attemptedVoiceModels.add(voiceModel);
+            }
+          },
           isModelFallback,
           registry: providerRegistry,
         });
@@ -327,6 +337,19 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerId: candidateProvider.id,
           isModelFallback,
         });
+        if (
+          voiceModel &&
+          !isModelFallback &&
+          ["model", "modelId"].some(
+            (key) =>
+              normalizeOptionalString(providerConfig[key]) !== undefined &&
+              (Object.hasOwn(merged.personaProviderConfig ?? {}, key) ||
+                normalizeOptionalString(params.providerOverrides?.[candidateProvider.id]?.[key]) !==
+                  undefined),
+          )
+        ) {
+          attemptedVoiceModels.delete(voiceModel);
+        }
         if (persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
           return {
             kind: "skip",

@@ -258,6 +258,7 @@ function resolveLazyProviderConfig(
   provider?: SpeechProviderPlugin,
   registry: TtsProviderRegistry = defaultProviderRegistry,
   isModelFallback = false,
+  onVoiceModelApplied?: () => void,
 ): SpeechProviderConfig {
   const canonical =
     normalizeConfiguredSpeechProviderId(providerId) ?? normalizeLowercaseStringOrEmpty(providerId);
@@ -274,6 +275,9 @@ function resolveLazyProviderConfig(
     voiceModel,
     isModelFallback,
   });
+  if (prepared.voiceModelApplied) {
+    onVoiceModelApplied?.();
+  }
   const next =
     effectiveCfg && resolvedProvider?.resolveConfig
       ? withSpeakerSelectionCompat(
@@ -312,6 +316,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
   voiceModel?: VoiceModelRef;
   isModelFallback?: boolean;
   registry?: TtsProviderRegistry;
+  onVoiceModelApplied?: () => void;
 }): SpeechProviderConfig {
   const registry = params.registry ?? defaultProviderRegistry;
   return resolveLazyProviderConfig(
@@ -322,6 +327,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
     params.provider,
     registry,
     params.isModelFallback,
+    params.onVoiceModelApplied,
   );
 }
 
