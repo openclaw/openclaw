@@ -48,7 +48,7 @@ import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
   canSendVolatileQueueItem,
   reconnectSafeQueuedSendState,
-  waitForPendingChatSettings,
+  waitForSubmittedRoute,
 } from "./chat-send-eligibility.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
@@ -87,14 +87,6 @@ import { scheduleChatScroll } from "./scroll.ts";
 
 registerChatGoalsEnglish();
 registerMcpEnglish();
-
-async function waitForSubmittedRoute(host: ChatHost, sessionKey: string): Promise<boolean> {
-  const pending = getPendingChatPickerPatch(host, sessionKey);
-  if (pending && !(await waitForPendingChatSettings(host, sessionKey, pending))) {
-    return false;
-  }
-  return host.sessionKey === sessionKey;
-}
 
 export async function handleSendChat(
   host: ChatHost,
@@ -699,6 +691,14 @@ export async function handleSendChat(
       });
       setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(resumedEdit)));
       return;
+    }
+    if (!admittedDurably) {
+      queued = chatOutboxOwner(host).keep(
+        host,
+        admission.scope,
+        { ...queued, sessionId: queued.sessionId ?? submittedSessionId ?? undefined },
+        true,
+      );
     }
     setChatError(host, null);
     opts?.onOutboxAdmitted?.();

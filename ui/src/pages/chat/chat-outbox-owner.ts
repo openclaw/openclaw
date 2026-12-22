@@ -11,7 +11,6 @@ import {
   outboxPayloadMatchesOwner,
   outboxStorageScope,
 } from "../../lib/chat/outbox-payload-store.runtime.ts";
-import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import {
   readStoredChatOutbox as read,
   listStoredChatOutboxes as listOutboxes,
@@ -28,6 +27,7 @@ import {
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { ChatOutboxAdmissions } from "./chat-outbox-admissions.ts";
+import { type LiveProjection, readLiveOutboxProjection } from "./chat-outbox-live-projection.ts";
 import {
   projectChatOutboxItem,
   isActiveLocal,
@@ -37,7 +37,6 @@ import {
   retainedOutboxAttachmentIds,
   locateLocalOutboxItem,
   positionChatOutboxItem,
-  type ChatOutboxLiveProjection,
   type ChatOutboxHost as Host,
   type ChatOutboxHostProjection as HostProjection,
 } from "./chat-outbox-owner.projection.ts";
@@ -59,7 +58,6 @@ import {
 } from "./outbox-payloads.ts";
 
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
-type LiveProjection = ChatOutboxLiveProjection<Host>;
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
 const LIVE_VERSION_KEYS = ["sendRunId", "sendAttempts", "sendState", "sendError"] as const;
 // One gateway owner merges durable, live, and pane-local rows for every subscribed pane.
@@ -163,21 +161,7 @@ class ChatOutboxGatewayOwner {
     return item ? { item, scope, durable: outbox?.queue.find((row) => row.id === id) } : undefined;
   }
   private readLive(key: string, id: string, durable?: ChatQueueItem): LiveProjection | undefined {
-    const entries = this.live.get(key);
-    if (!entries) {
-      return undefined;
-    }
-    const live = entries.get(id);
-    if (
-      (live?.expectedDurableVersion &&
-        (!durable || !sameQueuedDeliveryVersion(live.expectedDurableVersion, durable))) ||
-      (live?.submissionIsCurrent && !live.submissionIsCurrent())
-    ) {
-      entries.delete(id);
-      this.pruneLiveScope(key, entries);
-      return undefined;
-    }
-    return live;
+    return readLiveOutboxProjection(this.live, key, id, durable);
   }
   private pruneLiveScope(key: string, entries: ReadonlyMap<string, LiveProjection>): void {
     if (!entries.size) {
@@ -610,6 +594,14 @@ class ChatOutboxGatewayOwner {
     const live = this.readLive(storedChatOutboxScopeKey(scope), item.id, item);
     return Boolean(live?.submissionIsCurrent);
   }
+  deferSubmissionWake(scope: Scope, item: ChatQueueItem, wake: () => void): boolean {
+    const live = this.readLive(storedChatOutboxScopeKey(scope), item.id, item);
+    if (!live?.submissionIsCurrent) {
+      return false;
+    }
+    live.onSubmissionReleased = wake;
+    return true;
+  }
   /** Attention reads delivery state, not the reload-safe aliases stored during live work. */
   needsReview(scope: Scope, item: ChatQueueItem): boolean {
     const key = storedChatOutboxScopeKey(scope);
@@ -652,6 +644,9 @@ class ChatOutboxGatewayOwner {
           return;
         }
         this.projectLive(host, located.scope, id);
+        if (projection.onSubmissionReleased && options.isCurrent()) {
+          projection.onSubmissionReleased();
+        }
       },
     };
   }
