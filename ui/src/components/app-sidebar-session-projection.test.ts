@@ -458,6 +458,35 @@ it("keeps independent deadlines for unmounted runs and retires removed lines", (
   expect(subtitle(second).subtitle).toBeUndefined();
 });
 
+it("keeps the subtitle deadline when a running chat moves to another group", () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+  const activity = (line: string) => ({
+    lines: new Map([["running", line]]),
+    observerDigests: new Map(),
+  });
+  const alpha = runningRow({ key: "running", category: "Alpha" });
+  project([alpha]);
+  projection.refreshSubtitles(activity("First"));
+  clock.mockReturnValue(500);
+  projection.refreshSubtitles(activity("Next"));
+  clock.mockReturnValue(900);
+  const beta = runningRow({ key: "running", category: "Beta" });
+  const { sections } = project([beta], {
+    subtitle: { ...subtitleEnvironment(true), activity: activity("Next") },
+  });
+  expect(
+    sections.filter(({ rows }) => rows.some(({ key }) => key === "running")).map(({ id }) => id),
+  ).toEqual(["category:Beta"]);
+  expect(subtitle(beta).subtitle).toBe("First");
+  expect(projection.subtitleDeadline).toBe(2000);
+  clock.mockReturnValue(1999);
+  projection.refreshSubtitles(activity("Next"));
+  expect(subtitle(beta).subtitle).toBe("First");
+  clock.mockReturnValue(2000);
+  projection.refreshSubtitles(activity("Next"));
+  expect(subtitle(beta).subtitle).toBe("Next");
+});
+
 it("clears held narration when the user disables live activity", () => {
   const running = runningRow();
   narrate(running, "Running checks");
