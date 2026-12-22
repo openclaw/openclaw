@@ -235,9 +235,13 @@ describe("runDaemonInstall integration", () => {
       } else {
         delete process.env.OPENCLAW_TASK_SCRIPT;
       }
+      const configDirectory = customConfig ? path.join(accountHome, "config-alias") : tempHome;
+      if (customConfig) {
+        await fs.symlink(tempHome, configDirectory, "junction");
+      }
       const env = {
         ...process.env,
-        OPENCLAW_CONFIG_PATH: customConfig ? path.join(tempHome, "custom.json") : configPath,
+        OPENCLAW_CONFIG_PATH: path.join(configDirectory, path.basename(configPath)),
         OPENCLAW_SQLITE_LIBRARY: path.join(accountHome, "saved-sqlite.dll"),
       };
       await fs.writeFile(env.OPENCLAW_CONFIG_PATH, "{}");
