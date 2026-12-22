@@ -460,11 +460,11 @@ export type EligibleLiveModelCapabilities = {
   audioDecision: boolean | undefined;
 };
 
-export function collectEligibleLiveModelCapabilities(
-  rows: readonly unknown[],
+export function collectEligibleLiveModelCapabilities<T>(
+  rows: readonly T[],
   readId: (row: unknown) => string | undefined,
-): Map<string, EligibleLiveModelCapabilities> {
-  const byId = new Map<string, EligibleLiveModelCapabilities>();
+) {
+  const byId = new Map<string, EligibleLiveModelCapabilities & { representative: T }>();
   for (const row of rows) {
     const record = asOptionalRecord(row);
     if (!record || readEligibleOpenAICompatibleLiveModelId(record) === undefined) {
@@ -478,7 +478,7 @@ export function collectEligibleLiveModelCapabilities(
     const rowAudio = rowChat === false ? undefined : readLiveModelAudioInputDecision(record);
     const existing = byId.get(id);
     if (!existing) {
-      byId.set(id, { chat: rowChat, audioDecision: rowAudio });
+      byId.set(id, { chat: rowChat, audioDecision: rowAudio, representative: row });
       continue;
     }
     const chat =
@@ -493,7 +493,11 @@ export function collectEligibleLiveModelCapabilities(
         : existing.audioDecision === true || rowAudio === true
           ? true
           : undefined;
-    byId.set(id, { chat, audioDecision });
+    byId.set(id, {
+      chat,
+      audioDecision,
+      representative: existing.chat === chat ? existing.representative : row,
+    });
   }
   return byId;
 }

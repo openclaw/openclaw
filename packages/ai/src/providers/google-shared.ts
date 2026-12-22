@@ -7,6 +7,7 @@ import {
   type ThinkingConfig,
   ThinkingLevel,
 } from "@google/genai";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isGoogleGemini25ThinkingBudgetModel,
   isGoogleThinkingLevelModel,
@@ -70,6 +71,20 @@ export type GoogleGenerateContentClient = {
 type ClampedGoogleThinkingLevel = Exclude<AgentThinkingLevel, "xhigh" | "max">;
 type GoogleThinkingEffort = ClampedGoogleThinkingLevel | "xhigh";
 
+function mergeGoogleWireBody(
+  body: Record<string, unknown>,
+  overrides: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged = { ...body, ...overrides };
+  for (const [key, value] of Object.entries(overrides)) {
+    const prior = body[key];
+    if (isRecord(prior) && isRecord(value)) {
+      merged[key] = mergeGoogleWireBody(prior, value);
+    }
+  }
+  return merged;
+}
+
 function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
   contents?: unknown;
   [key: string]: unknown;
@@ -85,12 +100,7 @@ function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
     labels,
     ...generationConfig
   } = requestParams.config ?? {};
-  const extraBody =
-    httpOptions?.extraBody &&
-    typeof httpOptions.extraBody === "object" &&
-    !Array.isArray(httpOptions.extraBody)
-      ? httpOptions.extraBody
-      : undefined;
+  const extraBody = httpOptions?.extraBody;
   const wire: { contents?: unknown; [key: string]: unknown } = {
     contents: requestParams.contents,
   };
@@ -118,7 +128,7 @@ function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
   if (requestParams.config !== undefined) {
     wire.generationConfig = generationConfig;
   }
-  return extraBody ? { ...wire, ...extraBody } : wire;
+  return isRecord(extraBody) ? mergeGoogleWireBody(wire, extraBody) : wire;
 }
 
 function enforceGoogleSdkAudioBudget(

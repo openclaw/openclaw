@@ -3,7 +3,6 @@ import {
   collectEligibleLiveModelCapabilities,
   readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogStringField,
-  readLiveModelChatCapability,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
@@ -142,7 +141,7 @@ export async function discoverKilocodeModels(
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(KILOCODE_BASE_URL),
     auditContext: "kilocode.model_discovery",
     projectRows(rows: readonly unknown[]): ModelDefinitionConfig[] {
-      const validEntries: Array<{ id: string; entry: GatewayModelEntry }> = [];
+      const validEntries: GatewayModelEntry[] = [];
       for (const rawEntry of rows) {
         if (!isRecord(rawEntry)) {
           continue;
@@ -156,34 +155,24 @@ export async function discoverKilocodeModels(
           if (entry.architecture?.output_modalities?.includes("image")) {
             continue;
           }
-          validEntries.push({ id, entry });
+          validEntries.push(entry);
         } catch {}
       }
-      const eligibleCapabilities = collectEligibleLiveModelCapabilities(
-        validEntries.map(({ entry }) => entry),
-        (row) => readLiveModelCatalogStringField(row, "id"),
+      const eligibleCapabilities = collectEligibleLiveModelCapabilities(validEntries, (row) =>
+        readLiveModelCatalogStringField(row, "id"),
       );
       const models: ModelDefinitionConfig[] = [];
-      const discoveredIds = new Set<string>();
-      for (const { id, entry } of validEntries) {
-        if (discoveredIds.has(id)) {
-          continue;
-        }
-        discoveredIds.add(id);
-        const eligible = eligibleCapabilities.get(id);
-        const chat = eligible ? eligible.chat : readLiveModelChatCapability(entry);
-        const audioDecision = eligible?.audioDecision;
+      for (const [id, { representative: entry, chat, audioDecision }] of eligibleCapabilities) {
         const inference =
           chat === false
             ? { chat: false }
             : audioDecision === false
               ? { chat: true, audioInput: false }
               : undefined;
-        const fallbackCost =
-          entry.id === KILOCODE_DEFAULT_MODEL_ID ? KILOCODE_DEFAULT_COST : undefined;
+        const fallbackCost = id === KILOCODE_DEFAULT_MODEL_ID ? KILOCODE_DEFAULT_COST : undefined;
         models.push({
-          id: entry.id,
-          name: entry.name || entry.id,
+          id,
+          name: entry.name || id,
           ...(inference ? { inference } : {}),
           reasoning: parseReasoning(entry),
           input: parseModality(entry, chat, audioDecision),
@@ -206,7 +195,7 @@ export async function discoverKilocodeModels(
         });
       }
       for (const staticModel of models.length > 0 ? buildStaticCatalog() : []) {
-        if (!discoveredIds.has(staticModel.id)) {
+        if (!eligibleCapabilities.has(staticModel.id)) {
           models.unshift(staticModel);
         }
       }

@@ -157,6 +157,20 @@ it("preserves advertised audio input modalities and honors explicit audio denial
     id: "vendor/dup-omni",
     capabilities: { audio_input: { supported: false } },
   };
+  const chat = {
+    id: "vendor/chat-metadata",
+    context_length: 32000,
+    supported_parameters: ["tools"],
+    capabilities: { completion_chat: true },
+    input_modalities: ["text", "image", "audio"],
+  };
+  const embedding = {
+    ...chat,
+    context_length: 512,
+    supported_parameters: [],
+    capabilities: { completion_chat: false },
+    input_modalities: ["text"],
+  };
   for (const pair of [
     [audioRow, deniedRow],
     [deniedRow, audioRow],
@@ -164,6 +178,7 @@ it("preserves advertised audio input modalities and honors explicit audio denial
     clearLiveCatalogCacheForTests();
     const dupModels = await discoverRows([
       ...pair,
+      ...(pair[0] === audioRow ? [embedding, chat] : [chat, embedding]),
       {
         id: "vendor/dup-ignored",
         capabilities: { completion_chat: true },
@@ -192,6 +207,10 @@ it("preserves advertised audio input modalities and honors explicit audio denial
       },
     ]);
     const byId = new Map(dupModels.map((model) => [model.id, model]));
+    expect(dupModels.find((row) => row.id === chat.id)).toMatchObject({
+      contextWindow: 32000,
+      input: ["text", "image", "audio"],
+    });
     expect(byId.get("vendor/dup-omni")?.input).not.toContain("audio");
     expect(byId.get("vendor/dup-omni")?.inference).toEqual({ chat: true, audioInput: false });
     expect(byId.get("vendor/dup-ignored")?.input).toEqual(["text", "audio"]);

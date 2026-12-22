@@ -985,47 +985,56 @@ it("fits Google SDK encoded audio history below 20 MB and refuses oversized curr
   expect(generateContentStream).not.toHaveBeenCalled();
 
   generateContentStream.mockClear();
-  const extraBodyEnvelopeResult = await stream(
-    vertexModel,
-    {
-      systemPrompt: "sys",
-      messages: [{ role: "user", content: "fallback", timestamp: 0 }],
-    },
-    {
-      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
-      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
-        systemPrompt: "sys",
-        messages: [
-          {
-            role: "user" as const,
-            content: [
-              {
-                type: "audio" as const,
-                mimeType: "audio/wav",
-                data: "A".repeat(19_999_800),
-              },
-            ],
-            timestamp: 7,
-          },
-        ],
-      }),
-      onPayload: (payload) => {
-        const next = payload as { config?: Record<string, unknown> };
-        return {
-          ...next,
-          config: {
-            ...next.config,
-            httpOptions: {
-              extraBody: { extraPayload: "B".repeat(200) },
-            },
-          },
-        };
+  for (const [size, override] of [
+    [19_999_800, { httpOptions: { extraBody: { extraPayload: "B".repeat(200) } } }],
+    [
+      19_999_000,
+      {
+        stopSequences: ["B".repeat(1200)],
+        httpOptions: { extraBody: { generationConfig: { temperature: 0.5 } } },
       },
-    },
-  ).result();
-  expect(extraBodyEnvelopeResult.stopReason).toBe("error");
-  expect(extraBodyEnvelopeResult.errorMessage).toContain(
-    "Google's request size limit includes encoded audio and chat history.",
-  );
-  expect(generateContentStream).not.toHaveBeenCalled();
+    ],
+  ] as const) {
+    const extraBodyEnvelopeResult = await stream(
+      vertexModel,
+      {
+        systemPrompt: "sys",
+        messages: [{ role: "user", content: "fallback", timestamp: 0 }],
+      },
+      {
+        [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+        [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+          systemPrompt: "sys",
+          messages: [
+            {
+              role: "user" as const,
+              content: [
+                {
+                  type: "audio" as const,
+                  mimeType: "audio/wav",
+                  data: "A".repeat(size),
+                },
+              ],
+              timestamp: 7,
+            },
+          ],
+        }),
+        onPayload: (payload) => {
+          const next = payload as { config?: Record<string, unknown> };
+          return {
+            ...next,
+            config: {
+              ...next.config,
+              ...override,
+            },
+          };
+        },
+      },
+    ).result();
+    expect(extraBodyEnvelopeResult.stopReason).toBe("error");
+    expect(extraBodyEnvelopeResult.errorMessage).toContain(
+      "Google's request size limit includes encoded audio and chat history.",
+    );
+    expect(generateContentStream).not.toHaveBeenCalled();
+  }
 });

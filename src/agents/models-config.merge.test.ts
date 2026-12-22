@@ -105,6 +105,25 @@ describe("models-config merge", () => {
     expect(added.thinkingLevelMap).toEqual(authored);
   });
 
+  it("scopes unlisted audio to the serving URL while retaining unrelated facts", () => {
+    const rows = merge.mergeProviderModels(
+      provider({
+        models: [
+          model({ id: "voice", input: ["text", "image", "audio"] }),
+          model({
+            id: "denied",
+            inference: { chat: true, audioInput: false, chatEvidence: "unlikely" },
+          }),
+          model({ id: "owned", baseUrl: configUrl, input: ["text", "audio"] }),
+        ],
+      }),
+      provider({ baseUrl: agentUrl, models: [] }),
+    ).models;
+    expect(rows[0]?.input).toEqual(["text", "image"]);
+    expect(rows[2]?.input).toEqual(["text", "audio"]);
+    expect(rows[1]?.inference).toEqual({ chat: true, chatEvidence: "unlikely" });
+  });
+
   it("keeps catalog facts across regions in one declared endpoint class", async () => {
     const { createPluginMetadataSnapshotFixture } =
       await import("../plugins/plugin-metadata.test-support.js");
@@ -136,6 +155,22 @@ describe("models-config merge", () => {
               owners,
             }).fixture?.models[0],
           ).toMatchObject(facts);
+          const moved = merge.mergeProviderModels(
+            provider({
+              models: [
+                model({
+                  ...facts,
+                  input: ["text", "image", "audio"],
+                  inference: { chat: true, audioInput: false },
+                }),
+              ],
+            }),
+            regional,
+            { providerId: "fixture", owners },
+          ).models[0];
+          expect(moved?.inference?.audioInput).toBeUndefined();
+          expect(moved?.input).not.toContain("audio");
+          expect(moved).toMatchObject(facts);
           const saved = merge.mergeWithExistingProviderSecrets({
             declarations: { fixture: provider({ models }) },
             nextProviders: { fixture: catalog },

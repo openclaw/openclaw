@@ -111,6 +111,24 @@ export function buildSourceModelFields(
   );
 }
 
+function withoutRouteAudio<T extends Partial<Pick<ModelDefinitionConfig, "input" | "inference">>>(
+  model: T,
+) {
+  if (!model.input?.includes("audio") && model.inference?.audioInput === undefined) {
+    return model;
+  }
+  const next = { ...model };
+  if (model.input?.includes("audio")) {
+    const input = model.input.filter((modality) => modality !== "audio");
+    next.input = input.length ? input : ["text"];
+  }
+  if (model.inference?.audioInput !== undefined) {
+    const { audioInput: _audioInput, ...inference } = model.inference;
+    next.inference = inference;
+  }
+  return next;
+}
+
 export function mergeProviderModels<TProvider extends ProviderModelCatalog>(
   implicit: TProvider | undefined,
   explicit: TProvider,
@@ -193,15 +211,8 @@ export function mergeProviderModels(
     const alias = resolveVendorAlias(id, catalogRoute);
     const samePhysicalRoute = modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
     const useListing = alias && samePhysicalRoute;
-    const inheritedInput: ModelDefinitionConfig["input"] | undefined =
-      implicitModel.input !== undefined &&
-      !samePhysicalRoute &&
-      implicitModel.input.includes("audio")
-        ? (() => {
-            const filtered = implicitModel.input.filter((modality) => modality !== "audio");
-            return filtered.length > 0 ? filtered : ["text"];
-          })()
-        : implicitModel.input;
+    const inherited = samePhysicalRoute ? implicitModel : withoutRouteAudio(implicitModel);
+    const inheritedInput = inherited.input;
     const input =
       (sourceFields?.inputOmitted || hasDefaultedInput(explicitModel)) &&
       (!alias || useListing) &&
@@ -309,7 +320,7 @@ export function mergeProviderModels(
         inference:
           explicitModel.inference ??
           (catalogRouteMatches
-            ? implicitModel.inference
+            ? inherited.inference
             : implicitModel.inference &&
                 (!implicitModel.inference.chat || implicitModel.inference.decision)
               ? { chat: false }
@@ -328,26 +339,27 @@ export function mergeProviderModels(
       continue;
     }
     seen.add(id);
-    // A provider override can move even an unlisted row. Keep its tool restrictions,
-    // but never classify the new server's model from the old server's size or family.
+    const from = {
+      api: implicitModel.api ?? implicit?.api,
+      baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
+    };
+    const to = {
+      api: implicitModel.api ?? mergedProvider.api,
+      baseUrl: implicitModel.baseUrl ?? mergedProvider.baseUrl,
+    };
+    if (modelTransportRoutesPhysicallyMatch(from, to)) {
+      mergedModels.push(implicitModel);
+      continue;
+    }
+    const moved = withoutRouteAudio(implicitModel);
     if (
-      (implicitModel.parameterCount !== undefined || implicitModel.family !== undefined) &&
-      !modelTransportRoutesMatch(
-        {
-          api: implicitModel.api ?? implicit?.api,
-          baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
-        },
-        {
-          api: implicitModel.api ?? mergedProvider.api,
-          baseUrl: implicitModel.baseUrl ?? mergedProvider.baseUrl,
-        },
-        options?.owners,
-      )
+      (moved.parameterCount !== undefined || moved.family !== undefined) &&
+      !modelTransportRoutesMatch(from, to, options?.owners)
     ) {
-      const { parameterCount: _count, family: _family, ...inventory } = implicitModel;
+      const { parameterCount: _count, family: _family, ...inventory } = moved;
       mergedModels.push(inventory);
     } else {
-      mergedModels.push(implicitModel);
+      mergedModels.push(moved);
     }
   }
 
@@ -495,27 +507,12 @@ export function modelForChangedRoute(
     thinkingLevelMap: _map,
     catalogReasoningEfforts: _efforts,
     compat: _compat,
-    inference: existingInference,
-    input: existingInput,
     ...inventory
-  } = model;
+  } = withoutRouteAudio(model);
   const authored = declared && authoredModelThinking(declared);
-  let inference = existingInference;
-  if (existingInference?.audioInput !== undefined) {
-    const { audioInput: _audioInput, ...rest } = existingInference;
-    inference = Object.keys(rest).length > 0 ? rest : undefined;
-  }
-  let input: ProviderConfig["models"][number]["input"] = existingInput;
-  if (declared?.input !== undefined) {
-    input = declared.input;
-  } else if (existingInput?.includes("audio")) {
-    const filtered = existingInput.filter((modality) => modality !== "audio");
-    input = filtered.length > 0 ? filtered : ["text"];
-  }
   return {
     ...inventory,
-    input,
-    ...(inference !== undefined ? { inference } : {}),
+    input: declared?.input ?? inventory.input,
     ...(sizeSource?.parameterCount !== undefined
       ? { parameterCount: sizeSource.parameterCount }
       : {}),

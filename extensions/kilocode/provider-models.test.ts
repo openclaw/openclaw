@@ -204,12 +204,28 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
     id: "vendor/dup-omni",
     capabilities: { audio_input: { supported: false } },
   };
+  const chat = {
+    ...chatModel,
+    id: "vendor/chat-metadata",
+    context_length: 32000,
+    supported_parameters: ["tools"],
+    capabilities: { completion_chat: true },
+    architecture: { input_modalities: ["text", "image", "audio"] },
+  };
+  const embedding = {
+    ...chat,
+    context_length: 512,
+    supported_parameters: [],
+    capabilities: { completion_chat: false },
+    architecture: { input_modalities: ["text"] },
+  };
   for (const pair of [
     [audioRow, deniedRow],
     [deniedRow, audioRow],
   ]) {
     const dupModels = await discoverModels([
       ...pair,
+      ...(pair[0] === audioRow ? [embedding, chat] : [chat, embedding]),
       {
         ...chatModel,
         id: "vendor/dup-ignored",
@@ -244,6 +260,11 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
         architecture: { input_modalities: ["text", "audio"] },
       },
     ]);
+    expect(dupModels.find((row) => row.id === chat.id)).toMatchObject({
+      contextWindow: 32000,
+      input: ["text", "image", "audio"],
+      compat: { supportsTools: true },
+    });
     expect(modelById(dupModels, "vendor/dup-omni")).toMatchObject({
       input: ["text", "image"],
       inference: { chat: true, audioInput: false },

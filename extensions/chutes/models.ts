@@ -3,7 +3,6 @@ import {
   buildLiveModelProviderConfig,
   collectEligibleLiveModelCapabilities,
   readEligibleOpenAICompatibleLiveModelId,
-  readLiveModelChatCapability,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
@@ -77,21 +76,9 @@ export async function discoverChutesModels(
         const record = asOptionalRecord(row);
         return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
       });
-      const seen = new Set<string>();
       const models: ModelDefinitionConfig[] = [];
-      for (const row of rows) {
-        if (!row || typeof row !== "object" || Array.isArray(row)) {
-          continue;
-        }
-        const entry = row as ChutesModelEntry;
-        const id = readEligibleOpenAICompatibleLiveModelId(entry);
-        if (!id || seen.has(id)) {
-          continue;
-        }
-        seen.add(id);
-        const eligible = eligibleCapabilities.get(id);
-        const chat = eligible ? eligible.chat : readLiveModelChatCapability(entry);
-        const audioDecision = eligible?.audioDecision;
+      for (const [id, { representative, chat, audioDecision }] of eligibleCapabilities) {
+        const entry = representative as ChutesModelEntry;
         const inference =
           chat === false
             ? { chat: false }
