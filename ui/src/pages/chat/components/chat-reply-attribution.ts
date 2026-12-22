@@ -6,8 +6,10 @@ import { formatSenderLabel, type SenderIdentity } from "../../../lib/chat/sender
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { ReplyPreview, ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
 
-export type ReplyLine = {
-  state: "hidden" | "reserved" | "named" | "unavailable";
+export type ReplyLine = (
+  | { state: "hidden" | "reserved" | "named" | "unavailable"; externalReply?: never }
+  | { state: "external"; externalReply: NonNullable<NormalizedMessage["externalReply"]> }
+) & {
   name?: string;
   text?: string;
   sender?: SenderIdentity;
@@ -116,6 +118,9 @@ export function resolveMessageReplyLine(
   userId: string | null | undefined,
   shared: boolean | undefined,
 ): ReplyLine {
+  if (message.externalReply) {
+    return { state: "external", externalReply: message.externalReply };
+  }
   const target = message.replyTarget;
   if (target?.kind !== "id") {
     return NO_REPLY_LINE;

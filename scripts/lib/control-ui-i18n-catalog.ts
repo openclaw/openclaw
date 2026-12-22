@@ -77,6 +77,7 @@ import { registerModelAccountsEnglish } from "../../ui/src/i18n/locales/en-model
 import { registerModelControlsEnglish } from "../../ui/src/i18n/locales/en-model-controls.ts";
 import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-model-favorites.ts";
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
+import { registerModelRoutesEnglish } from "../../ui/src/i18n/locales/en-model-routes.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
 import { registerNativeGatewayEnglish } from "../../ui/src/i18n/locales/en-native-gateway.ts";
 import { registerNativeLinkMenuEnglish } from "../../ui/src/i18n/locales/en-native-link-menu.ts";
@@ -228,6 +229,7 @@ const sourceFiles = [
   "en-permission-picker.ts",
   "en-model-favorites.ts",
   "en-model-provider-auth.ts",
+  "en-model-routes.ts",
   "en-model-setup.ts",
   "en-personal-instructions.ts",
   "en-provider-usage.ts",
@@ -539,6 +541,9 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerModelControlsEnglish.catalog.chat.modelControls,
   )) {
     modelControls[key] = value;
+    if (key === "defaultModel") {
+      Object.assign(modelControls, registerModelRoutesEnglish.catalog.chat.modelControls);
+    }
     if (key === "decisionUnavailable") {
       Object.assign(modelControls, registerSettingsEnglish.catalog.chat.modelControls);
     }

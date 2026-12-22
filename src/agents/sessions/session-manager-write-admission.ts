@@ -129,19 +129,24 @@ export function runSessionManagerWrite<T>(
 export function withSessionManagerWrite<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
+  afterWriteAdmission?: (written: T) => T | Promise<T>,
 ): Promise<T> {
-  return trackAsyncWork(() => withSessionManagerDatabaseWrite(manager, write));
+  return trackAsyncWork(() => withSessionManagerDatabaseWrite(manager, write, afterWriteAdmission));
 }
 
 async function withSessionManagerDatabaseWrite<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
+  afterWriteAdmission?: (written: T) => T | Promise<T>,
 ): Promise<T> {
   const assertOwner = captureSessionManagerWriteAssertion(manager);
   assertOwner?.();
   const target = manager.getSessionTarget();
   if (!target) {
-    return runSessionManagerWrite(manager, async () => write());
+    return runSessionManagerWrite(manager, async () => {
+      const written = await write();
+      return afterWriteAdmission ? afterWriteAdmission(written) : written;
+    });
   }
   const identity = { ...target };
   const assertTranscript = captureOwnedTranscriptWriteAssertion(identity);
@@ -168,8 +173,8 @@ async function withSessionManagerDatabaseWrite<T>(
           async ({ actor }) => {
             const active = { ...selected, actor, storage: actor.storage! };
             const database = createSessionManagerMemoryDatabase(active);
-            return runSessionManagerWrite(manager, () =>
-              withSessionManagerMemoryBinding(manager, active, async () => {
+            return runSessionManagerWrite(manager, async () => {
+              const written = await withSessionManagerMemoryBinding(manager, active, async () => {
                 assertManager();
                 try {
                   return await write({ database, options: active.database, assertCurrent });
@@ -182,8 +187,9 @@ async function withSessionManagerDatabaseWrite<T>(
                     });
                   }
                 }
-              }),
-            );
+              });
+              return afterWriteAdmission ? afterWriteAdmission(written) : written;
+            });
           },
         );
       }),
@@ -196,29 +202,37 @@ async function withSessionManagerDatabaseWrite<T>(
     (database) => ok(database),
     (error: unknown) => err<never, unknown>(error),
   );
+  let releasePromise: Promise<void> | undefined;
+  const releaseCaptured = () =>
+    (releasePromise ??= captured.then((acquired) =>
+      acquired.ok ? acquired.value.release() : undefined,
+    ));
   try {
-    return await runSessionManagerWrite(manager, () =>
-      runOpenClawAgentWriteAdmission(
-        options,
-        async () => {
-          const acquired = await captured;
-          if (!acquired.ok) {
-            throw acquired.error;
-          }
-          assertManager();
-          return write({ database: acquired.value, options, assertCurrent });
-        },
-        true,
-        undefined,
-        undefined,
-        "session-manager.write",
-      ),
-    );
+    return await runSessionManagerWrite(manager, async () => {
+      let written: T;
+      try {
+        written = await runOpenClawAgentWriteAdmission(
+          options,
+          async () => {
+            const acquired = await captured;
+            if (!acquired.ok) {
+              throw acquired.error;
+            }
+            assertManager();
+            return write({ database: acquired.value, options, assertCurrent });
+          },
+          true,
+          undefined,
+          undefined,
+          "session-manager.write",
+        );
+      } finally {
+        await releaseCaptured();
+      }
+      return afterWriteAdmission ? afterWriteAdmission(written) : written;
+    });
   } finally {
-    const acquired = await captured;
-    if (acquired.ok) {
-      await acquired.value.release();
-    }
+    await releaseCaptured();
   }
 }
 
