@@ -36,11 +36,12 @@ it("saves the installed search provider only while the default is still unset", 
         ],
       },
     });
-    const install = () =>
+    const install = (signal?: AbortSignal) =>
       setupInstalledWebSearch(
         {
           req: { type: "req", method: "plugins.install", id: "card" },
           params: {},
+          signal,
           client: null,
           context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
           respond: vi.fn(),
@@ -56,6 +57,10 @@ it("saves the installed search provider only while the default is still unset", 
       }
     });
     try {
+      await expect(install(AbortSignal.abort(new Error("Install cancelled")))).rejects.toThrow(
+        "Install cancelled",
+      );
+      expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBeUndefined();
       expect(await install()).toContain("DuckDuckGo");
       expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
         "duckduckgo",

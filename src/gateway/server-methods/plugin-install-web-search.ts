@@ -1,12 +1,6 @@
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
-import { mutateConfigFile } from "../../config/config.js";
-import {
-  attachRuntimeConfigWriteApplication,
-  createRuntimeConfigWriteApplication,
-} from "../../config/runtime-write-application.js";
-import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
-import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import { commitInstalledWebSearchProvider } from "./config-write-flow.js";
 import type { GatewayRequestHandlerOptions, SessionMutationAuthorization } from "./types.js";
 import { planInstalledWebSearch, prepareWebSearchStatus } from "./web-search.js";
 
@@ -38,29 +32,8 @@ export async function setupInstalledWebSearch(
   if (!loaded) {
     return `Web search has no provider. Offer to select ${provider} without claiming it is active.`;
   }
-  const application = createRuntimeConfigWriteApplication(
-    captureGatewayRootWorkAdmissionContinuationScope()?.run,
-  );
-  const authority = readGatewayRequestMutationAuthority(invocation);
-  await mutateConfigFile({
-    afterWrite: { mode: "auto" },
-    writeOptions: attachRuntimeConfigWriteApplication(
-      { assertConfigPathForWrite: authority.assertCurrent },
-      application,
-    ),
-    mutate(draft) {
-      const search = (((draft.tools ??= {}).web ??= {}).search ??= {});
-      if (
-        context.getRuntimeConfig() !== prepared.config ||
-        search.provider ||
-        search.enabled === false
-      ) {
-        throw new Error("Search settings changed during installation.");
-      }
-      search.provider = provider;
-    },
-  });
-  if (!application.claimed || (await application.result) !== "applied") {
+  const applied = await commitInstalledWebSearchProvider(invocation, prepared.config, provider);
+  if (!applied) {
     return `The web search setting for ${provider} was saved but activation is unconfirmed. Check Settings → Search before claiming it is active.`;
   }
   return plan.guidance;
