@@ -168,7 +168,7 @@ Current limits:
 
 - The traffic allowlist constrains only cooperating clients that honor the proxy environment (`HTTPS_PROXY` and the CA variables). A subprocess can ignore those variables and open raw sockets, so the allowlist is defense in depth; destination-bound sentinels remain the primary defense because they survive proxy bypass.
 - HTTP/2 upstream connections are not supported; the proxy uses HTTP/1.1 upstream.
-- WebSocket upgrades support secret substitution in the handshake URL and headers. Messages pass through unchanged unless the client [opts in to first-message authentication](#websocket-authentication).
+- WebSocket upgrades support secret substitution in the handshake URL and headers. Message frames pass through unchanged; sentinels inside WebSocket messages are not substituted.
 - Non-443 HTTPS substitution is not a supported compatibility target.
 - Identity-scoped secrets are not supported; only the team store participates.
 - Allowed-host policy is exact-hostname authorization only. It does not validate the resolved IP or prevent an allowed origin from reflecting credentials.
@@ -178,14 +178,17 @@ Current limits:
 
 ### WebSocket authentication
 
-Some APIs, including Home Assistant, ask for a token **after** the HTTPS upgrade.
-For these APIs, send the header `OpenClaw-WebSocket-Auth: access_token` on the
-WSS upgrade through the secret egress proxy. The value names one top-level JSON
-field. The proxy removes the header and disables extension negotiation, including
-compression, for this connection.
+The handshake-only limit above is the default. For services such as Home
+Assistant that ask for a token **after** the upgrade, you can opt in to one
+exception: the proxy can fill one JSON field in the first outbound message.
+
+Send `OpenClaw-WebSocket-Auth: access_token` on the WSS upgrade through the
+secret egress proxy. The header names the top-level field to fill. The proxy
+removes the header and disables extension negotiation, including compression,
+for this connection.
 
 When the server asks for authentication, send a JSON text message like this
-using the sentinel from the command environment as the entire field value:
+using the placeholder from the command environment as the entire field value:
 
 ```js
 socket.send(JSON.stringify({ type: "auth", access_token: process.env.HA_TOKEN }));
