@@ -260,14 +260,15 @@ openclaw models list
   </Accordion>
 
   <Accordion title="OpenAI GPT on Bedrock Converse">
-    For models like `us.openai.gpt-6.2-sol`, add an explicit Bedrock model entry
-    with `reasoning: true`. If you use an opaque application inference profile,
+    For GPT-5.6 Sol, GPT-6 Sol, GPT-6 Luna, GPT-6.1 Sol, and GPT-6.2 Sol, add
+    an explicit Bedrock model entry with `reasoning: true`. If you use an opaque application inference profile,
     set the model entry's `params.canonicalModelId` to its backing model ID,
     such as `openai.gpt-6.2-sol`.
 
     `/think low`, `medium`, `high`, `xhigh`, and `max` request the matching
-    Bedrock effort. `/think off` and `/think minimal` both request `low`; they do
-    not disable reasoning. With no thinking level configured or selected for
+    Bedrock effort. `/think minimal` requests `low`. `/think off` requests `none`
+    on GPT-5.6 Sol, GPT-6 Sol, and GPT-6 Luna. It requests `low` on GPT-6.1 Sol
+    and GPT-6.2 Sol, which require reasoning. With no thinking level set for
     `us.openai.gpt-6.2-sol`, Gateway runs use OpenClaw's `medium` default. This
     does not change `gpt-oss` or automatic model discovery.
 

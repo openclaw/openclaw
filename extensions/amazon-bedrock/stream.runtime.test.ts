@@ -123,8 +123,18 @@ it("leaves a bare GPT request unchanged", async () => {
   expect(payload.additionalModelRequestFields).toBeUndefined();
 });
 
+it.each(["global.openai.gpt-5.6-sol", "us.openai.gpt-6-sol", "openai.gpt-6-luna"])(
+  "disables native reasoning for %s when thinking is off",
+  async (id) => {
+    const payload = await capturePayload(bedrockModel({ id }), userContext(), { reasoning: "off" });
+    expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort: "none" } });
+  },
+);
+
 it.each([
   { id: "openai.gpt-oss-120b-1:0" },
+  { id: "us.openai.gpt-5.4" },
+  { id: "us-gov.openai.gpt-5.6-terra" },
   { id: "us.openai.gpt-6.2-sol", reasoning: false },
   { id: "us.openai.gpt-6.2-sol", params: { canonicalModelId: "amazon.nova-micro-v1:0" } },
 ])("does not set GPT effort for %j", async (overrides) => {

@@ -56,7 +56,7 @@ export function resolveBedrockNativeThinkingLevelMap(
   if (isAmazonErgoModel(modelRef)) {
     return { off: null, minimal: null, xhigh: "xhigh", max: "max" };
   }
-  if (reasoning && isOpenAiGptConverseModel(modelId, params)) {
+  if (reasoning && resolveOpenAiGptConverseModel(modelId, params)) {
     return { xhigh: "xhigh", max: "max" };
   }
   if (resolveClaudeFable5ModelIdentity(modelRef) || resolveClaudeMythos5ModelIdentity(modelRef)) {
@@ -79,20 +79,40 @@ const nativeEffortLevels = [
   { id: "max" },
 ] as const;
 
-function isOpenAiGptConverseModel(modelId: string, params?: Record<string, unknown>): boolean {
+const openAiGptOffEfforts = new Map<string, "low" | "none">([
+  ["openai.gpt-5.6-sol", "none"],
+  ["openai.gpt-6-luna", "none"],
+  ["openai.gpt-6-sol", "none"],
+  ["openai.gpt-6.1-sol", "low"],
+  ["openai.gpt-6.2-sol", "low"],
+]);
+
+function resolveOpenAiGptConverseModel(modelId: string, params?: Record<string, unknown>) {
   const canonical = params?.canonicalModelId;
-  const id = (typeof canonical === "string" ? canonical : modelId).trim().split("/").at(-1);
-  return /^(?:(?:us|eu|apac|jp|au|ca|in|global)\.)?openai\.gpt-\d/i.test(id ?? "");
+  const id = (typeof canonical === "string" ? canonical : modelId)
+    .trim()
+    .toLowerCase()
+    .split("/")
+    .at(-1)
+    ?.replace(/^(?:us|us-gov|eu|apac|jp|au|ca|in|global)\./, "")
+    .replace(/-v\d+:\d+$/, "");
+  return id ? openAiGptOffEfforts.get(id) : undefined;
 }
 
 export function resolveBedrockGptEffort(
   model: Pick<ProviderRuntimeModel, "id" | "params" | "reasoning">,
   level?: string,
 ): string | undefined {
-  if (!model.reasoning || !isOpenAiGptConverseModel(model.id, model.params)) {
+  const offEffort = model.reasoning
+    ? resolveOpenAiGptConverseModel(model.id, model.params)
+    : undefined;
+  if (!offEffort) {
     return undefined;
   }
-  if (level === "off" || level === "minimal") {
+  if (level === "off") {
+    return offEffort;
+  }
+  if (level === "minimal") {
     return "low";
   }
   return nativeEffortLevels.find(({ id }) => id === level)?.id;
@@ -128,7 +148,7 @@ export function resolveBedrockThinkingProfile(
   if (
     ctx.reasoning !== false &&
     (ctx.api == null || ctx.api === "bedrock-converse-stream") &&
-    isOpenAiGptConverseModel(modelId, params)
+    resolveOpenAiGptConverseModel(modelId, params)
   ) {
     return { levels: [{ id: "off" }, { id: "minimal" }, ...nativeEffortLevels] };
   }
