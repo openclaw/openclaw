@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { MessageChannel } from "node:worker_threads";
+import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import { coerceErrorMessage, toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { requestCliParentTermination } from "../../cli-parent-lifetime.mjs";
 import { RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS } from "../../gateway-shutdown-budget.mjs";
@@ -91,7 +91,7 @@ export function startGatewayStateOwnerHeartbeat(
       port1.unref();
     };
     // The worker publishes physical loss; parent assertions only inspect its deadline.
-    port1.on("message", (message: HeartbeatEvent) => {
+    const handleEvent = (message: HeartbeatEvent) => {
       recordWorkerMessage("lifecycle", "from_worker");
       if (message === "parent-lost") {
         requestCliParentTermination();
@@ -109,18 +109,29 @@ export function startGatewayStateOwnerHeartbeat(
           request?.resolve(message.current);
         }
       }
-    });
+    };
+    port1.on("message", handleEvent);
     port1.unref();
     worker.on("error", (err) => {
       const error = new Error(`${coerceErrorMessage(err)}; restart Gateway.`);
       rejectPending(error);
       onLost(error);
     });
+    let termination: Promise<number> | undefined;
     worker.once("exit", () => {
       closed.resolve();
+      for (;;) {
+        const queued = termination ? undefined : receiveMessageOnPort(port1);
+        if (!queued) {
+          break;
+        }
+        const message: HeartbeatEvent = queued.message;
+        if (typeof message !== "object" || message?.type !== "verified") {
+          handleEvent(message);
+        }
+      }
       rejectPending(new Error("Gateway state ownership verification worker stopped"));
     });
-    let termination: Promise<number> | undefined;
     const remainingUntilInspection = () => {
       const renewedAt = Atomics.load(lastBeat, 0);
       const age = now() - Number(renewedAt);
