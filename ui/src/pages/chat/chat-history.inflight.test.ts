@@ -375,7 +375,13 @@ it("resolves a bounded prefix on its wire page before filling a held history gap
     .mockResolvedValueOnce({ kind: "reset" })
     .mockResolvedValueOnce({
       ...history,
-      inFlightRun: { runId: SWATCH_RUN, text: "", textFromMessage: 1, events: [] },
+      inFlightRun: {
+        runId: SWATCH_RUN,
+        text: "",
+        textFromMessage: 1,
+        events: [],
+        startedAt: 95_000,
+      },
       hasMore: true,
       nextOffset: rows.length,
       totalMessages: rows.length + 1,
@@ -385,6 +391,7 @@ it("resolves a bounded prefix on its wire page before filling a held history gap
   await loadChatHistory(state);
   await loadChatHistory(state);
   expect(state.chatMessages).toEqual([earlier, ...rows]);
+  expect(state.chatStreamStartedAt).toBe(95_000);
   assistant(state, SWATCH_RUN, SWATCH_OPENING + "\n\nResult.");
   expect(tail(state)?.trim()).toBe("Result.");
 });
@@ -731,6 +738,16 @@ it("does not resurrect delayed history after a newer intervening run completes",
   response.resolve(history);
   await loading;
   expect(state).toMatchObject({ chatRunId: null, chatStream: null });
+});
+
+it.each(["live", "other"])("uses only a matching prompt timestamp on delta (%s)", (runId) => {
+  const state = createState(activeHistory("live"));
+  state.chatMessages = [
+    message("user", "Check", { runId }, 95_000),
+    message("assistant", "Received"),
+  ];
+  assistant(state, "live", "Checking");
+  expect(state.chatStreamStartedAt).toBe(runId === "live" ? 95_000 : null);
 });
 
 it("does not let delayed history replace the start of an intervening live run", async () => {

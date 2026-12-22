@@ -43,6 +43,7 @@ import {
 import { appendChatMessageToCache, readChatMessagesFromCache } from "./session-message-cache.ts";
 import {
   knownStreamCausalInterval,
+  lastUserMessageIndex,
   persistedSteerTargetRunId,
   replaceChatStream,
 } from "./stream-causal-boundary.ts";
@@ -491,7 +492,13 @@ export function handleChatGatewayEvent(
       setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
-      state.chatStreamStartedAt = submittedRunStart(state, payload.runId) ?? null;
+      const last = asRecord(state.chatMessages[lastUserMessageIndex(state.chatMessages)]);
+      const prompt = readSessionMessageIdentity(last);
+      const start =
+        submittedRunStart(state, payload.runId) ??
+        (prompt?.role === "user" && prompt.runId === payload.runId ? last?.timestamp : null);
+      state.chatStreamStartedAt =
+        typeof start === "number" && start > 0 && start <= Date.now() ? start : null;
     }
   }
 

@@ -8,7 +8,7 @@ import { prependUniqueNativeMessages } from "../../lib/chat/history-message-iden
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import * as toolCards from "../../lib/chat/tool-cards.ts";
-import { resolveWorkingProgress } from "./chat-progress.ts";
+import { resolveWorkingProgress, rosterStart } from "./chat-progress.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import {
   groupsOf as groupsIn,
@@ -666,18 +666,32 @@ describe("buildCachedChatItems working spark", () => {
     buildItems(props).find((item) => item.kind === "reading-indicator");
   it("corrects a delayed roster render after another pane projects the same session", () => {
     const sessionKey = "agent:main:delayed";
-    const pane = (runId: string, streamStartedAt: number) => ({
+    const pane = (runId: string, streamStartedAt: number | null) => ({
       paneId: runId,
       sessionKey,
       runId,
       streamStartedAt,
       runWorking: true,
     });
-    const delayed = pane("a", 25_000);
-    expect(readingIndicator(pane("b", 50_000))?.startedAt).toBe(50_000);
+    const delayed = pane("a", rosterStart(sessionKey, "a", 25_000));
+    expect(readingIndicator(pane("b", rosterStart(sessionKey, "b", 50_000)))?.startedAt).toBe(
+      50_000,
+    );
     const row = readingIndicator(delayed);
     expect(row?.startedAt).toBe(25_000);
+    const toolMessages = [{ runId: "a", __openclawToolStreamReceivedAt: 90_000 }];
+    expect(readingIndicator({ ...delayed, toolMessages })?.startedAt).toBe(25_000);
     expect(readingIndicator(pane("a", 95_000))).toMatchObject({ key: row?.key, startedAt: 95_000 });
+  });
+
+  it("discards a roster estimate when the active row loses its timestamp", () => {
+    const sessionKey = "agent:main:untimed";
+    const props = { sessionKey, runId: "live", runWorking: true };
+    vi.spyOn(Date, "now").mockReturnValue(100_000);
+    expect(readingIndicator(props)?.startedAt).toBe(100_000);
+    const streamStartedAt = rosterStart(sessionKey, "live", 25_000);
+    expect(readingIndicator({ ...props, streamStartedAt })?.startedAt).toBe(25_000);
+    expect(readingIndicator(props)?.startedAt).toBe(100_000);
   });
 
   it("keeps one working row from optimistic send through acknowledgement", () => {
@@ -692,6 +706,7 @@ describe("buildCachedChatItems working spark", () => {
       return { items, indicator: requireItem(items, "reading-indicator") };
     };
     const pending = project({
+      streamStartedAt: 100,
       queue: [
         failed,
         queuedSend("queued-send-1", "keep the row stable", 1_000, "sending", {

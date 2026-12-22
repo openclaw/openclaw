@@ -39,7 +39,9 @@ export function prepareHistoryStream(
     if (usesSnapshotText) {
       replaceChatStream(state, visible);
       if (persisted) {
+        const start = state.chatStreamStartedAt;
         retainPersistedStreamPrefix(state, persisted);
+        state.chatStreamStartedAt = start;
       }
     } else {
       state.chatStream = visible;

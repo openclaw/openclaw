@@ -56,6 +56,7 @@ import {
   dismissChatError,
   resolveChatPaneFollowUpMode,
 } from "./chat-pane-state.ts";
+import { isSubmitting, rosterStart } from "./chat-progress.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -208,15 +209,16 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       userAvatar: selfUser?.avatarUrl ?? state.userAvatar,
       channelAvatar: selectedSession ?? undefined,
     };
+    const sending = state.chatQueue.find(isSubmitting);
     const projectionRunId = resolveChatProjectionRunId({
-      localRunId: state.chatRunId,
+      localRunId: state.chatRunId ?? sending?.sendRunId ?? sending?.pendingRunId,
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
     });
     const timingRow = selectedSession ?? getAcceptedChatHistorySession(state);
     const soleRun = soleActiveRunId(timingRow);
-    const rowStart =
-      soleRun && (!projectionRunId || projectionRunId === soleRun) ? timingRow?.startedAt : null;
+    const runId = projectionRunId ?? (timingRow?.startedAt ? soleRun : null) ?? null;
+    const rowStart = runId && runId === soleRun ? timingRow?.startedAt : undefined;
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -523,8 +525,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       reasoning: catalog ? null : state.chatReasoning,
       streamStartedAt: catalog
         ? null
-        : ((state.chatRunId ? state.chatStreamStartedAt : null) ?? rowStart ?? null),
-      runId: catalog ? null : projectionRunId,
+        : ((state.chatRunId ? state.chatStreamStartedAt : null) ??
+          rosterStart(state.sessionKey, runId, rowStart)),
+      runId: catalog ? null : runId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: state.chatFollowUpMode,
