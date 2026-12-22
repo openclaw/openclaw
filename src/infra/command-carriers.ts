@@ -149,18 +149,18 @@ function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
   depth: number,
-): { argv: string[]; assignmentKeys: string[]; changesCwd: boolean } | null {
+): { argv: string[]; assignmentKeys: string[]; uncertainCwd: boolean } | null {
   const innerArgv = splitShellArgs(payload);
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }
   const carriedArgv = [...innerArgv, ...trailingArgv];
   const innerEnvArgv = ["env", ...carriedArgv];
-  const { prelude, changesCwd } = inspectEnvInvocation(innerEnvArgv, depth + 1);
+  const { prelude, uncertainCwd } = inspectEnvInvocation(innerEnvArgv, depth + 1);
   return {
     argv: prelude ? (prelude.splitArgv ?? innerEnvArgv.slice(prelude.commandIndex)) : carriedArgv,
     assignmentKeys: prelude?.assignmentKeys ?? [],
-    changesCwd,
+    uncertainCwd,
   };
 }
 
@@ -181,18 +181,21 @@ export function parseEnvInvocationPrelude(
 export function inspectEnvInvocation(
   argv: string[],
   depth = 0,
-): { prelude: ParsedEnvInvocationPrelude | null; changesCwd: boolean } {
-  if (depth > MAX_ENV_SPLIT_PAYLOAD_DEPTH || normalizeExecutableToken(argv[0] ?? "") !== "env") {
-    return { prelude: null, changesCwd: false };
+): { prelude: ParsedEnvInvocationPrelude | null; uncertainCwd: boolean } {
+  if (normalizeExecutableToken(argv[0] ?? "") !== "env") {
+    return { prelude: null, uncertainCwd: false };
+  }
+  if (depth > MAX_ENV_SPLIT_PAYLOAD_DEPTH) {
+    return { prelude: null, uncertainCwd: true };
   }
   let usesModifiers = false;
-  let changesCwd = false;
+  let uncertainCwd = false;
   let optionsAllowed = true;
   const assignmentKeys: string[] = [];
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (!token) {
-      return { prelude: null, changesCwd };
+      return { prelude: null, uncertainCwd: true };
     }
     if (isEnvAssignmentToken(token)) {
       usesModifiers = true;
@@ -209,10 +212,10 @@ export function inspectEnvInvocation(
     if (optionsAllowed && token.startsWith("-")) {
       const option = parseCarrierOptionToken(token, ENV_STANDALONE_OPTIONS, ENV_OPTIONS_WITH_VALUE);
       if (!option) {
-        return { prelude: null, changesCwd };
+        return { prelude: null, uncertainCwd: true };
       }
       usesModifiers = true;
-      changesCwd ||= option.some(({ name }) => name === "-C" || name === "--chdir");
+      uncertainCwd ||= option.some(({ name }) => name === "-C" || name === "--chdir");
       const splitStringOption = option.find((entry) => ENV_SPLIT_STRING_OPTIONS.has(entry.name));
       if (splitStringOption) {
         const payloadIndex = splitStringOption.inlineValue === undefined ? index + 1 : index;
@@ -223,10 +226,10 @@ export function inspectEnvInvocation(
             ? resolveEnvSplitPayload(payload, argv.slice(trailingIndex), depth)
             : null;
         if (!split) {
-          return { prelude: null, changesCwd };
+          return { prelude: null, uncertainCwd: true };
         }
         return {
-          changesCwd: changesCwd || split.changesCwd,
+          uncertainCwd: uncertainCwd || split.uncertainCwd,
           prelude: {
             assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
             commandIndex: trailingIndex,
@@ -240,9 +243,9 @@ export function inspectEnvInvocation(
       }
       continue;
     }
-    return { prelude: { assignmentKeys, commandIndex: index, usesModifiers }, changesCwd };
+    return { prelude: { assignmentKeys, commandIndex: index, usesModifiers }, uncertainCwd };
   }
-  return { prelude: null, changesCwd };
+  return { prelude: null, uncertainCwd };
 }
 
 export function envInvocationUsesModifiers(argv: string[]): boolean {

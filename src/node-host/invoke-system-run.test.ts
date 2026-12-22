@@ -1072,6 +1072,49 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "rechecks each direct env launcher and the script after local authorization",
+    async () => {
+      const cwd = fixtureDir("env-identity-");
+      const command = ["/usr/bin/env", "LANG=C", "./nice", "./sh", "./job.sh"];
+      for (const name of ["nice", "sh", "job.sh"]) {
+        fs.writeFileSync(path.join(cwd, name), "# initial", { mode: 0o755 });
+      }
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      for (const target of ["nice", "sh", "job.sh", null]) {
+        const result = await runLocal({
+          command: prepared.plan.argv,
+          cwd: prepared.plan.cwd ?? cwd,
+          systemRunPlan: prepared.plan,
+          approvalDecision: "allow-once",
+          security: "allowlist",
+          ask: "on-miss",
+          commitExecAuthorization: async (params) => {
+            const assertCurrent = await commitExecAuthorizationLocked(params);
+            if (target) {
+              fs.writeFileSync(path.join(cwd, target), "# changed");
+            }
+            return assertCurrent;
+          },
+        });
+        if (target) {
+          expect(result.runCommand, target).not.toHaveBeenCalled();
+          expectError(
+            result.sendInvokeResult,
+            "SYSTEM_RUN_DENIED: approval script operand changed before execution",
+            true,
+          );
+          fs.writeFileSync(path.join(cwd, target), "# initial");
+        } else {
+          expectOk(result.sendInvokeResult);
+          expect(result.runCommand).toHaveBeenCalledTimes(1);
+          expect(runArgv(result.runCommand)).toEqual(command);
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "checks retained launchers and shell expansion before using a script rule",
     async () => {
       const cwd = fixtureDir("script-launch-");

@@ -509,6 +509,7 @@ async function resolveSegmentAllowlistMatch(params: {
           params.context,
           powerShellFileScriptArgv,
           params.segment,
+          params.context.allowlist,
         )
       : undefined;
   const shellScriptMatch = script
@@ -961,9 +962,10 @@ async function isTrustedSystemExecutable(
 
 async function resolveShellScriptCandidate(
   segment: ExecCommandSegment,
-  context: Pick<ExecAllowlistContext, "cwd" | "env">,
+  context: Pick<ExecAllowlistContext, "cwd" | "env" | "platform">,
   powerShellFile: [string, ...string[]] | null,
   source: ExecCommandSegment,
+  allowlist?: ExecAllowlistEntry[],
 ) {
   const { cwd, env } = context;
   if (powerShellFile) {
@@ -987,6 +989,7 @@ async function resolveShellScriptCandidate(
       segment.argv.some(
         (arg, i) => !arg.trim() || (i < index && path.resolve(base, arg) === candidate),
       ));
+  const realPath = await resolveExecutableRealPath(candidate);
   if (posix) {
     const launch =
       source.resolution?.shellLaunch ??
@@ -997,12 +1000,26 @@ async function resolveShellScriptCandidate(
       return undefined;
     }
     for (const execution of launch?.launchers ?? []) {
-      if (!(await isTrustedSystemExecutable(execution.rawExecutable, execution))) {
+      if (await isTrustedSystemExecutable(execution.rawExecutable, execution)) {
+        continue;
+      }
+      if (
+        !allowlist ||
+        !execution.resolvedRealPath ||
+        execution.resolvedRealPath === realPath ||
+        (await isAmbiguousShellScriptPath(execution.rawExecutable, cwd)) ||
+        !matchAllowlist(
+          allowlist.filter((entry) => entry.pattern === execution.resolvedRealPath),
+          execution,
+          execution.argv,
+          context.platform,
+          cwd,
+        )
+      ) {
         return undefined;
       }
     }
   }
-  const realPath = await resolveExecutableRealPath(candidate);
   if (
     posix &&
     (!realPath || realPath !== realPath.trim() || !(await resolvesToExistingFile(realPath, cwd)))

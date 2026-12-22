@@ -544,8 +544,10 @@ describe("mutable file operand binding", () => {
           "command env LANG=C ./nice /bin/sh ./job.sh",
           "command env -Csub /bin/sh ./job.sh",
           "command env -C sub -v /bin/sh ./job.sh",
+          "command env -v -C sub /bin/sh ./job.sh",
           "command env -S '-C sub -v' /bin/sh ./job.sh",
           "command env LANG=C ./link/../sh ./job.sh",
+          "./link/../sh ./job.sh",
         ]) {
           const result = await prepareSystemRunMutableFileApproval({ command: text, cwd });
           expect(result.ok, text).toBe(false);
@@ -563,10 +565,21 @@ describe("mutable file operand binding", () => {
         fs.writeFileSync(path.join(cwd, "job.sh"), "# script");
         const command = "command env LANG=C ./sh ./job.sh report";
         const approval = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
+        const argv = ["env", "LANG=C", "./sh", "./job.sh", "report"];
+        const resolution = await resolveCommandResolutionFromArgv(argv, cwd);
+        const direct = expectOk(
+          await prepareSystemRunExecutableIdentityBinding({
+            cwd,
+            segments: [{ argv, raw: argv.join(" "), resolution }],
+            shellCommand: false,
+          }),
+        );
         fs.writeFileSync(launcher, "# changed");
         expect((await approval.revalidate()).ok).toBe(false);
+        await expectRevalidation(direct.binding, cwd, false);
         fs.writeFileSync(launcher, "# initial");
         expect((await approval.revalidate()).ok).toBe(true);
+        await expectRevalidation(direct.binding, cwd);
       });
     },
   );
@@ -822,6 +835,8 @@ describe("mutable file operand binding", () => {
           [["env", "-C", "sub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
           [["env", "-Csub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
           [["env", "-C", "sub", "-v", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
+          [["env", "-v", "-C", "sub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
+          [["env", "env", "-C", "sub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
           ["sh missing.sh", "SYSTEM_RUN_DENIED: approval requires an existing script operand"],
           [
             "command-that-does-not-exist",

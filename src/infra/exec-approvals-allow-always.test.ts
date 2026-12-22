@@ -608,6 +608,29 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "requires the original launcher arguments and a separate script grant for a custom wrapper",
+  async () => {
+    const f = systemShellFixture();
+    const wrapper = f.exe("nice");
+    const script = f.write("job.sh");
+    const command = "./nice /bin/sh ./job.sh report";
+    const saved = (pattern: string, ...args: string[]) => ({
+      pattern,
+      source: "allow-always" as const,
+      argPattern: f.hash([pattern, ...args]),
+    });
+    const file = saved(script, "report");
+    const launcher = saved(wrapper, "/bin/sh", "./job.sh", "report");
+    await f.expectAllowed(command, [launcher, file], true);
+    await f.expectAllowed(command, [{ pattern: wrapper }, { pattern: script }], true);
+    await f.reject(command, [file]);
+    await f.reject(command, [launcher]);
+    await f.reject(command, [saved(wrapper, "/bin/sh", "./job.sh", "other"), file]);
+    expect((await f.persist(command)).entries).toEqual([]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "keeps generated script grants literal and manual globs usable",
   async () => {
     const f = systemShellFixture();

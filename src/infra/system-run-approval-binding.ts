@@ -1,6 +1,5 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { inspectEnvInvocation } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -10,6 +9,7 @@ import type {
 import { planShellAuthorization } from "./exec-authorization-plan.js";
 import {
   type ExecutableResolution,
+  isPosixScriptShell,
   realpathForExec,
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
@@ -27,6 +27,7 @@ import {
   isSystemRunCommandTextBoundInterpreterInvocation,
   resolveMutablePosixShellArgv,
   resolveSystemRunMutableFileOperandTarget,
+  unwrapArgvForMutableOperand,
   unwrapSystemRunMutableFileOperandArgv,
   type SystemRunBindingFailure,
 } from "./system-run-mutable-file-operand.js";
@@ -43,7 +44,6 @@ import {
   hasLiteralShellWords,
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
-  isLookupPreservingAssignment,
 } from "./system-run-shell-file-operand.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
@@ -452,37 +452,37 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       executions.push({ argv: [execution.rawExecutable], execution });
     }
     executions.push({ argv: segment.argv, execution: segment.resolution?.execution });
-    const effective =
-      params.shellCommand && segment.resolution?.policyBlocked && segment.resolution.effectiveArgv;
-    const invocation = effective && inspectEnvInvocation(effective);
-    if (invocation && invocation.changesCwd) {
+    const effective = segment.resolution?.policyBlocked && segment.resolution.effectiveArgv;
+    const invocation = effective ? unwrapArgvForMutableOperand(effective) : undefined;
+    if (invocation?.uncertainCwd) {
       return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
     }
-    const shell = effective && resolveMutablePosixShellArgv(effective);
-    if (shell) {
-      const prelude = invocation && invocation.prelude;
+    if (invocation && isPosixScriptShell(invocation.argv[0] ?? "")) {
       if (
-        !prelude ||
-        prelude.splitArgv ||
-        prelude.commandIndex !== effective.length - shell.length ||
-        !effective.slice(1, prelude.commandIndex).every(isLookupPreservingAssignment) ||
-        (await isAmbiguousShellScriptPath(shell[0] ?? "", params.cwd))
+        segment.resolution?.blockedWrapper !== "env" ||
+        invocation.unboundLauncher ||
+        (params.shellCommand && invocation.innerLaunchers.length > 0)
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-      const resolved = await resolveCommandResolutionFromArgv(shell, params.cwd, params.env);
-      if (!resolved?.execution.resolvedPath) {
-        return {
-          ok: false,
-          message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
-        };
+      for (const argv of [...invocation.innerLaunchers.map((name) => [name]), invocation.argv]) {
+        const resolved = await resolveCommandResolutionFromArgv(argv, params.cwd, params.env);
+        if (!resolved?.execution.resolvedPath) {
+          return {
+            ok: false,
+            message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
+          };
+        }
+        executions.push({ argv, execution: resolved.execution });
       }
-      executions.push({ argv: shell, execution: resolved.execution });
     }
     for (const { argv, execution } of executions) {
       const resolvedExecutable = execution?.resolvedRealPath ?? execution?.resolvedPath;
       if (!execution || !resolvedExecutable) {
         continue;
+      }
+      if (await isAmbiguousShellScriptPath(execution.rawExecutable, params.cwd)) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
       const invocationPath = path.resolve(
         params.cwd ?? process.cwd(),
@@ -670,6 +670,7 @@ export async function revalidateSystemRunMutableFileBinding(params: {
       resolution?.execution.resolvedRealPath ?? resolution?.execution.resolvedPath;
     if (
       !resolvedPath ||
+      (await isAmbiguousShellScriptPath(resolution?.execution.rawExecutable ?? "", params.cwd)) ||
       resolvedPath !== operand.snapshot.path ||
       path.resolve(
         params.cwd ?? process.cwd(),

@@ -563,6 +563,7 @@ describe("hardenApprovedExecutionPaths", () => {
         "LANG=C /bin/sh - -x report",
         "LANG=C exec /bin/sh - -x report",
         "LANG=C sh -c 'sh - -x report'",
+        "env LANG=C /bin/sh -c 'sh - -x report'",
         "command env LANG=C /bin/sh - -x report",
         "bash -c 'sh - -x report'",
         "bash -c '/bin/sh - -x report'",
@@ -573,8 +574,35 @@ describe("hardenApprovedExecutionPaths", () => {
       expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("LANG=C /bin/echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("LANG=C sh -c 'echo okay'", cwd)).ok).toBe(true);
+      expect((await shellPlan("env LANG=C /bin/sh -c 'echo okay'", cwd)).ok).toBe(true);
       expect((await shellPlan("command env LANG=C /bin/echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("bash -c '/bin/echo okay'", cwd)).ok).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "declines direct approval before an unbound launcher can change the script or directory",
+    async () => {
+      const cwd = createFixtureDir("openclaw-dispatch-");
+      fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+      fs.symlinkSync("sub/dir", path.join(cwd, "link"));
+      for (const file of ["sh", "sub/sh", "job.sh", "sub/job.sh", "nice"]) {
+        fs.writeFileSync(path.join(cwd, file), "# " + file, { mode: 0o755 });
+      }
+      for (const command of [
+        ["env", "-v", "-C", "sub", "/bin/sh", "./job.sh"],
+        ["env", "env", "-C", "sub", "/bin/sh", "./job.sh"],
+        ["./link/../sh", "./job.sh"],
+      ]) {
+        expect((await buildSystemRunApprovalPlan({ command, cwd })).ok, command.join(" ")).toBe(
+          false,
+        );
+      }
+      const command = ["env", "LANG=C", "/bin/sh", "./job.sh"];
+      expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({
+        ok: true,
+        plan: { mutableFileOperand: { argvIndex: 3 } },
+      });
     },
   );
 

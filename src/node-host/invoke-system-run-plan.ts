@@ -31,6 +31,7 @@ import {
 } from "../infra/system-run-cwd-binding.js";
 import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import type { SystemRunBindingFailure } from "../infra/system-run-mutable-file-operand.js";
+import { isAmbiguousShellScriptPath } from "../infra/system-run-shell-file-operand.js";
 
 type SystemRunPrepareEnv =
   | {
@@ -118,6 +119,9 @@ export async function hardenApprovedExecutionPaths(params: {
     approvedCwdSnapshot: canonicalCwd.snapshot,
   };
 
+  if (await isAmbiguousShellScriptPath(params.argv[0] ?? "", hardened.cwd)) {
+    return { ok: false, message: "SYSTEM_RUN_DENIED: approval requires a stable executable path" };
+  }
   const resolution = await resolveCommandResolutionFromArgv(params.argv, hardened.cwd);
   if (
     params.argv.length === 0 ||

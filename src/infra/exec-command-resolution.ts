@@ -25,13 +25,15 @@ export type ExecutableResolution = {
   executableName: string;
 };
 
+type ShellLauncher = ExecutableResolution & { argv: string[] };
+
 export type CommandResolution = {
   kind: "command";
   execution: ExecutableResolution;
   policy: ExecutableResolution;
   effectiveArgv?: string[];
   wrapperChain?: string[];
-  shellLaunch?: { launchers: ExecutableResolution[]; blocksScript: boolean };
+  shellLaunch?: { launchers: ShellLauncher[]; blocksScript: boolean };
   policyBlocked?: boolean;
   blockedWrapper?: string;
 };
@@ -135,7 +137,7 @@ export async function resolveExternalLaunchers(params: {
   transportArgv?: string[];
   wrapperArgv?: string[];
 }) {
-  const launchers: ExecutableResolution[] = [];
+  const launchers: ShellLauncher[] = [];
   let blocksScript = params.wrapperArgv !== undefined;
   const lookup = { cwd: params.cwd, env: params.env, useCache: false };
   const collect = async (argv: string[], position: "outer" | "wrapper" | "command") => {
@@ -151,10 +153,16 @@ export async function resolveExternalLaunchers(params: {
         continue;
       }
       shellPosition = false;
-      launchers.push(await buildExecutableResolution(sourceArgv[0] ?? "", lookup));
+      launchers.push({
+        ...(await buildExecutableResolution(sourceArgv[0] ?? "", lookup)),
+        argv: sourceArgv,
+      });
     }
     if (position !== "command") {
-      launchers.push(await buildExecutableResolution(plan.argv[0] ?? "", lookup));
+      launchers.push({
+        ...(await buildExecutableResolution(plan.argv[0] ?? "", lookup)),
+        argv: plan.argv,
+      });
     }
   };
   if (params.transportArgv) {

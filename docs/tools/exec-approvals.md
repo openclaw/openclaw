@@ -343,12 +343,13 @@ In allowlist mode:
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
-`allow-always` saves the inner executable only when it can safely unwrap
+`allow-always` saves the inner executable only after safely unwrapping
 `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` or BusyBox/Toybox shell
-applets. POSIX script prompts offer only **Allow once** and **Deny** for
-special option terminators such as `-` in `sh - -x report`, blank arguments,
-or an earlier word resolving to the script path. A substitute on `PATH`
-cannot inherit a missing script's rule.
+applets. Script rules require separate approval by exact path for each
+non-system wrapper. POSIX script prompts offer only **Allow once** and **Deny**
+for special terminators like `-` in `sh - -x report`, blank arguments or
+earlier words resolving to the script. A `PATH` substitute cannot inherit
+a missing script's rule.
 
 For `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx`, and `bunx`, the entry is for the package manager itself.
 **Always allow here** saves the full arguments. A manual path-only entry for `npx` gives broad access: it can run any
