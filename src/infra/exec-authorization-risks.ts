@@ -17,6 +17,7 @@ const UNANALYZABLE_RISKS = new Set<CommandRisk["kind"]>([
   "dynamic-executable",
   "dynamic-assignment",
   "line-continuation",
+  "ambiguous-token-separator",
   "heredoc",
   "here-string",
   "process-substitution",

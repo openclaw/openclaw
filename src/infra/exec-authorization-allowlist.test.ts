@@ -67,6 +67,45 @@ describe("authorization-backed exec allowlist", () => {
     ).toEqual({ kind: "one-shot", reasons: expect.arrayContaining(["no-reusable-pattern"]) });
   });
 
+  const controlReason = "Shell command contains unsupported control characters";
+  const separatorReason = "ambiguous-token-separator";
+  it.each([
+    ["tool -s \v#;touch x", controlReason],
+    ["tool -s \f#;touch x", controlReason],
+    ["tool -s \r#;touch x", controlReason],
+    ["tool -s \\ #;touch x", separatorReason],
+    ["tool -s \\\t#;touch x", separatorReason],
+    ["\v#;touch x", controlReason],
+    ["tool -s ==\ntouch x", separatorReason],
+    ["tool -s ==\r\ntouch x", controlReason],
+    ["tool -s =~\ntouch x", separatorReason],
+  ])(
+    "requires approval when the shell may split tokens differently: %j",
+    async (command, reason) => {
+      const dir = makeExecApprovalsTempDir();
+      const result = await evaluate(command, {
+        allowlist: [{ pattern: makeExecutable(dir, "tool") }],
+        cwd: dir,
+        env: makePathEnv(dir),
+      });
+      expect(result).toMatchObject({ analysisOk: false, allowlistSatisfied: false });
+      expect(result.authorizationPlan).toMatchObject({
+        ok: false,
+        reason,
+      });
+    },
+  );
+
+  it("keeps ordinary separators and comments eligible for the allowlist", async () => {
+    const dir = makeExecApprovalsTempDir();
+    const result = await evaluate("  tool -s  -a\t# note\ntool -v;# note\n", {
+      allowlist: [{ pattern: makeExecutable(dir, "tool") }],
+      cwd: dir,
+      env: makePathEnv(dir),
+    });
+    expect(result).toMatchObject({ allowlistSatisfied: true });
+  });
+
   it.each(["NODE_OPTIONS=--x tool", "NODE_OPTIONS+=--x tool"])(
     "keeps env-assignment preludes prompt-only for allowlisted executables: %s",
     async (command) => {

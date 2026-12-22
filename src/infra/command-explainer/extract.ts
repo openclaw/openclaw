@@ -20,6 +20,7 @@ import {
   hasEscapedLineContinuation,
   hasUnescapedDynamicPattern,
 } from "./shell-text.js";
+import { hasAmbiguousTokenSeparator } from "./token-separator.js";
 import {
   resolveCommandOperators,
   type CommandOperatorSource,
@@ -573,6 +574,7 @@ function recordCommandRisks(
 }
 
 function visitNode(
+  source: string,
   node: TreeSitterNode,
   output: MutableExplanation,
   context: CommandContext,
@@ -586,6 +588,9 @@ function visitNode(
     output.risks.push({ kind: "line-continuation", span });
   } else if (node.type === "word" && /(?:\r\n|[\r\n])\\/.test(node.text)) {
     output.risks.push({ kind: "line-continuation", span });
+  }
+  if (hasAmbiguousTokenSeparator(node, source)) {
+    output.risks.push({ kind: "ambiguous-token-separator", span });
   }
 
   if (node.type === "function_definition") {
@@ -697,7 +702,7 @@ function walk(
   const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context, state } = frame;
-    const childContext = visitNode(node, output, context, state);
+    const childContext = visitNode(source, node, output, context, state);
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
