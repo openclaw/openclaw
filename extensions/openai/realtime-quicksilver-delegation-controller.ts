@@ -48,7 +48,7 @@ type PendingDelegation = {
 
 type InternalAgentConsultRequest = Parameters<RealtimeVoiceAgentConsultRunner>[0] & {
   requesterFinal?: {
-    append: (text: string) => boolean;
+    append: (text: string, hasPendingSiblings?: boolean) => boolean;
   };
 };
 
@@ -484,7 +484,7 @@ export class OpenAIQuicksilverDelegationController {
         prompt: delegation.prompt,
         signal,
         requesterFinal: {
-          append: (finalText) => this.appendRequesterFinal(generation, finalText),
+          append: (...args) => this.appendRequesterFinal(generation, ...args),
         },
       });
       if (signal.aborted) {
@@ -547,12 +547,18 @@ export class OpenAIQuicksilverDelegationController {
     }
   }
 
-  private appendRequesterFinal(generation: number, text: string): boolean {
+  private appendRequesterFinal(
+    generation: number,
+    text: string,
+    hasPendingSiblings = false,
+  ): boolean {
     const owner = this.requesterFinalOwner;
     if (this.stopped || !owner || owner.generation !== generation) {
       return false;
     }
-    this.requesterFinalOwner = undefined;
+    if (!hasPendingSiblings) {
+      this.requesterFinalOwner = undefined;
+    }
     return this.sendAppend(
       boundOpenAIQuicksilverDelegationResult(text),
       "speakable",

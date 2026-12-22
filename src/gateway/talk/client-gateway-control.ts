@@ -267,15 +267,15 @@ export function createTalkClientGatewayControlOwner(
       consultControllers.set(consultId, { controller, closeDisposition: "detach" });
       // A retained final outlives this consult promise, so every append must
       // revalidate the exact Gateway owner immediately before provider I/O.
-      const ownerBoundRequesterFinal = requesterFinal
+      const ownerBoundRequesterFinal: typeof requesterFinal = requesterFinal
         ? {
-            append: (text: string) => {
+            append: (...args) => {
               try {
                 assertActive();
               } catch {
                 return false;
               }
-              return requesterFinal.append(text);
+              return requesterFinal.append(...args);
             },
           }
         : undefined;

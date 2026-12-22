@@ -87,9 +87,19 @@ describe("requester final attachment", () => {
         finalize({ batchRunIds: ["run-b"], delivered: false });
       }
       finalize({ batchRunIds: ["run-c"], finalAssistantVisibleText: "another final" });
-      expect(append.mock.calls).toEqual([["final"], ["another final"]]);
+      expect(append.mock.calls).toEqual([["final", true], ["another final"]]);
     },
   );
+
+  it("silently retires only the notified member before later sibling answers", () => {
+    promote({ batchRunIds: ["run-a", "run-b", "run-c"] });
+    finalize({ requesterSessionId: undefined, delivered: false });
+    finalize({ finalAssistantVisibleText: "canceled replay" });
+    finalize({ batchRunIds: ["run-b"], finalAssistantVisibleText: "first" });
+    finalize({ batchRunIds: ["run-b"], finalAssistantVisibleText: "duplicate" });
+    finalize({ batchRunIds: ["run-c"], finalAssistantVisibleText: "last" });
+    expect(append.mock.calls).toEqual([["first", true], ["last"]]);
+  });
 
   it("rejects the wrong session or batch without consuming the owner", () => {
     promote({ rearmGeneration: 2 });

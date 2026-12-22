@@ -23,7 +23,7 @@ import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announ
 import { SubagentAnnouncePreparationConflictError } from "../announce/subagent-announce-result.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.js";
-import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
+import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
 import { isCompletedRequesterDeliveryBlocked } from "./subagent-delivery-state.js";
@@ -174,18 +174,18 @@ export async function retireSubagentObligationsInContext(
         }
         clearRequesterSettleWait(context, scope);
         revokeGoalContinuationReturn(published);
-        const requesterAgentId = resolveSubagentRequesterAgentId(
-          context.options.getRuntimeConfig(),
-          published,
-        );
-        if (requesterAgentId && wake.requesterYieldBatch && wake.rearmGeneration !== undefined) {
-          revokeRequesterFinalAttachment({
-            requesterAgentId,
-            requesterSessionKey: published.requesterSessionKey,
-            batchRunIds: wake.batchRunIds ?? [published.runId],
-            rearmGeneration: wake.rearmGeneration,
-          });
-        }
+        finalizeRequesterFinalAttachment({
+          requesterAgentId: resolveSubagentRequesterAgentId(
+            context.options.getRuntimeConfig(),
+            published,
+          ),
+          requesterSessionKey: published.requesterSessionKey,
+          batchRunIds: [published.runId],
+          rearmGeneration: wake.rearmGeneration,
+          requesterYieldBatch: wake.requesterYieldBatch,
+          pause: false,
+          delivered: false,
+        });
         // Retiring a member re-evaluates its cohort; it can no longer hold the batch.
         releaseRequesterSettleWakeBatch(context, [published], wake.rearmGeneration);
       },
