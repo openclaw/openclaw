@@ -126,6 +126,9 @@ function resolveCatalogAuthProfileOrder(params: {
     },
     cooldownScope: "all-models",
     readinessMode: "read-only",
+  }).filter((id) => {
+    const credential = params.store.profiles[id];
+    return credential?.type !== "api_key" || !credential.setup;
   });
 }
 

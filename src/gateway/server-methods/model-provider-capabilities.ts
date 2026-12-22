@@ -1,3 +1,4 @@
+import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
@@ -43,15 +44,26 @@ export function resolveModelProviderCapabilities(params: {
     }
     const current = capabilities.get(provider);
     const apiKeySupported = choice.methodId === "api-key";
-    const quickApiKeySetup = apiKeySupported && supportsSetupManualSecret(choice);
+    const options = loginOptions.filter((option) => resolveProvider(option.brandId) === provider);
+    const hasKeyChoices = options.some(
+      (option) => option.kind === "secret" && option.requiresSetup,
+    );
+    const configured =
+      hasKeyChoices &&
+      findNormalizedProviderValue(params.config.models?.providers, provider)?.baseUrl;
+    const quickApiKeySetup =
+      apiKeySupported &&
+      supportsSetupManualSecret(choice) &&
+      (!hasKeyChoices || Boolean(configured));
     const quickApiKeyGroupLabel =
       current?.quickApiKeyGroupLabel ?? (quickApiKeySetup ? choice.groupLabel : undefined);
     const quickApiKeyLabel =
-      current?.quickApiKeyLabel ?? (quickApiKeySetup ? choice.choiceLabel : undefined);
+      current?.quickApiKeyLabel ??
+      (quickApiKeySetup && !hasKeyChoices ? choice.choiceLabel : undefined);
     const groupId = current?.groupId ?? choice.groupId?.trim();
-    const providerLoginOptions = loginOptions.filter(
-      (option) => resolveProvider(option.brandId) === provider,
-    );
+    const providerLoginOptions = configured
+      ? options.filter((option) => option.kind !== "secret" || !option.requiresSetup)
+      : options;
     capabilities.set(provider, {
       provider,
       apiKeySupported: current?.apiKeySupported === true || apiKeySupported,

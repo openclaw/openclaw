@@ -34,7 +34,7 @@ vi.mock("../../commands/models/auth.js", () => ({ runModelsAuthLoginFlowForGatew
 vi.mock("../../plugins/provider-auth-choices.js", () => ({
   resolveManifestDeclaredProviderAuthChoices: () => {
     const choice = hooks.choice();
-    return choice ? [choice] : [];
+    return choice ? [choice].flat() : [];
   },
 }));
 vi.mock("./system-agent-execution.js", async (importOriginal) => ({
@@ -218,6 +218,44 @@ describe("models.authLogin ownership", () => {
     expectRejected(respond, { code: "INVALID_REQUEST" });
     expect(h.tracker.wizardSessions.size).toBe(0);
     expect(hooks.login).not.toHaveBeenCalled();
+  });
+
+  it("requires an unset primary before selecting a regional key’s first model", async () => {
+    const h = harness();
+    const key = {
+      ...choice,
+      groupId: "fixture",
+      appGuidedAuth: undefined,
+      appGuidedSecret: true,
+      credentialOnly: undefined,
+      methodId: "api-key",
+    };
+    hooks.choice.mockReturnValue([
+      { ...key, methodId: "regional-key" },
+      { ...key, choiceId: "default" },
+      { ...key, providerId: "other", choiceId: "other" },
+    ]);
+    hooks.activate.mockResolvedValue({
+      ok: true,
+      modelRef: "fixture/model",
+      latencyMs: 1,
+      lines: [],
+    });
+    await h.invoke("models.authLogin", {
+      sessionId: "login",
+      authChoice: "fixture/fixture-device",
+      selectModel: true,
+    });
+    const { step } = await h.next();
+    expect(step).toMatchObject({ type: "text", sensitive: true });
+    await h.session().answer(step!.id, "test-key");
+    expect(await h.next()).toMatchObject({ done: true, status: "done" });
+    expectPartialCall(hooks.activate, {
+      kind: "api-key",
+      authChoice: choice.choiceId,
+      apiKey: "test-key",
+      requireUnconfiguredPrimary: true,
+    });
   });
 
   it("rejects a wrong local owner before starting a credential wizard", async () => {
