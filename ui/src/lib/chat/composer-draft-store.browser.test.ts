@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
@@ -96,18 +96,27 @@ async function dictationTab(tabRevision: number, chatMessage = "") {
 }
 
 function abortReconciliation(scopeKey: string) {
-  const put = IDBObjectStore.prototype.put;
-  IDBObjectStore.prototype.put = function (value, key) {
-    if (this.name === "composerDrafts" && value.scopeKey === scopeKey && value.revision === 50) {
-      IDBObjectStore.prototype.put = put;
+  const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
+    ?.value as IDBObjectStore["put"];
+  let aborted = false;
+  const spy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    value,
+    ...args
+  ) {
+    if (
+      !aborted &&
+      this.name === "composerDrafts" &&
+      value.scopeKey === scopeKey &&
+      value.revision === 50
+    ) {
+      aborted = true;
       this.transaction.abort();
       throw new DOMException("Interrupted draft write", "AbortError");
     }
-    return key === undefined ? put.call(this, value) : put.call(this, value, key);
-  };
-  onTestFinished(() => {
-    IDBObjectStore.prototype.put = put;
+    return put.call(this, value, ...args);
   });
+  onTestFinished(() => spy.mockRestore());
 }
 
 it.each([
