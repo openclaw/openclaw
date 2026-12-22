@@ -1151,6 +1151,19 @@
     .agent-chat__composer-footer {
       display: flex;
       gap: 2px;
+
+      &:has(.chat-controls__permission-timing) {
+        flex-wrap: wrap;
+
+        .agent-chat__composer-lead {
+          display: contents;
+        }
+
+        .chat-controls__permission-picker {
+          flex-basis: 100%;
+          order: 5;
+        }
+      }
     }
 
     .agent-chat__composer-lead {
@@ -1231,6 +1244,11 @@
     min-width: var(--chat-composer-control-size);
     padding-inline: 0;
     border-radius: var(--radius-full);
+
+    &.chat-controls__permission-trigger--next-turn {
+      width: max-content;
+      padding-inline: var(--chat-composer-chip-padding-inline);
+    }
   }
 
   @media (max-width: 768px),

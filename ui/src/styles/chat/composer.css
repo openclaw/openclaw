@@ -2192,6 +2192,12 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   display: contents;
 }
 
+.chat-controls__permission-timing {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .agent-chat__input .chat-controls__permission-trigger--default,
 .agent-chat__input .chat-controls__permission-trigger,
 .agent-chat__input .chat-controls__model-settings .chat-controls__inline-select-trigger {
