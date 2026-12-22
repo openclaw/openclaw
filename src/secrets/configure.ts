@@ -13,6 +13,8 @@ import { listAgentIds, resolveAgentDir, resolveDefaultAgentId } from "../agents/
 import { AUTH_STORE_VERSION } from "../agents/auth-profiles/constants.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { readPersistedSharedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   coerceSecretRef,
@@ -25,6 +27,7 @@ import {
 import { isSafeExecutableValue } from "../infra/exec-safety.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
+import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { runSecretsApply } from "./apply.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { createSecretsConfigIO } from "./config-io.js";
@@ -36,6 +39,7 @@ import {
   type ConfigureCandidate,
 } from "./configure-plan.js";
 import { getSkippedExecRefStaticError } from "./exec-resolution-policy.js";
+import { assertAuthProfileProviderMatches } from "./plan.js";
 import { getProviderEnvVarsCore } from "./provider-env-vars.js";
 import { listSecretProviderIntegrationPresets } from "./provider-integrations.js";
 import {
@@ -276,7 +280,10 @@ function countSharedAuthProfilePlaintext(env: NodeJS.ProcessEnv): number {
   return plaintext;
 }
 
-async function promptNewAuthProfileCandidate(agentId: string): Promise<ConfigureCandidate> {
+async function promptNewAuthProfileCandidate(
+  agentId: string,
+  store: AuthProfileStore,
+): Promise<ConfigureCandidate> {
   const profileId = await promptRequiredText({
     message: "Auth profile id",
     validate: (value) =>
@@ -294,6 +301,8 @@ async function promptNewAuthProfileCandidate(agentId: string): Promise<Configure
   );
 
   const provider = await promptRequiredText({ message: "Provider id" });
+  const storedProvider = normalizeOptionalString(store.profiles[profileId]?.provider);
+  assertAuthProfileProviderMatches(profileId, storedProvider, provider);
 
   const field = credentialType === "token" ? "token" : "key";
   return {
@@ -303,7 +312,7 @@ async function promptNewAuthProfileCandidate(agentId: string): Promise<Configure
     label: `profiles.${profileId}.${field} (auth profile, agent ${agentId})`,
     configFile: "auth-profile-store",
     agentId,
-    authProfileProvider: provider,
+    authProfileProvider: storedProvider ?? provider,
     expectedResolvedValue: "string",
   };
 }
@@ -745,11 +754,11 @@ export async function runSecretsConfigureInteractive(
         break;
       }
       if (candidate === "__create_auth_profile__") {
-        const createdCandidate = await promptNewAuthProfileCandidate(configureAgentId);
+        const createdCandidate = await promptNewAuthProfileCandidate(configureAgentId, authStore);
         const key = configureCandidateKey(createdCandidate);
-        const existingIndex = candidates.findIndex((entry) => configureCandidateKey(entry) === key);
-        if (existingIndex >= 0) {
-          candidates[existingIndex] = createdCandidate;
+        const existing = candidates.find((entry) => configureCandidateKey(entry) === key);
+        if (existing) {
+          existing.authProfileProvider = createdCandidate.authProfileProvider;
         } else {
           candidates.push(createdCandidate);
         }
@@ -768,25 +777,57 @@ export async function runSecretsConfigureInteractive(
           ? existingRef.source
           : undefined;
 
-      const source = assertNoCancel(
-        await select({
+      const provider = candidate.authProfileProvider;
+      const entry =
+        provider && candidate.type === "auth-profiles.api_key.key"
+          ? resolveMergedModelProviderEntry(snapshot.resolved, provider)
+          : undefined;
+      const optionsForSource: Array<{ value: SecretRefSource | SecretRef; label: string }> = [
+        ...sourceChoices,
+      ];
+      if (
+        entry &&
+        (entry.providerConfig.auth === undefined || entry.providerConfig.auth === "api-key")
+      ) {
+        const modelPath = formatConcreteConfigPath([
+          "models",
+          "providers",
+          entry.providerKey,
+          "apiKey",
+        ]);
+        const pending = selectedByPath.get(
+          configureCandidateKey({ configFile: "openclaw.json", path: modelPath }),
+        );
+        const ref =
+          pending?.ref ??
+          coerceSecretRef(entry.providerConfig.apiKey, stagedConfig.secrets?.defaults);
+        if (ref) {
+          optionsForSource.push({ value: ref, label: terminalText`Reuse ${modelPath} reference` });
+        }
+      }
+      const choice = assertNoCancel(
+        await select<SecretRefSource | SecretRef>({
           message: "Secret source",
-          options: sourceChoices,
+          options: optionsForSource,
           initialValue: sourceInitialValue,
         }),
       );
+      const reused = typeof choice === "string" ? undefined : choice;
+      const source = typeof choice === "string" ? choice : choice.source;
 
       const defaultAlias = resolveDefaultSecretProviderAlias(stagedConfig, source, {
         preferFirstProviderForSource: true,
       });
       const providerInitialValue =
         existingRef?.source === source ? existingRef.provider : defaultAlias;
-      const providerAlias = await promptRequiredText({
-        message: "Provider alias",
-        initialValue: providerInitialValue,
-        validate: (value) =>
-          isValidSecretProviderAlias(value) ? undefined : "Must match /^[a-z][a-z0-9_-]{0,63}$/",
-      });
+      const providerAlias =
+        reused?.provider ??
+        (await promptRequiredText({
+          message: "Provider alias",
+          initialValue: providerInitialValue,
+          validate: (value) =>
+            isValidSecretProviderAlias(value) ? undefined : "Must match /^[a-z][a-z0-9_-]{0,63}$/",
+        }));
       const suggestedIdFromExistingRef =
         existingRef?.source === source ? existingRef.id : undefined;
       let suggestedId = suggestedIdFromExistingRef;
@@ -799,18 +840,20 @@ export async function runSecretsConfigureInteractive(
           suggestedId = "value";
         }
       }
-      const id = await promptRequiredText({
-        message: "Secret id",
-        initialValue: suggestedId,
-        validate: (value) => {
-          if ((source === "env" || source === "store") && !isValidEnvSecretRefId(value)) {
-            return `${source} ids must match /^[A-Z][A-Z0-9_]{0,127}$/`;
-          }
-          return source === "exec" && !isValidExecSecretRefId(value)
-            ? formatExecSecretRefIdValidationMessage()
-            : undefined;
-        },
-      });
+      const id =
+        reused?.id ??
+        (await promptRequiredText({
+          message: "Secret id",
+          initialValue: suggestedId,
+          validate: (value) => {
+            if ((source === "env" || source === "store") && !isValidEnvSecretRefId(value)) {
+              return `${source} ids must match /^[A-Z][A-Z0-9_]{0,127}$/`;
+            }
+            return source === "exec" && !isValidExecSecretRefId(value)
+              ? formatExecSecretRefIdValidationMessage()
+              : undefined;
+          },
+        }));
       const ref: SecretRef = {
         source,
         provider: providerAlias,
