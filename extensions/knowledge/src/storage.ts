@@ -228,6 +228,7 @@ export class KnowledgeStorage extends StorageConversations {
         records.map(({ id, body }) => ({ entry: { id, label: "", line: "" }, body })),
         input.limit,
         { excerpts: 1, excerptChars: 500, pageChars: 500 },
+        2,
       );
       const inspector = new EvidenceInspector(path.join(this.config.root, scopeKey(access.scope)));
       const seen = new Set<string>();

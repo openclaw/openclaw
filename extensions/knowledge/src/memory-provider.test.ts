@@ -664,6 +664,7 @@ it("advertises storeFields and enforces host excerpt verification and contradict
   expect((await provider.search({ query })).hits).toHaveLength(2);
   const recall = (message: string) => provider.candidates!({ kind: "trigger", message });
   expect((await recall(query)).hits).toMatchObject([{ excerpt: "I prefer concise replies." }]);
+  expect((await recall("What are my meeting preferences for replies?")).hits).toHaveLength(0);
   const belief = "I believe roses will bloom in spring. The gardener visits on Tuesday.";
   const saved = await f.service.remember(
     {

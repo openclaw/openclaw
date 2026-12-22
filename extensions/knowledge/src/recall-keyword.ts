@@ -116,6 +116,7 @@ export function keywordCandidates(
   pages: readonly KeywordPage[],
   limit: number,
   policy: KeywordExcerptPolicy,
+  minimumMatches = 1,
 ): GateEntry[] {
   const query = [...new Set(keywordTokens(message))];
   if (query.length === 0 || pages.length === 0 || limit < 1) {
@@ -150,18 +151,20 @@ export function keywordCandidates(
   const scored = docs
     .map((doc) => {
       let score = 0;
+      let matches = 0;
       for (const token of query) {
         const f = doc.tf.get(token) ?? 0;
         if (f) {
+          matches++;
           score += (idf(token) * f * (K1 + 1)) / (f + K1 * (1 - B + (B * doc.length) / average));
         }
         if (doc.title.has(token)) {
           score += idf(token) * TITLE_BOOST;
         }
       }
-      return { doc, score };
+      return { doc, score, matches };
     })
-    .filter(({ score }) => score > 0)
+    .filter(({ matches }) => matches >= Math.min(minimumMatches, query.length))
     .toSorted(
       (a, b) =>
         b.score - a.score ||
