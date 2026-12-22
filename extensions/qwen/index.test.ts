@@ -1,5 +1,10 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { ProviderAuthContext, ProviderCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
+import { clampThinkingLevel, resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
+import type {
+  ProviderAuthContext,
+  ProviderCatalogContext,
+  ProviderRuntimeModel,
+} from "openclaw/plugin-sdk/plugin-entry";
 import {
   createQueuedWizardPrompter,
   createRuntimeEnv,
@@ -7,9 +12,11 @@ import {
   requireRegisteredProvider,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { applyProviderAuthConfigPatch } from "openclaw/plugin-sdk/provider-auth";
+import { buildOpenAICompatibleLiveModels } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSingleProviderCatalog } from "../test-support/provider-model-test-helpers.js";
 import {
+  buildQwenTokenPlanProvider,
   QWEN_BASE_URL,
   QWEN_TOKEN_PLAN_CN_BASE_URL as CN_URL,
   QWEN_TOKEN_PLAN_GLOBAL_BASE_URL as GLOBAL_URL,
@@ -17,6 +24,8 @@ import {
   QWEN_TOKEN_PLAN_PROVIDER_ID as TOKEN_PLAN,
 } from "./api.js";
 import qwenPlugin from "./index.js";
+import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { wrapQwenProviderStream } from "./stream.js";
 
@@ -28,6 +37,13 @@ const legacyConfig = {
 };
 const resolveCanonicalKey: ProviderCatalogContext["resolveProviderApiKey"] = (id) =>
   id === TOKEN_PLAN ? { apiKey: "canonical-key" } : { apiKey: undefined };
+
+function listedTokenPlanModel(id: string, baseUrl = GLOBAL_URL): ProviderRuntimeModel {
+  const provider = buildQwenTokenPlanProvider({ baseUrl });
+  const [row] = buildOpenAICompatibleLiveModels([{ id, reasoning: true }], provider);
+  assert(row && provider.api, "Missing Token Plan discovery row");
+  return { ...row, api: provider.api, provider: TOKEN_PLAN, baseUrl, input: ["text"] };
+}
 
 describe("qwen provider plugin", () => {
   let providers: Awaited<ReturnType<typeof registerProviderPlugin>>["providers"];
@@ -138,6 +154,147 @@ describe("qwen provider plugin", () => {
     expect(catalogProvider.models.map((model) => model.id)).not.toContain("legacy-only");
     expect(resolveProviderApiKey).toHaveBeenCalledWith(TOKEN_PLAN);
   });
+
+  it.each([
+    ["glm-5", "xhigh", "xhigh"],
+    ["glm-5.1", "xhigh", "xhigh"],
+    ["glm-5.2", "max", "xhigh"],
+    ["deepseek-v4-pro", "max", "max"],
+  ] as const)("admits Token Plan %s upper levels before streaming", (modelId, max, xhigh) => {
+    const normalize = getProvider(TOKEN_PLAN).normalizeResolvedModel;
+    assert(normalize, "Missing Token Plan model normalization");
+    for (const baseUrl of [GLOBAL_URL, CN_URL]) {
+      const listed = listedTokenPlanModel(modelId, baseUrl);
+      const discovery = { provider: TOKEN_PLAN, modelId, config: {}, model: listed };
+      const early = normalize(discovery);
+      expect(early).toBeUndefined();
+      const discovered = early ?? listed;
+      expect(clampThinkingLevel(discovered, "xhigh")).toBe("high");
+      expect(clampThinkingLevel(discovered, "max")).toBe("high");
+      const context = { ...discovery, phase: "configured" as const, model: discovered };
+      const model = normalize(context) ?? discovered;
+      const admittedMax = clampThinkingLevel(model, "max");
+      const admittedXhigh = clampThinkingLevel(model, "xhigh");
+      expect(admittedMax).toBe(max);
+      expect(admittedXhigh).toBe("xhigh");
+      expect(resolveOpenAIRequestReasoning(model, admittedXhigh).effort).toBe(xhigh);
+      expect(resolveOpenAIRequestReasoning(model, admittedMax).effort).toBe(max);
+      expect(clampThinkingLevel(model, "high")).toBe("high");
+      expect(clampThinkingLevel(model, "off")).toBe("off");
+      expect(normalize({ ...context, model })).toBeUndefined();
+      const capped = { ...discovered, thinkingLevelMap: { xhigh: null, max: null } };
+      expect(normalize({ ...context, model: capped })).toBeUndefined();
+      expect(clampThinkingLevel(capped, "xhigh")).toBe("high");
+      expect(clampThinkingLevel(capped, "max")).toBe("high");
+      expect(listed.thinkingLevelMap).toBeUndefined();
+    }
+  });
+
+  it("requires matching resolved and canonical IDs on configured Token Plan routes", () => {
+    const normalize = getProvider(TOKEN_PLAN).normalizeResolvedModel;
+    assert(normalize, "Missing Token Plan model normalization");
+    const listed = listedTokenPlanModel("deepseek-v4-pro", "https://example.test/v1");
+    const resolve = (id: string, canonicalModelId: string) => {
+      const model = { ...listed, id, params: { canonicalModelId } };
+      const context = { provider: model.provider, modelId: model.id, model };
+      expect(normalize(context)).toBeUndefined();
+      return normalize({ ...context, phase: "configured" });
+    };
+    expect(resolve(listed.id, listed.id)).toStrictEqual({
+      ...listed,
+      params: { canonicalModelId: listed.id },
+      thinkingLevelMap: { xhigh: "max", max: "max" },
+    });
+    expect(resolve(listed.id, "glm-5")).toBeUndefined();
+    expect(resolve("proxy/selected-model", listed.id)).toBeUndefined();
+  });
+
+  it("leaves authored Token Plan capabilities and unrelated routes alone", () => {
+    const normalize = getProvider(TOKEN_PLAN).normalizeResolvedModel;
+    assert(normalize, "Missing Token Plan model normalization");
+    const model = listedTokenPlanModel("deepseek-v4-pro");
+    const context = { provider: TOKEN_PLAN, modelId: model.id, phase: "configured" as const };
+    for (const override of [
+      { reasoning: false },
+      { api: "anthropic-messages" },
+      { provider: LEGACY },
+      { id: "deployment" },
+      { thinkingLevelMap: { max: null } },
+      { thinkingLevelMap: { xhigh: null } },
+      { thinkingLevelMap: { xhigh: "low" } },
+      { compat: { supportsReasoningEffort: true } },
+      { compat: { supportsReasoningEffort: false } },
+      { compat: { supportedReasoningEfforts: [] } },
+      { compat: { supportedReasoningEfforts: ["low", "high"] } },
+      { compat: { reasoningEffortMap: { max: "high" } } },
+      { compat: { thinkingFormat: "qwen-chat-template" } },
+      { compat: { defaultThinkingLevel: "low" } },
+      { compat: { thinkingLevels: ["off", "high"] } },
+    ] satisfies Partial<ProviderRuntimeModel>[]) {
+      expect(normalize({ ...context, model: { ...model, ...override } })).toBeUndefined();
+    }
+    for (const modelId of [
+      "glm-5.2-preview",
+      "glm-6",
+      "deepseek-v4-pro-preview",
+      "deepseek-v4-flash",
+      "qwen4-max",
+    ]) {
+      expect(normalize({ ...context, modelId, model: { ...model, id: modelId } })).toBeUndefined();
+    }
+    for (const provider of [LEGACY, "qwen"]) {
+      const route = { ...context, provider, model: { ...model, provider } };
+      expect(normalize(route)).toBeUndefined();
+      expect(getProvider(provider).normalizeResolvedModel?.(route)).toBeUndefined();
+    }
+  });
+
+  it.each([
+    "qwen3.5-plus",
+    "qwen3.6-flash",
+    "qwen3.7-max",
+    "qwen3.8-max-preview",
+    "qwen4-max-preview",
+  ])("leaves %s outside Qwen Cloud's thinking profiles even with a supplied default", (modelId) => {
+    const resolve = getProvider("qwen").resolveThinkingProfile;
+    assert(resolve, "Missing Qwen thinking policy");
+    expect(
+      resolve({ provider: "qwen", modelId, modelProfileDefaultThinkingLevel: "high" }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["qwen", TOKEN_PLAN, QWEN_4_MAX_DEFAULT_THINKING_LEVELS],
+    [TOKEN_PLAN, "qwen", QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS],
+  ] as const)(
+    "uses the authored Qwen4 default only for the exact embedded %s route",
+    (provider, other, defaults) => {
+      using lookup = vi
+        .spyOn(defaults, "get")
+        .mockImplementation((id) => (defaults.has(id) ? "low" : undefined));
+      const ctx = {
+        provider,
+        modelId: "qwen4-max",
+        agentRuntime: "openclaw",
+        api: "openai-completions",
+      };
+      const resolve = getProvider(provider).resolveThinkingProfile;
+      assert(resolve, "Missing Qwen thinking policy");
+      expect(resolve(ctx)).toMatchObject({ defaultLevel: "low" });
+      expect(resolve({ ...ctx, modelProfileDefaultThinkingLevel: "off" })).toMatchObject({
+        defaultLevel: "low",
+        requestedDefaultLevel: "off",
+      });
+      expect(resolve({ ...ctx, agentRuntime: "claude-cli" })?.defaultLevel).toBe("high");
+      expect(resolve({ ...ctx, api: "anthropic-messages" })?.defaultLevel).toBe("high");
+      expect(resolve({ ...ctx, modelId: " QWEN4-MAX " })?.defaultLevel).toBe("high");
+      expect(resolve({ ...ctx, modelId: "qwen4-max-preview" })).toBeUndefined();
+      expect(
+        getProvider(other).resolveThinkingProfile?.({ ...ctx, provider: other })?.defaultLevel,
+      ).toBe("high");
+      expect(lookup.mock.calls).toEqual([["qwen4-max"], ["qwen4-max"], [" QWEN4-MAX "]]);
+    },
+  );
 
   it("preserves thinking controls for catalog and uncataloged Token Plan refs", () => {
     const profile = (modelId: string, ownerId = TOKEN_PLAN) =>

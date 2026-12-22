@@ -107,6 +107,9 @@ The automation job shape is:
 }
 ```
 
+The full job includes `wakeMode` for compatibility. This deprecated field does
+not change when an event triggers the job.
+
 This example retains results in automation run history without sending a chat
 announcement. Configure the usual [delivery destination](/automation/cron-jobs/delivery)
 when results should be sent to a channel or conversation. Prefer isolated runs
@@ -131,11 +134,16 @@ persisted cursor. At renewal, OpenClaw reads the event definition again so a pro
 can add optional payload fields without requiring you to recreate the automation.
 Protocol maintenance does not invoke a model. Setting `cron.triggers.enabled` to
 `false` pauses event-run admission as well as the existing trigger surfaces,
-without discarding already accepted events. Subscription
-state survives Gateway restarts; the originating chat turn or app view does not
-own its lifetime. An unavailable source keeps retrying with backoff capped at
-five minutes while its automation remains enabled; pausing or removing the
-automation cancels that recovery work.
+without discarding already accepted events.
+
+Subscriptions outlive the chat turn or app view that created them. When the
+Gateway restarts, it renews active subscriptions using the saved cursor and
+callback URL so it can unsubscribe if you pause or remove the automation.
+If the renewal runs early, the Gateway keeps the current signing key and
+does not postpone the next scheduled rotation. A failed renewal keeps its
+retry deadline across restarts. An unavailable source retries with backoff
+capped at five minutes while its automation remains enabled. Pausing or
+removing the automation cancels that recovery work.
 
 Pausing, removing, or replacing a source prevents new event runs from the retired
 source generation. Late requests cannot reactivate it. Remote unsubscribe uses
@@ -203,7 +211,7 @@ changes the source never delivered and no longer retains.
 
 Pause or remove event automations before disabling the plugin. Before downgrading
 to a version that predates event schedules, remove those jobs using the current
-version and check the target release's [database compatibility](/reference/database-schemas/storage-changes#preflight-a-target-release)
+version and check the target release's [database compatibility](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#preflight-a-target-release)
 against a copied state database. Removing event jobs does not undo database
 schema upgrades. If the target release rejects the newer schema, restore a
 compatible pre-upgrade backup instead of opening the upgraded state with it.

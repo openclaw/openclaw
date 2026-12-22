@@ -291,8 +291,9 @@ export async function compactNativeCliSession(params: {
 
 function resolveCompactionFallbacksOverride(
   params: CompactEmbeddedAgentSessionParams,
+  seedCompaction: CompactionAppendPersistenceAsync | undefined,
 ): string[] | undefined {
-  if (params.modelSelectionLocked) {
+  if (seedCompaction || params.modelSelectionLocked) {
     return [];
   }
   return (
@@ -444,9 +445,10 @@ export async function compactEmbeddedAgentSessionDirect(
               provider: selected.provider,
               model: selected.modelId,
               requestedRouteResolution: "resolved",
-              fallbacksOverride: seedCompaction
-                ? []
-                : resolveCompactionFallbacksOverride({ ...requestedParams, config }),
+              fallbacksOverride: resolveCompactionFallbacksOverride(
+                { ...requestedParams, config },
+                seedCompaction,
+              ),
             });
             return [
               {
@@ -501,13 +503,11 @@ export async function compactEmbeddedAgentSessionDirect(
         seedCompaction,
       };
       const compactPrepared = async () => {
-        if (
-          seedCompaction ||
-          (
-            resolveCompactionFallbacksOverride(params) ??
-            resolveAgentModelFallbackValues(params.config?.agents?.defaults?.model)
-          ).length === 0
-        ) {
+        const fallbacksOverride = resolveCompactionFallbacksOverride(params, seedCompaction);
+        const fallbacks =
+          fallbacksOverride ??
+          resolveAgentModelFallbackValues(params.config?.agents?.defaults?.model);
+        if (fallbacks.length === 0) {
           return await compactEmbeddedAgentSessionDirectOnce(params);
         }
         const resolvedCompactionTarget = resolveEmbeddedCompactionTarget({
@@ -529,7 +529,6 @@ export async function compactEmbeddedAgentSessionDirect(
         const primaryAuthProviders = new Set(
           [primaryProvider, requestedPrimaryProvider].map(resolveAuthProvider),
         );
-        const fallbacksOverride = resolveCompactionFallbacksOverride(params);
         const fallbackAgentId = resolveSessionAgentIds({
           sessionKey: params.sandboxSessionKey ?? params.sessionKey,
           config: params.config,

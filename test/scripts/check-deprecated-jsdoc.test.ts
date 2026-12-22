@@ -38,12 +38,20 @@ it("reports declaration comments across source roots while ignoring tagged and s
     "packages/demo/index.ts",
     "export interface Config {\n  /** Legacy field */\n  old?: string;\n}\n",
   );
+  const batchFiles = Array.from(
+    { length: 35 },
+    (_, index) => `src/batch-${String(index).padStart(2, "0")}.ts`,
+  );
+  for (const file of batchFiles) {
+    write(file, "/** Public value. */\nexport const value = 1;\n");
+  }
   for (const file of ["src/ignored.test.ts", "src/ignored.generated.ts", "src/dist/ignored.ts"]) {
     write(file, "/** Legacy alias */\nexport const ignored = 1;\n");
   }
   const previousExitCode = process.exitCode;
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const parsedFiles: string[] = [];
+  const batchSizes: number[] = [];
   const createParser = nativeTypeScript.createNativeTypeScriptParser;
   const create = vi
     .spyOn(nativeTypeScript, "createNativeTypeScriptParser")
@@ -51,6 +59,7 @@ it("reports declaration comments across source roots while ignoring tagged and s
       const parser = createParser(options);
       const parse = parser.parseSourceFiles;
       parser.parseSourceFiles = (sources) => {
+        batchSizes.push(sources.length);
         for (const source of sources) {
           parsedFiles.push(path.relative(fixture.root, source.fileName).split(path.sep).join("/"));
         }
@@ -60,13 +69,17 @@ it("reports declaration comments across source roots while ignoring tagged and s
     });
   try {
     await import("../../scripts/check-deprecated-jsdoc.mts");
-    expect(parsedFiles.toSorted((left, right) => left.localeCompare(right))).toEqual([
-      "extensions/demo/index.ts",
-      "packages/demo/index.ts",
-      "src/a.ts",
-      "src/plain.ts",
-      "src/view.tsx",
-    ]);
+    expect(parsedFiles.toSorted((left, right) => left.localeCompare(right))).toEqual(
+      [
+        "extensions/demo/index.ts",
+        "packages/demo/index.ts",
+        "src/a.ts",
+        "src/plain.ts",
+        "src/view.tsx",
+        ...batchFiles,
+      ].toSorted((left, right) => left.localeCompare(right)),
+    );
+    expect(Math.max(...batchSizes)).toBeLessThanOrEqual(32);
     const lines = error.mock.calls.map(([line]) => String(line));
     expect(lines[0]).toBe("Deprecated JSDoc guard failed:");
     expect(lines.slice(1, -1).toSorted((left, right) => left.localeCompare(right))).toEqual([
@@ -79,6 +92,7 @@ it("reports declaration comments across source roots while ignoring tagged and s
     expect(lines.at(-1)).toBe(
       "Add an @deprecated JSDoc tag or reword the comment if the symbol is not deprecated.",
     );
+    expect(lines.at(-2)).toBe("- packages/demo/index.ts:3 old");
     expect(process.exitCode).toBe(1);
   } finally {
     process.exitCode = previousExitCode;

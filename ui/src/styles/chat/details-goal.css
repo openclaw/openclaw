@@ -83,10 +83,10 @@
 .chat-details-goal .agent-chat__goal-command-actions {
   display: flex;
   gap: 2px;
-}
 
-.chat-details-goal .agent-chat__goal-command-actions:empty {
-  display: none;
+  &:empty {
+    display: none;
+  }
 }
 
 .chat-details-goal .agent-chat__goal-action,

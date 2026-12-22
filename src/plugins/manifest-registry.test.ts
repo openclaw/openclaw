@@ -23,6 +23,13 @@ vi.mock("./provider-manifest-defaults.generated.js", async (importOriginal) => {
     model: "fixture-model",
     defaultThinkingLevel: "off",
   };
+  const discovery = {
+    ...profile,
+    profileId: "fixture/discovery",
+    model: "discovery-model",
+    providerCatalogEntry: "./provider-discovery.ts",
+    packagedProviderCatalogEntry: "./dist/provider-discovery.js",
+  };
   return {
     ...actual,
     PROVIDER_MANIFEST_MODEL_DEFAULTS: [
@@ -30,6 +37,8 @@ vi.mock("./provider-manifest-defaults.generated.js", async (importOriginal) => {
       profile,
       { ...profile, pluginId: "particle/child" },
       { ...profile, provider: "extra" },
+      discovery,
+      { ...discovery, provider: "extra" },
     ],
   };
 });
@@ -565,6 +574,7 @@ describe("loadPluginManifestRegistry", () => {
     expect(registry.plugins.map(resolvePluginManifestInstallOwner)).toEqual(["diffs", "diffs"]);
   });
 
+  const packagedEntry = "./dist/provider-discovery.js";
   it.each([
     ["global", "npm", "trusted-official", true],
     ["config", "clawhub", "trusted-official", true],
@@ -574,25 +584,50 @@ describe("loadPluginManifestRegistry", () => {
     ["global", "child", "trusted-official", false],
     ["global", "different-manifest", "trusted-official", false],
     ["global", "cli-only", "trusted-official", false],
+    ["global", "npm", "trusted-official", true, packagedEntry],
+    ["config", "npm", "trusted-official", true, packagedEntry],
+    ["global", "clawhub", "trusted-official", true, packagedEntry],
+    ["config", "clawhub", "trusted-official", true, packagedEntry],
+    ["global", "missing", "trusted-official", false, packagedEntry],
+    ["config", "directory", "trusted-official", false, packagedEntry],
+    ["global", "npm", "trusted-official", false, "./provider-discovery.ts"],
+    ["config", "clawhub", "trusted-official", false, "./provider-discovery.js"],
+    ["global", "npm", "trusted-official", false, "dist/provider-discovery.js"],
+    ["global", "npm", "trusted-official", false, "./dist/provider-discovery.cjs"],
+    ["global", "unrecorded", "record-missing", false, packagedEntry],
+    ["config", "stale-path", "install-path-mismatch", false, packagedEntry],
+    ["global", "community", "provenance-invalid", false, packagedEntry],
   ] as const)(
-    "attributes installed manifest defaults only to the official provider (%s, %s)",
-    (origin, variant, reason, admitted) => {
+    "attributes installed manifest defaults only to the official provider (%s, %s, case %#)",
+    (origin, variant, reason, admitted, providerCatalogEntry?: string) => {
       const packageName = "@openclaw/particle-provider";
       const id = variant === "child" ? "particle/child" : "particle";
-      const models = [{ id: "fixture-model", compat: { defaultThinkingLevel: "off" } }];
+      const modelId = providerCatalogEntry ? "discovery-model" : "fixture-model";
+      const models = [{ id: modelId, compat: { defaultThinkingLevel: "off" } }];
+      const rows = [
+        ...models,
+        { id: `${modelId}-preview`, compat: { defaultThinkingLevel: "off" } },
+      ];
       const dir = makePluginDir(variant === "different-manifest" ? "other" : id, {
         providers: variant === "cli-only" ? ["extra"] : ["particle", "extra"],
         cliBackends: variant === "cli-only" ? ["particle"] : [],
-        modelCatalog: { providers: { particle: { models }, extra: { models } } },
+        providerCatalogEntry,
+        modelCatalog: { providers: { particle: { models: rows }, extra: { models: rows } } },
       });
+      if (providerCatalogEntry && variant === "directory") {
+        mkdirSafe(path.join(dir, providerCatalogEntry));
+      } else if (providerCatalogEntry && variant !== "missing") {
+        writeTextFile(dir, providerCatalogEntry, "export default {};");
+      }
       const candidate = createPluginCandidate(id, dir, origin, { packageName });
       candidate.effectivePluginId = id;
       recordPluginCandidateInstallOwner(candidate, "particle", variant === "ambiguous");
       const record: PluginInstallRecord =
-        variant === "clawhub"
+        variant === "clawhub" || variant === "community"
           ? officialInstallRecord("clawhub", dir, {
               spec: `clawhub:${packageName}`,
               clawhubPackage: packageName,
+              clawhubChannel: variant === "community" ? "community" : "official",
             })
           : {
               source: "npm",
@@ -608,6 +643,9 @@ describe("loadPluginManifestRegistry", () => {
       const compat = catalog?.particle?.models[0]?.compat;
       expect(compat?.defaultThinkingLevel).toBe("off");
       expect(hasProfileDefaultOrigin(compat)).toBe(admitted);
+      const sibling = catalog?.particle?.models[1]?.compat;
+      expect(sibling?.defaultThinkingLevel).toBe("off");
+      expect(hasProfileDefaultOrigin(sibling)).toBe(false);
       const extra = catalog?.extra?.models[0]?.compat;
       expect(extra?.defaultThinkingLevel).toBe("off");
       expect(hasProfileDefaultOrigin(extra)).toBe(false);

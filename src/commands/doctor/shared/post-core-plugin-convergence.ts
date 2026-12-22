@@ -1,9 +1,11 @@
 import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
+import { readConfigFileSnapshotForWrite } from "../../../config/config.js";
 import { applyPluginAutoEnable } from "../../../config/plugin-auto-enable.js";
 import { ensurePluginAllowlisted } from "../../../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
 import { resolveEffectivePluginActivationState } from "../../../plugins/config-state.js";
@@ -13,7 +15,9 @@ import {
   resolveDefaultPluginNpmDir,
 } from "../../../plugins/install-paths.js";
 import { copyPluginInstallTransactionRequest } from "../../../plugins/install-transaction.js";
+import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../../plugins/installed-plugin-index-records.js";
 import { listManagedPluginNpmRootsForInstallRecords } from "../../../plugins/installed-plugin-npm-roots.js";
+import { artifactKey } from "../../../plugins/installs.js";
 import { resolvePluginManifestInstallOwner } from "../../../plugins/manifest-install-owner.js";
 import { loadPluginManifestRegistryCore } from "../../../plugins/manifest-registry.js";
 import {
@@ -33,6 +37,7 @@ import {
   type InstalledPluginIdRecovery,
 } from "./installed-plugin-id-recovery.js";
 import { repairMissingConfiguredPluginInstalls } from "./missing-configured-plugin-install.js";
+import { preparePluginUpdateConfigMigration } from "./plugin-update-config-migration.js";
 import { isPostCoreConvergencePass, resolvePostCoreConvergenceEnv } from "./update-phase.js";
 
 type PostCoreConvergenceWarning = {
@@ -110,6 +115,10 @@ async function runPostCorePluginConvergenceWithLease(
   const env = resolvePostCoreConvergenceEnv(params.env, params.compatibilityHostVersion);
   const repairVersionDrift = isPostCoreConvergencePass(params.env);
   params.beforePersistentEffect?.();
+  const recordsBeforeRepair =
+    params.configPersistence === "caller"
+      ? ((await readPersistedInstalledPluginIndexInstallRecordsAsync({ env })) ?? {})
+      : undefined;
   const staleManagedNpmBundledPluginRepair = maybeRepairStaleManagedNpmBundledPlugins({
     config: params.cfg,
     env,
@@ -214,10 +223,54 @@ async function runPostCorePluginConvergenceWithLease(
   notices.push(
     ...recovered.notices.map((message) => convergenceNotice(message, [REPAIR_GUIDANCE])),
   );
+  let config = recovered.config;
+  const updatedPluginIds = recordsBeforeRepair
+    ? Object.keys(records).filter(
+        (id) => artifactKey(records[id]) !== artifactKey(recordsBeforeRepair[id]),
+      )
+    : [];
+  if (updatedPluginIds.length > 0) {
+    try {
+      const { snapshot } = await readConfigFileSnapshotForWrite({
+        skipPluginValidation: true,
+        observe: false,
+      });
+      await using migration = await preparePluginUpdateConfigMigration({
+        config: recovered.config,
+        snapshot,
+        installRecords: records,
+        installOwners: updatedPluginIds,
+        assertCurrent: () => beforePersistentEffect?.(),
+        keepMigratedOnWarning: true,
+      });
+      config = migration.config;
+      if (migration.skippedForDiscovery) {
+        const { code, message } = migration.skippedForDiscovery;
+        notices.push({ reason: code ?? message, message, guidance: [] });
+      }
+      // A plugin whose migration fails keeps its settings; the others still migrate.
+      for (const message of migration.warnings) {
+        const pluginId = updatedPluginIds.find((id) => message.startsWith(`Plugin "${id}" `));
+        warnings.push({
+          ...convergenceNotice(message, []),
+          kind: "load",
+          ...(pluginId ? { pluginId } : {}),
+        });
+      }
+    } catch (error) {
+      beforePersistentEffect?.();
+      for (const pluginId of updatedPluginIds) {
+        const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}. Run \`openclaw doctor --fix\` to retry. If it fails again, run \`openclaw config validate\` and correct the settings it lists before the next Gateway restart.`;
+        warnings.push({ ...convergenceNotice(message, []), kind: "load", pluginId });
+      }
+    }
+  }
   // A new install whose required settings are absent stays off, as with
   // `openclaw plugins install`; otherwise the next start refuses the saved config.
-  let config = recovered.config;
   const configChanges = [...recovered.changes];
+  if (config !== recovered.config) {
+    configChanges.push("Updated plugin settings for the new plugin versions.");
+  }
   const newPluginIds = (repair.repairedPluginIds ?? []).filter(
     (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
   );

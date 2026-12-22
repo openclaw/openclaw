@@ -9,6 +9,7 @@ import {
   resolveEffectiveAgentDir,
 } from "../agents/agent-scope-config.js";
 import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
+import { resolveSandboxBackendId } from "../agents/sandbox/config-contract.js";
 import {
   isLocalSandboxWorkspaceBackend,
   resolveSandboxConfigForAgent,
@@ -616,7 +617,7 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
     networkSource: string;
   }> = [];
   const defaultSandbox = cfg.agents?.defaults?.sandbox;
-  const defaultBackend = defaultSandbox?.backend?.trim() || "docker";
+  const defaultBackend = resolveSandboxBackendId({ globalBackend: defaultSandbox?.backend });
   const defaultDocker = defaultSandbox?.docker;
   if (defaultDocker && typeof defaultDocker === "object") {
     configs.push({
@@ -632,7 +633,10 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       continue;
     }
     const agentDocker = entry.sandbox?.docker;
-    const backend = entry.sandbox?.backend?.trim() || defaultBackend;
+    const backend = resolveSandboxBackendId({
+      agentBackend: entry.sandbox?.backend,
+      globalBackend: defaultSandbox?.backend,
+    });
     if (agentDocker || (backend === "podman" && backend !== defaultBackend)) {
       const resolved =
         backend === "podman" ? resolveSandboxConfigForAgent(cfg, entry.id) : undefined;

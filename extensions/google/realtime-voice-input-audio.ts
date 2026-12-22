@@ -19,24 +19,32 @@ export class GoogleLiveInputAudio {
 
   constructor(private readonly format: RealtimeVoiceAudioFormat) {}
 
-  send(session: Session, audio: Buffer): void {
+  convert(audio: Buffer): Buffer {
     if (this.format.encoding === "g711_ulaw") {
-      sendGoogleInputPcm(session, convertMulaw8kToPcm16k(audio));
-      return;
+      return convertMulaw8kToPcm16k(audio);
     }
     this.resampler ??= createStreamingPcmResampler(
       this.format.sampleRateHz,
       GOOGLE_REALTIME_INPUT_SAMPLE_RATE,
     );
-    const pcm = this.resampler.process(audio);
+    return this.resampler.process(audio);
+  }
+
+  send(session: Session, audio: Buffer): void {
+    const pcm = this.convert(audio);
     if (pcm.length > 0) {
       sendGoogleInputPcm(session, pcm);
     }
   }
 
-  flush(session: Session): void {
+  finish(): Buffer | undefined {
     const tail = this.resampler?.flush();
     this.reset();
+    return tail;
+  }
+
+  flush(session: Session): void {
+    const tail = this.finish();
     if (tail?.length) {
       sendGoogleInputPcm(session, tail);
     }

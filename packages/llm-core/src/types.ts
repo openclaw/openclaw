@@ -181,7 +181,10 @@ export interface ToolCall {
   partialJson?: string;
   argumentsSignature?: { value: string; raw: string };
   thoughtSignature?: string;
+  thoughtSignatureFormat?: "google" | "provider_specific_fields" | "tool_call" | "function";
   executionMode?: "sequential" | "parallel";
+  /** Display-only link to the enclosing call, such as a Code Mode script; never sent to providers. */
+  parentToolCallId?: string;
 }
 
 export interface Usage {
@@ -190,6 +193,8 @@ export interface Usage {
   cacheRead: number;
   cacheWrite: number;
   cacheTelemetry?: { state: "available" | "unavailable" };
+  /** Input and writes without a read measurement in a mixed set of calls. */
+  cacheUnmeasuredInput?: number;
   cacheWrite1h?: number;
   cacheWrite5m?: number;
   usageReport?: { state: "available" | "unavailable" };
@@ -227,6 +232,7 @@ export const PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE = "PROVIDER_FAILURE_WITH_OU
 export const REPETITIVE_OUTPUT_ERROR_CODE = "openclaw_repetitive_output";
 export const DEGENERATE_OUTPUT_ERROR_CODE = "degenerate_output";
 export const MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "malformed_tool_call_arguments";
+export const OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "oversized_tool_call_arguments";
 
 export const DEFAULT_MISSING_TOOL_RESULT_TEXT =
   "Tool call interrupted before a result was recorded; its outcome is unknown. Retry only if the operation is read-only or safe to repeat. If it may have had side effects, verify the current state first instead of repeating it.";
@@ -240,13 +246,14 @@ export interface UserMessage {
     retained?: boolean;
   };
   /**
-   * @deprecated Shipped through v2026.9.7. Use `runtimeContext`; remove after
-   * the minimum supported plugin API no longer includes that release.
+   * @deprecated Use `runtimeContext` for text. Workers through v2026.9.35 still
+   * need this marker. Remove only after the minimum supported plugin API
+   * no longer includes v2026.9.7.
    */
   runtimeContextCarrier?: boolean;
   /**
-   * @deprecated Shipped through v2026.9.7. Use `runtimeContext.retained`;
-   * remove with `runtimeContextCarrier`.
+   * @deprecated Use `runtimeContext.retained`. Keep this flag for legacy
+   * readers and remove it with `runtimeContextCarrier`.
    */
   runtimeContextCarrierRetained?: boolean;
   operatorMessage?: { turnScoped: boolean };
@@ -488,6 +495,8 @@ export interface AssistantMessageEventStreamLike extends AsyncIterable<Assistant
 }
 
 export interface OpenAICompletionsCompat {
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   supportsStore?: boolean;
   supportsDeveloperRole?: boolean;
   supportsReasoningEffort?: boolean;
@@ -536,6 +545,9 @@ export interface OpenAIResponsesCompat {
 }
 
 export interface AnthropicMessagesCompat {
+  supportsTemperature?: boolean;
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   supportsEagerToolInputStreaming?: boolean;
   supportsLongCacheRetention?: boolean;
   sendSessionAffinityHeaders?: boolean;

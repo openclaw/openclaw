@@ -37,6 +37,7 @@ export function createChatPageNavigationContext() {
     placementStartup: { get: vi.fn(() => null), subscribe: () => () => undefined },
     agents: { state: { agentsList: { defaultId: "main", mainKey: "main" } } },
     gateway: {
+      connection: { gatewayUrl: "ws://localhost:18789" },
       snapshot: { hello: null },
       setSessionKey: vi.fn(),
       subscribe: () => () => undefined,

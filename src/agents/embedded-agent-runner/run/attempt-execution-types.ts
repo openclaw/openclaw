@@ -61,7 +61,8 @@ export type EmbeddedAttemptExecutionPhaseInput = {
     | "sandboxRuntime"
     | "sandboxSessionKey"
     | "sessionAgentId"
-  >;
+  > &
+    Partial<Pick<EmbeddedAttemptSetup, "recordPrepWait">>;
   diagnostics: {
     diagnosticTrace: DiagnosticTraceContext;
     runTrace: DiagnosticTraceContext;

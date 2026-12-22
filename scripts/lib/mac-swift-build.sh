@@ -27,6 +27,27 @@ helper_bin_for_arch() {
   echo "$(helper_products_for_arch "$1")/$MLX_TTS_HELPER_PRODUCT"
 }
 
+resolve_mlx_tts_dependencies() {
+  local arch="$1" attempt status log="$SWIFT_WORK_ROOT/mlx-resolve.log"
+  for attempt in 1 2; do
+    status=0
+    swift package --package-path "$MLX_TTS_HELPER_ROOT" \
+      --scratch-path "$(helper_build_path_for_arch "$arch")" resolve --force-resolved-versions \
+      > "$log" 2>&1 || status=$?
+    cat "$log" >&2
+    if ! cmp -s "$SWIFT_WORK_ROOT/mlx-lock" "$MLX_TTS_HELPER_ROOT/Package.resolved"; then
+      echo "ERROR: MLX package resolution changed Package.resolved" >&2
+      return 1
+    fi
+    if [[ "$status" -eq 0 || "$status" -ge 128 || "$attempt" -eq 2 ]] ||
+      ! grep -Eq "Failed to clone '.*' a second time, aborting" "$log"; then
+      return "$status"
+    fi
+    echo "Retrying MLX submodule checkout once [$arch]" >&2
+    sleep 2
+  done
+}
+
 build_mlx_tts_helper() {
   local arch="$1"
   shift
@@ -563,6 +584,7 @@ build_swift_architecture() {
     echo "🔨 Building $MLX_TTS_HELPER_PRODUCT ($BUILD_CONFIG) [$arch]"
     local helper_lock="$MLX_TTS_HELPER_ROOT/Package.resolved"
     cp "$helper_lock" "$SWIFT_WORK_ROOT/mlx-lock"
+    resolve_mlx_tts_dependencies "$arch"
     build_mlx_tts_helper "$arch"
     build_mlx_tts_helper "$arch" --show-bin-path > "$SWIFT_WORK_ROOT/helper-products"
     cmp "$SWIFT_WORK_ROOT/mlx-lock" "$helper_lock" || {

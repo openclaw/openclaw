@@ -4,6 +4,7 @@ import { createOpenClawCodingTools } from "../agents/agent-tools.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import type { SandboxToolPolicy } from "../agents/sandbox/types.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../agents/test-helpers/tool-construction-plan.js";
 import { withPersonalToolTurn } from "../auto-reply/reply/personal-tool-turn.test-support.js";
 import {
   appendTranscriptMessage,
@@ -224,13 +225,7 @@ describe("guest session rename through the agent catalog", () => {
               const workspaceDir = cfg.agents!.entries!.main!.workspace!;
               const nativeOptions = {
                 ...options,
-                toolConstructionPlan: {
-                  includeBaseCodingTools: false,
-                  includeShellTools: false,
-                  includeChannelTools: false,
-                  includeOpenClawTools: true,
-                  includePluginTools: false,
-                },
+                toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                 sandbox: {
                   enabled: true,
                   required: true as const,

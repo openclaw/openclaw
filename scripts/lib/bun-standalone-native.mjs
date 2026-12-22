@@ -12,7 +12,7 @@ const TABLE_MARKER = "__OPENCLAW_STANDALONE_NATIVE_TABLE__";
 const NATIVE_LIBRARY = /\.(?:dylib|dll|so(?:\.\d+)*)$/;
 const NATIVE_ADDON = /\.node$/;
 const RESOURCE = /\.wasm$/;
-const COPILOT_RUNTIME_PACKAGE = /^@github\/copilot-sdk-(?:darwin|linux|linuxmusl|win32)-/;
+const COPILOT_RUNTIME_PACKAGE = /^@microsoft\/copilot-sdk-(?:darwin|linux|linuxmusl|win32)-/;
 const LICENSE = /^(?:licen[cs]e|copying|notice)(?:[.-].*)?$/i;
 const slash = (filename) => filename.split(path.sep).join("/");
 

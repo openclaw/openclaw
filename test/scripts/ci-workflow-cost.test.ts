@@ -35,6 +35,7 @@ describe("Darwin tooling event scope", () => {
     [["test/scripts/pr-ci-sweeper.test.ts"], false],
     [["test/scripts/pr-ci-sweeper.test-support.ts"], false],
     [["test/scripts/pr-future.test.ts"], false],
+    [["test/scripts/pr-wrappers.test.ts"], false],
     ...["test/helpers", "test/vitest", "src/test-utils"].flatMap<[string[], boolean]>(
       (directory) => [
         [[`${directory}/example.test.ts`], false],
@@ -42,11 +43,13 @@ describe("Darwin tooling event scope", () => {
         [[`${directory}/example.ts`], true],
         [[`${directory}/future/nested.ts`], true],
         [[`${directory}/example.test.ts`, `${directory}/other.ts`], true],
-        [[`${directory}/example.test.ts`, "test/scripts/pr-wrappers.test.ts"], true],
+        [[`${directory}/example.test.ts`, "test/scripts/pr-wrapper-workflow.test.ts"], true],
       ],
     ),
     [["test/scripts/pr-dependency-cache.test.ts"], true],
-    [["test/scripts/pr-wrappers.test.ts"], true],
+    [["test/scripts/pr-wrapper-workflow.test.ts"], true],
+    [["test/scripts/pr-wrapper-anchor.test.ts"], true],
+    [["test/scripts/pr-wrapper-dependencies.test.ts"], true],
     [["test/scripts/pr-materialized-anchor.test.ts"], true],
     [["test/scripts/pr-operation-lock.test.ts"], true],
     [["test/scripts/pr-git-invocation.test.ts"], true],
@@ -60,7 +63,7 @@ describe("Darwin tooling event scope", () => {
     [["test/scripts/pr-main-refresh.test-support.ts"], true],
     [["test/scripts/pr-darwin-process-identity.test.py"], true],
     [["test/scripts/pr-future-input.json"], true],
-    [["test/scripts/pr-future.test.ts", "test/scripts/pr-wrappers.test.ts"], true],
+    [["test/scripts/pr-future.test.ts", "test/scripts/pr-wrapper-workflow.test.ts"], true],
     [["test/scripts/pr-future.test.ts", "scripts/pr-lib/materialized-anchor.mjs"], true],
     [["test/scripts/pr-future.test.ts", "test/scripts/pr-ci-sweeper.test-support.ts"], false],
     [["scripts/lib/ci-test-timings.mts"], true],
@@ -80,6 +83,15 @@ describe("Darwin tooling event scope", () => {
       step.run?.startsWith("node scripts/run-vitest.mjs "),
     );
     expect(steps).toHaveLength(1);
+    expect(workflow.jobs.darwin.env.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
+    expect(steps[0].run.split(/\s+/u)).toEqual(
+      expect.arrayContaining([
+        "test/scripts/pr-wrapper-workflow.test.ts",
+        "test/scripts/pr-wrapper-anchor.test.ts",
+        "test/scripts/pr-wrapper-dependencies.test.ts",
+        "--maxWorkers=2",
+      ]),
+    );
     expect(steps[0].run.split(/\s+/u)).toContain("test/scripts/package-mac-dist.test.ts");
     expect(steps[0].if).toBeUndefined();
   });

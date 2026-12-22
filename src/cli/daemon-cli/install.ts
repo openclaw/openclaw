@@ -14,6 +14,7 @@ import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
 import {
   installDurableServiceCli,
   isDisposableEntrypoint,
@@ -220,6 +221,16 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     env: process.env,
     existingServiceEnv,
   });
+  const containerBlock = existingManagedCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "gateway",
+        wrapperPath: opts.wrapper ?? installEnv[OPENCLAW_WRAPPER_ENV_KEY],
+      });
+  if (containerBlock) {
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
+    return;
+  }
   const readForInstall = async <T extends object>(
     read: () => Promise<T>,
     snapshotOf?: (value: T) => ConfigFileSnapshot,
@@ -681,6 +692,20 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         definitionTransaction,
       });
     };
+  if (
+    !opts.runtime &&
+    !opts.runtimePath &&
+    !opts.expectedRuntimePin &&
+    !opts.restoreServiceCli &&
+    !wrapperPath &&
+    !isUpdateOwnedGatewayServiceCommand() &&
+    !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+  ) {
+    const { tryAdoptManagedGatewayPackage } = await import("./lifecycle.js");
+    if ((await tryAdoptManagedGatewayPackage(service, "start", json)) === false) {
+      return;
+    }
+  }
   const successMessage = opts.stageOnly
     ? "Gateway service files refreshed without starting the service."
     : `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;

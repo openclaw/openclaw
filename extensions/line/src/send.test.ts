@@ -322,8 +322,13 @@ describe("LINE send helpers", () => {
     expect(result).toMatchObject({
       chatId: "U123",
       messageId: "push-first",
-      receipt: { platformMessageIds: ["push-first", "push-second"], threadId: "U123" },
+      receipt: { platformMessageIds: ["push-first", "push-second"] },
     });
+    expect(result.receipt).not.toHaveProperty("threadId");
+    for (const part of result.receipt.parts) {
+      expect(part).not.toHaveProperty("threadId");
+      expect(part.raw).toMatchObject({ chatId: "U123", conversationId: "U123" });
+    }
     expect(
       result.receipt?.parts.map(({ kind, platformMessageId }) => [kind, platformMessageId]),
     ).toEqual([
@@ -349,14 +354,14 @@ describe("LINE send helpers", () => {
       );
       expect(caught.deliveryResult).toMatchObject({ messageIds, visibleReplySent: true });
       if (operation === "push") {
+        expect(caught.deliveryResult.receipt).not.toHaveProperty("threadId");
         expect(caught.deliveryResult.receipt).toMatchObject({
           primaryPlatformMessageId: messageIds[0],
           platformMessageIds: messageIds,
-          threadId: "U123",
           parts: messageIds.map((platformMessageId) => ({
             platformMessageId,
             kind: "text",
-            raw: { chatId: "U123", meta: { messageCount: 1 } },
+            raw: { chatId: "U123", conversationId: "U123", meta: { messageCount: 1 } },
           })),
         });
       } else {

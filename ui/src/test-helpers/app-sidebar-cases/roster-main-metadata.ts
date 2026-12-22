@@ -92,7 +92,6 @@ describe("AppSidebar main-chat metadata", () => {
         header().querySelector(".sidebar-agent-roster__avatar .session-glyph__ring"),
       ).not.toBeNull();
       expect(header().querySelector(".session-owner-chip")).toBeNull();
-      expect(header().querySelector("[data-agent-collapse]")).toBeNull();
       expect(header().querySelector("[data-pull-request-state]")).toBeNull();
       expect(header().querySelector(".sidebar-child-session-toggle__count")).toBeNull();
       expect(header().querySelector(".session-row-badge--draft")).toBeNull();

@@ -191,7 +191,11 @@ async function migrate(bulk: FixtureStep | undefined, baseline: number, schemaSq
         try {
           return await scope.run(() =>
             observer.observe(() =>
-              migrateOpenClawAgentDatabaseForMaintenance({ ...options, pathname }, maintenance),
+              // Doctor requests the check; automatic migrations no longer scan.
+              migrateOpenClawAgentDatabaseForMaintenance(
+                { ...options, pathname, integrityCheck: "quick" },
+                maintenance,
+              ),
             ),
           );
         } finally {

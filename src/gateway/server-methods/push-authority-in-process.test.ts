@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { registerWebPushSubscription } from "../../infra/push-web.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -9,6 +9,7 @@ import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import { dispatchGatewayMethodInProcessRaw } from "../server-plugin-in-process-dispatch.js";
@@ -26,7 +27,6 @@ vi.mock("../../infra/push-apns.js", () => ({
 }));
 vi.mock("../../infra/push-web.js", () => ({
   WebPushSubscriptionBindingError: class extends Error {},
-  broadcastWebPush: vi.fn(),
   clearBoundWebPushSubscription: vi.fn(),
   withBoundWebPushSubscriptionByEndpoint: vi.fn(),
   registerWebPushSubscription: vi.fn(),
@@ -58,8 +58,7 @@ describe("Web Push opaque in-process authority", () => {
     "retains the full opaque commit guard at the worker grant for %s",
     async (scenario) => {
       const profileId = ensureProfileForEmail("push-owner@example.test").id;
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const persisted = vi.fn();
       const resolverCommitChecks = vi.fn();
       const callerCommitChecks = vi.fn();
@@ -69,8 +68,7 @@ describe("Web Push opaque in-process authority", () => {
       vi.mocked(registerWebPushSubscription).mockImplementation(async (params) => {
         const guard = expectDefined(params.guard, "retained Web Push mutation guard");
         observedFamily = guard.family;
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         inWorkerGrant = true;
         try {
           if (guard.family === "worker") {
@@ -158,7 +156,7 @@ describe("Web Push opaque in-process authority", () => {
       );
       try {
         await Promise.race([
-          entered.promise,
+          gate.entered,
           request.then(() => {
             throw new Error("in-process dispatch returned before storage admission");
           }),
@@ -174,7 +172,7 @@ describe("Web Push opaque in-process authority", () => {
           getClientConnIds.mockReturnValue(new Set());
         }
       } finally {
-        release.resolve();
+        gate.release();
         try {
           await request;
         } finally {
@@ -187,10 +185,7 @@ describe("Web Push opaque in-process authority", () => {
         expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
       } else {
         expect(persisted).toHaveBeenCalledOnce();
-        expect(result).toMatchObject({
-          ok: true,
-          payload: { subscriptionId: "in-process-subscription" },
-        });
+        expectRpcSuccess(result, { subscriptionId: "in-process-subscription" });
       }
       expect(observedFamily).toBe("worker");
       expect(resolverCommitChecks).toHaveBeenCalled();

@@ -1,5 +1,4 @@
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { DEEPINFRA_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export interface DeepInfraSurfaceModel {
@@ -26,7 +25,6 @@ export interface DeepInfraSurfaceModel {
 export const DEEPINFRA_BASE_URL = manifest.modelCatalog.providers.deepinfra.baseUrl;
 
 export const DEFAULT_DEEPINFRA_IMAGE_SIZE = "1024x1024";
-export const DEFAULT_DEEPINFRA_TTS_VOICE = DEEPINFRA_SPEECH_DEFAULTS.voice;
 export const DEEPINFRA_VIDEO_ASPECT_RATIOS = ["16:9", "4:3", "1:1", "3:4", "9:16"] as const;
 export const DEEPINFRA_VIDEO_DURATIONS = [5, 8] as const;
 

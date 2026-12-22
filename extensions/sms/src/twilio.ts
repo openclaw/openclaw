@@ -141,11 +141,9 @@ function parseTwilioInboundFrom(raw: string): string | null {
   if (kind && kind !== "rcs") {
     return null;
   }
-  const phoneNumber = normalizeSmsPhoneNumber(channelAddress?.[2] ?? trimmed);
-  if (!looksLikeSmsPhoneNumber(phoneNumber)) {
-    return null;
-  }
-  return phoneNumber;
+  const sender = normalizeSmsPhoneNumber(channelAddress?.[2] ?? trimmed);
+  // Alphanumeric sender IDs keep their own identity and go through sender access like any stranger.
+  return looksLikeSmsPhoneNumber(sender) || /\p{L}/u.test(sender) ? sender : null;
 }
 
 export function resolveTwilioInboundSender(form: Record<string, string>): string {

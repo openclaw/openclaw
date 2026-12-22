@@ -133,6 +133,7 @@ export type PluginLifecycleRuntimeApply = (params: {
   waitForDrain?: boolean;
   drainSignal?: AbortSignal;
   expectedSourceDigests?: Readonly<Record<string, string>>;
+  reloadGroups?: readonly (readonly string[])[];
   assertInvokerOwned?: () => void;
 }) => Promise<PluginRuntimeApplication>;
 

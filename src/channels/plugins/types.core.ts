@@ -149,6 +149,8 @@ export type ChannelLogSink = {
 export type ChannelGroupContext = {
   cfg: OpenClawConfig;
   groupId?: string | null;
+  /** Conversation the thread in `groupId` belongs to, when the channel reported one. */
+  groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -162,7 +164,7 @@ export type ChannelGroupContext = {
 
 export type ChannelDirectToolPolicyContext = Omit<
   ChannelGroupContext,
-  "groupId" | "groupChannel" | "groupSpace"
+  "groupId" | "groupParentId" | "groupChannel" | "groupSpace"
 > & {
   conversationId: string;
 };
@@ -529,6 +531,7 @@ export type ChannelMessagingAdapter = {
     accountId?: string | null;
     target: string;
     deliveryPurpose?: "heartbeat-owner";
+    requireExactSession?: boolean;
     currentSessionKey?: string;
     resolvedTarget?: {
       to: string;

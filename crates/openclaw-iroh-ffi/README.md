@@ -1,7 +1,7 @@
 # openclaw-iroh-ffi
 
 OpenClaw-owned Swift and Kotlin bindings for the iroh primitives used by
-`openclaw/tunnel/1`. This standalone Cargo workspace pins **iroh 1.7.0** and
+`openclaw/tunnel/1` and `openclaw/tunnel/2`. This standalone Cargo workspace pins **iroh 1.7.0** and
 **UniFFI 0.31.2**. It does not depend on or change the Node/N-API crate.
 No application is switched to this transport by this crate alone.
 
@@ -53,19 +53,25 @@ The only relay map entry is the supplied relay, with iroh's Minimal preset.
 All relay connections require protocol v3. Deploy iroh-relay 1.6.0 or newer
 with its public `relay_urls` configured before upgrading native clients.
 
-| Handle             | Operations                                                                                                                                                 |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Endpoint`         | `id()`, `boundSockets()`, async `connect(endpointId, alpn, relayUrl, directAddrs, cancel)`, async `accept()`, async `watchHomeRelay()`, async `shutdown()` |
-| `Connection`       | `remoteId()`, async `openBi(cancel)` / `acceptBi(cancel)`, `setMaxConcurrentBiStreams(count)`, `close(code, reason)`, async `closed()`                     |
-| `BiStream`         | `send: SendStream`, `recv: RecvStream`                                                                                                                     |
-| `SendStream`       | async `write(data)`, `finish()`, `reset(code)`                                                                                                             |
-| `RecvStream`       | async `read(max)`, `stop(code)`                                                                                                                            |
-| `HomeRelayWatcher` | async `next()`                                                                                                                                             |
-| `CancelToken`      | `CancelToken()` constructor, `cancel()` (idempotent; passed to `connect`, `openBi`, `acceptBi`)                                                            |
+| Handle             | Operations                                                                                                                                                     |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Endpoint`         | `id()`, `boundSockets()`, async `connect(endpointId, alpn, relayUrl, directAddrs, cancel)`, async `accept()`, async `watchHomeRelay()`, async `shutdown()`     |
+| `Connection`       | `remoteId()`, `tlsExporterBinding()`, async `openBi(cancel)` / `acceptBi(cancel)`, `setMaxConcurrentBiStreams(count)`, `close(code, reason)`, async `closed()` |
+| `BiStream`         | `send: SendStream`, `recv: RecvStream`                                                                                                                         |
+| `SendStream`       | async `write(data)`, `finish()`, `reset(code)`                                                                                                                 |
+| `RecvStream`       | async `read(max)`, `stop(code)`                                                                                                                                |
+| `HomeRelayWatcher` | async `next()`                                                                                                                                                 |
+| `CancelToken`      | `CancelToken()` constructor, `cancel()` (idempotent; passed to `connect`, `openBi`, `acceptBi`)                                                                |
 
 IDs are bare lowercase hex (without `iroh:`); direct addresses are numeric socket
-addresses, not hostnames. ALPN bytes are `openclaw/tunnel/1`. Stream bytes are Swift
-`Data` / Kotlin `ByteArray`; u32 values are `UInt32` / `UInt`.
+addresses, not hostnames. Stream bytes are Swift `Data` / Kotlin `ByteArray`; u32
+values are `UInt32` / `UInt`.
+
+`tlsExporterBinding()` returns the connection's 32-byte RFC 9266 channel binding
+only for negotiated ALPN `openclaw/tunnel/2`. Use it locally with `Endpoint.id()`
+and `Connection.remoteId()` for the [channel proof](../../packages/openclaw-id-protocol/docs/v2-proposal.md#browser-channel-proof-isolated-integration)
+before opening application streams. Never log, persist or send the binding. A
+failed proof or unavailable binding must not trigger a tunnel/1 fallback.
 
 `closed()` returns `CloseInfo { kind, code, reason }`. `CloseKind` distinguishes
 `Application`, `LocallyClosed`, `TimedOut`, `Reset`, and `Transport`.

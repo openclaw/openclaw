@@ -1,16 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import type {
   AgentCommandOpts,
   AgentCommandGatewayIngressOpts as IngressCommand,
 } from "../agents/command/types.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as preparedRuntime from "../agents/prepared-model-runtime.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as replyDelivery from "../agents/tools/sessions-send-tool.a2a.js";
@@ -317,15 +314,13 @@ it.for(["success", "failure", "cancelled"] as const)(
 it("rejects late self-followup delivery after the accepted session is replaced", async ({
   signal,
 }) => {
-  const entered = createDeferred();
-  const finish = createDeferred();
+  const gate = createEnteredGate();
   const delivery = vi.spyOn(replyDelivery, "runSessionsSendA2AFlow");
   try {
     await withFollowup(async ({ send, runId, waitForCompletion, invalidateAccepted }) => {
       agentCommandMock.mockImplementation(async (input) => {
         await persistApprovedInput(input);
-        entered.resolve();
-        await finish.promise;
+        await gate.hold();
         throw new Error("The accepted review failed after its requester changed.");
       });
       await expect(send()).resolves.toMatchObject({
@@ -338,20 +333,20 @@ it("rejects late self-followup delivery after the accepted session is replaced",
       });
       return async () => {
         try {
-          await withinTest(entered.promise, signal);
+          await withinTest(gate.entered, signal);
           await invalidateAccepted();
-          finish.resolve();
+          gate.release();
           await waitForCompletion(signal);
           expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
           expect(agentCommandMock).toHaveBeenCalledOnce();
           expect(delivery).not.toHaveBeenCalled();
         } finally {
-          finish.resolve();
+          gate.release();
         }
       };
     }, true);
   } finally {
-    finish.resolve();
+    gate.release();
     delivery.mockRestore();
   }
 });
@@ -415,38 +410,29 @@ it("retains an admitted followup through runtime preparation after access revoca
 }) => {
   await withFollowup(async ({ send, revoke, readInput, waitForCompletion }) => {
     agentCommandMock.mockImplementation(acceptGuestInput);
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const load = preparedRuntime.loadPublishedGatewayReplyDispatchRuntime;
     const held = vi
       .spyOn(preparedRuntime, "loadPublishedGatewayReplyDispatchRuntime")
       .mockImplementationOnce(async (params) => {
         const runtime = await load(params);
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return runtime;
       });
     const stage = vi.spyOn(pendingInputs, "stageSessionPendingInput");
     const sending = send();
     const settled = sending.catch(() => undefined);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          settled,
-          "Followup ended before real runtime preparation",
-        ),
-        signal,
-      );
+      await gate.waitForEntry(settled, "Followup ended before real runtime preparation", signal);
       revoke();
-      release.resolve();
+      gate.release();
       await expect(sending).resolves.toMatchObject({ details: { status: "accepted" } });
       await waitForCompletion(signal);
       expect(stage).toHaveBeenCalledOnce();
       expect(agentCommandMock).toHaveBeenCalledOnce();
       expect(JSON.stringify((await readInput()).transcript)).toContain(MESSAGE);
     } finally {
-      release.resolve();
+      gate.release();
       await settled;
       held.mockRestore();
       stage.mockRestore();

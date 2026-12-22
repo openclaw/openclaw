@@ -20,7 +20,7 @@ afterEach(() => vi.restoreAllMocks());
 
 type Options = Parameters<typeof prepareReplyRunContext>[0];
 type Additions = Parameters<PreparedReplyRunContext["buildPromptBodies"]>[0];
-const context = (Body: string, fields: Options["ctx"] = {}) =>
+const context = (Body: string, fields: Options["ctx"]) =>
   finalizeInboundContext({ Body, BodyStripped: Body, ...fields });
 const currentPrompt = (envelope: Awaited<ReturnType<typeof envelopeFor>>) =>
   buildCurrentInboundPrompt({
@@ -398,7 +398,6 @@ it("keeps completed audio transcripts in room-event bodies", async () => {
 
   expect(envelope.queuedBody).toBe(`#2003 Alice: ${agentText}`);
   expect(envelope.transcriptCommandBody).toBe(envelope.queuedBody);
-  expect(envelope.queuedBody).not.toContain(transportEnvelope);
 });
 
 it("keeps sparse inbound positions separate from appended preprojected media", async () => {

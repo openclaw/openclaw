@@ -3798,6 +3798,30 @@ extension ChatViewModelOutboxTests {
         #expect(await userTexts(vm) == ["confirmed during delete"])
     }
 
+    @Test(arguments: ["main", "other"])
+    @MainActor func `retired receipt leaves the replacement route healthy`(session: String) async {
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        guard case let .available(lease) = await transport.acquireOutboxRouteLease() else {
+            Issue.record("Expected a route for the receipt read")
+            return
+        }
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.historyGate = gate }
+        let receipt = Task {
+            await vm.refreshHistoriesAfterOutboxFlush(
+                targets: [.init(presentationSessionKey: session, deliverySessionKey: session, agentID: nil): ["first"]],
+                routeLease: lease)
+        }
+        await gate.waitUntilStarted()
+        await transport.state.update { $0.routeGeneration += 1 }
+        vm.applyTransportHealth(true)
+        await gate.release()
+        await receipt.value
+        #expect(vm.healthOK)
+    }
+
     @Test func `route replacement cannot retarget a claimed command`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }

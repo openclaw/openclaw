@@ -13,7 +13,7 @@ import {
 } from "./capability-consent.js";
 import { isUnavailableClawHubTarget } from "./clawhub-error-codes.js";
 import { buildClawHubPluginInstallRecordFields } from "./clawhub-install-records.js";
-import { installPluginFromClawHub } from "./clawhub.js";
+import type { installPluginFromClawHub } from "./clawhub.js";
 import {
   getExternalizedBundledPluginClawHubSpec,
   getExternalizedBundledPluginNpmSpec,
@@ -33,7 +33,7 @@ import {
   retainPluginInstallTransaction,
   withPluginInstallTransactions,
 } from "./install-transaction.js";
-import { installPluginFromNpmSpec } from "./install.js";
+import type { installPluginFromNpmSpec } from "./install.js";
 import { buildNpmResolutionInstallFields, recordPluginInstall } from "./installs.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
@@ -294,17 +294,24 @@ async function syncPluginsForUpdateChannelWithLease(
           | Awaited<ReturnType<typeof installPluginFromNpmSpec>>
           | Awaited<ReturnType<typeof installPluginFromClawHub>>;
         try {
-          result =
-            source === "clawhub"
-              ? await installPluginFromClawHub({ ...options, baseUrl: bridge.clawhubUrl, env })
-              : await installPluginFromNpmSpec({
-                  ...options,
-                  expectedIntegrity,
-                  trustedSourceLinkedOfficialInstall,
-                  npmMetadata: channelNpmSpecs?.npmResolution
-                    ? { spec: channelNpmSpecs.installSpec, metadata: channelNpmSpecs.npmResolution }
-                    : undefined,
-                });
+          if (source === "clawhub") {
+            const { installPluginFromClawHub } = await import("./clawhub.js");
+            result = await installPluginFromClawHub({
+              ...options,
+              baseUrl: bridge.clawhubUrl,
+              env,
+            });
+          } else {
+            const { installPluginFromNpmSpec } = await import("./install.js");
+            result = await installPluginFromNpmSpec({
+              ...options,
+              expectedIntegrity,
+              trustedSourceLinkedOfficialInstall,
+              npmMetadata: channelNpmSpecs?.npmResolution
+                ? { spec: channelNpmSpecs.installSpec, metadata: channelNpmSpecs.npmResolution }
+                : undefined,
+            });
+          }
           retainPluginInstallTransaction(params, result);
         } catch (error) {
           params.beforePersistentEffect?.();

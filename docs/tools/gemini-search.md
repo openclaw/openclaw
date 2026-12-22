@@ -173,7 +173,7 @@ supports grounding and is available to your key.
 
 The plan uses your configured search model when it is
 [supported by the plan](/providers/google-ai-ultra-plan#choose-a-model).
-Otherwise, it uses `gemini-4-hydrogen`, the existing plan default.
+Otherwise, plan searches use `gemini-4-hydrogen`.
 
 For API-key requests, Gemini 3 grounding is billed per search query, while Gemini
 2.5 grounding is billed per prompt. See

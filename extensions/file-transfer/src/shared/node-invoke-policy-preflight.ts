@@ -6,7 +6,11 @@ import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { bindFileTransferAudit } from "./audit-context.js";
 import { appendFileTransferAudit, type FileTransferAuditOp } from "./audit.js";
 import { DIR_FETCH_MAX_ENTRIES } from "./dir-fetch-limits.js";
-import { type GrantedAuthorization, promptVerb } from "./node-invoke-policy-approval.js";
+import {
+  type GrantedAuthorization,
+  promptPath,
+  promptVerb,
+} from "./node-invoke-policy-approval.js";
 import { readPathBinding, type PathBinding } from "./path-binding.js";
 import {
   evaluateFilePolicy,
@@ -342,7 +346,7 @@ export async function validateCanonicalAuthorization(input: {
     input.authorization.expectedCanonicalPath !== input.canonicalPath
   ) {
     const approval = await input.ctx.approvals?.request({
-      title: `${promptVerb(input.op)} target changed: ${input.requestedPath}`,
+      title: `${promptVerb(input.op)} target changed: ${promptPath(input.requestedPath, input.ctx.node?.platform)}`,
       description: `The node now resolves this path to:\n${input.canonicalPath}\n\nApprove this exact resolved target for ${input.ctx.nodeId}.`,
       severity: input.kind === "write" ? "warning" : "info",
       toolName: input.op,

@@ -13,6 +13,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import type { GoogleGenerateContentResponse } from "./generate-content-response.js";
+import { GOOGLE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   assertSupportedGoogleTtsModel,
   DEFAULT_GOOGLE_TTS_MODEL,
@@ -312,7 +313,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
 
 type GoogleTtsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
 >;
 
 async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Promise<Buffer> {
@@ -463,6 +464,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
               },
             },
         timeoutMs: params.timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         pinDns: false,
         allowPrivateNetwork,
@@ -620,26 +622,26 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
     },
     synthesize: async (req) => {
       const pcm = await synthesizeConfiguredGoogleTts(req);
-      if (req.target === "voice-note") {
+      const voiceCompatible = req.target === "voice-note";
+      // Only file playback follows the profile. Direct non-file synthesis keeps
+      // its container, and the telephony entry point below returns raw PCM.
+      const outputFormat =
+        req.target === "audio-file"
+          ? GOOGLE_SPEECH_DEFAULTS.outputFormat
+          : voiceCompatible
+            ? "opus"
+            : "wav";
+      let audioBuffer = wrapPcm16MonoToWav(pcm);
+      if (outputFormat === "opus") {
         const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
-        return {
-          audioBuffer: await transcodeAudioBufferToOpus({
-            audioBuffer: wrapPcm16MonoToWav(pcm),
-            inputExtension: "wav",
-            tempPrefix: "tts-google-",
-            timeoutMs: req.timeoutMs,
-          }),
-          outputFormat: "opus",
-          fileExtension: ".opus",
-          voiceCompatible: true,
-        };
+        audioBuffer = await transcodeAudioBufferToOpus({
+          audioBuffer,
+          inputExtension: "wav",
+          tempPrefix: "tts-google-",
+          timeoutMs: req.timeoutMs,
+        });
       }
-      return {
-        audioBuffer: wrapPcm16MonoToWav(pcm),
-        outputFormat: "wav",
-        fileExtension: ".wav",
-        voiceCompatible: false,
-      };
+      return { audioBuffer, outputFormat, fileExtension: `.${outputFormat}`, voiceCompatible };
     },
     synthesizeTelephony: async (req) => {
       const pcm = await synthesizeConfiguredGoogleTts(req);

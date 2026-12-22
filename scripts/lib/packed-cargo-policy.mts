@@ -18,10 +18,6 @@ const FORBIDDEN_PACKED_PATH_RULES = [
     kind: "generated docs artifact",
   },
   {
-    prefix: "docs/channels/qa-channel.md",
-    kind: "private QA channel docs",
-  },
-  {
     prefix: "dist/extensions/qa-channel/",
     kind: "private QA channel artifact",
   },

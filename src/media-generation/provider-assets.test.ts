@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LookupFn } from "../infra/net/ssrf.js";
 import { createHttp1ProxyAgent } from "../infra/net/undici-runtime.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { downloadGeneratedVideoAsset } from "./provider-assets.js";
 
 vi.mock("node:dns/promises", async (importOriginal) => {
@@ -16,11 +17,7 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 vi.mock("../infra/net/undici-runtime.js", { spy: true });
 
 describe("downloadGeneratedVideoAsset", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersMocksAndEnvs);
   const download = (overrides: Partial<Parameters<typeof downloadGeneratedVideoAsset>[0]>) =>
     downloadGeneratedVideoAsset({
       url: "http://93.184.216.34/video.mp4",

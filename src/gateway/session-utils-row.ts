@@ -29,6 +29,7 @@ import {
 } from "../config/sessions.js";
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
+import { projectPublicForkSource } from "../config/sessions/session-entry-projection.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildProjectedAgentRunIndex } from "../infra/agent-run-registry.js";
@@ -73,7 +74,6 @@ import {
   resolveEstimatedSessionCostUsd,
   prepareGatewaySessionBackgroundProcessScope,
   readStoreChildSessionLinks,
-  type SessionChildLink,
   resolveSessionChildController,
 } from "./session-utils-core.js";
 import {
@@ -87,6 +87,8 @@ import {
   buildSessionListRowMetadataContext,
   projectSessionRowChildLinks,
   resolveTranscriptUsageFallbacks,
+  reuseSessionRowChildLinks,
+  type ProjectedSessionRowChildLinks,
 } from "./session-utils-projection.js";
 import { parseGroupKey } from "./session-utils-store.js";
 import type { GatewaySessionRow, SessionListModelCatalog } from "./session-utils.types.js";
@@ -116,7 +118,7 @@ export function readSessionRowInputs(params: {
     GatewaySessionRow,
     "derivedTitle" | "lastMessagePreview" | "lastAssistantMessage"
   >;
-  childLinks?: readonly SessionChildLink[];
+  childLinks?: ProjectedSessionRowChildLinks;
   excludedChildKeys?: ReadonlySet<string>;
   rowContext?: SessionListRowContext;
   configuredAgentIds?: ReadonlySet<string>;
@@ -276,11 +278,13 @@ export function readSessionRowInputs(params: {
       includeSwarmSummary: params.rowContext !== undefined,
       childLinks:
         params.childLinks ??
-        readStoreChildSessionLinks({
-          store,
-          key,
-          subagentRunsByChildSessionKey: rowContext.subagentRunsByChildSessionKey,
-        }),
+        projectSessionRowChildLinks(
+          readStoreChildSessionLinks({
+            store,
+            key,
+            subagentRunsByChildSessionKey: rowContext.subagentRunsByChildSessionKey,
+          }),
+        ),
       usageByFallbackModel,
       freshSessionTotalTokens,
       estimatedCostUsd: lightweight
@@ -380,7 +384,7 @@ export function materializeSessionRow(
     ...definedSessionRowField("createdSurface", entry?.createdSurface),
     ...definedSessionRowFields(projectSessionRowProfiles(input)),
     ...definedSessionRowField("createdAt", entry?.createdAt),
-    ...definedSessionRowField("forkSource", entry?.forkSource),
+    ...definedSessionRowField("forkSource", projectPublicForkSource(entry?.forkSource)),
     ...definedSessionRowField("previousSessionId", entry?.previousSessionId),
     kind: resolveGatewaySessionKind(key, entry),
     ...definedSessionRowField("label", generatedPublicationLabel ? undefined : entry?.label),
@@ -422,6 +426,7 @@ export function materializeSessionRow(
     ...definedSessionRowField("archiveReason", entry?.archiveReason),
     pinned: pinnedAt !== undefined,
     sidebarRoot: entry?.sidebarRoot === true,
+    ...definedSessionRowField("sidebarParentKey", entry?.$sidebarParentKey),
     ...definedSessionRowField("pinnedAt", pinnedAt),
     ...definedSessionRowField("snoozedUntil", entry?.snoozedUntil),
     ...definedSessionRowField("snoozedAt", entry?.snoozedAt),
@@ -557,10 +562,10 @@ export function materializeSessionRow(
       estimatedCostUsd: input.estimatedCostUsd,
       subagentRunInputs: input.subagentRunInputs,
       childLinks:
-        input.childLinks === previous?.source.childLinks
-          ? previous?.source.childLinks
+        !input.childLinks || input.childLinks === previous?.source.childLinks
+          ? input.childLinks
           : freezeTrustedJsonSnapshot(
-              projectSessionRowChildLinks(input.childLinks, previous?.source.childLinks),
+              reuseSessionRowChildLinks(input.childLinks, previous?.source.childLinks),
             ),
     }),
   });

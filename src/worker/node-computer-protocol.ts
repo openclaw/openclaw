@@ -1,5 +1,5 @@
+import { isNodeWorkerComputerInput } from "../plugins/computer-use-validators.generated.js";
 import type { NodeWorkerComputerInput } from "./node-computer-schemas.js";
-import { isNodeWorkerComputerInput } from "./node-computer-validator.generated.js";
 
 export { NodeWorkerComputerCloseParamsSchema } from "./node-computer-schemas.js";
 export type { NodeWorkerComputerInput } from "./node-computer-schemas.js";

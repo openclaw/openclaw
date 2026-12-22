@@ -574,6 +574,7 @@ async function resolveTrustedToolsEffectiveContext(
     ...context,
     capabilityProfile: await prepareConversationCapabilityProfile({
       config: context.cfg,
+      workspaceDir,
       sessionKey: context.sessionKey,
       preparedSessionEntry: { sessionKey: canonicalKey, entry: loaded.entry },
       sandboxToolPolicy: await resolveSessionToolPreviewSandboxPolicy({
@@ -582,6 +583,7 @@ async function resolveTrustedToolsEffectiveContext(
         sessionKey: canonicalKey,
         sessionEntry: loaded.entry,
         context: params.context,
+        agentRuntime: context.agentRuntime,
       }),
       agentId: context.agentId,
       modelProvider: context.modelProvider,

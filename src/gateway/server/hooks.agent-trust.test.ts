@@ -111,12 +111,12 @@ function buildMinimalParams(overrides: { agentStartAdmissionTimeoutMs?: number }
   };
 }
 
-function buildAgentPayload(name: string, agentId?: string) {
+function buildAgentPayload(name: string) {
   return {
     message: "test message",
     name,
-    agentId,
-    effectiveAgentId: agentId ?? "main",
+    agentId: undefined,
+    effectiveAgentId: "main",
     idempotencyKey: undefined,
     wakeMode: "now" as const,
     sessionKey: "session-1",
@@ -164,12 +164,12 @@ type HookLogMeta = {
   summary?: string;
 };
 
-function logWarnMetaFor(prefix: string, predicate?: (meta: HookLogMeta) => boolean): HookLogMeta {
+function logWarnMetaFor(prefix: string, predicate: (meta: HookLogMeta) => boolean): HookLogMeta {
   const call = logHooksWarnMock.mock.calls.find(([actual, meta]) => {
     if (!actual.startsWith(prefix)) {
       return false;
     }
-    return predicate ? predicate(meta as HookLogMeta) : true;
+    return predicate(meta as HookLogMeta);
   });
   if (!call) {
     throw new Error(`missing warn log: ${prefix}`);

@@ -5,7 +5,6 @@ import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import {
   formatSqliteReadOnlyInspectionFailure,
   isSqliteCorruptionError,
-  sqliteErrorCode,
 } from "./sqlite-error-diagnostics.js";
 import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 import { isTerminalSqliteIntegrityError } from "./sqlite-integrity.js";
@@ -18,12 +17,11 @@ export function formatAgentDatabaseCorruptionRepairHint(
   if (formatSqliteReadOnlyInspectionFailure(error).includes("creating its private snapshot:")) {
     return undefined;
   }
-  const corrupt = collectNestedErrorCandidates(error).some(
-    (candidate) =>
-      isSqliteCorruptionError(candidate) ||
-      ["SQLITE_CORRUPT", "SQLITE_NOTADB"].includes(sqliteErrorCode(candidate) ?? "") ||
-      (candidate instanceof Error && isTerminalSqliteIntegrityError(candidate)),
-  );
+  const corrupt =
+    isSqliteCorruptionError(error) ||
+    collectNestedErrorCandidates(error).some(
+      (candidate) => candidate instanceof Error && isTerminalSqliteIntegrityError(candidate),
+    );
   if (!corrupt) {
     return undefined;
   }

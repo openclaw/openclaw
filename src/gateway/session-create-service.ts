@@ -18,6 +18,7 @@ import {
   createSessionEntryWithTranscript,
   type SessionEntryCreateWithTranscriptOptions,
 } from "../config/sessions/session-accessor.js";
+import { readSessionEntryCreationDatabaseIdentity } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { SessionEntryCreationNotCommittedError } from "../config/sessions/session-creation-operation.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
@@ -768,6 +769,27 @@ async function createGatewaySessionInScope(
         const catalogResolvedModel = params.catalogTarget
           ? resolveSessionModelRef(params.cfg, patched.entry, target.agentId)
           : undefined;
+        const projectWorkspace = (entry: InternalSessionEntry) =>
+          projectPreparedSessionWorkspace(existingEntry, {
+            entry,
+            setupDatabaseIdentity:
+              preparedLifecycle?.worktreeSetupSource && creationOperation
+                ? readSessionEntryCreationDatabaseIdentity(creationOperation, {
+                    agentId: target.agentId,
+                    sessionKey: target.canonicalKey,
+                  })
+                : undefined,
+            projectId,
+            pendingProjectGitUrl,
+            pendingWorktree,
+            spawnedCwd,
+            preparedLifecycle,
+          });
+        const pendingForkSetup =
+          params.fork &&
+          createdNewEntry &&
+          pendingWorktree &&
+          preparedLifecycle?.worktreeSetupSource;
         const initializedEntry: InternalSessionEntry = {
           ...patched.entry,
           ...inheritedWorkspace,
@@ -789,13 +811,7 @@ async function createGatewaySessionInScope(
             : {}),
           ...(createdNewEntry && inheritedSpawnOwner ? { owner: inheritedSpawnOwner } : {}),
           ...(visibility.value && createdNewEntry ? { visibility: visibility.value } : {}),
-          ...projectPreparedSessionWorkspace(existingEntry, {
-            projectId,
-            pendingProjectGitUrl,
-            pendingWorktree,
-            spawnedCwd,
-            preparedLifecycle,
-          }),
+          ...(pendingForkSetup ? {} : projectWorkspace(patched.entry)),
           ...(catalogResolvedModel && catalogAgentRuntime
             ? {
                 providerOverride: catalogResolvedModel.provider,
@@ -958,7 +974,13 @@ async function createGatewaySessionInScope(
           withCommit: preparedLifecycle?.withCommit,
           creationOperation,
         });
-        return forkResult.ok ? { ...patched, ...forkResult } : forkResult;
+        if (!forkResult.ok) {
+          return forkResult;
+        }
+        if (pendingForkSetup) {
+          Object.assign(forkResult.entry, projectWorkspace(forkResult.entry));
+        }
+        return { ...patched, ...forkResult };
       },
       {
         onPhase,
@@ -1045,7 +1067,7 @@ async function createGatewaySessionInScope(
         cfg: params.cfg,
         entry: created.entry,
         patch: { key: target.canonicalKey, agentRuntime: params.agentRuntime, model: params.model },
-        sessionKey: target.canonicalKey,
+        target: lifecycle.child,
         agentId: target.agentId,
         catalog: preparedModelCatalog?.entries,
       });
@@ -1106,7 +1128,7 @@ async function createGatewaySessionInScope(
     ...(requestedKey ? [requestedKey] : []),
     ...(initialTargetEntry?.sessionId ? [initialTargetEntry.sessionId] : []),
   ];
-  const lifecycleTargets = buildSessionCreateLifecycleTargets({
+  const lifecycle = buildSessionCreateLifecycleTargets({
     target,
     targetSessionId: initialTargetEntry?.sessionId,
     targetLifecycleIdentities,
@@ -1120,7 +1142,7 @@ async function createGatewaySessionInScope(
     const result = await runSessionMutation({
       diagnosticLabel: "create",
       policy: "allow-live",
-      targets: lifecycleTargets,
+      targets: lifecycle.targets,
       run: createChildSession,
       finalize: async () => {
         if (!lifecyclePreparationCommitted) {

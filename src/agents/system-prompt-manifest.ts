@@ -128,7 +128,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "openclaw_control",
     owner: "system-prompt-control.ts",
     region: "dynamic",
-    includedWhen: "openclaw, gateway, or exec tool",
+    includedWhen: "openclaw or gateway tool, a setup issue, or an interactive channel",
     budgetBytes: 1_408,
   },
   {
@@ -156,7 +156,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "memory",
     owner: "memory plugin prompt (plugins/memory-state.ts)",
     region: "dynamic",
-    includedWhen: "full prompt with memory tools",
+    includedWhen: "selected plugin workspace guidance and full recall when enabled",
     budgetBytes: 256,
   },
   {

@@ -29,6 +29,7 @@ import {
   isOpenAIGptLiveSubscriptionModel,
   requiresOpenAIGptLiveSubscriptionAuth,
   resolveOpenAIQuicksilverVoiceCapabilities,
+  supportsOpenAIGptLiveVideo,
 } from "./realtime-quicksilver.js";
 import { OpenAIRealtimeBridge } from "./realtime-voice-bridge.js";
 import {
@@ -50,6 +51,8 @@ import {
   normalizeOpenAIRealtimeVoice,
   normalizeProviderConfig,
   requireOpenAIRealtimePlatformAuth,
+  resolveOpenAIRealtimeAutoResponse,
+  resolveOpenAIRealtimeInputInterruption,
   resolveOpenAIRealtimePlatformAuth,
   resolveOpenAIQuicksilverBridgeAuth,
   type OpenAIRealtimeVoiceProviderConfig,
@@ -386,8 +389,8 @@ export function buildOpenAIRealtimeVoiceProvider(
             noise_reduction: { type: "near_field" },
             turn_detection: {
               type: "server_vad",
-              create_response: true,
-              interrupt_response: true,
+              create_response: resolveOpenAIRealtimeAutoResponse(),
+              interrupt_response: resolveOpenAIRealtimeInputInterruption(),
               threshold: req.vadThreshold ?? config.vadThreshold,
               prefix_padding_ms: req.prefixPaddingMs ?? config.prefixPaddingMs,
               silence_duration_ms: req.silenceDurationMs ?? config.silenceDurationMs,
@@ -480,9 +483,14 @@ export function buildOpenAIRealtimeVoiceProvider(
           (await hasOpenAIChatGptSubscriptionAuthInputAsync({ cfg, agentId }, context))))
     );
   };
-  const projectGptLiveCapabilities = (model: string, supportsGatewayControl = false) => ({
+  const projectGptLiveCapabilities = (
+    model: string,
+    supportsGatewayControl = false,
+    supportsVideo = false,
+  ) => ({
     ...OPENAI_REALTIME_CAPABILITIES,
     ...OPENAI_QUICKSILVER_CAPABILITIES,
+    supportsWebRTCVideo: supportsVideo && supportsOpenAIGptLiveVideo(model),
     ...resolveOpenAIQuicksilverVoiceCapabilities(model),
     ...(supportsGatewayControl ? { supportsGatewayControl: true } : {}),
   });
@@ -549,7 +557,7 @@ export function buildOpenAIRealtimeVoiceProvider(
             providerConfig: { ...providerConfig, model: effectiveModel },
             agentId,
           });
-        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl);
+        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl, true);
       }
       return {
         ...OPENAI_REALTIME_CAPABILITIES,
@@ -582,7 +590,7 @@ export function buildOpenAIRealtimeVoiceProvider(
             providerConfig: { ...providerConfig, model: effectiveModel },
             agentId,
           }));
-        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl);
+        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl, true);
       }
       return {
         ...OPENAI_REALTIME_CAPABILITIES,
@@ -631,6 +639,7 @@ export function buildOpenAIRealtimeVoiceProvider(
           (await hasOpenAIChatGptSubscriptionAuthInputAsync({ cfg, agentId }, context)))
       );
     },
+    isBridgeExpired: (bridge) => bridge instanceof OpenAIQuicksilverGatewayBridge && bridge.expired,
     resolveGatewayRelayCapabilities: ({ providerConfig, model }) => {
       const config = normalizeProviderConfig(providerConfig);
       if (config.baseUrl) {

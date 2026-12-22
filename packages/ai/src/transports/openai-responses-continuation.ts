@@ -1,5 +1,11 @@
 import { createHash, type Hash } from "node:crypto";
-import type { Context, Message, Model, ModelRequestHeaders } from "@openclaw/llm-core";
+import {
+  DEGENERATE_OUTPUT_ERROR_CODE,
+  type Context,
+  type Message,
+  type Model,
+  type ModelRequestHeaders,
+} from "@openclaw/llm-core";
 import { writeStableStringify } from "@openclaw/normalization-core";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -19,11 +25,14 @@ import {
   type CompactedDeadlineEvidence,
   isTimingItem,
   matchCompletedReplies,
+  persistentChainLostError,
   restoreCompactedResponsesDeadline,
 } from "./openai-responses-input-replay.js";
 import {
+  getResponsesInputOrigin,
   hasSameResponsesInputPrefix,
   jsonValuesEqual,
+  matchesResponsesInputOrigin,
   projectedJsonEqual,
   projectJsonObject,
   projectJsonPair,
@@ -57,6 +66,7 @@ const RUN_HEADERS = new Set([
   "x-openclaw-turn-attempt",
   "x-openclaw-session-id",
   "x-client-request-id",
+  "x-request-id",
 ]);
 
 export type ResponsesContinuationRequest = Record<string, unknown> &
@@ -361,6 +371,7 @@ export function responsesContinuationRequestFingerprint(
 }
 
 type ResponsesPrefixCheckpoint = { previous?: ResponsesPrefixCheckpoint; digest?: Hash };
+type ResponsesReasoningPrefix = { digest: Hash; length: number };
 const emptyPrefix = { digest: createHash("sha256").update("[") };
 const prefixCheckpoints = new WeakMap<object, ResponsesPrefixCheckpoint>();
 
@@ -382,6 +393,64 @@ function appendPrefixValues(digest: Hash, values: readonly unknown[], offset: nu
     writeStableStringify(projectJsonValue(value, String(index++), ancestors) ?? null, write);
   }
   digest.update(text);
+}
+
+function checkpointResponsesReasoningPrefix(
+  input: readonly unknown[],
+  output: readonly unknown[],
+  previousState: ResponsesContinuationState | undefined,
+  previous: ResponsesReasoningPrefix | undefined,
+): { prefix: ResponsesReasoningPrefix; hash: string } {
+  const previousInput = previousState?.lastRequest.input ?? [];
+  const previousOutput = previousState?.lastResponseItems ?? [];
+  let offset = previous?.length ?? 0;
+  const sharedInputLength = Math.min(offset, previousInput.length);
+  let length = 0;
+  for (const item of input) {
+    const origin = getResponsesInputOrigin(item);
+    if (!origin || !matchesResponsesInputOrigin(item, origin)) {
+      break;
+    }
+    if (
+      offset &&
+      length < sharedInputLength &&
+      origin !== getResponsesInputOrigin(previousInput[length])
+    ) {
+      offset = 0;
+    }
+    length++;
+  }
+  if (
+    offset > length ||
+    (offset > previousInput.length &&
+      (offset !== previousInput.length + previousOutput.length ||
+        !jsonValuesEqual(
+          normalizeAssistantReplayInput(input.slice(previousInput.length, offset)),
+          normalizeAssistantReplayInput(previousOutput, true, false, previousOutput),
+        )))
+  ) {
+    offset = 0;
+  }
+  const digest = ((offset && previous?.digest) || emptyPrefix.digest).copy();
+  appendPrefixValues(digest, normalizeAssistantReplayInput(input.slice(offset, length)), offset);
+  const checkpointInput =
+    length < input.length ||
+    output.some(
+      (item) => !isRecord(item) || (item.type !== "message" && item.type !== "reasoning"),
+    );
+  const prefix = checkpointInput ? { digest: digest.copy(), length } : undefined;
+  appendPrefixValues(
+    digest,
+    [
+      ...normalizeAssistantReplayInput(input.slice(length)),
+      ...normalizeAssistantReplayInput(output, true, false, output),
+    ],
+    length,
+  );
+  return {
+    prefix: prefix ?? { digest: digest.copy(), length: length + output.length },
+    hash: digest.update("]").digest("hex"),
+  };
 }
 
 export function responsesContinuationPrefixFingerprint(
@@ -602,6 +671,7 @@ type HttpContinuationEntry =
       sessionId: string;
       owner: SessionResourceOwner;
       state: ResponsesContinuationState;
+      reasoningPrefix?: ResponsesReasoningPrefix;
       idleTimer: ReturnType<typeof setTimeout>;
       retainedBytes: number;
       jsonBytes: ReadonlyMap<string | object, number>;
@@ -826,9 +896,7 @@ export class PersistentResponsesTurn {
             this.#replay ? "provider-replay" : "request",
           ))
       ) {
-        throw new Error(
-          "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-        );
+        throw persistentChainLostError();
       }
     }
     if (this.#transitionIndex === undefined) {
@@ -862,12 +930,14 @@ export class PersistentResponsesTurn {
 
   #identity?: string;
   #previous?: ResponsesContinuationState;
+  #pending?: { signal: AbortSignal; previous: ResponsesContinuationState };
   #replay?: readonly unknown[];
 
   prepare(
     params: HttpContinuationIdentity & {
       request: ResponsesContinuationRequest;
       resumingTool: boolean;
+      signal?: AbortSignal;
       messages: readonly Message[];
       missingDeadline?: CompactedDeadlineEvidence;
     },
@@ -876,19 +946,22 @@ export class PersistentResponsesTurn {
       params.missingDeadline &&
       !this.#discardsTiming(params.request.input ?? [], params.missingDeadline)
     ) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
+      throw persistentChainLostError();
     }
     const identity = connectionIdentity(params);
+    const reason: unknown = this.#pending?.signal.reason;
+    const retry =
+      isRecord(reason) && reason.code === DEGENERATE_OUTPUT_ERROR_CODE
+        ? this.#pending?.previous
+        : undefined;
     const compacted = this.#compacted;
     this.#compacted = false;
     const previous =
       compacted && this.#previous
         ? compactedToolBaseline(this.#previous, params.request, params.messages)
-        : this.#previous;
+        : (this.#previous ?? retry);
     const { request, continuationStatus } = resolveResponsesContinuationRequest(
-      previous && (params.resumingTool || compacted)
+      previous && (params.resumingTool || compacted || retry)
         ? {
             ...previous,
             lastRequest: { ...previous.lastRequest, service_tier: params.request.service_tier },
@@ -900,20 +973,20 @@ export class PersistentResponsesTurn {
       (this.#identity !== undefined && this.#identity !== identity) ||
       ((this.#identity !== undefined || params.resumingTool) && continuationStatus !== "continued")
     ) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
+      throw persistentChainLostError();
     }
     if (!previous) {
       this.#transitionIndex = persistentTransitionIndex(params.request.input ?? []);
     }
     this.#identity = identity;
+    this.#pending = previous && params.signal ? { signal: params.signal, previous } : undefined;
     this.#previous = undefined;
     const replay = this.#replay ? [...this.#replay, ...(request.input ?? [])] : undefined;
     const wire = replay ? { ...params.request, input: replay } : request;
     return {
       request: previous ? wire : undefined,
       commit: (response: ContinuationResponse) => {
+        this.#pending = undefined;
         this.#previous = recordResponsesContinuationState(previous, params.request, response, true);
         const stored = params.request.store === true && response.store === true;
         this.#replay = stored
@@ -967,14 +1040,49 @@ export function claimOpenAIResponsesHttpContinuation(
     deleteHttpContinuationIfOwned(key, previous);
   }
   const request = previous ? params.request : (params.restoreRequest?.() ?? params.request);
-  const resolved = resolveResponsesContinuationRequest(previous?.state, request);
-  const fullRequest = resolved.fullRequest ?? request;
-  const continuationRequest = params.request.store === false ? fullRequest : resolved.request;
+  const previousState = previous?.state;
+  const stateless = params.request.store === false;
+  const resolved =
+    previousState &&
+    (!stateless ||
+      replayResponsesReasoningUpdates(
+        previousState.lastRequest,
+        request,
+        previousState.lastResponseItems.length,
+      ) !== request)
+      ? resolveResponsesContinuationRequest(previousState, request)
+      : undefined;
+  const fullRequest = resolved?.fullRequest ?? request;
+  const continuationRequest = stateless ? fullRequest : (resolved?.request ?? request);
   const claimed = { kind: "claimed", sessionId, owner } as const;
   httpContinuationEntries.set(key, claimed);
+  let reasoningPrefix: ResponsesReasoningPrefix | undefined;
+  let reasoningInput: ResponsesContinuationRequest["input"];
   return {
     request: continuationRequest,
     fullRequest,
+    prefixFingerprint: (
+      effectiveRequest: ResponsesContinuationRequest,
+      input: readonly unknown[],
+      output: readonly unknown[],
+    ) => {
+      const first = input[0];
+      const origin = getResponsesInputOrigin(first);
+      if (!origin || origin === first || Object.getPrototypeOf(input) !== Array.prototype) {
+        return responsesContinuationPrefixFingerprint(input, output);
+      }
+      reasoningInput = effectiveRequest.input?.slice();
+      const result = checkpointResponsesReasoningPrefix(
+        reasoningInput ?? input,
+        output,
+        previousState,
+        effectiveRequest.model === previousState?.lastRequest.model
+          ? previous?.reasoningPrefix
+          : undefined,
+      );
+      reasoningPrefix = result.prefix;
+      return result.hash;
+    },
     commit: (
       effectiveRequest: ResponsesContinuationRequest,
       response: ContinuationResponse,
@@ -985,7 +1093,7 @@ export function claimOpenAIResponsesHttpContinuation(
       }
       const state = recordResponsesContinuationState(
         previous?.state,
-        effectiveRequest,
+        reasoningInput ? { ...effectiveRequest, input: reasoningInput } : effectiveRequest,
         response,
         previous !== undefined && dispatchedPreviousResponseId === previous.state.lastResponseId,
       );
@@ -999,6 +1107,7 @@ export function claimOpenAIResponsesHttpContinuation(
         ...claimed,
         kind: "ready",
         state,
+        reasoningPrefix,
         idleTimer: owner.runInDetachedAsyncContext(() => createHttpContinuationTimer(key)),
         retainedBytes,
         jsonBytes,

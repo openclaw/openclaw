@@ -15,20 +15,14 @@ bare `openclaw setup` for system-agent chat. `openclaw setup --baseline` only
 writes the baseline config/workspace.
 
 <CardGroup cols={2}>
-  <Card title="CLI onboarding hub" href="/start/wizard" icon="rocket">
-    Walkthrough of the interactive CLI flow.
-  </Card>
-  <Card title="Onboarding overview" href="/start/onboarding-overview" icon="map">
-    How OpenClaw onboarding fits together.
+  <Card title="Onboarding" href="/start/onboarding" icon="rocket">
+    CLI, macOS app, and Linux app first-run setup.
   </Card>
   <Card title="CLI setup reference" href="/start/wizard-cli-reference" icon="book">
     Outputs, internals, and per-step behavior.
   </Card>
   <Card title="CLI automation" href="/start/wizard-cli-automation" icon="terminal">
     Non-interactive flags and scripted setups.
-  </Card>
-  <Card title="macOS app onboarding" href="/start/onboarding" icon="apple">
-    Onboarding flow for the macOS menu bar app.
   </Card>
 </CardGroup>
 
@@ -118,7 +112,7 @@ instead of writing `auth-profiles.json` or modifying SQLite directly.
   (`--flow import`, `--import-from`, `--import-source`) is rejected. If an agent
   roster already exists the run stops and points at
   `openclaw agents team create`. See
-  [CLI onboarding hub](/start/wizard#choose-one-agent-or-a-team) for the team
+  [Onboarding](/start/onboarding#choose-one-agent-or-a-team) for the team
   prompts, completion checks, and recovery.
 - `--flow quickstart`: opens the classic wizard with minimal prompts, uses
   a generated Gateway secret by default, without asking you to choose token or
@@ -196,7 +190,7 @@ tools: Claude Code auto-memory, Codex consolidated memories, and Hermes memory
 files. When it finds any, one page offers to copy them into the agent workspace
 under `memory/imports/` for indexed recall. Nothing is imported without
 confirmation, previously imported files are skipped, and you can always import
-later from the Control UI [Memory import page](/web/control-ui), which offers
+later from the Control UI [Memory import page](/web/control-ui/settings#import-agent-memory), which offers
 the same memory-only scope. (A full [`openclaw migrate`](/cli/migrate) run is
 broader: it can also import config, skills, and credentials.) The classic
 wizard shows the same page after it prepares the workspace.

@@ -11,6 +11,7 @@ type CallsiteGuardParams = {
   sourceRoots: string[];
   extraTestSuffixes?: string[];
   skipRelativePath?: (relativePath: string) => boolean;
+  shouldParseSource?: (content: string) => boolean;
   findCallLines: (content: string, filePath: string, sourceFile: SourceFile) => number[];
   allowCallsite?: (callsite: string) => boolean;
   header: string;
@@ -36,6 +37,9 @@ export async function runCallsiteGuard(params: CallsiteGuardParams): Promise<voi
       continue;
     }
     const content = await fs.readFile(filePath, "utf8");
+    if (params.shouldParseSource?.(content) === false) {
+      continue;
+    }
     using source = (parser.api ??= new API({
       cwd: repoRoot,
       tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,

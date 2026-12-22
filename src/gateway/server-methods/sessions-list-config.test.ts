@@ -1,6 +1,7 @@
 import { StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { notifyPreparedModelRuntimePublication } from "../../agents/prepared-model-runtime.publication-events.js";
 import {
   createConfigResolutionFacts,
@@ -69,17 +70,15 @@ function observeRowFacts(reads: string[], pause?: () => Promise<void>) {
 }
 
 function pauseRowFacts(reads: string[]) {
-  const captured = createDeferredCore();
-  const resume = createDeferredCore();
+  const gate = createEnteredGate();
   let first = true;
   observeRowFacts(reads, async () => {
     if (first) {
       first = false;
-      captured.resolve();
-      await resume.promise;
+      await gate.hold();
     }
   });
-  return { captured: captured.promise, resume: () => resume.resolve() };
+  return { captured: gate.entered, resume: () => gate.release() };
 }
 
 it("reuses committed row facts when a changed model catalog updates session lists", () =>

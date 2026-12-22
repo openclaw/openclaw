@@ -1,4 +1,6 @@
 import {
+  type TransportStream,
+  resolveWrappedOutputReservation,
   isOpenAIResponsesApi,
   canonicalizeMaxTokensParam,
   resolveMaxTokensParam,
@@ -47,16 +49,20 @@ import {
 } from "../model-extra-params.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
-import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
+import {
+  CHAT_TEMPLATE_KWARGS_KEYS,
+  EXTRA_BODY_KEYS,
+  createOpenAICompletionsPayloadPolicyWrapper,
+} from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimeCachePreference, AgentRuntimeTransport } from "../runtime-plan/types.js";
 import type { AgentOptions, StreamFn } from "../runtime/index.js";
 import type { SettingsManager } from "../sessions/index.js";
 import { log } from "./logger.js";
 import {
-  parseCacheRetention,
   resolveCacheRetention,
   resolveExplicitCachedContent,
+  resolvePromptCacheInputs,
 } from "./prompt-cache-retention.js";
 import type { ProviderThinkLevel } from "./utils.js";
 
@@ -89,6 +95,7 @@ export function resolveExtraParams(params: {
   canonicalizeExtraParamAlias(merged, sources, ["serviceTier", "service_tier"]);
   canonicalizeExtraParamAlias(merged, sources, ["fastMode", "fast_mode"]);
   canonicalizeExtraParamAlias(merged, sources, ["parallel_tool_calls", "parallelToolCalls"]);
+  resolveRequestBodyConflicts(merged, sources);
   canonicalizeExtraParamAlias(
     merged,
     [modelParams, agentModelParams, agentParams],
@@ -184,24 +191,22 @@ export function resolvePreparedExtraParams(params: {
     ...sanitizeExtraParamsRecord(resolvedExtraParams),
     ...override,
   };
-  canonicalizeExtraParamAlias(
-    merged,
-    [resolvedExtraParams, override],
-    ["serviceTier", "service_tier"],
-  );
-  canonicalizeExtraParamAlias(merged, [resolvedExtraParams, override], ["fastMode", "fast_mode"]);
+  const sources = [resolvedExtraParams, override];
+  canonicalizeExtraParamAlias(merged, sources, ["serviceTier", "service_tier"]);
+  canonicalizeExtraParamAlias(merged, sources, ["fastMode", "fast_mode"]);
+  resolveRequestBodyConflicts(merged, sources);
   canonicalizeMaxTokensParam({
     merged,
-    sources: [resolvedExtraParams, override],
+    sources,
   });
   canonicalizeExtraParamAlias(
     merged,
-    [resolvedExtraParams, override],
+    sources,
     ["cached_content", "cachedContent"],
     "cachedContent",
   );
   if (params.provider === "openrouter") {
-    canonicalizeOpenRouterResponseCacheParams(merged, [resolvedExtraParams, override]);
+    canonicalizeOpenRouterResponseCacheParams(merged, sources);
   }
   const context = {
     config: params.transportConfig ?? params.cfg,
@@ -292,21 +297,19 @@ function createStreamFnWithExtraParams(
     return undefined;
   }
   const extraParams = inputExtraParams ?? {};
+  const cacheInputs = resolvePromptCacheInputs(extraParams);
   const selectedRoute = model
     ? { provider: model.provider, id: model.id, api: model.api, baseUrl: model.baseUrl }
     : undefined;
 
-  if (
-    Object.hasOwn(extraParams, "cacheRetention") &&
-    parseCacheRetention(extraParams.cacheRetention) === undefined
-  ) {
+  if (Object.hasOwn(extraParams, "cacheRetention") && cacheInputs.retention === undefined) {
     log.warn('ignoring invalid cacheRetention param; expected "none", "short", or "long"');
   }
 
   const streamParams: CacheRetentionStreamOptions = {};
-  if (extraParams.promptCacheTtl === "30m" || extraParams.promptCacheTtl === "12h") {
-    streamParams.promptCacheTtl = extraParams.promptCacheTtl;
-  } else if (extraParams.promptCacheTtl !== undefined) {
+  if (cacheInputs.streamPromptCacheTtl !== undefined) {
+    streamParams.promptCacheTtl = cacheInputs.streamPromptCacheTtl;
+  } else if (cacheInputs.promptCacheTtl !== undefined) {
     log.warn('ignoring invalid promptCacheTtl param; expected "30m" or "12h"');
   }
   if (typeof extraParams.temperature === "number") {
@@ -380,15 +383,7 @@ function createStreamFnWithExtraParams(
     const cacheRetention = hasExtraParams ? resolveModelCacheRetention(callModel) : undefined;
     const cacheRetentionDefault =
       cachePreference &&
-      !(
-        extraParams.cacheRetention !== undefined &&
-        parseCacheRetention(extraParams.cacheRetention) === undefined
-      ) &&
-      !(
-        extraParams.promptCacheTtl !== undefined &&
-        extraParams.promptCacheTtl !== "30m" &&
-        extraParams.promptCacheTtl !== "12h"
-      ) &&
+      resolvePromptCacheInputs(extraParams).allowsProfileDefault &&
       selectedRoute &&
       callModel.provider === selectedRoute.provider &&
       callModel.id === selectedRoute.id &&
@@ -415,6 +410,19 @@ function createStreamFnWithExtraParams(
       ...(promptCacheTtl ? { promptCacheTtl } : {}),
     });
   };
+}
+
+function resolveRequestBodyConflicts(
+  merged: Record<string, unknown>,
+  sources: Array<Record<string, unknown> | undefined>,
+): void {
+  // Keep a single spelling intact for provider hooks. If both survived the spread, resolve
+  // by source before the payload wrapper loses the distinction between layers.
+  for (const keys of [CHAT_TEMPLATE_KWARGS_KEYS, EXTRA_BODY_KEYS]) {
+    if (Object.hasOwn(merged, keys[0]) && Object.hasOwn(merged, keys[1])) {
+      canonicalizeExtraParamAlias(merged, sources, keys);
+    }
+  }
 }
 
 function canonicalizeExtraParamAlias(
@@ -559,8 +567,13 @@ export function applyExtraParamsToAgent(
     fallbackActive?: boolean;
     auth?: ProviderPrepareExtraParamsContext["auth"];
     nativeWebSearchPolicyContext?: NativeWebSearchToolPolicyParams;
+    resolveOutputTokens?: TransportStream["resolveOutputTokens"];
   },
-) {
+): {
+  effectiveExtraParams: Record<string, unknown>;
+  nativeWebSearchAllowedByToolPolicy: boolean | undefined;
+  resolveOutputTokens?: TransportStream["resolveOutputTokens"];
+} {
   const selectedModel = { provider, modelId };
   const providerRuntimeHandle = ensureProviderRuntimePluginHandle({
     ...selectedModel,
@@ -663,7 +676,6 @@ export function applyExtraParamsToAgent(
   agent.streamFn = createOpenRouterSystemCacheWrapper(agent.streamFn, cacheStreamParams);
   agent.streamFn = createOpenAIStringContentWrapper(agent.streamFn);
   agent.streamFn = createOpenAICompletionsStrictMessageKeysWrapper(agent.streamFn);
-  agent.streamFn = createOpenAICompletionsToolsCompatWrapper(agent.streamFn);
 
   if (!providerWrapperHandled) {
     agent.streamFn = createDeepSeekV4OpenAICompatibleThinkingWrapper({
@@ -695,10 +707,20 @@ export function applyExtraParamsToAgent(
 
   agent.streamFn = createMinimaxThinkingDisabledWrapper(agent.streamFn, thinkingLevel);
 
-  agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(
+  const providerOutputTokens =
+    pluginWrappedStreamFn && pluginWrappedStreamFn !== providerStreamBase
+      ? resolveWrappedOutputReservation(
+          options?.resolveOutputTokens,
+          pluginWrappedStreamFn.resolveRequestOutputTokens ??
+            providerRuntimeHandle.plugin?.resolveRequestOutputTokens,
+        )
+      : options?.resolveOutputTokens;
+  const payloadPolicy = createOpenAICompletionsPayloadPolicyWrapper(
     requireBaseStreamFn(agent.streamFn),
     [effectiveExtraParams, override],
+    providerOutputTokens,
   );
+  agent.streamFn = payloadPolicy;
 
   const rawParallelToolCalls = resolveAliasedParamValue(
     [effectiveExtraParams, override],
@@ -712,5 +734,14 @@ export function applyExtraParamsToAgent(
     log.warn(`ignoring invalid parallel_tool_calls param: ${summary}`);
   }
 
-  return { effectiveExtraParams, nativeWebSearchAllowedByToolPolicy };
+  // Payload patches run inside out. Apply the model's opt-out after extra_body
+  // and parallel calls so the next observer sees only admitted controls.
+  agent.streamFn = createOpenAICompletionsToolsCompatWrapper(agent.streamFn);
+  return {
+    effectiveExtraParams,
+    nativeWebSearchAllowedByToolPolicy,
+    resolveOutputTokens: resolveExplicitCachedContent(streamParams)
+      ? undefined
+      : payloadPolicy.resolveOutputTokens,
+  };
 }

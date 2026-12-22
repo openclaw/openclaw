@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -236,7 +236,9 @@ it.each([false, true])(
   },
 );
 
-it("keeps the failure and its continuation through a failed first watchdog marker write", async () => {
+it("keeps the failure and its continuation through a failed first watchdog marker write", async ({
+  signal,
+}) => {
   await withQueuedRegistrationFixture(async (f) => {
     const session = { sessionId: "synthetic-session", lifecycleRevision: "synthetic-revision" };
     f.registration.sessionEntry = session;
@@ -264,7 +266,18 @@ it("keeps the failure and its continuation through a failed first watchdog marke
       runs: f.runs,
       completeInBackground,
     });
-    const scheduled = vi.spyOn(pendingLifecycle, "scheduleError");
+    const errorScheduled = createDeferred();
+    const scheduleError = pendingLifecycle.scheduleError;
+    const scheduled = vi.spyOn(pendingLifecycle, "scheduleError").mockImplementation((params) => {
+      scheduleError(params);
+      errorScheduled.resolve();
+    });
+    const continuationPublished = createDeferred();
+    const stopObserving = subscribeSubagentRunChanges("persistence", () => {
+      if (f.current().lateExecCompletion) {
+        continuationPublished.resolve();
+      }
+    });
     const listener = f.createListener({ pendingLifecycle });
     const marker = f.holdNextWrite("before");
     const retry = f.holdNextWrite("before");
@@ -295,12 +308,18 @@ it("keeps the failure and its continuation through a failed first watchdog marke
       });
       finished = true;
       retry.release();
-      await vi.waitFor(() => expect(scheduled).toHaveBeenCalledOnce());
+      await withinTest(
+        Promise.all([errorScheduled.promise, continuationPublished.promise]),
+        signal,
+      );
+      expect(scheduled).toHaveBeenCalledOnce();
       expect(capture).toBeTypeOf("function");
-      await vi.waitFor(() => expect(f.stored()?.lateExecCompletion).toEqual({ runId: "C1" }));
+      expect(f.stored()?.lateExecCompletion).toEqual({ runId: "C1" });
       expect(f.stored()?.watchdogStopped).toBe(true);
       expect(completeInBackground).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
+      await vi.advanceTimersByTimeAsync(AGENT_RUN_TERMINAL_RETRY_GRACE_MS - 1);
+      expect(completeInBackground).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       expect(completeInBackground).toHaveBeenCalledOnce();
       expect(completeInBackground.mock.calls[0]?.[0]).toMatchObject({
         runId,
@@ -308,6 +327,7 @@ it("keeps the failure and its continuation through a failed first watchdog marke
       });
     } finally {
       retry.release();
+      stopObserving();
       listener.reset();
       pendingLifecycle.clearAll();
       vi.useRealTimers();

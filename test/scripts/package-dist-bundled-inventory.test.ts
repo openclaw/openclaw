@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { gunzipSync } from "node:zlib";
+import { zstdDecompressSync } from "node:zlib";
 import { afterEach, expect, it } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -19,6 +19,8 @@ it("lists each bundled package's own files through pnpm links, without nested no
   await write(path.join(root, "package.json"), JSON.stringify({ bundleDependencies: ["dep"] }));
   await write(path.join(root, "dist", "index.js"), "export {};\n");
   await write(path.join(store, "native.js"), "export const patched = true;\n");
+  await write(path.join(store, "native.d.ts"), "export declare const patched: true;\n");
+  await write(path.join(store, "native.js.map"), "{}\n");
   await write(path.join(store, "node_modules", "transitive", "index.js"), "export {};\n");
   await fs.mkdir(path.join(root, "node_modules"));
   await fs.symlink(store, path.join(root, "node_modules", "dep"), "junction");
@@ -34,19 +36,18 @@ it("lists each bundled package's own files through pnpm links, without nested no
     },
   ]);
   expect(inventory).toContain("dist/bundled-content-inventory.json");
-  expect(inventory).toContain("dist/bundled-content-repair.json.gz");
-  expect(
-    JSON.parse(
-      gunzipSync(
-        await fs.readFile(path.join(root, "dist/bundled-content-repair.json.gz")),
-      ).toString("utf8"),
-    ),
-  ).toEqual({
-    "node_modules/dep/native.js": {
-      base64: Buffer.from("export const patched = true;\n").toString("base64"),
-      mode: (await fs.stat(path.join(store, "native.js"))).mode & 0o777,
-    },
-  });
+  expect(inventory).toContain("dist/bundled-content-repair.v1.zst");
+  const payload = path.join(root, "dist/bundled-content-repair.v1.zst");
+  const packed = await fs.readFile(payload);
+  const data = zstdDecompressSync(packed);
+  expect(data.readUInt32LE()).toBe(data.length - 6);
+  expect(data.readUInt16LE(4)).toBe((await fs.stat(path.join(store, "native.js"))).mode & 0o777);
+  expect(data.subarray(6).toString()).toBe("export const patched = true;\n");
+  await write(path.join(root, "dist/bundled-content-repair.json.gz"), "stale");
+  expect(await writePackageDistInventory(root)).not.toContain(
+    "dist/bundled-content-repair.json.gz",
+  );
+  expect(await fs.readFile(payload)).toEqual(packed);
   expect(
     JSON.parse(
       await fs.readFile(path.join(root, "dist/postinstall-content-inventory.json"), "utf8"),
@@ -54,17 +55,17 @@ it("lists each bundled package's own files through pnpm links, without nested no
   ).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ path: "dist/bundled-content-inventory.json" }),
-      expect.objectContaining({ path: "dist/bundled-content-repair.json.gz" }),
+      expect.objectContaining({ path: "dist/bundled-content-repair.v1.zst" }),
     ]),
   );
 
   await fs.writeFile(path.join(root, "package.json"), "{}");
   const withoutBundles = await writePackageDistInventory(root);
-  expect(withoutBundles).not.toContain("dist/bundled-content-repair.json.gz");
+  expect(withoutBundles).not.toContain("dist/bundled-content-repair.v1.zst");
   await expect(
     fs.stat(path.join(root, "dist/bundled-content-inventory.json")),
   ).rejects.toMatchObject({ code: "ENOENT" });
   await expect(
-    fs.stat(path.join(root, "dist/bundled-content-repair.json.gz")),
+    fs.stat(path.join(root, "dist/bundled-content-repair.v1.zst")),
   ).rejects.toMatchObject({ code: "ENOENT" });
 });

@@ -281,10 +281,20 @@ export async function createCanonicalForkNativeFixture(
           ? { ...result, thread: { ...result.thread, turns: value.thread.turns } }
           : result;
       }
-      if (method === "thread/turns/list") {
-        const turns = [...(value.thread.turns ?? [])];
+      if (method === "thread/turns/list" || method === "thread/items/list") {
+        const turns = value.thread.turns ?? [];
+        const rows =
+          method === "thread/items/list"
+            ? turns
+                .filter((turn) => params.turnId == null || params.turnId === turn.id)
+                .flatMap((turn) => turn.items.map((item) => ({ turnId: turn.id, item })))
+            : turns.map((turn) =>
+                params.itemsView === "notLoaded"
+                  ? { id: turn.id, status: turn.status, itemsView: "notLoaded", items: [] }
+                  : turn,
+              );
         if (params.sortDirection === "desc") {
-          turns.reverse();
+          rows.reverse();
         }
         const offset = typeof params.cursor === "string" ? Number(params.cursor) : 0;
         const limit =
@@ -292,10 +302,10 @@ export async function createCanonicalForkNativeFixture(
             ? 1
             : typeof params.limit === "number"
               ? params.limit
-              : turns.length;
+              : rows.length;
         return {
-          data: turns.slice(offset, offset + limit),
-          nextCursor: offset + limit < turns.length ? String(offset + limit) : null,
+          data: rows.slice(offset, offset + limit),
+          nextCursor: offset + limit < rows.length ? String(offset + limit) : null,
         };
       }
       if (method === "thread/resume") {

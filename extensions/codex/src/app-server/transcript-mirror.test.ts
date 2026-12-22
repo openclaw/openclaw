@@ -30,6 +30,7 @@ import {
 import { createCodexTestHostCapabilities } from "./host-capability.test-support.js";
 import type { CodexThread, CodexThreadItem, CodexTurn } from "./protocol.js";
 import { readCodexMirroredSessionHistoryMessages } from "./session-history.js";
+import { readCodexSupervisionHistory } from "./thread-supervision-history.js";
 import {
   projectBoundedCodexThreadHistory,
   projectBoundedCodexVisibleSessionHistory,
@@ -55,12 +56,18 @@ const mirrorBestEffort = codexTranscriptMirrorRuntime.mirrorBestEffort;
 
 const publishTranscript = vi.hoisted(() => vi.fn());
 
-vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
+vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
+    await importOriginal<typeof import("openclaw/plugin-sdk/codex-session-transcript-runtime")>();
   return {
     ...actual,
-    publishSessionTranscriptUpdateByIdentity: publishTranscript,
+    withCodexSessionTranscriptMirrorWrite: (
+      params: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[0],
+      run: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[1],
+    ) =>
+      actual.withCodexSessionTranscriptMirrorWrite(params, (transcript) =>
+        run({ ...transcript, publishCommittedUpdate: (update) => publishTranscript({ update }) }),
+      ),
   };
 });
 
@@ -349,6 +356,72 @@ describe("mirrorTranscript", () => {
     expect(await readTranscriptMessages(target)).toEqual(published);
   });
 
+  it("publishes nested tool rows with the anchors of their committed history order", async () => {
+    const target = await createTarget("openclaw-codex-mirror-nested-order-");
+    const now = Date.now();
+    const toolCall = (id: string, parentToolCallId: string | undefined, offset: number) =>
+      attachCodexMirrorIdentity(
+        castAgentMessage({
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id,
+              name: "exec",
+              arguments: {},
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+            },
+          ],
+          stopReason: "toolUse",
+          timestamp: now + offset,
+        }),
+        `turn-1:tool:${id}:call`,
+      );
+    const toolResult = (id: string, offset: number) =>
+      attachCodexMirrorIdentity(
+        castAgentMessage({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "exec",
+          content: [{ type: "text", text: `${id} done` }],
+          timestamp: now + offset,
+        }),
+        `turn-1:tool:${id}:result`,
+      );
+    const nestedId = "exec-2f0c5c4e-6f0b-4f0e-9c1d-1a2b3c4d5e6f";
+    const messages = [
+      mirroredUser("run the script", "turn-1:prompt", now),
+      toolCall("cell-1", undefined, 1),
+      toolCall(nestedId, "cell-1", 2),
+      toolResult(nestedId, 3),
+      toolResult("cell-1", 4),
+      mirroredAssistant("script finished", "turn-1:assistant", now + 5),
+    ];
+
+    await mirrorMessages(target, messages);
+
+    const history = (await readSessionTranscriptEvents(target)).flatMap((event) => {
+      const entry = asOptionalRecord(event);
+      return entry?.type === "message" && typeof entry.id === "string" ? [entry.id] : [];
+    });
+    const updates = publishTranscript.mock.calls.map(
+      ([params]) =>
+        params.update as {
+          messageId: string;
+          anchor?: { entryId: string; rawSeq: number; activeMessagePosition: number };
+        },
+    );
+    expect(updates.map((update) => update.messageId)).toEqual(history);
+    expect(updates.map((update) => update.anchor?.entryId)).toEqual(history);
+    const anchors = updates.map((update) => update.anchor!);
+    for (const [index, anchor] of anchors.entries()) {
+      expect(anchor.activeMessagePosition).toBe(index);
+      if (index > 0) {
+        expect(anchor.rawSeq).toBeGreaterThan(anchors[index - 1]!.rawSeq);
+      }
+    }
+  });
+
   it("keeps assistant ownership when live update publication fails", async () => {
     publishTranscript.mockRejectedValueOnce(new Error("publish failed"));
     const target = await createTarget("openclaw-codex-mirror-publish-failure-");
@@ -356,6 +429,7 @@ describe("mirrorTranscript", () => {
 
     const result = await mirrorMessages(target, [assistantMessage]);
 
+    expect(publishTranscript).toHaveBeenCalledOnce();
     expect(result.assistantMirrorIdentitiesOwned).toEqual(["turn-1:assistant"]);
     expect(await readMirrorRaw(target)).toContain('"role":"assistant"');
   });
@@ -1170,6 +1244,383 @@ function refusal(detailedExplanation: string, fields = {}) {
     misalignment: { detailedExplanation, ...fields },
   };
 }
+
+describe("paged supervised history", () => {
+  const threadId = "thread-prefix";
+  const header: CodexThread = { id: threadId, projectId: null, historyMode: "paginated" };
+  function fromTurns(turns: CodexTurn[]) {
+    const listItemPage = vi.fn(async ({ turnId }: { turnId?: string }) => {
+      const target = turns.find((t) => t.id === turnId);
+      if (!target) {
+        throw new Error("Unexpected history turn");
+      }
+      return { data: target.items.toReversed().map((item) => ({ turnId: target.id, item })) };
+    });
+    const listTurnPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => {
+      const offset = Number(cursor ?? 0);
+      const rows = turns.toReversed().slice(offset, offset + 100);
+      return {
+        data: rows.map((entry) => ({ ...entry, items: [] })),
+        nextCursor: offset + rows.length < turns.length ? String(offset + rows.length) : null,
+      };
+    });
+    return { readThread: async () => header, listTurnPage, listItemPage };
+  }
+
+  it("preserves native offsets across hidden items without retaining their payloads", async () => {
+    const hidden = (id: string) => historyItem(id, "hidden payload", { type: "commandExecution" });
+    const turns = [
+      turn(
+        "mixed",
+        [
+          userItem("u", "hello"),
+          historyItem("thought", "", { type: "reasoning" }),
+          hidden("command"),
+          historyItem("a", "reply"),
+          hidden("trailing"),
+        ],
+        { startedAt: 1_700_000_000, completedAt: 1_700_000_001 },
+      ),
+      turn("quiet", [hidden("quiet")], { status: "failed", error: { message: "failed" } }),
+      turn("last", [hidden("leading"), userItem("follow-up", "next")]),
+    ];
+    const { thread } = await readCodexSupervisionHistory(fromTurns(turns), threadId, {
+      throughTurnId: "last",
+    });
+    expect(project(thread, "last")).toEqual(project(turns));
+    expect(JSON.stringify(thread)).not.toContain("hidden payload");
+  });
+
+  it("counts visible messages and failed turns through the frozen boundary", async () => {
+    const first = turn("old", [userItem("excluded", "old")]);
+    const visible = Array.from({ length: 99 }, (_, i) => exchange(String(i), String(i)));
+    const failed = turn("failed", [], { status: "failed", error: { message: "no reply" } });
+    const quiet = turn("commands", [
+      historyItem("command", "ignored", { type: "commandExecution" }),
+    ]);
+    const frozen = turn("frozen", [userItem("last", "final prompt")]);
+    const turns = [first, ...visible, failed, quiet, frozen, exchange("newer", "later")];
+    const source = fromTurns(turns);
+    const { thread: result } = await readCodexSupervisionHistory(source, threadId, {
+      throughTurnId: "frozen",
+    });
+    const projection = project(result, "frozen");
+    expect(projection.transcriptMessages).toHaveLength(200);
+    expect(projection).toEqual(project(turns, "frozen"));
+    expect(projection.transcriptMessages.at(-2)).toMatchObject({
+      stopReason: "error",
+      errorMessage: "no reply",
+    });
+    expect(source.listTurnPage).toHaveBeenCalledTimes(2);
+    expect(source.listItemPage.mock.calls.map(([input]) => input.turnId)).toEqual(
+      turns
+        .slice(1, -1)
+        .toReversed()
+        .map((t) => t.id),
+    );
+  });
+
+  it("stops within a frozen turn once the newest page fills the byte budget", async () => {
+    const newest = Array.from({ length: 8 }, (_, i) => userItem(String(i), "x".repeat(65536)));
+    const frozen = turn("large", newest);
+    const source = fromTurns([frozen]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => {
+      if (cursor) {
+        throw new Error("unnecessary older page");
+      }
+      return {
+        data: newest.toReversed().map((item) => ({ turnId: frozen.id, item })),
+        nextCursor: "older",
+      };
+    });
+    const { thread: result } = await readCodexSupervisionHistory(
+      { ...source, listItemPage },
+      threadId,
+      {
+        throughTurnId: frozen.id,
+      },
+    );
+    const entire = turn(frozen.id, [userItem("early", "older"), ...newest]);
+    expect(project(result, frozen.id)).toEqual(project([entire]));
+    expect(listItemPage).toHaveBeenCalledOnce();
+  });
+
+  it.each([" ", "x".repeat(257), " padded"])(
+    "rejects an unusable turn ID before counting its items (%#)",
+    async (id) => {
+      const source = fromTurns([turn("older", []), turn(id, [userItem("new", "new")])]);
+      await expect(readCodexSupervisionHistory(source, threadId, "continue")).rejects.toThrow(
+        "Invalid or repeated Codex history turn",
+      );
+      expect(source.listItemPage).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects overlapping rows even when the last page ends normally", async () => {
+    const frozen = turn("overlap", [userItem("prompt", "sent once")]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => ({
+      data: frozen.items.map((item) => ({ turnId: frozen.id, item })),
+      nextCursor: cursor ? null : "older",
+    }));
+    await expect(
+      readCodexSupervisionHistory({ ...fromTurns([frozen]), listItemPage }, threadId, {
+        throughTurnId: frozen.id,
+      }),
+    ).rejects.toThrow("repeated Codex turn item");
+    expect(listItemPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks cursor length before returning a turn that fills the import budget", async () => {
+    const frozen = turn(
+      "full",
+      Array.from({ length: 8 }, (_, i) => userItem(String(i), "x".repeat(65536))),
+    );
+    const source = fromTurns([frozen]);
+    const listTurnPage = async () => ({
+      data: [{ ...frozen, items: [] }],
+      nextCursor: "c".repeat(4097),
+    });
+    await expect(
+      readCodexSupervisionHistory({ ...source, listTurnPage }, threadId, {
+        throughTurnId: frozen.id,
+      }),
+    ).rejects.toThrow(/cursor/i);
+    expect(source.listItemPage).not.toHaveBeenCalled();
+  });
+
+  it("retains the projected tail without inline attachments or older rows on the same page", async () => {
+    const image = historyItem("photo", "", {
+      type: "userMessage",
+      content: [
+        { type: "text", text: "Photo" },
+        { type: "image", url: "data:image/png;base64," + "x".repeat(1024 * 1024) },
+      ],
+    });
+    const reply = historyItem("ask", "which one?", {
+      delivery: "async",
+      questions: [{ title: "Pick one", options: ["a", "b"] }],
+    });
+    const frozen = turn("large", [
+      userItem("discard", "old prompt"),
+      ...Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536))),
+      image,
+      reply,
+    ]);
+    const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
+      fromTurns([frozen]),
+      threadId,
+      "continue",
+    );
+    expect(latestUserMessageCount).toBe(10);
+    const projected = project(thread, frozen.id);
+    expect(projected.responseItems).toEqual(project([frozen]).responseItems);
+    expect(projected.transcriptMessages.at(-1)).toMatchObject({
+      openclawAsyncDelivery: { itemId: "ask", questions: reply.questions },
+    });
+    expect(JSON.stringify(thread)).not.toContain("data:image/");
+    expect(thread.turns?.[0]?.items.map((item) => item.id)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "photo",
+      "ask",
+    ]);
+  });
+
+  it("rejects a repeated cursor before the duplicate page can fill the tail", async () => {
+    const frozen = turn(
+      "repeated",
+      Array.from({ length: 100 }, (_, index) => userItem(String(index), String(index))),
+    );
+    const listItemPage = vi.fn(async () => ({
+      data: frozen.items.map((item) => ({ turnId: frozen.id, item })),
+      nextCursor: "repeated",
+    }));
+    await expect(
+      readCodexSupervisionHistory({ ...fromTurns([frozen]), listItemPage }, threadId, {
+        throughTurnId: frozen.id,
+      }),
+    ).rejects.toThrow("repeated Codex history cursor");
+    expect(listItemPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops at the byte budget when the newest failed page already has an answer", async () => {
+    const failed = turn(
+      "failed",
+      [
+        ...Array.from({ length: 8 }, (_, i) => userItem(String(i), "x".repeat(65536))),
+        historyItem("reply", "final reply", { phase: "final_answer" }),
+      ],
+      { status: "failed", error: { message: "failure" } },
+    );
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => {
+      if (cursor) {
+        throw new Error("unnecessary older page");
+      }
+      return {
+        data: failed.items.toReversed().map((item) => ({ turnId: failed.id, item })),
+        nextCursor: "older",
+      };
+    });
+    const { thread } = await readCodexSupervisionHistory(
+      { ...fromTurns([failed]), listItemPage },
+      threadId,
+      { throughTurnId: failed.id },
+    );
+    expect(project(thread, failed.id)).toEqual(project([failed]));
+    expect(listItemPage).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])(
+    "bounds a full tail while looking for an older answer (%s)",
+    async (answered) => {
+      const visible = Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536)));
+      const failed = turn(
+        "failed",
+        [
+          ...(answered ? [historyItem("reply", "final reply")] : []),
+          historyItem("comment", "comment", { phase: "commentary" }),
+          userItem("early", "early prompt"),
+          ...visible,
+        ],
+        { status: "failed", error: { message: "failure" } },
+      );
+      const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+        data: (cursor ? failed.items.slice(0, -8) : visible)
+          .toReversed()
+          .map((item) => ({ turnId: failed.id, item })),
+        nextCursor: cursor ? null : "older",
+      }));
+      const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
+        { ...fromTurns([failed]), listItemPage },
+        threadId,
+        "continue",
+      );
+      expect(project(thread, failed.id).responseItems).toEqual(project([failed]).responseItems);
+      expect(thread.turns?.[0]?.items.map((item) => item.id)).not.toContain("early");
+      expect(latestUserMessageCount).toBe(9);
+      expect(listItemPage).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("counts older steer items without keeping their payload once the tail is full", async () => {
+    const visible = Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536)));
+    const earlier = [
+      historyItem("tool", "irrelevant", { type: "commandExecution" }),
+      userItem("early", "early prompt"),
+    ];
+    const latest = turn("large", visible);
+    const source = fromTurns([latest]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+      data: (cursor ? earlier : visible).toReversed().map((item) => ({ turnId: latest.id, item })),
+      nextCursor: cursor ? null : "older",
+    }));
+    const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
+      { ...source, listItemPage },
+      threadId,
+      "continue",
+    );
+    expect(latestUserMessageCount).toBe(9);
+    expect(thread.turns?.[0]?.items).toEqual(visible);
+    expect(project(thread, latest.id)).toEqual(
+      project([turn(latest.id, [...earlier, ...visible])]),
+    );
+    expect(listItemPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps one failure across item pages", async () => {
+    const failed = exchange("failed", "reply", "final_answer", {
+      status: "failed",
+      error: { message: "failure" },
+    });
+    const source = fromTurns([failed]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+      data: (cursor ? failed.items.slice(0, 1) : failed.items.slice(1)).map((item) => ({
+        turnId: failed.id,
+        item,
+      })),
+      nextCursor: cursor ? null : "older",
+    }));
+    const { thread } = await readCodexSupervisionHistory({ ...source, listItemPage }, threadId, {
+      throughTurnId: failed.id,
+    });
+    expect(project(thread, failed.id)).toEqual(project([failed]));
+  });
+
+  it("anchors a byte-clipped history after an older page and an initial synthetic failure", async () => {
+    const large = "x".repeat(65_536);
+    const turns = [
+      exchange("unread", "earliest"),
+      turn("over", [userItem("over", large)]),
+      turn("failed", [], {
+        status: "failed",
+        completedAt: 1_700_000_000,
+        error: { message: "failed" },
+      }),
+      turn(
+        "refused",
+        [
+          userItem("question", "hello"),
+          historyItem("command", "not visible", { type: "commandExecution" }),
+          historyItem("answer", "no", { phase: "final_answer" }),
+        ],
+        {
+          status: "failed",
+          startedAt: 1_700_000_001,
+          completedAt: 1_700_000_002,
+          error: refusal("Try a different prompt."),
+        },
+      ),
+      ...Array.from({ length: 7 }, (_, i) => turn(String(i), [userItem(String(i), large)])),
+    ];
+    const source = fromTurns(turns);
+    const { thread } = await readCodexSupervisionHistory(source, threadId, "continue");
+    const projection = project(thread, "6");
+    expect(projection).toEqual(project(turns));
+    expect(projection.transcriptMessages.slice(0, 3)).toMatchObject([
+      { timestamp: 1_700_000_000_000, errorMessage: "failed" },
+      { timestamp: 1_700_000_001_000 },
+      { timestamp: 1_700_000_002_002, diagnostics: [{ timestamp: 1_700_000_002_002 }] },
+    ]);
+    expect(source.listItemPage).toHaveBeenCalledTimes(turns.length - 1);
+  });
+
+  it("stops at the projected byte budget and keeps the newest messages", async () => {
+    const turns = Array.from({ length: 10 }, (_, i) =>
+      turn(String(i), [userItem(String(i), "y".repeat(65536))]),
+    );
+    const source = fromTurns(turns);
+    const { thread: result } = await readCodexSupervisionHistory(source, threadId, "continue");
+    expect(source.listItemPage).toHaveBeenCalledTimes(8);
+    expect(project(result, "9")).toEqual(project(turns));
+    expect(result.turns?.map((t) => t.id)).toEqual(turns.slice(2).map((t) => t.id));
+  });
+
+  it("does not substitute later history for a missing frozen turn or an empty baseline", async () => {
+    const source = fromTurns([exchange("later", "never imported")]);
+    const { thread: missing } = await readCodexSupervisionHistory(source, threadId, {
+      throughTurnId: "missing",
+    });
+    expect(() => project(missing, "missing")).toThrow("boundary turn not found");
+    const { thread: changed } = await readCodexSupervisionHistory(source, threadId, {
+      throughTurnId: null,
+    });
+    expect(changed.turns?.[0]?.id).toBe("later");
+    expect(source.listItemPage).not.toHaveBeenCalled();
+  });
+
+  it("limits total requests even when no turn produces a visible message", async () => {
+    const source = fromTurns(Array.from({ length: 400 }, (_, i) => turn(String(i), [])));
+    await expect(readCodexSupervisionHistory(source, threadId, "continue")).rejects.toThrow(
+      "combined page limit",
+    );
+    expect(source.listItemPage.mock.calls.length + source.listTurnPage.mock.calls.length).toBe(300);
+  });
+});
 
 describe("projectBoundedCodexThreadHistory", () => {
   const thread: CodexThread = {

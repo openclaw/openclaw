@@ -11,12 +11,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
-import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
@@ -27,6 +27,7 @@ import {
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import { withUpgradeLock } from "./state-upgrade-lock.test-support.js";
 import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
@@ -71,19 +72,12 @@ it("keeps unrelated legacy repair admissible without implicit-era evidence", asy
       agents: { defaults: { utilityModel: "local-fixture/local" } },
       session: { idleMinutes: 45 },
     });
-    const lock = await acquireGatewayLock({
-      env: state.env,
-      role: "sqlite-maintenance",
-      allowInTests: true,
-    });
-    try {
-      const result = await lock!.run(() =>
+    await withUpgradeLock(state.env, async (lock) => {
+      const result = await lock.run(() =>
         upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
       );
       expect(result.status).not.toBe("refused");
-    } finally {
-      await lock?.release();
-    }
+    });
     const saved = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
     expect(saved).toHaveProperty("session.reset.idleMinutes", 45);
     expect(saved.session).not.toHaveProperty("idleMinutes");
@@ -132,19 +126,12 @@ it.each([
         version === "2026.11.7" ? VERSION : version,
       );
       const info = vi.fn();
-      const lock = await acquireGatewayLock({
-        env: state.env,
-        role: "sqlite-maintenance",
-        allowInTests: true,
-      });
-      try {
-        const result = await lock!.run(() =>
+      await withUpgradeLock(state.env, async (lock) => {
+        const result = await lock.run(() =>
           upgradeStateDirectory({ env: state.env, log: { info, warn() {} } }),
         );
         expect(result.status).not.toBe("refused");
-      } finally {
-        await lock?.release();
-      }
+      });
       const saved = fs.readFileSync(state.configPath, "utf8");
       if (pins) {
         expect(JSON.parse(saved)).toHaveProperty(
@@ -189,19 +176,12 @@ it.each([false, true])(
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
       await closeOpenClawAgentDatabasesAsync();
       await closeOpenClawStateDatabaseAsync();
-      const lock = await acquireGatewayLock({
-        env: state.env,
-        role: "sqlite-maintenance",
-        allowInTests: true,
-      });
-      try {
-        const result = await lock!.run(() =>
+      await withUpgradeLock(state.env, async (lock) => {
+        const result = await lock.run(() =>
           upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
         );
         expect(result.status).not.toBe("refused");
-      } finally {
-        await lock?.release();
-      }
+      });
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
     });
   },
@@ -223,19 +203,12 @@ it("warns which implicit primary needs a writable config and continues startup",
       const authored = JSON.stringify({ plugins: { enabled: false } });
       fs.writeFileSync(state.configPath, authored);
       const warn = vi.fn();
-      const lock = await acquireGatewayLock({
-        env: state.env,
-        role: "sqlite-maintenance",
-        allowInTests: true,
-      });
-      try {
-        const result = await lock!.run(() =>
+      await withUpgradeLock(state.env, async (lock) => {
+        const result = await lock.run(() =>
           upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }),
         );
         expect(result.status).not.toBe("refused");
-      } finally {
-        await lock?.release();
-      }
+      });
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
       expect(warn).toHaveBeenCalledWith(
         expect.stringMatching(/read-only.*openai\/gpt-6-astra.*openclaw doctor --fix/),
@@ -416,5 +389,62 @@ it.each([true, false])(
       expect(fs.existsSync(manifest)).toBe(false);
     }
     expectBytesEqual(fs.readFileSync(file), original, "converged state database");
+  },
+);
+
+it.each(["canary", "trial", "unreadable trial record"] as const)(
+  "refuses a malformed agent store in a release %s before migrating healthy stores",
+  async (release) => {
+    vi.spyOn(processRole, "getDatabaseProcessRole").mockReturnValue("gateway");
+    const stateDir = path.join(dirs.make("state-upgrade-release-corrupt-"), "state");
+    const env = {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+    };
+    const beta = path.join(stateDir, "agents", "beta", "agent", "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(beta), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, "state"));
+    fs.writeFileSync(
+      env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({ gateway: { mode: "local" }, agents: { entries: { main: {}, beta: {} } } }),
+    );
+    const shared = path.join(stateDir, "state", "openclaw.sqlite");
+    {
+      using db = new DatabaseSync(shared);
+      db.exec(getOpenClawStatePredecessorSchema(41));
+      db.exec(`PRAGMA user_version = 41;
+        INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+          VALUES ('primary', 'global', 41, 1, 1);`);
+    }
+    {
+      using db = new DatabaseSync(beta);
+      db.exec("CREATE TABLE rows (v)");
+    }
+    const fd = fs.openSync(beta, "r+");
+    fs.writeSync(fd, Buffer.alloc(400, 0xff), 0, 400, 100);
+    fs.closeSync(fd);
+    if (release === "unreadable trial record") {
+      fs.mkdirSync(path.join(resolvePrefix(env), "releases"), { recursive: true });
+      fs.writeFileSync(path.join(resolvePrefix(env), "releases", ".trial"), "{ not json");
+    }
+    if (release === "trial") {
+      const target = path.join("releases", "corrupt-release", "openclaw");
+      fs.mkdirSync(path.join(resolvePrefix(env), target), { recursive: true });
+      const pending = await createTrialPending(
+        { runId: "corrupt-trial", target, previous: stateDir, version: VERSION },
+        resolvePrefix(env),
+      );
+      await writeTrial({ ...pending, phase: "trial" }, resolvePrefix(env));
+    }
+    const start = () => withLiveStateReads(() => upgradeStateOnGatewayStart(env, () => true));
+    await expect(
+      release === "canary"
+        ? withAgentDatabaseStartupAdmission(start, { updateCanary: true })
+        : start(),
+    ).rejects.toThrow(
+      `Cannot inspect database ${beta}. Stop the Gateway, back up this database and its SQLite sidecars, then run "openclaw doctor --session-sqlite recover --session-sqlite-agent beta"`,
+    );
+    using original = new DatabaseSync(shared, { readOnly: true });
+    expect(original.prepare("PRAGMA user_version").get()).toEqual({ user_version: 41 });
   },
 );
