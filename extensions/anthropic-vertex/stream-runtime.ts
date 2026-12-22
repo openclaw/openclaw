@@ -73,7 +73,7 @@ export function createAnthropicVertexStreamFn(
   region: string,
   baseURL?: string,
   deps: AnthropicVertexStreamDeps = defaultAnthropicVertexStreamDeps,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): StreamFn {
   // GoogleAuth carries clientOptions into file-backed ADC clients. Keep the
   // proxy-aware transport provider-local; a window shim changes detection globally.
@@ -162,7 +162,7 @@ function resolveAnthropicVertexSdkBaseUrl(baseUrl?: string): string | undefined 
 
 export function createAnthropicVertexStreamFnForModel(
   model: { baseUrl?: string },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   deps?: AnthropicVertexStreamDeps,
 ): StreamFn {
   return createAnthropicVertexStreamFn(
