@@ -28,6 +28,7 @@ import { resolveContextTokens } from "../auto-reply/reply/model-selection-contex
 import { refreshQueuedFollowupSession } from "../auto-reply/reply/queue.js";
 import { hasPendingFollowupQueueWork } from "../auto-reply/reply/queue/state.js";
 import { persistReplySessionEntry } from "../auto-reply/reply/session-entry-persistence.js";
+import type { MsgContext } from "../auto-reply/templating.js";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import {
@@ -39,6 +40,7 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { triggerSessionPatchHook } from "../gateway/session-patch-hooks.js";
+import { shouldClearSessionModelPin } from "../gateway/session-utils-model-selection.js";
 import { resolveSessionWorkerPlacementContext } from "../gateway/session-worker-placement-context.js";
 import {
   resolveWorkerPlacementCapabilities,
@@ -90,6 +92,7 @@ export type ApplySessionModelSelectionParams = {
 };
 
 export type InternalApplySessionModelSelectionParams = ApplySessionModelSelectionParams & {
+  ctx?: MsgContext;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   nativeCommitValidation?: true;
 };
@@ -211,6 +214,7 @@ export async function applySessionModelSelectionInternal(
       (params.defaultModel !== undefined &&
         normalizedModelKey === modelKey(params.defaultProvider, params.defaultModel)),
   };
+  request.isDefault = shouldClearSessionModelPin(request, startingEntry, params);
   if (!resetToDefault && !policy.allows(request)) {
     return rejectNotAllowed(request.provider, request.model);
   }

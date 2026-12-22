@@ -345,6 +345,7 @@ export async function applyInlineDirectiveOverrides(params: {
           await directivePersistLoader.load()
         ).applySessionModelSelectionInternal({
           cfg,
+          ctx,
           agentId,
           sessionKey,
           storePath,
@@ -374,7 +375,10 @@ export async function applyInlineDirectiveOverrides(params: {
         }
         const parts = [
           formatModelSelectionScopeAck({
-            selection: modelSelection,
+            selection: {
+              ...modelSelection,
+              isDefault: sessionEntry.modelOverrideSource === "default",
+            },
             configuredDefaultUpdate: applied.configuredDefaultUpdate,
             ...(stickyModelSelectionTarget ? { stickyModelSelectionTarget } : {}),
           }),
