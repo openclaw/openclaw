@@ -12,6 +12,11 @@ import { withProviderAcceptanceObserver } from "openclaw/plugin-sdk/provider-tra
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
+import {
+  attachModelProviderRequestTransport,
+  buildGeminiModel,
+  buildGoogleVertexModel,
+} from "./transport-models.test-support.js";
 
 const {
   buildGuardedModelFetchMock,
@@ -45,56 +50,6 @@ let buildGoogleGenerativeAiParams: typeof import("./transport-stream.js").buildG
 let createGoogleGenerativeAiTransportStreamFn: typeof import("./transport-stream.js").createGoogleGenerativeAiTransportStreamFn;
 let createGoogleVertexTransportStreamFn: typeof import("./transport-stream.js").createGoogleVertexTransportStreamFn;
 let resolveGoogleVertexAuthorizedUserHeaders: typeof import("./vertex-adc.js").resolveGoogleVertexAuthorizedUserHeaders;
-
-const MODEL_PROVIDER_REQUEST_TRANSPORT_SYMBOL = Symbol.for(
-  "openclaw.modelProviderRequestTransport",
-);
-
-function attachModelProviderRequestTransport<TModel extends object>(
-  model: TModel,
-  request: unknown,
-): TModel {
-  return {
-    ...model,
-    [MODEL_PROVIDER_REQUEST_TRANSPORT_SYMBOL]: request,
-  };
-}
-
-function buildGeminiModel(
-  overrides: Partial<Model<"google-generative-ai">> = {},
-): Model<"google-generative-ai"> {
-  return {
-    id: "gemini-2.5-pro",
-    name: "Gemini 2.5 Pro",
-    api: "google-generative-ai",
-    provider: "google",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    reasoning: true,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128000,
-    maxTokens: 8192,
-    ...overrides,
-  };
-}
-
-function buildGoogleVertexModel(
-  overrides: Partial<Model<"google-vertex">> = {},
-): Model<"google-vertex"> {
-  return {
-    id: "gemini-3.1-pro-preview",
-    name: "Gemini 3.1 Pro Preview",
-    api: "google-vertex",
-    provider: "google-vertex",
-    baseUrl: "https://{location}-aiplatform.googleapis.com",
-    reasoning: true,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128000,
-    maxTokens: 8192,
-    ...overrides,
-  };
-}
 
 function buildGeminiReplayParams(messages: Record<string, unknown>[]) {
   return buildGoogleGenerativeAiParams(
@@ -1220,6 +1175,37 @@ describe("google transport stream", () => {
     },
   );
 
+  it.each(["google", "google-vertex"])(
+    "does not report a cache miss when %s omits the measurement",
+    async (provider) => {
+      guardedFetchMock.mockResolvedValueOnce(
+        buildSseResponse([
+          {
+            candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 3 },
+          },
+        ]),
+      );
+      if (provider === "google-vertex") {
+        vi.stubEnv("GOOGLE_CLOUD_PROJECT", "vertex-project");
+        vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+        await useGoogleAuthLibraryCredentials("cache-report", "ya29.vertex-token");
+      }
+      const result =
+        provider === "google-vertex"
+          ? await runGoogleVertexStreamResult({ fetch: guardedFetchMock })
+          : await runGeminiStreamResult({ options: { apiKey: "gemini-api-key" } });
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage).toMatchObject({
+        input: 10,
+        output: 3,
+        cacheRead: 0,
+        cacheTelemetry: { state: "unavailable" },
+        contextUsage: { state: "available", promptTokens: 10, totalTokens: 13 },
+      });
+    },
+  );
+
   it.each([
     {
       name: "includes billed tool-result prompt tokens in input accounting",
@@ -1261,6 +1247,7 @@ describe("google transport stream", () => {
       input: expectedInput,
       output: 4,
       cacheRead: 2,
+      cacheTelemetry: { state: "available" },
       totalTokens: expectedTotal,
       cost: { input: expectedInput / 1_000_000 },
     });

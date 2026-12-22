@@ -1,9 +1,9 @@
+import { omitNullRequestHeaders } from "@openclaw/llm-core";
 /**
  * Gemini Interactions API adapter and lifecycle for OpenClaw.
  * POST /v1beta/interactions
  */
-
-import { omitNullRequestHeaders } from "@openclaw/llm-core";
+import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
   asRecord,
@@ -292,7 +292,31 @@ export const streamGoogleInteractions: StreamFunction<
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
       let currentBlockIndex = -1;
       let latestThoughtSignature: string | undefined;
-      let latestUsage: Record<string, unknown> | undefined;
+      const usage: Record<string, number | undefined> = {};
+      // Step and completion usage are cumulative. Replace only the fields the
+      // provider reports, and discard an older total when its components change.
+      const updateUsage = (next: Record<string, unknown> | undefined) => {
+        if (!next) {
+          return;
+        }
+        for (const key of [
+          "total_input_tokens",
+          "total_output_tokens",
+          "total_thought_tokens",
+          "total_tool_use_tokens",
+          "total_cached_tokens",
+          "total_tokens",
+        ]) {
+          const value = asNonNegativeInteger(next[key]);
+          if (value === undefined || usage[key] === value) {
+            continue;
+          }
+          if (key !== "total_cached_tokens" && key !== "total_tokens") {
+            usage.total_tokens = undefined;
+          }
+          usage[key] = value;
+        }
+      };
 
       const endCurrentBlock = () => {
         if (!currentBlock) {
@@ -535,7 +559,7 @@ export const streamGoogleInteractions: StreamFunction<
             currentBlock = startToolCallBlock(step, asRecord(step.arguments));
           }
         } else if (eventType === "step.stop") {
-          latestUsage = asOptionalRecord(event.usage) ?? latestUsage;
+          updateUsage(asOptionalRecord(event.usage));
           endCurrentBlock();
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
           ambiguousInteraction ||= sawCompletion;
@@ -543,16 +567,14 @@ export const streamGoogleInteractions: StreamFunction<
           completionModel = readInteractionModelObservation(dataStr);
           const interaction = asOptionalRecord(event.interaction) ?? event;
           const interactionUsage = asOptionalRecord(interaction.usage);
-          const usage = interactionUsage ?? latestUsage ?? {};
-          const promptTokens = Number(usage.total_input_tokens ?? 0);
-          const cacheRead = Number(usage.total_cached_tokens ?? 0);
-          const candidatesTokens = Number(usage.total_output_tokens ?? 0);
-          const thoughtTokens = Number(usage.total_thought_tokens ?? 0);
-          const toolUseTokens = Number(usage.total_tool_use_tokens ?? 0);
+          updateUsage(interactionUsage);
+          const promptTokens = usage.total_input_tokens ?? 0;
+          const cacheRead = usage.total_cached_tokens ?? 0;
+          const candidatesTokens = usage.total_output_tokens ?? 0;
+          const thoughtTokens = usage.total_thought_tokens ?? 0;
+          const toolUseTokens = usage.total_tool_use_tokens ?? 0;
           const outputTokens = candidatesTokens + thoughtTokens;
-          const totalTokens = Number(
-            usage.total_tokens ?? promptTokens + outputTokens + toolUseTokens,
-          );
+          const totalTokens = usage.total_tokens ?? promptTokens + outputTokens + toolUseTokens;
 
           const measured =
             typeof usage.total_input_tokens === "number" &&
@@ -566,11 +588,15 @@ export const streamGoogleInteractions: StreamFunction<
             output: outputTokens,
             cacheRead,
             cacheWrite: 0,
-            cacheTelemetry: { state: "available" },
+            cacheTelemetry: {
+              state: usage.total_cached_tokens === undefined ? "unavailable" : "available",
+            },
             // Only the completed interaction's own usage measures the whole request; a step's
             // usage carried forward does not.
             contextUsage:
-              interactionUsage && measured && promptTokens > 0
+              asNonNegativeInteger(interactionUsage?.total_input_tokens) !== undefined &&
+              asNonNegativeInteger(interactionUsage?.total_output_tokens) !== undefined &&
+              promptTokens > 0
                 ? {
                     state: "available",
                     promptTokens: contextPromptTokens,

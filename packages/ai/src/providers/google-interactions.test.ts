@@ -11,30 +11,11 @@ import type {
   ToolCall,
 } from "../types.js";
 import type { GoogleInteractionsRequestBody } from "./google-interactions-request.js";
+import { completedSse } from "./google-interactions-sse.test-support.js";
 import { googleInteractionsThinkingCases } from "./google-interactions-thinking.test-support.js";
 import { streamGoogleInteractions, streamSimpleGoogleInteractions } from "./google-interactions.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
 import { makeStallingStream } from "./provider-stream.test-support.js";
-
-const completedSse = (params?: {
-  status?: string;
-  usage?: Record<string, number> | null;
-}): string =>
-  `data: ${JSON.stringify({
-    event_type: "interaction.completed",
-    interaction: {
-      status: params?.status ?? "completed",
-      ...(params?.usage === null
-        ? {}
-        : {
-            usage: params?.usage ?? {
-              total_input_tokens: 1,
-              total_output_tokens: 1,
-              total_tokens: 2,
-            },
-          }),
-    },
-  })}\n\n`;
 
 function makeInteractionsModel(provider = "google"): Model<"google-interactions"> {
   return makeProviderModel("google-interactions", provider, "gemini-3-flash-preview", {
@@ -849,6 +830,50 @@ describe("google-interactions provider", () => {
     expect(result.errorCode).not.toEqual(expect.stringMatching(/^google_plan_/));
     expect(fetchMock).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    [40, undefined, 40, "available"],
+    [40, 0, 0, "available"],
+    [40, 25, 25, "available"],
+    [0, undefined, 0, "available"],
+    [undefined, undefined, 0, "unavailable"],
+    [undefined, -1, 0, "unavailable"],
+    [undefined, 1.5, 0, "unavailable"],
+  ] as const)(
+    "keeps cumulative cache usage %s when completion reports %s",
+    async (first, final, read, state) => {
+      const step = (usage: Record<string, number>) =>
+        `data: ${JSON.stringify({ event_type: "step.stop", usage })}\n\n`;
+      mockSse(
+        step({
+          total_input_tokens: 100,
+          total_output_tokens: 3,
+          total_tokens: 103,
+          ...(first !== undefined && { total_cached_tokens: first }),
+        }) +
+          step({ total_output_tokens: 10 }) +
+          completedSse({
+            usage: {
+              total_output_tokens: 20,
+              ...(final !== undefined && { total_cached_tokens: final }),
+            },
+          }) +
+          "data: [DONE]\n\n",
+      );
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-api-key",
+      }).result();
+      expect(result.usage).toMatchObject({
+        input: 100 - read,
+        output: 20,
+        cacheRead: read,
+        totalTokens: 120,
+        cacheTelemetry: { state },
+        usageReport: { state: "available" },
+        contextUsage: { state: "unavailable" },
+      });
+    },
+  );
 
   it.each(["completion", "step.stop"])("maps cumulative %s usage and costs", async (source) => {
     const cumulativeUsage = {
