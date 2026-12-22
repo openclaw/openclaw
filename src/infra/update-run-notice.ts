@@ -1,9 +1,6 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import {
-  formatOfflinePluginUpdateHint,
-  resolveInstalledPluginUpdateHint,
-} from "../plugins/plugin-update-hint.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   formatSharedInstallGatewayFailure,
   formatUpdateFailureCause,
@@ -96,14 +93,19 @@ export function createPluginMaintenanceRetry(
       consent ? `${plugins} new permissions. ${hint}` : hint;
     if (named) {
       const plugins = `${new Intl.ListFormat("en", { type: "conjunction" }).format(safeIds)} ${safeIds.length === 1 ? "wants" : "want"}`;
-      const hints = safeIds.map((id) => resolveInstalledPluginUpdateHint(id, { purpose }));
-      message = withConsent(plugins, hints.map(({ text }) => text).join(" "));
-      if (hints.some(({ kind }) => kind === "offline") || message.length > 200) {
-        // One command for all of them is shorter and still leaves other plugins alone.
-        message = withConsent(plugins, formatOfflinePluginUpdateHint(safeIds, { purpose }));
-      }
+      message =
+        [
+          withConsent(plugins, formatOfflinePluginUpdateHint(safeIds, { purpose })),
+          formatOfflinePluginUpdateHint(safeIds, {
+            purpose: consent ? "to review and approve new permissions" : purpose,
+          }),
+        ].find((candidate) => candidate.length <= 200) ?? "";
     }
-    if (!message || message.length > 200) {
+    if (!message && ids.length > 0) {
+      // Too long to name: a dry run lists every plugin and works while the Gateway runs.
+      const failed = `${ids.length} ${ids.length === 1 ? "plugin" : "plugins"} ${consent ? `${ids.length === 1 ? "needs" : "need"} approval` : "failed"}`;
+      message = `${failed}. List them with \`${formatCliCommand("openclaw plugins update --all --dry-run")}\`. Stop the Gateway, run \`${formatCliCommand("openclaw plugins update <ids>")}\`, then start it again either way.`;
+    } else if (!message) {
       message = withConsent(
         "Some plugins want",
         formatOfflinePluginUpdateHint(["--all"], { purpose }),

@@ -26,7 +26,7 @@ import { resolveControlUiLinks } from "../../gateway/control-ui-links.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { formatGatewayRestartHandoffDiagnostic } from "../../infra/restart-handoff.js";
 import { isWSLEnv } from "../../infra/wsl.js";
-import { formatOfflinePluginUpdateHint } from "../../plugins/plugin-update-hint.js";
+import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
 import {
   resolvePluginVersionDriftRegistryLag,
   resolvePluginVersionDriftUpdateHint,
@@ -629,11 +629,17 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       }
       const updateHints: string[] = [];
       const offlineIds: string[] = [];
+      const offlineCommands: string[] = [];
       const unresolvedRepairs: typeof drift.drifts = [];
       for (const entry of drift.drifts) {
-        const updateHint = resolvePluginVersionDriftUpdateHint(entry);
+        const updateHint = resolvePluginVersionDriftUpdateHint(
+          entry,
+          status.gateway?.version ?? undefined,
+        );
         const registryLag = resolvePluginVersionDriftRegistryLag(entry);
-        if (updateHint?.kind === "offline") {
+        if (updateHint?.command) {
+          offlineCommands.push(updateHint.command);
+        } else if (updateHint?.kind === "offline") {
           offlineIds.push(entry.pluginId);
         } else if (updateHint) {
           updateHints.push(terminalText`${updateHint.text}`);
@@ -646,9 +652,11 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           );
         }
       }
-      if (offlineIds.length > 0) {
+      if (offlineIds.length > 0 || offlineCommands.length > 0) {
         // One stop and start covers every plugin that needs the Gateway offline.
-        updateHints.push(terminalText`${formatOfflinePluginUpdateHint(offlineIds)}`);
+        updateHints.push(
+          terminalText`${formatOfflinePluginUpdateHint(offlineIds, { commands: offlineCommands })}`,
+        );
       }
       const hasUnresolvedTargets = unresolvedRepairs.length > 0;
       if (hasUnresolvedTargets) {

@@ -10,12 +10,18 @@ it.each([
   { record: { source: "npm", spec: "@acme/demo" }, text: online("npm:@acme/demo") },
   { record: { source: "npm", spec: "@acme/demo@latest" }, text: online("npm:@acme/demo@latest") },
   { record: { source: "npm", spec: "@acme/demo@beta" }, text: offline },
-  { record: { source: "clawhub", spec: "clawhub:demo" }, text: online("clawhub:demo") },
+  { record: { source: "npm", spec: "@openclaw/whatsapp@latest" }, text: offline },
+  { record: { source: "clawhub", spec: "clawhub:demo" }, text: offline },
   { record: { source: "npm", spec: "demo~x" }, text: online("'npm:demo~x'") },
   {
     record: { source: "npm", spec: "@acme/demo@1.0.0" },
     targetVersion: "1.1.0",
     text: online("npm:@acme/demo@1.1.0"),
+  },
+  {
+    record: { source: "clawhub", spec: "clawhub:demo@1.0.0" },
+    targetVersion: "1.1.0",
+    text: online("clawhub:demo@1.1.0"),
   },
   {
     record: { source: "npm", spec: "@acme/demo@1.0.0" },

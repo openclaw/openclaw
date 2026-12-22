@@ -24,8 +24,8 @@ import {
   resolveOfficialExternalPluginId,
   resolveOfficialExternalPluginInstall,
 } from "../../../plugins/official-external-plugin-catalog.js";
+import { formatOfflinePluginUpdateHint } from "../../../plugins/offline-plugin-update-hint.js";
 import { isPayloadMissing } from "../../../plugins/payload-verification.js";
-import { formatOfflinePluginUpdateHint } from "../../../plugins/plugin-update-hint.js";
 import {
   detectPluginVersionDrift,
   resolveOfficialPluginCohortNpmSpecs,

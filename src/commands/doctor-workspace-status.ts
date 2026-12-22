@@ -99,7 +99,7 @@ function pluginVersionReadinessToHealthFindings(
           "No plugin repair is available. Keep the current plugin and check its official registry for a compatible release before changing versions.",
       };
     }
-    const updateHint = resolvePluginVersionDriftUpdateHint(entry);
+    const updateHint = resolvePluginVersionDriftUpdateHint(entry, runningGatewayVersion);
     const targetResolution = entry.targetResolution;
     const targetError =
       entry.targetResolution?.status === "unresolved"

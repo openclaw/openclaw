@@ -79,6 +79,8 @@ function resolveExactNpmPinPackageName(entry: PluginVersionDriftEntry): string |
 
 export function resolvePluginVersionDriftUpdateHint(
   entry: PluginVersionDriftEntry,
+  /** Undefined when unknown; the Gateway may then still run an older release. */
+  runningGatewayVersion: string | undefined,
 ): PluginUpdateHint | undefined {
   const target = entry.targetResolution;
   if (
@@ -100,6 +102,10 @@ export function resolvePluginVersionDriftUpdateHint(
     pluginId: entry.pluginId,
     record: entry,
     targetVersion: target?.status === "resolved" ? target.version : undefined,
+    gatewayOnTargetRelease:
+      runningGatewayVersion !== undefined &&
+      resolveOpenClawReleaseCohortVersion(runningGatewayVersion) ===
+        resolveOpenClawReleaseCohortVersion(entry.gatewayVersion),
   });
 }
 

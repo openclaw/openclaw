@@ -266,7 +266,7 @@ describe("update conversation notices", () => {
   });
 
   it("uses whole fallback commands for unsafe and oversized plugin selectors", () => {
-    expect(createPluginMaintenanceRetry("update", ["--accept-capabilities"]).fact.message).toBe(
+    expect(createPluginMaintenanceRetry("update", []).fact.message).toBe(
       "Stop the Gateway, run `openclaw plugins update --all` to retry, then start the Gateway again, even if the update fails.",
     );
     expect(createPluginMaintenanceRetry("reload", ["p".repeat(200)]).fact.message).toBe(
@@ -279,6 +279,22 @@ describe("update conversation notices", () => {
     expect(createPluginMaintenanceRetry("update", ids).fact.message).toContain(
       `run \`openclaw plugins update ${ids.join(" ")}\` to retry`,
     );
+    expect(createPluginMaintenanceRetry("update", ids, true).fact.message).toBe(
+      `Stop the Gateway, run \`openclaw plugins update ${ids.join(" ")}\` to review and approve new permissions, then start the Gateway again, even if the update fails.`,
+    );
+    const many = Array.from({ length: 12 }, (_, index) => `@acme/calendar-${index}`);
+    for (const [failed, consent, count] of [
+      [["--accept-capabilities"], false, "1 plugin failed"],
+      [["p".repeat(100)], true, "1 plugin needs approval"],
+      [many, false, "12 plugins failed"],
+      [many, true, "12 plugins need approval"],
+    ] as const) {
+      const { message } = createPluginMaintenanceRetry("update", failed, consent).fact;
+      expect(message).toBe(
+        `${count}. List them with \`openclaw plugins update --all --dry-run\`. Stop the Gateway, run \`openclaw plugins update <ids>\`, then start it again either way.`,
+      );
+      expect(message.length).toBeLessThanOrEqual(200);
+    }
   });
 
   it("asks once for consent-blocked plugins with the reviewing command", () => {

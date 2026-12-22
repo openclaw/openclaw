@@ -286,7 +286,7 @@ describe("post-core plugin payload degradation", () => {
                 pluginId: "fixture",
                 reason: "plugin-target-unavailable",
                 guidance: [
-                  "After the target is published or registry access recovers: Run `openclaw plugins install clawhub:fixture --force --no-enable`.",
+                  "After the target is published or registry access recovers: Stop the Gateway, run `openclaw plugins update fixture`, then start the Gateway again, even if the update fails.",
                 ],
               }),
             ]);

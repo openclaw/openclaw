@@ -4,22 +4,17 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-reader.js";
+import { getOfficialExternalPluginCatalogEntryForPackage } from "./official-external-plugin-catalog.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 
 type RecordedSource = Pick<PluginInstallRecord, "source" | "spec" | "clawhubUrl">;
 type HintOptions = { purpose?: string; env?: NodeJS.ProcessEnv };
-export type PluginUpdateHint = { kind: "online" | "pinned" | "local" | "offline"; text: string };
-
-/** `plugins update` needs offline state, and a failed update must not leave the Gateway down. */
-export function formatOfflinePluginUpdateHint(
-  targets: readonly string[],
-  { purpose, env }: HintOptions = {},
-): string {
-  const command = formatCliCommand(
-    ["openclaw plugins update", ...targets.map(quoteCliArg)].join(" "),
-    env,
-  );
-  return `Stop the Gateway, run \`${command}\`${purpose ? ` ${purpose}` : ""}, then start the Gateway again, even if the update fails.`;
-}
+export type PluginUpdateHint = {
+  kind: "online" | "pinned" | "local" | "offline";
+  text: string;
+  /** Offline step that `plugins update <id>` cannot replace, because it names a version. */
+  command?: string;
+};
 
 /**
  * Reinstalling the recorded source goes through a running Gateway; `plugins update` cannot.
@@ -31,9 +26,14 @@ export function resolvePluginUpdateHint(
     record: RecordedSource | undefined;
     /** Version that resolves the problem; without it an exact pin gets no command. */
     targetVersion?: string;
+    /**
+     * False when the running Gateway may be another release than the target. It installs plugins
+     * for its own release, so the command must run in this CLI with the Gateway stopped.
+     */
+    gatewayOnTargetRelease?: boolean;
   },
 ): PluginUpdateHint {
-  const { pluginId, record, targetVersion, purpose, env } = params;
+  const { pluginId, record, targetVersion, gatewayOnTargetRelease = true, purpose, env } = params;
   const source = record?.source;
   const spec = record?.spec?.trim().replace(/^(?:npm|clawhub):/iu, "");
   const parsed =
@@ -58,12 +58,23 @@ export function resolvePluginUpdateHint(
       resolveClawHubBaseUrl(record?.clawhubUrl, env) === resolveClawHubBaseUrl(undefined, env);
     // Updates can move an official tag such as `beta` to another release line; installs keep the tag.
     const sameTarget = pinned || parsed.selectorKind === "none" || parsed.selector === "latest";
-    if (sameRegistry && sameTarget) {
+    // Installs can pick another release than updates for these: official npm plugins get the npm
+    // latest, ClawHub plugins the running Gateway's release. Naming a version would pin them.
+    const floatingInstall =
+      source === "npm" && !getOfficialExternalPluginCatalogEntryForPackage(parsed.name);
+    if (sameRegistry && sameTarget && (pinned || (floatingInstall && gatewayOnTargetRelease))) {
       const target = `${source}:${pinned ? `${parsed.name}@${targetVersion}` : parsed.raw}`;
       const command = formatCliCommand(
         `openclaw plugins install ${quoteCliArg(target)} --force --no-enable`,
         env,
       );
+      if (!gatewayOnTargetRelease) {
+        return {
+          kind: "offline",
+          text: formatOfflinePluginUpdateHint([], { purpose, env, commands: [command] }),
+          command,
+        };
+      }
       return { kind: "online", text: `Run \`${command}\`${purpose ? ` ${purpose}` : ""}.` };
     }
   }

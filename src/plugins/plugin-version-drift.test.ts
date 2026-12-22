@@ -17,7 +17,7 @@ import {
 import { resolveClawHubUpdateSpecs } from "./update-source.js";
 
 const repairHint = (entry: Parameters<typeof resolvePluginVersionDriftUpdateHint>[0]) =>
-  resolvePluginVersionDriftUpdateHint(entry)?.text;
+  resolvePluginVersionDriftUpdateHint(entry, entry.gatewayVersion)?.text;
 
 vi.mock("../infra/update-check-package-target.js", () => ({
   fetchNpmPackageTargetStatus: vi.fn(),
@@ -141,7 +141,7 @@ describe("resolvePluginVersionDriftTargets", () => {
     expect(repairHint(firstDrift(invalid))).toBeUndefined();
     const floating = await resolveTargets(driftReport("2026.7.1", "@openclaw/brave-plugin@latest"));
     expect(repairHint(firstDrift(floating))).toBe(
-      "Run `openclaw plugins install npm:@openclaw/brave-plugin@latest --force --no-enable`.",
+      "Stop the Gateway, run `openclaw plugins update brave`, then start the Gateway again, even if the update fails.",
     );
     expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
   });
@@ -193,7 +193,8 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
       installed: "2026.9.3+hotfix.1",
       latest: "2026.9.3+hotfix.2",
       resolution: expect.objectContaining({ status: "resolved", version: "2026.9.3+hotfix.2" }),
-      command: "Run `openclaw plugins install clawhub:@openclaw/whatsapp --force --no-enable`.",
+      command:
+        "Stop the Gateway, run `openclaw plugins update whatsapp`, then start the Gateway again, even if the update fails.",
     },
   ])("ClawHub $installed -> $latest", async ({ installed, latest, resolution, lag, command }) => {
     vi.mocked(resolveLatestVersionFromPackage).mockReturnValue(latest);

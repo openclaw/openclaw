@@ -91,7 +91,8 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
   );
   for (const entry of drift.drifts) {
     const registryLag = resolvePluginVersionDriftRegistryLag(entry);
-    const updateHint = resolvePluginVersionDriftUpdateHint(entry);
+    // The Gateway may not have restarted into this release yet.
+    const updateHint = resolvePluginVersionDriftUpdateHint(entry, undefined);
     const repair = registryLag
       ? `The registry already serves ${registryLag.registryVersion}; no release reaches ${registryLag.expectedVersion} yet, so no update applies.`
       : (updateHint?.text ??

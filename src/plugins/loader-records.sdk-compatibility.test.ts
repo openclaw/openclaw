@@ -71,7 +71,7 @@ it.each([
     ? "This plugin bundles an incompatible OpenClaw SDK; update it or contact its author"
     : pluginId
       ? "Update this plugin or contact its author"
-      : "Run `openclaw plugins install npm:@openclaw/whatsapp --force --no-enable`";
+      : "Stop the Gateway, run `openclaw plugins update";
   for (const part of [id, seam, VERSION, action]) {
     expect(record.error).toContain(part);
   }
