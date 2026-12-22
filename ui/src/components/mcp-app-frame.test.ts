@@ -26,6 +26,7 @@ it("accepts the sibling sandbox and waits for its authenticated bootstrap and pr
       cleanups.push(cleanup);
       return cleanup;
     },
+    vi.fn(),
     shell,
   ).then(ready);
   const post = vi.spyOn(frame.contentWindow!, "postMessage");

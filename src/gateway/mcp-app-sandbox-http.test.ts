@@ -62,6 +62,7 @@ function bootSandbox(
     addEventListener: (_name: string, listener: typeof receive) => (receive = listener),
   };
   runInNewContext(bootstrap, {
+    crypto,
     ...globals,
     URL,
     window: Object.assign(window, { self: window }),
@@ -84,7 +85,7 @@ function bootSandbox(
   return {
     posted,
     frames,
-    receive: (data: unknown) => receive({ source: parent, origin: parentOrigin, data }),
+    receive: (data: unknown) => receive({ source: parent, origin: parentOrigin, data, ports: [] }),
     dispatch: (event: unknown) => receive(event),
   };
 }
@@ -218,6 +219,7 @@ describe("MCP App sandbox HTTP origin", () => {
         // Widget code cannot answer for the proxy through its relay.
         dispatch({
           source: inner,
+          ports: [],
           origin: "null",
           data: {
             method: "ui/notifications/sandbox-activation",

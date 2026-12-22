@@ -239,6 +239,20 @@ export function runStandaloneMcpAppHost(config: {
       }
       return;
     }
+    if (message.method === "ui/notifications/sandbox-inner-navigated") {
+      // The proxy revoked its relay because the inner frame navigated away
+      // from the App document. Cancel pending operations and refuse further
+      // ones; the replacement document must not exercise this view's ticket.
+      initialized = false;
+      initializeAccepted = false;
+      retireOperations();
+      fail(
+        asStandaloneRecord(message.params)?.reason === "overload"
+          ? "MCP App relay was overloaded; relaunch the view to continue"
+          : "MCP App navigated away from its document; relaunch the view to continue",
+      );
+      return;
+    }
     if (message.method === "ping" && message.id !== undefined) {
       respond(message.id, {});
       return;

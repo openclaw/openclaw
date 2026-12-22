@@ -2741,6 +2741,7 @@ src/agents/failover/user-copy.ts
 src/agents/harness/errors.ts
 src/agents/live-model-errors.ts
 src/agents/sandbox-host.ts
+src/agents/sandbox-relay-admission.generated.ts
 src/agents/sandbox-widget-scroll-bridge.ts
 src/agents/sessions/session-manager-append-codec.ts
 src/agents/sessions/tools/tool-contracts.ts

@@ -1,7 +1,6 @@
 import { PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { isMcpAppViewExpiredError } from "@openclaw/gateway-protocol/gateway-error-details";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { raceWithTimeout } from "@openclaw/retry";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { navigateMcpAppLink } from "../app/mcp-app-routing.ts";
@@ -20,6 +19,7 @@ import {
   waitForMcpAppHandlerRegistration,
   waitForMcpAppInitialization,
 } from "./mcp-app-frame.ts";
+import { teardownAppFrame } from "./mcp-app-resource-teardown.ts";
 import {
   buildMcpAppHostCapabilities,
   dispatchMcpAppMessage,
@@ -42,8 +42,6 @@ import { promoteToPopoverTopLayer } from "./menu-surface.ts";
 import { resolveSandboxHostUrl } from "./sandbox-host.ts";
 
 registerMcpAppEnglish();
-
-const MCP_APP_TEARDOWN_TIMEOUT_MS = 250;
 
 /** Owns synchronous frame/protocol admission; the view observes its publications. */
 export function createMcpAppView(
@@ -335,22 +333,7 @@ export function createMcpAppView(
     if (activeResources === resources) {
       activeResources = null;
     }
-    for (const cleanup of resources.cleanups) {
-      resources.cleanups.delete(cleanup);
-      cleanup();
-    }
-    const teardownWork = (async () => {
-      if (resources.bridge) {
-        await raceWithTimeout(
-          resources.bridge.teardownResource({}).catch(() => undefined),
-          MCP_APP_TEARDOWN_TIMEOUT_MS,
-          () => undefined,
-        );
-      }
-      resources.requestAbort.abort();
-      await resources.transport?.close().catch(() => undefined);
-      resources.iframe.remove();
-    })();
+    const teardownWork = teardownAppFrame(resources);
     teardownPromise = teardownWork;
     try {
       await teardownWork;
@@ -467,6 +450,22 @@ export function createMcpAppView(
           translate("mcpApp.errors.invalidSandboxUrl"),
         ),
         addCleanup,
+        (message) => {
+          if (activeResources !== createdResources || createdResources.disposed) {
+            return;
+          }
+          // The relay is closed and cannot answer teardownResource. Clear the
+          // handshake target before teardown synchronously fires the abort listener.
+          createdResources.bridge = null;
+          void teardown().then(() => {
+            if (disposed || activeResources) {
+              return;
+            }
+            errorState = new Error(message);
+            updateReservedHeight();
+            publishState();
+          });
+        },
         payload.sandboxShellHtml,
       );
       signal.throwIfAborted();

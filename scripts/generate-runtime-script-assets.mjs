@@ -40,6 +40,13 @@ const ASSETS = [
     platform: "browser",
   },
   {
+    entry: "src/agents/sandbox-relay-admission.ts",
+    exportName: "createRelayAdmission",
+    output: "src/agents/sandbox-relay-admission.generated.ts",
+    constant: "SANDBOX_RELAY_ADMISSION_SOURCE",
+    platform: "browser",
+  },
+  {
     entry: "src/gateway/mcp-app-standalone-host.ts",
     exportName: "runStandaloneMcpAppHost",
     output: "src/gateway/mcp-app-standalone-host.generated.ts",
