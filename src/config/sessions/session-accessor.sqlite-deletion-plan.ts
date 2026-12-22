@@ -138,7 +138,7 @@ function prepareSessionEntryDeletionInDatabase(
         planSessionStateAfterEntryRemoval({
           archiveDirectory,
           archiveTranscript: params.archiveTranscript,
-          archiveCold: params.archiveTranscript,
+          reclaimCold: params.archiveTranscript,
           database,
           entry,
           referencedSessionIds: referencedAfterDelete,
@@ -163,8 +163,6 @@ function prepareSessionEntryDeletionInDatabase(
     database,
     admissionIdentities: input.admissionIdentities,
   });
-  // Cold windows were already covered by this fence. Keep them admitted even when
-  // their archive now commits atomically with the entry instead of as history.
   const admissionSessionIds = historicalGenerationIds.concat(
     entryPlans.filter((plan) => plan.snapshot.coldArchiveSha256).map((plan) => plan.sessionId),
   );
@@ -222,7 +220,7 @@ function prepareSessionHistoricalDeletionInDatabase(
   const plan = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: input.archiveDirectory,
     archiveTranscript: input.archiveTranscript,
-    archiveCold: input.archiveTranscript,
+    reclaimCold: input.archiveTranscript,
     database,
     reason: "deleted",
     referencedSessionIds: referencedAfterDelete,

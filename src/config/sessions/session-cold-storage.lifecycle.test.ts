@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
-import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   createTempDirTracker,
@@ -45,7 +44,6 @@ import {
   rewindSessionToMessage,
   switchSessionBranch,
 } from "./session-accessor.js";
-import { prunePublishedSessionArchivesByRetention } from "./session-accessor.sqlite-archive-store.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import {
   linkSessionConversation,
@@ -461,39 +459,44 @@ async function runAction(action: Action, fixture: Fixture) {
 }
 
 describe("cold current transcript lifecycle", () => {
-  it("archives verified cold history on delete and removes its file on scoped reset after expiry", async () => {
+  it("deletes a cold stub without adding transcript bytes back to SQLite", async () => {
     const fixture = await createColdCurrentSession();
-    const { archivePath, original, scope, target } = fixture;
+    const { archivePath, scope, target } = fixture;
+    const archiveBytes = () =>
+      fixture
+        .database()
+        .prepare("SELECT sum(length(archive_blob)) AS bytes FROM session_transcript_archives")
+        .get();
+    const bytes = await fs.readFile(archivePath);
+    const before = archiveBytes();
+    const result = await deleteSessionEntryLifecycle({ ...scope, target, archiveTranscript: true });
+    expect(result.deleted).toBe(true);
+    expect(coldDescriptor(fixture)).toBeUndefined();
+    expect(fixture.database().prepare("SELECT session_id FROM transcript_events").all()).toEqual(
+      [],
+    );
+    expect(archiveBytes()).toEqual(before);
+    expect(result.archivedTranscripts).toEqual([]);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    expect(
+      (await fs.readdir(path.dirname(scope.storePath))).filter((name) =>
+        name.includes(".deleted."),
+      ),
+    ).toEqual([]);
+  });
+
+  it("deletes without reading cold payloads and keeps their scoped reset custody", async () => {
+    const fixture = await createColdCurrentSession();
+    const { archivePath, scope, target } = fixture;
     const remove = () => deleteSessionEntryLifecycle({ ...scope, target, archiveTranscript: true });
     const bytes = await fs.readFile(archivePath);
     const liveBackup = path.join(tempDirs.make("cold-reset-backup-"), "live.sqlite");
     await createVerifiedSqliteSnapshot({ sourcePath: scope.storePath, targetPath: liveBackup });
-    const before = fixture.snapshot();
     await fs.writeFile(archivePath, "corrupt");
-    await expect(remove()).rejects.toThrow(/cold transcript archive .* failed verification/i);
-    expect(fixture.snapshot()).toEqual(before);
-
+    await expect(remove()).resolves.toMatchObject({ deleted: true });
+    expect(await fs.readFile(archivePath, "utf8")).toBe("corrupt");
     await fs.writeFile(archivePath, bytes);
-    const result = await remove();
-    expect(result.deleted).toBe(true);
-    expect(result.archivedTranscripts).toHaveLength(1);
-    expect(
-      readSessionArchiveText(result.archivedTranscripts[0]!.archivedPath)
-        .trimEnd()
-        .split("\n")
-        .map((line) => JSON.parse(line)),
-    ).toEqual(original);
     expect(coldDescriptor(fixture)).toBeUndefined();
-    expect(await fs.readFile(archivePath)).toEqual(bytes);
-
-    await prunePublishedSessionArchivesByRetention({
-      scope: { agentId: scope.agentId, path: scope.storePath },
-      rules: [{ reason: "deleted", olderThanMs: 0 }],
-      nowMs: Date.now() + 1_000,
-    });
-    await expect(fs.stat(result.archivedTranscripts[0]!.archivedPath)).rejects.toMatchObject({
-      code: "ENOENT",
-    });
     const restored = {
       ...scope,
       storePath: path.join(path.dirname(scope.storePath), "restored.sqlite"),
