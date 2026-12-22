@@ -369,6 +369,14 @@ export async function runAgentHarnessAttempt(
           }
           if (!selection.builtIn) {
             await scheduledNoticePrompt(internalParams.runId)?.();
+            if (internalParams.completionCheck?.memoryScribe?.sources) {
+              return createOpenClawAgentHarness().runAttempt({
+                ...internalParams,
+                ...attempt,
+                thinkLevel: attempt.thinkLevel ?? "off",
+                agentHarnessRuntimeOverride: attempt.agentHarnessRuntimeOverride ?? harness.id,
+              });
+            }
           }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);

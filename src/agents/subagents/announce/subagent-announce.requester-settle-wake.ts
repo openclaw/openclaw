@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { getRuntimeConfig } from "../../../config/config.js";
+import { runWithMainThreadTaskStep } from "../../../infra/main-thread-stall.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
@@ -77,24 +78,26 @@ export async function maybeWakeRequesterAfterAllChildrenSettled(
   params: RequesterSettleWakeParams,
 ): Promise<boolean> {
   let input: SessionControllerInput | undefined;
-  return withSubagentRequesterSource(
-    params.requesterSessionKey,
-    params.settledEntry.requesterAgentId,
-    async (isRequesterCurrent): Promise<boolean> => {
-      const guardedParams = isRequesterCurrent
-        ? {
-            ...params,
-            isSourceCurrent: () => isRequesterCurrent() && params.isSourceCurrent(),
-          }
-        : params;
-      return maybeWakeRequesterAfterAllChildrenSettledBound({
-        ...guardedParams,
-        onControllerInput: (reserved) => {
-          input = reserved;
-        },
-      });
-    },
-    () => input,
+  return runWithMainThreadTaskStep("subagents:requester-settle-wake", () =>
+    withSubagentRequesterSource(
+      params.requesterSessionKey,
+      params.settledEntry.requesterAgentId,
+      async (isRequesterCurrent): Promise<boolean> => {
+        const guardedParams = isRequesterCurrent
+          ? {
+              ...params,
+              isSourceCurrent: () => isRequesterCurrent() && params.isSourceCurrent(),
+            }
+          : params;
+        return maybeWakeRequesterAfterAllChildrenSettledBound({
+          ...guardedParams,
+          onControllerInput: (reserved) => {
+            input = reserved;
+          },
+        });
+      },
+      () => input,
+    ),
   );
 }
 

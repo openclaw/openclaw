@@ -270,20 +270,20 @@ Declare the kind in this manifest. Runtime-entry `OpenClawPluginDefinition.kind`
 
 ### Live provider catalogs
 
-Use `providerCatalogEntry` for static catalog metadata or narrow discovery descriptors, not request-time execution. A live `catalog.run` descriptor supplies discovery only for its own provider ID. Full plugin registration still supplies runtime or refreshable siblings the entry does not cover.
+Use `providerCatalogEntry` for static catalog metadata or narrow discovery descriptors, not request-time execution. A live `catalog.run` descriptor supplies discovery only for its own provider ID.
 
 ## Generation overlap
 
-`generationOverlap: true` lets a new plugin version take new work while turns already admitted finish on the old one. Omitted or `false` keeps serialized replacement; other value types are rejected. Both versions must opt in. If `reload.turnHandover` is also declared, overlap takes precedence.
+`generationOverlap: true` lets a new plugin version take new work while running turns finish on the old one. Omitted or `false` replaces the versions one after the other; other value types are rejected. Both versions must opt in. If `reload.turnHandover` is also declared, overlap takes precedence.
 
-Declare it only when registration, service startup, runtime state, and cleanup are independent per version:
+Declare it only when both versions can run at the same time:
 
 - The new version must not overwrite a shared module singleton, close the old version's resources, or take a listener, port, or subscription it still needs.
 - If the new version fails to start, its cleanup must leave the old one usable.
-- Shared persistent data must stay compatible, with writer coordination across separately loaded module copies.
-- The owning service or instance cleanup must stop and join timers and watchers.
+- Shared persistent data must stay compatible and safe for two writers.
+- Service or instance cleanup must stop timers and watchers.
 
-Admitted turns keep their original tools, hooks, and end hooks. Channel replacement and other exclusive resources stay serialized. Overlap does not bypass current credentials or approvals. See [Plugin lifecycle and cleanup](/plugins/sdk-runtime#plugin-lifecycle-and-cleanup).
+Channels and other exclusive resources are still replaced one after the other. See [Plugin lifecycle and cleanup](/plugins/sdk-runtime#plugin-lifecycle-and-cleanup).
 
 ## Recommended prompts
 
@@ -307,9 +307,9 @@ Admitted turns keep their original tools, hooks, and end hooks. Channel replacem
 
 Before installation, prompts appear only if the registry publishes `recommendedPrompts` in its `pluginManifestSummary`. For Codex-compatible input, see [Plugin bundles](/plugins/bundles#recommended-prompts).
 
-In the Control UI, choosing a prompt runs the normal install or enable flow, including capability review, then opens a new chat with the plugin mention and text in the composer. It never sends automatically. The draft can open before credentials or configuration are complete.
+In the Control UI, choosing a prompt runs the normal install or enable flow, including capability review, then opens a new chat with the plugin mention and text in the composer. It never sends automatically.
 
-On macOS, ClawHub can open the same flow with `openclaw://plugins/try?name=<package>&example=<digest>`, where the digest is the lowercase hex SHA-256 of the normalized prompt's UTF-8 bytes. If the prompt no longer exists, only the plugin page opens. `openclaw://plugins/install` links open the plugin page.
+On macOS, ClawHub can open the same flow with `openclaw://plugins/try?name=<package>&example=<digest>`, where the digest is the lowercase hex SHA-256 of the normalized prompt's UTF-8 bytes. `openclaw://plugins/install` links open the plugin page.
 
 ## Recipes
 
@@ -331,11 +331,11 @@ See [recipe validation and discovery](/gateway/protocol/rpc-system-and-channels#
 
 ## Catalog categories
 
-Choose the one category that best describes why someone would install the plugin, not every capability it exposes. Bundled plugins must declare exactly one active category. New ClawHub publications accept one, in the same array shape, or none to let ClawHub generate it. An explicit declaration takes precedence over a derived one.
+Choose the one category that best describes why someone would install the plugin, not every capability it exposes. Bundled plugins must declare exactly one active category. New ClawHub publications accept one, or none to let ClawHub generate it.
 
-Installed and older packages with one to three unique categories stay valid; the first is primary and all are searchable. The retired slugs `tools`, `runtime`, and `gateway` still load, but use an active category for new declarations.
+Existing packages with up to three categories stay valid; the first is primary. The retired slugs `tools`, `runtime`, and `gateway` still load, but use an active category for new declarations.
 
-An enabled local plugin that declares `imageGenerationProviders`, `videoGenerationProviders`, or `musicGenerationProviders` also appears under Media without a second category. Speech or transcription alone does not add it.
+An enabled plugin that declares image, video, or music generation providers also appears under Media without a second category.
 
 Active categories, in browse order:
 
@@ -390,7 +390,7 @@ Active categories, in browse order:
 
 A source plugin may ship a lightweight `state-retention-api.ts` next to its Doctor contract, for state that must be checked after its runtime moves out of the core package. It exports `packageName` and `stateMigrations`, using the same `defineRetiredPluginStateMigration` objects as Doctor. Checks may only detect that a source exists; they must not decode, change, or migrate state.
 
-Updates run these checks before replacing the Gateway, even when the bundled plugin is disabled. The package name and migration ID must match the owner's manifest declaration. If a check fails, the update is refused and the running Gateway and its files stay unchanged.
+Updates run these checks even when the bundled plugin is disabled. The package name and migration ID must match the owner's manifest declaration. If a check fails, the update is refused and nothing changes.
 
 ## Validation behavior
 
@@ -398,13 +398,13 @@ Updates run these checks before replacing the Gateway, even when the bundled plu
 
 `capabilityCatalogEntry` points to a module such as `"./capability-catalog.ts"` that exports speech, realtime transcription, or realtime voice provider descriptors without importing the full plugin entry. See the [typed SDK contract](/plugins/sdk-subpaths#capability-catalog-entry).
 
-Each family you export is complete, including an empty array. Families you omit are still discovered through `register()`. A missing or broken entry fails with a repair diagnostic and does not fall back to full registration. Runtime providers that are already registered take precedence. Use plugin reload to pick up changes.
+Each family you export must be complete, including an empty array. Families you omit are still discovered through `register()`. A missing or broken entry fails with a repair diagnostic. Use plugin reload to pick up changes.
 
 ### Cloud worker profile suggestions
 
 `contracts.workerProfileSuggestions` lists worker provider IDs whose plugin ships `worker-profile-api.ts` (or its built JavaScript). It exports `discoverWorkerProfile`, typed as `WorkerProfileSuggestionDiscovery` from `openclaw/plugin-sdk/plugin-entry`, and returns a proposed config entry or `undefined`.
 
-The Gateway loads it only when no cloud profiles exist, even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. Keep the module lightweight. It may inspect local CLI configuration and machine catalogs, but must not allocate machines or change configuration. The `refresh` option rechecks discovery when an administrator adopts the suggestion.
+The Gateway loads it only when no cloud profiles exist, even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. Keep the module lightweight. It may inspect local CLI configuration and machine catalogs, but must not allocate machines or change configuration. When `refresh` is set, an administrator is adopting the suggestion: check again instead of reusing an earlier result.
 
 A suggestion becomes usable only after it is saved to config. It does not prove that the provider is healthy or authenticated.
 

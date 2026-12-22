@@ -213,7 +213,12 @@ suite.define(() => {
           });
           const copyAndCheck = async () => {
             expect(await copyText.count()).toBe(0);
-            expect((await failure.textContent())?.trim()).toBe(summary);
+            expect((await failure.locator(".chat-run-failure__title").textContent())?.trim()).toBe(
+              "Couldn’t finish this reply",
+            );
+            expect(
+              (await failure.locator(".chat-run-failure__description").textContent())?.trim(),
+            ).toBe(summary);
             await page
               .locator(".chat-group.user")
               .getByText("Summarize the project status.", { exact: true })

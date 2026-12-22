@@ -1,4 +1,12 @@
-import { Editor, getKeybindings, isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui";
+import {
+  type AutocompleteItem,
+  Editor,
+  getKeybindings,
+  isKeyRelease,
+  Key,
+  matchesKey,
+} from "@earendil-works/pi-tui";
+import { isTuiEmojiCompletion } from "../tui-autocomplete.js";
 import { createTuiEmojiResolver, resolveTuiClosingEmojiShortcode } from "../tui-emoji.js";
 
 const BRACKETED_PASTE_START = "\u001b[200~";
@@ -34,6 +42,8 @@ type EditorRuntimeInternals = {
   pushUndoSnapshot?: () => void;
   setCursorCol?: (col: number) => void;
   cancelAutocomplete?: () => void;
+  autocompleteList?: { getSelectedItem: () => AutocompleteItem | null };
+  renderedAutocompleteHeight?: number;
 };
 
 function isEditorRuntimeState(value: unknown): value is EditorRuntimeState {
@@ -138,6 +148,14 @@ export class CustomEditor extends Editor {
     return isEditorRuntimeInternals(this) ? this : undefined;
   }
 
+  renderedEmojiSuggestionRows(): number {
+    const internals = this.editorInternals();
+    const selected = internals?.autocompleteList?.getSelectedItem();
+    return selected && isTuiEmojiCompletion(selected)
+      ? (internals?.renderedAutocompleteHeight ?? 0)
+      : 0;
+  }
+
   private replaceShortcodeBeforeCursor(tokenLength: number, emoji: string): void {
     const internals = this.editorInternals();
     if (
@@ -230,9 +248,9 @@ export class CustomEditor extends Editor {
 
     if (
       this.onBackspaceEmpty &&
+      matchesKey(data, Key.backspace) &&
       this.getText().length === 0 &&
       !this.isShowingAutocomplete() &&
-      matchesKey(data, Key.backspace) &&
       this.onBackspaceEmpty()
     ) {
       if (internals && internals.jumpMode != null) {
