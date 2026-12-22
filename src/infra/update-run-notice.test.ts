@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
@@ -291,9 +291,23 @@ describe("update conversation notices", () => {
     ] as const) {
       const { message } = createPluginMaintenanceRetry("update", failed, consent).fact;
       expect(message).toBe(
-        `${count}. List them with \`openclaw plugins update --all --dry-run\`. Stop the Gateway, run \`openclaw plugins update <ids>\`, then start it again either way.`,
+        `${count}. Stop the Gateway, run \`openclaw plugins update <ids>\`, then start it again either way. \`openclaw plugins update --all --dry-run\` lists all tracked plugins, not just these.`,
       );
       expect(message.length).toBeLessThanOrEqual(200);
+    }
+    for (const profile of ["customer-production-east", "p".repeat(64)]) {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      for (const [failed, consent] of [
+        [many, true],
+        [many, false],
+        [[], false],
+      ] as const) {
+        const { message } = createPluginMaintenanceRetry("update", failed, consent).fact;
+        expect(message).toContain("Stop the Gateway, ");
+        expect(message).toMatch(/then start (?:it|the Gateway) again/u);
+        expect(message).toContain(`--profile ${profile} `);
+        expect(message.length).toBeLessThanOrEqual(200);
+      }
     }
   });
 
