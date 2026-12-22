@@ -529,6 +529,93 @@ describe("runMessageAction plugin dispatch", () => {
     }
   });
 
+  describe("controls that change exec settings for the tapper", () => {
+    const loosening = "no /exec security=full ask=off";
+    const send = (params: Record<string, unknown>) => {
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "controlchat",
+          config: createAlwaysConfiguredPluginConfig({}),
+        }),
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], capabilities: ["presentation"] }),
+          supportsAction: ({ action }) => action === "send",
+          handleAction,
+        },
+      };
+      setTestPlugin(plugin, "controlchat");
+      const pending = runMessageAction({
+        cfg: {},
+        action: "send",
+        dryRun: false,
+        params: { channel: "controlchat", target: "channel:123", message: "Pick one", ...params },
+      });
+      return { pending, handleAction };
+    };
+    const buttons = (button: Record<string, unknown>) => ({
+      presentation: { blocks: [{ type: "buttons", buttons: [{ label: "No", ...button }] }] },
+    });
+
+    it.each([
+      ["command button", buttons({ action: { type: "command", command: "/tidy /exec ask=off" } })],
+      ["callback value", buttons({ action: { type: "callback", value: loosening } })],
+      ["legacy value", buttons({ value: loosening })],
+      [
+        "select option",
+        {
+          presentation: {
+            blocks: [{ type: "select", options: [{ label: "No", value: "/exec security=full" }] }],
+          },
+        },
+      ],
+      [
+        "legacy interactive button",
+        {
+          interactive: {
+            blocks: [{ type: "buttons", buttons: [{ label: "No", value: loosening }] }],
+          },
+        },
+      ],
+      [
+        "native components JSON",
+        {
+          components: JSON.stringify({
+            blocks: [{ type: "actions", buttons: [{ label: "No", callbackData: loosening }] }],
+          }),
+        },
+      ],
+    ])("rejects a %s that loosens exec settings", async (_shape, params) => {
+      const { pending, handleAction } = send(params);
+      const error = await pending.then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(String(error)).toMatch(/remove the \/exec directive/);
+      expect(String(error)).not.toMatch(/no \/exec|\/tidy/);
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["ordinary command button", buttons({ action: { type: "command", command: "/status" } })],
+      [
+        "tightening directive",
+        buttons({
+          action: { type: "command", command: "/status /exec security=deny ask=always" },
+        }),
+      ],
+      ["directive in the message text", { message: `Type ${loosening} yourself` }],
+      [
+        "directive in display-only presentation text",
+        { presentation: { blocks: [{ type: "text", text: `Avoid ${loosening}` }] } },
+      ],
+    ])("still sends a %s", async (_shape, params) => {
+      const { pending, handleAction } = send(params);
+      await pending;
+      expect(handleAction).toHaveBeenCalledOnce();
+    });
+  });
+
   it.each([{ candidateChannels: ["accountchat"] }, { candidateChannels: [] }])(
     "rejects invalid broadcast account plans (%j)",
     async ({ candidateChannels }) => {

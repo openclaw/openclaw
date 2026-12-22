@@ -61,6 +61,7 @@ import {
   waitForLocalMessageMedia,
   normalizeSandboxMediaParams,
   parseJsonMessageParam,
+  rejectExecLooseningControls,
   requirePresentationTableCaptions,
   resolveAttachmentMediaPolicy,
   resolveExtraActionMediaSourceParamKeysAsync,
@@ -538,6 +539,7 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
       : undefined);
   parseJsonMessageParam(params, "presentation");
   requirePresentationTableCaptions(params);
+  rejectExecLooseningControls(params);
   parseJsonMessageParam(params, "delivery");
   parseJsonMessageParam(params, "interactive");
 
