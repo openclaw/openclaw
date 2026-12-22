@@ -20,6 +20,12 @@ import { runDoctorConfigPreflight } from "./doctor-config-preflight.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import type { DoctorConfigPreflightOptions } from "./doctor/shared/config-migration-result.js";
 
+const note = vi.hoisted(() => vi.fn());
+vi.mock("../../packages/terminal-core/src/note.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../packages/terminal-core/src/note.js")>()),
+  note,
+}));
+
 const repairOptions = {
   observe: false,
   migrateState: false,
@@ -603,6 +609,57 @@ it.for(
   if (!restored) {
     const snapshot = await io.readConfigFileSnapshot();
     expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(false);
-    expect(warn.mock.calls.flat().join("\n")).toContain(`check ${configPath}.last-good`);
+    expect(warn.mock.calls.flat().join("\n")).toContain("Your config shrank from ");
   }
 });
+
+it.for([false, true])(
+  "accepts a smaller edited file only once it is copied over the good copy (copy missing: %s)",
+  async (copyMissing, { configPath }) => {
+    note.mockClear();
+    const io = createConfigIO({ configPath, logger: { warn: vi.fn(), error: vi.fn() } });
+    const full = {
+      gateway: { mode: "local" as const },
+      agents: agentEntries("main", ...editedAgents),
+    };
+    await fs.writeFile(configPath, JSON.stringify(full));
+    const start = async () =>
+      await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot());
+    const doctor = async (repairPrefixedConfig: boolean) => {
+      note.mockClear();
+      await runDoctorConfigPreflight({
+        ...repairOptions,
+        repairPrefixedConfig,
+        invocationPurpose: "doctor",
+      });
+      return note.mock.calls.map(([message]) => String(message)).join("\n");
+    };
+    expect(await start()).toBe(true);
+    const before = (await fs.stat(configPath)).size;
+
+    const small = '{"gateway":{"mode":"local"}}\n';
+    await fs.writeFile(configPath, small);
+    const goodCopy = `${configPath}.last-good`;
+    if (copyMissing) {
+      await fs.rm(goodCopy);
+    }
+    const shrank = `Your config shrank from ${before} to ${small.length} bytes: ${configPath}.`;
+    for (const repair of [false, true]) {
+      expect(await start()).toBe(false);
+      const notice = await doctor(repair);
+      expect(notice).toContain(shrank);
+      expect(notice.includes(`copy it over ${goodCopy}`)).toBe(!copyMissing);
+      await expectFiles({ [configPath]: small });
+    }
+    if (copyMissing) {
+      return;
+    }
+
+    await fs.copyFile(configPath, goodCopy);
+    expect(await start()).toBe(true);
+    expect(await start()).toBe(true);
+    expect(await doctor(false)).not.toContain("Your config");
+    expect(await doctor(true)).not.toContain("Your config");
+    await expectFiles({ [configPath]: small });
+  },
+);

@@ -84,7 +84,7 @@ At startup the Gateway migrates legacy keys itself when the whole result validat
 
 OpenClaw blocks writes that would remove `gateway.mode` or shrink the file by more than half. The active config stays unchanged, and the rejected version is saved as `<path>.rejected.<timestamp>` when possible.
 
-The Gateway keeps `.bak` copies and a last-known-good copy. If you edit the file yourself, OpenClaw keeps your version, even if it is much smaller. When it looks cut off, the Gateway log names the copy you can go back to.
+The Gateway keeps `.bak` copies and a last-known-good copy. If you edit the file yourself, OpenClaw keeps your version, even if it is much smaller. If it looks cut off, the Gateway log and `openclaw doctor` name the copy you can go back to. To keep the smaller file and end the notice, copy it over `openclaw.json.last-good` and restart the Gateway.
 
 OpenClaw restores a copy by itself when `gateway.mode` is missing. `openclaw doctor --fix` can also restore one when the file has invalid values it cannot repair. The replaced file is saved as `.clobbered.*`.
 

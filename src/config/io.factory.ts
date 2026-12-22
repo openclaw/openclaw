@@ -2,7 +2,7 @@ import path from "node:path";
 import { root } from "../infra/fs-safe.js";
 import { withoutFileLogging } from "../logging/state.js";
 import { cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
-import { createConfigIoContext } from "./io.context.js";
+import { createConfigIoContext, type ConfigIoContext } from "./io.context.js";
 import { captureConfigHealthStateStore } from "./io.health-state.js";
 import { loadConfigFromContext, loadConfigFromContextAsync } from "./io.load.js";
 import {
@@ -34,6 +34,35 @@ import { collectPollutedSecretPlaceholders } from "./recovery-policy.js";
 import type { ConfigFileSnapshot } from "./types.js";
 import { withConfigWriteLock } from "./write-lock.js";
 
+async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFileSnapshot) {
+  const { path: configPath, raw, parsed, resolved } = snapshot;
+  const health = captureConfigHealthStateStore(deps, configPath);
+  const healthSnapshot = await health.read();
+  const stat = await deps.fs.promises.stat(configPath).catch(() => null);
+  const observedAt = new Date().toISOString();
+  const current = createConfigHealthFingerprint({
+    raw: raw ?? "",
+    parsed,
+    resolved,
+    stat,
+    observedAt,
+  });
+  const lastGoodPath = `${configPath}.last-good`;
+  const lastGoodRaw = await deps.fs.promises.readFile(lastGoodPath, "utf-8").catch(() => null);
+  const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
+  const suspicious = resolveConfigObserveSuspiciousReasons({ ...entry, ...current, parsed });
+  const before = entry.lastKnownGood?.bytes ?? 0;
+  const notice =
+    !snapshot.valid || !suspicious.length || (current.gatewayMode && lastGoodRaw === raw)
+      ? null
+      : `Your config ${current.bytes < before ? "shrank" : "changed"} from ${before} to ${current.bytes} bytes: ${configPath}.${
+          lastGoodRaw
+            ? ` To go back, stop the Gateway and copy ${lastGoodPath} over it. If the current file is right, copy it over ${lastGoodPath} and restart the Gateway.`
+            : ""
+        }`;
+  return { health, healthSnapshot, stat, current, lastGoodPath, notice };
+}
+
 export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
   const context = createConfigIoContext(options);
   const readInternal = (observe?: boolean) =>
@@ -64,6 +93,8 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
       readConfigFileSnapshotForWriteFromContext(context, readOptions),
     prepareConfigRecovery: (current: ConfigFileSnapshot) =>
       prepareConfigRecoveryFromContext(context, current),
+    readConfigShrinkNotice: async (snapshot: ConfigFileSnapshot) =>
+      (await inspectConfigHealth(context, snapshot)).notice,
     promoteConfigSnapshotToLastKnownGood: async (
       snapshot: ConfigFileSnapshot,
     ): Promise<boolean> => {
@@ -81,36 +112,11 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
         );
         return false;
       }
-      const health = captureConfigHealthStateStore(deps, snapshot.path);
-      const healthSnapshot = await health.read();
-      const stat = await deps.fs.promises.stat(snapshot.path).catch(() => null);
-      const now = new Date().toISOString();
-      const current = createConfigHealthFingerprint({
-        raw: snapshot.raw,
-        parsed: snapshot.parsed,
-        resolved: snapshot.resolved,
-        stat,
-        observedAt: now,
-      });
-      const lastGoodPath = `${snapshot.path}.last-good`;
+      const { health, healthSnapshot, stat, current, lastGoodPath, notice } =
+        await inspectConfigHealth(context, snapshot);
       health.assertCurrent();
-      const entry = readConfigHealthEntry(healthSnapshot.state, snapshot.path);
-      const suspiciousReasons = resolveConfigObserveSuspiciousReasons({
-        hash: current.hash,
-        lastObservedSuspiciousSignature: entry.lastObservedSuspiciousSignature,
-        bytes: current.bytes,
-        gatewayMode: current.gatewayMode,
-        parsed: snapshot.parsed,
-        lastKnownGood: entry.lastKnownGood,
-      });
-      if (suspiciousReasons.length > 0) {
-        deps.logger.warn(
-          `Config last-known-good promotion skipped: ${snapshot.path} (${suspiciousReasons.join(", ")}).${
-            entry.lastPromotedGood?.hash
-              ? ` To go back, check ${lastGoodPath}. If it has the settings you want, stop the Gateway and copy it over the current file.`
-              : ""
-          }`,
-        );
+      if (notice) {
+        deps.logger.warn(`Config last-known-good promotion skipped: ${notice}`);
         return false;
       }
       const raw = snapshot.raw;
