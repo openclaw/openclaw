@@ -269,7 +269,8 @@ it.for([
           await ask("Anything else?");
           await vi.waitFor(() => expect(lastTurn).toContain("Anything else?"), 30_000);
           expect(lastTurn.match(/answer \d+/g)?.toSorted()).toEqual(answers);
-          expect(await keptNotices()).toBe(1);
+          // Reading the history is refused while that turn is still ending.
+          await vi.waitFor(async () => expect(await keptNotices()).toBe(1), 30_000);
           return;
         }
         await vi.waitFor(() => expect(notices).toEqual(expected), 30_000);

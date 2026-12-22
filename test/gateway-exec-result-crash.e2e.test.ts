@@ -103,6 +103,7 @@ it.skipIf(process.platform !== "linux")(
     const baseUrl = `${await listenLoopback(provider)}/v1`;
     const env: Record<string, string | undefined> = {
       ...restartResumeEnv,
+      OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
       OPENCLAW_EXEC_SHELL_SNAPSHOT: "0",
       OPENCLAW_CHILD_OOM_SCORE_ADJ: "0",
       DBUS_SESSION_BUS_ADDRESS: "unix:path=synthetic-user-manager",
@@ -169,6 +170,11 @@ it.skipIf(process.platform !== "linux")(
     await runQaGatewayFixture(
       async () => {
         await start();
+        // Until this startup phase ends, the Gateway runs every command as an ordinary one.
+        await vi.waitFor(
+          () => expect(instance.logs()).toMatch(/post-attach\.durable-processes \d/),
+          60_000,
+        );
         await client!.request("sessions.create", { key: sessionKey, agentId: "main" });
         await send(START);
         await withinTest(Promise.race([launched.promise, failed.promise]), signal);
