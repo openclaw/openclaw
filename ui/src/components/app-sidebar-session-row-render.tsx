@@ -593,17 +593,9 @@ export function renderSessionTree(params: {
           </For>
         </div>
       ) : undefined}
-      {/* Without a disclosure, failed reads anywhere in the observed branch surface here. */}
+      {/* Without a disclosure, only a failed membership read can be hiding a visible child. */}
       <Show when={!expanded() && session().childSessionKeys.length === 0}>
-        <For
-          each={[
-            ...new Set([
-              session().key,
-              ...(session().childLoadParentKeys ?? []),
-              ...(session().involvementParentKeys ?? []),
-            ]),
-          ]}
-        >
+        <For each={session().involvementParentKeys}>
           {(key) => renderChildSessionLoadError(host, key, session().label)}
         </For>
       </Show>
