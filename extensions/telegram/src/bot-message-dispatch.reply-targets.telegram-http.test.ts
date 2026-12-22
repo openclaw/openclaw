@@ -860,6 +860,7 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     await dispatchProgressTurn(async () => undefined, {
       mode: "off",
       toolProgress: false,
+      expectedErrors: ["telegram agent error reply"],
       producer: async ({ dispatcher }) => {
         dispatcher.sendToolResult({ text: "Diagnostic before final", isError: true });
         dispatcher.sendFinalReply({ text: "Accepted answer" });

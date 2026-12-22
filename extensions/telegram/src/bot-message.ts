@@ -30,6 +30,7 @@ import {
 import type { TelegramBotOptions } from "./bot.types.js";
 import { buildTelegramThreadParams, resolveTelegramStreamMode } from "./bot/helpers.js";
 import { resolveTelegramDmHistoryLimit } from "./dm-history.js";
+import { reportTelegramError } from "./error-policy.js";
 import type { TelegramTransport } from "./fetch.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { TelegramMessageDispatchReplayForgetError } from "./message-dispatch-dedupe.js";
@@ -238,8 +239,13 @@ export const createTelegramMessageProcessor = (
         }
         return { kind: "completed" };
       } catch (err) {
-        runtime.error?.(danger(`telegram message processing failed: ${String(err)}`));
-        if (!spooledReplay) {
+        const visible = reportTelegramError(
+          { runtime, telegramCfg: turnTelegramCfg, context },
+          `telegram message processing failed: ${String(err)}`,
+          String(err),
+          !spooledReplay,
+        );
+        if (visible) {
           try {
             await bot.api.sendMessage(
               context.chatId,

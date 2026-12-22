@@ -19,7 +19,6 @@ import {
   stripReplyPayloadResponsePrefix,
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
-import { danger } from "openclaw/plugin-sdk/runtime-env";
 import {
   deliverFinalAnswerText,
   handlePreviewFinalizedResult,
@@ -55,11 +54,7 @@ import {
   type TelegramDroppedControl,
   type TelegramInlineButtons,
 } from "./button-types.js";
-import {
-  buildTelegramErrorScopeKey,
-  resolveTelegramErrorPolicy,
-  shouldSuppressTelegramError,
-} from "./error-policy.js";
+import { reportTelegramError } from "./error-policy.js";
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
 import { applyTextToPayload, markTelegramDroppedControlFallback } from "./interactive-fallback.js";
 import { createTelegramReasoningStepState } from "./reasoning-lane-coordinator.js";
@@ -319,6 +314,9 @@ async function deliverReplyWithNormalization(
     })
   ) {
     turn.suppressSilentReplyFallback = true;
+    return await settleTerminalNoVisibleDelivery(turn, info);
+  }
+  if (info.kind === "final" && suppressTelegramErrorReply(turn, effectivePayload)) {
     return await settleTerminalNoVisibleDelivery(turn, info);
   }
   const telegramButtons = controls.buttons;
@@ -647,29 +645,22 @@ export function handleReplyError(
       turn.deliveryState.markDelivered();
     }
   }
-  if (shouldReportTelegramError(turn, err)) {
+  const message = `telegram ${info.kind} reply failed: ${String(err)}`;
+  if (reportTelegramError(turn, message, String(err))) {
     turn.deliveryState.markNonSilentFailure();
-    turn.runtime.error?.(danger(`telegram ${info.kind} reply failed: ${String(err)}`));
   }
 }
 
-export function shouldReportTelegramError(turn: Turn, err: unknown): boolean {
-  const errorPolicy = resolveTelegramErrorPolicy({
-    accountConfig: turn.telegramCfg,
-    groupConfig: turn.context.groupConfig,
-    topicConfig: turn.context.topicConfig,
-  });
-  return (
-    errorPolicy.policy === "always" ||
-    (errorPolicy.policy === "once" &&
-      !shouldSuppressTelegramError({
-        scopeKey: buildTelegramErrorScopeKey({
-          accountId: turn.context.route.accountId,
-          chatId: turn.context.chatId,
-          threadSpec: turn.context.threadSpec,
-        }),
-        cooldownMs: errorPolicy.cooldownMs,
-        errorMessage: String(err),
-      }))
-  );
+export function suppressTelegramErrorReply(turn: Turn, payload: ReplyPayload): boolean {
+  if (
+    payload.isError !== true ||
+    isReplyPayloadNonTerminalToolErrorWarning(payload) ||
+    payload.channelData?.execApproval !== undefined ||
+    payload.channelData?.askUser !== undefined ||
+    reportTelegramError(turn, "telegram agent error reply", payload.text)
+  ) {
+    return false;
+  }
+  turn.previewLifecycle.observeSuppression();
+  return true;
 }

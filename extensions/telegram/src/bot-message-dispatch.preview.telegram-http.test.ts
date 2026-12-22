@@ -490,7 +490,10 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             await Promise.all([partial, started]);
           }
         },
-        { finalReply: { text: failure, isError: true } },
+        {
+          finalReply: { text: failure, isError: true },
+          expectedErrors: ["telegram agent error reply"],
+        },
       );
       if (update) {
         expect(http.texts()).toEqual([`${answer}\n\n${failure}`]);
@@ -543,6 +546,28 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       expect(visibleMessages.get(previewId!)).toBe(firstText);
     }
   });
+
+  it.each(["silent", "once", "always"] as const)(
+    "applies %s to error replies and throws",
+    async (errorPolicy) => {
+      const finalReply = { text: "Missing response", isError: true, isStatusNotice: true };
+      const telegramCfg = { errorPolicy };
+      const expectedErrors = ["telegram agent error reply"];
+      const fail = async () => {
+        throw new Error("offline");
+      };
+      const thrown = ["telegram dispatch failed: Error: offline"];
+      for (let i = 0; i < 2; i++) {
+        await runTurn(async () => {}, { telegramCfg, finalReply, expectedErrors });
+        const context = http.createContext();
+        context.groupConfig = telegramCfg;
+        await runTurn(fail, { context, expectedErrors: thrown });
+      }
+      const count = { silent: 0, once: 1, always: 2 }[errorPolicy];
+      expect(sentTexts().filter((text) => text === finalReply.text)).toHaveLength(count);
+      expect(sends()).toHaveLength(2 * count);
+    },
+  );
 
   it.each([false, true])(
     "keeps replay failure custody with a terminal provider failure=%s",

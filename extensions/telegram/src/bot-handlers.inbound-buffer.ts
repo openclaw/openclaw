@@ -8,6 +8,7 @@ import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-de
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
 import {
   buildSyntheticContext,
@@ -41,6 +42,8 @@ import {
   type TelegramThreadSpec,
 } from "./bot/helpers.js";
 import type { TelegramContext } from "./bot/types.js";
+import { canSendTelegramError } from "./error-policy.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 
 type TelegramDebounceLane = "default" | "forward";
 
@@ -309,7 +312,14 @@ export function createTelegramInboundBuffers({
       }
       const chatId = items[0]?.msg.chat.id;
       if (chatId != null) {
-        const threadParams = buildTelegramThreadParams(items[0]?.threadSpec);
+        const threadSpec = items[0]?.threadSpec;
+        const telegramCfg = mergeTelegramAccountConfig(readConfig(), accountId);
+        const scope = resolveTelegramScopedGroupConfig(telegramCfg, chatId, threadSpec?.id);
+        const context = { accountId, chatId, threadSpec, ...scope };
+        if (!canSendTelegramError({ runtime, telegramCfg, context }, String(error))) {
+          return;
+        }
+        const threadParams = buildTelegramThreadParams(threadSpec);
         void bot.api
           .sendMessage(
             chatId,

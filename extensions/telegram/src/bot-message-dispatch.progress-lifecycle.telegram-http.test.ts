@@ -292,6 +292,24 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(calls.some((call) => String(call.fields.text).startsWith(DELIVERY_WARNING))).toBe(false);
   });
 
+  it("clears progress when the topic silences a failed turn", async () => {
+    const context = http.createContext();
+    context.groupConfig = { errorPolicy: "once" };
+    context.topicConfig = { errorPolicy: "silent" };
+    const finalReply = { text: "Provider unavailable", isError: true };
+    const expectedErrors = ["telegram agent error reply"];
+    await dispatch(
+      async (options) => {
+        await startTool(options, "failed");
+        options?.onAgentRunTerminalOutcome?.("failed");
+      },
+      { context, finalReply, expectedErrors },
+    );
+    expect(texts()).toEqual([]);
+    expect(deletedIds()).toHaveLength(1);
+    expect(JSON.stringify(calls)).not.toContain("Provider unavailable");
+  });
+
   it("preserves a post-progress error final when Telegram rejects cleanup", async () => {
     http.respondToCall = (call) =>
       call.method === "deleteMessage"
@@ -300,6 +318,7 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     await dispatch((options) => startTool(options, "cleanup"), {
       textLimit: 80,
       finalReply: { text: "A".repeat(80) + "B".repeat(40), isError: true },
+      expectedErrors: ["telegram agent error reply"],
     });
     await vi.advanceTimersByTimeAsync(4_100);
     await waitForCall((call) => call.method === "deleteMessage");

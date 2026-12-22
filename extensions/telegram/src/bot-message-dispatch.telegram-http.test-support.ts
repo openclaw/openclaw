@@ -53,6 +53,7 @@ type DispatchScenario = {
   context?: TelegramMessageContext;
   textLimit?: number;
   allowErrors?: boolean;
+  expectedErrors?: string[];
   outcome?: "completed" | "failed-retryable";
   turnAdoptionLifecycle?: DispatchParams["turnAdoptionLifecycle"];
   suppressFailureFallback?: boolean;
@@ -533,7 +534,7 @@ export function createTelegramDispatchHttpFixture() {
       await settleDetachedDeletes();
 
       if (!scenario?.allowErrors) {
-        expect(errors).toEqual([]);
+        expect(errors).toEqual(scenario?.expectedErrors ?? []);
       }
       expect(result.kind).toBe(scenario?.outcome ?? "completed");
       return calls

@@ -45,6 +45,7 @@ import {
   handleReplyError,
   handleReplySkip,
   resetReasoningStepState,
+  suppressTelegramErrorReply,
 } from "./bot-message-dispatch-reply.js";
 import type { TelegramDispatchTurn as Turn } from "./bot-message-dispatch.types.js";
 import { TELEGRAM_CHAT_ACTION_INTERVAL_MS } from "./chat-action-timing.js";
@@ -245,6 +246,7 @@ function createTelegramDispatchReplyOptions(
       : undefined,
     sourceReplyDeliveryMode: isRoomEvent ? "message_tool_only" : undefined,
     prepareQueuedOriginReply: createQueuedQuoteReplyPreparer(turn),
+    suppressQueuedError: (payload) => suppressTelegramErrorReply(turn, payload),
     queuedDeliveryCorrelations: isRoomEvent ? [{ begin: beginDeliveryCorrelation }] : undefined,
     suppressTyping: isRoomEvent,
     onObservedReplyDelivery: async () => {

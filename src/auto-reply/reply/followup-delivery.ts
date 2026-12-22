@@ -633,6 +633,9 @@ export async function deliverFollowupDecision(params: {
       route === "origin",
     );
     if (route === "origin") {
+      if (kind === "final" && payload.isError && turn.queued.suppressQueuedError?.(payload)) {
+        continue;
+      }
       const suppressions = (turn.queued.deliveryCorrelations ?? []).flatMap((correlation) =>
         correlation.shouldSuppressReply ? [correlation.shouldSuppressReply(payload)] : [],
       );

@@ -26,7 +26,7 @@ import {
 } from "./bot-message-dispatch-delivery.js";
 import { cleanupDrafts, createDraftState } from "./bot-message-dispatch-draft.js";
 import { createProgressState, settleTelegramReplyNotice } from "./bot-message-dispatch-progress.js";
-import { createReplyState, shouldReportTelegramError } from "./bot-message-dispatch-reply.js";
+import { createReplyState } from "./bot-message-dispatch-reply.js";
 import {
   createFreshTelegramSessionEntryLoader,
   resolveTelegramReasoningLevel,
@@ -43,6 +43,7 @@ import {
   buildTelegramNativeQuoteCandidate,
   type TelegramNativeQuoteCandidateByMessageId,
 } from "./bot/native-quote.js";
+import { canSendTelegramError, reportTelegramError } from "./error-policy.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
@@ -300,7 +301,7 @@ export const dispatchTelegramMessage = async (
               cfg,
               ctx: dispatchContext.ctxPayload,
             }) === "automatic" &&
-            shouldReportTelegramError(turn, "restart resume");
+            canSendTelegramError(turn, "restart resume");
       if (!visible) {
         return;
       }
@@ -425,7 +426,18 @@ export const dispatchTelegramMessage = async (
       (turn.finalHandoff === undefined &&
         (deliverySummary.failedNonSilent > 0 ||
           (deliverySummary.skippedNonSilent > 0 && !turn.suppressSilentReplyFallback))));
-  if (shouldSendFailureFallback) {
+  const hiddenFailure =
+    shouldSendFailureFallback &&
+    terminalFailure &&
+    !(turn.dispatchError
+      ? canSendTelegramError(turn, String(turn.dispatchError))
+      : reportTelegramError(turn, "telegram agent run failed"));
+  if (hiddenFailure) {
+    turn.suppressSilentReplyFallback = true;
+    if (turn.activeAnswerDraftIsToolProgressOnly && !turn.answerLane.finalized) {
+      await turn.answerLane.stream?.clear();
+    }
+  } else if (shouldSendFailureFallback) {
     const fallbackText = terminalFailure
       ? "Something went wrong while processing your request. Please try again."
       : EMPTY_RESPONSE_FALLBACK;
