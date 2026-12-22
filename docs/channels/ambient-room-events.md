@@ -8,9 +8,7 @@ title: "Ambient room events"
 sidebarTitle: "Ambient room events"
 ---
 
-Ambient room events let OpenClaw process unmentioned group or channel chatter as quiet context. The agent can update memory and session state, but the room stays silent unless the agent explicitly calls the `message` tool.
-
-For always-on group chats, combine `messages.groupChat.unmentionedInbound: "room_event"` with `messages.groupChat.visibleReplies: "message_tool"`. The agent listens, decides when a reply is useful, and never needs the old prompt pattern of answering `NO_REPLY`.
+Ambient room events let the agent read unmentioned group or channel chatter as quiet context. The agent can update memory and session state, but the room stays silent unless the agent calls the `message` tool.
 
 Supported today: Discord guild channels, Slack channels and private channels, Slack multi-person DMs, and Telegram groups or supergroups. Other group channels keep their existing group behavior unless their channel page says they support ambient room events.
 
@@ -36,9 +34,9 @@ Then make the room always-on by disabling mention gating for that room. The room
 
 Two settings silently disable ambient room events even when `unmentionedInbound: "room_event"` is set.
 
-**Mention gating must be off for the room.** With `requireMention: true`, unmentioned messages don't become room events. When someone later mentions the bot on Discord, OpenClaw can still include those messages as [recent channel history](/channels/discord/sessions-and-events#session-and-thread-behavior).
+**Mention gating must be off for the room.** With `requireMention: true`, unmentioned messages don't become room events.
 
-**The agent needs the `message` tool.** Room events use strict visible delivery, so posting requires `message(action=send)`. The `message` tool ships in the `messaging` tool profile; the `minimal` and `coding` profiles do not include it. An agent on `tools.profile: "coding"` will listen to room events and can never speak. Grant it explicitly when the profile omits it:
+**The agent needs the `message` tool.** The `minimal` and `coding` tool profiles do not include it, so an agent on `tools.profile: "coding"` listens but can never speak. Add it when the profile omits it:
 
 ```json5
 {
@@ -52,23 +50,13 @@ Two settings silently disable ambient room events even when `unmentionedInbound:
 }
 ```
 
-Check the effective surface with `openclaw agents list` and a test conversation rather than assuming the profile includes it.
-
-After saving the config, the Gateway hot-applies `messages` settings. With `gateway.reload.mode: "off"`, restart manually to apply the change.
+Send a test message to check that the agent can post. With `gateway.reload.mode: "off"`, restart the Gateway to apply config changes.
 
 ## What changes
 
-With `messages.groupChat.unmentionedInbound: "room_event"`:
+With `messages.groupChat.unmentionedInbound: "room_event"`, unmentioned messages in allowed rooms become quiet room events. Mentions, commands, stop requests, and direct messages stay ordinary requests.
 
-- unmentioned allowed group or channel messages become quiet room events
-- mentioned messages stay user requests
-- text control commands and native commands stay user requests
-- abort or stop requests stay user requests
-- direct messages stay user requests
-
-Room events use strict visible delivery. Final assistant text is private. The agent must call `message(action=send)` to post in the room.
-
-Typing and lifecycle status reactions stay suppressed for room events. The one explicit receipt exception is `messages.ackReactionScope: "all"`, which sends the configured ack reaction; use any narrower scope or `"off"` when the room must remain completely silent.
+For room events, final assistant text is private. The agent must call `message(action=send)` to post. Typing indicators and status reactions are off. The exception is `messages.ackReactionScope: "all"`, which still adds the ack reaction; use a narrower scope or `"off"` for complete silence.
 
 ## Discord example
 
@@ -172,7 +160,7 @@ Telegram group IDs are usually negative numbers such as `-1001234567890`. Read `
 
 ## Agent specific policy
 
-Use an agent override when several agents share the same room but only one should treat unmentioned chatter as ambient context:
+Use an agent override when only one agent should treat unmentioned chatter as ambient context:
 
 ```json5
 {
@@ -194,28 +182,21 @@ Use an agent override when several agents share the same room but only one shoul
 }
 ```
 
-The agent-specific `agents.entries.*.groupChat.unmentionedInbound` value overrides `messages.groupChat.unmentionedInbound` for that agent.
+The agent value overrides the global one.
 
 ## Visible reply modes
 
-`messages.groupChat.visibleReplies` defaults to `"automatic"` for normal group/channel user requests. Keep that default when final assistant text should post visibly without an explicit message-tool call.
+`messages.groupChat.visibleReplies` controls ordinary group requests, such as mentions. It defaults to `"automatic"`, which posts final text. For ambient rooms, `"message_tool"` is recommended with models that reliably use tools: the agent posts only by calling the message tool, and other final text stays private.
 
-For ambient always-on rooms, `messages.groupChat.visibleReplies: "message_tool"` is still recommended with models that reliably use tools. It lets the agent decide when to speak by calling the message tool. If the model returns final text without calling the tool, OpenClaw keeps that final text private and logs suppressed-delivery metadata.
-
-Room events stay strict even when other group requests use automatic replies. Unmentioned ambient room events always require `message(action=send)` for visible output.
+Room events always require `message(action=send)` to post, whatever this setting is.
 
 ## History
 
 `messages.groupChat.historyLimit` sets the global group history default (50 when unset; a non-negative integer). Set it or a channel's `historyLimit` to `0` to disable group history context for that scope. Channels can override the global value with `channels.<channel>.historyLimit`, and some channels also support per-account history limits.
 
-Supported room-event channels keep recent ambient room messages as context. Telegram keeps an always-on rolling per-group window bounded by `historyLimit`; user-request turns select entries after the bot's last recorded reply, while room-event turns receive the full recent window so the model can see its own recent posts. The retired Telegram `includeGroupHistoryContext` mode key is removed by `openclaw doctor --fix`.
+Telegram ordinary requests include only messages after the bot's last reply; room events include the full recent window. Run `openclaw doctor --fix` to remove the retired Telegram `includeGroupHistoryContext` key.
 
-When a busy session reaches its queue cap, optional room events are discarded
-before user requests, without generating overflow-summary turns. The default
-`summarize` policy retains bounded previews on an eligible pending turn from the
-same conversation; `old` and `new` discard them. This sheds ambient processing,
-not channel history; the configured history window still
-bounds which recent messages are available as context. See [Queue options](/concepts/queue#queue-options).
+When a busy session's queue is full, room events are dropped before user requests. See [Queue options](/concepts/queue#queue-options).
 
 ## Troubleshooting
 

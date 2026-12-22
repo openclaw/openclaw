@@ -210,6 +210,23 @@ it.each([
   }
 });
 
+it("does not select an installation Windows cannot open through the new link", async () => {
+  const dir = await prefix();
+  const root = await prefix();
+  await fs.writeFile(path.join(root, "package.json"), "{}");
+  vi.stubGlobal("process", { ...process, platform: "win32" });
+  try {
+    vi.spyOn(fs, "stat").mockRejectedValueOnce(
+      Object.assign(new Error("blocked"), { code: "UNKNOWN" }),
+    );
+    await expect(switchLink(root, dir)).rejects.toThrow("Windows could not open");
+    expect(await fs.readdir(dir)).toEqual([]);
+    expect(await fs.readFile(path.join(root, "package.json"), "utf8")).toBe("{}");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shortens grace only for preparation with a v2 trial and protects both trial roots", async () => {
   const dir = await fs.realpath(await prefix());
   const env = { OPENCLAW_STATE_DIR: path.join(dir, "state") };
