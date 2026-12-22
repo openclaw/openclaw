@@ -199,6 +199,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const fixedListing =
     attempt.trigger !== "memory" &&
     !attempt.disableToolSearch &&
+    !toolSurfaceRuntime.plan.exactGrantDisabledControls &&
     listsFixedToolSet(attempt.sessionKey);
   const toolsAllowGated = grant !== undefined && fixedListing;
   const toolConstructionPlan = resolveHostToolConstructionPlan({
