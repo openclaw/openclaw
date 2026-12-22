@@ -7,6 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -481,6 +482,15 @@ try {
   await stop(reconnecting);
   selectedVersion = versions[0];
   metadataReleased = false;
+  const leftoverAgentDatabase = path.join(
+    root,
+    "node-positive/.openclaw/agents/main/agent/openclaw-agent.sqlite",
+  );
+  fs.mkdirSync(path.dirname(leftoverAgentDatabase), { recursive: true });
+  const leftover = new DatabaseSync(leftoverAgentDatabase);
+  leftover.exec("PRAGMA user_version = 47; CREATE TABLE leftover (value TEXT);");
+  leftover.close();
+  const leftoverHash = fileHash(leftoverAgentDatabase);
   const positive = await startNode("node-positive", proxyUrl);
   const positiveReleases = path.join(positive.env.OPENCLAW_STATE_DIR, "node-runtime/releases");
   const seededReleases = ["2026.1.1", "2026.2.1", "2026.3.1"].map(
@@ -608,7 +618,9 @@ try {
   assert.equal(prunedReleases[0], seededReleases[2]);
   assert(prunedReleases[1].startsWith(`${versions[0]}-`));
   record("old-runtimes-pruned", { seeded: seededReleases, retained: prunedReleases });
+  assert.equal(fileHash(leftoverAgentDatabase), leftoverHash);
   record("automatic-update-reconnected", {
+    leftoverAgentDatabaseUntouched: true,
     before: manifest.version,
     after: updated.version,
     sameNodeId: true,

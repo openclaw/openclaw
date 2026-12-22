@@ -113,9 +113,9 @@ describe("candidate node runtime and database compatibility", () => {
     fixture = await createCompatibilityFixture(tempDirs.make("openclaw-node-compat-"));
   });
   afterEach(() => vi.restoreAllMocks());
-  function preflightResult(kind: "state" | "agent", status = "exact", code = 0, reason?: string) {
+  function preflightResult(status = "exact", code = 0, reason?: string) {
     return commandResult(
-      JSON.stringify({ schema: `openclaw.${kind}-schema-preflight.v1`, status, reason }),
+      JSON.stringify({ schema: "openclaw.state-schema-preflight.v1", status, reason }),
       code,
     );
   }
@@ -193,32 +193,27 @@ describe("candidate node runtime and database compatibility", () => {
       await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
     });
 
-    it("consolidates committed state and agent WAL rows without changing their live families", async () => {
+    it("checks a private copy of node state and ignores registered agent databases", async () => {
       const { DatabaseSync } = requireNodeSqlite();
       using state = new DatabaseSync(fixture.statePath);
       const agentPath = path.join(fixture.stateDir, "agent.sqlite");
       using agent = new DatabaseSync(agentPath);
-      for (const writer of [state, agent]) {
-        writer.exec(`
-            PRAGMA journal_mode = WAL;
-            PRAGMA wal_autocheckpoint = 0;
-            CREATE TABLE wal_probe (value TEXT);
-            INSERT INTO wal_probe VALUES ('discard'), ('committed-wal');
-            DELETE FROM wal_probe WHERE rowid = 1;
-          `);
-      }
+      agent.exec("PRAGMA user_version = 1; CREATE TABLE unrelated (value TEXT);");
+      state.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE wal_probe (value TEXT);
+        INSERT INTO wal_probe VALUES ('discard'), ('committed-wal');
+        DELETE FROM wal_probe WHERE rowid = 1;
+      `);
       state.prepare("INSERT INTO agent_databases VALUES (?, ?)").run("active", agentPath);
       const before = snapshotPreflightSourceManifest(fixture.stateDir);
-      const copiedPaths: string[] = [];
+      let copiedPath = "";
       mocks.command.mockImplementation(async (argv: string[]) => {
-        const kind = copiedPaths.length === 0 ? "state" : "agent";
         expect(argv).toContain(path.join(fixture.packageRoot, "openclaw.mjs"));
-        expect(argv[argv.indexOf("database") + 1]).toBe(
-          kind === "state" ? "preflight" : "preflight-agent",
-        );
-        const copiedPath = argv[argv.indexOf("database") + 2] ?? "";
-        expect([fixture.statePath, agentPath]).not.toContain(copiedPath);
-        copiedPaths.push(copiedPath);
+        expect(argv[argv.indexOf("database") + 1]).toBe("preflight");
+        copiedPath = argv[argv.indexOf("database") + 2] ?? "";
+        expect(copiedPath).not.toBe(fixture.statePath);
         for (const suffix of ["-wal", "-shm", "-journal"]) {
           await expectAbsent(`${copiedPath}${suffix}`);
         }
@@ -226,16 +221,17 @@ describe("candidate node runtime and database compatibility", () => {
         expect(snapshot.prepare("SELECT rowid, value FROM wal_probe").all()).toEqual([
           { rowid: 2, value: "committed-wal" },
         ]);
-        return preflightResult(kind);
+        return preflightResult();
       });
 
       await assertNodeRuntimeUpdateCompatible(fixture);
 
-      expect(mocks.command).toHaveBeenCalledTimes(2);
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: "state" }),
+      );
+      expect(mocks.command).toHaveBeenCalledOnce();
       expect(snapshotPreflightSourceManifest(fixture.stateDir)).toEqual(before);
-      for (const copiedPath of copiedPaths) {
-        await expectAbsent(copiedPath);
-      }
+      await expectAbsent(copiedPath);
     });
 
     it.each([
@@ -248,7 +244,7 @@ describe("candidate node runtime and database compatibility", () => {
         let copiedPath = "";
         mocks.command.mockImplementation(async (argv: string[]) => {
           copiedPath = argv[argv.indexOf("database") + 2] ?? "";
-          return preflightResult("state", status, code, reason);
+          return preflightResult(status, code, reason);
         });
         await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
         expect(await fs.readFile(fixture.statePath)).toEqual(before);
