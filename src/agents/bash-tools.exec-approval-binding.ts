@@ -47,3 +47,15 @@ export async function revalidateGatewayExecApprovalBinding(params: {
       })
     : undefined;
 }
+
+export function resolveMutableFileApprovalPolicy(mutableFileBinding?: SystemRunMutableFileBinding) {
+  const mutableFileApprovalRequiresOneShot =
+    mutableFileBinding?.operands.some((operand) => operand.kind === "mutable") ?? false;
+  // Saved rules and standing grants for a login-shell script were granted before its payload
+  // was pinned; they keep running. Only new prompts become one-shot for that script.
+  const savedGrantRequiresOneShot =
+    mutableFileBinding?.operands.some(
+      (operand) => operand.kind === "mutable" && (operand.executable || !operand.loginShellPayload),
+    ) ?? false;
+  return { mutableFileApprovalRequiresOneShot, savedGrantRequiresOneShot };
+}

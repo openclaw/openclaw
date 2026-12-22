@@ -1,4 +1,5 @@
 import path from "node:path";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -14,6 +15,10 @@ import {
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
+import {
+  extractShellWrapperInlineCommand,
+  hasPosixShellStartupBeforeInlineCommand,
+} from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
@@ -213,7 +218,13 @@ export type SystemRunMutableFileBinding = {
   commands: string[][];
   operands: Array<
     { argv: string[]; pathSearch?: { path?: string; pathExt?: string } } & (
-      | { kind: "mutable"; snapshot: SystemRunApprovalFileOperand; executable?: never }
+      | {
+          kind: "mutable";
+          snapshot: SystemRunApprovalFileOperand;
+          executable?: never;
+          /** Script named by a login-shell payload; new prompts pin it, saved grants predate it. */
+          loginShellPayload?: true;
+        }
       | {
           kind: "mutable";
           snapshot: SystemRunApprovalFileOperand;
@@ -258,10 +269,11 @@ async function prepareMutableFileBindingsForArgv(params: {
     }
     seen.add(key);
     commands.push([...argv]);
+    const shellCommand = params.shellCommand ?? extractShellCommandFromArgv(argv);
     const prepared = await resolveMutableFileOperandSnapshot({
       argv,
       cwd: params.cwd,
-      shellCommand: params.shellCommand ?? extractShellCommandFromArgv(argv),
+      shellCommand,
     });
     if (!prepared.ok) {
       if (
@@ -275,6 +287,28 @@ async function prepareMutableFileBindingsForArgv(params: {
     }
     if (prepared.snapshot) {
       operands.push({ kind: "mutable", argv: [...argv], snapshot: prepared.snapshot });
+    } else if (shellCommand === null && hasPosixShellStartupBeforeInlineCommand(argv)) {
+      // Login and interactive shells expose no reusable payload text, since startup files run
+      // first. A payload that is one plain command still names its script file, so bind that
+      // file. Anything else keeps the unbound wrapper result.
+      const payloadArgv = splitShellArgs(extractShellWrapperInlineCommand(argv) ?? "", {
+        rejectShellSyntax: true,
+      });
+      const payload = payloadArgv?.length
+        ? await resolveMutableFileOperandSnapshot({
+            argv: payloadArgv,
+            cwd: params.cwd,
+            shellCommand: null,
+          })
+        : null;
+      if (payloadArgv && payload?.ok && payload.snapshot) {
+        operands.push({
+          kind: "mutable",
+          argv: payloadArgv,
+          snapshot: payload.snapshot,
+          loginShellPayload: true,
+        });
+      }
     }
   }
   return {

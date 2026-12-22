@@ -50,6 +50,7 @@ import {
 import { markBackgrounded } from "./bash-process-registry.js";
 import {
   resolveGatewayExecApprovalDrift,
+  resolveMutableFileApprovalPolicy,
   revalidateGatewayExecApprovalBinding,
 } from "./bash-tools.exec-approval-binding.js";
 import {
@@ -434,8 +435,7 @@ export async function processGatewayAllowlist(
     }
     mutableFileBinding = prepared.binding;
   }
-  const mutableFileApprovalRequiresOneShot =
-    mutableFileBinding?.operands.some((operand) => operand.kind === "mutable") ?? false;
+  const filePolicy = resolveMutableFileApprovalPolicy(mutableFileBinding);
   // Cron standing grants: a prior allow-always for this exact job + operation
   // minted a scoped SQLite grant instead of a JSON allowlist digest. Consult it
   // before prompting; any validation failure falls through to the normal prompt
@@ -452,7 +452,7 @@ export async function processGatewayAllowlist(
     hostSecurity !== "deny" &&
     cronExecutionSource !== undefined &&
     cronExecutionSource.agentId === params.agentId &&
-    !mutableFileApprovalRequiresOneShot &&
+    !filePolicy.savedGrantRequiresOneShot &&
     !requiresInlineEvalApproval &&
     !requiresHeredocApproval;
   if (cronStandingGrantEligible) {
@@ -507,7 +507,7 @@ export async function processGatewayAllowlist(
     }
   }
   const requiresAsk =
-    policyRequiresAsk || (durableApprovalRequiresBinding && mutableFileApprovalRequiresOneShot);
+    policyRequiresAsk || (durableApprovalRequiresBinding && filePolicy.savedGrantRequiresOneShot);
   const autoReviewEnforcedCommand =
     gatewayEnforcedCommand?.ok === true ? gatewayEnforcedCommand.command : undefined;
   const autoReviewBlockedByShellStartup = allowlistEval.segments.some((segment) =>
@@ -539,7 +539,7 @@ export async function processGatewayAllowlist(
   // Mutable operands and unenforceable patterns cannot authorize later cwd/env bindings.
   const approvalAllowAlwaysPersistence =
     params.approvalTransport ||
-    mutableFileApprovalRequiresOneShot ||
+    filePolicy.mutableFileApprovalRequiresOneShot ||
     (params.autoReview === true &&
       (autoReviewBlockedByShellStartup || !unpinnedEligibility.eligible)) ||
     (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")

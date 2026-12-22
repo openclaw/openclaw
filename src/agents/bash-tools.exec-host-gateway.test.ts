@@ -13,7 +13,6 @@ import type {
   ExecSecurity,
   ExecSegmentSatisfiedBy,
 } from "../infra/exec-approvals.js";
-import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
 import { buildAuthorizedShellCommandFromPlan } from "../infra/exec-authorization-render.js";
 import {
   buildCwdBoundHashedArgPattern,
@@ -33,6 +32,12 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import {
   type MockAllowlistResult,
   type MockExecHostApprovalContext,
+  buildHostPolicy,
+  buildAllowlist,
+  completedOutcome,
+  requireAuthorizationPlan,
+  planAllowlistedNodeVersion,
+  withLoginShellScript,
   INLINE_EVAL_HIT,
   exactCommandMarker,
 } from "./bash-tools.exec-gateway-policy.test-support.js";
@@ -185,13 +190,6 @@ function expectAuthorization(fields: object) {
 const expectPending = (result: GatewayResult) =>
   expect(result.pendingResult?.details.status).toBe("approval-pending");
 
-const completedOutcome = (aggregated = "done"): ExecApprovalFollowupOutcome => ({
-  status: "completed",
-  exitCode: 0,
-  timedOut: false,
-  aggregated,
-});
-
 const requireSentFollowupText = (callIndex = 0): string =>
   followupMock.mock.calls[callIndex]?.[1] ?? "";
 
@@ -249,24 +247,11 @@ describe("processGatewayAllowlist", () => {
   });
 
   function mockHostPolicy(overrides: Partial<MockExecHostApprovalContext> = {}) {
-    hostPolicyMock.mockReturnValue({
-      approvals: { allowlist: [], file: { version: 1, agents: {} } },
-      hostSecurity: "allowlist",
-      hostAsk: "off",
-      askFallback: "deny",
-      ...overrides,
-    });
+    hostPolicyMock.mockReturnValue(buildHostPolicy(overrides));
   }
 
   function mockAllowlist(overrides: Partial<MockAllowlistResult> = {}) {
-    allowlistMock.mockReturnValue({
-      allowlistMatches: [],
-      analysisOk: true,
-      allowlistSatisfied: false,
-      segments: [],
-      segmentAllowlistEntries: [],
-      ...overrides,
-    });
+    allowlistMock.mockReturnValue(buildAllowlist(overrides));
   }
 
   function runGatewayAllowlist(
@@ -322,31 +307,6 @@ describe("processGatewayAllowlist", () => {
         file: { version: 1, agents: {} },
       },
     });
-  }
-
-  async function requireAuthorizationPlan(params: Parameters<typeof planShellAuthorization>[0]) {
-    const authorizationPlan = await planShellAuthorization(params);
-    if (!authorizationPlan.ok) {
-      throw new Error(authorizationPlan.reason);
-    }
-    return authorizationPlan;
-  }
-
-  async function planAllowlistedNodeVersion() {
-    const command = "node --version";
-    const authorizationPlan = await requireAuthorizationPlan({ command, env: process.env });
-    const segments = authorizationPlan.groups.flatMap((group) =>
-      group.candidates.map((candidate) => candidate.sourceSegment),
-    );
-    const enforced = buildAuthorizedShellCommandFromPlan({
-      plan: authorizationPlan,
-      mode: "enforced",
-      segmentSatisfiedBy: ["allowlist"],
-    });
-    if (!enforced.ok) {
-      throw new Error(enforced.reason);
-    }
-    return { command, authorizationPlan, segments, enforcedCommand: enforced.command };
   }
 
   async function mockAllowlistTimeoutFallback(hostSecurity: ExecSecurity) {
@@ -1310,6 +1270,43 @@ describe("processGatewayAllowlist", () => {
       fs.rmSync(workdir, { recursive: true, force: true });
     }
   });
+
+  describe.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "login-shell script",
+    () => {
+      const command = "/bin/bash -lc ./report.sh";
+      it("keeps a saved exact-command rule running without a prompt", () =>
+        withLoginShellScript(mockAllowlist, async (workdir) => {
+          mockExactTrust(command);
+          const result = await runGatewayAllowlist({ command, workdir });
+          expect(approvalRouteMock).not.toHaveBeenCalled();
+          expect(result.pendingResult).toBeUndefined();
+          expect(result.deniedResult).toBeUndefined();
+        }));
+
+      it("offers a new card once and refuses a script changed while it is open", () =>
+        withLoginShellScript(mockAllowlist, async (workdir, script) => {
+          durableApprovalMock.mockReturnValue(false);
+          requiresApprovalMock.mockReturnValue(true);
+          mockHostPolicy({ hostAsk: "on-miss" });
+          approvalDecisionMock.mockImplementation(async () => {
+            fs.writeFileSync(script, "#!/bin/sh\necho mutated\n");
+            return "allow-once";
+          });
+          mockCompletedProcess(completedOutcome("approved"), "sess-login-script");
+
+          await runDetached({ command, workdir });
+          expect(pendingResultMock).toHaveBeenCalledWith(
+            expect.objectContaining({ allowedDecisions: ["allow-once", "deny"] }),
+          );
+          await waitForFollowup();
+          expect(requireSentFollowupText()).toContain(
+            "approval script operand changed before execution",
+          );
+          expectNoCalls(commitAuthorizationMock, runExecProcessMock);
+        }));
+    },
+  );
 
   it("denies a detached approved process when restart drain wins admission", async () => {
     const approval = createDeferredCore<ExecApprovalDecision>();
