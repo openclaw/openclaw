@@ -6,7 +6,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import * as tar from "tar/raw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
-import { backupVerifyCommand, verifyBackupArchive } from "../commands/backup-verify.js";
+import {
+  backupVerifyCommand,
+  verifyBackupArchive,
+  verifyCreatedBackupArchive,
+} from "../commands/backup-verify.js";
 import { backupCreateCommand } from "../commands/backup.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
@@ -28,7 +32,11 @@ import {
   mkdirs,
   withDatabase,
 } from "./backup-create-family.test-support.js";
-import { createBackupArchive, type BackupCreateResult } from "./backup-create.js";
+import {
+  createBackupArchive,
+  createBackupArchiveWithIntegrityReceipts,
+  type BackupCreateResult,
+} from "./backup-create.js";
 import {
   createBackupClassificationInventory,
   listArchiveEntries,
@@ -778,6 +786,97 @@ describe("createBackupArchive", () => {
         ),
       ).toBe(true);
       expect(JSON.stringify(events)).not.toContain(state.root);
+    }),
+  );
+
+  it(
+    "uses the created SQLite content receipt only for immediate verification",
+    withState(async (state) => {
+      openOpenClawStateDatabase({ env: state.env });
+      closeOpenClawStateDatabase();
+      const agentPath = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+      await fs.mkdir(path.dirname(agentPath), { recursive: true });
+      createOwnedSqliteDatabase({ sqlitePath: agentPath, role: "agent", agentId: "main" });
+      registerAgentDatabase(state, agentPath);
+      const immediate: BackupProgressEvent[] = [];
+      const result = await backupCreateCommand(createTestRuntime(), {
+        output: state.path("backup.tar.gz"),
+        includeWorkspace: false,
+        verify: true,
+        onProgress: (event) => immediate.push(event),
+      });
+      expect(result.verified).toBe(true);
+      expect(immediate).toContainEqual(
+        expect.objectContaining({ stage: "verify-sqlite-content", phase: "done" }),
+      );
+      expect(
+        immediate.filter((event) => event.stage === "verify-sqlite-content" && event.phase === "done"),
+      ).toHaveLength(2);
+      const standalone: BackupProgressEvent[] = [];
+      await verifyBackupArchive(result.archivePath, [], (event) => standalone.push(event));
+      expect(standalone).toContainEqual(
+        expect.objectContaining({ stage: "verify-sqlite-integrity", phase: "done" }),
+      );
+    }),
+  );
+
+  it(
+    "rejects a changed final archive even when its SQLite image still opens",
+    withState(async (state) => {
+      openOpenClawStateDatabase({ env: state.env });
+      closeOpenClawStateDatabase();
+      const { result, receipts } = await createBackupArchiveWithIntegrityReceipts({
+        output: state.path("backup.tar.gz"),
+        includeWorkspace: false,
+      });
+      expect(receipts.size).toBeGreaterThan(0);
+      const extracted = await extractArchive(state, result);
+      const entries = await listArchiveEntries(result.archivePath);
+      const sqlitePath = extracted(archiveEntry(entries, "/state/openclaw.sqlite"));
+      const file = await fs.open(sqlitePath, "r+");
+      try {
+        await file.write(Buffer.from([1]), 0, 1, 63);
+      } finally {
+        await file.close();
+      }
+      const changedArchive = state.path("changed.tar.gz");
+      await tar.c(
+        { file: changedArchive, cwd: state.path("extract"), gzip: true },
+        [result.archiveRoot],
+      );
+      await expect(verifyBackupArchive(changedArchive)).resolves.toMatchObject({ ok: true });
+      await expect(verifyCreatedBackupArchive(changedArchive, receipts)).rejects.toThrow(
+        /SQLite snapshot changed after creation/iu,
+      );
+    }),
+  );
+
+  it(
+    "falls back to full SQLite integrity for missing in-memory receipts",
+    withState(async (state) => {
+      openOpenClawStateDatabase({ env: state.env });
+      closeOpenClawStateDatabase();
+      const agentPath = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+      await fs.mkdir(path.dirname(agentPath), { recursive: true });
+      createOwnedSqliteDatabase({ sqlitePath: agentPath, role: "agent", agentId: "main" });
+      registerAgentDatabase(state, agentPath);
+      const { result, receipts } = await createBackupArchiveWithIntegrityReceipts({
+        output: state.path("backup.tar.gz"),
+        includeWorkspace: false,
+      });
+      expect(receipts.size).toBe(2);
+      const partial = new Map(receipts);
+      partial.delete(
+        expectDefined([...partial.keys()].find((key) => key.endsWith("openclaw-agent.sqlite"))),
+      );
+      const events: BackupProgressEvent[] = [];
+      await verifyCreatedBackupArchive(result.archivePath, partial, (event) => events.push(event));
+      expect(events).toContainEqual(
+        expect.objectContaining({ stage: "verify-sqlite-content", phase: "done" }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({ stage: "verify-sqlite-integrity", phase: "done" }),
+      );
     }),
   );
 

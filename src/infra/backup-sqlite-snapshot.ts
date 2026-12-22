@@ -162,9 +162,11 @@ export async function createBackupSqliteSnapshotPlan(params: {
   headerIndexPath?: string;
   sharedDatabaseSourcePath?: string;
   deferredContentChecks: Map<string, DeferredSqliteContentCheck>;
+  verifiedContents: Map<string, DeferredSqliteContentCheck["content"]>;
 }> {
   const capturedSnapshots = new Map<BackupSqliteSourceGroup, string>();
   const deferredContentChecks = new Map<string, DeferredSqliteContentCheck>();
+  const verifiedContents = new Map<string, DeferredSqliteContentCheck["content"]>();
   const snapshots: SqliteBackupAsset[] = [];
   const postgresSnapshots: Array<{ sourcePath: string; manifestSha256: string }> = [];
   const postgresAnchors: BackupManifestPostgresAnchor[] = [];
@@ -311,6 +313,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
             await embed.embed(database);
           },
         });
+        verifiedContents.set(sourcePath, { sha256: snapshot.sha256, sizeBytes: snapshot.sizeBytes });
         if (snapshot.deferredContentCheck) {
           deferredContentChecks.set(path.resolve(sourcePath), {
             identity: snapshot.deferredContentCheck.identity,
@@ -321,11 +324,16 @@ export async function createBackupSqliteSnapshotPlan(params: {
       const capturedPath = capturedSnapshots.get(sourceGroup);
       await captureBackupSqliteSourceGroup(sourceGroup, async () => {
         if (capturedPath) {
+          const content = verifiedContents.get(capturedPath);
+          if (!content) {
+            throw new Error(`Captured SQLite content is missing: ${capturedPath}`);
+          }
           const check = deferredContentChecks.get(path.resolve(capturedPath));
           if (check) {
             await assertDeferredSqliteContent(capturedPath, check);
           }
           await fs.copyFile(capturedPath, sourcePath, fs.constants.COPYFILE_EXCL);
+          verifiedContents.set(sourcePath, content);
           if (check) {
             deferredContentChecks.set(path.resolve(sourcePath), {
               identity: await fs.lstat(sourcePath, { bigint: true }),
@@ -566,5 +574,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
     headerIndexPath,
     sharedDatabaseSourcePath,
     deferredContentChecks,
+    verifiedContents,
   };
 }
