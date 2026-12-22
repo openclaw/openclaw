@@ -84,8 +84,8 @@ export const subagentRegistryOperations = {
     let committed = false;
     try {
       const database = context.open();
+      requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: writeId });
       const write = (writer: typeof database) => {
-        requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: writeId });
         writeSubagentRunValuesInDatabase(writer, values, deleteRunIds, {
           reason: input.removalReason ?? "owner_released",
           terminalRows: input.terminalRows,
