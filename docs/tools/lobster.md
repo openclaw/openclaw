@@ -409,6 +409,9 @@ pointer to that state, not the full pipeline state.
   do.
 - **Sandbox-aware** - disabled when the tool context is sandboxed.
 - **Hardened** - timeouts and output caps enforced by the embedded runner.
+- **Cancellable** - stopping the agent turn or reaching its time limit stops
+  active workflow commands and prevents later steps from starting, including
+  when resuming a checkpoint. The workflow timeout still applies independently.
 
 ## Troubleshooting
 
