@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import pLimit from "p-limit";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import {
@@ -55,6 +56,7 @@ import { hasPendingRequesterSettlement } from "./subagent-registry-requester-wak
 import {
   adoptSubagentRunForRequesterTurnInRuns,
   commitRequesterTransfer,
+  hasSingleRunWakeBatch,
   markRequesterTurnYieldedInRuns,
   settleRequesterTurnAfterSessionSpawns,
   type RequesterInitialTransfer,
@@ -93,6 +95,13 @@ const ownsSessionEffects = (entry: SubagentRunRecord): boolean =>
   !isSubagentPausedByYield(entry) &&
   entry.execution.suppressSessionEffects !== true;
 
+type TrackedRuntimeRun = {
+  identity: object;
+  entry: SubagentRunRecord;
+  order: number;
+  keys: readonly string[];
+};
+
 export class SubagentLifecycleController {
   readonly childSessionCleanupSources = new Map<object, SubagentChildSessionCleanupSource>();
   readonly scheduledResumeTimers = new Map<object, SubagentCleanupResume>();
@@ -109,7 +118,9 @@ export class SubagentLifecycleController {
   readonly cleanupReservations = new Set<object>();
   readonly activeCleanupAttempts = new Map<object, number>();
 
-  private readonly runtimeRuns = new Map<object, SubagentRunRecord>();
+  private readonly runtimeRuns = new Map<object, TrackedRuntimeRun>();
+  private readonly runtimeRunsById = new Map<string, Set<TrackedRuntimeRun>>();
+  private nextRuntimeRunOrder = 0;
   private readonly terminalEffectUsers = new Map<object, number>();
   private stopRuntimePruning?: () => void;
 
@@ -133,31 +144,76 @@ export class SubagentLifecycleController {
       this.pruneRetiredRuns(runIds),
     );
     const identity = getSubagentRunRuntimeKey(entry);
-    this.runtimeRuns.set(identity, entry);
+    let tracked = this.runtimeRuns.get(identity);
+    if (!tracked) {
+      tracked = { identity, entry, order: this.nextRuntimeRunOrder++, keys: [] };
+      this.runtimeRuns.set(identity, tracked);
+    }
+    this.updateRuntimeRun(tracked, entry);
     return identity;
   }
 
-  pruneRetiredRuns = (changedRunIds?: readonly string[]): void => {
-    const changed = changedRunIds && new Set(changedRunIds);
-    const changedOwners = changedRunIds && new Set<object>();
-    for (const runId of changedRunIds ?? []) {
-      const entry = this.options.runs.get(runId);
-      if (entry) {
-        changedOwners?.add(getSubagentRunRuntimeKey(entry));
-      }
+  private updateRuntimeRun(tracked: TrackedRuntimeRun, entry: SubagentRunRecord | undefined): void {
+    if (tracked.keys.length && tracked.entry === entry && Object.isFrozen(entry)) {
+      return;
     }
-    for (const [identity, observed] of this.runtimeRuns) {
-      if (
-        changed &&
-        !changed.has(observed.runId) &&
-        !(observed.collect && observed.swarmRunId && changed.has(observed.swarmRunId)) &&
-        !changedOwners?.has(identity)
-      ) {
+    const keys = entry ? [entry.runId] : [];
+    if (entry?.collect && entry.swarmRunId && !keys.includes(entry.swarmRunId)) {
+      keys.push(entry.swarmRunId);
+    }
+    for (const id of tracked.keys) {
+      if (keys.includes(id)) {
         continue;
       }
+      const bucket = this.runtimeRunsById.get(id);
+      bucket?.delete(tracked);
+      if (bucket?.size === 0) {
+        this.runtimeRunsById.delete(id);
+      }
+    }
+    for (const id of keys) {
+      if (tracked.keys.includes(id)) {
+        continue;
+      }
+      let bucket = this.runtimeRunsById.get(id);
+      if (!bucket) {
+        bucket = new Set();
+        this.runtimeRunsById.set(id, bucket);
+      }
+      bucket.add(tracked);
+    }
+    tracked.keys = keys;
+    if (entry) {
+      tracked.entry = entry;
+    }
+  }
+
+  private changedRuntimeRuns(runIds: readonly string[]): Iterable<TrackedRuntimeRun> {
+    const candidates = new Set<TrackedRuntimeRun>();
+    for (const id of runIds) {
+      for (const tracked of this.runtimeRunsById.get(id) ?? []) {
+        candidates.add(tracked);
+      }
+      const entry = this.options.runs.get(id);
+      const tracked = entry && this.runtimeRuns.get(getSubagentRunRuntimeKey(entry));
+      if (tracked) {
+        candidates.add(tracked);
+      }
+    }
+    return candidates.size < 2
+      ? candidates
+      : [...candidates].toSorted((left, right) => left.order - right.order);
+  }
+
+  pruneRetiredRuns = (changedRunIds?: readonly string[]): void => {
+    const candidates = changedRunIds
+      ? this.changedRuntimeRuns(changedRunIds)
+      : this.runtimeRuns.values();
+    for (const tracked of candidates) {
+      const { identity, entry: observed } = tracked;
       const current = getCurrentSubagentRunOwner(this.options.runs, observed);
       if (current) {
-        this.runtimeRuns.set(identity, current);
+        this.updateRuntimeRun(tracked, current);
       }
       if (
         (current && getSubagentRunRuntimeKey(current) === identity) ||
@@ -169,6 +225,7 @@ export class SubagentLifecycleController {
         continue;
       }
       this.runtimeRuns.delete(identity);
+      this.updateRuntimeRun(tracked, undefined);
       this.childSessionCleanupSources.delete(identity);
       this.options.resumedRuns.delete(identity);
       this.restoredRequesterSettleWakeRuns.delete(identity);
@@ -337,6 +394,8 @@ export class SubagentLifecycleController {
     this.restoredRequesterSettleWakeRuns.clear();
     this.cleanupReservations.clear();
     this.runtimeRuns.clear();
+    this.runtimeRunsById.clear();
+    this.nextRuntimeRunOrder = 0;
     this.childSessionCleanupSources.clear();
     this.stopRuntimePruning?.();
     this.stopRuntimePruning = undefined;
@@ -450,16 +509,34 @@ export class SubagentLifecycleController {
     isCurrent: () => boolean,
   ): Promise<unknown> => {
     this.trackRun(entry);
+    // A frozen single-run dispatch has its own wake scope. An unbatched wake can
+    // share a scope with a live completion. A pending receipt can finish even
+    // after the committed write has removed the child.
+    const wake = entry.requesterSettleWake;
+    const replay =
+      wake?.status === "dispatching" &&
+      wake.pauseNotice === undefined &&
+      hasSingleRunWakeBatch(entry) &&
+      !hasPendingRequesterSettlement(this, entry);
     const runCurrent = async (releasePreparation: () => void) => {
       try {
-        return isCurrent() ? await run(releasePreparation) : undefined;
+        if (!isCurrent()) {
+          return undefined;
+        }
+        if (replay) {
+          const current = getCurrentSubagentRunOwner(this.options.runs, entry);
+          if (!isDeepStrictEqual(current?.requesterSettleWake, wake)) {
+            return undefined;
+          }
+        }
+        return await run(releasePreparation);
       } finally {
         this.pruneRetiredRuns([entry.runId]);
       }
     };
     return withoutGatewayToolCallerIdentity(() =>
       runWithGatewayDetachedWorkContinuation(() => {
-        if (!this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
+        if (!replay && !this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
           return runCurrent(() => {});
         }
         return this.runBackgroundWork(entry, runCurrent);
@@ -543,7 +620,7 @@ export class SubagentLifecycleController {
   resumePendingRequesterSettlements = (): boolean => {
     this.pruneRetiredRuns();
     let pending = false;
-    for (const entry of this.runtimeRuns.values()) {
+    for (const { entry } of this.runtimeRuns.values()) {
       if (hasPendingRequesterSettlement(this, entry)) {
         pending = true;
         this.resumeRequesterSettleWake(entry.runId, entry);

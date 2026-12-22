@@ -1,15 +1,19 @@
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { resolveMediaFactLocalRef } from "../../agents/embedded-agent-runner/run/images.media-refs.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { createCollectUserTurnTranscriptRecorder } from "../../auto-reply/reply/queue/envelope.js";
 import { buildChannelSourceTurnId } from "../../auto-reply/reply/source-turn-id.js";
 import { stageSandboxMedia } from "../../auto-reply/reply/stage-sandbox-media.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { readChatPendingInputs } from "../../gateway/server-methods/chat-pending-inputs.js";
-import type { MediaFact } from "../../media/media-facts.js";
+import { identifyInboundMedia } from "../../media/inbound-media-identity.js";
+import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { getMediaDir } from "../../media/store-path.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
@@ -25,7 +29,9 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "./session-accessor.js";
+import { sourceTurnMediaRequestHash } from "./session-accessor.pending-input-request.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
 
 const transcriptFault = useSqliteWorkerFault([
@@ -51,7 +57,7 @@ const storedRow = () =>
       "SELECT input_id, run_id, state, consumed_event_id, request_hash, message_json FROM session_pending_inputs",
     )
     .get();
-const download = async (bytes = "jpeg", stage = true) => {
+const download = async (bytes = "jpeg", stage = true, workspaceOnly = false) => {
   const saved = await saveMediaBuffer(
     Buffer.from(bytes),
     "image/jpeg",
@@ -69,6 +75,7 @@ const download = async (bytes = "jpeg", stage = true) => {
   const ctx: MsgContext = { Provider: provider, media: [fact] };
   if (stage) {
     await stageSandboxMedia({
+      requireWorkspaceOnly: workspaceOnly,
       ctx,
       sessionCtx: ctx,
       cfg: {},
@@ -192,7 +199,16 @@ it.each([
       {
         message: {
           content: "what is in this photo?",
-          __openclaw: { media: [{ path: retry.fact.path, url: retry.fact.url }, quote] },
+          __openclaw: {
+            media: [
+              {
+                path: retry.fact.path,
+                url: retry.fact.url,
+                ...(retry.fact.workspaceDir ? { workspaceDir: retry.fact.workspaceDir } : {}),
+              },
+              quote,
+            ],
+          },
         },
       },
     ]);
@@ -260,6 +276,59 @@ it("refuses replaced bytes even at the accepted path", async () => {
   expect(storedRow()).toEqual(receipt);
 });
 
+it("removes the old staging root when a verified retry uses the inbound file", async () => {
+  await failFirstAppend([(await download()).fact]);
+  const retry: MediaFact = { ...(await download("jpeg", false)).fact, kind: "image" };
+  const redelivery = await answer([retry]);
+  const result = await redelivery.recorder.persistApproved();
+  expect(result).toMatchObject({ message: { __openclaw: { media: [retry] } } });
+  expect(result?.message?.["__openclaw"]?.media).not.toHaveProperty("0.workspaceDir");
+  await settleUserTurnPendingInput(redelivery.recorder);
+});
+
+it("keeps pre-upgrade workspace-staged receipt hashes valid", async () => {
+  const original = await download("jpeg", true, true);
+  const receipt = await failFirstAppend([original.fact]);
+  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+  const media = message["__openclaw"]?.media;
+  assert(Array.isArray(media) && isRecord(media[0]));
+  const { path: _path, url: _url, ...metadata } = media[0];
+  expect(receipt?.request_hash).toBe(
+    sourceTurnMediaRequestHash(message, [{ metadata, sha256: sha256Hex("jpeg") }]),
+  );
+  await original.remove();
+  const retry = await answer([(await download("jpeg", true, true)).fact]);
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+});
+
+it("keeps the pre-upgrade mixed digest and exact-media receipt valid", async () => {
+  const direct = await download("abcd", false);
+  const staged = await download();
+  const receipt = await failFirstAppend([direct.fact, staged.fact]);
+  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+  const media = message["__openclaw"]?.media;
+  assert(Array.isArray(media) && media.length === 2);
+  const verified = await identifyInboundMedia([media[0]]);
+  assert(verified);
+  const legacyHash = sourceTurnMediaRequestHash(message, [
+    verified.identities[0],
+    { exact: media[1] },
+  ]);
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+    .db.prepare("UPDATE session_pending_inputs SET request_hash = ? WHERE input_id = ?")
+    .run(legacyHash, String(receipt?.input_id));
+  const legacyReceipt = storedRow();
+  await expect(
+    attempt("replacement-path", [direct.fact, (await download()).fact]).stage(),
+  ).rejects.toThrow("idempotency key conflicts");
+  expect(storedRow()).toEqual(legacyReceipt);
+  const retry = await answer([direct.fact, staged.fact]);
+  expect(storedRow()).toEqual({ ...legacyReceipt, run_id: "ingress-attempt-2", state: "queued" });
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+});
+
 it("does not reclaim media consumed by a collected turn", async () => {
   const original = await download();
   const first = attempt("source", [original.fact]);
@@ -325,11 +394,30 @@ it("collects a reclaimed first photo and a second queued attachment in source or
   )!;
   try {
     const result = await aggregate.persistApproved();
+    assert(result);
     expect(result).toMatchObject({
       appended: true,
-      message: { __openclaw: { media: [{ path: first.fact.path }, { path: second.fact.path }] } },
+      message: {
+        __openclaw: {
+          media: [
+            { path: first.fact.path, url: first.fact.url },
+            { path: second.fact.path, url: second.fact.url },
+          ],
+        },
+      },
     });
     expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+    await unlink(first.fact.path!);
+    const fact = readPersistedMediaFacts(result.message)?.[0];
+    assert(fact);
+    const replay = resolveMediaFactLocalRef(fact);
+    assert(
+      replay?.type === "media-uri",
+      "collected history must retain its managed media reference",
+    );
+    const source = await resolveInboundMediaReference(replay.resolved);
+    assert(source);
+    expect(await readFile(source.physicalPath, "utf8")).toBe("jpeg");
   } finally {
     await settleUserTurnPendingInput(aggregate);
   }

@@ -27,7 +27,6 @@ vi.mock("../../infra/push-apns.js", () => ({
 }));
 vi.mock("../../infra/push-web.js", () => ({
   WebPushSubscriptionBindingError: class extends Error {},
-  broadcastWebPush: vi.fn(),
   clearBoundWebPushSubscription: vi.fn(),
   withBoundWebPushSubscriptionByEndpoint: vi.fn(),
   registerWebPushSubscription: vi.fn(),

@@ -186,7 +186,7 @@ Exec does not read or lint script files. When a chain or pipeline runs Python or
 
 ### Long-running work and output
 
-- Start long-running work once. When the command's exit will wake the conversation, the running result says so with its deadline (`times out in 29m59s`); end the turn instead of polling. To wait for a condition, run one command that loops until it holds and exits non-zero on failure. Repeated empty `process poll` calls report the count and tell the agent to end the turn (or call `sessions_yield`).
+- Start long-running work once. If `exec` promises an exit wake, it shows a deadline (`times out in 29m59s`). End the turn or call `sessions_yield` as directed; a saved result waits for room when the conversation's wake queue is full, so the wake is late, never lost. Repeated empty polls include a count. For a condition, loop in one command and exit non-zero on failure.
 - The exit wake carries the exit code, duration, and last 2,000 characters of output. For longer Gateway-host output, it ends with `Full output: <path> (<N> bytes)`; read the needed part with `read`.
 - Gateway-host commands write stdout and stderr to an owner-only file in the conversation's temp folder, up to 64 MiB. The file is kept only when a result omits output, and is removed with the conversation. Durable commands use their saved log instead. Sandbox and node commands have no output file. With `tools.fs.workspaceOnly`, `read` still opens these files.
 - With `tools.exec.notifyOnExit=false`, or `tools.exec.notifyOnExitEmptySuccess=false` for silent successes, the running result gives manual-collection guidance in its text and structured `followUp`. Collect the result with `process poll` and a timeout before ending the turn.
@@ -413,7 +413,7 @@ Use `literal` for text and `hex` for exact bytes. A mixed request sends literal 
 }
 ```
 
-Submit (send CR only):
+Submit the current line.
 
 ```json
 { "tool": "process", "action": "submit", "sessionId": "<id>" }

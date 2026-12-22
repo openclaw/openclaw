@@ -315,7 +315,7 @@ Actions:
 | `log`       | Read aggregated output and input-recovery hints. Supports `offset` + `limit`. |
 | `write`     | Send stdin (`data`, optional `eof`).                                          |
 | `send-keys` | Send explicit key tokens or bytes to a PTY-backed session.                    |
-| `submit`    | Send Enter/carriage return to a PTY-backed session.                           |
+| `submit`    | Send a carriage return (CR) to a terminal or a line feed (LF) to a pipe.      |
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.                |
 | `kill`      | Request termination, or return retained terminal facts if already finished.   |
 | `clear`     | Remove a finished retained session and schedule its durable log for cleanup.  |
@@ -411,9 +411,14 @@ Send stdin:
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "y\n" }
 ```
 
-To finish input, set `eof: true` on a `write` action. On macOS and Linux,
-canonical PTY commands such as `cat` and `wc` receive the final partial line
-and EOF without an added newline:
+In confirmed Linux canonical mode, OpenClaw rejects an entire PTY write if
+a plain text line would exceed 4,095 bytes across writes. Input stays open.
+Newlines and carriage returns end lines. Raw input and writes containing
+other control keys pass through unchanged and reset the count. Use a file
+for longer lines or edited input.
+
+Set `eof: true` to finish input. On macOS and Linux, canonical PTY commands
+such as `cat` and `wc` receive the final partial line and EOF without an added newline.
 
 ```json
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "abc", "eof": true }

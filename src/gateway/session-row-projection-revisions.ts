@@ -206,23 +206,25 @@ export function createSessionRowProjectionRevisions(
           selectionRow(previous)?.selectionFactsRevision !==
             selectionRow(row)?.selectionFactsRevision);
       invalidate(factsChanged);
-      const now = Date.now();
-      const entryAudienceChanged = (before: Row["entry"], after: Row["entry"]) =>
-        before !== after &&
-        (!before ||
-          !after ||
-          before.chatType !== after.chatType ||
-          sessionEntryChildOwnersChanged(row.key, before, after, now, readSubagentRuns));
-      if (
-        entryRetired ||
-        entryAudienceChanged(previous.entry, row.entry) ||
-        ((previous.storedEntry !== previous.entry || row.storedEntry !== row.entry) &&
-          entryAudienceChanged(previous.storedEntry, row.storedEntry)) ||
-        sessionAccessChanged(previous.sharingEntry, row.sharingEntry) ||
-        ((previous.entry !== previous.sharingEntry || row.entry !== row.sharingEntry) &&
-          sessionAccessChanged(previous.entry, row.entry))
-      ) {
-        invalidateDisclosure();
+      if (disclosure) {
+        const now = Date.now();
+        const entryAudienceChanged = (before: Row["entry"], after: Row["entry"]) =>
+          before !== after &&
+          (!before ||
+            !after ||
+            before.chatType !== after.chatType ||
+            sessionEntryChildOwnersChanged(row.key, before, after, now, readSubagentRuns));
+        if (
+          entryRetired ||
+          entryAudienceChanged(previous.entry, row.entry) ||
+          ((previous.storedEntry !== previous.entry || row.storedEntry !== row.entry) &&
+            entryAudienceChanged(previous.storedEntry, row.storedEntry)) ||
+          sessionAccessChanged(previous.sharingEntry, row.sharingEntry) ||
+          ((previous.entry !== previous.sharingEntry || row.entry !== row.sharingEntry) &&
+            sessionAccessChanged(previous.entry, row.entry))
+        ) {
+          invalidateDisclosure();
+        }
       }
       publishFacts(row);
       if (changed) {

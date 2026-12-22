@@ -1,6 +1,7 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSet, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
@@ -22,13 +23,15 @@ export type InternalSessionTranscriptUpdate = {
   message?: unknown;
   messageId?: string;
   messageSeq?: number;
+  /** Commit outcome of the appended `messageId`: placement and display facts stamped by the writer. */
+  anchor?: TranscriptEntryAnchor;
   runId?: string;
   assistantItemIds?: readonly string[];
 };
 
 export type SessionTranscriptUpdate = Omit<
   InternalSessionTranscriptUpdate,
-  "sessionFile" | "lifecycleRevision" | "target" | "assistantItemIds"
+  "sessionFile" | "lifecycleRevision" | "target" | "assistantItemIds" | "anchor"
 > & {
   target: Omit<SessionTranscriptUpdateTarget, "storePath">;
 };
@@ -153,12 +156,14 @@ function normalizeSessionTranscriptUpdate(
   if (!trimmed && !target) {
     return undefined;
   }
-  const messageSeq = asPositiveSafeInteger(update.messageSeq);
+  const messageId = normalizeOptionalString(update.messageId);
+  const anchor = messageId && update.anchor?.entryId === messageId ? update.anchor : undefined;
+  const messageSeq =
+    asPositiveSafeInteger(anchor?.displaySeq) ?? asPositiveSafeInteger(update.messageSeq);
   const sessionKey = normalizeOptionalString(update.sessionKey) ?? target?.sessionKey;
   const agentId = normalizeOptionalString(update.agentId) ?? target?.agentId;
   const sessionId = normalizeOptionalString(update.sessionId) ?? target?.sessionId;
   const lifecycleRevision = normalizeOptionalString(update.lifecycleRevision);
-  const messageId = normalizeOptionalString(update.messageId);
   const runId = normalizeOptionalString(update.runId);
   return {
     ...(trimmed ? { sessionFile: trimmed } : {}),
@@ -170,6 +175,7 @@ function normalizeSessionTranscriptUpdate(
     ...(update.message !== undefined ? { message: update.message } : {}),
     ...(messageId ? { messageId } : {}),
     ...(messageSeq !== undefined ? { messageSeq } : {}),
+    ...(anchor ? { anchor } : {}),
     ...(runId ? { runId } : {}),
     ...(update.assistantItemIds ? { assistantItemIds: update.assistantItemIds } : {}),
   };

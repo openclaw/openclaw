@@ -19,6 +19,7 @@ import {
 } from "./subagent-registry-state.fixture.test-support.js";
 import {
   clearSubagentRunsReadCacheForTest as clearReadCache,
+  getSubagentRunsSnapshotForRead,
   prepareSubagentRunsSnapshotForRunIds,
   prepareSubagentRunsSnapshotForSessions as prepareSessions,
 } from "./subagent-registry-state.js";
@@ -58,6 +59,23 @@ aroundEach((runTest) =>
     },
   ),
 );
+
+it("selects direct and current swarm IDs but not scheduler slots in both snapshots", async () => {
+  persist(memory);
+  memory.set(entry.runId, { ...entry, swarmRunId: "moved", schedulerSlotId: "slot" });
+
+  for (const [id, expected] of [
+    ["physical", ["physical"]],
+    ["moved", ["physical"]],
+    ["collector", []],
+    ["slot", []],
+  ] as const) {
+    expect([...getSubagentRunsSnapshotForRead(memory, id).keys()], id).toEqual(expected);
+    const prepared = await prepareSubagentRunsSnapshotForRunIds(memory, [id]);
+    const result = prepared.consume((runs) => [...runs.keys()]);
+    expect(result, id).toEqual({ ready: true, value: expected });
+  }
+});
 
 it.each(["live-only delete", "update", "delete"] as const)(
   "consumes committed resident %s",
@@ -151,15 +169,20 @@ it("hydrates live-parent descendants and rejects changed topology", async () => 
   });
   const parent = child("live-parent", root);
   const grandchild = child("persisted-grandchild", parent.childSessionKey);
+  const leaf = child("live-leaf", grandchild.childSessionKey);
   save(rows(grandchild));
-  memory = rows(parent);
+  memory = rows(parent, leaf);
   const prepared = await prepareSessions(memory, [root]);
   expect(
     prepared.consume((runs) => ({
       rawParent: runs.get(parent.runId) === parent,
       grandchild: runs.get(grandchild.runId)?.childSessionKey,
+      leaf: runs.get(leaf.runId)?.childSessionKey,
     })),
-  ).toEqual({ ready: true, value: { rawParent: true, grandchild: grandchild.childSessionKey } });
+  ).toEqual({
+    ready: true,
+    value: { rawParent: true, grandchild: grandchild.childSessionKey, leaf: leaf.childSessionKey },
+  });
   memory.set("new-child", child("new-child", root));
   const consume = vi.fn();
   expect(prepared.consume(consume)).toEqual({ ready: false });

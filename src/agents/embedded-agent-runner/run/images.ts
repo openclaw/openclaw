@@ -8,15 +8,17 @@ import {
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type {
-  ModelInputContent,
-  ProviderContext,
+import {
+  isMediaUserMessage,
+  type ModelInputContent,
+  type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
+  isRecordedAudioFact,
   isImageMediaFact,
   isVideoMediaFact,
   normalizeMediaFacts,
@@ -53,6 +55,7 @@ import {
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
+  audioUploadText,
   mediaFactToImageRef,
   isOpenClawCliImageCachePath,
   resolveMediaFactLocalRef,
@@ -599,6 +602,10 @@ async function materializeAudioFact(
   current: boolean,
 ): Promise<ModelInputContent> {
   if (!options.supportsNativeAudio) {
+    const upload = audioUploadText(fact);
+    if (upload) {
+      return { type: "text", text: upload };
+    }
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }
@@ -630,7 +637,9 @@ async function materializeAudioFact(
   ) {
     if (current) {
       throw new Error(
-        "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
+        fact.audioUpload
+          ? "This upload is unavailable. Attach the original audio file again."
+          : "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
       );
     }
     return { type: "text", text: "(audio omitted: recording unavailable)" };
@@ -677,13 +686,7 @@ async function materializePromptMediaMessages(
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
-  const activeUserIndex = messages.findLastIndex(
-    (message) =>
-      message.role === "user" &&
-      !message.runtimeContextCarrier &&
-      !message.runtimeContext &&
-      !message.operatorMessage,
-  );
+  const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
@@ -731,7 +734,11 @@ async function materializePromptMediaMessages(
         (block): block is TextContent =>
           block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
       );
-      if (nativeAudio && !options.provider && !options.supportsNativeAudio) {
+      if (
+        !options.provider &&
+        !options.supportsNativeAudio &&
+        resolvedMedia.some(isRecordedAudioFact)
+      ) {
         projected.push(unsupportedAudio);
       }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {

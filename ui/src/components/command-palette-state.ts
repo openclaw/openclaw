@@ -38,8 +38,10 @@ import {
 } from "./command-palette-catalog-search.ts";
 import {
   isCommandPaletteShortcut,
+  matchesFilter,
   type CommandPaletteOpenInput,
   type CommandPaletteInputHandoff,
+  type PaletteFilter,
 } from "./command-palette-contract.ts";
 import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.ts";
 import {
@@ -50,11 +52,11 @@ import {
 } from "./command-palette-session-search.ts";
 import type { OpenClawModalDialog } from "./modal-dialog.tsx";
 
+export type { PaletteFilter } from "./command-palette-contract.ts";
+
 const SEARCH_DEBOUNCE_MS = 200;
 const SESSION_SEARCH_MIN_CHARS = 2;
 const CATALOG_CACHE_TTL_MS = 30_000;
-
-export type PaletteFilter = "all" | "sessions" | "messages";
 
 export type CommandPaletteProperties = {
   onNavigate?: ApplicationContext["navigate"];
@@ -157,6 +159,10 @@ export class CommandPaletteState {
 
   private sessionSearchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private pendingSearchTiming: ControlUiInteractionHandle | null = null;
+  private activeSearchTiming: {
+    requestId: number;
+    handle: ControlUiInteractionHandle;
+  } | null = null;
   private sessionSearchId = 0;
   private readonly sessionSearchInFlight = new Map<
     PaletteSessionListSource,
@@ -424,6 +430,8 @@ export class CommandPaletteState {
     }
     this.pendingSearchTiming?.cancel();
     this.pendingSearchTiming = null;
+    this.activeSearchTiming?.handle.cancel();
+    this.activeSearchTiming = null;
     this.sessionSearchId += 1;
     this.changed();
   }
@@ -608,13 +616,21 @@ export class CommandPaletteState {
     search: string,
     searchTiming: ControlUiInteractionHandle | null = null,
   ) {
+    let activeSearchTiming = searchTiming;
     const { sessions, gateway } = this.context;
     const client = gateway.snapshot.client;
     if (!sessions || gateway?.snapshot.phase !== "connected" || !client) {
-      searchTiming?.cancel();
+      activeSearchTiming?.cancel();
       return;
     }
     const requestId = ++this.sessionSearchId;
+    if (this.activeSearchTiming) {
+      this.activeSearchTiming.handle.cancel();
+      this.activeSearchTiming = null;
+    }
+    if (activeSearchTiming) {
+      this.activeSearchTiming = { requestId, handle: activeSearchTiming };
+    }
     this.sessionSearchFailed = false;
     let searchOutcome: "ok" | "error" | "timeout" = "ok";
     const scope = gatewayPresentationScope(gateway);
@@ -671,8 +687,16 @@ export class CommandPaletteState {
           : null;
       const titles = listed?.filter((item) => item.titleMatch);
       if (listed && titles?.length) {
-        this.sessionItems = titles.length === listed.length ? listed : titles;
+        const earlyItems = titles.length === listed.length ? listed : titles;
+        this.sessionItems = earlyItems;
         this.changed();
+        if (earlyItems.some((item) => matchesFilter(item, this.filter))) {
+          if (this.activeSearchTiming?.requestId === requestId) {
+            this.activeSearchTiming = null;
+          }
+          activeSearchTiming?.finish("ok");
+          activeSearchTiming = null;
+        }
       }
       const transcriptResult = await transcriptSearch;
       if (!isCurrent()) {
@@ -707,11 +731,16 @@ export class CommandPaletteState {
         searchOutcome = classifyControlUiErrorOutcome(error) ?? "error";
       }
     } finally {
+      if (this.activeSearchTiming?.requestId === requestId) {
+        this.activeSearchTiming = null;
+      } else {
+        activeSearchTiming = null;
+      }
       if (isCurrent()) {
         this.changed();
-        searchTiming?.finish(searchOutcome);
+        activeSearchTiming?.finish(searchOutcome);
       } else {
-        searchTiming?.cancel();
+        activeSearchTiming?.cancel();
       }
     }
   }
@@ -806,6 +835,14 @@ export class CommandPaletteState {
       onFilterChange: (filter: PaletteFilter) => {
         this.filter = filter;
         this.activeId = null;
+        if (
+          this.activeSearchTiming &&
+          this.sessionItems.some((item) => matchesFilter(item, filter))
+        ) {
+          const { handle } = this.activeSearchTiming;
+          this.activeSearchTiming = null;
+          handle.finish("ok");
+        }
         this.changed();
       },
       agents: agentsList?.agents ?? [],

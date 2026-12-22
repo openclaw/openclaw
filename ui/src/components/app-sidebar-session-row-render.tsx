@@ -24,6 +24,7 @@ import {
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
+import { trackSidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type {
   CatalogBackingSessionDisplay,
   CatalogRowControls,
@@ -180,6 +181,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     return t(sessionValue.archived ? "sessionsView.restoreSession" : "sessionsView.archiveSession");
   });
   const menuOpen = createMemo(() => host().sidebarMenus.sessionMenu?.session.key === session().key);
+  const highlighted = createMemo(() => host().routeFlags[session().key]?.highlighted === true);
   const color = createMemo(() => normalizeSessionColorValue(session().color ?? ""));
   const archived = createMemo(() => session().archived === true);
   const pinnable = createMemo(() => session().pinnable);
@@ -242,7 +244,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--single-line":
             team() || (!subtitle() && !session().channelPresentation),
           "sidebar-session--archived": session().archived,
-          "sidebar-recent-session--active": session().visuallyActive,
+          "sidebar-recent-session--active": highlighted(),
           "sidebar-recent-session--selected": host().selectedSessionKeys.has(session().key),
           "session-row-host--pinned": personallyPinned(),
           "session-row-host--running": running(),
@@ -292,7 +294,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         href={rename() ? undefined : host().sidebarSessionHref(session())}
         class="sidebar-recent-session__link"
         draggable="false"
-        aria-current={session().visuallyActive ? "page" : undefined}
+        aria-current={highlighted() ? "page" : undefined}
         aria-describedby={[stateId(), metaId()].filter(Boolean).join(" ") || undefined}
         aria-busy={session().titlePending ? "true" : undefined}
         onClick={(event: MouseEvent) => {
@@ -514,6 +516,7 @@ export function renderSessionTree(params: {
       visibleSessionChildren({
         session: session(),
         fullyShown: host().isSessionChildrenFullyShown(session().key),
+        route: () => trackSidebarRouteSelection(host()),
       }),
       previous,
       renameScope?.editing,

@@ -54,6 +54,7 @@ import ai.openclaw.app.photoReadPermissionsForRequest
 import ai.openclaw.app.reconcileRestoredAction
 import ai.openclaw.app.setAppLanguage
 import ai.openclaw.app.ui.chat.isOnDeviceDictationAvailable
+import ai.openclaw.app.ui.chat.questionCountdown
 import ai.openclaw.app.ui.design.ClawAgentAvatar
 import ai.openclaw.app.ui.design.ClawIconBadge
 import ai.openclaw.app.ui.design.ClawListItem
@@ -113,12 +114,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -144,6 +147,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -152,11 +156,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -186,6 +192,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -1618,6 +1625,7 @@ private fun GatewaySettingsScreen(
   val uriHandler = LocalUriHandler.current
   val isNodeConnected by viewModel.isNodeConnected.collectAsState()
   val operatorAdminScopeAvailable by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val operatorRoleAllowsAdmin by viewModel.operatorRoleAllowsAdmin.collectAsState()
   val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
   val serverName by viewModel.serverName.collectAsState()
   val remoteAddress by viewModel.remoteAddress.collectAsState()
@@ -1894,7 +1902,7 @@ private fun GatewaySettingsScreen(
     if (gatewayConnectionDisplay.isConnected && !operatorAdminScopeAvailable) {
       SettingsMessagePanel(
         title = nativeString("Limited Gateway access"),
-        text = gatewayLimitedAccessUpgradeText(),
+        text = gatewayLimitedAccessUpgradeText(operatorRoleAllowsAdmin),
         spacing = 4.dp,
       )
     }
@@ -2189,10 +2197,26 @@ internal fun gatewayAccessLabel(
     else -> nativeString("Limited")
   }
 
-internal fun gatewayLimitedAccessUpgradeText(): String =
-  nativeString(
-    "Use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect to enable settings and upgrades.",
-  )
+internal fun gatewayLimitedAccessUpgradeText(roleAllowsAdmin: Boolean?): String =
+  when (roleAllowsAdmin) {
+    false -> {
+      nativeString(
+        "Your role on this Gateway does not include admin access, so pairing again will not change it. Ask a Gateway admin to change your role if you need settings and upgrades.",
+      )
+    }
+
+    true -> {
+      nativeString(
+        "Your role allows admin access, but this connection was not granted it. To enable settings and upgrades, use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect.",
+      )
+    }
+
+    null -> {
+      nativeString(
+        "Admin access can be limited by how this phone was paired or by your role on the Gateway. If it is the pairing, use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect to enable settings and upgrades. If it is your role, ask a Gateway admin.",
+      )
+    }
+  }
 
 @Composable
 private fun AppearanceSettingsScreen(
@@ -2801,6 +2825,120 @@ internal data class SettingsMetric(
   val copyable: Boolean = false,
 )
 
+private val GatewayExecApprovalSummary.localDecisions: List<String>
+  get() = allowedDecisions.filterNot { it in externalResolutionDecisions }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ChatExecApprovalCard(
+  approval: GatewayExecApprovalSummary,
+  agentName: String?,
+  onResolve: (String, String) -> Unit,
+) {
+  var details by remember { mutableStateOf(false) }
+  val command = approval.commandText.resolveNativeTextResource()
+  val actions = approval.localDecisions
+  val enabled = approval.resolvingDecision == null
+  val decisions: @Composable (Boolean) -> Unit = { inSheet ->
+    ExecApprovalContext(approval)
+    FlowRow(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      if ("deny" in actions) {
+        TextButton(onClick = { onResolve(approval.id, "deny") }, enabled = enabled) { Text(nativeString("Deny")) }
+      }
+      if (inSheet && "allow-always" in actions) {
+        ClawSecondaryButton(text = nativeString("Always allow"), onClick = { onResolve(approval.id, "allow-always") }, enabled = enabled)
+      }
+      if ("allow-once" in actions) {
+        ClawPrimaryButton(text = nativeString("Allow once"), onClick = { onResolve(approval.id, "allow-once") }, enabled = enabled)
+      }
+    }
+  }
+  ClawPanel(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text(
+        text = if (agentName != null) nativeString("\$agentName wants to run a command", agentName) else nativeString("Command approval"),
+        modifier = Modifier.weight(1f),
+        style = ClawTheme.type.section,
+        color = ClawTheme.colors.text,
+      )
+      approval.expiresAtMs?.let { ApprovalCountdown(it, compact = true) }
+    }
+    Surface(
+      onClick = { details = true },
+      shape = RoundedCornerShape(8.dp),
+      color = ClawTheme.colors.surfacePressed,
+      contentColor = ClawTheme.colors.text,
+    ) {
+      Row(Modifier.fillMaxWidth().heightIn(min = ClawTheme.spacing.touchTarget).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(command, Modifier.weight(1f), style = ClawTheme.type.body.copy(fontFamily = FontFamily.Monospace))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = nativeString("Details"))
+      }
+    }
+    decisions(false)
+  }
+  if (details) {
+    AppModalBottomSheet(
+      onDismissRequest = { details = false },
+      sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+      containerColor = ClawTheme.colors.surface,
+      contentColor = ClawTheme.colors.text,
+    ) {
+      Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(nativeString("Command approval"), modifier = Modifier.weight(1f), style = ClawTheme.type.title)
+          approval.expiresAtMs?.let { ApprovalCountdown(it, compact = false) }
+        }
+        ExecApprovalCommandReview(command)
+        Text(execApprovalSource(approval), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        decisions(true)
+      }
+    }
+  }
+}
+
+@Composable
+private fun ApprovalCountdown(
+  expiresAtMs: Long,
+  compact: Boolean,
+) {
+  var nowMs by remember(expiresAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(expiresAtMs) {
+    while (nowMs < expiresAtMs) {
+      delay(1000)
+      nowMs = System.currentTimeMillis()
+    }
+  }
+  val duration = questionCountdown(expiresAtMs, nowMs)
+  val expiry = nativeString("Expires in \${duration}", duration)
+  Text(
+    text = if (compact) duration else expiry,
+    modifier = if (compact) Modifier.clearAndSetSemantics { contentDescription = expiry } else Modifier,
+    style = ClawTheme.type.caption,
+    color = ClawTheme.colors.textMuted,
+  )
+}
+
+@Composable
+private fun ExecApprovalContext(approval: GatewayExecApprovalSummary) {
+  approval.scope?.let { scope ->
+    Text(text = scope.summary.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+    scope.command?.takeIf { approval.kind == GatewayApprovalKind.Plugin }?.let { command ->
+      ExecApprovalCommandReview(command)
+    }
+  }
+  approval.externalResolutionLabel?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
+  approval.warningText?.let { warningText ->
+    Text(text = warningText, style = ClawTheme.type.body, color = ClawTheme.colors.warning)
+  }
+  approval.errorText?.let { errorText ->
+    Text(text = gatewayExecApprovalTextForDisplay(errorText), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
+  }
+}
+
 @Composable
 private fun ExecApprovalCard(
   approval: GatewayExecApprovalSummary,
@@ -2827,22 +2965,10 @@ private fun ExecApprovalCard(
       } else {
         Text(approval.commandText.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
       }
-      approval.scope?.let { scope ->
-        Text(text = scope.summary.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
-        scope.command?.takeIf { approval.kind == GatewayApprovalKind.Plugin }?.let { command ->
-          ExecApprovalCommandReview(command)
-        }
-      }
-      approval.externalResolutionLabel?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
-      approval.warningText?.let { warningText ->
-        Text(text = warningText, style = ClawTheme.type.body, color = ClawTheme.colors.warning)
-      }
+      ExecApprovalContext(approval)
       Text(text = execApprovalMetadata(approval), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-      approval.errorText?.let { errorText ->
-        Text(text = gatewayExecApprovalTextForDisplay(errorText), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
-      }
       Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        execApprovalActions(approval.allowedDecisions.filterNot { it in approval.externalResolutionDecisions }).forEach { action ->
+        execApprovalActions(approval.localDecisions).forEach { action ->
           if (action.decision == "allow-once") {
             ClawPrimaryButton(
               text = action.label,
@@ -3146,10 +3272,7 @@ private fun approvalSubtitle(
   return if (minutes < 1) nativeString("Waiting for review") else nativeString("Waiting \${minutes}m", minutes)
 }
 
-internal fun execApprovalMetadata(
-  approval: GatewayExecApprovalSummary,
-  nowMs: Long = System.currentTimeMillis(),
-): String {
+private fun execApprovalSource(approval: GatewayExecApprovalSummary): String {
   val target =
     when (approval.host) {
       "node" -> {
@@ -3172,6 +3295,13 @@ internal fun execApprovalMetadata(
       val agentId = it.take(8)
       nativeString("Agent \${agentId}", agentId)
     }
+  return listOfNotNull(target, agent).joinToString(" · ")
+}
+
+internal fun execApprovalMetadata(
+  approval: GatewayExecApprovalSummary,
+  nowMs: Long = System.currentTimeMillis(),
+): String {
   val age =
     approval.createdAtMs?.let {
       val duration = formatApprovalDuration(nowMs - it)
@@ -3182,7 +3312,7 @@ internal fun execApprovalMetadata(
       val duration = formatApprovalDuration(it - nowMs)
       nativeString("Expires \${duration}", duration)
     }
-  return listOfNotNull(target, agent, age, expires).joinToString(" · ")
+  return listOfNotNull(execApprovalSource(approval), age, expires).joinToString(" · ")
 }
 
 internal fun formatApprovalDuration(deltaMs: Long): String {

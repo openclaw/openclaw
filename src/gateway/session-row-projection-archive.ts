@@ -1,3 +1,4 @@
+import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
@@ -10,7 +11,7 @@ export function isColdArchivedSessionRow(row: records.Row) {
 }
 
 export function createSessionRowProjectionArchive(params: {
-  rows: ReadonlyMap<string, records.Row>;
+  rows: Map<string, records.Row>;
   indexes: {
     byParent: ReadonlyMap<string, Set<string>>;
     byKey: ReadonlyMap<string, Set<string>>;
@@ -25,6 +26,7 @@ export function createSessionRowProjectionArchive(params: {
   referenced: NonNullable<Parameters<typeof records.readSessionRowLineage>[4]>;
 }) {
   const materialized = new Map<string, number>();
+  const live = new Set<string>();
   const readPins = new Map<symbol, ReadonlySet<string>>();
   const pinCounts = new Map<string, number>();
   let evictable = new Set<string>();
@@ -34,6 +36,35 @@ export function createSessionRowProjectionArchive(params: {
   function forget(id: string) {
     materialized.delete(id);
     evictable.delete(id);
+    live.delete(id);
+  }
+  function touchLive(row: records.Row | undefined, id: string) {
+    if (
+      row?.entry &&
+      row.entry.archivedAt === undefined &&
+      row.materialized &&
+      !pinCounts.has(id)
+    ) {
+      live.delete(id);
+      live.add(id);
+    }
+  }
+  function trimLive() {
+    for (const id of live) {
+      if (live.size <= MAX_SESSION_ROW_FACTS_KEYS) {
+        break;
+      }
+      live.delete(id);
+      const row = params.rows.get(id);
+      if (row?.entry && row.entry.archivedAt === undefined) {
+        params.rows.set(id, {
+          ...row,
+          materialized: undefined,
+          materializedSequence: undefined,
+          facts: undefined,
+        });
+      }
+    }
   }
   function demote(row: records.Row): records.Row {
     const id = records.identity(row);
@@ -78,6 +109,8 @@ export function createSessionRowProjectionArchive(params: {
         if (order !== undefined) {
           evictable.add(id);
           orderChanged ||= order !== recency;
+        } else {
+          touchLive(params.rows.get(id), id);
         }
       }
     }
@@ -91,10 +124,20 @@ export function createSessionRowProjectionArchive(params: {
         pinCounts.set(id, count + 1);
         if (count === 0) {
           evictable.delete(id);
+          live.delete(id);
         }
       }
     }
     readPins.set(reader, next);
+  }
+  function countArchives(ids: ReadonlySet<string>) {
+    let count = 0;
+    for (const id of ids) {
+      if (params.rows.get(id)?.entry?.archivedAt !== undefined) {
+        count++;
+      }
+    }
+    return count;
   }
   function markRelated(row: records.Row, relations: records.RelatedRows = "all") {
     const { byKey, byParent } = params.indexes;
@@ -217,34 +260,47 @@ export function createSessionRowProjectionArchive(params: {
       trim();
     },
     retainRows(this: void) {
-      const reader = Symbol("archive read");
+      const reader = Symbol("row read");
       return {
         update(ids: readonly string[]) {
           const pins = new Set(ids);
           setPins(reader, pins);
-          limit = Math.max(limit, pins.size);
+          limit = Math.max(limit, countArchives(pins));
           trim();
+          trimLive();
         },
         release() {
           setPins(reader);
           limit = DEFAULT_ARCHIVED_MATERIALIZED_ROWS;
           for (const pins of readPins.values()) {
-            limit = Math.max(limit, pins.size);
+            limit = Math.max(limit, countArchives(pins));
           }
           trim();
+          trimLive();
         },
       };
     },
     forget,
     clear() {
       materialized.clear();
+      live.clear();
       readPins.clear();
       pinCounts.clear();
       evictable.clear();
       orderChanged = false;
     },
+    retainLive(row: records.Row) {
+      if (row.entry?.archivedAt === undefined) {
+        touchLive(row, records.identity(row));
+        trimLive();
+      }
+    },
     describe(row: records.Row | undefined) {
       if (row?.entry?.archivedAt === undefined) {
+        if (row && records.ready(row)) {
+          touchLive(row, records.identity(row));
+          trimLive();
+        }
         return row;
       }
       if (records.ready(row)) {
