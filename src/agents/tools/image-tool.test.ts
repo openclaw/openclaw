@@ -29,7 +29,7 @@ import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
 } from "../auth-profiles/credential-fixtures.test-support.js";
-import type { AuthProfileCredential, AuthProfileStore } from "../auth-profiles/types.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   createModelGenerationFixture,
   publishCurrentModelGeneration,
@@ -41,7 +41,9 @@ import {
   createHostSandboxFsBridge,
 } from "../test-helpers/host-sandbox-fs-bridge.js";
 import { createUnsafeMountedSandbox } from "../test-helpers/unsafe-mounted-sandbox.js";
+import { registerVisionDefaultTest } from "./image-tool.catalog.test-support.js";
 import {
+  openAiOAuthProfile,
   writeAuthProfiles,
   withTempAgentDir,
   ONE_PIXEL_GIF_B64,
@@ -431,14 +433,6 @@ describe("image tool implicit imageModel config", () => {
     agents: { defaults: { model: { primary: "openai/gpt-5.4" } } },
   } satisfies OpenClawConfig;
 
-  const openAiOAuthProfile = (provider = "openai"): AuthProfileCredential => ({
-    provider,
-    type: "oauth" as const,
-    access: "oauth-test",
-    refresh: "refresh-test",
-    expires: Date.now() + 60_000,
-  });
-
   const makeAuthStore = (profiles: Profiles): AuthProfileStore => ({ version: 1, profiles });
   const writeProfiles = (agentDir: string, profiles: Profiles) =>
     writeAuthProfiles(agentDir, makeAuthStore(profiles));
@@ -539,6 +533,7 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
+  registerVisionDefaultTest(openAiPrimaryCfg);
   it("defers implicit image model discovery during hot-path tool registration", async () => {
     await withTempAgentDir(async (agentDir) => {
       const resolveDefaultMediaModelSpy = vi.fn(() => "gpt-5.4-mini");

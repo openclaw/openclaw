@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { ImageDescriptionRequest } from "../../plugin-sdk/media-understanding.js";
+import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import {
   expectToolText,
   ONE_PIXEL_PNG_B64,
@@ -128,3 +129,11 @@ export async function withTempSandboxState(
     await fs.rm(stateDir, { recursive: true, force: true });
   }
 }
+
+export const openAiOAuthProfile = (provider = "openai"): AuthProfileCredential => ({
+  provider,
+  type: "oauth" as const,
+  access: "oauth-test",
+  refresh: "refresh-test",
+  expires: Date.now() + 60_000,
+});
