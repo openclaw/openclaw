@@ -495,6 +495,31 @@ describe("amazon-bedrock provider plugin", () => {
     expect(payload.messages[2]?.content.at(-1)).toEqual(checkpoint);
   });
 
+  it("resolves retention per request for an opaque profile with distinct long-cache targets", async () => {
+    const modelId = profileArn("cache-ttl-shared");
+    inferenceProfileGetResults.push(
+      profileTargets("anthropic.claude-fable-5", "anthropic.claude-opus-4-8"),
+    );
+    const longPoint = { cachePoint: { type: "default", ttl: "1h" } };
+    await withEnvAsync({ OPENCLAW_CACHE_RETENTION: "long" }, async () => {
+      for (const [options, points] of [
+        [{}, [longPoint]],
+        [{ cacheRetention: "long" }, [longPoint]],
+        [{ cacheRetention: "short" }, [checkpoint]],
+        [{ cacheRetention: "none" }, []],
+      ] as const) {
+        const payload = await patchProfile(cachePayload(), {
+          modelId,
+          model: descriptor(modelId, { api: "bedrock-converse-stream" }),
+          options,
+        });
+        expect(payload.system).toEqual([wireText("You are helpful."), ...points]);
+        expect(payload.messages).toEqual([wireUser(wireText("Hello"), ...points)]);
+      }
+    });
+    expect(sendBedrockCommand).toHaveBeenCalledTimes(1);
+  });
+
   it("uses the shortest supported cache TTL for mixed opaque targets", async () => {
     inferenceProfileGetResults.push(
       profileTargets("anthropic.claude-sonnet-4-6", "anthropic.claude-3-7-sonnet-20250219-v1:0"),

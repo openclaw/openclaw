@@ -25,6 +25,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   resolveBedrockPromptCachePolicy,
   resolveBedrockCachePoint,
+  resolveBedrockCacheRetention,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
 import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
@@ -460,7 +461,10 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
               injectBedrockCachePoints(
                 payloadRecord,
                 // Unresolved profiles retain the shared runtime's short-cache default.
-                resolveBedrockCachePoint(traits.cachePolicy, merged.cacheRetention ?? "short"),
+                resolveBedrockCachePoint(
+                  traits.cachePolicy,
+                  resolveBedrockCacheRetention(traits.cachePolicy, merged.cacheRetention),
+                ),
                 context,
               );
             }
