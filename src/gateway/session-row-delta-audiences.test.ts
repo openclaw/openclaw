@@ -1,9 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { SESSION_ROW_DELTA_MAX_ENTRIES } from "../../packages/gateway-protocol/src/session-row-deltas.js";
 import { GatewayChatEvents } from "../../ui/src/api/gateway-chat-events.ts";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -28,7 +31,7 @@ import { createSessionRowProjection } from "./session-row-projection.js";
 import { rolePolicyConfig } from "./session-sharing.test-utils.js";
 import type { SessionsListResult } from "./session-utils.types.js";
 
-it("shares one oversized ancestor compression input across exact and roster delivery", async () => {
+it("shares an oversized ancestor and stops resending it on roster history resets", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     const cfg = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(cfg);
@@ -36,18 +39,24 @@ it("shares one oversized ancestor compression input across exact and roster deli
     const parent = "agent:main:large-parent";
     const child = "agent:main:visible-child";
     const label = "Shared context ".repeat(10000);
-    for (const key of [parent, child, "agent:main:prior"]) {
-      replaceSessionEntrySync(
-        { agentId: "main", sessionKey: key },
-        {
-          sessionId: key,
-          updatedAt: 1,
-          visibility: "shared",
-          label: key === parent ? label : "Session",
-          ...(key === child ? { parentSessionKey: parent } : {}),
-        },
-      );
-    }
+    const prior = Array.from(
+      { length: SESSION_ROW_DELTA_MAX_ENTRIES },
+      (_, i) => `agent:main:${i}`,
+    );
+    runOpenClawAgentWriteTransaction(
+      (database) => {
+        for (const key of [parent, child, ...prior]) {
+          writeSessionEntry(database, key, {
+            sessionId: key,
+            updatedAt: 1,
+            visibility: "shared",
+            label: key === parent ? label : "Session",
+            ...(key === child ? { parentSessionKey: parent } : {}),
+          });
+        }
+      },
+      { agentId: "main" },
+    );
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     const connection = createGatewayConnectionState({
       cfg,
@@ -69,12 +78,15 @@ it("shares one oversized ancestor compression input across exact and roster deli
         return peer;
       });
       connection.sessionMessageSubscribers.subscribe("exact", child);
-      connection.broadcastToConnIds(
-        "sessions.changed",
-        { sessionKey: "agent:main:prior", agentId: "main", reason: "patch" },
-        new Set(["roster"]),
-      );
-      await createTranscriptUpdateBroadcastHandler(connection)({
+      for (const sessionKey of prior) {
+        connection.broadcastToConnIds(
+          "sessions.changed",
+          { sessionKey, agentId: "main", reason: "patch" },
+          new Set(["roster"]),
+        );
+      }
+      const publish = createTranscriptUpdateBroadcastHandler(connection);
+      await publish({
         sessionKey: child,
         agentId: "main",
         messageSeq: 1,
@@ -90,7 +102,7 @@ it("shares one oversized ancestor compression input across exact and roster deli
         const event = JSON.parse(frame.toString()) as EventFrame;
         expect(event.event).toBe("session.message");
         expect(event.payload).toMatchObject({
-          ancestorSessions: [{ version: 2 + index, full: { key: parent, label } }],
+          ancestorSessions: [{ version: 2 + index * prior.length, full: { key: parent, label } }],
         });
         expect(isRecord(event.payload) && Boolean(event.payload.message)).toBe(index === 0);
         for (const segment of frame.segments) {
@@ -100,6 +112,16 @@ it("shares one oversized ancestor compression input across exact and roster deli
         }
       }
       expect(inputs.size).toBe(1);
+      for (let i = 0; i < 3; i++) {
+        await publish({ sessionKey: child, agentId: "main" });
+      }
+      expect(JSON.parse(peers[1]!.send.mock.lastCall![0])).toMatchObject({
+        event: "sessions.changed",
+        payload: {
+          phase: "message",
+          ancestorSessions: [{ key: parent, base: expect.any(Number) }],
+        },
+      });
     } finally {
       detach();
       await connection.mentionInbox.dispose();

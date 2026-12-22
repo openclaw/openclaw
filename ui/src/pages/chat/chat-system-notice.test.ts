@@ -712,6 +712,33 @@ it("records only submitted model transitions and coalesces repeated queued selec
   expect(labels([submitted("3", "c"), submitted("4", "c")])).toEqual([]);
 });
 
+it("keeps the model change on the next turn even when history starts at a steer", () => {
+  const input = (id: number, model: string, previous: string, steerTargetRunId?: string) =>
+    nativeMessage("user", String(id), id, {
+      id: String(id),
+      steerTargetRunId,
+      modelSelection: {
+        provider: "fixture",
+        model,
+        previous: { provider: "fixture", model: previous },
+      },
+    });
+  const changes = (...messages: unknown[]) =>
+    render(messages, []).flatMap((item) =>
+      item.kind === "notice" && item.modelChange ? [[item.timestamp, item.label]] : [],
+    );
+  const start = input(1, "a", "a");
+  const steer = input(2, "b", "a", "running");
+  const again = input(3, "b", "b", "running");
+  const next = input(4, "b", "b");
+  const label = "Model changed from fixture/a to fixture/b.";
+
+  expect(changes(start, steer, next)).toEqual([[4, label]]);
+  expect(changes(steer, again, next)).toEqual([[4, label]]);
+  expect(changes(start, steer, input(4, "a", "b"))).toEqual([]);
+  expect(changes(start, input(2, "b", "a"))).toEqual([[2, label]]);
+});
+
 it("does not invent a model change without a previous selection", () => {
   const first = nativeMessage("user", "First input", 1, {
     id: "first",

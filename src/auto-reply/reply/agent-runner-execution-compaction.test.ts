@@ -80,17 +80,25 @@ describe("executeAgentTurn: compaction events", () => {
       text: "Older conversation history was not in view",
     },
   ])(
-    "warns about degraded compaction with notices disabled (refused=$summaryRefused)",
+    "warns about degraded compaction only with notices enabled ($text)",
     async ({ summaryRefused, historyDropped, text }) => {
-      const onCompactionNoticePayload = vi.fn();
-      mockCompaction({}, { qualityDegraded: true, summaryRefused, historyDropped });
-      const result = await executeTestTurn(undefined, { onCompactionNoticePayload });
+      const degraded = { qualityDegraded: true, summaryRefused, historyDropped };
+      const silent = vi.fn();
+      mockCompaction({}, degraded);
+      const result = await executeTestTurn(undefined, { onCompactionNoticePayload: silent });
       expect(result.kind).toBe("success");
-      expect(onCompactionNoticePayload).toHaveBeenCalledOnce();
-      expectBlockReplyCall(onCompactionNoticePayload, 0, {
-        text: expect.stringContaining(text),
-        isCompactionNotice: true,
-      });
+      expect(silent).not.toHaveBeenCalled();
+
+      const notified = vi.fn();
+      mockCompaction({}, degraded);
+      await executeTestTurn(
+        { followupRun: createNotifyUserRun() },
+        { onCompactionNoticePayload: notified },
+      );
+      expect(notified.mock.calls.map(([payload]) => payload.text)).toEqual([
+        "🧹 Compacting context...",
+        expect.stringContaining(text),
+      ]);
     },
   );
   it("keeps compaction notices silent by default", async () => {

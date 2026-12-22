@@ -25,6 +25,7 @@ import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent, type PendingInputStatus } from "./system-notice-kinds.ts";
 import { workspaceResultConflictFromTranscript } from "./workspace-conflict.ts";
 
@@ -72,6 +73,11 @@ export function createSubmittedModelNoticeProjector() {
       return undefined;
     }
     const selection = asRecord(metadata?.modelSelection);
+    if (persistedSteerTargetRunId(item.message)) {
+      previous ??= readSubmittedModel(selection?.previous);
+      hasConversation = true;
+      return undefined;
+    }
     const selected = readSubmittedModel(selection);
     if (!selected) {
       hasConversation = true;
