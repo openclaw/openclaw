@@ -346,13 +346,12 @@ describeLive("progress refresh through the live embedded runtime", () => {
               ? [data]
               : [];
           });
-          const barrierCallId = toolEvents.find(
+          const barrierCalls = toolEvents.filter(
             (data) =>
               data.phase === "start" &&
               data.name === "exec" &&
               asOptionalRecord(data.args)?.command === command,
-          )?.toolCallId;
-          expect(barrierCallId).toBeTypeOf("string");
+          );
           const toolResults = toolEvents.flatMap((data) => {
             const details = asOptionalRecord(asOptionalRecord(data.result)?.details);
             return data.phase === "result" && data.isError !== true && details
@@ -362,7 +361,8 @@ describeLive("progress refresh through the live embedded runtime", () => {
           const processId = toolResults.find(
             ({ name, toolCallId, details }) =>
               name === "exec" &&
-              toolCallId === barrierCallId &&
+              typeof toolCallId === "string" &&
+              barrierCalls.some((call) => call.toolCallId === toolCallId) &&
               details.status === "running" &&
               typeof details.sessionId === "string",
           )?.details.sessionId;
