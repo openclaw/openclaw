@@ -460,7 +460,10 @@ it.each(["continuation", "other-handoff", "other-run", "restart", "stopped"] as 
   async (replacement) => {
     const state = statePair();
     const { env, context } = state;
-    const run = createUpdateRun({ trigger: "cli", origin: { sessionKey } }, { env });
+    const run = createUpdateRun(
+      { trigger: "cli", origin: { sessionKey, requester: { channel: "matrix" } } },
+      { env },
+    );
     const payload = {
       ...pendingPayload(run.runId, { handoffId: "synthetic-update-handoff" }),
       deliveryContext,
@@ -537,7 +540,10 @@ it.each(["verifying", "terminal-before-marker", "replaced-handoff", "replaced-ki
         },
       );
     }
-    const run = createUpdateRun({ trigger: "cli", origin: { sessionKey } }, { env });
+    const run = createUpdateRun(
+      { trigger: "cli", origin: { sessionKey, requester: { channel: "matrix" } } },
+      { env },
+    );
     if (phase === "verifying") {
       recordUpdateRunPhase(run.runId, "verifying", {}, { env });
     }

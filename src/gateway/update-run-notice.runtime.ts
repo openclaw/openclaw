@@ -26,6 +26,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js";
 import {
   authorizeUpdateRunNoticeTarget,
+  hasUpdateChatOrigin,
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
@@ -69,15 +70,16 @@ export async function createUpdateRunNotifier(
   context: DeliveryQueueStateContext = captureDeliveryQueueStateContext(),
 ) {
   const env = context.workerContext.environment;
-  const noticeTarget =
-    target ??
-    (await resolveUpdateRunNoticeTarget({
-      cfg: getConfig(),
-      sessionKey: initial.origin.sessionKey,
-      explicitDeliveryContext: initial.origin.deliveryContext,
-      threadId: initial.origin.deliveryContext?.threadId,
-      env,
-    }));
+  const noticeTarget = !hasUpdateChatOrigin(initial)
+    ? { kind: "none" as const, reason: "no delivery target" }
+    : (target ??
+      (await resolveUpdateRunNoticeTarget({
+        cfg: getConfig(),
+        sessionKey: initial.origin.sessionKey,
+        explicitDeliveryContext: initial.origin.deliveryContext,
+        threadId: initial.origin.deliveryContext?.threadId,
+        env,
+      })));
   const { sessionKey } = initial.origin;
   // Update delivery belongs to the host and can outlive the requesting attempt.
   return (run: UpdateRunRecord, kind: UpdateRunNoticeKind) =>

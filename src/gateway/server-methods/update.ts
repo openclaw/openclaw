@@ -109,7 +109,8 @@ export const updateHandlers: GatewayRequestHandlers = {
     const getConfig = context.getRuntimeConfig;
     const config = getConfig();
     let sessionKey: string | undefined;
-    if (rawSessionKey) {
+    const requesterChannel = params.requester?.channel;
+    if (rawSessionKey && requesterChannel) {
       try {
         sessionKey = resolveSessionStoreIdentity({
           cfg: config,
@@ -126,18 +127,17 @@ export const updateHandlers: GatewayRequestHandlers = {
     const restartDelayMs = normalizeGatewayRestartDelayMs(requestedRestartDelayMs);
     const { deliveryContext: sessionDeliveryContext, threadId: sessionThreadId } =
       await extractDeliveryInfo(sessionKey, { cfg: config });
-    let deliveryContext = mergeDeliveryContext(requestedDeliveryContext, sessionDeliveryContext);
-    const threadId = requestedThreadId ?? sessionThreadId;
+    let deliveryContext = requesterChannel
+      ? mergeDeliveryContext(requestedDeliveryContext, sessionDeliveryContext)
+      : undefined;
+    const threadId = requesterChannel ? (requestedThreadId ?? sessionThreadId) : undefined;
     const timeoutMs = params.timeoutMs === undefined ? undefined : Math.max(1000, params.timeoutMs);
 
-    const requesterChannel = params.requester?.channel;
-    const trigger =
-      requesterChannel && !isInternalMessageChannel(requesterChannel)
-        ? "chat"
-        : isBrowserOperatorUiClient(client?.connect.client) ||
-            (sessionKey && isInternalMessageChannel(requesterChannel ?? deliveryContext?.channel))
-          ? "control-ui"
-          : "api";
+    const trigger = requesterChannel
+      ? "chat"
+      : isBrowserOperatorUiClient(client?.connect.client)
+        ? "control-ui"
+        : "api";
     const requesterInput = params.requester ? { ...params.requester } : undefined;
     const requesterAuthority =
       requesterInput?.channel && !isInternalMessageChannel(requesterInput.channel)

@@ -41,7 +41,6 @@ import {
 
 export type ApplicationUpdateOverlayHooks = {
   connectionBootstrap?: ConnectionBootstrapCoordinator;
-  getActiveSessionKey?: () => string | undefined;
   /** Barrier awaited after update-running is published and before update.run
    * is issued, so in-flight config writes cannot overlap the install. */
   drainConfigWrites?: () => Promise<void>;
@@ -576,7 +575,6 @@ export function createApplicationUpdateOverlays(
         return;
       }
       const generation = ++updateRunGeneration;
-      const sessionKey = hooks.getActiveSessionKey?.();
       const attempt: UpdateAdmissionAttempt = {
         history: snapshot.updateRun
           ? { kind: "known", runId: snapshot.updateRun.runId }
@@ -605,7 +603,7 @@ export function createApplicationUpdateOverlays(
         }
         const response = await client.request<UpdateRunResponse>(
           "update.run",
-          sessionKey ? { sessionKey } : {},
+          {},
           {
             onSent: () => {
               attempt.requestSent = true;

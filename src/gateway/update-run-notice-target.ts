@@ -10,6 +10,7 @@ import { resolveSessionThreadInfo } from "../channels/plugins/session-conversati
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SessionDeliveryRoute } from "../infra/session-delivery-queue.records.js";
+import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
@@ -143,6 +144,10 @@ export function authorizeUpdateRunNoticeTarget(
   return target.kind === "route" && !target.owner.isCurrent(cfg)
     ? { kind: "none", reason: "target is not a current command owner" }
     : target;
+}
+
+export function hasUpdateChatOrigin(run: UpdateRunRecord): boolean {
+  return run.trigger === "chat" || Boolean(run.origin.requester?.channel);
 }
 
 export async function recordUpdateRunNoticeSkipped(

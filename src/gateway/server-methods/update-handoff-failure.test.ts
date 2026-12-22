@@ -343,6 +343,7 @@ describe("update.run handoff refusal diagnostics", () => {
       });
 
       const payload = await captureUpdateRunPayload({
+        requester: { channel: "slack", senderId: "C0123ABC" },
         sessionKey: "agent:main:slack:dm:C0123ABC:thread:1234567890.123456",
       });
 
@@ -466,7 +467,10 @@ describe("update.run handoff refusal diagnostics", () => {
 });
 
 describe("update.run foreground respawn admission", () => {
-  const sessionKey = "agent:main:slack:dm:C0123ABC:thread:1234567890.123456";
+  const chat = {
+    requester: { channel: "slack", senderId: "C0123ABC" },
+    sessionKey: "agent:main:slack:dm:C0123ABC:thread:1234567890.123456",
+  };
 
   it.each(["before", "after"] as const)(
     "refuses foreground respawn disabled %s acknowledgement",
@@ -479,7 +483,7 @@ describe("update.run foreground respawn admission", () => {
             return true;
           });
         }
-        const response = await captureUpdateRunPayload({ sessionKey });
+        const response = await captureUpdateRunPayload(chat);
         expect(response).toMatchObject({
           ok: false,
           ackDelivered: acknowledged,
@@ -510,7 +514,7 @@ describe("update.run foreground respawn admission", () => {
     "keeps serving when respawn is disabled %s the parking notification",
     async (timing) => {
       await withEnvAsync({ OPENCLAW_NO_RESPAWN: undefined }, async () => {
-        expect(await captureUpdateRunPayload({ sessionKey })).toMatchObject({ ok: true });
+        expect(await captureUpdateRunPayload(chat)).toMatchObject({ ok: true });
         const handoff = expectDefined(startHandoff.mock.calls[0]?.[0], "prepared handoff");
         if (timing === "before") {
           process.env.OPENCLAW_NO_RESPAWN = "1";

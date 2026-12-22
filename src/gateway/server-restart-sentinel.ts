@@ -47,6 +47,7 @@ import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 import { runStartupTasks, type StartupTask } from "./startup-tasks.js";
 import {
+  hasUpdateChatOrigin,
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
@@ -151,7 +152,7 @@ async function loadRestartSentinelStartupTask(params: {
   if (payload.kind === "update") {
     recordLatestUpdateRestartSentinel(payload);
   }
-  const sessionKey = payload.sessionKey?.trim();
+  const sessionKey = updateRun?.origin.sessionKey ?? payload.sessionKey?.trim();
   const message = formatRestartSentinelMessage(payload);
   const updateRunId = updateRun?.runId;
   let noticeMessage =
@@ -221,25 +222,20 @@ async function loadRestartSentinelStartupTask(params: {
       return { status: "skipped" as const, reason: "update-restart-pending" };
     }
 
-    if (!routedSessionKey) {
-      if (
-        updateRun?.trigger === "control-ui" &&
-        !updateRun.origin.sessionKey &&
-        !updateRun.origin.deliveryContext
-      ) {
+    if (
+      payload.kind === "update" &&
+      (!updateRun || !hasUpdateChatOrigin(updateRun) || !sessionKey)
+    ) {
+      if (updateRun && updateRun.verification.noticeDelivered === undefined) {
         await recordUpdateRunNoticeSkipped(updateRun.runId, "no delivery target", env);
-        await clearRestartSentinelIfRevision(sentinelRevision, env);
-        return { status: "ran" as const };
       }
-      const targetlessCliOutcome =
-        payload.kind === "update" &&
-        updateRun?.trigger === "cli" &&
-        !updateRun.origin.sessionKey &&
-        !updateRun.origin.deliveryContext;
+      await clearRestartSentinelIfRevision(sentinelRevision, env);
+      return { status: "ran" as const };
+    }
+
+    if (!routedSessionKey) {
       const controlPlaneOnlyAcknowledgement =
-        (payload.kind === "config-patch" ||
-          payload.kind === "config-apply" ||
-          targetlessCliOutcome) &&
+        (payload.kind === "config-patch" || payload.kind === "config-apply") &&
         (typeof payload.message !== "string" || payload.message.trim().length === 0) &&
         !payload.deliveryContext &&
         payload.threadId == null;

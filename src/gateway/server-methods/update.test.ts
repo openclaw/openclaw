@@ -16,7 +16,6 @@ import {
 } from "../../infra/update-run-ledger.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import {
   sentinelState,
   withTransferredUpdateHandoff,
@@ -108,10 +107,11 @@ describe("update.run acknowledgement", () => {
       { commands: { ownerAllowFrom: ["telegram:12345"] } },
     );
     expect(response).toMatchObject({ ok: true, ackDelivered: false, ackQueued: false });
+    expect(getUpdateRun(response!.runId)?.origin.sessionKey).toBeUndefined();
     expect(startHandoff).toHaveBeenCalledOnce();
     expect(sendNotice).not.toHaveBeenCalled();
     expect(getUpdateRun(expectDefined(response, "update response").runId)).toMatchObject({
-      origin: { sessionKey: canonicalSessionKey },
+      trigger: "api",
       verification: { noticeDelivered: false },
     });
   });
@@ -137,7 +137,10 @@ describe("update.run acknowledgement", () => {
         threadId: undefined,
       });
       const response = await captureUpdateRunPayload(
-        { sessionKey: "agent:main:telegram:dm:12345" },
+        {
+          sessionKey: "agent:main:telegram:dm:12345",
+          requester: { channel: "telegram", senderId: "12345" },
+        },
         {
           update: {},
           commands: { ownerAllowFrom: ["telegram:12345"] },
@@ -163,7 +166,7 @@ describe("update.run acknowledgement", () => {
 
   it("rejects an ambiguous session alias before recording or handing off an update", async () => {
     const respond = vi.fn();
-    await invokeUpdateRun({ sessionKey: "global" }, respond, {
+    await invokeUpdateRun({ sessionKey: "global", requester: { channel: "webchat" } }, respond, {
       agents: { entries: { operations: {}, research: {} } },
     });
     expect(respond).toHaveBeenCalledExactlyOnceWith(
@@ -186,7 +189,10 @@ describe("update.run acknowledgement", () => {
         managedPackage();
       }
       const { delivered: acknowledgement, started: acknowledgementStarted } = deferNotice();
-      const running = captureUpdateRunPayload({ sessionKey });
+      const running = captureUpdateRunPayload({
+        sessionKey,
+        requester: { channel: "slack", senderId: "C0123ABC" },
+      });
       try {
         await Promise.race([acknowledgementStarted.promise, running]);
         expect(sendNotice).toHaveBeenCalledOnce();
@@ -248,6 +254,7 @@ describe("update.run acknowledgement", () => {
     });
     const response = await captureUpdateRunPayload({
       sessionKey,
+      requester: { channel: "slack", senderId: "C0123ABC" },
       deliveryContext: { to: "slack:C0456DEF" },
       continuationMessage: "Report the update result after restart.",
     });
@@ -279,7 +286,10 @@ describe("update.run acknowledgement", () => {
 
   it("awaits one parking notice without advancing the updater phases", async () => {
     managedPackage();
-    const response = await captureUpdateRunPayload({ sessionKey });
+    const response = await captureUpdateRunPayload({
+      sessionKey,
+      requester: { channel: "slack", senderId: "C0123ABC" },
+    });
     const beforePark = startHandoff.mock.calls[0]?.[0].beforePark;
     if (!response || !beforePark) {
       throw new Error("expected admitted managed handoff");
@@ -318,7 +328,10 @@ describe("update.run acknowledgement", () => {
 
   it("continues the update when the bounded acknowledgement fails", async () => {
     sendNotice.mockResolvedValueOnce(false);
-    const response = await captureUpdateRunPayload({ sessionKey });
+    const response = await captureUpdateRunPayload({
+      sessionKey,
+      requester: { channel: "slack", senderId: "C0123ABC" },
+    });
     expect(response?.ackDelivered).toBe(false);
     expect(startHandoff).toHaveBeenCalledOnce();
   });
@@ -353,7 +366,10 @@ describe("update.run acknowledgement", () => {
         noticeCommitted = true;
       },
       async (activate) => {
-        const response = await captureUpdateRunPayload({ sessionKey: internalSessionKey });
+        const response = await captureUpdateRunPayload({
+          sessionKey: internalSessionKey,
+          requester: { channel: "webchat" },
+        });
         expect(response).toMatchObject({ ok: true, ackDelivered: true });
         expect(noticeCommitted).toBe(false);
         recordUpdateRunPhase(response!.runId, "activating", { after: { version: "2.0.0" } });
@@ -363,18 +379,26 @@ describe("update.run acknowledgement", () => {
     );
   });
 
-  it("records an internal API origin from only its persisted session key", async () => {
+  it("does not infer an internal chat from an API session key", async () => {
     const { sessionKey: internalSessionKey } = await internalSession("internal-api-update");
     const response = await captureUpdateRunPayload({ sessionKey: internalSessionKey });
-    expect(response).toMatchObject({ ok: true, ackDelivered: true });
+    expect(response).toMatchObject({ ok: true, ackDelivered: false });
     const run = getUpdateRun(response!.runId);
-    expect(run).toMatchObject({ trigger: "api", origin: { sessionKey: internalSessionKey } });
-    expect(run?.origin.deliveryContext).toEqual({ channel: INTERNAL_MESSAGE_CHANNEL });
+    expect(run?.trigger).toBe("api");
+    expect(run?.origin.sessionKey).toBeUndefined();
+    expect(run?.origin.deliveryContext).toBeUndefined();
   });
 
   it("does not acknowledge a preflight refusal or a missing route", async () => {
     isRestartEnabledMock.mockReturnValue(false);
-    expect((await captureUpdateRunPayload({ sessionKey }))?.ackDelivered).toBe(false);
+    expect(
+      (
+        await captureUpdateRunPayload({
+          sessionKey,
+          requester: { channel: "slack", senderId: "C0123ABC" },
+        })
+      )?.ackDelivered,
+    ).toBe(false);
     isRestartEnabledMock.mockReturnValue(true);
     expect((await captureUpdateRunPayload({}))?.ackDelivered).toBe(false);
     expect(sendNotice).not.toHaveBeenCalled();
@@ -383,7 +407,9 @@ describe("update.run acknowledgement", () => {
 
 it("update.run preserves the sentinel webchat route", async () => {
   const sessionKey = "agent:main:webchat:dm:user-123";
-  expect((await captureUpdateRunPayload({ sessionKey }))?.ok).toBe(true);
+  expect(
+    (await captureUpdateRunPayload({ sessionKey, requester: { channel: "webchat" } }))?.ok,
+  ).toBe(true);
   expect(adoptUpdateCampaignMock).toHaveBeenCalledOnce();
   const payload = readCapturedPayload();
   expect(payload.deliveryContext).toEqual({
