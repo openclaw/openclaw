@@ -15,6 +15,7 @@ import { DoctorMaintenanceRefusalError } from "./update-doctor-result.js";
 import { createUpdateRun } from "./update-run-ledger.js";
 import {
   createGitUpdateFixture,
+  interceptUnreadableGitMetadata,
   expectRuntime,
   runFixtureGit as git,
   expectCancelledGitCandidateCleanup,
@@ -492,13 +493,10 @@ describe("Git checkout execution", () => {
       });
       throw refusal;
     });
-    intercept((argv) =>
-      argv.includes("show") && argv.at(-1) === `${target}:package.json`
-        ? Promise.resolve(reply(0, "", "malformed manifest"))
-        : undefined,
-    );
-
+    const probe = interceptUnreadableGitMetadata(runCommand, target);
+    runCommand = probe.runCommand;
     await expect(update({ inspectGitTarget })).rejects.toBe(refusal);
+    probe.expectScopedMaintenance();
     expect(inspectGitTarget).toHaveBeenCalledOnce();
     expect(events).toEqual([]);
     expect(fixture.stopped).toBe(false);

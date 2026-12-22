@@ -480,3 +480,28 @@ export async function expectNoGitRuntimeStagingPaths(root: string, inspectionRoo
     ),
   ).toEqual([]);
 }
+
+export function interceptUnreadableGitMetadata(execute: CommandRunner, target: string) {
+  const fetches: string[][] = [];
+  const reads: string[][] = [];
+  const runCommand: CommandRunner = async (argv, options) => {
+    if (argv.includes("fetch")) {
+      fetches.push([...argv]);
+    }
+    if (argv.includes("show") && argv.at(-1) === `${target}:package.json`) {
+      reads.push([...argv]);
+      return { code: 0, stdout: "malformed manifest", stderr: "" };
+    }
+    return execute(argv, options);
+  };
+  return {
+    runCommand,
+    expectScopedMaintenance() {
+      expect(fetches.length).toBeGreaterThan(0);
+      for (const argv of fetches) {
+        expect(argv[argv.indexOf("fetch") + 1]).toBe("--no-auto-maintenance");
+      }
+      expect(reads).toContainEqual(expect.arrayContaining(["-c", "maintenance.auto=false"]));
+    },
+  };
+}
