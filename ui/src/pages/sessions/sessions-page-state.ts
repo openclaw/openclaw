@@ -41,6 +41,7 @@ import {
   updateSelectedSessions,
   type SessionDeleteRow,
 } from "./selection.ts";
+import { loadSessionSystems } from "./session-systems.ts";
 import type { SessionsAdvancedFiltersProps } from "./sessions-filters.tsx";
 import { createSessionsPageMenu } from "./sessions-page-menu.ts";
 import { createSessionsPageMutations } from "./sessions-page-mutations.ts";
@@ -93,6 +94,8 @@ export function createSessionsPage(
     includeUnknown: false,
     statusFilter: "active",
     searchQuery: "",
+    systemFilter: null,
+    systemOptions: [],
     groupFilter: null,
     ownerFilter: null,
     ownerOptions: [],
@@ -185,6 +188,7 @@ export function createSessionsPage(
       onIdentityChange: ({ presentationChanged }) => {
         appliedListResult = listBinding?.sessions.listSnapshot(listBinding.query).result;
         state.result = null;
+        state.systemOptions = [];
         state.error = null;
         state.selectedSessions = new Map();
         if (presentationChanged) {
@@ -310,10 +314,13 @@ export function createSessionsPage(
       return;
     }
     state.statusFilter = data.statusFilter;
-    state.activeMinutes = "";
-    state.limit = String(SESSIONS_PAGE_DEFAULT_LIMIT);
-    state.includeGlobal = true;
-    state.includeUnknown = Boolean(data.linkedSessionKey);
+    state.systemFilter = data.systemFilter ?? null;
+    if (data.linkedSessionKey || deepLinkSessionKey) {
+      state.activeMinutes = "";
+      state.limit = String(SESSIONS_PAGE_DEFAULT_LIMIT);
+      state.includeGlobal = true;
+      state.includeUnknown = Boolean(data.linkedSessionKey);
+    }
     if (data.linkedSessionKey) {
       state.searchQuery = "";
       state.selectedSessions = new Map();
@@ -469,15 +476,42 @@ export function createSessionsPage(
     searchTimer = undefined;
   }
 
+  function navigateFilters() {
+    const search = new URLSearchParams();
+    if (state.statusFilter !== "active") {
+      search.set("status", state.statusFilter);
+    }
+    if (state.systemFilter) {
+      search.set("system", state.systemFilter);
+    }
+    application.navigate("sessions", search.size ? { search: `?${search}` } : undefined);
+  }
+
+  async function loadSystems() {
+    const scope = captureRequestScope();
+    if (!scope) {
+      return;
+    }
+    const options = await loadSessionSystems(scope);
+    if (isRequestScopeCurrent(scope)) {
+      state.systemOptions = options;
+    }
+  }
+
   function updateFilters(next: Parameters<SessionsAdvancedFiltersProps["onFiltersChange"]>[0]) {
     state.activeMinutes = next.activeMinutes;
     state.limit = next.limit;
     state.includeGlobal = next.includeGlobal;
     state.includeUnknown = next.includeUnknown;
+    const systemChanged = state.systemFilter !== next.systemFilter;
+    state.systemFilter = next.systemFilter;
     state.groupFilter = next.groupFilter;
     state.ownerFilter = next.ownerFilter;
     state.selectedSessions = new Map();
     deepLinkSessionKey = null;
+    if (systemChanged) {
+      navigateFilters();
+    }
     void refreshSessionList();
   }
 
@@ -491,10 +525,7 @@ export function createSessionsPage(
     deepLinkSessionKey = null;
     state.loading = true;
     state.error = null;
-    application.navigate(
-      "sessions",
-      statusFilter === "active" ? undefined : { search: `?status=${statusFilter}` },
-    );
+    navigateFilters();
     synchronize();
   }
 
@@ -551,6 +582,7 @@ export function createSessionsPage(
         params: { key: "", archivedOnly: true, deleteTranscript: true },
       }),
       deleteSelectedDisabledReason: selectedDeleteDisabledReason(),
+      onFiltersOpen: () => void loadSystems(),
       onFiltersChange: (next: Parameters<typeof updateFilters>[0]) => updateFilters(next),
       onClearFilters: () => {
         state.searchQuery = "";
@@ -559,6 +591,7 @@ export function createSessionsPage(
           limit: String(SESSIONS_PAGE_DEFAULT_LIMIT),
           includeGlobal: true,
           includeUnknown: false,
+          systemFilter: null,
           groupFilter: null,
           ownerFilter: null,
         });

@@ -32,6 +32,8 @@ export type SessionsPageState = TranscriptSearchState & {
   includeUnknown: boolean;
   statusFilter: SessionArchivedFilter;
   searchQuery: string;
+  systemFilter: string | null;
+  systemOptions: readonly { value: string; label: string }[];
   groupFilter: string | null;
   ownerFilter: string | null;
   ownerOptions: readonly SessionOwnerOption[];

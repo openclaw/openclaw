@@ -49,6 +49,7 @@ import type {
   SessionListModelFactsLookup,
   SessionListTargetLookup,
 } from "./session-list-target.js";
+import type { SessionSystemFilter } from "./session-row-placement-projection.types.js";
 import type {
   SessionActorProfileIdentity,
   SessionListActiveRunProjector,
@@ -97,6 +98,7 @@ export type SessionEntrySelection = Omit<SessionListFilteredEntries, "ownerEntri
 
 export type SessionListFilterParams = {
   pageOnly?: boolean;
+  systemFilter?: SessionSystemFilter;
   cfg: OpenClawConfig;
   entries: (archived: SessionsListParams["archived"]) => Iterable<SessionEntryPair>;
   entriesSorted?: boolean;
@@ -696,6 +698,9 @@ export function filterSessionEntries(
     ) {
       continue;
     }
+    if (params.systemFilter && !params.systemFilter.matches(entry)) {
+      continue;
+    }
     if (spawnedBy) {
       if (storeKey === "unknown" || storeKey === "global") {
         continue;
@@ -895,6 +900,7 @@ export function filterSessionEntries(
     }
   }
 
+  params.systemFilter?.assertReady();
   const facet =
     opts.includePeople && !facetsOnly && !profileRows && !params.collectPeopleCandidates
       ? projectSessionPeopleFacet(people, selectedProfileId)

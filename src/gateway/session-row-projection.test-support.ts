@@ -32,6 +32,7 @@ import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { createSessionRowChildActivity } from "./session-row-child-activity.js";
 import { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
+import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import {
   create as createSessionRow,
@@ -420,6 +421,13 @@ export function createSessionRowProjectionFixture(params: {
     ensureMaterialized: () => Promise.resolve(),
     prepareSelection: () => undefined,
     withSelectionPreparation: (consume) => consume(),
+    withSystemSelection: (systemId, consume) =>
+      systemId
+        ? createSessionRowPlacementProjection(undefined, () => undefined).withSystemFilter(
+            systemId,
+            consume,
+          )
+        : consume(),
     needsSelectionPreparation: () => false,
     prepareMembership: () => Promise.resolve(),
     needsMembershipPreparation: () => false,

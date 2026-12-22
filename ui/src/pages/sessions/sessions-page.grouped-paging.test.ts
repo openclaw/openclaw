@@ -33,6 +33,7 @@ it.each([50, 1_000])(
       limit: String(size),
       includeGlobal: true,
       includeUnknown: false,
+      systemFilter: null,
       groupFilter: null,
       ownerFilter: null,
     });
