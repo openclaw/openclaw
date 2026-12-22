@@ -162,42 +162,48 @@ async function reconcileRestorePublications(
           },
         );
       }
-      if (!sourcePath && !context.manifest.completedAt && isUnpublishedMigrationPlan(target)) {
-        assertDoctorSqliteMaintenancePathsNotAliased(
-          "session recovery publication",
-          [context.manifestPath, ...resolveSqliteDatabaseFilePaths(target.sqlitePath)],
-          [stateDir],
+      if (
+        !sourcePath &&
+        !context.manifest.completedAt &&
+        target.validationBeforeArchive === "passed" &&
+        isRegularFileWithoutFollowingSymlinks(target.storePath)
+      ) {
+        const completed = new Set(target.completedMoves.map(migrationMoveKey));
+        const planned = target.plannedMoves.filter(
+          (move) =>
+            completed.has(migrationMoveKey(move)) || !isUnpublishedMigrationMove(move, target),
         );
-        target.plannedMoves = [];
-        writeSessionSqliteMigrationManifest(context);
+        if (planned.length !== target.plannedMoves.length) {
+          assertDoctorSqliteMaintenancePathsNotAliased(
+            "session recovery publication",
+            [context.manifestPath, ...resolveSqliteDatabaseFilePaths(target.sqlitePath)],
+            [stateDir],
+          );
+          target.plannedMoves = planned;
+          writeSessionSqliteMigrationManifest(context);
+        }
       }
     }
   }
 }
 
-function isUnpublishedMigrationPlan(target: SessionSqliteMigrationTargetManifest): boolean {
+function isUnpublishedMigrationMove(
+  move: SessionSqliteMigrationMove,
+  target: SessionSqliteMigrationTargetManifest,
+): boolean {
+  const source = statMigrationPath(move.sourcePath);
   if (
-    target.completedMoves.length > 0 ||
-    target.validationBeforeArchive !== "passed" ||
-    target.plannedMoves.length === 0 ||
-    !isRegularFileWithoutFollowingSymlinks(target.storePath)
+    move.kind === "database-backup" ||
+    (move.kind === "legacy-store" && move.sourcePath !== target.storePath) ||
+    move.artifact?.disposal.state !== "retained" ||
+    statMigrationPath(move.archivePath) ||
+    !source?.isFile() ||
+    source.nlink !== 1
   ) {
     return false;
   }
-  return target.plannedMoves.every((move) => {
-    if (
-      move.kind === "database-backup" ||
-      (move.kind === "legacy-store" && move.sourcePath !== target.storePath) ||
-      move.artifact?.disposal.state !== "retained" ||
-      statMigrationPath(move.archivePath) ||
-      !isRegularFileWithoutFollowingSymlinks(move.sourcePath)
-    ) {
-      return false;
-    }
-    assertSafeSessionSqliteMigrationMove(move, target);
-    const identity = readMigrationArtifactIdentity(move.sourcePath);
-    return move.kind === "legacy-store" || sameMigrationArtifact(identity, move.artifact.identity);
-  });
+  assertSafeSessionSqliteMigrationMove(move, target);
+  return true;
 }
 
 function recordRestoredMigrationMove(

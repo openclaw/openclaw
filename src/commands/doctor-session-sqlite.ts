@@ -1180,7 +1180,7 @@ async function archiveLegacyArtifacts(
   const planned = new Map<
     string,
     {
-      archiveKey: string;
+      archiveKey?: string;
       move: SessionSqliteMigrationMove;
       owners: Map<LegacyArchiveTarget, string | undefined>;
     }
@@ -1485,20 +1485,27 @@ async function archiveLegacyArtifacts(
         Object.assign({}, move, { sessionKey: refs.get(owner) }),
       );
       try {
-        if (
-          tryArchiveImportedSessionDirectory({
-            owner,
-            artifacts,
-            activeRun,
-            coverage,
-            assertCurrent,
-            publishSourceRemoval,
-          })
-        ) {
+        const archived = tryArchiveImportedSessionDirectory({
+          owner,
+          artifacts,
+          activeRun,
+          coverage,
+          assertCurrent,
+          publishSourceRemoval,
+        });
+        if (archived === true) {
           selectedStorePaths.delete(target.storePath);
           directoryArchive.archivedDirectories.add(owner);
           for (const { sourcePath } of artifacts) {
             planned.delete(sourcePath);
+          }
+        } else if (archived) {
+          for (const move of archived) {
+            const entry = planned.get(move.sourcePath);
+            if (entry) {
+              entry.move = move;
+              delete entry.archiveKey;
+            }
           }
         }
       } catch (error) {
@@ -1511,6 +1518,9 @@ async function archiveLegacyArtifacts(
   }
   if (directoryPlan) {
     for (const [source, { archiveKey, move, owners: referencingOwners }] of planned) {
+      if (archiveKey === undefined) {
+        continue;
+      }
       try {
         move.archivePath = resolveSessionJsonlArchivePath({
           archiveKey,

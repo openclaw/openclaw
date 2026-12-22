@@ -69,8 +69,8 @@ function archiveFile(sessionsDir: string, name: string) {
   return path.join(path.dirname(sessionsDir), "session-sqlite-import-archive", name);
 }
 
-for (const changedIndex of [false, true]) {
-  it(`restores a retried unpublished plan with an edited index: ${changedIndex}`, async () => {
+for (const change of ["none", "index", "transcript"] as const) {
+  it(`restores a retried unpublished plan after changing ${change}`, async () => {
     const store = createLegacyStore({ transcriptLines: RECOVERY_TRANSCRIPT_LINES });
     const source = fs.realpathSync(store.sessionDir);
     const originals = new Map(
@@ -144,9 +144,15 @@ for (const changedIndex of [false, true]) {
     }
     const snapshot = expectDefined(snapshots[0], "captured unpublished migration plan");
     fs.writeFileSync(snapshot.file, snapshot.json);
-    if (changedIndex) {
+    if (change === "index") {
       fs.appendFileSync(store.storePath, "\n");
       originals.set("sessions.json", fs.readFileSync(store.storePath));
+    } else if (change === "transcript") {
+      fs.appendFileSync(
+        store.transcriptPath,
+        '\n{"type":"message","id":"resumed","parentId":"one","message":{"role":"assistant","content":"resumed after rollback"}}\n',
+      );
+      originals.set(path.basename(store.transcriptPath), fs.readFileSync(store.transcriptPath));
     }
     const now = Date.now;
     using clock = vi.spyOn(Date, "now");
