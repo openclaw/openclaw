@@ -76,7 +76,7 @@ async function readPendingInputRows(
     if (snapshot.currentSessionId !== scope.sessionId) {
       return { rows: [], total: 0 };
     }
-    return options.queuedOnly
+    return options.queuedInputIds
       ? snapshot
       : {
           ...snapshot,
