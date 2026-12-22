@@ -107,7 +107,7 @@ services. Leaving the policy unset keeps strict behavior.
 
 Use `--announce --channel telegram --to "-1001234567890"` for channel delivery. For Telegram forum topics, use `-1001234567890:topic:123`; OpenClaw also accepts the Telegram-owned `-1001234567890:123` shorthand. Direct RPC/config callers may pass `delivery.threadId` as a string or number. Slack/Discord/Mattermost targets use explicit prefixes (`channel:<id>`, `user:<id>`). Matrix room IDs are case-sensitive; use the exact room ID or `room:!room:server` form from Matrix.
 
-When an announcement omits `delivery.accountId`, OpenClaw uses the remembered session account, then the agent's channel binding, then the channel's configured default account. Set an explicit account to override this selection.
+When an announcement omits `delivery.accountId`, OpenClaw uses the remembered session account, then the agent's channel binding, then the channel's configured default account. Set an explicit account to override this selection. Remembered threads require matching channels and accounts; omitted accounts use the channel default.
 
 When you move an announcement from Telegram to Slack with `openclaw automations edit <id> --announce --channel slack --to channel:<id>`, the edit clears the old Telegram account. Use `--account` to select a specific Slack account. Edits that still resolve to the same channel keep the account. For a job that already has a stale account, set the correct account explicitly or use `--clear-account`.
 
