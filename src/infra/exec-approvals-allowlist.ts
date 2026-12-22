@@ -179,7 +179,7 @@ async function isSafeBinUsage(params: {
   }
   const argv = params.argv.slice(1);
   const safeBinProfiles = params.safeBinProfiles ?? SAFE_BIN_PROFILES;
-  const profile = safeBinProfiles[execName];
+  const profile = safeBinProfiles[execName.toLowerCase()];
   if (!profile) {
     return false;
   }
@@ -380,7 +380,10 @@ function resolvePowerShellFileScriptArgv(params: {
     return null;
   }
   const wrapperName = normalizeExecutableToken(argv[0] ?? "");
-  if (!POWERSHELL_WRAPPERS.has(wrapperName)) {
+  if (
+    !POWERSHELL_WRAPPERS.has(wrapperName) ||
+    !isLiteralShellWrapperExecutable(argv[0] ?? "", params.platform ?? process.platform)
+  ) {
     return null;
   }
 
@@ -457,6 +460,7 @@ async function resolveSegmentAllowlistMatch(params: {
   segment: ExecCommandSegment;
   requireArguments?: boolean;
   context: ExecAllowlistContext;
+  multipleCommands?: boolean;
 }): Promise<SegmentMatchEvaluation> {
   const effectiveArgv =
     params.segment.resolution?.effectiveArgv && params.segment.resolution.effectiveArgv.length > 0
@@ -482,7 +486,7 @@ async function resolveSegmentAllowlistMatch(params: {
   const executableResolution = resolvePolicyTargetResolution(resolution);
   const executionResolution = resolveExecutionTargetResolution(resolution);
   const rawExecutable = executableResolution?.rawExecutable ?? "";
-  const isShellWrapperInvocation = isShellWrapperSegment(allowlistSegment);
+  const isShellWrapperInvocation = isShellWrapperExecutable(effectiveArgv[0] ?? "");
   const nodeOnly = params.context.remotePaths === "node";
   const remote =
     params.context.remotePaths !== undefined &&
@@ -494,7 +498,7 @@ async function resolveSegmentAllowlistMatch(params: {
     return { effectiveArgv, inlineCommand: null, match: null, matches: [] };
   }
   const trustPath =
-    remote && rawExecutable.includes("/")
+    remote
       ? remoteTrustPath(
           rawExecutable,
           nodeOnly ? undefined : executableResolution?.resolvedRealPath,
@@ -543,16 +547,21 @@ async function resolveSegmentAllowlistMatch(params: {
   if (requiresBoundArgPattern && !hasBoundArgPattern && !isBareWildcardMatch) {
     executableMatch = null;
   }
-  const shellPositionalArgvCandidate = carrier
-    ? await resolveShellWrapperPositionalArgvCandidate({
-        carrier,
-        segment: allowlistSegment,
-        remote,
-        cwd: params.context.cwd,
-        env: params.context.env,
-        platform: params.context.platform,
-      })
-    : undefined;
+  const needsNodeTarget =
+    params.multipleCommands &&
+    params.context.remotePaths === "caller" &&
+    !params.context.preparedPatterns?.length;
+  const shellPositionalArgvCandidate =
+    carrier && !needsNodeTarget
+      ? await resolveShellWrapperPositionalArgvCandidate({
+          carrier,
+          segment: allowlistSegment,
+          remote,
+          cwd: params.context.cwd,
+          env: params.context.env,
+          platform: params.context.platform,
+        })
+      : undefined;
   const matchShellPath = async (
     allowlist: ExecAllowlistEntry[],
     candidate: string,
@@ -819,7 +828,7 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
     independent(argv[0]) &&
     (!target || independent(target.rawExecutable, target)) &&
     !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? "")) &&
-    (!isShellWrapperSegment(segment) ||
+    (!isShellWrapperExecutable(argv[0] ?? "") ||
       path.isAbsolute(resolveShellWrapperScriptOperand({ ...segment, argv })?.token ?? ""))
   );
 }
@@ -907,6 +916,7 @@ async function evaluateAuthorizationPlan(params: {
         segment,
         context,
         requireArguments: requiresArguments,
+        multipleCommands: candidates.length > 1,
       });
       match = evaluation.match;
       result.allowlistMatches.push(...evaluation.matches);

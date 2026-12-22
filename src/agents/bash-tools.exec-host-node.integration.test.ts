@@ -959,6 +959,12 @@ it.each(["canonical", "legacy"])(
         }),
       ).rejects.toThrow("allowlist miss");
     }
+    await expect(
+      execute({
+        security: "allowlist",
+        command: `true && bash -c 'exec "$0" "$@"' ${quoteCliArg(printfRealPath)} hello`,
+      }),
+    ).rejects.toThrow("allowlist miss");
     partial = true;
     expect(invokeCount).toBe(0);
     expect((await run(printfRealPath)).details).toMatchObject({

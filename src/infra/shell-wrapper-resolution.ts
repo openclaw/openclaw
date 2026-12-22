@@ -178,11 +178,9 @@ export function isLiteralShellWrapperExecutable(
   token: string,
   platform: string = process.platform,
 ): boolean {
-  const name = normalizeExecutableToken(token);
-  if (platform !== "win32" && POSIX_SHELL_WRAPPER_CANONICAL.has(name)) {
-    return POSIX_SHELL_WRAPPERS.has(path.posix.basename(token));
-  }
-  return SHELL_WRAPPER_CANONICAL.has(name);
+  return platform === "win32"
+    ? isShellWrapperExecutable(token)
+    : SHELL_WRAPPER_CANONICAL.has(path.posix.basename(token).replace(/\.exe$/u, ""));
 }
 
 export function isShellWrapperExecutable(token: string): boolean {
@@ -408,7 +406,7 @@ export function extractShellWrapperCommand(
 ): ShellWrapperCommand {
   const rawCommand = rawCommandInput?.trim() || null;
   const candidate = resolveShellWrapperPayload(argv);
-  if (!candidate || !isLiteralShellWrapperExecutable(candidate.argv[0] ?? "")) {
+  if (!candidate) {
     return { isWrapper: false, command: null };
   }
   const { baseExecutable, startup, payload } = candidate;
@@ -418,6 +416,7 @@ export function extractShellWrapperCommand(
     isLegacyShLoginInlineForm(candidate.argv, baseExecutable) &&
     (rawMatchesPayload || rawMatchesCanonicalArgv);
   if (
+    !isLiteralShellWrapperExecutable(candidate.argv[0] ?? "") ||
     (baseExecutable === "fish" &&
       (hasFishAttachedCommandOption(candidate.argv) || hasFishInitCommandOption(candidate.argv))) ||
     (baseExecutable === "nu" && hasNushellStartupBeforeInlineCommand(candidate.argv)) ||

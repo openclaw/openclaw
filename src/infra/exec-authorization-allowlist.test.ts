@@ -15,6 +15,7 @@ import {
   resolveAllowAlwaysPersistenceDecision,
 } from "./exec-approvals.js";
 import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
+import { resolveExecSafeBinRuntimePolicy } from "./exec-safe-bin-runtime-policy.js";
 
 function evaluate(
   command: string,
@@ -84,6 +85,72 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
+  it("looks up normalized profiles only after matching the literal filter name", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    makeExecutable(cwd, "MyFilter");
+    makeExecutable(cwd, "wc");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      ...(await resolveExecSafeBinRuntimePolicy({
+        global: {
+          safeBins: ["MyFilter", "wc"],
+          safeBinTrustedDirs: [cwd],
+          safeBinProfiles: { myfilter: { maxPositional: 0 }, wc: { deniedFlags: ["-w"] } },
+        },
+        local: { safeBinProfiles: { WC: { deniedFlags: ["-l"] } } },
+      })),
+    };
+    expect(options.unprofiledSafeBins).toEqual([]);
+    expect(options.safeBinProfiles.wc?.deniedFlags).toEqual(new Set(["-l"]));
+    for (const command of ["MyFilter", "wc"]) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(true);
+    }
+    for (const command of ["myfilter", "MyFilter file", "wc -l", "wc -w", "WC"]) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(false);
+    }
+  });
+
+  it("preserves argument restrictions on a shell alias", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const shell = makeExecutable(cwd, "shell");
+    const alias = path.join(cwd, "BASH");
+    fs.symlinkSync(shell, alias);
+    const result = await evaluate(`'${alias}' -c 'echo marker'`, {
+      cwd,
+      allowlist: [{ pattern: shell }],
+    });
+    expect(result.allowlistSatisfied).toBe(false);
+  });
+
+  it("requires a literal PowerShell name for POSIX file delegation", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const script = makeExecutable(cwd, "job.ps1");
+    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern: script }] };
+    for (const name of ["pwsh", "pwsh "]) {
+      makeExecutable(cwd, name);
+      const result = await evaluate(`'${name}' -NoProfile -File ./job.ps1`, options);
+      expect(result.allowlistSatisfied, name).toBe(name === "pwsh");
+    }
+  });
+
+  it("does not use a Gateway cwd lookup to grant remote bare commands", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const tool = makeExecutable(cwd, "tool");
+    const options = { cwd, env: { PATH: "" }, allowlist: [{ pattern: tool }] };
+    expect(
+      (await evaluate("tool hello", { ...options, env: makePathEnv(cwd) })).allowlistSatisfied,
+    ).toBe(true);
+    for (const remotePaths of ["caller", "node"] as const) {
+      expect((await evaluate("tool hello", { ...options, remotePaths })).allowlistSatisfied).toBe(
+        false,
+      );
+      expect(
+        (await evaluate(`'${tool}' hello`, { ...options, remotePaths })).allowlistSatisfied,
+      ).toBe(true);
+    }
+  });
+
   it("keeps remote file grants independent of caller aliases", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
     const file = makeExecutable(cwd, "tool");
@@ -107,6 +174,31 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
           .allowlistSatisfied,
       ).toBe(pattern === only);
     }
+  });
+
+  it("needs node evidence for a forwarded path in a remote chain", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const file = makeExecutable(cwd, "tool");
+    const command = 'true && bash -c \'exec "$0" "$@"\' ' + file + " hello";
+    const grant = {
+      pattern: file,
+      argPattern: buildCwdBoundHashedArgPattern([file, "hello"], cwd, process.platform),
+    };
+    const options = { cwd, allowlist: [grant] };
+    expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+    const remote = { ...options, remotePaths: "caller" as const };
+    expect((await evaluate(command, remote)).allowlistSatisfied).toBe(false);
+    expect(
+      (await evaluate(command, { ...remote, preparedPatterns: [grant] })).allowlistSatisfied,
+    ).toBe(true);
+    expect(
+      (
+        await evaluate(command, {
+          ...remote,
+          preparedPatterns: [{ ...grant, pattern: file + "-other" }],
+        })
+      ).allowlistSatisfied,
+    ).toBe(false);
   });
 
   it("matches argPattern only against complete shell words", async () => {

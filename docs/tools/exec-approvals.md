@@ -281,24 +281,20 @@ A stricter approvals document on the host still wins, except in a full-permissio
 
 ## Allowlist (per agent)
 
-Each agent has its own allowlist. A pattern is one of these:
+Edit each agent's allowlist in the macOS app. Manual globs match paths like `~/.local/bin/*` or bare names.
+Bare `rg` matches `PATH` lookups, excluding `./rg` and `/tmp/rg`.
 
-- A path, with globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
-- A bare command name: `rg` matches only when the command is started through `PATH`, not as `./rg` or `/tmp/rg`.
+For `host=node`, the Gateway skips its own `PATH`. Use absolute paths or **Always allow here**.
 
-For `host=node`, bare names do not match, because the Gateway does not know the node's `PATH`. Use the full path, such as
-`/opt/homebrew/bin/git push`, or choose **Always allow here**.
+Use `agents.main`. Writes with `agents.default` fail. Run `openclaw doctor --fix` or `openclaw update`
+to [migrate saved policies](/gateway/doctor/config-migrations#exec-approval-policy) containing `agents.default` or `commandText`.
 
-Use the agent id `main`; writes with `agents.default` are rejected. `openclaw doctor --fix` migrates older policies. See
-[Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
-
-Commands that OpenClaw cannot analyze never match automatically. Some are rejected in every mode; see
-[Commands exec rejects](/tools/exec#commands-exec-rejects).
+Incomplete parses prevent automatic approval. See [Commands exec rejects](/tools/exec#commands-exec-rejects).
 
 ### Restricting arguments with argPattern
 
-`argPattern` tests a JavaScript regular expression against arguments joined with single spaces.
-Use `^` and `$` for an exact match.
+Manual `argPattern` rules test parsed arguments after the executable, joined with single spaces.
+Anchor exact matches with `^` and `$`.
 
 ```json
 {
@@ -311,11 +307,18 @@ Use `^` and `$` for an exact match.
 }
 ```
 
-This allows only `python3 safe.py`. Replace any path-only entry for `python3`, which still allows all arguments.
+Replace path-only rules allowing `python3 other.py`. BusyBox and Toybox rules can cover shell applets.
 
-**Always allow here** requires the same arguments and working directory. Edit entries in the UI.
-Reapprove entries saved before 2026.8.1. They are inactive and `openclaw update` or
-`openclaw doctor --fix` removes them.
+**Always allow here** saves exact arguments and the working directory.
+Older rules missing empty arguments can match shorter commands. In the Control UI, select the host
+and agent, compare entries with your request, remove only affected entries and save.
+Check arguments and directory before reapproving.
+
+Approve filenames containing `*` or `?` once. Generated absolute POSIX paths match them literally.
+Manual globs still work.
+
+`openclaw update` and `openclaw doctor --fix` remove inactive pre-2026.8.1 generated entries lacking directory
+scope. Reapprove affected commands.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
@@ -365,8 +368,8 @@ If you allowlist interpreters such as `python3` or `node`, also set `tools.exec.
 
 ## Safe bins (stdin-only)
 
-`tools.exec.safeBins` lists small filter programs that may run in allowlist mode **without** an allowlist entry. They can
-only read from stdin: file arguments and path-like arguments are rejected.
+`tools.exec.safeBins` lets stdin-only filters run without allowlist entries. They reject file arguments
+and path-like tokens. POSIX names match exactly. Profile keys ignore case.
 
 <Warning>
 Do **not** add interpreters or runtimes (`python3`, `node`, `ruby`, `bash`,

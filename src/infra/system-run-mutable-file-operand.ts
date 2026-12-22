@@ -442,19 +442,14 @@ async function resolveMutableFileOperand(
       return { argvIndex };
     }
     const mutable = await pathLooksMutableForShellPayload(operand.filePath);
-    const target = normalizeExecutableToken(operand.filePath);
     const executableOperand = mutable ? { argvIndex, filePath: operand.filePath } : null;
-    if (!isMutableScriptRunner(target) || argvIndex + 1 === argv.length) {
-      return executableOperand;
-    }
-    if (!operand.exactTail) {
-      return "unstable";
-    }
     const forwarded = argv.slice(argvIndex);
-    if (isSystemRunCommandTextBoundInterpreterInvocation(forwarded)) {
+    const runner = unwrapArgvForMutableOperand(forwarded);
+    const target = normalizeExecutableToken(runner.argv[0] ?? "");
+    if (forwarded.length === 1 || (!isMutableScriptRunner(target) && runner.baseIndex === 0)) {
       return executableOperand;
     }
-    if (mutable || POSIX_SHELL_WRAPPERS.has(target)) {
+    if (!operand.exactTail || POSIX_SHELL_WRAPPERS.has(target) || runner.opaqueMultiplexerSeen) {
       return "unstable";
     }
     const script = await resolveSystemRunMutableFileOperandTarget({
@@ -463,9 +458,16 @@ async function resolveMutableFileOperand(
       env,
       shellCommand: null,
     });
-    return script.ok && script.argvIndex !== null
-      ? { argvIndex: argvIndex + script.argvIndex }
-      : "unstable";
+    if (!script.ok) {
+      return script.reason === "unsupported-command-shape" &&
+        isSystemRunCommandTextBoundInterpreterInvocation(forwarded)
+        ? executableOperand
+        : "unstable";
+    }
+    if (script.argvIndex === null) {
+      return executableOperand;
+    }
+    return mutable ? "unstable" : { argvIndex: argvIndex + script.argvIndex };
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];

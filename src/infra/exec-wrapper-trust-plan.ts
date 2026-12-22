@@ -9,7 +9,7 @@ import {
   extractBindableShellWrapperInlineCommand,
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
-  isLiteralShellWrapperExecutable,
+  isShellWrapperExecutable,
   unwrapKnownShellMultiplexerInvocation,
 } from "./shell-wrapper-resolution.js";
 
@@ -160,7 +160,7 @@ export function resolveExecWrapperTrustPlan(
   }
 
   const rawExecutable = current[0] ?? "";
-  const shellWrapperExecutable = isLiteralShellWrapperExecutable(rawExecutable, platform);
+  const shellWrapperExecutable = isShellWrapperExecutable(rawExecutable);
   return {
     dispatchChain:
       dispatchChainComplete &&

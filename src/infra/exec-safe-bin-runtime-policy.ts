@@ -106,7 +106,7 @@ export async function resolveExecSafeBinRuntimePolicy(params: {
   const safeBins = resolveSafeBins(params.local?.safeBins ?? params.global?.safeBins);
   const safeBinProfiles = resolveSafeBinProfiles(resolveMergedSafeBinProfileFixtures(params));
   const unprofiledSafeBins = Array.from(safeBins)
-    .filter((entry) => !safeBinProfiles[entry])
+    .filter((entry) => !safeBinProfiles[entry.toLowerCase()])
     .toSorted();
   const explicitTrustedSafeBinDirs = [
     ...normalizeTrustedSafeBinDirs(params.global?.safeBinTrustedDirs),

@@ -67,31 +67,11 @@ describe("exec safe-bin runtime policy", () => {
     ).toEqual(["busybox", "gawk", "node", "python3", "toybox"]);
   });
 
-  it.runIf(process.platform !== "win32")(
-    "preserves configured mixed-case POSIX filters and their profiles",
-    async () => {
-      const policy = await resolveExecSafeBinRuntimePolicy({
-        local: { safeBins: ["MyFilter"], safeBinProfiles: { MyFilter: { maxPositional: 0 } } },
-      });
-      expect([...policy.safeBins]).toEqual(["MyFilter"]);
-      expect(policy.safeBinProfiles.MyFilter?.maxPositional).toBe(0);
-      expect(policy.safeBinProfiles.myfilter).toBeUndefined();
-      const distinct = await resolveExecSafeBinRuntimePolicy({
-        local: {
-          safeBins: ["MyFilter", "myfilter"],
-          safeBinProfiles: { MyFilter: { maxPositional: 0 }, myfilter: { maxPositional: 1 } },
-        },
-      });
-      expect(distinct.safeBinProfiles.MyFilter?.maxPositional).toBe(0);
-      expect(distinct.safeBinProfiles.myfilter?.maxPositional).toBe(1);
-    },
-  );
-
   it("merges and normalizes safe-bin profile fixtures", () => {
     const merged = resolveMergedSafeBinProfileFixtures({
       global: {
         safeBinProfiles: {
-          " myfilter ": {
+          " MyFilter ": {
             deniedFlags: ["--file", " --file ", ""],
           },
         },
