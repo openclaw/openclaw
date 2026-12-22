@@ -949,9 +949,12 @@ struct GatewayProcessManagerTests {
             let receipt = try #require(AppDefaults.standard.data(forKey: GatewayLaunchAgentManager.resumeCommandKey))
             #expect(!String(decoding: receipt, as: UTF8.self).contains("synthetic"))
             var expected = prefix
-            if launcher {
+            let removesEnvironment = launcher || runtimeLocation == "seeded-bun"
+            if removesEnvironment {
                 try FileManager.default.removeItem(at: artifacts.wrapper)
                 try FileManager.default.removeItem(at: artifacts.environment)
+            }
+            if launcher {
                 if !relaunch { try manager.loadRetainedServiceForResume() }
                 try FileManager.default.removeItem(at: slot)
                 expected[1] = try selectRelease("after")
@@ -960,7 +963,7 @@ struct GatewayProcessManagerTests {
             #expect(await resumed.enableLaunchAgentIfNeeded(port: 29871).installed)
             #expect(resumed.gatewayHosting == .service)
             let environment = resumed.retainedServiceCLI?.environment
-            #expect(environment?["CHANNEL_FIXTURE"] == (launcher && relaunch ? nil : "synthetic"))
+            #expect(environment?["CHANNEL_FIXTURE"] == (removesEnvironment && relaunch ? nil : "synthetic"))
             #expect(environment?["INLINE_FIXTURE"] == (relaunch ? nil : "synthetic"))
             #expect(resumed.retainedServiceCLI?.sqliteLibrary == sqlite)
             #expect(resumed.retainedServiceCLI?.hadRuntimePin == hadRuntimePin)
