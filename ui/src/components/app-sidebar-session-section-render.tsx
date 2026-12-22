@@ -19,6 +19,7 @@ import {
   RowVisibilityReason,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
+import { showsSessionActivity } from "./session-leading-indicator.ts";
 import {
   createSidebarRenameScope,
   SidebarRenameScope,
@@ -137,10 +138,7 @@ function SessionSection(params: {
     () =>
       collapsed() &&
       (section().work || section().id === "ungrouped") &&
-      section().rows.some(
-        (row) =>
-          row.isRunVisuallyActive || rowDemandsVisibility(row, RowVisibilityReason.ActiveRun),
-      ),
+      section().rows.some(showsSessionActivity),
   );
   const collapsedAttentionDot = createMemo(
     () =>

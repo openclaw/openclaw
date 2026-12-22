@@ -271,6 +271,10 @@ it.each([false, true])("signals hidden work without changing page order (peer: %
   const before = other();
   expect(before?.renderHeader).toBe(peer);
   expect(before?.hiddenRunning).toBe(false);
+  rows[15] = sessionRow("running", { workSession: true, yieldWaitReasons: ["background-command"] });
+  expect(other()?.hiddenRunning).toBe(true);
+  rows[15] = sessionRow("running");
+  expect(other()?.hiddenRunning).toBe(false);
   rows[15] = runningRow({ workSession: true });
   const after = other();
   expect(after?.hiddenRunning).toBe(true);

@@ -41,6 +41,7 @@ import {
 import { sessionAttentionSubtitle } from "./session-attention-presentation.ts";
 import { areSessionCatalogsSettled, type SessionDataInputs } from "./session-data-catalog.ts";
 import type { SessionDataOwner } from "./session-data.ts";
+import { showsSessionActivity } from "./session-leading-indicator.ts";
 import { resolveSidebarSessionSubtitle } from "./session-row-subtitle.ts";
 import { SidebarProjectionMemo, sameSidebarPresentation } from "./sidebar-projection-cache.ts";
 import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
@@ -702,8 +703,7 @@ export class SidebarSessionProjection {
             ordinarySlots-- > 0 ||
             (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
           if (!shown && section.id === "ungrouped") {
-            hiddenRunning ||=
-              row.isRunVisuallyActive || rowDemandsVisibility(row, RowVisibilityReason.ActiveRun);
+            hiddenRunning ||= showsSessionActivity(row);
             hiddenAttention ||= rowDemandsVisibility(row, RowVisibilityReason.Attention);
           }
           routeShapedWindow ||= shown !== ordinary;

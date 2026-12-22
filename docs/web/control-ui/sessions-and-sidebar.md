@@ -271,7 +271,7 @@ Escape closes the picker and then the popover.
 session `category`), **Other** (ungrouped chats), and **Groups** (group and room
 conversations). Worktree, repository, exec-node, and ACP chats stay in **Other**
 unless you pin them or assign a group. Branch and host details stay on the row.
-External CLI catalogs have their own sections. If you upgrade while offline, you can still open chats saved under **Coding**. Reconnect to see more chats in the regular list. **Project** buckets by repository or workspace
+While connected, **Show more** indicates when a chat below the current page is working or needs attention. External CLI catalogs have their own sections. If you upgrade while offline, you can still open chats saved under **Coding**. Reconnect to see more chats in the regular list. **Project** buckets by repository or workspace
 checkout, **Person** by owner, and **None** shows one flat list. The main session is represented by Home.
 
 Custom group names, order, and New Session defaults are stored in the Gateway
