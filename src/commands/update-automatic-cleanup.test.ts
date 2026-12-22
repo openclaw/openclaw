@@ -141,9 +141,7 @@ function verifyHealthy(runId: string) {
     { env },
   );
 }
-async function recoveryFixture(
-  beforeImport?: Parameters<typeof createVerifiedRecoveryStore>[1],
-) {
+async function recoveryFixture(beforeImport?: Parameters<typeof createVerifiedRecoveryStore>[1]) {
   const fixture = await createVerifiedRecoveryStore(undefined, beforeImport);
   env = fixture.store.env;
   stateDir = fixture.store.stateDir;
@@ -951,13 +949,16 @@ it.each([false, true])(
 const openAgentDatabase = async () => {
   openOpenClawAgentDatabase({ agentId: "main", env });
 };
-const addChat = (sessionKey: string, sessionId: string) => async () => {
-  await upsertSessionEntryCore({ agentId: "main", sessionKey, env }, { sessionId, updatedAt: now });
+const addChat = (sessionId: string) => async (storePath: string) => {
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey: "agent:main:main", storePath, env },
+    { sessionId, updatedAt: now },
+  );
 };
 it.each([
   { state: "an empty database", rebuild: openAgentDatabase },
-  { state: "only a new chat", rebuild: addChat("agent:main:main", "chat-after-rollback") },
-  { state: "only some of the chats", rebuild: addChat("agent:main:main", "session-1") },
+  { state: "only a new chat", rebuild: addChat("chat-after-rollback") },
+  { state: "only some of the chats", rebuild: addChat("session-1") },
 ])("keeps every imported original when a rollback leaves $state", async ({ rebuild }) => {
   for (const mode of ["automatic", "explicit"]) {
     const fixture = await recoveryFixture(addSecondLegacyChat);
@@ -966,8 +967,9 @@ it.each([
     for (const suffix of ["", "-wal", "-shm"]) {
       fs.rmSync(`${fixture.target.sqlitePath}${suffix}`, { force: true });
     }
-    await rebuild();
+    await rebuild(fixture.target.storePath);
     await closeOpenClawAgentDatabasesAsync();
+    expect(fs.existsSync(fixture.target.sqlitePath)).toBe(true);
 
     if (mode === "automatic") {
       const { runId } = capturedRun(now);
