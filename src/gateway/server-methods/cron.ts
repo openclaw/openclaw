@@ -243,7 +243,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         (patch.payload.model === null ||
           (client?.connect.client.id === GATEWAY_CLIENT_NAMES.CLI &&
             client.connect.client.mode === GATEWAY_CLIENT_MODES.CLI) ||
-          (singleField && Object.keys(patch.payload).length === 2)));
+          Object.keys(patch.payload).length === 2));
     if (accountOnly && splitTrailingAuthProfile(accountModel).profile) {
       respondInvalidCronParams(
         respond,

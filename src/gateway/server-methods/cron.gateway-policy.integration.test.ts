@@ -2014,59 +2014,62 @@ it.each(["on-exit", "stream"] as const)(
   },
 );
 
-it.each(["form echo", "model only", "CLI with schedule", "clear with schedule"] as const)(
-  "preserves explicit legacy account selection for %s",
-  async (mode) => {
-    await withSharedOwner(async ({ cron, context, admin, call, readJobs, source }) => {
-      const model = mode === "clear with schedule" ? undefined : "openai/gpt-5";
-      const created = await cron.add(
-        { ...jobInput, payload: { kind: "agentTurn", message: "Read notes", model } },
-        ownedBy("gateway-owner", source),
-      );
-      const job = structuredClone(expectDefined(cron.getJob(created.id), "legacy pinned job"));
-      job.inferenceBinding = { provider: "openai", profileId: "openai:work", source: "user" };
-      job.operatorSource = {
-        source,
-        executionRevision: resolveCronOperatorExecutionRevision(job),
-      };
-      await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
-      await cron.status();
-      const client =
-        mode === "CLI with schedule"
-          ? {
-              ...admin,
-              connect: {
-                ...admin.connect,
-                client: {
-                  ...admin.connect.client,
-                  id: GATEWAY_CLIENT_NAMES.CLI,
-                  mode: GATEWAY_CLIENT_MODES.CLI,
-                },
+it.each([
+  "form echo",
+  "model only",
+  "model with schedule",
+  "CLI with schedule",
+  "clear with schedule",
+] as const)("preserves explicit legacy account selection for %s", async (mode) => {
+  await withSharedOwner(async ({ cron, context, admin, call, readJobs, source }) => {
+    const model = mode === "clear with schedule" ? undefined : "openai/gpt-5";
+    const created = await cron.add(
+      { ...jobInput, payload: { kind: "agentTurn", message: "Read notes", model } },
+      ownedBy("gateway-owner", source),
+    );
+    const job = structuredClone(expectDefined(cron.getJob(created.id), "legacy pinned job"));
+    job.inferenceBinding = { provider: "openai", profileId: "openai:work", source: "user" };
+    job.operatorSource = {
+      source,
+      executionRevision: resolveCronOperatorExecutionRevision(job),
+    };
+    await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
+    await cron.status();
+    const client =
+      mode === "CLI with schedule"
+        ? {
+            ...admin,
+            connect: {
+              ...admin.connect,
+              client: {
+                ...admin.connect.client,
+                id: GATEWAY_CLIENT_NAMES.CLI,
+                mode: GATEWAY_CLIENT_MODES.CLI,
               },
-            }
-          : admin;
-      const patch: CronJobPatch =
-        mode === "form echo"
-          ? { payload: job.payload, schedule: { kind: "every", everyMs: 7_200_000 } }
-          : {
-              payload: { kind: "agentTurn", model: model ?? null },
-              ...(mode === "CLI with schedule" || mode === "clear with schedule"
-                ? { schedule: { kind: "every" as const, everyMs: 7_200_000 } }
-                : {}),
-            };
-      const response = await call(client, "cron.update", { id: job.id, patch });
-      expect(response[0], response[2]?.message).toBe(true);
-      const saved = expectDefined((await readJobs()).jobs[0], "updated legacy job");
-      expect(resolveCronLegacyPinnedProfileId(saved, "openai")).toBe(
-        mode === "form echo" ? "openai:work" : undefined,
-      );
-      expect(saved.operatorSource).toBeDefined();
-      expect(saved.operatorSource?.executionRevision).toBe(
-        resolveCronOperatorExecutionRevision(saved),
-      );
-    });
-  },
-);
+            },
+          }
+        : admin;
+    const patch: CronJobPatch =
+      mode === "form echo"
+        ? { payload: job.payload, schedule: { kind: "every", everyMs: 7_200_000 } }
+        : {
+            payload: { kind: "agentTurn", model: model ?? null },
+            ...(mode.endsWith("with schedule")
+              ? { schedule: { kind: "every" as const, everyMs: 7_200_000 } }
+              : {}),
+          };
+    const response = await call(client, "cron.update", { id: job.id, patch });
+    expect(response[0], response[2]?.message).toBe(true);
+    const saved = expectDefined((await readJobs()).jobs[0], "updated legacy job");
+    expect(resolveCronLegacyPinnedProfileId(saved, "openai")).toBe(
+      mode === "form echo" ? "openai:work" : undefined,
+    );
+    expect(saved.operatorSource).toBeDefined();
+    expect(saved.operatorSource?.executionRevision).toBe(
+      resolveCronOperatorExecutionRevision(saved),
+    );
+  });
+});
 
 it("lets the owner pause a host job whose saved execution seal is stale", async () => {
   await withSharedOwner(async ({ context, call, readJobs, source }) => {
