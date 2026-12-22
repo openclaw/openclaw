@@ -106,11 +106,12 @@ it("runs a channel event under the group policy of the conversation its producer
   const plugin: ChannelPlugin = {
     ...createChannelTestPluginBase({ id: "discord" }),
     groups: {
-      resolveToolPolicy: ({ groupId, groupSpace, groupParentId, groupChannel }) =>
-        groupId === "thread-1" &&
-        groupSpace === "guild-1" &&
-        groupParentId === "parent-1" &&
-        groupChannel === "#greetings"
+      resolveToolPolicy: (group) =>
+        group.groupId === "thread-1" &&
+        group.groupSpace === "guild-1" &&
+        "groupParentId" in group &&
+        group.groupParentId === "parent-1" &&
+        group.groupChannel === "#greetings"
           ? { deny: ["exec"] }
           : undefined,
     },
