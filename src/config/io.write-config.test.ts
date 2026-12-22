@@ -1,4 +1,3 @@
-// Covers config write preparation, backup, and persistence behavior.
 import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -12,6 +11,8 @@ import {
   createManagedHandoffLeaseDatabase,
 } from "../infra/update-managed-service-handoff-database.js";
 import { UpdateRequesterRevokedError } from "../infra/update-requester-authority.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -54,7 +55,6 @@ import { withConfigWriteLock } from "./write-lock.js";
 
 const CONFIG_CLOBBER_SNAPSHOT_LIMIT = 32;
 
-// Synthetic schemas exercise AJV's write-back defaults.
 const loadRegistry = vi.hoisted(() =>
   vi.fn((): PluginManifestRegistry => ({
     diagnostics: [],
@@ -75,7 +75,6 @@ vi.mock("../plugins/discovery.js", async (importOriginal) => {
   const discovery = { candidates: [], diagnostics: [] };
   return {
     ...actual,
-    // The registry above owns this suite's synthetic plugin inventory.
     discoverOpenClawPlugins: () => discovery,
   };
 });
@@ -89,11 +88,15 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => {
 });
 
 vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>();
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
   return {
     ...actual,
-    listPluginDoctorLegacyConfigRules: () => [],
-    applyPluginDoctorCompatibilityMigrations: () => ({ next: null, changes: [] }),
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
   };
 });
 
@@ -111,7 +114,6 @@ type ConfigIoOptions = Parameters<typeof createObservedConfigIO>[0];
 function createConfigIO(options: ConfigIoOptions = {}) {
   const env = options.env ?? {};
   if (!("NODE_ENV" in env)) {
-    // Mark injected environments as tests without adding a key to config env snapshots.
     Object.defineProperty(env, "NODE_ENV", { configurable: true, value: "test" });
   }
   return createObservedConfigIO({
@@ -610,7 +612,6 @@ for (const failure of ["write", "chmod", "rename"] as const) {
     const writeError = Object.assign(new Error(`failed recovery ${failure}`), {
       code: failure === "write" ? "EIO" : "EPERM",
     });
-    // Fail publication of the recovered bytes, leaving the original snapshot write intact.
     const stagedHandles = new WeakSet<object>();
     const isStagedConfigTemp = (file: fsNode.PathLike) => {
       const name = path.basename(String(file));
@@ -1422,7 +1423,6 @@ itWithHome("preserves escaped root literals beside includes", async (home) => {
 });
 
 itWithHome("repairs config without flattening nested entries", async (home) => {
-  loadRegistry.mockReturnValue(literalPluginRegistry);
   const includePath = homePath(home, "main-agent.json5");
   const { configPath, raw: originalRootRaw } = await seed(
     home,
@@ -1611,8 +1611,6 @@ it.each([
         const io = homeIO(home, { configPath, env: process.env });
         if (layout === "include") {
           const initial = await readSnapshot(io, true);
-          // Keep the native source/runtime difference inside the included section.
-          // Otherwise runtime defaults elsewhere select a root write and hide the bug.
           await writeConfigJson(configPath, {
             ...initial.runtimeConfig,
             agents: include,
@@ -1625,7 +1623,6 @@ it.each([
         if (layout === "include") {
           const { agents: sourceAgents, ...sourceRoot } = snapshot.sourceConfig;
           const { agents: runtimeAgents, ...runtimeRoot } = snapshot.runtimeConfig;
-          // Undefined normalization-only fields have no authored JSON representation.
           expect(sourceRoot).toEqual(runtimeRoot);
           expect(sourceAgents).not.toStrictEqual(runtimeAgents);
         }
@@ -1733,7 +1730,6 @@ it.each([
     const originalRoot = await readRaw(configPath);
     await withActiveConfig(configPath, async () => {
       const snapshot = await homeIO(home, { configPath }).readConfigFileSnapshot();
-      // Exercise the reader's real normalization, not only a manually changed active snapshot.
       expect(Object.keys(snapshot.runtimeConfig.agents?.defaults?.models ?? {})).toEqual([
         canonical,
       ]);
@@ -1816,7 +1812,6 @@ it.each([
       expect(prepared.snapshot.config.plugins?.entries?.demo).toStrictEqual({
         config: { mode: "auto" },
       });
-      // Startup activates authored source; hot reload also carries validated defaults.
       let runtimeConfig = activateRuntime(prepared.snapshot.sourceConfig);
       expect(runtimeConfig.plugins?.entries?.demo).toStrictEqual({ enabled: true });
       setSnapshot(runtimeConfig, prepared.snapshot.sourceConfig);
@@ -2438,7 +2433,6 @@ itWithHome("skips only plugin validation (#76800)", async (home) => {
       additionalProperties: false,
     }),
   );
-  // Plugin is enabled but missing required "token" — validation fails without skip.
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
     plugins: { entries: { "strict-plugin": { enabled: true } } },
@@ -2566,7 +2560,6 @@ itWithHome("audits Doctor paths and snapshot fingerprints", async (home) => {
   if (!slot) {
     throw new Error("expected snapshot slot");
   }
-  // The slot is diff-only, so every leaf is fingerprinted.
   const slotVars =
     (slot.fingerprintedAuthoredConfig as { env?: { vars?: Record<string, string> } }).env?.vars ??
     {};

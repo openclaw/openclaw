@@ -1,7 +1,5 @@
-// Direct Images API failures keep the provider error and name the route and credential sent.
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-// Prepare lazy SDK imports during collection, before any request deadline starts.
 import "openclaw/plugin-sdk/image-generation";
 import "openclaw/plugin-sdk/media-generation-runtime";
 import {
@@ -42,8 +40,6 @@ function expectRouteDiagnostics(error: unknown, origin: string, credential: stri
   }
 }
 
-// Legacy Anthropic credentials still await migration, so unscoped auth-store reads refuse
-// while OpenAI-scoped credential resolution stays allowed.
 async function withPendingAnthropicMigration<T>(fn: (agentDir: string) => Promise<T>) {
   return withStateDirEnv("openai-image-direct-errors-", async ({ stateDir }) => {
     const agentDir = path.join(stateDir, "agents", "main", "agent");
@@ -205,7 +201,6 @@ it.each([
   },
 ])("attributes $name on the explicit direct route", async ({ headers, token, credential }) => {
   const authStore = createCodexOAuthAuthStore();
-  // Keep this diagnostic test out of the unrelated OAuth refresh path.
   authStore.profiles["openai:default"].expires = Date.now() + 3_600_000;
   const { origin, outcome, requests } = await generateAgainst(
     { status: 401, body: { error: { message: "Missing scopes: api.model.images.request" } } },

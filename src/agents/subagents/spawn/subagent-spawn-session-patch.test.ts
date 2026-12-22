@@ -83,7 +83,6 @@ it.each([
       { sessionId: "project-parent", projectId: project.id, sessionRoot: repo, spawnedCwd: repo },
     );
     const workspaceWorktree = source.includes("agent-workspace");
-    // The parent's checkout read itself is covered by the visible-spawn suite.
     using _ = vi.spyOn(sessionProjectSource, "resolveSpawnParentWorktreeSource").mockResolvedValue({
       kind: "worktree",
       workspace: workspaceWorktree ? resolveAgentWorkspaceDir({}, "main") : repo,
@@ -93,20 +92,29 @@ it.each([
         throw new Error("inherited source preparation reached");
       },
     });
-    const fetchImpl = vi.fn<typeof fetch>(
-      async () =>
-        new Response(JSON.stringify({ visibility: "private" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
-    );
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(url).pathname;
+      const body = pathname.endsWith("/user/101")
+        ? { id: 101, login: "guest" }
+        : pathname.endsWith("/collaborators/guest/permission")
+          ? { permission: "read", user: { id: 101 } }
+          : { visibility: "private" };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
     vi.stubGlobal("fetch", fetchImpl);
+    vi.stubEnv("GH_TOKEN", "service-token");
     try {
       const result = await spawn({
         projectRequester: {
           kind: "operator",
           scopes: ["operator.sessions.write"],
-          ...(source.includes("role-granted") ? { projects: [project.id] } : {}),
+          ...(source.includes("role-granted")
+            ? { projects: [project.id], githubAccountIds: [101] }
+            : {}),
         },
         worktree: {
           task: "Read README.md",
@@ -121,12 +129,12 @@ it.each([
         });
         expect(fetchImpl).toHaveBeenCalledOnce();
       } else {
-        // Allowed: preparation proceeds to the inherited source instead of refusing it.
         expect(JSON.stringify(result)).not.toContain(INHERIT_REFUSAL);
-        expect(fetchImpl).not.toHaveBeenCalled();
+        expect(fetchImpl.mock.calls.length > 0).toBe(source.includes("role-granted"));
       }
     } finally {
       vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
     }
   });
 });
@@ -445,7 +453,6 @@ it.each(["sqlite", "json"] as const)(
         agentId: "main",
         projection: "full",
       });
-      // A legacy JSON selector must keep the registered suffix owner's routing.
       if (extension === "json") {
         openOpenClawAgentDatabase({
           agentId: "other",

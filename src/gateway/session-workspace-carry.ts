@@ -7,17 +7,23 @@ import { requireGit, runGit } from "../agents/worktrees/git.js";
 import type { WorktreeMutationGuard } from "../agents/worktrees/types.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 
-/** Where the conversation's own files live: inside its sandbox, or on the Gateway host. */
 export type CarrySource =
   | { kind: "sandbox"; sandbox: SandboxContext }
   | { kind: "host"; workspaceDir: string };
 
-/** A checkout's work, held in the project repository under a private ref until it is opened. */
+// An explicit carry validation refusal before transferring any work.
+export class CarryWorkRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "carry-checkout" | "carry-destination" = "carry-checkout",
+  ) {
+    super(message);
+  }
+}
+
 type ImportedWork = {
   refName: string;
-  /** The checkout's own commit; the new worktree branch starts here. */
   commit: string;
-  /** A transfer commit on `commit` whose tree is the checkout's working tree. */
   work: string;
   unsavedFiles: number;
 };
@@ -33,12 +39,6 @@ const TRANSFER_IDENTITY = {
   GIT_COMMITTER_EMAIL: "openclaw@localhost",
 };
 
-// The checkout belongs to the agent, so its Git config, hooks and filters never run on
-// the host. In a sandbox this script runs as the agent; on the host the same steps run
-// in OpenClaw's trusted-config view. Unsaved changes travel as a commit on HEAD whose
-// tree is the working tree, built in a private index and ref that are removed on exit.
-// Accepted edge case: a highly compressed bundle can expand well past its byte size on
-// checkout; the sandbox output cap bounds only the transfer.
 const SANDBOX_BUNDLE = String.raw`set -eu
 export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0
 git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
@@ -66,11 +66,11 @@ printf '%s\n' "$exclusions" | git bundle create - ${TRANSFER_REF} --stdin
 `;
 
 const notCheckout = (checkout: string) =>
-  new Error(
+  new CarryWorkRefusedError(
     `${checkout} is not a Git checkout with a commit in this conversation's workspace; nothing was moved.`,
   );
 const unrelated = (checkout: string) =>
-  new Error(`${checkout} shares no history with this project; nothing was moved.`);
+  `${checkout} shares no history with this project; nothing was moved.`;
 
 function checkoutRelativePath(checkout: string): string {
   const normalized = path.posix.normalize(checkout.replaceAll("\\", "/")).replace(/\/+$/u, "");
@@ -82,7 +82,7 @@ function checkoutRelativePath(checkout: string): string {
     normalized === ".." ||
     normalized.startsWith("../")
   ) {
-    throw new Error(
+    throw new CarryWorkRefusedError(
       `Checkout ${JSON.stringify(checkout)} must be a folder inside this conversation's workspace; nothing was moved.`,
     );
   }
@@ -116,12 +116,6 @@ async function bundleInSandbox(
   return true;
 }
 
-/**
- * On the host a checkout's Git data must be the conversation's own: a `.git` file,
- * alternates or a symlink inside the Git data could otherwise point Git at any
- * repository the Gateway user can read. Git never creates symlinks in its own data,
- * so ordinary clones and linked worktrees pass.
- */
 async function ownsGitData(directory: string, root: string, guard: { signal?: AbortSignal }) {
   const [gitDir, commonDir] = await Promise.all([
     requireGit(directory, ["rev-parse", "--absolute-git-dir"], guard),
@@ -133,7 +127,6 @@ async function ownsGitData(directory: string, root: string, guard: { signal?: Ab
     if (relative.startsWith("..") || path.isAbsolute(relative)) {
       return false;
     }
-    // Git data too large or unreadable to walk cannot be shown to be its own.
     const entries = await listDirectoryTreeStrict(real).catch(() => undefined);
     if (!entries || entries.some(({ dirent }) => dirent.isSymbolicLink())) {
       return false;
@@ -145,12 +138,6 @@ async function ownsGitData(directory: string, root: string, guard: { signal?: Ab
   return !alternates;
 }
 
-/**
- * The host variant of the sandbox script. withWorktreeGitConfig replaces the checkout's
- * repository, global and system config with a trusted layout-only config for content
- * commands; runGit pins hooks and fsmonitor off for every command, including the
- * ref updates that keep the checkout's real metadata.
- */
 async function bundleOnHost(
   workspaceDir: string,
   checkout: string,
@@ -171,7 +158,7 @@ async function bundleOnHost(
     throw notCheckout(checkout);
   }
   if (!(await ownsGitData(directory, root, guard))) {
-    throw new Error(
+    throw new CarryWorkRefusedError(
       `${checkout} keeps Git data outside this conversation's workspace, or too large or unreadable to check; nothing was moved.`,
     );
   }
@@ -188,7 +175,6 @@ async function bundleOnHost(
         maxOutputBytes: MAX_HISTORY_BYTES,
         terminateOnOutputLimit: true,
       });
-      // A fully excluded history means the checkout's HEAD is already in the project history.
       const exclusions = boundary
         ? boundary
             .split(/\r?\n/u)
@@ -221,11 +207,6 @@ async function bundleOnHost(
   }
 }
 
-/**
- * Bundle a checkout's commits and unsaved changes where its files live, and fetch them
- * into the project repository under `refName`. The ref keeps the work until the session
- * opens the project; deleteCarryRef removes it.
- */
 export async function importCarriedWork(params: {
   source: CarrySource;
   checkout: string;
@@ -237,16 +218,16 @@ export async function importCarriedWork(params: {
   const { projectRoot, refName, signal, source } = params;
   const checkout = checkoutRelativePath(params.checkout);
   const guard = { signal, beforeRun: params.assertCurrent };
-  // Try the tips first. For a stale clone, consider commits reachable from those same tips.
-  const bases = (
-    await requireGit(
-      projectRoot,
-      ["for-each-ref", "--count=200", "--format=%(objectname)", "refs/heads", "refs/remotes"],
-      guard,
-    )
-  )
-    .split(/\r?\n/u)
-    .filter((base) => COMMIT_PATTERN.test(base));
+  const branchTips = await requireGit(
+    projectRoot,
+    ["for-each-ref", "--count=200", "--format=%(objectname)", "refs/heads", "refs/remotes"],
+    guard,
+  );
+  // Registration also accepts a detached committed HEAD. Carry requires branch history.
+  if (!branchTips) {
+    throw new CarryWorkRefusedError(unrelated(checkout), "carry-destination");
+  }
+  const bases = branchTips.split(/\r?\n/u).filter((base) => COMMIT_PATTERN.test(base));
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-carry-"));
   try {
     const bundlePath = path.join(temporary, "work.bundle");
@@ -257,7 +238,7 @@ export async function importCarriedWork(params: {
         : bundleOnHost(source.workspaceDir, checkout, revisions, bundlePath, guard);
     };
     if (bases.length === 0) {
-      throw unrelated(checkout);
+      throw new Error(unrelated(checkout));
     }
     if (!(await bundle(bases.join("\n")))) {
       const history = await requireGit(projectRoot, ["rev-list", ...bases], {
@@ -267,7 +248,7 @@ export async function importCarriedWork(params: {
         terminateOnOutputLimit: true,
       });
       if (!(await bundle(history))) {
-        throw unrelated(checkout);
+        throw new CarryWorkRefusedError(unrelated(checkout));
       }
     }
     params.assertCurrent();
@@ -279,7 +260,6 @@ export async function importCarriedWork(params: {
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }
-  // The transfer commit has exactly one parent: the checkout's own commit.
   const [work, commit, extra] = (
     await requireGit(projectRoot, ["rev-list", "--parents", "-n", "1", refName], guard)
   ).split(" ");
@@ -299,14 +279,11 @@ export async function deleteCarryRef(projectRoot: string, refName: string): Prom
   await runGit(projectRoot, ["update-ref", "-d", refName]);
 }
 
-/** Lay carried unsaved changes over a new worktree, leaving them unsaved. */
 export async function applyUnsavedWork(
   work: string,
   worktreePath: string,
   guard: WorktreeMutationGuard,
 ) {
-  // Git writes the files: it replaces links instead of following them. Carried
-  // attributes may name filters, so only trusted layout config is in effect.
   await withWorktreeGitConfig(
     worktreePath,
     true,
@@ -324,7 +301,6 @@ const PREVIEW_STATUS_ARGS = [
   "--no-renames",
 ];
 
-// Lists Git checkouts one or two folders deep as NUL-separated preview records.
 const SANDBOX_LIST = String.raw`set -u
 export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0
 git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
@@ -342,14 +318,12 @@ for marker in */.git */*/.git; do
 done
 `;
 
-/** A folder with a commit to carry, and the origin that matches it to a project. */
 type CarryCheckout = { path: string; originUrl: string; commit: string; unsavedFiles: number };
 
 const MAX_LISTED_CHECKOUTS = 32;
 
 async function listOnHost(workspaceDir: string, signal?: AbortSignal): Promise<CarryCheckout[]> {
   const root = await fs.realpath(workspaceDir);
-  // Real folders only: a symlinked folder could name host files outside the workspace.
   const folders = async (relative: string) =>
     (await fs.readdir(path.join(root, relative), { withFileTypes: true }).catch(() => []))
       .filter((child) => child.isDirectory() && !child.name.startsWith("."))
@@ -376,7 +350,6 @@ async function listOnHost(workspaceDir: string, signal?: AbortSignal): Promise<C
       continue;
     }
     const gitDir = await requireGit(directory, ["rev-parse", "--absolute-git-dir"], { signal });
-    // Reading one config file as data runs nothing from it.
     const origin = await runGit(
       directory,
       ["config", "--file", path.join(gitDir, "config"), "--get", "remote.origin.url"],
@@ -403,7 +376,6 @@ async function listOnHost(workspaceDir: string, signal?: AbortSignal): Promise<C
   return checkouts;
 }
 
-/** Checkouts in the conversation's workspace, read where its files live. */
 export async function listCarryCheckouts(
   source: CarrySource,
   signal?: AbortSignal,

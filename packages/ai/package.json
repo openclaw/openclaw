@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/ai",
-  "version": "2026.12.1",
+  "version": "2026.12.17",
   "description": "Reusable model provider adapters and streaming runtime from OpenClaw",
   "keywords": [
     "ai",
@@ -112,6 +112,11 @@
       "import": "./dist/internal/retry-after.mjs",
       "default": "./dist/internal/retry-after.mjs"
     },
+    "./internal/env-api-keys": {
+      "types": "./dist/internal/env-api-keys.d.mts",
+      "import": "./dist/internal/env-api-keys.mjs",
+      "default": "./dist/internal/env-api-keys.mjs"
+    },
     "./internal/runtime": {
       "types": "./dist/internal/runtime.d.mts",
       "import": "./dist/internal/runtime.mjs",
@@ -135,12 +140,12 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.137.0",
-    "@google/genai": "2.32.0",
+    "@google/genai": "3.9.0",
     "@opentelemetry/semantic-conventions": "1.44.0",
-    "openai": "7.47.0",
+    "openai": "7.68.0",
     "partial-json": "0.1.7",
     "proxy-from-env": "2.1.0",
-    "typebox": "1.4.3",
+    "typebox": "1.4.5",
     "zod": "4.6.7",
     "zod-to-json-schema": "3.25.2"
   },
@@ -165,7 +170,7 @@
     }
   },
   "devDependencies": {
-    "@mistralai/mistralai": "3.4.0",
+    "@mistralai/mistralai": "3.5.0",
     "@openclaw/model-catalog-core": "workspace:*",
     "@openclaw/normalization-core": "workspace:*"
   },

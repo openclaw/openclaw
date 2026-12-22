@@ -22,8 +22,6 @@ export async function openChatDashboardMenu(scope: Page | Locator): Promise<Loca
   if ((await trigger.getAttribute("aria-expanded")) !== "true") {
     await trigger.click();
   }
-  // The opening popover can pass DOM hit testing before pointer input stops reaching
-  // the Dashboard widget iframe underneath it.
   await menu
     .getByRole("menu", { name: "Dashboard options", exact: true })
     .and(menu.locator('[data-phase="open"]'))
@@ -72,12 +70,10 @@ export async function openChatPanels(
 ): Promise<Locator> {
   const pane = nativePane(scope);
   await waitForPanelLayout(pane);
-  // The scenario owns its target layout; old controls may remain visible during a viewport change.
   if (presentation === "mobile") {
     await mobileHeader(pane).waitFor({ state: "visible" });
     const trigger = panelsToggle(pane, true);
     if (await trigger.isVisible()) {
-      // A closing sheet is already hidden while it slides out; only an open one counts.
       if (!(await pane.locator(".chat-mobile-host:not([hidden])").isVisible())) {
         await trigger.click();
       }
@@ -140,7 +136,6 @@ async function selectMenuItem(menu: Locator, name: string | RegExp): Promise<voi
       error,
       "layoutMenuFactsRead",
       async () => ({
-        // A late diagnostic evaluation must not be mistaken for a pre-click sample.
         layoutMenuBeforeClickRead: beforeClickRead,
         layoutMenu: observation
           ? await observation.evaluate((recorder) => recorder?.read() ?? null)
@@ -181,8 +176,7 @@ async function selectNativeLayoutAction(pane: Locator, name: string | RegExp): P
     ["Review", "Show session changes", "detail"],
     ["Files", "Show session files", "workspace"],
     ["Files", "Collapse session workspace", "workspace"],
-    ["Side chat", "Show side chat", "companion"],
-    ["Side chat", "Collapse side chat", "companion"],
+    ["Side chat", "Side chat"],
     ["Browser", "Toggle browser panel", "browser"],
     ["Desktop", "Toggle desktop panel", "desktop"],
     ["Terminal", "Toggle terminal", "terminal"],
@@ -197,8 +191,9 @@ async function selectNativeLayoutAction(pane: Locator, name: string | RegExp): P
     if (mobile) {
       await button(host, "Panels").click();
     }
-    const retained = pane.locator('[data-panel-slot="' + panel[2] + '"]');
-    const contentId = (await retained.count()) ? await retained.first().getAttribute("id") : null;
+    const retained = panel[2] && pane.locator('[data-panel-slot="' + panel[2] + '"]');
+    const contentId =
+      retained && (await retained.count()) ? await retained.first().getAttribute("id") : null;
     if (contentId) {
       const tab = side
         .locator('[role="tab"][aria-controls=' + JSON.stringify(contentId) + "]")

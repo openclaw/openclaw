@@ -18,15 +18,12 @@ const stagedManifestReads = resolveGlobalMap<AbortSignal | undefined, StagedMani
   Symbol.for("openclaw.workspaceStagedManifestReads"),
 );
 
-/** Shares only pending reads; result-ref writers invalidate admission on both sides. */
 export function joinStagedWorkspaceManifestRead(
   input: { root: string; ref: string; buildCacheInputs?: string[] },
   signal: AbortSignal | undefined,
   read: () => Promise<StagedWorkerWorkspaceInventory>,
 ): Promise<StagedWorkerWorkspaceInventory> {
   signal?.throwIfAborted();
-  // The broker captures this environment and input synchronously at admission.
-  // Hash the complete environment so Git policy differs without retaining credentials.
   const key = createHash("sha256")
     .update(
       JSON.stringify([
@@ -82,11 +79,7 @@ export async function readWorkspaceResultGit(
 }
 
 export function workspaceResultGitCommand(cwd: string, args: string[]): string[] {
-  return gitCommandArgv(cwd, args, [
-    // The platform null device disables hooks without trusting an unowned path.
-    `core.hooksPath=${os.devNull}`,
-    "core.fsmonitor=false",
-  ]);
+  return gitCommandArgv(cwd, args, [`core.hooksPath=${os.devNull}`, "core.fsmonitor=false"]);
 }
 
 export async function requireWorkspaceResultGit(
@@ -153,15 +146,11 @@ export async function withWorkspaceResultRefMutation<T>(
   operation: (baseEnv: NodeJS.ProcessEnv) => Promise<T>,
   prepared?: { commonDir?: string; baseEnv: NodeJS.ProcessEnv },
 ): Promise<T> {
-  // Git environment can redirect discovery or a queued writer; bind both to
-  // the same snapshot while keeping the worker's timeout and byte contracts.
   const baseEnv = prepared?.baseEnv ?? { ...process.env };
   const common =
     prepared?.commonDir ??
     (await requireWorkspaceResultGit(root, ["rev-parse", "--git-common-dir"], { baseEnv }));
   return await enqueueGitRefMutation(root, common, async () => {
-    // Clear lookup only: admitted reads keep their outcome, but later readers must
-    // observe the ref mutation, including aliases and partially failed writes.
     stagedManifestReads.clear();
     try {
       return await operation(baseEnv);
@@ -173,7 +162,6 @@ export async function withWorkspaceResultRefMutation<T>(
 
 type WorkspaceResultRefUpdate = { ref: string; objectId?: string };
 
-/** Atomically moves/deletes result refs before their caller changes its durable fence. */
 export async function updateWorkspaceResultRefs(
   root: string,
   updates:
@@ -224,7 +212,6 @@ export async function readWorkspaceResultRefObjects(
   return objects;
 }
 
-/** Publish immutable result identities idempotently under the existing ref-mutation owner. */
 export async function publishImmutableWorkspaceResultRefs(
   root: string,
   targets: readonly (readonly [string, string | undefined])[],

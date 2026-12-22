@@ -63,10 +63,12 @@ suite.define(() => {
               status: { state: "on" },
               owner: true,
               channel: "local_operator",
-              link: { linked: true, clawId: "synthetic-claw" },
+              link: { linked: true, clawId: "synthetic-claw", rootPub: "ed25519:root" },
               services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
             },
-            "openclawId.people": { link: { linked: true, clawId: "synthetic-claw" } },
+            "openclawId.people": {
+              link: { linked: true, clawId: "synthetic-claw", rootPub: "ed25519:root" },
+            },
           },
         };
         const gateway = await installMockGateway(page, scenario);
@@ -192,7 +194,6 @@ suite.define(() => {
         expect(await targetRow.count()).toBe(0);
         expect(await surface.getByRole("button", { name: "Add node" }).count()).toBe(0);
 
-        // Use the native link address in a second tab with its own synthetic transport.
         const tab = await context.newPage();
         await tab.clock.setFixedTime(now * 1000);
         await tab.addInitScript(createControlUiMockSameOriginGatewayScript());
@@ -210,7 +211,6 @@ suite.define(() => {
           p
             .getByRole("status")
             .filter({ hasText: "This join request is no longer available here." });
-        // Withdraw this row while an unrelated pending request is still listed.
         await tabGateway.setMethodResponse("openclawId.people", {
           link: { ...link, nodeInvites: [] },
         });

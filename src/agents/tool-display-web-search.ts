@@ -37,10 +37,6 @@ function collectWebSearchQueries(record: Record<string, unknown>): string[] {
   add(record.q);
   add(record.search);
   add(record.input);
-  // Parallel's `web_search` provider uses the native Parallel Search shape
-  // (`objective` + `search_queries`). Surface those so CLI progress and
-  // Codex activity metadata render the query context instead of a bare
-  // `search`.
   add(record.objective);
 
   for (const key of ["search_query", "image_query", "queries", "search_queries"]) {

@@ -14,6 +14,7 @@ import {
 import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
+  retireTuiPrivateCommandDisplay,
 } from "./tui-session-projection.js";
 import {
   getPendingSubmitAcceptedRunId,
@@ -47,7 +48,7 @@ function createHarness({
   context?: HarnessContext | ((state: TuiStateAccess) => HarnessContext);
   chatLog?: ChatLog;
   mockChatMethods?: readonly ChatMockMethod[];
-} = {}) {
+}) {
   const state = createBaseState(stateOverrides);
   const client = makeTuiBackend(backend);
   const tui = makeTui();
@@ -88,10 +89,11 @@ function createHarness({
     spies,
     events: (overrides: Partial<Parameters<typeof createEventHandlers>[0]> = {}) =>
       createEventHandlers({ ...shared, loadHistory: actions.loadHistory, ...overrides }),
-    commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]> = {}) =>
+    commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]>) =>
       createCommandHandlers({
         ...shared,
         ...actions,
+        loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
         opts: {},
         deliverDefault: false,
         openOverlay: (component) => tui.showOverlay(component),
@@ -103,28 +105,23 @@ function createHarness({
 }
 const renderChat = (chatLog: ChatLog) => chatLog.render(120).join("\n");
 const mainSession = { key: "agent:main:main", sessionId: "session-main" };
-const description = (
-  session: TuiSessionDescription["session"],
-  defaults: TuiSessionDescription["defaults"] = {},
-) => makeTuiSessionDescription({ session, defaults });
+const description = (session: TuiSessionDescription["session"]) =>
+  makeTuiSessionDescription({ session, defaults: {} });
 const session = (sessionId: string, fields: Record<string, unknown> = {}) => ({
   key: mainSession.key,
   sessionId,
   ...fields,
 });
-const historyResult = (messages: unknown[] = [], fields: Record<string, unknown> = {}) => ({
+const historyResult = (messages: unknown[], fields: Record<string, unknown>) => ({
   messages,
   ...fields,
 });
 const mockHistory = (messages: unknown[] = [], fields: Record<string, unknown> = {}) =>
   vi.fn().mockResolvedValue(historyResult(messages, fields));
-const selectedHistory = (
-  messages: unknown[] = [],
-  sessionId = "session-main",
-  info: Record<string, unknown> = {},
-) => historyResult(messages, { sessionId, sessionInfo: session(sessionId, info) });
+const selectedHistory = (messages: unknown[], sessionId: string, info: Record<string, unknown>) =>
+  historyResult(messages, { sessionId, sessionInfo: session(sessionId, info) });
 const selectHistoryHarness = (
-  messages: unknown[] = [],
+  messages: unknown[],
   info: Record<string, unknown> = {},
   state: Partial<TuiStateAccess> = {},
 ) =>
@@ -136,6 +133,31 @@ const selectHistoryHarness = (
       loadHistory: vi.fn().mockResolvedValue(selectedHistory(messages, "session-main", info)),
     },
   });
+
+it("retires requester-private text after the history renderer adopts it", async () => {
+  const canonical = {
+    role: "assistant",
+    content: [{ type: "text", text: "Setup code: [redacted]" }],
+    __openclaw: { id: "pair-reply", runId: "pair-run", seq: 1 },
+  };
+  const h = selectHistoryHarness([canonical]);
+  reduceTuiSessionProjection(h.state, {
+    type: "messagePersisted",
+    message: {
+      ...canonical,
+      content: [{ type: "text", text: "synthetic-private-code" }],
+      openclawPrivateCommand: { content: canonical.content, text: "Setup code: [redacted]" },
+    },
+    scope: readTuiSessionProjectionScope(h.state),
+  });
+  await h.loadHistory();
+  expect(renderChat(h.chatLog)).toContain("synthetic-private-code");
+  for (const [runId, text] of retireTuiPrivateCommandDisplay(h.state)) {
+    h.chatLog.retireAssistantDisplay(runId, text);
+  }
+  expect(renderChat(h.chatLog)).toContain("[redacted]");
+  expect(renderChat(h.chatLog)).not.toContain("synthetic-private-code");
+});
 const switchSession = (name: "A" | "B") => ({
   key: `agent:main:${name}`,
   sessionId: `session-${name.toLowerCase()}`,
@@ -225,6 +247,27 @@ describe("tui session actions", () => {
       runId,
       scope: readTuiSessionProjectionScope(state),
     });
+
+  it("keeps an explicit session choice when the Gateway first supplies its agents", async () => {
+    const { state, setSession, refreshAgents } = createHarness({
+      state: { initialSessionApplied: false },
+      context: { initialSessionInput: "agent:main:main" },
+      backend: {
+        loadHistory: async () => {
+          throw new Error("gateway unavailable");
+        },
+        listAgents: async () => ({
+          defaultId: "main",
+          mainKey: "main",
+          scope: "per-sender",
+          agents: [{ id: "main" }],
+        }),
+      },
+    });
+    await setSession("agent:main:early-choice");
+    await refreshAgents();
+    expect(state.currentSessionKey).toBe("agent:main:early-choice");
+  });
 
   it("keeps the cached agent roster when a refresh fails", async () => {
     const cachedAgents = [{ id: "cached", name: "Cached Agent" }];
@@ -916,7 +959,6 @@ describe("tui session actions", () => {
     const describeSession = vi.fn().mockResolvedValue({ session: null });
     const loadHistory = mockHistory([], {
       sessionId: "session-fresh",
-      // The Gateway strips fresh 0 but keeps this flag.
       sessionInfo: session("session-fresh", {
         key: "agent:main:fresh",
         model: "session-model",
@@ -1750,6 +1792,12 @@ describe("tui session actions", () => {
       pendingRunId: "local-run",
       pendingUsers: 1,
       copies: 1,
+    },
+    {
+      input: { runId: "local-run", state: "consumed", consumedByEventId: "outside-window" },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
     },
     {
       input: { runId: "other-run", state: "pending", cancelled: true },

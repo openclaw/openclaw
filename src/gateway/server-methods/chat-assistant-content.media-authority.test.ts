@@ -37,7 +37,7 @@ it("interrupts a pending remote reply attachment when its run is aborted", async
       const saveMediaStream = mediaStore.saveMediaStream;
       async function* observeWrites(stream: AsyncIterable<unknown>) {
         for await (const chunk of stream) {
-          yield chunk; // The store resumes only after writeFile finishes.
+          yield chunk;
           firstWrite.resolve();
         }
       }

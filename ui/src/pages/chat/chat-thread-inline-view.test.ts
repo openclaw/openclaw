@@ -77,9 +77,9 @@ it.each([false, true])(
       });
       const unfiltered = inlineRows(props);
       expect(unfiltered).toHaveLength(2);
-      expect(unfiltered.map(({ message }) => normalizeMessage(message).content[1])).toEqual([
-        block("Cafe\u0301-one"),
-        block("Café-two"),
+      expect(unfiltered.map(({ message }) => normalizeMessage(message).content)).toEqual([
+        [block("Cafe\u0301-one")],
+        [block("Café-two")],
       ]);
       for (const [searchOpen, searchQuery, indexes] of [
         [true, " SHOWING CAFÉ-ONE ", [0]],
@@ -231,4 +231,25 @@ it("preserves explicitly projected fields and rejects user-authored inline block
       ],
     }),
   ).toEqual([]);
+});
+
+it("shows one approval note as the live result enters history with tool cards hidden", () => {
+  const details = { approvalNote: { decision: "deny", text: "Use a copy." } };
+  const live = {
+    ...liveResult("command", 2),
+    content: [{ type: "toolresult", name: "gateway_exec", details }],
+  };
+  const saved = { ...savedResult("command", 2), toolName: "gateway_exec", details };
+  for (const source of ["live", "settling", "saved"]) {
+    const items = buildChatItems(
+      createProps({
+        showToolCalls: false,
+        messages: source === "live" ? [] : [saved],
+        toolMessages: source === "saved" ? [] : [live],
+      }),
+    );
+    expect(items.filter((item) => item.kind === "notice")).toEqual([
+      expect.objectContaining({ text: expect.stringContaining("Use a copy.") }),
+    ]);
+  }
 });

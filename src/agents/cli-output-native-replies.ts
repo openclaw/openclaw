@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { CliNativeReply, CliNativeReplyCallbacks } from "./cli-output-contracts.js";
+import type { CliNativeReplyCallbacks } from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
 import {
   isClaudeStopHookEligibleReason,
@@ -7,42 +7,8 @@ import {
   isClaudeStopHookNotification,
   isClaudeSubagentRecord,
   isClaudeSyntheticNoResponse,
+  isClaudeToolUseBlockType,
 } from "./cli-output-records.js";
-
-/**
- * One completed Claude assistant record as a native reply. Thinking, tool blocks and the
- * synthetic no-response record are excluded. The record's own time keeps its canonical copy
- * at the native position between the tool records around it.
- */
-function claudeNativeReply(
-  record: Record<string, unknown>,
-  cliSessionId: string,
-  externalId: string,
-): CliNativeReply | undefined {
-  const content = isRecord(record.message) ? record.message.content : undefined;
-  const text =
-    Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
-      ? claudeVisibleText(
-          content
-            .flatMap((block) =>
-              isRecord(block) && block.type === "text" && typeof block.text === "string"
-                ? [block.text]
-                : [],
-            )
-            .join(""),
-        )
-      : "";
-  const recordedAt =
-    typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
-  return text
-    ? {
-        text,
-        cliSessionId,
-        externalId,
-        timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
-      }
-    : undefined;
-}
 
 export function createClaudeNativeReplies(
   callbacks: CliNativeReplyCallbacks,
@@ -53,6 +19,7 @@ export function createClaudeNativeReplies(
   let rejectedAt: number | undefined;
   let hookEligible = false;
   const ids = new Set<string>();
+  const responseIds: string[] = [];
   const startSegment = () => {
     hookEligible = false;
     ids.clear();
@@ -61,6 +28,7 @@ export function createClaudeNativeReplies(
   const start = (id: unknown) => {
     if (typeof id !== "string" || id !== messageId) {
       startSegment();
+      responseIds.length = 0;
       messageId = typeof id === "string" ? id : undefined;
     }
   };
@@ -73,12 +41,6 @@ export function createClaudeNativeReplies(
     get rejectedAt() {
       return rejectedAt;
     },
-    /**
-     * Tracks the parent message and classifies Stop hook records. A blocking hook sends its
-     * feedback as Claude's own input after an eligible reply, also on repeated blocks and
-     * before a slower hook releases the notification. A warning sends only the
-     * notification, which ends the reply segment without refusing the reply.
-     */
     observe(record: Record<string, unknown>): "refused" | "boundary" | undefined {
       if (isClaudeSubagentRecord(record)) {
         return undefined;
@@ -99,29 +61,65 @@ export function createClaudeNativeReplies(
       record: Record<string, unknown>,
       sessionId: string | undefined,
       externalId: string | undefined,
+      line?: number,
     ) {
       if (!isRecord(record.message)) {
         return false;
       }
-      // Deltas can arrive before their first identified snapshot. Naming that
-      // message must not move its boundary past the text already on screen.
       if (messageId === undefined && typeof record.message.id === "string") {
         messageId = record.message.id;
       } else {
         start(record.message.id);
       }
+      const { content, id } = record.message;
+      const blocks = Array.isArray(content) ? content.filter(isRecord) : [];
+      const toolUse = blocks.some((block) => isClaudeToolUseBlockType(block.type));
+      const endsAtTool = isClaudeToolUseBlockType(
+        blocks.findLast(
+          (block) => isClaudeToolUseBlockType(block.type) || (block.type === "text" && block.text),
+        )?.type,
+      );
+      if (toolUse && responseIds.length) {
+        callbacks.onNativeReplyPhase?.(responseIds.splice(0), "commentary");
+      }
       if (!sessionId || !externalId) {
         return false;
       }
-      const reply = claudeNativeReply(record, sessionId, externalId);
-      if (!reply) {
+      const raw =
+        Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
+          ? content
+              .flatMap((block) =>
+                isRecord(block) && block.type === "text" && typeof block.text === "string"
+                  ? [block.text]
+                  : [],
+              )
+              .join("")
+          : "";
+      const text = claudeVisibleText(raw);
+      if (!text) {
         return false;
       }
-      callbacks.onNativeReply?.(reply);
+      const recordedAt =
+        typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+      callbacks.onNativeReply?.({
+        text,
+        cliSessionId: sessionId,
+        externalId,
+        timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
+        ...(endsAtTool && { phase: "commentary" as const }),
+        ...(line !== undefined && {
+          line,
+          sourceText: text + raw.slice(raw.trimEnd().length),
+          ...(typeof id === "string" && { messageId: id }),
+        }),
+      });
+      if (!endsAtTool) {
+        responseIds.push(externalId);
+      }
       if (callbacks.onNativeReplyRejected) {
         ids.add(externalId);
       }
-      return true;
+      return raw;
     },
     reject(text: string) {
       rejectedAt = textStart;

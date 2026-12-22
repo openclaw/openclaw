@@ -4,17 +4,36 @@ import {
   copyInternalToolResultState,
   getInternalToolResultProvenance,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import type { AgentToolResult } from "../../packages/agent-core/src/types.js";
 
-/** Host-owned effect provenance for one completed tool lifecycle. */
 export type ToolEffectReceipt = Readonly<{
   state: "not_started" | "read_completed" | "failed_no_effect" | "mutation_committed" | "uncertain";
 }>;
 
 const NO_START_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "not_started" });
-type ToolExecutionRefusal = Readonly<{ kind: "gated" | "blocked"; reason: string }>;
+const MISSING_CATALOG_TARGET = Object.freeze({});
+
+export function markMissingCatalogTarget<T extends Error>(error: T): T {
+  return attachInternalToolResultProvenance(error, MISSING_CATALOG_TARGET);
+}
+
+export function isMissingCatalogTarget(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    getInternalToolResultProvenance(result) === MISSING_CATALOG_TARGET
+  );
+}
+
+type ToolExecutionRefusal = Readonly<{
+  kind: "gated" | "blocked";
+  reason: string;
+  pureGate?: true;
+  cause?: "participation";
+  held?: () => AgentToolResult<unknown>;
+}>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 
-/** Host refusals are not successful tool outputs, even when presented as guidance. */
 export function markToolExecutionRefused<T extends object>(
   result: T,
   refusal: ToolExecutionRefusal,
@@ -24,16 +43,14 @@ export function markToolExecutionRefused<T extends object>(
   return attachInternalToolResultProvenance(result, provenance);
 }
 
-/** Private provenance survives host result transforms, but cannot be forged in tool details. */
 export function readToolExecutionRefusal(value: unknown): ToolExecutionRefusal | undefined {
-  if (typeof value !== "object" || value === null) {
+  if ((typeof value !== "object" || value === null) && typeof value !== "function") {
     return undefined;
   }
   const provenance = getInternalToolResultProvenance(value);
   return provenance ? executionRefusals.get(provenance) : undefined;
 }
 
-/** Keep effect proof private while the lifecycle copies or projects the result. */
 export function markToolExecutionNotStarted<T>(value: T): T {
   if (typeof value === "object" && value !== null && !readToolExecutionRefusal(value)) {
     attachInternalToolResultProvenance(value, NO_START_RECEIPT);
@@ -44,7 +61,6 @@ export function markToolExecutionNotStarted<T>(value: T): T {
 type ToolReadCall = { runId: string; toolName: string; toolCallId: string; arguments: unknown };
 const issuedReads = new WeakMap<object, ToolReadCall>();
 
-/** Only the host's operation executor issues this proof. Public result data is never proof. */
 export function captureToolReadReceipt(call: ToolReadCall) {
   if (!call.toolCallId || !call.runId.trim()) {
     return undefined;
@@ -68,7 +84,6 @@ export function captureToolReadReceipt(call: ToolReadCall) {
   };
 }
 
-/** Returning a nested tool's result does not certify the enclosing callback. */
 export function withoutToolReadReceipt<T extends object>(result: T): T {
   const receipt = getInternalToolResultProvenance(result);
   return receipt && issuedReads.has(receipt)
@@ -79,7 +94,6 @@ export function withoutToolReadReceipt<T extends object>(result: T): T {
     : result;
 }
 
-/** Spend the read receipt issued for exactly this call; it proves nothing for any other call. */
 export function consumeToolReadReceipt(value: unknown, call: ToolReadCall): boolean {
   const receipt =
     typeof value === "object" && value !== null
@@ -112,7 +126,6 @@ export function consumeToolExecutionNotStarted(value: unknown): boolean {
   return true;
 }
 
-/** The protected operation owns its first possible effect, including reservations. */
 export async function withToolEffectBoundary<T>(
   execute: (onEffectsStart: () => void) => Promise<T>,
 ): Promise<T> {
@@ -121,7 +134,6 @@ export async function withToolEffectBoundary<T>(
     if (!effectsStarted) {
       return markToolExecutionNotStarted(value);
     }
-    // A nested no-start failure cannot erase effects already attempted by this owner.
     consumeToolExecutionNotStarted(value);
     return value;
   };
@@ -136,7 +148,6 @@ export async function withToolEffectBoundary<T>(
   }
 }
 
-/** Resolve the strongest effect fact available at the terminal lifecycle owner. */
 export function buildToolEffectReceipt(params: {
   executionStarted: boolean;
   mutatingAction: boolean;
@@ -144,8 +155,6 @@ export function buildToolEffectReceipt(params: {
   outcome: "success" | "failure";
 }): ToolEffectReceipt {
   if (!params.executionStarted) {
-    // Hooks and approvals may have run before implementation entry. Only their
-    // explicit no-start proof can upgrade this otherwise-uncertain boundary.
     return { state: "uncertain" };
   }
   if (params.replaySafe) {

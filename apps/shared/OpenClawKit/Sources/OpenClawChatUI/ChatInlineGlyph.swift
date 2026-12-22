@@ -8,8 +8,20 @@ import UIKit
 @MainActor
 enum ChatInlineGlyph {
     private static let cache = NSCache<NSString, UIImage>()
+    private static let initialsCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
 
-    static func text(for name: String, font: Font, environment: EnvironmentValues) -> Text {
+    static func text(
+        for name: String,
+        font: Font,
+        environment: EnvironmentValues,
+        favicon: CGImage? = nil,
+        ink: Color? = nil) -> Text
+    {
         // An image exactly one cap tall, with its bottom at the baseline, fits inside the line.
         let side: CGFloat = if #available(iOS 26, *) {
             CTFontGetCapHeight(font.resolve(in: environment.fontResolutionContext).ctFont)
@@ -17,6 +29,11 @@ enum ChatInlineGlyph {
             OpenClawChatTypography.bodyUIFont.capHeight
         }
         let format = UIGraphicsImageRendererFormat.preferred()
+        if let favicon {
+            let width = ceil(side * format.scale) / format.scale
+            let scale = CGFloat(max(favicon.width, favicon.height)) / width
+            return Text(Image(decorative: favicon, scale: scale).renderingMode(.original))
+        }
         let key = "\(name)/\(side)/\(format.scale)" as NSString
         let image: UIImage
         if let cached = self.cache.object(forKey: key) {
@@ -30,7 +47,8 @@ enum ChatInlineGlyph {
         } else {
             return Text(Image(systemName: "link")).foregroundStyle(.tint)
         }
-        return Text(Image(uiImage: image)).foregroundStyle(.tint)
+        let glyph = Text(Image(uiImage: image))
+        return ink.map { glyph.foregroundColor($0) } ?? glyph.foregroundStyle(.tint)
     }
 
     /// A person's initials on their identity color, a little taller than a capital and centered on the
@@ -43,12 +61,16 @@ enum ChatInlineGlyph {
             OpenClawChatTypography.bodyUIFont.capHeight
         }
         let side = (cap * 1.45).rounded()
+        let image = self.initialsImage(name, hue: hue, side: side)
+        return Text(Image(uiImage: image)).baselineOffset(self.initialsBaselineOffset(side: side, cap: cap))
+    }
+
+    static func initialsImage(_ name: String, hue: Int, side: CGFloat) -> UIImage {
         let letters = OpenClawChatParticipantColors.initials(for: name)
         let format = UIGraphicsImageRendererFormat.preferred()
-        let key = "initials/\(letters)/\(hue)/\(side)/\(format.scale)" as NSString
-        let drop = self.initialsBaselineOffset(side: side, cap: cap)
-        if let cached = self.cache.object(forKey: key) {
-            return Text(Image(uiImage: cached)).baselineOffset(drop)
+        let key = "\(letters)/\(hue)/\(side)/\(format.scale)" as NSString
+        if let cached = self.initialsCache.object(forKey: key) {
+            return cached
         }
         let size = CGSize(width: side, height: side)
         let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
@@ -61,8 +83,9 @@ enum ChatInlineGlyph {
             let bounds = label.size()
             label.draw(at: CGPoint(x: (side - bounds.width) / 2, y: (side - bounds.height) / 2))
         }.withRenderingMode(.alwaysOriginal)
-        self.cache.setObject(image, forKey: key)
-        return Text(Image(uiImage: image)).baselineOffset(drop)
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        self.initialsCache.setObject(image, forKey: key, cost: cost)
+        return image
     }
 
     /// How far below the baseline the disc's bottom goes so its center sits at half the cap height.

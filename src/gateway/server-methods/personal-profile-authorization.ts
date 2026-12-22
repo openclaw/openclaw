@@ -21,7 +21,6 @@ type PersonalProfileScope =
   | "operator.sessions.read"
   | "operator.admin";
 
-/** Admit the role ceiling against the socket grant, preserving scope implications. */
 export function currentPersonalProfileClient(
   options: Request,
   scope: PersonalProfileScope,
@@ -56,8 +55,6 @@ export function currentPersonalProfileClient(
   }
   const cfg = context.getRuntimeConfig();
   const profileId = typeof owner === "string" ? owner : owner?.profileId;
-  // An owner device attributed to its linked profile keeps owner authority (OCF-510) while
-  // its owner certificate is current; a stale one falls back to the person's role.
   const policy =
     currentOwnerDevicePrincipal(client) !== undefined
       ? undefined
@@ -93,7 +90,6 @@ export function currentPersonalProfileClient(
   };
 }
 
-/** Bind the authenticated credential owner once; retain only cancellation and owner isolation. */
 export async function preparePersonalProfileAction(
   options: Request,
   scope: PersonalProfileScope = "operator.read",
@@ -132,7 +128,6 @@ export async function preparePersonalProfileAction(
   const owner = profile.profileId;
   const assertCurrent = () => {
     signal.throwIfAborted();
-    // Never follow a merged profile to somebody else's credentials.
     if (!profile.isCurrent()) {
       throw new Error("Personal profile owner changed; retry from your current profile.");
     }

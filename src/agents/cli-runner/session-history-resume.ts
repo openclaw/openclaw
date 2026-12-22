@@ -9,7 +9,7 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../sessions/input-provenance.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
-import { isExcludedFromModelReplay } from "../../shared/transcript-only-openclaw-assistant.js";
+import type { TranscriptModelRow } from "../../shared/transcript-model-context.js";
 import type { SessionEntry, SessionMessageEntry } from "../sessions/session-manager.js";
 
 type CliTurnKind = "ordinary" | "preserved" | "background";
@@ -18,7 +18,6 @@ export type CliReply = {
   kind: CliTurnKind;
 };
 
-// Legacy bindings use ordinary replies as their boundary; announcements may save only a reply.
 export function classifyCliReplies(entries: SessionEntry[], provider: string | undefined) {
   const replies: CliReply[] = [];
   let kind: CliTurnKind = "ordinary";
@@ -48,8 +47,6 @@ export function classifyCliReplies(entries: SessionEntry[], provider: string | u
   return replies;
 }
 
-// A reset closes the chat window: only its retained prefix and later entries belong to it.
-// Compaction does not; summarized turns are still earlier messages in this chat.
 export function resolveResetWindowStart(entries: SessionEntry[]): number {
   const boundaryIndex = entries.findLastIndex((entry) => entry.type === "reset");
   const boundary = entries[boundaryIndex];
@@ -67,34 +64,100 @@ function stoppedPromptKey(message: object): string | undefined {
     : undefined;
 }
 
-/** Keep the opener first in the budget and count a stopped prompt and reply together. */
-export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }>(
+function steeredPromptKey(message: object): string | undefined {
+  const runId = readCliTranscriptRunMetadata(message)?.steerTargetRunId;
+  return typeof runId === "string" ? buildRunUserTurnIdempotencyKey(runId) : undefined;
+}
+
+type CliReplayTurn = { entry: SessionMessageEntry; message: { role: string } };
+
+/**
+ * A quoted scheduler notice renders as user context from a mirror row; it stays with the input
+ * that follows it and does not count toward a turn limit.
+ */
+function pairNoticesWithReplies<T extends CliReplayTurn>(turns: T[]) {
+  const isNotice = (turn: T) =>
+    turn.entry.message.role === "assistant" && turn.message.role === "user";
+  const noticeFor = new Map<T, T>();
+  turns.forEach((turn, index) => {
+    const next = turns[index + 1];
+    if (next && isNotice(turn)) {
+      noticeFor.set(next, turn);
+    }
+  });
+  // A quote is rendered only before a real reply, so a trailing one belongs to the current input,
+  // which is supplied separately from these turns.
+  const last = turns.at(-1);
+  const trailing = last && isNotice(last) ? last : undefined;
+  const notices = new Set(noticeFor.values());
+  if (trailing) {
+    notices.add(trailing);
+  }
+  return { noticeFor, notices, trailing };
+}
+
+/** The latest `limit` turns of an ordinary resume, each with its quoted notice. */
+export function limitCliResumeTurns<T extends CliReplayTurn>(turns: T[], limit: number): T[] {
+  const { noticeFor, notices, trailing } = pairNoticesWithReplies(turns);
+  const kept = new Set<T>(trailing ? [trailing] : []);
+  let count = 0;
+  for (const turn of turns.toReversed()) {
+    if (notices.has(turn)) {
+      continue;
+    }
+    if (count === limit) {
+      break;
+    }
+    count += 1;
+    kept.add(turn);
+    const notice = noticeFor.get(turn);
+    if (notice) {
+      kept.add(notice);
+    }
+  }
+  return turns.filter((turn) => kept.has(turn));
+}
+
+export function limitCliForkReplayTurns<T extends CliReplayTurn>(
   turns: T[],
   openerId: string | undefined,
   limit: number,
 ): T[] {
+  const { noticeFor, notices, trailing } = pairNoticesWithReplies(turns);
   const opener = turns.find(({ entry }) => entry.id === openerId);
-  const kept = new Set(opener ? [opener] : []);
+  const openerNotice = opener && noticeFor.get(opener);
+  const kept = new Set(
+    [opener, openerNotice, trailing].filter((turn): turn is T => turn !== undefined),
+  );
   const exchanges = new Map<string | SessionMessageEntry, T[]>();
   for (const turn of turns.toReversed()) {
-    if (turn === opener) {
+    if (turn === opener || notices.has(turn)) {
       continue;
     }
     const { message } = turn.entry;
+    const steeringKey = steeredPromptKey(message);
     const inputKey =
       message.role === "assistant"
         ? stoppedPromptKey(message)
-        : asOptionalRecord(message)?.idempotencyKey;
+        : steeringKey && exchanges.has(steeringKey)
+          ? steeringKey
+          : asOptionalRecord(message)?.idempotencyKey;
     const key = typeof inputKey === "string" ? inputKey : turn.entry;
+    const notice = noticeFor.get(turn);
+    const grouped = notice ? [turn, notice] : [turn];
     const exchange = exchanges.get(key);
     if (exchange) {
-      exchange.push(turn);
+      exchange.push(...grouped);
     } else {
-      exchanges.set(key, [turn]);
+      exchanges.set(key, grouped);
     }
   }
+  const counted = (group: Iterable<T>) => [...group].filter((turn) => !notices.has(turn)).length;
+  let keptCount = counted(kept);
   for (const exchange of exchanges.values()) {
-    if (kept.size + exchange.length <= limit) {
+    const size = counted(exchange);
+    if (keptCount + size <= limit) {
+      keptCount += size;
       for (const turn of exchange) {
         kept.add(turn);
       }
@@ -103,49 +166,66 @@ export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }
   return turns.filter((turn) => kept.has(turn));
 }
 
-/** Select unseen entries from the already loaded branch; never read the live parent transcript. */
 export function selectCliResumeEntries(
   entries: SessionEntry[],
   binding: CliSessionBinding | undefined,
+  fork: boolean,
   localSessionId: string | undefined,
   lastOrdinaryReply: number | undefined,
   eligible: ReadonlySet<SessionEntry>,
   isRequesterInput: (entry: SessionMessageEntry) => boolean,
+  modelRow: (entry: SessionEntry) => TranscriptModelRow | undefined,
 ): SessionEntry[] {
-  const start = resolveCliTranscriptResumeStart({
-    entries,
-    binding,
-    localSessionId,
-    lastOrdinaryReply,
-    windowStart: resolveResetWindowStart(entries),
-  });
+  const windowStart = resolveResetWindowStart(entries);
+  const start =
+    fork && !binding
+      ? windowStart
+      : resolveCliTranscriptResumeStart({
+          entries,
+          binding,
+          localSessionId,
+          lastOrdinaryReply,
+          windowStart,
+        });
   if (start === undefined) {
     return [];
   }
-  if (!binding?.forkNextResume) {
+  if (!fork) {
     return entries.slice(start);
   }
 
   const stoppedInputs = new Set<string>();
   const turns: SessionEntry[] = [];
-  // A stopped partial identifies its own prompt, not a queued neighbor.
+  let followingInputSelected = false;
   for (let i = entries.length - 1; i >= start; i--) {
     const entry = entries[i]!;
     if (entry.type !== "message" || !eligible.has(entry)) {
       continue;
     }
     const message = entry.message;
-    if (message.role === "assistant" && !isExcludedFromModelReplay(message)) {
+    const row = modelRow(entry);
+    if (typeof row === "object") {
+      // Quoted scheduler context travels with the selected input it precedes.
+      if (followingInputSelected) {
+        turns.push(entry);
+      }
+      followingInputSelected = false;
+    } else if (message.role === "assistant" && row === "replay") {
+      followingInputSelected = false;
       const key = stoppedPromptKey(message);
       if (key !== undefined) {
         stoppedInputs.add(key);
         turns.push(entry);
       }
     } else if (message.role === "user") {
-      const key = asOptionalRecord(message)?.idempotencyKey;
-      if (isRequesterInput(entry) || (typeof key === "string" && stoppedInputs.has(key))) {
+      const key = steeredPromptKey(message) ?? asOptionalRecord(message)?.idempotencyKey;
+      followingInputSelected =
+        isRequesterInput(entry) || (typeof key === "string" && stoppedInputs.has(key));
+      if (followingInputSelected) {
         turns.push(entry);
       }
+    } else if (message.role === "toolResult") {
+      followingInputSelected = false;
     }
   }
   return turns.toReversed();

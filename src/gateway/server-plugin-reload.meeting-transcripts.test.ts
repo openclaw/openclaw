@@ -94,7 +94,6 @@ type BrowserEffect = {
 };
 type CaptureHold = { label: string; entered: () => void; release: Promise<void> };
 
-/** Fake the capture clock while keeping Node's timer async-context propagation. */
 function useCaptureClock() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const fake = { setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
@@ -106,11 +105,7 @@ function useCaptureClock() {
 }
 
 async function createMeetingReloadFixture() {
-  // Final effect: the Gateway's browser.request method, reached only through the
-  // real in-process dispatch owners.
   const effects: BrowserEffect[] = [];
-  // Dispatch loads modules through real I/O, so waits key off produced events
-  // (browser calls, capture logs, quiesce), never a count of event-loop turns.
   const waiters = new Set<() => void>();
   const notify = () => {
     for (const waiter of waiters) {
@@ -145,7 +140,6 @@ async function createMeetingReloadFixture() {
   context.resolveGatewayContext = resolveGateway;
   const sdkResources = new LegacyPluginSdkResourceHost();
   bindLegacyPluginSdkResourceHost(resolveGateway, sdkResources);
-  // The reload fixture registers later, so its generations drain before this host closes.
   cleanups.push(() => sdkResources.close());
   const debug = vi.fn((_message: string) => notify());
   const generations: Array<{
@@ -154,8 +148,6 @@ async function createMeetingReloadFixture() {
     callBrowser?: MeetingBrowserRequestCaller;
   }> = [];
   const holds: CaptureHold[] = [];
-  // Captures that ran to completion. A tick that fires while the previous capture is
-  // still settling is skipped by design, so tests advance the clock only after this.
   const finished: string[] = [];
   const fixture = await createPluginReloadRecoveryFixture(
     { cleanups, logMocks: log },
@@ -166,8 +158,6 @@ async function createMeetingReloadFixture() {
           return;
         }
         record.origin = "bundled";
-        // Production loaders bind each generation's runtime to its Gateway
-        // (createGatewayPluginRuntimeBindings); the shared reload fixture leaves it unbound.
         const registry = getPluginInstance(record)?.owner?.registry;
         const hostRuntime = registry && getPluginRegistryRuntime(registry);
         assert(hostRuntime);
@@ -192,7 +182,6 @@ async function createMeetingReloadFixture() {
         api.registerService({
           id: "first-transcripts",
           start() {},
-          // Mirrors reconcileTranscriptPolicy(false): stop capture with one final capture.
           stop: async () => {
             await bridge.stop(session, async () => {
               await plugin.callBrowser?.({
@@ -215,8 +204,6 @@ async function createMeetingReloadFixture() {
     assert(instance);
     let live = true;
     let periodic = 0;
-    // Stand-in for the CLI join: an operator request whose plugin handler resolves
-    // the browser caller and starts capture, then responds and disconnects.
     await withPluginRuntimeGatewayRequestScope(
       {
         client: createOperatorClient({ profileName: "meeting-joiner", scopes: ["operator.admin"] }),
@@ -241,7 +228,6 @@ async function createMeetingReloadFixture() {
               if (hold) {
                 hold.entered();
                 await hold.release;
-                // New browser work from a capture admitted before retirement.
                 await callBrowser({
                   method: "POST",
                   path: "/act",
@@ -295,7 +281,6 @@ it("keeps capturing under the plugin after the joining operator disconnects", as
   const meeting = await createMeetingReloadFixture();
   useCaptureClock();
   await meeting.join(1);
-  // Step one tick at a time: a tick still dispatching makes the next one skip.
   for (const tick of [1, 2]) {
     await vi.advanceTimersByTimeAsync(5_000);
     await meeting.finished(1, tick + 1);
@@ -303,7 +288,6 @@ it("keeps capturing under the plugin after the joining operator disconnects", as
 
   expect(meeting.labels()).toEqual(["1:capture 1", "1:capture 2", "1:capture 3"]);
   expect(meeting.effects.every((effect) => effect.owner === "first")).toBe(true);
-  // The immediate capture uses the operator; recurring capture belongs to the plugin.
   expect(meeting.effects.map((effect) => effect.actor)).toEqual([
     expect.objectContaining({ profileId: expect.any(String) }),
     { kind: "system" },
@@ -321,8 +305,6 @@ it("drains an admitted capture through reload, refuses new ticks, and hands the 
   await held.entered;
   expect(meeting.labels()).toEqual(["1:capture 1", "1:capture 2"]);
 
-  // Another admitted call keeps reload in its drain after the capture finishes,
-  // so a later timed tick arrives while the instance refuses new work.
   const otherCall = createDeferredCore();
   const old = meeting.instance();
   const otherWork = old.run(() => otherCall.promise);
@@ -338,13 +320,11 @@ it("drains an admitted capture through reload, refuses new ticks, and hands the 
   await meeting.until(() => !old.acceptingCalls);
   expect(meeting.fixture.registryOwner.registry).toBe(meeting.fixture.previousRegistry);
 
-  // Admitted work may finish, including its new browser call after retirement began.
   held.release();
   await vi.advanceTimersByTimeAsync(0);
   await meeting.finished(1, 2);
   expect(meeting.labels()).toEqual(["1:capture 1", "1:capture 2", "1:capture 2 after hold"]);
 
-  // A tick that would start new capture work is refused before browser.request.
   await vi.advanceTimersByTimeAsync(5_000);
   await meeting.logged("Plugin first was reloaded or disabled");
   expect(meeting.labels()).toHaveLength(3);
@@ -353,7 +333,6 @@ it("drains an admitted capture through reload, refuses new ticks, and hands the 
   await otherWork;
   await vi.advanceTimersByTimeAsync(0);
   await expect(reloading).resolves.toMatchObject({ runtime: { pluginIds: ["first"] } });
-  // The service stop's final capture is admitted cleanup and reaches the browser.
   expect(meeting.labels(1)).toEqual([
     "1:capture 1",
     "1:capture 2",
@@ -362,7 +341,6 @@ it("drains an admitted capture through reload, refuses new ticks, and hands the 
   ]);
   expect(meeting.fixture.registryOwner.registry).not.toBe(meeting.fixture.previousRegistry);
 
-  // The replacement instance owns the meeting; the retired instance cannot reach it.
   await meeting.join(2);
   for (const tick of [1, 2]) {
     await vi.advanceTimersByTimeAsync(5_000);
@@ -397,17 +375,14 @@ it.each([
     await vi.advanceTimersByTimeAsync(5_000);
     await held.entered;
 
-    // Gateway shutdown and reload disposal both retire through PluginInstance.dispose().
     const instance = meeting.instance();
     const disposed = instance.dispose();
     await vi.advanceTimersByTimeAsync(elapsedMs);
     held.release();
     await vi.advanceTimersByTimeAsync(0);
-    // The resumed capture's browser call is refused, and reported, before dispatch.
     await meeting.logged('Plugin "first" runtime is no longer active.');
 
     expect(meeting.labels()).toEqual(["1:capture 1", "1:capture 2"]);
-    // Before the limit, disposal completes once that capture settles; no clock advance.
     const result = await disposed;
     expect(result.errors.some((error) => error instanceof PluginInstanceDrainTimeoutError)).toBe(
       forced,

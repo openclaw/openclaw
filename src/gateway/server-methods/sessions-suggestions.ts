@@ -208,7 +208,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         },
       );
       if (!actorFacts) {
-        while (projection.needsMembershipPreparation()) {
+        if (projection.needsMembershipPreparation()) {
           await projection.prepareMembership();
         }
       }
@@ -405,7 +405,6 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
             const captureResponse: RespondFn = (...args) => {
               response = args;
             };
-            // The approver sends the turn through ordinary chat entry; the author is display credit.
             const chatClient: GatewayClient = {
               ...client,
               internal: {
@@ -477,7 +476,6 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               chatAuthorization?.assertCurrent();
             } catch (error) {
               releaseChatAuthorization?.();
-              // No chat invocation occurred, so the caller can release its exact claim.
               if (error instanceof SessionMutationAuthorizationChangedError) {
                 return { ok: false, error: error.error };
               }
@@ -557,8 +555,6 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           },
         });
         if (!finalizeResult.ok) {
-          // No input custody was transferred for edit/dismiss. Release only this
-          // definite rejection; an unknown worker outcome must retain the claim.
           if (!dispatching && !(await releaseClaim())) {
             return;
           }

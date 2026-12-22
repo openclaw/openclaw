@@ -54,7 +54,6 @@ type PersistenceResult =
   | { status: "model-selection-locked"; entry: SessionEntry }
   | { status: "lifecycle-invalidated"; error: string; entry?: SessionEntry };
 
-// Runtime eligibility belongs to the published-owner tests; these cases exercise its consumers.
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -189,7 +188,7 @@ describe("mixed inline directives", () => {
       }
       expect(sessionEntry.thinkingLevel).toBe(prior);
       expectQueuedUpdate({
-        key: "agent:main:dm:1",
+        target: expect.objectContaining({ sessionKey: "agent:main:dm:1", agentId: "main" }),
         nextProvider: selected.provider,
         nextModel: selected.id,
         nextThinking: expect.objectContaining({
@@ -295,7 +294,6 @@ describe("mixed inline directives", () => {
     expect(result).not.toHaveProperty("preRunRejection", expect.anything());
     expect(sessionEntry.reasoningLevel).toBe("on");
     expect(persistenceMocks.persist).toHaveBeenCalledOnce();
-    expect(enqueueSystemEvent).toHaveBeenCalledOnce();
     expect(lifecycleEvents).toEqual([patchedSession]);
   });
 

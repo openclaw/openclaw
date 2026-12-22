@@ -1,6 +1,6 @@
 /// <reference lib="esnext.array" />
 
-import type { IncomingHttpHeaders } from "node:http";
+import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AssistantMessageEvent } from "openclaw/plugin-sdk/llm";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
@@ -485,6 +485,49 @@ describe("createOllamaStreamFn thinking events", () => {
     );
   });
 
+  it("redacts reflected request headers from streamed Ollama errors", async () => {
+    const bearer = "review.???~~~?";
+    const custom = "custom/+key?value-with-tail";
+    await withNativeServer(
+      (req, res) => {
+        const proxyAuth = req.headers["x-proxy-auth"];
+        if (req.headers.authorization !== `Bearer ${bearer}` || proxyAuth !== custom) {
+          res.writeHead(401).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        const standard = Buffer.from(bearer).toString("base64");
+        const url = Buffer.from(bearer).toString("base64url");
+        const encoded = [standard, standard.slice(0, -1), url, `${url}=`].join(" ");
+        const twice = encodeURIComponent(encodeURIComponent(proxyAuth)).replace("%252F", "%252f");
+        let escaped = "";
+        for (let i = 0; i < bearer.length; i++) {
+          escaped += `\\u${bearer.charCodeAt(i).toString(16).toUpperCase().padStart(4, "0")}`;
+        }
+        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}: ${encoded} (${proxyAuth.slice(0, 18)}...) ${twice} ${escaped}; retry id%252f7 \\u004a`;
+        res.end(`${JSON.stringify({ error, status: 503 })}\n`);
+      },
+      async (streamFn) => {
+        const events = await requestEvents(streamFn, { apiKey: bearer });
+        const error =
+          "stream echoed *** ***: *** *** *** *** (***...) *** ***; retry id%252f7 \\u004a";
+        expect(events).toMatchObject([
+          {
+            type: "error",
+            error: {
+              errorMessage: `503: ${error}`,
+              errorBody: JSON.stringify({ error, status: 503 }),
+            },
+          },
+        ]);
+        const surfaced = JSON.stringify(events);
+        expect(surfaced.includes(bearer)).toBe(false);
+        expect(surfaced.includes(custom)).toBe(false);
+      },
+      { "X-Proxy-Auth": custom },
+    );
+  });
+
   it("rejects incomplete UTF-8 after a real terminal Ollama response", async () => {
     let corrupted = true;
     await withNativeServer(
@@ -504,7 +547,47 @@ describe("createOllamaStreamFn thinking events", () => {
     );
   });
 
-  // Real HTTP idle-deadline integration: fake timers cannot advance native socket delivery.
+  it.each(["caller abort", "dropped socket"] as const)(
+    "preserves streamed text after a real native %s",
+    async (ending) => {
+      const caller = new AbortController();
+      let serverResponse: ServerResponse | undefined;
+      await withNativeServer(
+        (_request, response) => {
+          serverResponse = response;
+          response.writeHead(200, { "content-type": "application/x-ndjson" });
+          response.write(
+            makeNdjsonBody([chunk({ content: "Hello " }), chunk({ content: "world." })]),
+          );
+        },
+        async (streamFn) => {
+          const stream = await streamFn(STREAM_MODEL, realContext, { signal: caller.signal });
+          const events: AssistantMessageEvent[] = [];
+          for await (const event of stream) {
+            events.push(event);
+            if (event.type === "text_delta" && event.delta === "world.") {
+              if (ending === "caller abort") {
+                caller.abort();
+              } else {
+                expectDefined(serverResponse, "Ollama response").destroy();
+              }
+            }
+          }
+
+          expect(await stream.result()).toMatchObject({
+            stopReason: ending === "caller abort" ? "aborted" : "error",
+            content: [{ type: "text", text: "Hello world." }],
+          });
+          expectEventTypes(events, "start text_start text_delta text_delta text_end error");
+          expect(events.at(-2)).toMatchObject({
+            contentIndex: 0,
+            content: "Hello world.",
+          });
+        },
+      );
+    },
+  );
+
   it.each([true, false])(
     "enforces the real native idle deadline with progress=%s",
     async (progress) => {
@@ -528,8 +611,17 @@ describe("createOllamaStreamFn thinking events", () => {
           const events = await requestEvents(streamFn, {
             requestTimeoutMs: progress ? 5_000 : 120,
           } as never);
-          expect(events.some((event) => event.type === "error")).toBe(!progress);
-          expect(events.some((event) => event.type === "done")).toBe(progress);
+          if (progress) {
+            expect(events.at(-1)?.type).toBe("done");
+          } else {
+            expectEventTypes(events, "start text_start text_delta text_end error");
+            expect(events.at(-1)).toMatchObject({
+              error: {
+                stopReason: "error",
+                content: [{ type: "text", text: "partial" }],
+              },
+            });
+          }
         },
       );
     },
@@ -640,6 +732,7 @@ type ThinkValue = string | boolean | undefined;
 describe("native Ollama reasoning", () => {
   it.each([
     ["explicit off", {}, "off", false],
+    ["mapped effort", { thinkingLevelMap: { high: "true" } }, "high", true],
     ["omitted reasoning", {}, undefined, undefined],
     ["configured think", { params: { think: true } }, "off", true],
     ["configured thinking alias", { params: { thinking: "medium" } }, "off", "medium"],
@@ -723,10 +816,30 @@ describe("native Ollama reasoning", () => {
   });
 });
 
+it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", async (baseUrl) => {
+  const model = { ...STREAM_MODEL, headers: { "x-chat-key": "chat-only" } };
+  const options = {
+    apiKey: "chat-only",
+    headers: model.headers,
+    requestEndpoint: { baseUrl, headers: { authorization: "Bearer vision-only" } },
+  };
+  await successfulRequest(
+    model,
+    options,
+    realContext,
+    createOllamaStreamFn(model.baseUrl, model.headers),
+  );
+  const request = fetchWithSsrFGuardMock.mock.calls[0]?.[0];
+  expect(request.url).toBe(baseUrl + "/api/chat");
+  expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer vision-only");
+  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(baseUrl === model.baseUrl);
+});
+
 async function sentThinking(
   overrides: Partial<ProviderRuntimeModel>,
   level?: ThinkLevel,
   providerBaseUrl?: string,
+  reasoning?: ThinkLevel,
 ) {
   const model: ProviderRuntimeModel = {
     ...STREAM_MODEL,
@@ -755,10 +868,27 @@ async function sentThinking(
           }),
           "wrapped stream",
         );
-  const body = await successfulRequest(model, {}, realContext, streamFn);
+  const body = await successfulRequest(model, { reasoning }, realContext, streamFn);
   expect(body.options).not.toHaveProperty("think");
   return { url: fetchWithSsrFGuardMock.mock.calls[0]?.[0].url, think: body.think };
 }
+
+it.each([
+  ["off", "high", true],
+  ["high", "off", false],
+  ["high", undefined, true],
+] as const)(
+  "uses native request reasoning over %s when the call specifies %s",
+  async (level, reasoning, expected) => {
+    const model = {
+      ...local,
+      id: "qwen3:4b",
+      thinkingLevelMap: { off: "false", high: "true" },
+    };
+    const result = await sentThinking(model, level, undefined, reasoning);
+    expect(result.think).toBe(expected);
+  },
+);
 
 describe.each(["runtime", "configured"] as const)("%s maximum thinking", (source) => {
   const cloud = "https://ollama.com";

@@ -43,14 +43,8 @@ export async function cleanupCodexAttempt(
   const incognito = isIncognitoSessionKey(params.sessionKey);
   resourceState.releaseInferenceContext?.();
   resourceState.releaseInferenceContext = undefined;
-  // Exact-thread cron authority exists only while this creator turn owns the
-  // live client/thread. Retained model callbacks must fail after cleanup begins.
   prompt.context.attemptTools.scheduledAppAuthoritySourceRef.current = undefined;
-  // Finalization can throw before freezing. Close cancellation admission before
-  // any teardown await so it cannot replace the cleanup promise being joined.
   freezeRunTerminalOutcome();
-  // Finalization already owns the bounded checkpoint join. Exceptional exits
-  // still fence immediately, without restarting a timed-out settlement's wait.
   if (!state.projectionClosed) {
     activeTurn.activeProjector.prepareTerminalToolResultCheckpoint(
       prompt.context.attemptTools.toolBridge.telemetry,
@@ -63,8 +57,6 @@ export async function cleanupCodexAttempt(
   const checkpointCleanup = projectionClose
     ? runCleanupStep("codex-transcript-checkpoint", () => projectionClose)
     : undefined;
-  // Join late cancellation before releasing the subscription, but do not let a
-  // failed terminal RPC skip resource cleanup. Surface that failure below.
   if (params.oneShotCliRun) {
     await runCleanupStep("codex-abort-cleanup", () => state.abortCleanup);
   } else {
@@ -113,13 +105,7 @@ export async function cleanupCodexAttempt(
       !runAbortController.signal.aborted &&
       terminalState.settledTurnStatus === "completed";
     const retainLiveIncognitoThread =
-      !pluginRuntimeRefreshing &&
-      (terminalState.settledTurnStatus === "completed" ||
-        (state.permissionChangeRestart === "confirmed" && !params.abortSignal?.aborted)) &&
-      incognito;
-    // Incognito retains its creation policy without idle eviction.
-    // Ordinary failed turns keep loaded configuration too: native unsubscribe delays unload.
-    // Retain that configuration owner so later input can reuse the same thread.
+      !pluginRuntimeRefreshing && terminalState.settledTurnStatus === "completed" && incognito;
     retainedOrdinaryThread =
       !pluginRuntimeRefreshing &&
       ((retainLiveIncognitoThread &&
@@ -130,13 +116,10 @@ export async function cleanupCodexAttempt(
           resourceState.thread.liveThreadConfigFingerprint !== undefined &&
           !resourceState.thread.ringZeroConfigFingerprint)) &&
       (await retainThreadSubscription(state.nativeCancellationConfirmed && !incognito));
-    // Nonordinary incognito lifetimes retain their previous live-only ownership.
     const retainLiveThread =
       retainedOrdinaryThread ||
       (retainLiveIncognitoThread && resourceState.thread.liveThreadEphemeralPolicy === undefined);
     if (pluginRuntimeRefreshing) {
-      // Keep the exact binding authoritative until unsubscribe succeeds; a failed
-      // stop or a replacement owner must never become a fresh-thread handoff.
       await withExclusiveCodexAppServerThread({
         bindingStore,
         identity: bindingIdentity,
@@ -163,13 +146,10 @@ export async function cleanupCodexAttempt(
           ),
       });
     } else {
-      // Codex keeps approvals in its native session; independent conversations
-      // must retain their own subscriptions instead of evicting one another.
       const bindingReleased =
         incognito && !retainLiveThread
           ? await resources.clearThreadBinding(resourceState.thread)
           : true;
-      // Clear first: a newer binding owner keeps its live subscription.
       if (
         !retainLiveThread &&
         bindingReleased &&
@@ -186,9 +166,6 @@ export async function cleanupCodexAttempt(
       resourceState.thread.liveThreadOwnership ||
       (refreshStopCompleted && retainedOrdinaryThread === undefined)
     ) {
-      // Failed retention still owes the fresh subscription; warm claims also need
-      // settlement after later failures. A failed refresh stop must not start a
-      // fresh unsubscribe: it has not confirmed the old thread is ready for handoff.
       await runCleanupStep("codex-unsettled-subscription", async () => {
         await releaseThreadSubscription();
       });
@@ -212,6 +189,7 @@ export async function cleanupCodexAttempt(
       "codex-shared-client-release",
       releaseSharedClientLeaseAndRetireOneShotClient,
     );
+    prompt.context.historyState.messages = [];
     const nativeHookRelay = resourceState.nativeHookRelay;
     resourceState.nativeHookRelay = undefined;
     await runCleanupStep("codex-native-hook-relay-release", async () => {
@@ -219,7 +197,6 @@ export async function cleanupCodexAttempt(
         return;
       }
       if (state.shouldDelayNativeHookRelayUnregister && !params.oneShotCliRun) {
-        // Native hook subprocesses can finish shortly after turn completion.
         scheduleCodexNativeHookRelayUnregister({
           relay: nativeHookRelay,
           hookTimeoutSec: options.nativeHookRelay?.hookTimeoutSec,

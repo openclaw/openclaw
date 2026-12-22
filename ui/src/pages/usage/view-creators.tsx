@@ -21,7 +21,6 @@ type UsageCreatorsProps = {
   onSelect: (key: string | null) => void;
 };
 
-/** Legacy channel identities carry only a raw sender id; the creator key names the channel. */
 function channelCreatorLabel(key: string, id: string): string | undefined {
   let parts: unknown;
   try {
@@ -61,7 +60,6 @@ function creatorLabel({ key, actor }: SessionUsageCreator): string {
     : name;
 }
 
-/** Whether a creator is the signed-in viewer, by profile identity or human actor id. */
 function isViewerCreator(creator: SessionUsageCreator, viewerId: string | null | undefined) {
   if (!viewerId || !creator.actor) {
     return false;
@@ -72,7 +70,6 @@ function isViewerCreator(creator: SessionUsageCreator, viewerId: string | null |
     : creator.actor.type === "human" && creator.actor.id === viewerId;
 }
 
-/** Identity rows for the "Started by" picker: the viewer reads "You", with session counts. */
 export function usageCreatorOptions(
   creators: readonly SessionUsageCreator[],
   selectedKey: string | null,
@@ -91,7 +88,6 @@ export function usageCreatorOptions(
       ) : undefined,
     };
   });
-  // Keep the active filter explicit when this range has no creator metadata.
   if (selectedKey !== null && !entries.some((option) => option.value === selectedKey)) {
     entries.push({ value: selectedKey, label: t("usage.creators.selected") });
   }
@@ -141,7 +137,6 @@ export function UsageCreators(props: UsageCreatorsProps) {
     mode === "tokens" ? group.totals.totalTokens : group.totals.totalCost;
   const groups = createMemo(() => {
     const mode = props.mode;
-    // Sessions without a recorded creator sort last: they are a gap in the data, not a person.
     return props.groups.toSorted(
       (a, b) =>
         Number(!a.actor) - Number(!b.actor) ||
@@ -211,8 +206,6 @@ export function UsageCreators(props: UsageCreatorsProps) {
     </table>
   );
 
-  // One identity, recorded or not, would only repeat the header totals. A selected
-  // row stays, so choosing an identity here does not remove the way back.
   return (
     <Show when={groups().length > 1 || props.selectedKey !== null}>
       <SettingsSection

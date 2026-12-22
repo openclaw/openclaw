@@ -81,7 +81,6 @@ describe("registered correlated completion recovery custody", () => {
           deadlineAt: now + 60_000,
         },
       });
-      // This is an existing producer's durable receipt, not a new creation path.
       const { id: queueId } = await enqueueClaimedSessionDelivery(
         {
           kind: "agentTurn",
@@ -192,7 +191,6 @@ describe("registered correlated completion recovery custody", () => {
               successor = subagentRuns.get(child.runId);
               return;
             }
-            // Replace the source after the commit, before the callback releases custody.
             vi.stubEnv("OPENCLAW_STATE_DIR", replacementRoot);
           },
         );
@@ -240,7 +238,6 @@ describe("registered correlated completion recovery custody", () => {
             "CREATE TRIGGER reject_settlement_rewrite BEFORE UPDATE ON subagent_runs BEGIN SELECT RAISE(ABORT, 'must reconcile committed delivery without rewriting'); END",
           );
           vi.unstubAllEnvs();
-          // Reconstitute the live owner through canonical restoration, without a receipt closure.
           expect(await restore()).toBe(1);
           await replaySettlement();
           expect(readChild()).toEqual(committed);

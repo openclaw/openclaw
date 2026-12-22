@@ -2,6 +2,31 @@ import Foundation
 import Observation
 import OpenClawKit
 
+enum NativeToolSettingsKind {
+    case skills
+    case plugins
+
+    var title: String {
+        self == .skills ? String(localized: "Skills") : String(localized: "Plugins")
+    }
+
+    var detailTitle: String {
+        self == .skills ? String(localized: "Skill") : String(localized: "Plugin")
+    }
+
+    var searchPrompt: String {
+        self == .skills ? String(localized: "Search skills") : String(localized: "Search plugins")
+    }
+
+    var readMethod: String {
+        self == .skills ? "skills.status" : "plugins.list"
+    }
+
+    var updateMethod: String {
+        self == .skills ? "skills.update" : "plugins.setEnabled"
+    }
+}
+
 /// One word for where a plugin or skill stands, with the tone its list row draws it in.
 struct NativeToolStatus: Equatable {
     enum Tone: Equatable {
@@ -37,10 +62,56 @@ struct NativeToolStatus: Equatable {
         if skill.disabled {
             return NativeToolStatus(tone: .off, label: String(localized: "Disabled"))
         }
-        if NativeToolSettingsScreen.unavailableReason(skill) != nil {
+        if self.unavailableReason(skill) != nil {
             return NativeToolStatus(tone: .warning, label: String(localized: "Unavailable"))
         }
         return NativeToolStatus(tone: .ready, label: String(localized: "Available"))
+    }
+
+    nonisolated static func unavailableReason(_ skill: SkillStatus) -> String? {
+        if skill.blockedByAllowlist == true {
+            return String(localized: "Blocked by the skill allowlist.")
+        }
+        if skill.blockedByAgentFilter == true {
+            return String(localized: "Not included in this agent’s skills.")
+        }
+        let missing = skill.missing
+        if !missing.os.isEmpty {
+            return String(localized: "Requires operating system: ") + missing.os.joined(separator: ", ")
+        }
+        if skill.platformIncompatible == true {
+            return String(localized: "Not supported on this server’s operating system.")
+        }
+        if !missing.bins.isEmpty {
+            return String(localized: "Missing programs: ") + missing.bins.joined(separator: ", ")
+        }
+        if !missing.anyBins.isEmpty {
+            return String(localized: "Install one of these programs: ") + missing.anyBins.joined(separator: ", ")
+        }
+        if !missing.env.isEmpty {
+            return String(localized: "Missing environment variables: ") + missing.env.joined(separator: ", ")
+        }
+        if !missing.config.isEmpty {
+            return String(localized: "Needs configuration: ") + missing.config.joined(separator: ", ")
+        }
+        return skill.eligible || skill.disabled ? nil : String(localized: "Unavailable")
+    }
+}
+
+struct NativeToolSearch {
+    private let query: String
+
+    init(query: String) {
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isEmpty: Bool {
+        self.query.isEmpty
+    }
+
+    func filter<Item>(_ items: [Item], name: (Item) -> String) -> [Item] {
+        guard !self.isEmpty else { return items }
+        return items.filter { name($0).localizedStandardContains(self.query) }
     }
 }
 
@@ -102,11 +173,19 @@ final class NativeToolSettingsInventory {
     var pendingID: String?
     var failure: String?
     var notice: String?
+    var isOffline = false
 }
 
 struct NativeInstalledPluginsReport: Decodable {
     let plugins: [NativeInstalledPlugin]
     let mutationAllowed: Bool
+
+    func mcpPluginID(for server: String) -> String? {
+        let owners = self.plugins.filter { plugin in
+            plugin.installed && plugin.enabled && plugin.mcpAuth?.contains { $0.serverName == server } == true
+        }
+        return owners.count == 1 ? owners.first?.id : nil
+    }
 }
 
 struct NativePluginUpdateResult: Decodable {
@@ -133,6 +212,11 @@ struct NativeInstalledPlugin: Decodable, Identifiable {
     let category: String?
     let packageName: String?
     let catalogId: String?
+    struct MCPAuth: Decodable {
+        let serverName: String
+    }
+
+    let mcpAuth: [MCPAuth]?
 
     /// Bundled plugins ship with OpenClaw itself.
     var sourceLabel: String {

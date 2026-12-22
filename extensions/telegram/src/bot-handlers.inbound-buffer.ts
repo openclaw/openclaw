@@ -20,6 +20,7 @@ import {
 import type {
   TelegramMediaRuntime,
   TelegramMessagePipeline,
+  TelegramBufferedCommandContext,
 } from "./bot-handlers.message-pipeline.js";
 import type {
   RegisterTelegramHandlerParams,
@@ -43,9 +44,6 @@ import type { TelegramContext } from "./bot/types.js";
 
 type TelegramDebounceLane = "default" | "forward";
 
-// One multi-message forward reaches the bot as one update per message, often in later
-// getUpdates responses: live Test Server bursts (2026-10-01) arrived 208-790 ms apart while
-// the Gateway re-polled within 40 ms, so the quiet window must outlast one late delivery.
 const FORWARD_BURST_QUIET_MS = 1_000;
 
 export type TelegramInboundMediaHydration =
@@ -53,10 +51,10 @@ export type TelegramInboundMediaHydration =
   | { kind: "retry"; error: unknown };
 
 export type TelegramDebounceEntry = {
+  commandContext: TelegramBufferedCommandContext;
   ctx: TelegramContext;
   msg: Message;
   allMedia: TelegramMediaRef[];
-  /** Deferred attachment download for a buffered forward; replaces `allMedia` at flush. */
   hydrateMedia?: (mediaRuntime: TelegramMediaRuntime) => Promise<TelegramInboundMediaHydration>;
   storeAllowFrom: string[];
   receivedAtMs: number;
@@ -69,7 +67,6 @@ export type TelegramDebounceEntry = {
   dispatchDedupeClaims: ChannelReplayClaimHandle[];
   spooledReplayParticipant?: TelegramSpooledReplayDeferredParticipant;
   channelIngressResolvers: readonly TelegramChannelIngressResolver[];
-  /** Batched messages this Stop dropped before dispatch (`CommandCancelledQueuedCount`). */
   cancelledQueuedCount?: number;
 };
 
@@ -90,6 +87,7 @@ export function createTelegramInboundBuffers({
     releaseDispatchDedupeClaims,
     settleSpooledReplayParticipants,
     processMessageWithReplyChain,
+    refreshBufferedMessages,
     resolveMediaRuntime,
   } = message;
   const readConfig = createRuntimeConfigReader(cfg);
@@ -114,13 +112,16 @@ export function createTelegramInboundBuffers({
       return FORWARD_BURST_QUIET_MS;
     }
     const debounceMs = resolveDebounceMs();
-    // Explicit zero disables ordinary bursts, not automatic long-paste assembly.
     return isNearLimit(entry) || (debounceMs === 0 && pending?.some(isNearLimit))
       ? Math.max(debounceMs, fragmentGapMs)
       : debounceMs;
   };
   const shouldDebounceTelegramEntry = (entry: TelegramDebounceEntry): boolean => {
     const textParts = getTelegramTextParts(entry.msg);
+    if (entry.debounceLane === "forward") {
+      // Forwarded text is content, so a forwarded command stays in its burst.
+      return Boolean(textParts.text.trim()) || resolveTelegramPrimaryMedia(entry.msg) !== undefined;
+    }
     if (textParts.entities.some((entity) => entity.type === "bot_command" && entity.offset === 0)) {
       return false;
     }
@@ -129,20 +130,14 @@ export function createTelegramInboundBuffers({
       cfg: readConfig(),
       commandOptions: { botUsername: entry.botUsername },
     });
-    if (entry.debounceLane === "forward") {
-      return hasDebounceableText || resolveTelegramPrimaryMedia(entry.msg) !== undefined;
-    }
     return typeof entry.msg.text === "string" && hasDebounceableText && entry.allMedia.length === 0;
   };
   const resolveTelegramDebounceLane = (msg: Message): TelegramDebounceLane =>
     msg.forward_origin ? "forward" : "default";
-  // Buffered forwards download after their quiet window, like album members, so a slow
-  // attachment cannot split the burst. A retryable member failure retries the whole batch.
   const hydrateBufferedMedia = async (
     entries: readonly TelegramDebounceEntry[],
     participants: readonly TelegramSpooledReplayDeferredParticipant[],
   ): Promise<TelegramDebounceEntry[]> => {
-    // One budget for the whole burst, like an album.
     const mediaRuntime = resolveMediaRuntime(
       ...participants.map((participant) => participant.abortSignal),
     );
@@ -150,17 +145,12 @@ export function createTelegramInboundBuffers({
     for (const entry of entries) {
       const media = await entry.hydrateMedia?.(mediaRuntime);
       if (media?.kind === "retry") {
-        releaseDispatchDedupeClaims(
-          mergeDispatchDedupeClaims(...entries.map((item) => item.dispatchDedupeClaims)),
-          media.error,
-        );
         throw media.error;
       }
       hydrated.push(media ? { ...entry, allMedia: media.allMedia } : entry);
     }
     return hydrated;
   };
-  // Items the debouncer handed to onCancel during the current cancelPending call.
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
@@ -197,32 +187,38 @@ export function createTelegramInboundBuffers({
           pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
             getTelegramTextParts(entry.msg).text.length <=
             50_000)),
-    // Spooled processing returns at durable turn adoption. A deferred turn already holds
-    // its FIFO slot in the session lane, so it releases this sender's key: queued batches
-    // and immediate items have no claim heartbeat while they wait here.
     onFlush: (bufferedEntries, createFlush) =>
       createFlush({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
-            const entries = await hydrateBufferedMedia(bufferedEntries, participants);
+            const assembleText = (messages: readonly Message[]) =>
+              joinTelegramTextParts(
+                messages,
+                bufferedEntries.at(-1)?.debounceLane === "forward"
+                  ? "\n"
+                  : (previous) => {
+                      const previousEntry = bufferedEntries.find(
+                        (entry) => entry.msg.message_id === previous.message_id,
+                      );
+                      return previousEntry && isNearLimit(previousEntry) ? "" : "\n";
+                    },
+              );
+            const refreshed = await refreshBufferedMessages(
+              bufferedEntries,
+              bufferedEntries[0]?.commandContext,
+              assembleText,
+            );
+            const entries = await hydrateBufferedMedia(refreshed, participants);
             const first = entries[0];
             const last = entries.at(-1);
             if (!first || !last) {
               return;
             }
             const batched = entries.length > 1;
-            // A channel post, callback, or combined turn is not a single authored request.
             const original = batched ? undefined : first.ctx.update?.message;
             const messages = entries.map((entry) => entry.msg);
-            const textParts = batched
-              ? joinTelegramTextParts(
-                  messages,
-                  last.debounceLane === "forward"
-                    ? "\n"
-                    : (previous) => ((previous.text?.length ?? 0) >= 4000 ? "" : "\n"),
-                )
-              : undefined;
+            const textParts = batched ? assembleText(messages) : undefined;
             const allMedia = batched ? entries.flatMap((entry) => entry.allMedia) : first.allMedia;
             const dispatchDedupeClaims = batched
               ? mergeDispatchDedupeClaims(...entries.map((entry) => entry.dispatchDedupeClaims))
@@ -266,6 +262,7 @@ export function createTelegramInboundBuffers({
                         : {}),
                       ambientTranscriptBody: formatTelegramAmbientTranscriptBody(messages),
                       bufferedMessages: messages,
+                      preparedCommandSource: textParts?.commandSource,
                     }
                   : {}),
                 receivedAtMs: first.receivedAtMs,
@@ -282,7 +279,6 @@ export function createTelegramInboundBuffers({
                 ),
                 ...(participants.length > 0 ? { spooledReplay: true } : {}),
                 channelIngressResolvers: entries.flatMap((entry) => entry.channelIngressResolvers),
-                // A Stop bypasses batching, so it is always the only entry.
                 ...(!batched && first.cancelledQueuedCount
                   ? { cancelledQueuedCount: first.cancelledQueuedCount }
                   : {}),
@@ -301,6 +297,10 @@ export function createTelegramInboundBuffers({
         },
       }),
     onError: (error, items) => {
+      releaseDispatchDedupeClaims(
+        mergeDispatchDedupeClaims(...items.map((item) => item.dispatchDedupeClaims)),
+        error,
+      );
       const participants = spooledReplayParticipants(items);
       settleSpooledReplayParticipants(participants, { kind: "failed-retryable", error });
       runtime.error?.(danger(`telegram debounce flush failed: ${String(error)}`));
@@ -330,13 +330,11 @@ export function createTelegramInboundBuffers({
     },
   });
 
-  /** Drops the sender's batched messages in this conversation and returns how many it dropped. */
   const cancelPending = ({ chatId, threadSpec, senderId }: TelegramPendingInboundTarget) => {
     if (!senderId) {
       return 0;
     }
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
-    // cancelKey reports its dropped items to onCancel synchronously.
     cancelledCount = 0;
     inboundDebouncer.cancelKey(
       buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId }),

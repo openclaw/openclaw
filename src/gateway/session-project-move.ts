@@ -1,4 +1,5 @@
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import type { WorktreeCapacityRefusal } from "../agents/worktrees/errors.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions/session-entry-current-check.js";
@@ -13,40 +14,49 @@ import {
   runSessionMutation,
 } from "../sessions/session-controller.lifecycle.js";
 import type { SkillSnapshot } from "../skills/types.js";
-import { resolveRequesterProject } from "./project-access.js";
+import { resolveRequesterProject, type ProjectRequester } from "./project-access.js";
 import { emitSessionsChanged } from "./server-methods/session-change-event.js";
 import { assertRequiredWorkerSessionCreateCurrent } from "./server-methods/session-create-required-worker.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { prepareSessionFileWorkspace } from "./session-file-workspace.js";
 import { commitPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
-import {
-  canChooseSessionProject,
-  describeSessionProjectSandboxBlocker,
-  projectRequester,
-  type SessionProjectRequester,
-} from "./session-project-move-policy.js";
+import { describeSessionProjectSandboxBlocker } from "./session-project-move-policy.js";
 import { resolveSessionProjectRootForRecord } from "./session-project-source.js";
 import { resolveExplicitSessionName } from "./session-title-state.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
-import { describeSessionWorkspaceBlocker } from "./session-work-blocker.js";
+import {
+  findSessionWorkspaceBlocker,
+  type SessionWorkspaceBlocker,
+} from "./session-work-blocker.js";
 import {
   applyUnsavedWork,
+  CarryWorkRefusedError,
   deleteCarryRef,
   importCarriedWork,
   type CarrySource,
 } from "./session-workspace-carry.js";
-import {
-  canRunSessionWorktreeSetup,
-  prepareSessionWorktree,
-} from "./session-worktree-preparation.js";
+import { prepareSessionWorktree } from "./session-worktree-preparation.js";
 
 const log = createSubsystemLogger("gateway/project-move");
 
-/** Prepare the checkout under the mover's authority, then publish the project and file roots together. */
+// An explicit refusal before the workspace commit. An unexpected error can lose
+// the result after committing, so it does not establish that nothing moved.
+export class ProjectMoveDeclinedError extends Error {
+  constructor(
+    message: string,
+    readonly reason?:
+      | "project-unavailable"
+      | CarryWorkRefusedError["reason"]
+      | SessionWorkspaceBlocker["kind"]
+      | WorktreeCapacityRefusal,
+  ) {
+    super(message);
+  }
+}
+
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
-  /** Where the conversation's files live; the checkout's Git commands run there. */
   carrySource:
     | CarrySource
     | ((scope: {
@@ -54,9 +64,8 @@ export async function moveSessionIntoProject(params: {
         skillsSnapshot?: SkillSnapshot;
       }) => Promise<Disposable & { source: CarrySource }>);
   projectId: string;
-  /** Folder in the conversation's workspace whose commit and unsaved files come along. */
   checkout?: string;
-  requester: SessionProjectRequester;
+  requester: ProjectRequester;
   assertCurrent: () => void;
   signal?: AbortSignal;
 }) {
@@ -70,7 +79,7 @@ export async function moveSessionIntoProject(params: {
   });
   const entry = loaded.entry;
   if (!entry) {
-    throw new Error("This conversation could not be found; nothing was moved.");
+    throw new ProjectMoveDeclinedError("This conversation could not be found; nothing was moved.");
   }
   const target = {
     agentId: loaded.agentId,
@@ -80,25 +89,19 @@ export async function moveSessionIntoProject(params: {
   const workspaceDir = resolveAgentWorkspaceDir(cfg, target.agentId);
   const assertUnbound = (current: InternalSessionEntry | undefined) => {
     if (!current || !isUnboundProjectSession(current, target.agentId, workspaceDir)) {
-      throw new Error(
+      throw new ProjectMoveDeclinedError(
         "This conversation already has a project or workspace, and a conversation moves into a project only once. Start a new session in the project instead (sessions_spawn with visible=true and projectId); nothing was moved.",
       );
     }
   };
   assertUnbound(entry);
-  const access = projectRequester(requester);
-  if (!canChooseSessionProject(cfg, loaded.canonicalKey, entry, requester)) {
-    throw new Error(
-      "Only the person who started this conversation, or someone with full operator write permission, can move it into a project.",
-    );
-  }
   const sandboxBlocker = describeSessionProjectSandboxBlocker(cfg, target, entry);
   if (sandboxBlocker) {
-    throw new Error(sandboxBlocker);
+    throw new ProjectMoveDeclinedError(sandboxBlocker);
   }
   const requiredProfile = cfg.cloudWorkers?.requiredProfile;
   const projectSelection = { projectId: params.projectId, worktree: true };
-  const runSetupScript = canRunSessionWorktreeSetup(requiredProfile, requester?.scopes);
+  let bindingStarted = false;
   const assertCurrent = () => {
     signal?.throwIfAborted();
     params.assertCurrent();
@@ -107,14 +110,19 @@ export async function moveSessionIntoProject(params: {
       requiredProfile,
       projectSelection,
     );
-    const blocker = describeSessionWorkspaceBlocker({
+    const blocker = findSessionWorkspaceBlocker({
       context,
       target,
       sessionId: entry.sessionId,
     });
     if (blocker) {
-      throw new Error(
-        `This conversation still has background work, a child or a terminal: ${blocker}. Finish that work, then move again; nothing was stopped or moved.`,
+      const message = `This conversation still has background work, a child or a terminal: ${blocker.detail}.`;
+      if (bindingStarted) {
+        throw new Error(message);
+      }
+      throw new ProjectMoveDeclinedError(
+        `${message} Finish that work, then move again; nothing was stopped or moved.`,
+        blocker.kind,
       );
     }
   };
@@ -134,22 +142,25 @@ export async function moveSessionIntoProject(params: {
       const selected = await captureSessionEntryCurrentCheckAsyncInternal({
         ...target,
         expected: { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
-        // Workspace eligibility needs the full row.
         fields: [],
         errorMessage: "The conversation changed while preparing its checkout; retry the move.",
       });
       resources.defer(selected.release);
       assertCurrent();
       assertUnbound(selected.entry);
-      const project = await resolveRequesterProject(cfg, params.projectId, access, { fresh: true });
+      const project = await resolveRequesterProject(cfg, params.projectId, requester, {
+        fresh: true,
+      });
       if (!project || project.source === "workspace") {
-        throw new Error(`Project ${params.projectId} is not available to you; nothing was moved.`);
+        throw new ProjectMoveDeclinedError(
+          `Project ${params.projectId} is not available to you; nothing was moved.`,
+          "project-unavailable",
+        );
       }
       const projectRoot = await resolveSessionProjectRootForRecord(project, true);
       if (!projectRoot.ok) {
-        throw new Error(projectRoot.error.message);
+        throw new ProjectMoveDeclinedError(projectRoot.error.message, "project-unavailable");
       }
-      // Earlier messages keep opening the files they named in the original workspace.
       const oldFiles = await prepareSessionFileWorkspace(
         cfg,
         target.agentId,
@@ -163,7 +174,9 @@ export async function moveSessionIntoProject(params: {
       );
       const fileRoot = oldFiles.root;
       if (!fileRoot || !watermark) {
-        throw new Error("The conversation's earlier files are unavailable; retry the move.");
+        throw new ProjectMoveDeclinedError(
+          "The conversation's earlier files are unavailable; retry the move.",
+        );
       }
       assertCurrent();
       const source = params.carrySource;
@@ -180,6 +193,11 @@ export async function moveSessionIntoProject(params: {
             refName: `refs/openclaw/carry/${entry.sessionId}`,
             signal,
             assertCurrent,
+          }).catch((error: unknown) => {
+            if (error instanceof CarryWorkRefusedError) {
+              throw new ProjectMoveDeclinedError(error.message, error.reason);
+            }
+            throw error;
           })
         : undefined;
       try {
@@ -196,7 +214,7 @@ export async function moveSessionIntoProject(params: {
           acceptedSource: { kind: "project", id: project.id },
           checkoutCommit: carried?.commit,
           label: resolveExplicitSessionName(entry),
-          runSetupScript,
+          runSetupScript: false,
           signal,
           commitGuard: assertCurrent,
           prepareCheckout: carried
@@ -204,13 +222,16 @@ export async function moveSessionIntoProject(params: {
             : undefined,
         });
         if (!prepared.ok) {
-          throw new Error(prepared.error.message);
+          throw new ProjectMoveDeclinedError(prepared.error.message, prepared.capacityRefusal);
         }
         const worktree = prepared.value.worktree;
         if (!worktree) {
           await prepared.value.rollback?.();
-          throw new Error("The project checkout was not allocated.");
+          throw new ProjectMoveDeclinedError("The project checkout was not allocated.");
         }
+        // The same guard can run through the binding and its source callbacks.
+        // Once binding starts, a thrown error alone no longer proves that no move occurred.
+        bindingStarted = true;
         await commitPreparedSessionWorkspace({
           prepared: prepared.value,
           projectId: project.id,
@@ -247,7 +268,6 @@ export async function moveSessionIntoProject(params: {
       }
     },
   });
-  // The move already committed; a missing divider in the chat is the accepted cost of a failed note.
   try {
     const chat = { ...target, sessionId: entry.sessionId };
     const noted = await runWithoutOwnedSessionTranscriptWrites(() =>

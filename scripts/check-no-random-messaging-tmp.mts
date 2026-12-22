@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Blocks host-random tmpdir usage in messaging/channel runtime sources.
 import * as ts from "typescript/ast";
 import { runCallsiteGuard } from "./lib/callsite-guard.mts";
 import { classifyBundledExtensionSourcePath } from "./lib/extension-source-classifier.mts";
@@ -78,6 +77,7 @@ export async function main() {
     sourceRoots: messagingTmpdirGuardSourceRoots,
     skipRelativePath: (relPath) =>
       relPath.startsWith("extensions/") && classifyBundledExtensionSourcePath(relPath).isTestLike,
+    shouldParseSource: (content) => content.includes("tmpdir") || content.includes("\\"),
     findCallLines: findMessagingTmpdirCallLines,
     header: "Found os.tmpdir()/tmpdir() usage in messaging/channel runtime sources:",
     footer:

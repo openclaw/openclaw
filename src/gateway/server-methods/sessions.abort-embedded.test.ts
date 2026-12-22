@@ -1,15 +1,14 @@
-/** Exact recovered-parent Stop owns its descendants, not other turns or queues. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { releaseSwarmRun, isSwarmRunActive } from "../../agents/subagents/swarm/swarm-scheduler.js";
@@ -27,7 +26,6 @@ import {
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import * as stopController from "../../sessions/session-controller.stop.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -201,7 +199,7 @@ it.for(["controller", "reply-only"] as const)(
           resetTriggered: false,
           target: parentTarget(),
         });
-    const aborted = createDeferredCore();
+    const aborted = createTestCheckpoint();
     operation.abortSignal.addEventListener("abort", () => aborted.resolve(), { once: true });
     let drain: SessionLifecycleDrain | undefined;
     const pending = drainParent("delete", context).then((result) => {
@@ -210,10 +208,7 @@ it.for(["controller", "reply-only"] as const)(
     });
     const settled = Promise.allSettled([pending]);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(aborted.promise, pending, "Delete skipped the reply owner"),
-        signal,
-      );
+      await aborted.waitBefore(pending, "Delete skipped the reply owner", signal);
       expect(operation.result).toEqual({ kind: "aborted", code: "aborted_by_user" });
       expect(drain).toBeUndefined();
       if (registration) {
@@ -542,7 +537,7 @@ it.each([false, true])(
     );
     const respond = vi.fn();
     try {
-      await requestStop("sessions.abort", client, context, respond);
+      await requestStop("sessions.abort", client, context, respond, { clearQueued: true });
       await successorRegistration;
       expect(queued.input.abortSignal.aborted).toBe(true);
       expect(abort).not.toHaveBeenCalled();
@@ -802,8 +797,6 @@ it.each([true, false])(
   },
 );
 
-// A run that holds the chat without an RPC chat source (restart resume, cron session target,
-// goal continuation) runs its tools inside an exec request turn, as a real run does.
 const insideRun = (runId: string, run: () => Promise<unknown>) =>
   withExecRequestTurn({ identity: { runId, ...parentIdentity } }, run);
 const adminClient = () => sharingPolicyClient({ scopes: ["operator.admin"] });

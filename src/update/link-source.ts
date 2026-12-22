@@ -1,4 +1,3 @@
-// Both frozen launcher formats use these same junction switch and interruption semantics.
 export const LINK_SOURCE = String.raw`
 function switchLink(target) {
   const temporary = path.join(prefix, ".openclaw.release-link-" + process.pid + "-" + Date.now());

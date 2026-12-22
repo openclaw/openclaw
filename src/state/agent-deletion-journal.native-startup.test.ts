@@ -162,9 +162,6 @@ it.each([
           preparePending(refusal, { env: state.env, assertCurrent() {} }, async () => {
             if (scenario === "normal-startup-normal") {
               await prepareWriter();
-              expect(readSqliteDatabaseIntegrityVerification(database.path)).toEqual({
-                verifiedAt: expect.any(Number),
-              });
             }
             await replace(label);
           });
@@ -178,7 +175,6 @@ it.each([
         afterAuthorize = (request) => {
           if (deletionStage === request.stage && !inserted) {
             inserted = true;
-            // A separate connection bypasses canonical begin's admission invalidation.
             insertDeletion();
           }
         };

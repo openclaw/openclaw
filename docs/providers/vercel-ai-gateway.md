@@ -18,14 +18,6 @@ access hundreds of models through a single endpoint.
 | Base URL      | `https://ai-gateway.vercel.sh`         |
 | Model catalog | Auto-discovered via `/v1/models`       |
 
-<Tip>
-OpenClaw auto-discovers the Gateway `/v1/models` catalog with your API key, so both the
-`/models vercel-ai-gateway` chat command and
-`openclaw models list --provider vercel-ai-gateway` include current model
-refs such as `vercel-ai-gateway/openai/gpt-5.5` and
-`vercel-ai-gateway/moonshotai/kimi-k2.6`.
-</Tip>
-
 ## Getting started
 
 <Steps>
@@ -77,48 +69,33 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 ## Token Pass
 
-[Vercel Token Pass](https://vercel.com/docs/ai-gateway/token-pass) uses a
-Token Pass API key in place of a regular AI Gateway API key. Set it up with
-the same auth choice. Vercel lists only Token Pass models for that key, so
-`openclaw models list --provider vercel-ai-gateway` shows exactly the models
-the key can use. Onboarding picks the default from those models.
+To use a [Vercel Token Pass](https://vercel.com/docs/ai-gateway/token-pass) key,
+enter it with the same auth choice. The model list then shows only the models
+that key can use.
 
 ## Model ID shorthand
 
-OpenClaw normalizes Claude shorthand model refs at runtime:
+You can omit the `anthropic/` prefix for Claude models:
 
-| Shorthand input                     | Normalized model ref                          |
+| Shorthand                           | Full model ref                                |
 | ----------------------------------- | --------------------------------------------- |
 | `vercel-ai-gateway/claude-opus-4.6` | `vercel-ai-gateway/anthropic/claude-opus-4.6` |
 | `vercel-ai-gateway/opus-4.6`        | `vercel-ai-gateway/anthropic/claude-opus-4-6` |
-
-<Tip>
-Use either form in your configuration; OpenClaw resolves the full
-`anthropic/...` ref automatically.
-</Tip>
 
 ## Advanced configuration
 
 <AccordionGroup>
   <Accordion title="Environment variable for daemon processes">
-    If the OpenClaw Gateway runs as a daemon (launchd/systemd), make sure
-    `AI_GATEWAY_API_KEY` is available to that process.
-
-    <Warning>
-    A key exported only in an interactive shell will not be visible to a
-    launchd/systemd daemon unless that environment is explicitly imported. Set
-    the key in `~/.openclaw/.env` or via `env.shellEnv` so the gateway
-    process can read it.
-    </Warning>
+    If the OpenClaw Gateway runs as a daemon (launchd/systemd), set
+    `AI_GATEWAY_API_KEY` in `~/.openclaw/.env` or through `env.shellEnv`. A key
+    exported only in an interactive shell is not visible to the daemon.
 
   </Accordion>
 
   <Accordion title="Provider routing">
-    Vercel AI Gateway routes each request to the upstream provider named in the
-    model ref prefix. For example, `vercel-ai-gateway/anthropic/claude-opus-4.6`
-    routes through Anthropic, `vercel-ai-gateway/openai/gpt-5.5` routes through
-    OpenAI, and `vercel-ai-gateway/moonshotai/kimi-k2.6` routes through
-    MoonshotAI. One `AI_GATEWAY_API_KEY` authenticates all upstream providers.
+    The prefix in the model ref selects the upstream provider. For example,
+    `vercel-ai-gateway/openai/gpt-5.5` goes to OpenAI. One `AI_GATEWAY_API_KEY`
+    covers all upstream providers.
   </Accordion>
   <Accordion title="Text-to-speech">
     The plugin registers AI Gateway as a [text-to-speech](/tools/tts) provider.
@@ -145,19 +122,14 @@ Use either form in your configuration; OpenClaw resolves the full
 
   </Accordion>
   <Accordion title="Thinking levels">
-    `/think` options follow the upstream model prefix when OpenClaw recognizes
-    it. `vercel-ai-gateway/anthropic/...` uses the Claude thinking profile,
-    including the adaptive default for Claude 4.6 models. Trusted
-    `vercel-ai-gateway/openai/...` refs (`gpt-5.2` and newer, plus Codex
-    variants down to `gpt-5.1-codex`) expose `/think xhigh`. Other namespaced
-    refs keep the standard reasoning levels unless their catalog metadata
-    declares more.
+    `anthropic/...` models use the Claude thinking levels, with the adaptive
+    default for Claude 4.6. `openai/...` models `gpt-5.2` and newer, and Codex
+    variants from `gpt-5.1-codex`, also offer `/think xhigh`. Other models use the
+    standard levels unless their catalog lists more.
   </Accordion>
   <Accordion title="App attribution">
-    Requests to `ai-gateway.vercel.sh` carry Vercel's documented app-attribution
-    headers, `HTTP-Referer: https://openclaw.ai` and `X-Title: OpenClaw`. This
-    also applies to custom provider ids whose `baseUrl` points at AI Gateway.
-    A custom proxy `baseUrl` gets no attribution headers.
+    Requests to `ai-gateway.vercel.sh` carry `HTTP-Referer: https://openclaw.ai`
+    and `X-Title: OpenClaw`. Requests through a custom proxy `baseUrl` do not.
   </Accordion>
 </AccordionGroup>
 

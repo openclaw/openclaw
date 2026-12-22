@@ -22,8 +22,6 @@ export const CONNECTION_SETTINGS_TARGET_IDS = {
   host: "settings-connection-host",
 } as const;
 
-// Stable scroll-target id predates the dedicated Notifications page; keeping it
-// preserves old deep links and the settings-search hash.
 export const COMMUNICATION_SETTINGS_TARGET_IDS = {
   notifications: "settings-communications-notifications",
   meetingCapture: "settings-communications-meeting-capture",
@@ -51,8 +49,6 @@ export type SettingsSearchTarget = {
   readonly requiresNativeDeviceSettings?: true;
 };
 
-// Keep destinations and translation keys together without importing page
-// renderers: settings search runs before the destination page is loaded.
 export const SETTINGS_SEARCH_TARGETS = {
   codeMode: {
     routeId: "ai-agents",
@@ -103,9 +99,14 @@ export const SETTINGS_SEARCH_TARGETS = {
     labelKey: "configView.sessionStorage.title",
     search: "?section=session",
     hash: `#${SESSION_STORAGE_SETTINGS_TARGET_ID}`,
-    searchKeys: ["configView.sessionStorage.automatic", "configView.sessionStorage.afterDays"],
+    searchKeys: [
+      "configView.sessionStorage.automatic",
+      "configView.sessionStorage.afterDays",
+      "configView.backups.title",
+      "configView.backups.locations",
+    ],
     aliases:
-      "database disk size chats chat history transcripts storage cleanup archive compression retention",
+      "database disk size chats chat history transcripts storage cleanup archive compression retention backup offsite snapshot restore",
   },
   meetingCapture: {
     routeId: "communications",
@@ -361,8 +362,13 @@ export const SETTINGS_SEARCH_TARGETS = {
   appearanceTabIcon: {
     ...appearanceSettingsRouteTarget(APPEARANCE_SETTINGS_TARGET_IDS.tabIcon),
     labelKey: "configView.appearance.tabIcon.title",
-    searchKeys: ["configView.appearance.tabIcon.agent", "configView.appearance.tabIcon.lobsterdex"],
-    aliases: "favicon browser tab icon agent avatar image",
+    searchKeys: [
+      "configView.appearance.tabIcon.agent",
+      "configView.appearance.tabIcon.lobsterdex",
+      "configView.appearance.tabIcon.shape",
+      "configView.appearance.tabIcon.homeScreenPreview",
+    ],
+    aliases: "favicon browser tab icon apple touch icon agent avatar image",
   },
   appearanceTextSize: {
     ...appearanceSettingsRouteTarget(APPEARANCE_SETTINGS_TARGET_IDS.textSize),
@@ -468,7 +474,6 @@ export const SETTINGS_SEARCH_TARGETS = {
     ],
     aliases: "vapid gateway",
   },
-  // Workspace pages without config schemas need explicit search destinations.
   usage: {
     routeId: "usage",
     labelKey: "profilePage.usageStatistics",

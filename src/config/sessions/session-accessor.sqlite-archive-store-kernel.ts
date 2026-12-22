@@ -26,7 +26,6 @@ type TranscriptArchiveDatabase = Pick<OpenClawAgentKyselyDatabase, "session_tran
 
 const PENDING_ARCHIVE_PUBLISH_BATCH_SIZE = 4;
 
-/** Reset inventories the optional archive owner without creating its schema. */
 export function readSessionTranscriptArchiveResetInventory(
   database: Pick<OpenClawAgentDatabase, "db">,
 ) {
@@ -43,7 +42,6 @@ export function readSessionTranscriptArchiveResetInventory(
   ).rows;
 }
 
-/** Offline full-history reset also removes unpublished canonical recovery copies. */
 export function deleteAllSessionTranscriptArchivesInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
 ): void {
@@ -60,12 +58,10 @@ export function deleteAllSessionTranscriptArchivesInTransaction(
   );
 }
 
-// Composite map keys keep repeated physical IDs distinct across transcript rewrites.
 export function transcriptArchiveIdentityKey(sessionId: string, generation: string): string {
   return `${sessionId}\u0000${generation}`;
 }
 
-// Retain one publication plan per immutable archive identity.
 export function uniqueTranscriptArchives<T extends { generation: string; sessionId: string }>(
   archives: readonly T[],
 ): T[] {
@@ -79,7 +75,6 @@ export function uniqueTranscriptArchives<T extends { generation: string; session
   ];
 }
 
-/** The archive table is optional until the first committed archive. */
 export function hasPendingSessionTranscriptArchives(
   database: Pick<OpenClawAgentDatabase, "db">,
 ): boolean {
@@ -133,12 +128,12 @@ export function prepareSessionTranscriptArchivePublishPlans(
     ) {
       throw new Error(`Invalid pending SQLite transcript archive for ${archive.session_id}`);
     }
-    // Stable builds could commit an oversized raw name before file publication.
-    // Only pending rows can change names without orphaning a published file.
     const archiveName = resolveRegisteredSqliteTranscriptArchiveName({
+      archiveDirectory: params.archiveDirectory,
       createdAt: archive.created_at,
       encoding: archive.encoding,
       generation: archive.generation,
+      pendingName: archive.archive_name,
       reason: archive.reason,
       sessionId: archive.session_id,
     });
@@ -173,7 +168,6 @@ export function prepareSessionTranscriptArchivePublishPlans(
   }));
 }
 
-// The caller owns write admission and the transaction for this result batch.
 export function recordSessionTranscriptArchivePublishResults(
   database: OpenClawAgentDatabase,
   results: readonly TranscriptArchivePublishResult[],
@@ -199,7 +193,6 @@ export function recordSessionTranscriptArchivePublishResults(
   }
 }
 
-/** Inserts the canonical archive row inside the lifecycle deletion transaction. */
 export function persistSessionTranscriptArchive(
   database: OpenClawAgentDatabase,
   plan: MaterializedSessionStateDeletePlan,

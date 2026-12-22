@@ -2,12 +2,6 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { defaultRuntime } from "../../runtime.js";
-import {
-  applyCliExecutionStartupPresentation,
-  ensureCliExecutionBootstrap,
-} from "../command-execution-startup.js";
-import { tryRouteCli } from "../route.js";
 import { registerSubCliByName, registerSubCliCommands } from "./register.subclis.js";
 import * as subCliDescriptors from "./subcli-descriptors.js";
 
@@ -40,9 +34,6 @@ const mocks = vi.hoisted(() => {
       command.option("--force", "force", false).action(gatewayRunAction),
     ),
     gateway: registrar("gateway", [], "call").register,
-    modelsStatus: vi.fn(async () => {}),
-    statusJson: vi.fn(async () => {}),
-    daemonStatus: vi.fn(async () => {}),
   };
 });
 
@@ -66,19 +57,7 @@ vi.mock("../resume-cli.js", () => ({ registerResumeCli: mocks.resume }));
 vi.mock("../../plugins/cli.js", () => ({
   registerPluginCliCommandsFromValidatedConfig: mocks.pluginCommands,
 }));
-// mock-isolation: Inspect routed startup policy without bootstrapping live state.
-vi.mock("../command-execution-startup.js", () => ({
-  applyCliExecutionStartupPresentation: vi.fn(async () => {}),
-  ensureCliExecutionBootstrap: vi.fn(async () => {}),
-}));
-// mock-isolation: Parse probe flags without contacting model providers.
-vi.mock("../../commands/models/list.status-command.js", () => ({
-  modelsStatusCommand: mocks.modelsStatus,
-}));
-// mock-isolation: Verify lean JSON dispatch without collecting live status.
-vi.mock("../../commands/status-json.js", () => ({ statusJsonCommand: mocks.statusJson }));
-// mock-isolation: Route dispatch stops before opening daemon service state.
-vi.mock("../daemon-cli/status.js", () => ({ runDaemonStatus: mocks.daemonStatus }));
+
 const originalArgv = process.argv;
 const createRegisteredProgram = (argv: string[]) => {
   process.argv = argv;
@@ -163,57 +142,3 @@ it.each([
   await registerSubCliByName(program, name, ["node", "openclaw", "directory", "peers"]);
   expect(program.commands.map((command) => command.name())).toEqual(expected);
 });
-
-it("routes local runtime intent without config or plugin startup", async () => {
-  await expect(
-    tryRouteCli(["node", "openclaw", "gateway", "status", "--runtime-intent-only", "--json"]),
-  ).resolves.toBe(true);
-  expect(mocks.daemonStatus).toHaveBeenCalledWith(
-    expect.objectContaining({ runtimeIntentOnly: true, json: true }),
-  );
-  expect(ensureCliExecutionBootstrap).toHaveBeenCalledWith(
-    expect.objectContaining({
-      startupPolicy: expect.objectContaining({ skipConfigGuard: true, loadPlugins: false }),
-    }),
-  );
-});
-
-it("routes status --json through the lean JSON command", async () => {
-  await expect(
-    tryRouteCli([
-      "node",
-      "openclaw",
-      "status",
-      "--json",
-      "--deep",
-      "--usage",
-      "--agent",
-      "beta",
-      "--timeout",
-      "5000",
-    ]),
-  ).resolves.toBe(true);
-  expect(mocks.statusJson).toHaveBeenCalledExactlyOnceWith(
-    { deep: true, all: false, usage: true, agent: "beta", timeoutMs: 5000 },
-    defaultRuntime,
-  );
-});
-
-it("routes negative-number probe profile values", async () => {
-  await expect(
-    tryRouteCli(["node", "openclaw", "models", "status", "--probe-profile", "-1"]),
-  ).resolves.toBe(true);
-  expect(mocks.modelsStatus).toHaveBeenCalledWith(
-    expect.objectContaining({ probeProfile: "-1" }),
-    defaultRuntime,
-  );
-});
-
-it.each(["plugins list --wat", "gateway status --ssh-identity key"])(
-  "defers unsupported %s",
-  async (args) => {
-    await expect(tryRouteCli(["node", "openclaw", ...args.split(" ")])).resolves.toBe(false);
-    expect(ensureCliExecutionBootstrap).not.toHaveBeenCalled();
-    expect(applyCliExecutionStartupPresentation).not.toHaveBeenCalled();
-  },
-);

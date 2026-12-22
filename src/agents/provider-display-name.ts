@@ -7,23 +7,15 @@ import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata
 import bundledProviderNames from "../shared/provider-names.generated.js";
 
 export type ProviderDisplayNameSources = {
-  /** Explicit config wins; configless Gateway callers use the published runtime config. */
   config?: OpenClawConfig;
-  /** Selected metadata generation. Omission reads the current snapshot, never discovers plugins. */
   owners?: Pick<PluginMetadataSnapshotOwnerMaps, "providerNames">;
-  /** Authored label from an older third-party plugin without manifest names. */
   fallbackName?: string;
 };
 
-/**
- * Operator name, then installed manifest name, then the bundled manifest projection.
- * Unnamed custom providers retain their exact id. Displaying an error must never
- * start plugin discovery or depend on the metadata system having started successfully.
- */
-export function resolveProviderDisplayName(
+export function resolveAuthoredProviderDisplayName(
   provider: string,
   sources: ProviderDisplayNameSources = {},
-): string {
+): string | undefined {
   const config = sources.config ?? runtimeConfigPublication.current?.config;
   const configured = resolveMergedModelProviderConfig(config, provider)?.name?.trim();
   if (configured) {
@@ -40,6 +32,13 @@ export function resolveProviderDisplayName(
   return (
     owners?.providerNames?.get(id) ??
     (Object.hasOwn(bundled, id) ? bundled[id]! : undefined) ??
-    (sources.fallbackName?.trim() || provider)
+    (sources.fallbackName?.trim() || undefined)
   );
+}
+
+export function resolveProviderDisplayName(
+  provider: string,
+  sources: ProviderDisplayNameSources = {},
+): string {
+  return resolveAuthoredProviderDisplayName(provider, sources) ?? provider;
 }

@@ -7,19 +7,15 @@ import { resolveGatewayAuth } from "../gateway/auth.js";
 import { assertGatewayAuthNotKnownWeak } from "../gateway/known-weak-gateway-secrets.js";
 import { defaultRuntime, type OutputRuntimeEnv } from "../runtime.js";
 
-/** Reveal the configured shared Gateway token only to an explicitly interactive operator. */
 export async function gatewayAuthTokenCommand(
   runtime: OutputRuntimeEnv = defaultRuntime,
 ): Promise<void> {
-  // Keep bearer credentials out of pipes and captured command logs. Operators must
-  // explicitly own both sides of the terminal before the token reaches stdout.
   if (!isTerminalInteractive()) {
     throw new Error(
       "Refusing to print the Gateway token outside an interactive terminal. Run `openclaw gateway auth-token --show` directly in a terminal on the Gateway host.",
     );
   }
 
-  // Revealing a token must not record config health or open plugin state.
   const snapshot = await readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
   if (!snapshot.valid) {
     if (isConfigReadFailure(snapshot)) {

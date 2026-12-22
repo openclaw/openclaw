@@ -3,7 +3,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
-import { dispatchChatCommentAction } from "./chat-comment-action.ts";
+import { dispatchChatCommentAction } from "./chat-comment-actions.runtime.ts";
 import { CommentPreviewChip, CommentPreviewRow } from "./chat-comment-preview.tsx";
 
 export function ChatSelectionAnnotationRows(props: ChatAttachmentControlsProps) {

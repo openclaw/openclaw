@@ -1,7 +1,9 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveModelFallbackOptions } from "../../auto-reply/reply/agent-runner-run-params.js";
@@ -16,16 +18,16 @@ import {
   clearFollowupQueue,
   getExistingFollowupQueue,
 } from "../../auto-reply/reply/queue/state.js";
-import {
-  prepareReplyAgentTurn,
-  type AdmittedFollowupTurn,
-} from "../../auto-reply/reply/reply-agent-turn-preparation.js";
+import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
+import { prepareReplyAgentTurn } from "../../auto-reply/reply/reply-agent-turn-preparation.js";
 import * as replyAdmission from "../../auto-reply/reply/reply-turn-admission.js";
+import type { AdmittedFollowupTurn } from "../../auto-reply/reply/reply-turn-admission.types.js";
 import { createTypingController } from "../../auto-reply/reply/typing.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
   createSessionEntryWithTranscript,
   loadSessionEntry,
+  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -33,6 +35,7 @@ import * as sessionMailbox from "../../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as modelsList from "./models-list-result.js";
 import {
   createSessionMutationCatalog,
   startSessionMutationRequest,
@@ -135,7 +138,7 @@ async function seedSession(thinkingLevel = "low", overrides: Partial<SessionEntr
   });
 }
 
-async function patchSession(patch: Record<string, unknown>, config = cfg) {
+async function patchSession(patch: Record<string, unknown>, config = cfg, entries = catalog) {
   const params = { key: sessionKey, ...patch };
   const context = {
     ...createSessionMutationTestContext(config),
@@ -143,7 +146,7 @@ async function patchSession(patch: Record<string, unknown>, config = cfg) {
       createSessionMutationCatalog(
         config,
         { agentDir: () => "/fixture/agent", workspaceDir: "/fixture/workspace" },
-        catalog,
+        entries,
       ),
     getSessionEventSubscriberConnIds: () => new Set(),
     dedupe: new Map(),
@@ -161,6 +164,82 @@ async function patchSession(patch: Record<string, unknown>, config = cfg) {
 async function patchSuccessfully(patch: Record<string, unknown>, config = cfg) {
   expect((await patchSession(patch, config))[0]).toBe(true);
 }
+
+it("records inherited Blue falling back to Standard when the model changes", () =>
+  withState(async (state) => {
+    const entries = ["synthetic-blue-source", "synthetic-standard-target"].map<ModelCatalogEntry>(
+      (id) => ({
+        provider: "openai",
+        id,
+        name: id,
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    );
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: "openai/synthetic-blue-source",
+          models: {
+            "openai/synthetic-blue-source": {
+              agentRuntime: { id: "openclaw" },
+              params: { accessPrograms: { cyber: "daybreak_blue" } },
+            },
+            "openai/synthetic-standard-target": {
+              agentRuntime: { id: "openclaw" },
+              params: { accessPrograms: { cyber: "standard" } },
+            },
+          },
+        },
+      },
+    };
+    await seedSession("low", {
+      providerOverride: "openai",
+      modelOverride: "synthetic-blue-source",
+      cyberAccessProgram: undefined,
+    });
+    const listing = vi.spyOn(modelsList, "buildModelsListResult").mockResolvedValue({
+      models: [
+        {
+          provider: "openai",
+          id: "synthetic-standard-target",
+          name: "Synthetic target",
+          agentRuntime: { id: "openclaw", source: "implicit" },
+          availableAccessPrograms: { cyber: ["standard"] },
+          cyberAccessProgramDefault: "standard",
+        },
+      ],
+    });
+    const result = await patchSession(
+      { model: "openai/synthetic-standard-target", cyberAccessProgram: "standard" },
+      config,
+      entries,
+    );
+    expect(result[0]).toBe(true);
+    expect(loadSessionEntry(scope)).toMatchObject({ cyberAccessProgram: "standard" });
+    const notices = (
+      await loadTranscriptEvents({
+        ...scope,
+        sessionId,
+        storePath: path.join(state.sessionsDir(), "sessions.json"),
+      })
+    ).filter((event) => asOptionalRecord(event)?.customType === "openclaw.access-program-fallback");
+    expect(notices).toEqual([
+      expect.objectContaining({
+        type: "custom_message",
+        display: true,
+        excludeFromContext: true,
+        content: "Access level `blue` not available on this model, falling back to `standard`.",
+      }),
+    ]);
+    expect(listing).toHaveBeenCalledWith(
+      expect.objectContaining({
+        readScope: expect.objectContaining({
+          sessionEntry: expect.objectContaining({ cyberAccessProgram: "standard" }),
+        }),
+      }),
+    );
+  }));
 
 it.each([false, true])(
   "does not write history for model selections before a message is sent (incognito: %s)",
@@ -219,9 +298,10 @@ it.each([false, true])(
 function enqueue(
   state: OpenClawTestState,
   prompt: string,
-  overrides: Partial<FollowupRun["run"]> = {},
+  overrides: Partial<InternalFollowupRun["run"]> = {},
+  storePath?: string,
 ) {
-  const queued: FollowupRun = {
+  const queued: InternalFollowupRun = {
     prompt,
     enqueuedAt: 1,
     run: {
@@ -240,7 +320,17 @@ function enqueue(
       ...overrides,
     },
   };
-  expect(enqueueFollowupRun(sessionKey, queued, { mode: "followup", debounceMs: 0 })).toBe(true);
+  expect(
+    enqueueFollowupRun(
+      sessionKey,
+      queued,
+      { mode: "followup", debounceMs: 0 },
+      undefined,
+      undefined,
+      true,
+      { storePath },
+    ),
+  ).toBe(true);
   return queued;
 }
 
@@ -252,6 +342,40 @@ async function completeQueuedTurn(queued: FollowupRun, turn?: AdmittedFollowupTu
     await claim.settlement.promise;
   }
 }
+
+it("patches only the queued profile belonging to the selected store", () =>
+  withState(async (state) => {
+    await seedSession();
+    const profile = prepareCandidateModelProfile({
+      provider: "fixture",
+      modelId: "x",
+      wireModelId: "x",
+      runtime: "openclaw",
+    });
+    const other = enqueue(
+      state,
+      "foreign",
+      {
+        preparedModelProfile: profile,
+      },
+      path.join(state.sessionsDir(), "other", "sessions.json"),
+    );
+    const chosen = enqueue(state, "primary", { preparedModelProfile: profile });
+    try {
+      expect(chosen.controllerInput?.mailbox).not.toBe(other.controllerInput?.mailbox);
+      await patchSuccessfully(modelY);
+      expect(chosen.run).toMatchObject(selectionY);
+      expect(chosen.run.preparedModelProfile).toBeUndefined();
+      expect(other.run).toMatchObject(selectionX);
+      expect(other.run.preparedModelProfile).toBe(profile);
+    } finally {
+      const inputs = [chosen, other].flatMap((source) => source.controllerInput ?? []);
+      for (const input of inputs) {
+        sessionMailbox.retireSessionControllerInput(input);
+      }
+      await Promise.all(inputs.map((input) => input.settlement.promise));
+    }
+  }));
 
 it.each(["standard", null] as const)(
   "refreshes queued Access to %s without changing admitted turns",
@@ -268,7 +392,6 @@ it.each(["standard", null] as const)(
         let turn: AdmittedFollowupTurn | undefined;
         try {
           turn = await admitQueued(state, queued);
-          // Awaiting each patch here keeps this turn admitted until its assertions finish.
           if (queued.prompt === "A") {
             admittedA = turn;
             expect(turn.queued.run).toMatchObject(selectionX);
@@ -329,8 +452,6 @@ it.each(["standard", null] as const)(
       const release = createDeferredCore();
       const admit = replyAdmission.admitReplyTurn;
       vi.spyOn(replyAdmission, "admitReplyTurn").mockImplementation(async (params) => {
-        // The source has been claimed and its initial run copied. Keep real
-        // admission behind an asynchronous boundary while the real patch commits.
         entered.resolve();
         await release.promise;
         return admit(params);
@@ -360,6 +481,75 @@ it("changes only effort on a queued fallback route", () =>
     await patchSuccessfully(effortHigh);
     expect(queued.run).toMatchObject({ ...queuedAccount, thinkLevel: "high" });
   }));
+
+it("keeps the agent's fallback list when the user picks a different model", () =>
+  withState(async (state) => {
+    const config = structuredClone(cfg);
+    config.agents!.entries = {
+      main: { model: { primary: "fixture/configured", fallbacks: ["fixture/z"] } },
+    };
+    await seedSession();
+    const queued = enqueue(state, "manual pick", { config });
+    await patchSuccessfully(modelY, config);
+    expect(resolveModelFallbackOptions(queued.run)).toMatchObject({
+      model: "y",
+      fallbacksOverride: ["fixture/z"],
+    });
+  }));
+
+it("keeps a parent request on its pinned model and restores backups for the next direct reply", () =>
+  withState(async (state) => {
+    const config = structuredClone(cfg);
+    config.agents!.entries = {
+      main: { model: { primary: "fixture/configured", fallbacks: ["fixture/z"] } },
+    };
+    await seedSession();
+    const queued = enqueue(state, "parent request", { config });
+    await patchSuccessfully(modelY, config);
+    const child = {
+      ...queued.run,
+      sessionKey: "agent:main:dashboard:child",
+      subagentSpawnLineage: true,
+    };
+    for (const inputProvenance of [
+      { kind: "inter_session", sourceTool: "sessions_spawn", sourceSessionKey: sessionKey },
+      { kind: "internal_system" },
+    ] as const) {
+      expect(resolveModelFallbackOptions({ ...child, inputProvenance })).toMatchObject({
+        model: "y",
+        modelFallbackAvailability: { kind: "disabled_by_model_override" },
+        fallbacksOverride: [],
+      });
+    }
+    expect(
+      resolveModelFallbackOptions({ ...child, inputProvenance: { kind: "external_user" } }),
+    ).toMatchObject({
+      model: "y",
+      fallbacksOverride: ["fixture/z"],
+    });
+  }));
+
+it.each(["agent:main:discord:channel:room", "agent:main:telegram:direct:123"])(
+  "pins a named agent default over the mapping for %s until a null patch",
+  (key) =>
+    withState(async () => {
+      const config = {
+        ...cfg,
+        channels: {
+          modelByChannel: { discord: { "*": "fixture/y" }, telegram: { "123": "fixture/y" } },
+        },
+      };
+      const target = { agentId: "main", sessionKey: key };
+      await patchSuccessfully({ key, model: "fixture/configured" }, config);
+      expect(loadSessionEntry(target)).toMatchObject({
+        providerOverride: "fixture",
+        modelOverride: "configured",
+        modelOverrideSource: "user",
+      });
+      await patchSuccessfully({ key, model: null }, config);
+      expect(loadSessionEntry(target)?.modelOverride).toBeUndefined();
+    }),
+);
 
 it.each([null, "fixture/configured", "Fixture/configured", "preferred"])(
   "follows the agent default and retains fallbacks after selecting %s",
@@ -450,6 +640,7 @@ it.each([
         cfg,
         agentId: "main",
         sessionKey,
+        runtimePolicySessionKey: sessionKey,
         storePath: path.join(state.sessionsDir(), "sessions.json"),
         sessionEntry,
         sessionStore: { [sessionKey]: sessionEntry },
@@ -531,8 +722,6 @@ it.each([
             ...owner,
             available: async (agentId) => {
               const availableCatalog = await owner.available(agentId);
-              // The real patch has committed, but still holds lifecycle ordering
-              // while preparing its queue publication. Let B try to start here.
               if (
                 !held &&
                 (loadSessionEntry(scope)?.thinkingLevel === "high" ||
@@ -561,13 +750,10 @@ it.each([
         await committed.promise;
         expect(b.run).toMatchObject(selectionX);
         starting = admitQueued(state, b, async () => {
-          // Source adoption is awaited after admission. A newer write here
-          // must affect C without changing the already admitted B snapshot.
           await patchSuccessfully(later);
         });
         void starting.catch(requestingClaim.reject);
         await requestingClaim.promise;
-        // The writer fence holds mailbox selection before reply admission begins.
         expect(expectDefined(b.controllerInput, "queued input").claim).toBeUndefined();
         releaseRefresh.resolve();
         expect((await changing)[0]).toBe(true);

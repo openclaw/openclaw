@@ -1,4 +1,9 @@
 import {
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   validatePluginsInstallParams,
   validatePluginsRefreshParams,
   validatePluginsReloadParams,
@@ -9,6 +14,9 @@ import type {
   PluginsInstallResult,
   PluginsUninstallResult,
 } from "../../../packages/gateway-protocol/src/schema/plugins.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import type { ClawHubInstallSource } from "../../infra/clawhub-artifacts.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { withInstallActivity } from "../../infra/install-progress.js";
 import { pluginCatalogId } from "../../plugins/catalog-discovery.js";
 import { pluginInstallRequiresLocalHost } from "../../plugins/install-source-plan.js";
@@ -26,6 +34,7 @@ import {
 } from "../../plugins/management-mutations.js";
 import { uninstallManagedPlugin } from "../../plugins/management-uninstall.js";
 import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
+import { isFirstRunWelcomeSessionKey } from "../first-run-welcome-session.js";
 import { pluginLifecycleError } from "./plugins-lifecycle-error.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
@@ -39,6 +48,21 @@ type PluginLifecycleOptions = Required<
   Pick<Parameters<typeof installManagedPlugin>[0], "applyRuntime" | "beforePersistentApply">
 > & { signal?: AbortSignal; logger?: import("../../plugins/install-types.js").PluginInstallLogger };
 
+function resolveClawHubInstallSource(
+  cardSessionKey: string | undefined,
+  client: Parameters<GatewayRequestHandler>[0]["client"],
+): ClawHubInstallSource | undefined {
+  const sessionKey = cardSessionKey ?? getGatewayToolCallerIdentity()?.sessionKey;
+  if (sessionKey) {
+    return isFirstRunWelcomeSessionKey(sessionKey) ? "openclaw-welcome" : "openclaw-chat";
+  }
+  const caller = client?.connect.client;
+  if (caller?.id === GATEWAY_CLIENT_NAMES.CLI && caller.mode === GATEWAY_CLIENT_MODES.CLI) {
+    return "openclaw-cli";
+  }
+  return isControlUiClient(caller) ? "openclaw-control-ui" : undefined;
+}
+
 function lifecycleHandler<T>(
   method: string,
   validate: Validator<T>,
@@ -48,7 +72,9 @@ function lifecycleHandler<T>(
     client: Parameters<GatewayRequestHandler>[0]["client"],
   ) => Promise<PluginLifecycleResult>,
 ): GatewayRequestHandler {
-  return async ({ req, params, respond, context, signal, sessionMutationCommitGuard, client }) => {
+  return async (invocation) => {
+    const { req, params, respond, context, signal, sessionMutationCommitGuard, client } =
+      invocation;
     if (!assertValidParams(params, validate, method, respond)) {
       return;
     }
@@ -75,13 +101,14 @@ function lifecycleHandler<T>(
                 ),
             }
           : undefined;
-      // Runtime application owns preparation through cleanup; its receipt is not final install success.
       const applyCapturedRuntime: PluginLifecycleRuntimeApply = logger
         ? (change) => withInstallActivity(logger, "runtime", () => applyRuntime(change))
         : applyRuntime;
       beforePersistentApply();
+      let newlyInstalled: readonly string[] | undefined;
       captured = capturePluginRuntimeApplications((change) => {
         beforePersistentApply();
+        newlyInstalled = change.newInstall ? change.pluginIds : undefined;
         return applyCapturedRuntime({
           ...change,
           assertInvokerOwned: () => {
@@ -96,7 +123,6 @@ function lifecycleHandler<T>(
         beforePersistentApply,
         ...(signal ? { signal } : {}),
       };
-      // A request must not wait on a config reload that is draining that request.
       const { application, plugin, pluginId, pluginIds, removed, warnings } =
         await withPluginLifecycleLeaseAsync({ signal, waitMs: 0 }, () => {
           entered = true;
@@ -113,7 +139,6 @@ function lifecycleHandler<T>(
           ok: true,
           restartRequired,
           runtime,
-          // Clients merge this row into plugins.list inventory; keep its catalog join.
           ...(plugin ? { plugin: { ...plugin, catalogId: pluginCatalogId(plugin) } } : {}),
           ...(pluginId ? { pluginId } : {}),
           ...(pluginIds ? { pluginIds } : {}),
@@ -122,6 +147,29 @@ function lifecycleHandler<T>(
         },
         undefined,
       );
+      const target = invocation.sessionMutationAuthorization?.admittedTarget;
+      if (
+        method === "plugins.install" &&
+        target &&
+        plugin?.enabled &&
+        newlyInstalled?.includes(plugin.id) &&
+        plugin.state === "enabled" &&
+        !restartRequired
+      ) {
+        try {
+          const { continueChatAfterPluginInstall } = await import("./plugins-install-chat.js");
+          await continueChatAfterPluginInstall(
+            invocation,
+            target,
+            plugin,
+            Boolean(captured.application?.selectedEntries?.[plugin.id]),
+          );
+        } catch (error) {
+          context.logGateway.warn(
+            `Could not start post-install chat: ${formatErrorMessage(error)}`,
+          );
+        }
+      }
     } catch (error) {
       respond(
         false,
@@ -152,13 +200,34 @@ export const pluginMutationHandlers: GatewayRequestHandlers = {
           "Local plugin artifacts require a connection from the Gateway host. Run `openclaw plugins install` on that host.",
         );
       }
+      const clawhubInstallSource = resolveClawHubInstallSource(params.sessionKey, client);
+      const source = clawhubInstallSource ? { clawhubInstallSource } : {};
+      const cli = client?.connect?.client;
+      if (cli?.id === GATEWAY_CLIENT_NAMES.CLI && cli.mode === GATEWAY_CLIENT_MODES.CLI) {
+        return installManagedPlugin({ request: params, ...lifecycle, ...source });
+      }
       return installManagedPlugin({
         request: params,
         ...lifecycle,
-        // The admin's install request accepts this staged surface, not new grants.
-        // The artifact owner rechecks it before commit; no second request is needed.
+        ...source,
         onCapabilityConsent: async (review) => {
           lifecycle.beforePersistentApply();
+          const contracts = review.declared.contracts;
+          const selection = contracts.filter((item) =>
+            item.startsWith("selectDictationOnInstall: "),
+          );
+          if (params.enable !== false && params.mode !== "update" && selection.length) {
+            const approval = params.acknowledgeDictation;
+            if (
+              !approval ||
+              selection.length !== 1 ||
+              selection[0] !== `selectDictationOnInstall: ${approval.provider}` ||
+              approval.download !==
+                contracts.includes(`downloadDictationModelOnInstall: ${approval.provider}`)
+            ) {
+              return undefined;
+            }
+          }
           return { reviewToken: review.reviewToken };
         },
       });

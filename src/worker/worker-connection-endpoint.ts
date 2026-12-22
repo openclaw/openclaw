@@ -2,7 +2,10 @@ import path from "node:path";
 import { z } from "zod";
 import { normalizeTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
 import { buildCloudflareAccessHeaders } from "../../packages/gateway-client/src/cloudflare-access.js";
-import { unixWebSocketOptions } from "../../packages/gateway-client/src/unix-target.js";
+import {
+  formatUnixGatewayUrl,
+  unixWebSocketOptions,
+} from "../../packages/gateway-client/src/unix-target.js";
 import {
   GatewayWebSocketTransportConfigurationError,
   resolveGatewayWebSocketTransport,
@@ -14,27 +17,6 @@ import { registerSecretValueForRedaction } from "../logging/secret-redaction-reg
 import { workerProtocolObject } from "./protocol-record.js";
 
 const ENDPOINT_FIELD_MAX_LENGTH = 4_096;
-// JSON needs at most six bytes per UTF-16 code unit (control/lone-surrogate escapes).
-// These closed shapes cover both endpoints; parsed TLS pins are 64 ASCII hex digits.
-export const WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES = Math.max(
-  Buffer.byteLength(
-    JSON.stringify({
-      kind: "unix",
-      socketPath: "\0".repeat(WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH),
-    }),
-  ),
-  Buffer.byteLength(
-    JSON.stringify({
-      kind: "websocket",
-      url: "\0".repeat(ENDPOINT_FIELD_MAX_LENGTH),
-      tlsFingerprint: "0".repeat(64),
-      cloudflareAccess: {
-        clientId: "\0".repeat(ENDPOINT_FIELD_MAX_LENGTH),
-        clientSecret: "\0".repeat(ENDPOINT_FIELD_MAX_LENGTH),
-      },
-    }),
-  ),
-);
 
 export class WorkerConnectionEndpointError extends Error {
   override name = "WorkerConnectionEndpointError";
@@ -106,7 +88,7 @@ export function resolveWorkerConnectionTarget(
   if (endpoint.kind === "unix") {
     registerSecretValueForRedaction(endpoint.socketPath);
     return {
-      url: `ws+unix:${endpoint.socketPath}:${endpoint.path ?? "/"}`,
+      url: formatUnixGatewayUrl(endpoint.socketPath, endpoint.path),
       options: unixWebSocketOptions(endpoint.socketPath),
     };
   }

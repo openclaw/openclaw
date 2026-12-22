@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { clearAutoFallbackPrimaryProbeSelection } from "../../agents/agent-scope.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { hasResolvedThinkingCatalogEntry } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
@@ -12,8 +13,15 @@ import {
 } from "../../config/sessions/paths.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import {
+  isMissingCronPinnedProfile,
+  resolveCronLegacyPinnedProfileId,
+} from "../../cron/inference-binding.js";
+import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
+import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import { logWarn } from "../../logger.js";
 import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -50,6 +58,8 @@ import {
   routeThreadIdsMatch,
 } from "./get-reply-run-helpers.js";
 import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
+import { formatThreadHistoryNote, formatThreadStarterNote } from "./inbound-meta.js";
+import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { hasPendingFollowupQueueWork } from "./queue/state.js";
@@ -131,6 +141,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       : resolveQueueSettings({
           cfg,
           channel: sessionCtx.Provider,
+          chatType: sessionCtx.ChatType,
           sessionEntry,
           inlineMode: effectiveQueueMode,
           inlineOptions: perMessageQueueOptions,
@@ -138,15 +149,12 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const activeRunQueueMode = effectiveResetTriggered ? "interrupt" : resolvedQueue.mode;
   const prioritySource =
     activeRunQueueMode === "interrupt" && !isRoomEvent ? sourceInput : undefined;
-  // Priority precedes runtime loading and every abort/settlement await. It is
-  // the same source captured at ingress, never a second interrupt-only input.
   if (sourceInput) {
     updateSessionControllerSourcePolicy(sourceInput, {
       ...resolvedQueue,
       mode: isRoomEvent ? "followup" : activeRunQueueMode,
     });
   }
-  // Keep the physical owner through preparation; IDs can overlap across stores.
   const capturedOwner = resolveControllerOwner();
   const capturedInterruptOperation = capturedOwner?.active;
   const activeRunInterruptTarget =
@@ -162,9 +170,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     directives.thinkLevel ??
     (directives.clearThinkLevel ? ("default" as const) : undefined);
 
-  // Extract first-token think hint from the user body BEFORE prepending system events.
-  // If done after, the System: prefix becomes the first token and silently shadows any
-  // low|medium|high shorthand the user typed.
   if (!resolvedThinkLevel && prefixedBodyBase) {
     const firstToken = prefixedBodyBase.split(/\s+/, 1)[0] ?? "";
     const maybeLevel = normalizeThinkLevel(firstToken);
@@ -189,15 +194,19 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
   }
   const threadStarterBody = normalizeOptionalString(ctx.ThreadStarterBody);
-  const threadHistoryBody = normalizeOptionalString(ctx.ThreadHistoryBody);
+  const reusedThreadHistory = ctx.ThreadHistoryBodyForReusedSession;
+  const useTranscriptFilteredHistory =
+    !isNewSession &&
+    reusedThreadHistory !== undefined &&
+    reusedThreadHistory.sessionKey === sessionKey;
+  const threadHistoryBody = normalizeOptionalString(
+    useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
+  );
   const threadContextNote = threadHistoryBody
-    ? `[Thread history - for context]\n${threadHistoryBody}`
-    : !isNewSession && threadStarterBody
-      ? `[Thread starter - for context]\n${threadStarterBody}`
+    ? formatThreadHistoryNote(threadHistoryBody)
+    : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
+      ? formatThreadStarterNote(threadStarterBody)
       : undefined;
-  // A yielded tool's result continues the session's own work, so it drains passive notices
-  // like an ordinary turn. Other producer-owned turns (automations, hooks, explicit wakes)
-  // consume only their captured occurrence and leave unrelated notices queued.
   const producerOwnedSelection =
     opts?.internalEventExecution !== undefined &&
     !(
@@ -227,7 +236,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         sessionKey: systemEventSessionKey,
         isMainSession: isCurrentSession && isMainSession,
         isNewSession: isCurrentSession && isNewSession,
-        // Ordinary drains still skip turn-owned and delivery-held entries.
         events: producerOwnedSelection ? (eventContext?.events ?? []) : eventContext?.events,
       });
       if (eventsBlock) {
@@ -244,36 +252,38 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         media: opts?.media,
       }),
     );
-  const skillResult = isFastTestRuntimeEnv()
-    ? {
-        sessionEntry,
-        skillsSnapshot: sessionEntry?.skillsSnapshot,
-      }
-    : await traceRunPhase("reply.ensure_skill_snapshot", async () => {
-        const { ensureSkillSnapshot } = await loadSessionUpdatesRuntime();
-        return await ensureSkillSnapshot({
-          agentId,
-          // Command continuations prepare the target before adopting its run slot below.
-          reader:
-            opts?.replyOperation && opts.replyOperation.key === sessionKey
-              ? getReplyOperationSessionReader(opts.replyOperation)
-              : undefined,
+  // Fast runs can skip a fresh scan, but saved snapshots omit the runtime
+  // catalog needed to render the same tools and prompt on the next turn.
+  const skillResult =
+    isFastTestRuntimeEnv() && !sessionEntry?.skillsSnapshot
+      ? {
           sessionEntry,
-          sessionEntryHandle,
-          sessionStore,
-          sessionKey,
-          storePath,
-          sessionId,
-          isFirstTurnInSession,
-          workspaceDir: context.skillsWorkspaceDir,
-          executionWorkspaceDir: context.workspaceDir,
-          cfg,
-          execOverrides: params.execOverrides,
-          skillFilter: opts?.skillFilter,
-          skillOverrides: opts?.skillOverrides,
-          assertCurrent: assertPreparationActive,
+          skillsSnapshot: sessionEntry?.skillsSnapshot,
+        }
+      : await traceRunPhase("reply.ensure_skill_snapshot", async () => {
+          const { ensureSkillSnapshot } = await loadSessionUpdatesRuntime();
+          return await ensureSkillSnapshot({
+            agentId,
+            reader:
+              opts?.replyOperation && opts.replyOperation.key === sessionKey
+                ? getReplyOperationSessionReader(opts.replyOperation)
+                : undefined,
+            sessionEntry,
+            sessionEntryHandle,
+            sessionStore,
+            sessionKey,
+            storePath,
+            sessionId,
+            isFirstTurnInSession,
+            workspaceDir: context.skillsWorkspaceDir,
+            executionWorkspaceDir: context.workspaceDir,
+            cfg,
+            execOverrides: params.execOverrides,
+            skillFilter: opts?.skillFilter,
+            skillOverrides: opts?.skillOverrides,
+            assertCurrent: assertPreparationActive,
+          });
         });
-      });
   sessionEntry = skillResult.sessionEntry;
   if (sessionEntry) {
     sessionEntryHandle?.replaceCurrent(sessionEntry);
@@ -313,10 +323,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     (resolvedThinkLevel !== "off" &&
       !hasResolvedThinkingCatalogEntry({ catalog: thinkingCatalog, provider, model }));
   if (shouldHydrateThinkingCatalog) {
-    // Hydrate the runtime model catalog only when the lightweight catalog cannot
-    // prove support or lacks reasoning metadata for the selected model. The full
-    // catalog load was a 14s+ reply-blocking cost for known Codex models that
-    // already publish authoritative thinking metadata.
     thinkingCatalog = await traceRunPhase("reply.resolve_thinking_catalog", () =>
       modelState.resolveThinkingCatalog({ provider, model }),
     );
@@ -327,11 +333,30 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       (directives.hasThinkDirective && directives.thinkLevel !== undefined) ||
       explicitThinkingLevelOverride !== undefined;
     if (explicitThink && !opts?.normalizeThinkingLevelOverride) {
-      const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`;
-      // Session events settle before a model run starts here. Give their owner the
-      // same actionable reason the interactive caller receives.
-      opts?.internalEventExecution?.onFailed?.(text);
-      return finishReplyPreparation(typing, () => ({ text }));
+      const fallback = directives.hasModelDirective
+        ? undefined
+        : await resolveFallbackThinkingPolicy({
+            selectedProvider: provider,
+            selectedModel: model,
+            config: cfg,
+            sessionEntry,
+            agentId,
+            sessionKey,
+            autoFallbackPrimaryProbe: params.autoFallbackPrimaryProbe,
+            catalog: thinkingCatalog,
+            resolveThinkingCatalog: modelState.resolveThinkingCatalog,
+          });
+      if (!fallback || !isThinkingLevelSupported({ ...fallback, level: resolvedThinkLevel })) {
+        const active = fallback ?? {
+          provider,
+          model,
+          catalog: thinkingCatalog,
+          agentRuntime: thinkingRuntime,
+        };
+        const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${formatThinkingLevels(active.provider, active.model, ", ", active.catalog, active.agentRuntime)}.`;
+        opts?.internalEventExecution?.onFailed?.(text);
+        return finishReplyPreparation(typing, () => ({ text }));
+      }
     }
   }
 
@@ -342,15 +367,12 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const providedReplyOperation = opts?.replyOperation;
   const isProvidedOperationQueued = () =>
     providedReplyOperation?.result === null && providedReplyOperation.phase === "queued";
-  // Command continuations move their unclaimed source before context preparation.
   const rebindProvidedReplyOperation = (nextSessionId: string) => {
     if (
       providedReplyOperation !== undefined &&
       isProvidedOperationQueued() &&
       nextSessionId !== providedReplyOperation.sessionId
     ) {
-      // Dispatch can reserve a queued operation before session init discovers the
-      // authoritative row. Keep steer/abort and durable admission on that session.
       providedReplyOperation.updateSessionId(nextSessionId);
     }
   };
@@ -361,7 +383,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     sessionId: string;
     sessionFile: string;
   } => {
-    // Admission and in-process publications own this turn’s working entry.
     const latestSessionEntry =
       sessionStore && sessionKey ? (sessionStore[sessionKey] ?? sessionEntry) : sessionEntry;
     const latestSessionId = latestSessionEntry?.sessionId ?? sessionIdFinal;
@@ -372,8 +393,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       lifecycleRevision: latestSessionEntry?.lifecycleRevision,
       storePath,
     });
-    // Queued admission uses the scoped key too. A legacy marker for the same
-    // transcript would make unchanged tool authority fail the steering check.
     const sessionFile =
       normalizeOptionalString(sessionKey) ??
       (storePath
@@ -393,13 +412,15 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         )
       : undefined;
   const resolveRuntimeAuthProfile = async () => {
-    const binding = opts?.scheduledAutomation?.job.inferenceBinding;
-    if (binding) {
-      return { authProfileId: binding.profileId, authProfileIdSource: binding.source };
-    }
+    const job = opts?.scheduledAutomation?.job;
+    const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
+    const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
+    const jobPin = payloadPin === params.configuredProfileId ? payloadPin : undefined;
+    const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
+    const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
     if (
       useFastReplyRuntime &&
-      !params.configuredProfileId &&
+      !configuredProfileId &&
       !modelState.operatorModelOverride &&
       !opts?.scheduledAutomation
     ) {
@@ -412,7 +433,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
     const shouldUseEphemeralSession =
       params.autoFallbackPrimaryProbe !== undefined ||
-      params.configuredProfileId !== undefined ||
+      configuredProfileId !== undefined ||
       opts?.scheduledAutomation !== undefined ||
       modelState.operatorModelOverride === true;
     const authSessionKey = shouldUseEphemeralSession ? (sessionKey ?? sessionIdFinal) : sessionKey;
@@ -429,26 +450,43 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     if (authSessionStore && authSessionEntry && authSessionKey !== undefined) {
       authSessionStore[authSessionKey] = authSessionEntry;
     }
-    const selection = await resolveSessionAuthSelection({
-      cfg,
-      provider,
-      modelId: model,
-      agentId,
-      configuredProfileId: params.configuredProfileId,
-      agentDir,
-      reader:
-        providedReplyOperation?.key === authSessionKey
-          ? getReplyOperationSessionReader(providedReplyOperation)
-          : undefined,
-      sessionEntry: authSessionEntry,
-      sessionStore: authSessionStore,
-      sessionKey: authSessionKey,
-      storePath: shouldUseEphemeralSession ? undefined : storePath,
-      isNewSession,
-      assertCommitAllowed: assertPreparationActive,
-      // Only an authenticated Gateway profile establishes a person-linked pin;
-      // channel senders read as observations and resolve to undefined here.
-      requesterProfileId: readSessionInputProfileId(ctx),
+    const selectAuth = (selectedProfileId: string | undefined) =>
+      resolveSessionAuthSelection({
+        cfg,
+        provider,
+        modelId: model,
+        agentId,
+        configuredProfileId: selectedProfileId,
+        agentDir,
+        reader:
+          providedReplyOperation?.key === authSessionKey
+            ? getReplyOperationSessionReader(providedReplyOperation)
+            : undefined,
+        sessionEntry: authSessionEntry,
+        sessionStore: authSessionStore,
+        sessionKey: authSessionKey,
+        storePath: shouldUseEphemeralSession ? undefined : storePath,
+        isNewSession,
+        assertCommitAllowed: assertPreparationActive,
+        requesterProfileId: readSessionInputProfileId(ctx),
+        ...transferredCronAuthContext(
+          job,
+          opts?.operatorAuthority,
+          preparedSessionState.sessionEntry,
+          authSessionKey,
+          selectedProfileId,
+        ),
+      });
+    const selection = await selectAuth(configuredProfileId).catch((error: unknown) => {
+      if (isMissingCronPinnedProfile(error, legacyProfileId)) {
+        logWarn(
+          `[cron:${job?.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+        );
+        return selectAuth(params.configuredProfileId);
+      }
+      throw isMissingCronPinnedProfile(error, jobPin)
+        ? refuseMissingCronPinnedAccount(error)
+        : error;
     });
     return {
       authProfileId: selection?.profileId,
@@ -496,7 +534,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       ? false
       : sourceInput
         ? sourceInput.mailbox.entries.some(
-            (entry) => entry !== sourceInput && entry.phase !== "consumed",
+            (entry) =>
+              entry !== sourceInput && entry.phase !== "consumed" && entry.phase !== "replying",
           ) || sourceInput.mailbox.droppedCount > 0
         : hasPendingFollowupQueueWork([queueKey], target);
   const activeRunAcceptsCurrentThread =
@@ -536,16 +575,11 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
             REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
           );
           if (!outcome.aborted && !outcome.settled) {
-            // Finishing cannot be aborted. Keep the reserved newest successor until
-            // this exact owner settles, rather than letting older backlog leapfrog.
             await racePromiseWithAbortSignal(captured.ownerSettlement, opts?.abortSignal);
             return true;
           }
           return outcome.settled;
         }
-        // A source captured with no operation cannot cancel an owner installed
-        // while preparation awaited. The legacy sessionless adapter alone uses
-        // its physical effect scope.
         if (sourceInput || sessionKey || !storePath) {
           return false;
         }
@@ -577,7 +611,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         preparedSessionState = resolvePreparedSessionState();
         ({ authProfileId, authProfileIdSource } = await resolveRuntimeAuthProfile());
         preparedSessionState = resolvePreparedSessionState();
-        // The interrupted run may have changed goal or suggestion state while admission waited.
         refreshInboundContextAfterAdmissionWait();
       },
       resolveBusyState: resolveQueueBusyState,

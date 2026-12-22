@@ -219,7 +219,6 @@ describe("Code Mode worker lifecycle", () => {
         vm.global.setProp("__openclawMaxPendingToolCalls", handle),
       );
       vm.evalCode(CODE_MODE_CONTROLLER_SOURCE, "openclaw-code-mode:controller.js").dispose();
-      // The previous worker wrapped the same program without recording its source coordinates.
       vm.evalCode(
         'globalThis.__openclawResult = (async () => {\nawait yield_control();\nthrow new Error("legacy failure");\n})()',
         "openclaw-code-mode:user.js",
@@ -240,6 +239,56 @@ describe("Code Mode worker lifecycle", () => {
     expect(result).toMatchObject({
       status: "failed",
       error: expect.stringMatching(/Error: legacy failure[\s\S]*openclaw-code-mode:user\.js:3:\d+/),
+    });
+  });
+
+  it("caps pending requests when a guest method value re-enters the host callback", async () => {
+    const { wasmModule: wasm } = await modules;
+    let snapshot: Snapshot;
+    {
+      using vm = await QuickJS.create({ wasm, memoryLimit: config.memoryLimitBytes });
+      vm.newFunction("__openclawHostRequest", (_method, _args, id) =>
+        vm.newString(id.toString()),
+      ).consume((handle) => vm.global.setProp("__openclawHostRequest", handle));
+      for (const name of ["__openclawHostCancelRequest", "__openclawHostTakeBridgeReply"]) {
+        vm.newFunction(name, () => vm.undefined).consume((handle) =>
+          vm.global.setProp(name, handle),
+        );
+      }
+      vm.hostToHandle(config.maxPendingToolCalls).consume((handle) =>
+        vm.global.setProp("__openclawMaxPendingToolCalls", handle),
+      );
+      vm.evalCode("globalThis.hostRequest = __openclawHostRequest;").dispose();
+      vm.evalCode(CODE_MODE_CONTROLLER_SOURCE, "openclaw-code-mode:controller.js").dispose();
+      vm.evalCode(
+        `globalThis.__openclawResult = (async () => {
+          await yield_control();
+          let sent = 0;
+          const send = () => {
+            const id = "bridge:yield:" + (++sent + 1);
+            hostRequest({ toString() { if (sent < 32) send(); return "yield"; } }, "[]", id, "");
+          };
+          send();
+        })()`,
+        "openclaw-code-mode:user.js",
+        EvalFlags.ASYNC,
+      ).dispose();
+      vm.executePendingJobs();
+      snapshot = vm.snapshot();
+    }
+    const result = await runQuickJsWire(
+      {
+        kind: "resume",
+        continuation: snapshot,
+        config,
+        settledRequests: [{ id: "bridge:yield:1", ok: true, json: "null" }],
+      },
+      10000,
+    );
+    expect(result).toMatchObject({
+      status: "failed",
+      code: "invalid_input",
+      error: expect.stringContaining("too many pending code mode tool calls"),
     });
   });
 
@@ -434,7 +483,6 @@ describe("Code Mode worker lifecycle", () => {
           ? "let total = 0; for (let index = 0; index < 100_000; index++) total += index; return total;"
           : "while (true) {}";
       const task = await executionInput(source, kind, limits);
-      // Shift the real worker's clock only after its VM deadline starts.
       const workerUrl = await instrumentedWorker(
         "code-mode-worker-clock-",
         `
@@ -646,7 +694,6 @@ describe("Code Mode live VM", () => {
         return response({ kind: "checkpoint" });
       },
     );
-    // Finish cold startup before queueing the work that pressures existing waiters.
     await secondEntered.promise;
     const quick = runCell(workers, "return 3;", undefined, 2000);
     const outcomes = Promise.allSettled([first, second, quick]);

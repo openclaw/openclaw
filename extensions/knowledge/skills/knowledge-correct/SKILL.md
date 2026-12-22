@@ -1,6 +1,6 @@
 ---
 name: knowledge-correct
-description: Correct or withdraw specific saved Knowledge claims, explicit relationships, or pages at the user's request, preserving provenance and inspecting affected knowledge. Use for “that's wrong”, “retract that”, or a Knowledge chat reference; not automatic contradiction resolution or physical erasure.
+description: Correct or withdraw specific saved Knowledge claims, explicit relationships, or pages at the user's request, preserving provenance and inspecting affected knowledge. Use when the user changes a previous assignment or preference, lifts a hold, retracts a statement, or refers to a Knowledge record; not automatic contradiction resolution or physical erasure.
 ---
 
 # Correct saved knowledge through agent tools
@@ -19,8 +19,11 @@ Use a supplied structured record/claim ID and revision as the primary target,
 not just its display label. Read `knowledge_record` with metadata and evidence;
 confirm its current revision/hash. A referenced revision that changed requires
 rereading and reconciling the request, not silently acting on a new assertion.
-Without an exact reference, use lookup/search, inspect candidates, and ask only
-when the requested target or correction remains materially ambiguous.
+When the user changes a prior assignment or other standing fact, find the active
+claim for that subject and task. On subsequent changes, target the latest active
+replacement. Without an exact reference, search and inspect candidates. If none
+matches or several still fit, ask which claim they mean. Saving the update as a
+new claim would leave both answers current.
 
 Distinguish an erroneous saved assertion from an unsupported answer, conflicting
 source statements, and a fact that changed over time. Contradiction alone does
@@ -32,9 +35,18 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
 
 ## Apply the right operation
 
-- **Claim or explicit relationship correction:** call `knowledge_correct` with
-  the exact ID, observed `expectedRevision` and `expectedHash`, reason, observed
-  vault UUID and ontology fingerprint. For a date-only claim correction, send
+- **Claim or explicit relationship correction:** find the active record with
+  `knowledge_grep`. Call `knowledge_correct` with a fresh `requestId`, a reason
+  and the selected hit's `correctionRef` copied unchanged. Omit the ID and
+  expected fields when using this reference. If using explicit fields, supply
+  the exact ID, observed `expectedRevision`, `expectedHash`, vault UUID and
+  ontology fingerprint together. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
+  exact new statement (up to 500 characters). Keep its original capitalization,
+  including the first letter of a passage copied mid-sentence. Knowledge verifies
+  the quotation, saves it as the replacement body and evidence, and keeps the
+  claim kind and subject links. Use a complete replacement for a belief or when fields such
+  as the owner, deadline or dependencies must change or carry forward.
+  For a date-only claim correction, send
   `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves
   the authored body, assertion fields and retained evidence. Supply evidence
   only if the citations should change. Other corrections use a complete
@@ -65,13 +77,12 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   `title` to rename it and `body` when the combined page should say more than
   the survivor's current prose. The duplicate's ID, title, aliases, claims,
   relationships and links then resolve to the survivor; nothing is corrected one
-  by one. Undo a mistaken merge with `knowledge_unmerge`.
+  by one. To undo a mistaken merge, call `knowledge_merge` with `undo: true`, a
+  new request ID, a reason, and current revision/hash for `survivor` and `absorbed`.
 
-An explicit user correction can supply evidence: retain their exact statement
-with `knowledge_attach`, attribute it to the user, and reference its verified
-locator. Use `assertion_origin: user_belief` to distinguish a user assertion from
-an independently sourced statement; do not claim documentary verification.
-Agent inference still needs retained premise evidence, not an invented quote.
+For a full replacement, cite the retained evidence supporting its new wording.
+Use `assertion_origin: user_belief` for the user's belief or `agent_inference`
+for a conclusion drawn from retained premises.
 
 ## Resolve a handle or mistaken identity
 
@@ -83,9 +94,9 @@ Use that person's existing ID for future enrichment. When the handle already has
 its own page, merge it into the established person's page with `knowledge_merge`
 instead of writing a pointer page, withdrawing it, or correcting its claims one by
 one. Merge only on identity evidence (the user's statement, a self-introduction, a
-shared stable account ID), never on name similarity; `knowledge_diagnostics`
-`mergeCandidates` lists pages to check, not pages to merge. Retain the identity
-evidence with `knowledge_attach` and pass it as `evidence`.
+shared stable account ID), never on name similarity. `mergeCandidates` from
+`knowledge_status({view: "diagnostics"})` lists pages to check, not pages to merge.
+Retain the identity evidence with `knowledge_attach` and pass it as `evidence`.
 
 Inspect affected prose, claims and relationships, including source notes, within the correction
 scope. Correct mistaken attribution and unresolved identity where the new evidence

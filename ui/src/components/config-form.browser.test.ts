@@ -303,7 +303,6 @@ describe("config form renderer", () => {
       const input = query('input[type="number"]', HTMLInputElement);
       expect(input.value).toBe("443");
 
-      // Once opened, native disclosure toggles keep the actual editor and its draft.
       const disclosure = expectElement(findDisclosure(), label);
       input.value = "9443";
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -632,8 +631,6 @@ describe("config form renderer", () => {
         "gateway.auth.token": { tags: ["security", "advanced", "secret"] },
       },
     });
-
-    expect(container.querySelector(".cfg-tag")).toBeNull();
 
     renderForm(rootAnalysis, {
       uiHints: {

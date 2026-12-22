@@ -65,9 +65,9 @@ function temporaryInstall(label: string) {
   return { root, [Symbol.dispose]: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
-function mockActiveSource(id: string, source: string, status?: string) {
+function mockActiveSource(id: string, source: string) {
   snapshotReport.mockReturnValue({
-    plugins: [{ id, origin: "config", source, ...(status ? { status } : {}) }],
+    plugins: [{ id, origin: "config", source }],
     diagnostics: [],
   });
 }
@@ -114,6 +114,7 @@ function mockReplacedInstall(
     ok: true,
     config: {},
     pluginId,
+    runtimePluginIds: [pluginId],
     actions: createEmptyUninstallActions(),
     directoryRemoval: { target: previous.installPath, ...(cleanup ? { cleanup } : {}) },
   });
@@ -214,11 +215,19 @@ it.each<[string, boolean, string[] | undefined, string[] | undefined]>([
         },
       });
     }
+    const applyRuntime = vi.fn<NonNullable<PersistOptions["applyRuntime"]>>().mockResolvedValue({
+      operationId: "test-install",
+      generation: 1,
+      pluginIds: ["vendor-plugin"],
+    });
     const next = await persistNpm("vendor-plugin", {
       config: {},
       install: { source: "path", sourcePath: rootDir },
       enable: enabled,
+      applyRuntime,
     });
+    expect(applyRuntime).toHaveBeenCalledOnce();
+    expect(applyRuntime.mock.calls[0]![0].newInstall === true).toBe(!previousIds);
     const records = writeIndex.mock.calls[0]?.[0] ?? {};
     expect((records["vendor-plugin"] as Record<string, unknown>).contextEngineIdsByPlugin).toEqual(
       declaredIds ? { "vendor-plugin": declaredIds } : undefined,
@@ -346,7 +355,6 @@ it.runIf(process.platform !== "win32")(
     fs.mkdirSync(realInstall, { recursive: true });
     const alias = path.join(directory.root, "state-alias");
     fs.symlinkSync(path.join(directory.root, "state"), alias);
-    // Service wrote the real spelling; the shell reinstall records the alias spelling.
     mockReplacedInstall("foo", {
       source: "clawhub",
       spec: "clawhub:foo",
@@ -389,11 +397,7 @@ it("preserves replaced npm install directories across generation updates", async
 
 it("does not warn when the config-selected source is inside the npm install path", async () => {
   mockEnabledPlugin("discord");
-  mockActiveSource(
-    "discord",
-    "/tmp/openclaw/npm/node_modules/@openclaw/discord/dist/index.js",
-    "loaded",
-  );
+  mockActiveSource("discord", "/tmp/openclaw/npm/node_modules/@openclaw/discord/dist/index.js");
 
   await persistNpm("discord", {
     install: npmInstall("@openclaw/discord", "/tmp/openclaw/npm/node_modules/@openclaw/discord"),

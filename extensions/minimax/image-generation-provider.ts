@@ -15,7 +15,6 @@ import { resolveMinimaxMediaRequestConfig } from "./media-provider-runtime.js";
 const DEFAULT_MINIMAX_IMAGE_BASE_URL = "https://api.minimax.io";
 const CN_MINIMAX_IMAGE_BASE_URL = "https://api.minimaxi.com";
 const DEFAULT_MODEL = "image-01";
-// H3 models use the Images API (/v1/images/*); image-01 keeps /v1/image_generation.
 const H3_MODELS: readonly string[] = ["MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed"];
 const H3_RESOLUTIONS = ["1K", "2K", "4K"] as const;
 const H3_OUTPUT_FORMATS: readonly ImageGenerationOutputFormat[] = ["png", "jpeg", "webp"];
@@ -35,7 +34,6 @@ const H3_RESOLUTION_PIXELS: Record<(typeof H3_RESOLUTIONS)[number], number> = {
 };
 const H3_MAX_B64_AGGREGATE_PIXELS_PNG = 20_000_000;
 const H3_MAX_B64_AGGREGATE_PIXELS_LOSSY = 80_000_000;
-// A single 4K H3 request can take minutes; MiniMax documents a 600s client timeout.
 const H3_TIMEOUT_MS = 610_000;
 const MINIMAX_SUPPORTED_ASPECT_RATIOS = [
   "1:1",
@@ -64,7 +62,6 @@ const H3_CAPABILITIES: ImageGenerationProvider["capabilities"] = {
     supportsResolution: true,
   },
   geometry: {
-    // H3 accepts any integer X:Y aspect ratio from 1:3 to 3:1 (1..300).
     aspectRatios: [],
     resolutions: [...H3_RESOLUTIONS],
   },
@@ -252,14 +249,10 @@ function resolveMinimaxImageBaseUrl(
   cfg: Parameters<typeof resolveApiKeyForProvider>[0]["cfg"],
   providerId: string,
 ): string {
-  // MiniMax image generation uses dedicated endpoints that are separate from
-  // the text/chat API endpoints. First check MINIMAX_API_HOST env var,
-  // then fall back to the provider's configured baseUrl to determine region.
   const apiHost = process.env.MINIMAX_API_HOST;
   if (isMinimaxCnHost(apiHost)) {
     return CN_MINIMAX_IMAGE_BASE_URL;
   }
-  // CN onboarding stores region in provider config without requiring env var
   const providerBaseUrl = cfg?.models?.providers?.[providerId]?.baseUrl;
   if (isMinimaxCnHost(providerBaseUrl)) {
     return CN_MINIMAX_IMAGE_BASE_URL;
@@ -363,7 +356,6 @@ export function buildMinimaxImageGenerationProvider(
         throw new Error(`MiniMax image generation API error (${baseResp.status_code}): ${msg}`);
       }
 
-      // H3 returns one entry per requested image; failed entries carry only `error`.
       const entries = Array.isArray(data.data)
         ? data.data
         : (data.data?.image_base64 ?? []).map((b64_json) => ({ b64_json, error: undefined }));

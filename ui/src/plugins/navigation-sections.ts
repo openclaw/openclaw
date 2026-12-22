@@ -2,10 +2,6 @@ import type { ControlUiContributions, ControlUiRegistration } from "./control-ui
 
 type NavigationRegistration = ControlUiRegistration<ControlUiContributions["navigation"]>;
 
-/**
- * The plugin page open at a route: a plugin tab's own key, or the plugin page the Gateway
- * places on a native route (Workboard at /workboard).
- */
 export function pluginPageKeyForRoute(
   route: string,
   pluginTabKey: string | undefined,
@@ -26,10 +22,6 @@ const hasChildren = (
   parent: NavigationRegistration,
 ) => registrations.some((child) => sameParent(child, parent));
 
-/**
- * The plugin navigation item with children, such as Workboard and its boards, whose page or
- * one of whose children's pages is open. That page shows the children in a sidebar of its own.
- */
 export function navigationSectionForPage(
   registrations: readonly NavigationRegistration[],
   pluginKey: string | undefined,
@@ -64,7 +56,6 @@ export function navigationDestination(entry: NavigationRegistration) {
 
 type OpenLocation = Pick<Location, "href" | "pathname" | "search">;
 
-/** Whether an item's page is the one open: the same path, with every query value it names. */
 function pageOpen(entry: NavigationDestination, location: OpenLocation): boolean {
   const target = new URL(entry.href, location.href);
   const search = new URLSearchParams(location.search);
@@ -74,10 +65,6 @@ function pageOpen(entry: NavigationDestination, location: OpenLocation): boolean
   );
 }
 
-/**
- * Whether a navigation item reads as where you are. Standing for its whole section, as on the
- * rail and in the pages menu where its children are not listed, a child's open page counts too.
- */
 export function navigationItemCurrent(
   destinations: readonly NavigationDestination[],
   entry: NavigationDestination,
@@ -86,14 +73,11 @@ export function navigationItemCurrent(
 ): boolean {
   const childOpen = () =>
     destinations.some((child) => child.parentKey === entry.key && pageOpen(child, location));
-  // A child can share its parent's path and select its page through query parameters.
-  // Only an item representing the whole section also marks its children's pages.
   return section
     ? pageOpen(entry, location) || childOpen()
     : pageOpen(entry, location) && !childOpen();
 }
 
-/** A section's children in the plugin's order, then by label. */
 export function navigationSectionChildren(
   registrations: readonly NavigationRegistration[],
   parent: NavigationRegistration,
