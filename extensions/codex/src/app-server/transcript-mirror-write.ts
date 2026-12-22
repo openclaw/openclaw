@@ -8,11 +8,13 @@ import {
   type AgentMessage,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { withCodexSessionTranscriptMirrorWrite } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
+import {
+  withCodexSessionTranscriptMirrorWrite,
+  type CodexSessionTranscriptMirrorWriteContext,
+} from "openclaw/plugin-sdk/codex-session-transcript-runtime";
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import {
   composeSessionTranscriptWriteAssertion,
-  publishSessionTranscriptUpdateByIdentity,
   type TranscriptEntryAnchor,
   type SessionTranscriptTargetParams,
   type SessionTranscriptWriteLockParams,
@@ -285,13 +287,16 @@ async function mirrorBatch(
     idempotencyKey ? [idempotencyKey] : [],
   );
   const transcriptTarget = resolveCodexMirrorTranscriptTarget(params);
-  const publishCommitted = async (update: {
-    lifecycleRevision?: string;
-    messageId: string;
-    message: AgentMessage;
-    messageSeq?: number;
-    assistantItemIds?: readonly string[];
-  }) => {
+  const publishCommitted = async (
+    publish: CodexSessionTranscriptMirrorWriteContext["publishCommittedUpdate"],
+    update: {
+      lifecycleRevision?: string;
+      messageId: string;
+      message: AgentMessage;
+      messageSeq?: number;
+      assistantItemIds?: readonly string[];
+    },
+  ) => {
     try {
       const terminalOwner = params.terminalAssistantOwner;
       const terminalRunId =
@@ -300,14 +305,11 @@ async function mirrorBatch(
         readMirrorIdentity(update.message) === terminalOwner.mirrorIdentity
           ? terminalOwner.runId
           : undefined;
-      await publishSessionTranscriptUpdateByIdentity({
-        ...transcriptTarget,
-        update: {
-          ...update,
-          ...(params.agentId ? { agentId: params.agentId } : {}),
-          ...(terminalRunId ? { runId: terminalRunId } : {}),
-          sessionKey: transcriptTarget.sessionKey,
-        },
+      await publish({
+        ...update,
+        ...(params.agentId ? { agentId: params.agentId } : {}),
+        ...(terminalRunId ? { runId: terminalRunId } : {}),
+        sessionKey: transcriptTarget.sessionKey,
       });
     } catch (error) {
       embeddedAgentLog.warn("failed to publish codex app-server transcript update", {
@@ -389,7 +391,7 @@ async function mirrorBatch(
               persistedAnchor &&
               readCodexMirrorSourceFingerprint(persistedMessage) === sourceFingerprint
             ) {
-              await publishCommitted({
+              await publishCommitted(transcript.publishCommittedUpdate, {
                 messageId: persistedAnchor.entryId,
                 messageSeq: persistedAnchor.activeMessagePosition + 1,
                 message: persistedMessage,
@@ -515,7 +517,7 @@ async function mirrorBatch(
             ? assistantItemIds
             : undefined;
         if (appended.appended || committedItemIds) {
-          await publishCommitted({
+          await publishCommitted(transcript.publishCommittedUpdate, {
             lifecycleRevision,
             messageId,
             message: appendedMessage,
