@@ -105,6 +105,7 @@ import {
   preparedOutboundPayloads,
   preparedOutboundSuppressionOutcomes,
 } from "./prepared-batch.js";
+import { normalizeTargetForProvider } from "./target-normalization.js";
 
 const CONNECTION_RETRY_DELAY_MS = 30_000;
 
@@ -522,7 +523,9 @@ async function drainQueuedEntry(
   opts: EntryRecoveryOptions,
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
-): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped" | "deferred"> {
+): Promise<
+  "recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped" | "deferred" | "retry"
+> {
   const { entry } = opts;
   const deliver: DeliverFn = internalDeliver
     ? (params) => internalDeliver(params, stateContext)
@@ -991,11 +994,12 @@ async function drainQueuedEntry(
         stateContext,
       );
     }
-    return await recordRecoveryFailure(
+    const failure = await recordRecoveryFailure(
       owner,
       errMsg,
       isProvenDeliveryNotSentError(err) ? failDeliveryBeforePlatformSend : failDelivery,
     );
+    return failure === "failed" ? "retry" : failure;
   } finally {
     releaseWriterAuthority?.();
     generation?.release();
@@ -1029,7 +1033,7 @@ type QueuedRecoveryContext =
     };
 
 async function processQueuedRecovery(
-  opts: EntryRecoveryOptions,
+  opts: EntryRecoveryOptions & { deferredRecipients?: Set<string> },
   context: QueuedRecoveryContext,
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
@@ -1109,8 +1113,22 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
+  const { deferredRecipients } = opts;
+  const recipientKey = () =>
+    JSON.stringify([
+      recoveryLaneKey(entry, opts.cfg, stateContext.stateDir),
+      normalizeTargetForProvider(entry.channel, entry.to) ?? entry.to,
+      String(entry.threadId ?? "").trim(),
+    ]);
+  if (deferredRecipients?.size && deferredRecipients.has(recipientKey())) {
+    if (context.kind === "startup") {
+      context.summary.deferredBackoff += 1;
+    }
+    return "continue";
+  }
   const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
   if (!decision.bypassBackoff && !eligibility.eligible) {
+    deferredRecipients?.add(recipientKey());
     if (context.kind === "startup") {
       context.summary.deferredBackoff += 1;
     }
@@ -1161,6 +1179,9 @@ async function processQueuedRecovery(
     stateContext,
     internalDeliver,
   );
+  if (result === "deferred" || result === "retry") {
+    deferredRecipients?.add(recipientKey());
+  }
   if (result === "deferred" && context.kind === "startup") {
     context.summary.deferredBackoff += 1;
   }
@@ -1248,7 +1269,11 @@ export async function drainPendingDeliveriesCore(
   internalDeliver?: InternalRecoveryDeliver,
   stateContext = captureDeliveryQueueStateContext(params.stateDir),
 ): Promise<void> {
-  const opts = { ...params, stateDir: stateContext.stateDir };
+  const opts = {
+    ...params,
+    stateDir: stateContext.stateDir,
+    deferredRecipients: new Set<string>(),
+  };
   const drained = await recoveryCoordinator.withDrain(opts.drainKey, async () => {
     const now = Date.now();
     const matchingEntries = (await loadUnfinishedDeliveries(opts.stateDir, stateContext)).filter(
@@ -1289,7 +1314,11 @@ export async function recoverPendingDeliveries(
   internalDeliver?: InternalRecoveryDeliver,
   stateContext = captureDeliveryQueueStateContext(params.stateDir),
 ): Promise<DeliveryRecoverySummary> {
-  const opts = { ...params, stateDir: stateContext.stateDir };
+  const opts = {
+    ...params,
+    stateDir: stateContext.stateDir,
+    deferredRecipients: new Set<string>(),
+  };
   const pending = await loadUnfinishedDeliveries(opts.stateDir, stateContext);
   if (pending.length === 0) {
     return createEmptyDeliveryRecoverySummary();

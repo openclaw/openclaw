@@ -6,6 +6,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { drainPendingDeliveries as drainPluginPendingDeliveries } from "../../plugin-sdk/delivery-queue-runtime.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
+import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
   type DeliverFn,
   drainPendingDeliveriesCore,
@@ -178,6 +179,34 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
     await drainAll();
     expect(deliver).toHaveBeenCalledTimes(channels.length);
   });
+
+  it.each(["offline", "transient"] as const)(
+    "keeps a correction in order on %s failure without delaying another recipient",
+    async (failure) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const first = await enqueue({}, { retryCount: 0, enqueuedAt: 1 });
+      const correction = await enqueue({}, { retryCount: 0, enqueuedAt: 2 });
+      const independent = await enqueue({ to: "+1666" }, { retryCount: 0, enqueuedAt: 3 });
+      const offline = failure === "offline";
+      deliver.mockRejectedValueOnce(
+        offline
+          ? new PlatformMessageNotDispatchedError("offline", {
+              cause: undefined,
+              retryable: "when_connected",
+            })
+          : new Error("temporary connection failure"),
+      );
+      const attempts = () => deliver.mock.calls.map(([entry]) => entry.deliveryQueueId);
+
+      await recover();
+      await drainAll();
+      expect(attempts()).toEqual([first, independent]);
+      await drain({ selectEntry: () => ({ match: true, bypassBackoff: true }) });
+      await drainAll();
+      expect(attempts()).toEqual([first, independent, first, correction]);
+      expect(await pending()).toEqual([]);
+    },
+  );
 
   it("keeps matching leased deliveries pending until reconciliation can resume", async () => {
     const onPending = vi.fn();
