@@ -20,20 +20,14 @@ export function listRetainedWorkerBundleHashes(params: {
   >[];
   placements: WorkerSessionPlacementRecord[];
 }): string[] {
-  const localDevices = new Set(
+  const devices = new Set(
     params.environments
-      .filter(
-        (record) =>
-          !usesGatewayWorkerBundle(record) && record.bootstrapReceipt?.installKind === "local",
-      )
+      .filter((record) => !usesGatewayWorkerBundle(record))
       .map((record) => record.environmentId),
   );
   return uniqueStrings([
     ...params.environments.flatMap((record) => {
-      if (
-        isTerminalWorkerEnvironmentState(record.state) ||
-        localDevices.has(record.environmentId)
-      ) {
+      if (isTerminalWorkerEnvironmentState(record.state) || devices.has(record.environmentId)) {
         return [];
       }
       const bundleHash =
@@ -46,7 +40,7 @@ export function listRetainedWorkerBundleHashes(params: {
     ...params.placements.flatMap((placement) =>
       placement.workerBundleHash &&
       RECOVERY_BUNDLE_PLACEMENT_STATES.has(placement.state) &&
-      !(placement.environmentId && localDevices.has(placement.environmentId))
+      !(placement.environmentId && devices.has(placement.environmentId))
         ? [placement.workerBundleHash]
         : [],
     ),

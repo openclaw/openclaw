@@ -14,8 +14,8 @@ import type { WorkerSessionPlacementDispatchIdentity } from "./placement-record.
 import type { WorkerEnvironmentLeasedState, WorkerEnvironmentUnleasedState } from "./state.js";
 
 /**
- * The Gateway worker build that admitted this environment. `bundle` means the Gateway installed
- * that build on the machine; `local` means it installed nothing and the machine runs its own.
+ * The Gateway worker build that admitted this environment. Paired devices also store `bundle`,
+ * although nothing is installed on them, because earlier Gateways only open a chat on that kind.
  */
 export type WorkerEnvironmentBootstrapReceipt = WorkerAdmissionHandshake & {
   installKind?: "bundle" | "local";

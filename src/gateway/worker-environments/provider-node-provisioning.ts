@@ -425,7 +425,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     }
     return options.commitReady(
       record,
-      { ...nodeBuild, installKind: installsBundle ? "bundle" : "local" },
+      { ...nodeBuild, installKind: "bundle" },
       nodePatch,
       assertCurrent,
     );

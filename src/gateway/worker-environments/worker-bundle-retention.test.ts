@@ -6,11 +6,7 @@ import { listRetainedWorkerBundleHashes } from "./worker-bundle-retention.js";
 
 const hash = (value: string) => value.repeat(64);
 
-function environment(
-  state: WorkerEnvironmentRecord["state"],
-  bundleHash: string,
-  device?: "bundle" | "local",
-) {
+function environment(state: WorkerEnvironmentRecord["state"], bundleHash: string, device = false) {
   return {
     environmentId: `environment-${bundleHash}`,
     providerId: device ? DEVICE_WORKER_PROVIDER_ID : "cloud",
@@ -20,7 +16,7 @@ function environment(
       bundleHash,
       openclawVersion: "1.2.3",
       protocolFeatures: [],
-      ...(device ? { installKind: device } : {}),
+      installKind: "bundle",
     },
   } satisfies Parameters<typeof listRetainedWorkerBundleHashes>[0]["environments"][number];
 }
@@ -54,14 +50,14 @@ describe("worker bundle retention", () => {
   });
 
   it("does not keep a build for a device that runs its own installation", () => {
-    const local = environment("attached", hash("0"), "local");
-    const transferred = environment("attached", hash("1"), "bundle");
+    const device = environment("attached", hash("0"), true);
+    const cloud = environment("attached", hash("1"));
     expect(
       listRetainedWorkerBundleHashes({
-        environments: [local, transferred],
+        environments: [device, cloud],
         placements: [
-          { ...placement("active", hash("0")), environmentId: local.environmentId },
-          { ...placement("active", hash("1")), environmentId: transferred.environmentId },
+          { ...placement("active", hash("0")), environmentId: device.environmentId },
+          { ...placement("active", hash("1")), environmentId: cloud.environmentId },
         ] as WorkerSessionPlacementRecord[],
       }),
     ).toEqual([hash("1")]);

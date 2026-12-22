@@ -223,7 +223,7 @@ export function registerNativeDeviceDispatchTests({
         expect(ensureNodeWorkerBundle).not.toHaveBeenCalled();
         expect(store.list()[0]?.bootstrapReceipt).toMatchObject({
           bundleHash: BUNDLE_ARTIFACT.bundleHash,
-          installKind: "local",
+          installKind: "bundle",
         });
         expect(bootstrapWorker).not.toHaveBeenCalled();
         config.cloudWorkers.profiles["dedicated-native"].settings.inference = "worker";

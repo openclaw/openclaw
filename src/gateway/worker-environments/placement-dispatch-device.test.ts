@@ -284,7 +284,7 @@ describe("device worker placement dispatch", () => {
         bundleHash: "a".repeat(64),
         openclawVersion: VERSION,
         protocolFeatures: [] as string[],
-        installKind: "local",
+        installKind: "bundle",
       },
     } as const;
     vi.mocked(harness.environments.createWithRequest).mockResolvedValue(nodeEnvironment);

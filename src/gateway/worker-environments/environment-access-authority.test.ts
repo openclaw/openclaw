@@ -185,6 +185,9 @@ it.each([
   const pairedDevice = id === "device";
   support.testState.config.cloudWorkers!.profiles!.development!.provider = id;
   const ensureNodeWorkerBundle = vi.fn(async () => structuredClone(support.BOOTSTRAP_RECEIPT));
+  const observeProcesses = vi.fn(async () => {
+    throw new Error("Process observation is not configured in this fixture");
+  });
   const start = vi.fn(async (request: Parameters<WorkerEnvironmentNodeTunnel["start"]>[0]) => ({
     environmentId: request.environmentId,
     ownerEpoch: request.ownerEpoch,
@@ -203,9 +206,7 @@ it.each([
       ensureNodeWorkerBundle,
       nodeTunnelManager: {
         status: () => "stopped",
-        observeProcesses: vi.fn(async () => {
-          throw new Error("Process observation is not configured in this fixture");
-        }),
+        observeProcesses,
         start,
         stop: vi.fn(async () => {}),
         stopAll: vi.fn(async () => {}),
@@ -221,7 +222,7 @@ it.each([
   expect(ensureNodeWorkerBundle).toHaveBeenCalledTimes(pairedDevice ? 0 : 1);
   expect(support.testState.store.get(environment.environmentId)?.bootstrapReceipt).toMatchObject({
     bundleHash: support.BUNDLE_HASH,
-    installKind: pairedDevice ? "local" : "bundle",
+    installKind: "bundle",
   });
 
   vi.mocked(support.testState.prepareInstallation).mockResolvedValue({
@@ -235,6 +236,19 @@ it.each([
   });
   if (!pairedDevice) {
     await expect(attaching).rejects.toThrow(STALE_WORKER_BUILD_REASON);
+    await expect(
+      service.observeProcesses(
+        {
+          environmentId: environment.environmentId,
+          ownerEpoch: environment.ownerEpoch,
+          sessionId: "session-device",
+          placementGeneration: 1,
+          operation: { action: "stop-requester", requester: { profileId: "member" } },
+        },
+        () => {},
+      ),
+    ).rejects.toThrow("update or restart the session worker, then retry");
+    expect(observeProcesses).not.toHaveBeenCalled();
     return;
   }
   const { ownerEpoch } = await attaching;

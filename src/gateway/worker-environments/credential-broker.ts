@@ -134,7 +134,7 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
 
   const commitReady = async (
     record: WorkerEnvironmentRecord,
-    receipt: WorkerAdmissionHandshake & { installKind: "bundle" | "local" },
+    receipt: WorkerAdmissionHandshake & { installKind: "bundle" },
     patch: WorkerEnvironmentTransitionPatch = {},
     assertCurrent?: () => void,
   ) => {
