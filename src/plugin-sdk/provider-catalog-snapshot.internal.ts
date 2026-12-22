@@ -109,13 +109,24 @@ export function projectProviderCatalogSnapshotRows(
               ? applyAudioInputModality(entry.model.input, false, true)
               : entry.model.input;
       const { chatEvidence: _guess, ...inference } = entry.model.inference ?? {};
+      const audioDenied = audioDecision === false;
+      const inferenceChanged =
+        chat !== undefined || (audioDenied && entry.model.inference?.audioInput !== false);
       models.push(
-        chat === undefined && nextInput === entry.model.input
+        !inferenceChanged && nextInput === entry.model.input
           ? entry.model
           : {
               ...entry.model,
               ...(nextInput !== entry.model.input ? { input: nextInput } : {}),
-              ...(chat !== undefined ? { inference: { ...inference, chat } } : {}),
+              ...(inferenceChanged
+                ? {
+                    inference: {
+                      ...inference,
+                      chat: effectiveChat,
+                      ...(audioDenied ? { audioInput: false } : {}),
+                    },
+                  }
+                : {}),
             },
       );
     }

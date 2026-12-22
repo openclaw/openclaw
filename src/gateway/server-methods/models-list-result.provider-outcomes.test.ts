@@ -847,6 +847,81 @@ it("offers native audio for direct OpenAI gpt-6.3-astra on the OpenClaw Platform
   expect(subscriptionResult).not.toMatchObject({
     models: [{ input: expect.arrayContaining(["audio"]) }],
   });
+
+  const deniedContext = createModelsListTestContext({
+    cfg: {
+      agents: {
+        defaults: {
+          models: { [`${provider}/${id}`]: { agentRuntime: { id: "openclaw" } } },
+        },
+      },
+      models: {
+        providers: {
+          openai: { api: "openai-responses", baseUrl: "https://api.openai.com/v1", models: [] },
+        },
+      },
+    },
+    catalog: [
+      {
+        provider,
+        id,
+        name: "GPT-6.3 Astra",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        input: ["text", "image"],
+        inference: { chat: true, audioInput: false },
+      },
+    ],
+    catalogComplete: true,
+    preparedAuthStore: modelAuthStore({
+      "openai:key": { type: "api_key", provider, key: "fixture" },
+    }),
+  });
+  const deniedResponse = await requestModelsList(deniedContext, { agentId: "main", provider });
+  const deniedResult = deniedResponse.mock.calls[0]?.[1];
+  expect(deniedResult).toMatchObject({
+    models: [{ provider, id, available: true, agentRuntime: { id: "openclaw" } }],
+  });
+  expect(deniedResult).not.toMatchObject({
+    models: [{ input: expect.arrayContaining(["audio"]) }],
+  });
+  const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");
+  expect(
+    resolveAttemptProviderInput(
+      {
+        id,
+        provider,
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        input: ["text", "image"],
+      },
+      undefined,
+      {
+        entries: [
+          {
+            provider,
+            id,
+            name: "GPT-6.3 Astra",
+            api: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            input: ["text", "image"],
+            inference: { chat: true, audioInput: false },
+          },
+        ],
+        routeVariants: [
+          {
+            provider,
+            id,
+            name: "GPT-6.3 Astra",
+            api: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            input: ["text", "image"],
+            inference: { chat: true, audioInput: false },
+          },
+        ],
+      },
+    ),
+  ).toBeUndefined();
 });
 
 it("publishes discovered audio inputs in models.list without widening runtime inputs", async () => {

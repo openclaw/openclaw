@@ -98,5 +98,51 @@ describe("live model catalog primitive fields", () => {
       { api: "anthropic-messages", baseUrl: "https://api.example.com", models: [] },
     );
     expect(anthropicModels[0]?.input).toEqual(["text", "image"]);
+
+    const deniedSeedModels = buildOpenAICompatibleLiveModels(
+      [
+        {
+          id: "seeded-audio",
+          capabilities: { audio_input: { supported: false } },
+        },
+        {
+          id: "vendor/claude-v2",
+          input_modalities: ["text", "image", "audio"],
+        },
+      ],
+      {
+        api: "openai-completions",
+        baseUrl: "https://api.example.com/v1",
+        models: [
+          {
+            id: "seeded-audio",
+            name: "Seeded Audio",
+            reasoning: false,
+            input: ["text", "image", "audio"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+          {
+            id: "vendor/claude-v1",
+            name: "Vendor Claude",
+            api: "anthropic-messages",
+            reasoning: false,
+            input: ["text", "image"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+        ],
+      },
+    );
+    const deniedById = new Map(deniedSeedModels.map((model) => [model.id, model]));
+    expect(deniedById.get("seeded-audio")?.input).toEqual(["text", "image"]);
+    expect(deniedById.get("seeded-audio")?.inference).toMatchObject({
+      chat: true,
+      audioInput: false,
+    });
+    expect(deniedById.get("vendor/claude-v2")?.api).toBe("anthropic-messages");
+    expect(deniedById.get("vendor/claude-v2")?.input).toEqual(["text", "image"]);
   });
 });

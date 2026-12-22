@@ -70,15 +70,56 @@ export type GoogleGenerateContentClient = {
 type ClampedGoogleThinkingLevel = Exclude<AgentThinkingLevel, "xhigh" | "max">;
 type GoogleThinkingEffort = ClampedGoogleThinkingLevel | "xhigh";
 
+function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
+  contents?: unknown;
+  [key: string]: unknown;
+} {
+  const {
+    abortSignal: _abortSignal,
+    httpOptions: _httpOptions,
+    systemInstruction,
+    tools,
+    toolConfig,
+    cachedContent,
+    safetySettings,
+    labels,
+    ...generationConfig
+  } = requestParams.config ?? {};
+  const wire: { contents?: unknown; [key: string]: unknown } = {
+    contents: requestParams.contents,
+  };
+  if (systemInstruction !== undefined) {
+    wire.systemInstruction =
+      typeof systemInstruction === "string"
+        ? { parts: [{ text: systemInstruction }] }
+        : systemInstruction;
+  }
+  if (tools !== undefined) {
+    wire.tools = tools;
+  }
+  if (toolConfig !== undefined) {
+    wire.toolConfig = toolConfig;
+  }
+  if (cachedContent !== undefined) {
+    wire.cachedContent = cachedContent;
+  }
+  if (safetySettings !== undefined) {
+    wire.safetySettings = safetySettings;
+  }
+  if (labels !== undefined) {
+    wire.labels = labels;
+  }
+  if (Object.keys(generationConfig).length > 0) {
+    wire.generationConfig = generationConfig;
+  }
+  return wire;
+}
+
 function enforceGoogleSdkAudioBudget(
   requestParams: GenerateContentParameters,
   historicalAudio?: WeakSet<object>,
 ): void {
-  const { abortSignal: _signal, ...serializableConfig } = requestParams.config ?? {};
-  const wireRequest = {
-    contents: requestParams.contents,
-    ...serializableConfig,
-  };
+  const wireRequest = toGoogleSdkWireEnvelope(requestParams);
   const encodedBytes = Buffer.byteLength(JSON.stringify(wireRequest));
   if (encodedBytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
     fitGoogleAudioHistory(wireRequest, encodedBytes, historicalAudio);

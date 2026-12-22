@@ -153,11 +153,19 @@ export async function recordingMatchesAttempt(
 }
 
 export function supportsRecordingInput(
-  model: RecordingRoute & { provider: string; id: string; input?: readonly string[] },
+  model: RecordingRoute & {
+    provider: string;
+    id: string;
+    input?: readonly string[];
+    inference?: { audioInput?: boolean };
+  },
   route: RecordingRoute = model,
   options?: { manifestRegistry?: { plugins: readonly PluginManifestRecord[] } },
 ): boolean {
   if (!route.api || !acceptsAudioBlocks(route.api)) {
+    return false;
+  }
+  if (model.inference?.audioInput === false) {
     return false;
   }
   const manifestRegistry = options?.manifestRegistry?.plugins.length
@@ -179,6 +187,7 @@ export function supportsRecordingInput(
 
 export function resolveAttemptProviderInput(
   model: Pick<ProviderRuntimeModel, "id" | "provider" | "api" | "baseUrl" | "input"> & {
+    inference?: { audioInput?: boolean };
     [endpointInput]?: ReturnType<typeof configuredInput>;
   },
   cfg?: OpenClawConfig,
@@ -195,6 +204,7 @@ export function resolveAttemptProviderInput(
     )
       ? endpoint.modalities
       : undefined;
+    let inference = model.inference;
     if (!model[endpointInput] && !endpoint.modalities && model.baseUrl && admitted) {
       const entry = findSelectedCatalogEntry({
         catalog: admitted.entries,
@@ -210,9 +220,14 @@ export function resolveAttemptProviderInput(
         }).entry;
       if (row?.api && row.baseUrl && modelTransportRoutesPhysicallyMatch(model, row)) {
         modalities = row.input;
+        inference = row.inference ?? inference;
       }
     }
-    if (supportsRecordingInput({ ...model, input: modalities }, model, { manifestRegistry })) {
+    if (
+      supportsRecordingInput({ ...model, input: modalities, inference }, model, {
+        manifestRegistry,
+      })
+    ) {
       extra.push("audio");
     }
   }

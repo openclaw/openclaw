@@ -531,23 +531,33 @@ function buildOpenAICompatibleLiveModel(
     ["input_modalities", "inputModalities", "input"],
   );
   const audioDecision = readLiveModelAudioInputDecision(record);
-  const routeAllowsAudio = (exact?.api ?? fallback.api) !== "anthropic-messages";
-  const allowListedAudio = chat && routeAllowsAudio && audioDecision === true;
+  const exactRouteAllowsAudio = (exact?.api ?? fallback.api) !== "anthropic-messages";
+  const allowExactAudio = chat && exactRouteAllowsAudio && audioDecision === true;
 
   let configured: ModelDefinitionConfig | undefined;
   if (exact && metadataPolicy !== "account") {
     const contextWindow = exact.contextWindow ?? readLiveModelContextWindow(record);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
-    const exactInput = applyAudioInputModality(exact.input, allowListedAudio);
+    const exactInput = applyAudioInputModality(
+      exact.input,
+      allowExactAudio,
+      audioDecision === false,
+    );
+    const audioDenied = audioDecision === false;
     const classified =
       chat !== (exact.inference?.chat ?? true) ||
+      (audioDenied && exact.inference?.audioInput !== false) ||
       contextWindow !== exact.contextWindow ||
       resolvedParameterCount !== exact.parameterCount ||
       exactInput !== exact.input
         ? {
             ...exact,
             input: exactInput,
-            inference: { ...exact.inference, chat },
+            inference: {
+              ...exact.inference,
+              chat,
+              ...(audioDenied ? { audioInput: false } : {}),
+            },
             ...(contextWindow !== undefined ? { contextWindow } : {}),
             ...(resolvedParameterCount !== undefined
               ? { parameterCount: resolvedParameterCount }
@@ -573,6 +583,9 @@ function buildOpenAICompatibleLiveModel(
       : undefined;
   const template =
     exact ?? (metadataPolicy || defaults ? undefined : findLiveModelTemplate(id, fallback.models));
+  const effectiveRouteAllowsAudio =
+    (exact?.api ?? template?.api ?? fallback.api) !== "anthropic-messages";
+  const allowListedAudio = chat && effectiveRouteAllowsAudio && audioDecision === true;
   const contextWindow =
     configured?.contextWindow ??
     readLiveModelContextWindow(record) ??
@@ -620,8 +633,16 @@ function buildOpenAICompatibleLiveModel(
   const input = applyAudioInputModality(
     baseInput,
     allowListedAudio,
-    metadataPolicy === "account" && audioDecision === false,
+    audioDecision === false || !effectiveRouteAllowsAudio,
   );
+  const baseInference =
+    !chat || (exact?.inference && advertisedChatCapability !== undefined)
+      ? { ...exact?.inference, chat }
+      : unlikely
+        ? UNLIKELY_CHAT_INFERENCE
+        : exact?.inference;
+  const inference =
+    audioDecision === false ? { ...baseInference, chat, audioInput: false } : baseInference;
 
   const discovered = {
     reasoning: configured?.reasoning ?? reasoning,
@@ -647,11 +668,7 @@ function buildOpenAICompatibleLiveModel(
       readLiveModelCatalogStringField(record, ["display_name", "displayName", "name"]) ??
       exact?.name ??
       id,
-    ...(!chat || (exact?.inference && advertisedChatCapability !== undefined)
-      ? { inference: { ...exact?.inference, chat } }
-      : unlikely
-        ? { inference: UNLIKELY_CHAT_INFERENCE }
-        : {}),
+    ...(inference ? { inference } : {}),
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     ...(template?.api ? { api: template.api } : {}),
     ...discovered,
