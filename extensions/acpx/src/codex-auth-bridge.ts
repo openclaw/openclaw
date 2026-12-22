@@ -11,10 +11,7 @@ import { tryReadJson } from "@openclaw/fs-safe/json";
 import { isRecord as isConfigRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { parse as parseToml } from "smol-toml";
-import {
-  buildAdapterWrapperScript,
-  RUN_CONFIGURED_COMMAND_SENTINEL,
-} from "./adapter-wrapper-script.js";
+import { buildAdapterWrapperScript } from "./adapter-wrapper-script.js";
 import {
   CODEX_ACP_BIN,
   CODEX_ACP_PACKAGE,
@@ -22,7 +19,11 @@ import {
   OPENCLAW_CODEX_CONFIG_ARG,
 } from "./codex-adapter.js";
 import { renderIsolatedCodexConfig } from "./codex-trust-config.js";
-import { splitCommandParts, type AcpxAgentCommand } from "./command-line.js";
+import {
+  RUN_CONFIGURED_COMMAND_SENTINEL,
+  splitCommandParts,
+  type AcpxAgentCommand,
+} from "./command-line.js";
 import { resolveAcpxPluginRoot } from "./config.js";
 import type { ResolvedAcpxPluginConfig } from "./config.js";
 

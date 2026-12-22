@@ -4,7 +4,6 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -20,9 +19,7 @@ import {
   type AcpRuntimeTurnResult,
 } from "acpx/runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
-import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalLowercaseString as normalizeAgentName } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   AcpRuntimeError,
   type AcpRuntime,
@@ -36,6 +33,7 @@ import {
   isOpenClawBridgeCommand,
   resolveAgentCommand,
   splitCommandParts,
+  withNpmPackagePrefix,
   type AcpxAgentCommand,
 } from "./command-line.js";
 import {
@@ -73,6 +71,11 @@ import {
   extractGeneratedWrapperPath,
   createResetAwareSessionStore,
 } from "./runtime-session-store.js";
+import {
+  isGenericInternalAcpErrorMessage,
+  isGenericInternalAcpError,
+  readCodexWrapperStderrTail,
+} from "./runtime-wrapper-diagnostics.js";
 import {
   assertAcpxSessionOwnerLocator,
   resolveAcpxSessionResource,
@@ -113,49 +116,6 @@ type AcpxHandleOperationSnapshot = Readonly<{
   record: AcpLoadedSessionRecord;
   command: AcpxAgentCommand | undefined;
 }>;
-
-const CODEX_WRAPPER_STDERR_LOG_PREFIX = "codex-acp-wrapper.stderr";
-const CODEX_WRAPPER_ERROR_TAIL_MAX_CHARS = 6_000;
-
-function safeDiagnosticFilePart(value: string): string {
-  return value.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "unknown";
-}
-
-function codexWrapperStderrLogFileName(leaseId: string): string {
-  return `${CODEX_WRAPPER_STDERR_LOG_PREFIX}.${safeDiagnosticFilePart(leaseId)}.log`;
-}
-
-function compactDiagnosticText(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
-}
-
-function isGenericInternalAcpErrorMessage(message: string): boolean {
-  return message.trim() === "Internal error";
-}
-
-function isGenericInternalAcpError(error: unknown): error is Error {
-  return error instanceof Error && isGenericInternalAcpErrorMessage(error.message);
-}
-
-async function readCodexWrapperStderrTail(params: {
-  wrapperRoot: string | undefined;
-  leaseId: string | undefined;
-}): Promise<string> {
-  if (!params.wrapperRoot || !params.leaseId) {
-    return "";
-  }
-  try {
-    const text = await fs.readFile(
-      path.join(params.wrapperRoot, codexWrapperStderrLogFileName(params.leaseId)),
-      "utf8",
-    );
-    return compactDiagnosticText(
-      redactSensitiveText(sliceUtf16Safe(text, -CODEX_WRAPPER_ERROR_TAIL_MAX_CHARS)),
-    );
-  } catch {
-    return "";
-  }
-}
 
 const CODEX_ACP_AGENT_ID = "codex";
 const CODEX_ACP_OPENCLAW_PREFIX = "openai/";
@@ -383,7 +343,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       launchScope: this.launchLeaseScope,
       wrapperRoot: this.wrapperRoot,
     });
-    this.agentRegistry = options.agentRegistry;
+    const wrapperRoot = this.wrapperRoot;
+    this.agentRegistry = wrapperRoot
+      ? {
+          resolve: (agentName) =>
+            withNpmPackagePrefix(options.agentRegistry.resolve(agentName), wrapperRoot),
+          list: () => options.agentRegistry.list(),
+        }
+      : options.agentRegistry;
     this.scopedAgentRegistry = {
       resolve: (agentName) => {
         const launch = this.launchCommandScope.getStore();
@@ -996,12 +963,17 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     generation: AcpxGeneration,
   ): Promise<OpenClawRuntimeHandle> {
     assertSupportedRuntimeSessionMode(logicalInput.mode);
-    const command =
+    const resolvedCommand =
       logicalInput.agentCommand ??
       resolveAgentCommand({
         agentName: logicalInput.agent,
         agentRegistry: this.agentRegistry,
       });
+    // Reuse checks and the launch must agree on the npm-prefixed command.
+    const command =
+      resolvedCommand && this.wrapperRoot
+        ? withNpmPackagePrefix(resolvedCommand, this.wrapperRoot)
+        : resolvedCommand;
     const delegate = this.generationRegistry.resolveDelegate(
       generation,
       resolveBridgeSession(logicalInput)?.native === true,
