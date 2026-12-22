@@ -143,7 +143,7 @@ Final payloads combine assistant text, optional reasoning, inline tool summaries
 
 **Empty finals.** An empty, whitespace-only, or reasoning-only final is not silence:
 
-- If a required-reply turn ends after finished tools without an answer, OpenClaw can make one tool-free finalization pass from the tool results. It does not repeat completed tools. If a tool failed and was never retried successfully, the pass must report the failure.
+- If a reply is required but the tools finish without an answer, OpenClaw can ask the model to summarize the results without calling tools. If the model repeats that instruction instead of answering, OpenClaw discards the echo and tries once more. The summary must report any tool failure that was never retried successfully.
 - If recovery also fails, the run is recorded as failed, and a user request receives a short system notice that no answer was returned. Background and internal turns record the failure without posting the notice.
 - Reasoning cut off at the output token limit gets no same-model continuation. A configured fallback model can still be tried when replay is safe.
 - Fatal automation failures, including denied execution, remain failures even when finalization produces an answer.

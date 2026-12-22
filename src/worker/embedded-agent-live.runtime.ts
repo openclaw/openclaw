@@ -154,26 +154,10 @@ export type WorkerLiveClient = {
 
 export function createWorkerLiveRuntime(client: WorkerLiveClient) {
   let previewEnabled = true;
-  let bufferedLiveEvents: WorkerLiveEvent[] | undefined;
-  let bufferedStateSnapshot:
-    | {
-        streamedText: string;
-        streamedPhase: AssistantPhase | undefined;
-        streamedThinking: string;
-        terminalLiveEvent: WorkerLiveEvent | undefined;
-        terminalOutcome: AgentRunAttemptTerminal;
-      }
-    | undefined;
   const enqueueLive = (event: WorkerLiveEvent) => {
-    if (!previewEnabled) {
-      return;
+    if (previewEnabled) {
+      previewEnabled = client.enqueuePreview(boundLiveEvent(event));
     }
-    const bounded = boundLiveEvent(event);
-    if (bufferedLiveEvents) {
-      bufferedLiveEvents.push(bounded);
-      return;
-    }
-    previewEnabled = client.enqueuePreview(bounded);
   };
   const startedAt = Date.now();
   let terminalLiveEvent: WorkerLiveEvent | undefined;
@@ -405,53 +389,5 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
       }
     } catch {}
   };
-  const beginBufferedAttempt = () => {
-    flushPreview();
-    bufferedLiveEvents = [];
-    bufferedStateSnapshot = {
-      streamedText,
-      streamedPhase,
-      streamedThinking,
-      terminalLiveEvent,
-      terminalOutcome,
-    };
-  };
-  const commitBufferedAttempt = () => {
-    flushPreview();
-    const events = bufferedLiveEvents;
-    bufferedLiveEvents = undefined;
-    bufferedStateSnapshot = undefined;
-    if (!events || !previewEnabled) {
-      return;
-    }
-    for (const event of events) {
-      if (!previewEnabled) {
-        break;
-      }
-      previewEnabled = client.enqueuePreview(event);
-    }
-  };
-  const discardBufferedAttempt = () => {
-    pendingMessage = undefined;
-    pendingThinkingDelta = undefined;
-    bufferedLiveEvents = undefined;
-    if (bufferedStateSnapshot) {
-      streamedText = bufferedStateSnapshot.streamedText;
-      streamedPhase = bufferedStateSnapshot.streamedPhase;
-      streamedThinking = bufferedStateSnapshot.streamedThinking;
-      terminalLiveEvent = bufferedStateSnapshot.terminalLiveEvent;
-      terminalOutcome = bufferedStateSnapshot.terminalOutcome;
-      bufferedStateSnapshot = undefined;
-    }
-  };
-  return {
-    handleSessionEvent,
-    executeTool,
-    enqueueRunFailure,
-    emitTerminal,
-    reportToolAttempt,
-    beginBufferedAttempt,
-    commitBufferedAttempt,
-    discardBufferedAttempt,
-  };
+  return { handleSessionEvent, executeTool, enqueueRunFailure, emitTerminal, reportToolAttempt };
 }

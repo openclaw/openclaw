@@ -174,6 +174,8 @@ const TOOL_PLANS = {
   "failing-read": toolCall("read", "worker-failing-read", { path: "missing-input.txt" }),
 };
 const TEXT_PLANS = {
+  "recovery-echo":
+    "Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.",
   text: "worker reply",
   length: "worker reply",
   "media-text": "MEDIA:./reply.txt",
@@ -905,6 +907,38 @@ afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+it.each(["read", "exec", "read-then-exec"] as const)(
+  "keeps a recovery echo out of worker delivery and preserves completed work after %s",
+  async (scenario) => {
+    const read = toolCall("read", "read-note", { path: "note.txt" });
+    const { gateway, workspaceDir, launch } = await setup({
+      inferencePlans: [
+        scenario === "exec" ? "safe-tool" : read,
+        "empty-terminal",
+        ...(scenario === "read-then-exec" ? (["safe-tool"] as const) : []),
+        "recovery-echo",
+        "text",
+      ],
+    });
+    await writeFile(path.join(workspaceDir, "note.txt"), "test note");
+    const result = await runWorkerDescriptor(launch);
+    const echo = TEXT_PLANS["recovery-echo"];
+    expect(JSON.stringify(gateway.inferenceRequests[2]?.context.messages)).toContain(echo);
+    expect(JSON.stringify(gateway.liveEventRequests)).not.toContain(echo);
+    const assistants = gateway.messages.filter((message) => message.role === "assistant");
+    expect(JSON.stringify(assistants)).not.toContain(echo);
+    const tools = gateway.messages.filter((message) => message.role === "toolResult");
+    expect(tools.map((message) => message.toolName)).toEqual(
+      scenario === "read-then-exec" ? ["read", "exec"] : [scenario],
+    );
+    expect(result.status).toBe(scenario === "exec" ? "completed" : "failed");
+    expect(gateway.inferenceRequests).toHaveLength(scenario === "read" ? 3 : 4);
+    if (scenario === "exec") {
+      expect(assistants.at(-1)?.content).toEqual([{ type: "text", text: "worker reply" }]);
+    }
+  },
+);
 
 it("settles a real image above 64 KiB through input and a tool result", async () => {
   const { gateway, workspaceDir, launch } = await setup({

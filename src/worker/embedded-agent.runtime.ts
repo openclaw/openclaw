@@ -284,10 +284,15 @@ export async function runWorkerEmbeddedTurn(
       await baseSessionManager.appendMessageAsync(structuredClone(message));
     }
 
+    let recoveryInstruction: string | undefined;
     const transcriptRuntime = createWorkerTranscriptRuntime(params.transcript, params.signal);
     const sessionManager = guardSessionManager(baseSessionManager, {
       suppressNextUserMessagePersistence: params.suppressPromptTranscript,
-      onMessagePersisted: transcriptRuntime.onMessagePersisted,
+      onMessagePersisted(message) {
+        if (!isEchoedAssistantMessage(message, recoveryInstruction)) {
+          transcriptRuntime.onMessagePersisted(message);
+        }
+      },
     });
     const appendCustomMessage = sessionManager.appendCustomMessageEntryAsync.bind(sessionManager);
     sessionManager.appendCustomMessageEntryAsync = async (
@@ -610,7 +615,17 @@ export async function runWorkerEmbeddedTurn(
       replaySafeToolNames,
       codeModeExecToolNames: new Set(toolSurfaceRuntime?.codeModeControlsEnabled ? ["exec"] : []),
     });
-    const unsubscribe = session.subscribe(liveRuntime.handleSessionEvent);
+    const unsubscribe = session.subscribe((event) => {
+      if (
+        recoveryInstruction &&
+        (event.type === "message_update" ||
+          (event.type === "message_end" &&
+            isEchoedAssistantMessage(event.message, recoveryInstruction)))
+      ) {
+        return;
+      }
+      liveRuntime.handleSessionEvent(event);
+    });
 
     const abortTurn = () => session.agent.abort();
     params.signal?.addEventListener("abort", abortTurn, { once: true });
@@ -659,8 +674,6 @@ export async function runWorkerEmbeddedTurn(
           const evidence = readSubscriptionCompletionEvidence(completion);
           return {
             ...evidence,
-            // Only pass current-attempt replay metadata when prior read-only tools succeeded cleanly;
-            // failed tool attempts keep tool-free finalization so worker failed-tool follow-ups stay intact.
             currentAttemptReplayMetadata:
               evidence.lastToolError || evidence.toolMetas.some((tool) => tool.isError === true)
                 ? undefined
@@ -751,6 +764,7 @@ export async function runWorkerEmbeddedTurn(
         const settledBatchCurrent =
           !continuedOutputLimit || attempt.toolMetas.length > toolCountBeforeOutputLimit;
         if (continuation && settledStop && settledBatchCurrent) {
+          recoveryInstruction = continuation.instruction;
           const settledCutOff = isSettledTurnCutOffByLengthLimit(settledAttempt);
           let emptyFinalization: EmptySettledTurnFinalizationError | undefined;
           let silentFinalization = false;
@@ -778,7 +792,6 @@ export async function runWorkerEmbeddedTurn(
                 { injectedInstruction: continuation.instruction },
               );
             } catch (error) {
-              // Malformed or failed finalizer results stay distinct from an empty answer.
               if (!(error instanceof EmptySettledTurnFinalizationError)) {
                 throw error;
               }
@@ -801,18 +814,15 @@ export async function runWorkerEmbeddedTurn(
               if (finalizationAttempt > 1) {
                 session.agent.state.messages = [...settledMessages];
               }
-              liveRuntime.beginBufferedAttempt();
               transcriptRuntime.beginBufferedAttempt();
               try {
                 await runContinuationAttempt();
                 const acceptedSilent =
                   silentFinalization && !silenceRequiresResult && !settledAttempt.lastToolError;
                 if (!emptyFinalization || acceptedSilent) {
-                  liveRuntime.commitBufferedAttempt();
                   await transcriptRuntime.commitBufferedAttempt();
                   break;
                 }
-                liveRuntime.discardBufferedAttempt();
                 transcriptRuntime.discardBufferedAttempt();
                 session.agent.state.messages = [...settledMessages];
                 terminalAssistant = emptyFinalization.result.assistant;
@@ -824,14 +834,11 @@ export async function runWorkerEmbeddedTurn(
                   break;
                 }
               } catch (error) {
-                liveRuntime.discardBufferedAttempt();
                 transcriptRuntime.discardBufferedAttempt();
                 throw error;
               }
             }
           } else {
-            // Tool-enabled continuations can run new side-effecting tools, so keep them
-            // unbuffered and never roll back or retry over completed continuation work.
             await runContinuationAttempt();
             settledAttempt = readAttempt();
             requiredResultMissingText = settledAttempt.replayMetadata.hadPotentialSideEffects

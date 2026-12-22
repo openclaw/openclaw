@@ -63,12 +63,6 @@ function buildCompleteInstructionCandidates(injectedInstruction: string): Set<st
   return candidates;
 }
 
-/**
- * Returns true when `text` is a complete verbatim echo (allowing trivial
- * whitespace, markdown blockquote, outer quote, and case differences) of the
- * exact recovery instruction injected for this attempt, its base nudge, or
- * its answer-only contract.
- */
 export function isRecoveryInstructionEcho(
   text: string,
   injectedInstruction: string | undefined,
@@ -83,10 +77,6 @@ export function isRecoveryInstructionEcho(
   );
 }
 
-/**
- * Returns true when `message` is a tool-free, media-free assistant reply that
- * echoes the recovery instruction injected for this attempt.
- */
 export function isEchoedAssistantMessage(
   message: AgentMessage,
   injectedInstruction: string | undefined,

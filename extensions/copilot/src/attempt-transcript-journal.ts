@@ -567,10 +567,11 @@ export function createAttemptTranscriptJournal(params: {
         input.toolCallIds.length === 0 &&
         isEchoedAssistantMessage(message, params.suppressEchoedAssistantInstruction)
       ) {
-        pendingSdkHistoryTruncateEventId = suppressedFinalizationUserEventId ?? input.eventId;
-        suppressedFinalizationUserEventId = undefined;
+        pendingSdkHistoryTruncateEventId ??= suppressedFinalizationUserEventId ?? input.eventId;
         return;
       }
+      pendingSdkHistoryTruncateEventId = undefined;
+      suppressedFinalizationUserEventId = undefined;
       const key = `copilot-sdk:${params.sdkSessionId}:${input.eventId}`;
       latestAssistantKey = key;
       assistantTranscriptOwned = false;

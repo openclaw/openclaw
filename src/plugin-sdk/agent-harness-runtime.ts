@@ -170,10 +170,7 @@ export {
   AgentHarnessSessionSupersededError,
 } from "../agents/harness/errors.js";
 export { projectSettledTurnFinalizationAttemptResult } from "../agents/harness/settled-turn-finalization-result.js";
-export {
-  isEchoedAssistantMessage,
-  isRecoveryInstructionEcho,
-} from "../agents/recovery-nudge-text.js";
+export { isEchoedAssistantMessage } from "../agents/recovery-nudge-text.js";
 export const agentHarnessAttemptTerminal = {
   merge: mergeAgentRunAttemptTerminal,
   normalize: normalizeAgentRunAttemptTerminal,
