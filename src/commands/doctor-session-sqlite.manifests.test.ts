@@ -70,116 +70,109 @@ function archiveFile(sessionsDir: string, name: string) {
 }
 
 for (const changedIndex of [false, true]) {
-  it.runIf(process.platform === "linux")(
-    `restores a retried unpublished directory plan with an edited index: ${changedIndex}`,
-    async (context) => {
-      const store = createLegacyStore({ transcriptLines: RECOVERY_TRANSCRIPT_LINES });
-      const source = fs.realpathSync(store.sessionDir);
-      context.skip(
-        ![0xef53, 0x58465342, 0x9123683e, 0x01021994].includes(fs.statfsSync(source).type),
-        "the test requires native no-replace directory publication",
-      );
-      const originals = new Map(
-        fs.readdirSync(source).map((name) => [name, fs.readFileSync(path.join(source, name))]),
-      );
-      const snapshots: Array<{ file: string; json: string }> = [];
-      const capturePlan = () => {
-        const directory = resolveSessionSqliteMigrationRunsDir(store.env);
-        if (snapshots.length === 0 && fs.existsSync(directory)) {
-          for (const name of fs.readdirSync(directory).filter((entry) => entry.endsWith(".json"))) {
-            const file = path.join(directory, name);
-            const manifest = readSessionSqliteMigrationManifest(file);
-            if (
-              manifest?.targets.some(
-                (target) =>
-                  path.dirname(target.storePath) === source &&
-                  target.plannedMoves.length > 0 &&
-                  target.completedMoves.length === 0,
-              )
-            ) {
-              snapshots.push({ file, json: fs.readFileSync(file, "utf8") });
-              break;
-            }
+  it(`restores a retried unpublished plan with an edited index: ${changedIndex}`, async () => {
+    const store = createLegacyStore({ transcriptLines: RECOVERY_TRANSCRIPT_LINES });
+    const source = fs.realpathSync(store.sessionDir);
+    const originals = new Map(
+      fs.readdirSync(source).map((name) => [name, fs.readFileSync(path.join(source, name))]),
+    );
+    const snapshots: Array<{ file: string; json: string }> = [];
+    const capturePlan = () => {
+      const directory = resolveSessionSqliteMigrationRunsDir(store.env);
+      if (snapshots.length === 0 && fs.existsSync(directory)) {
+        for (const name of fs.readdirSync(directory).filter((entry) => entry.endsWith(".json"))) {
+          const file = path.join(directory, name);
+          const manifest = readSessionSqliteMigrationManifest(file);
+          if (
+            manifest?.targets.some(
+              (target) =>
+                path.dirname(target.storePath) === source &&
+                target.plannedMoves.length > 0 &&
+                target.completedMoves.length === 0,
+            )
+          ) {
+            snapshots.push({ file, json: fs.readFileSync(file, "utf8") });
+            break;
           }
         }
-        return snapshots.length > 0;
-      };
-      const runImport = () =>
-        withDoctorSqliteMaintenanceLock({
-          env: store.env,
-          operation: "session SQLite import",
-          run: (authority) =>
-            runDoctorSessionSqlite(
-              {
-                cfg: {},
-                env: store.env,
-                allAgents: true,
-                mode: "import",
-                invocationPurpose: "startup",
-              },
-              authority,
-            ),
-        });
-      const sync = durability.syncDirectorySync;
-      const publish = durability.publishFileExclusive;
-      {
-        using syncSpy = vi.spyOn(durability, "syncDirectorySync");
-        syncSpy.mockImplementation((...args) => {
-          if (typeof args[0] === "string" && path.resolve(args[0]) === source && capturePlan()) {
-            throw new Error("interrupted archive publication");
-          }
-          return sync(...args);
-        });
-        using publishSpy = vi.spyOn(durability, "publishFileExclusive");
-        publishSpy.mockImplementation(async (...args) => {
-          if (path.dirname(args[0].sourcePath) === source) {
-            capturePlan();
-            throw new Error("interrupted archive publication");
-          }
-          return publish(...args);
-        });
-        try {
-          await runImport();
-        } catch (error) {
-          expect(String(error)).toContain("interrupted archive publication");
-        }
       }
-      expect(snapshots).toHaveLength(1);
-      for (const [name, bytes] of originals) {
-        expect(fs.readFileSync(path.join(source, name))).toEqual(bytes);
-      }
-      const snapshot = expectDefined(snapshots[0], "captured unpublished migration plan");
-      fs.writeFileSync(snapshot.file, snapshot.json);
-      if (changedIndex) {
-        fs.appendFileSync(store.storePath, "\n");
-        originals.set("sessions.json", fs.readFileSync(store.storePath));
-      }
-      const now = Date.now;
-      using clock = vi.spyOn(Date, "now");
-      clock.mockImplementation(() => now() + 1000);
-      const retried = await runImport();
-      const manifestPath = requireMigrationManifestPath(retried.migrationRun?.manifestPath);
-      const manifest = readManifest(manifestPath);
-      expect(readManifest(snapshot.file).targets[0]?.plannedMoves).toEqual([]);
-      const moves = expectDefined(manifest.targets[0], "retried migration target").completedMoves;
-      expect(moves).toHaveLength(originals.size);
-      for (const move of moves) {
-        expect(fs.readFileSync(move.archivePath)).toEqual(
-          originals.get(path.basename(move.sourcePath)),
-        );
-      }
-      const restored = await restoreSessionSqliteMigrationRuns({
+      return snapshots.length > 0;
+    };
+    const runImport = () =>
+      withDoctorSqliteMaintenanceLock({
         env: store.env,
-        trustedTargets: [trustedMigrationTarget(store)],
+        operation: "session SQLite import",
+        run: (authority) =>
+          runDoctorSessionSqlite(
+            {
+              cfg: {},
+              env: store.env,
+              allAgents: true,
+              mode: "import",
+              invocationPurpose: "startup",
+            },
+            authority,
+          ),
       });
-      expect(restored.manifestPaths).toEqual(expect.arrayContaining([snapshot.file, manifestPath]));
-      expect(restored.conflicts).toEqual([]);
-      expect(restored.restoredFiles).toHaveLength(originals.size);
-      for (const [name, bytes] of originals) {
-        expect(fs.readFileSync(path.join(source, name))).toEqual(bytes);
+    const sync = durability.syncDirectorySync;
+    const publish = durability.publishFileExclusive;
+    {
+      using syncSpy = vi.spyOn(durability, "syncDirectorySync");
+      syncSpy.mockImplementation((...args) => {
+        if (typeof args[0] === "string" && path.resolve(args[0]) === source && capturePlan()) {
+          throw new Error("interrupted archive publication");
+        }
+        return sync(...args);
+      });
+      using publishSpy = vi.spyOn(durability, "publishFileExclusive");
+      publishSpy.mockImplementation(async (...args) => {
+        if (path.dirname(args[0].sourcePath) === source) {
+          capturePlan();
+          throw new Error("interrupted archive publication");
+        }
+        return publish(...args);
+      });
+      try {
+        await runImport();
+      } catch (error) {
+        expect(String(error)).toContain("interrupted archive publication");
       }
-    },
-  );
+    }
+    expect(snapshots).toHaveLength(1);
+    for (const [name, bytes] of originals) {
+      expect(fs.readFileSync(path.join(source, name))).toEqual(bytes);
+    }
+    const snapshot = expectDefined(snapshots[0], "captured unpublished migration plan");
+    fs.writeFileSync(snapshot.file, snapshot.json);
+    if (changedIndex) {
+      fs.appendFileSync(store.storePath, "\n");
+      originals.set("sessions.json", fs.readFileSync(store.storePath));
+    }
+    const now = Date.now;
+    using clock = vi.spyOn(Date, "now");
+    clock.mockImplementation(() => now() + 1000);
+    const retried = await runImport();
+    const manifestPath = requireMigrationManifestPath(retried.migrationRun?.manifestPath);
+    const manifest = readManifest(manifestPath);
+    expect(readManifest(snapshot.file).targets[0]?.plannedMoves).toEqual([]);
+    const moves = expectDefined(manifest.targets[0], "retried migration target").completedMoves;
+    expect(moves).toHaveLength(originals.size);
+    for (const move of moves) {
+      expect(fs.readFileSync(move.archivePath)).toEqual(
+        originals.get(path.basename(move.sourcePath)),
+      );
+    }
+    const restored = await restoreSessionSqliteMigrationRuns({
+      env: store.env,
+      trustedTargets: [trustedMigrationTarget(store)],
+    });
+    expect(restored.manifestPaths).toEqual(expect.arrayContaining([snapshot.file, manifestPath]));
+    expect(restored.conflicts).toEqual([]);
+    expect(restored.restoredFiles).toHaveLength(originals.size);
+    for (const [name, bytes] of originals) {
+      expect(fs.readFileSync(path.join(source, name))).toEqual(bytes);
+    }
+  });
 }
 
 it.runIf(process.platform === "linux")(
