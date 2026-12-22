@@ -1,6 +1,12 @@
-import { existsSync } from "node:fs";
+import { copyFileSync, existsSync, renameSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db.js";
+import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseForTest,
+} from "./openclaw-state-db.js";
+import { readUserProfileAliasesNative } from "./user-profile-list.native.js";
 import {
   ensureCanonicalUserProfileForOpenClawIdIdentity as ensureIdentity,
   linkCanonicalOpenClawIdUserProfile as link,
@@ -14,6 +20,7 @@ import { listProfiles } from "./user-profile-reads.js";
 import {
   ensureCanonicalDelegatedUserProfile,
   ensureCanonicalGatewayOwnerProfile,
+  ensureCanonicalOpenClawIdInvitePlaceholder,
   ensureCanonicalUserProfileForEmail,
   ensureCanonicalUserProfileForTailscaleIdentity,
   mergeCanonicalUserProfiles,
@@ -202,4 +209,53 @@ it("names a nameless member from the local part of its reported email", async ()
     (await ensureIdentity({ accountId: "invited", email: "other@example.test" }, options))
       .displayName,
   ).toBe("Chosen");
+});
+
+it("reads and writes older v42 databases whose user_profile_identities lacks verified_email_json", async () => {
+  const source = await ensureCanonicalUserProfileForEmail("source-v42@example.test", options);
+  const target = await ensureIdentity(
+    { accountId: "legacy-acct", name: "Legacy User", email: "legacy@example.test" },
+    options,
+  );
+  await setCanonicalUserProfileRole(target.id, "member", options);
+  await mergeCanonicalUserProfiles(source.id, target.id, options);
+  await closeOpenClawStateDatabaseAsync();
+  closeOpenClawStateDatabaseForTest();
+  renameSync(options.path, `${options.path}.seed`);
+  copyFileSync(`${options.path}.seed`, options.path);
+
+  const raw = new DatabaseSync(options.path);
+  try {
+    raw.exec("ALTER TABLE user_profile_identities DROP COLUMN verified_email_json");
+    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 42 });
+    expect(tableHasColumn(raw, "user_profile_identities", "verified_email_json")).toBe(false);
+  } finally {
+    raw.close();
+  }
+
+  expect([...readUserProfileAliasesNative(target.id, options)].toSorted()).toEqual(
+    [source.id, target.id].toSorted(),
+  );
+  expect(await readOpenClawIdLinksOfProfile(target.id, options)).toEqual([
+    { accountId: "legacy-acct", email: null },
+  ]);
+  expect(await readOpenClawIdUserProfiles(["legacy-acct"], options)).toEqual({
+    "legacy-acct": { id: target.id, displayName: "Legacy User", email: null },
+  });
+
+  await closeOpenClawStateDatabaseAsync();
+  const afterReads = new DatabaseSync(options.path, { readOnly: true });
+  try {
+    expect(tableHasColumn(afterReads, "user_profile_identities", "verified_email_json")).toBe(
+      false,
+    );
+  } finally {
+    afterReads.close();
+  }
+
+  const invitee = await ensureCanonicalOpenClawIdInvitePlaceholder(
+    { name: "Pending Invitee", role: "member", reuseProfileIds: [] },
+    options,
+  );
+  expect(invitee.displayName).toBe("Pending Invitee");
 });

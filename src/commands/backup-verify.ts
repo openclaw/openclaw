@@ -12,6 +12,7 @@ import {
   normalizeArchiveRoot,
   buildBackupArchivePath,
 } from "../infra/backup-archive-path-policy.js";
+import type { BackupCreatedSqliteIntegrityReceipt } from "../infra/backup-create.js";
 import { createBackupProgressLogger, type ReportBackupProgress } from "../infra/backup-progress.js";
 import { readEngineAnchor } from "../infra/database-engine/open.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
@@ -303,6 +304,7 @@ async function verifySqliteSnapshots(params: {
   companionAnchors: ReadonlySet<string>;
   spool: BackupArchiveSpool;
   onProgress?: ReportBackupProgress;
+  trustedContents?: ReadonlyMap<string, BackupCreatedSqliteIntegrityReceipt>;
 }): Promise<SqliteSnapshotOwner[]> {
   const verifiedOwners: SqliteSnapshotOwner[] = [];
   const stateDir =
@@ -377,13 +379,29 @@ async function verifySqliteSnapshots(params: {
         }
         configureSqliteReadOnlyPragmas(database);
         await loadSqliteVecExtension({ db: database });
+        const trusted = params.trustedContents?.get(entry.normalized);
+        const integrityStage = trusted ? "verify-sqlite-content" : "verify-sqlite-integrity";
         params.onProgress?.({
-          stage: "verify-sqlite-integrity",
+          stage: integrityStage,
           phase: "start",
           sourceBytes: entry.size,
         });
-        assertSqliteIntegrity(database, entry.normalized);
-        params.onProgress?.({ stage: "verify-sqlite-integrity", phase: "done", bytes: entry.size });
+        if (trusted) {
+          // Creation issues this receipt only after full integrity and tar content checks.
+          // Matching extracted bytes are that same validated image; standalone verify has no receipt.
+          if (
+            trusted.role !== entry.role ||
+            (trusted.role === "agent" &&
+              (entry.role !== "agent" || trusted.agentId !== entry.agentId)) ||
+            trusted.sizeBytes !== entry.size ||
+            (await sha256File(extractedPath)).digest !== trusted.sha256
+          ) {
+            throw new Error(`SQLite snapshot changed after creation: ${entry.normalized}`);
+          }
+        } else {
+          assertSqliteIntegrity(database, entry.normalized);
+        }
+        params.onProgress?.({ stage: integrityStage, phase: "done", bytes: entry.size });
         if (entry.role === "agent") {
           assertOpenClawAgentDatabaseOwner(database, {
             agentId: entry.agentId,
@@ -448,6 +466,7 @@ async function verifyResolvedBackupArchive(
   archivePath: string,
   requiredSnapshots: readonly BackupSqliteSnapshotFact[],
   onProgress?: ReportBackupProgress,
+  trustedContents?: ReadonlyMap<string, BackupCreatedSqliteIntegrityReceipt>,
 ) {
   let archiveStat;
   try {
@@ -631,6 +650,7 @@ async function verifyResolvedBackupArchive(
     manifest,
     spool,
     onProgress,
+    trustedContents,
     postgresAnchors: new Set(databaseRestoreCandidates.map(({ anchorPath }) => anchorPath)),
     companionAnchors: new Set(
       (manifest.postgresAnchors ?? []).map(({ sourcePath }) =>
@@ -679,13 +699,33 @@ export async function prepareBackupArchive(
   requiredSnapshots: readonly BackupSqliteSnapshotFact[] = [],
   onProgress?: ReportBackupProgress,
 ) {
+  return prepareBackupArchiveWithContents(archive, requiredSnapshots, onProgress);
+}
+
+async function prepareBackupArchiveWithContents(
+  archive: string,
+  requiredSnapshots: readonly BackupSqliteSnapshotFact[],
+  onProgress?: ReportBackupProgress,
+  trustedContents?: ReadonlyMap<string, BackupCreatedSqliteIntegrityReceipt>,
+) {
   const archivePath = resolveBackupArchivePath(archive, "<archive>");
-  return await verifyResolvedBackupArchive(archivePath, requiredSnapshots, onProgress).catch(
-    (error: unknown) => {
-      const detail = error instanceof Error ? error.message : formatErrorMessage(error);
-      throw new Error(`Backup archive verification failed: ${archivePath}. ${detail}`);
-    },
-  );
+  return await verifyResolvedBackupArchive(
+    archivePath,
+    requiredSnapshots,
+    onProgress,
+    trustedContents,
+  ).catch((error: unknown) => {
+    const detail = error instanceof Error ? error.message : formatErrorMessage(error);
+    throw new Error(`Backup archive verification failed: ${archivePath}. ${detail}`);
+  });
+}
+
+export async function verifyCreatedBackupArchive(
+  archive: string,
+  trustedContents: ReadonlyMap<string, BackupCreatedSqliteIntegrityReceipt>,
+  onProgress?: ReportBackupProgress,
+) {
+  return (await prepareBackupArchiveWithContents(archive, [], onProgress, trustedContents)).result;
 }
 
 export async function verifyBackupArchive(

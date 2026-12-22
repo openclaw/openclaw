@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
@@ -160,4 +161,26 @@ export function createUpdateRunProcessIdentityWarning(
       ).catch(() => {});
     }
   };
+}
+
+export async function reportReleaseCleanup(
+  warnings: readonly string[],
+  runId: string | undefined,
+  env?: NodeJS.ProcessEnv,
+): Promise<void> {
+  const log = createSubsystemLogger("gateway/update-run");
+  warnings.forEach((warning) => log.warn(warning));
+  if (!warnings.length || !runId) {
+    return;
+  }
+  await recordUpdateRunStepAsync(
+    runId,
+    {
+      step: "warning:release-cleanup",
+      status: "completed",
+      detail:
+        "OpenClaw couldn’t remove an old version. If this happens again, stop and start every Gateway that uses this installation when it’s idle.",
+    },
+    { env },
+  ).catch((error: unknown) => log.warn(`Could not record cleanup warning: ${String(error)}`));
 }

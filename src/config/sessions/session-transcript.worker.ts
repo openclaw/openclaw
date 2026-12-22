@@ -352,6 +352,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           idle: isColdStoreIdle(
             { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
             request,
+            () => control.throwIfCancelled(),
           ),
         };
       }
