@@ -74,7 +74,7 @@ PACKAGE_TGZ="$(
 FIRST_HOP_TGZ="$FIXTURE_ROOT/first-hop.tgz"
 node "$FIXTURE_HELPER" first-hop-tarball "$PACKAGE_TGZ" "$FIRST_HOP_TGZ" 0 \
   >"$ARTIFACT_DIR/first-hop-fixture.json"
-node "$FIXTURE_HELPER" future-tarball "$FIRST_HOP_TGZ" "$FIXTURE_ROOT/future.tgz" 1 \
+node "$FIXTURE_HELPER" future-tarball "$FIRST_HOP_TGZ" "$FIXTURE_ROOT/future.tgz" 1 "$FIXTURE_ROOT" \
   >"$ARTIFACT_DIR/second-hop-fixture.json"
 mkdir -p "$FIXTURE_ROOT/packages/original"
 tar -xzf "$PACKAGE_TGZ" -C "$FIXTURE_ROOT/packages/original"
@@ -151,8 +151,8 @@ for version in "${SOURCE_VERSIONS[@]}"; do
       fi
       printf '\nsource_build_info=' && tar -xOf "$source_package" package/dist/build-info.json
       printf '\noriginal_candidate_build_info=' && cat "$original_package/dist/build-info.json"
-      printf '\ncandidate_build_info=' && tar -xOf "$FIRST_HOP_TGZ" package/dist/build-info.json
-      printf '\nfuture_build_info=' && tar -xOf "$FIXTURE_ROOT/future.tgz" package/dist/build-info.json
+      printf '\ncandidate_build_info=' && cat "$FIXTURE_ROOT/candidate-build-info.json"
+      printf '\nfuture_build_info=' && cat "$FIXTURE_ROOT/future-build-info.json"
     } >"$lane_artifact_dir/inputs.txt"
   fi
   chmod a+rwx "$lane_artifact_dir"

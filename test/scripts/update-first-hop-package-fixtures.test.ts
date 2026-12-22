@@ -356,6 +356,9 @@ if [ "$1" = -xOf ] && [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ
   echo "redundant candidate metadata scan" >&2
   exit 1
 fi
+case "$1:$2" in
+  -xOf:*/first-hop.tgz|-xOf:*/future.tgz) echo "redundant fixture scan" >&2; exit 1 ;;
+esac
 exec "${execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim()}" "$@"
 `,
       docker: `#!${process.execPath}
@@ -448,6 +451,11 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
     });
     const roles = ["candidate", "negative", "future", "original"];
     const inputs = fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8");
+    const [candidateInfo, futureInfo] = inputs
+      .split("\ncandidate_build_info=")[1]!
+      .split("\nfuture_build_info=");
+    expect(JSON.parse(candidateInfo!).version).toBe(firstFixture.targetVersion);
+    expect(JSON.parse(futureInfo!).version).toBe(secondFixture.targetVersion);
     for (const role of roles) {
       expect(inputs).toContain(`${artifact[role].sha256}  `);
     }
