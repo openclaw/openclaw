@@ -1,5 +1,10 @@
 import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import { isDesktopPanelAvailable } from "../../../app/panel-availability.ts";
 import type { QuestionDraft } from "../../../app/question-prompt.ts";
+import {
+  DESKTOP_PANEL_TOGGLE_EVENT,
+  type DesktopPanelToggleDetail,
+} from "../../../components/panel-toggle-contract.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { nextRadio } from "../../../components/solid/radio-navigation.ts";
 import { SessionLink } from "../../../components/solid/session-link.tsx";
@@ -8,6 +13,8 @@ import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-sessio
 import { EXTERNAL_LINK_TARGET, buildExternalLinkRel } from "../../../lib/external-link.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
 import { focusProgrammatically } from "../../../lib/programmatic-focus.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
@@ -33,6 +40,9 @@ type PanelBridgeProps = { props?: QuestionPanelProps };
 export type ChatQuestionPanel = SolidBridgeElement<PanelBridgeProps>;
 
 function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
+  const context = useOptionalApplication();
+  const gateway = context && projectGateway(context.gateway);
+  const desktopAvailable = () => gateway && isDesktopPanelAvailable(gateway.read().snapshot);
   const initialModel = untrack(() => props.panel.model);
   initializeQuestionDrafts(initialModel.questions, initialModel.drafts);
   const [currentQuestionIndex, setCurrentQuestionIndex] = createSignal(0);
@@ -393,6 +403,45 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                     class="chat-question-message chat-question-panel__prompt"
                     message={item().question}
                   />
+                </div>
+              )}
+              {item().desktop && (
+                <div class="chat-question-panel__external">
+                  <button
+                    class="btn btn--sm"
+                    type="button"
+                    disabled={disabled() || !desktopAvailable()}
+                    onClick={() => {
+                      const source = question()?.desktop?.source;
+                      if (!source || disabled() || !desktopAvailable()) {
+                        return;
+                      }
+                      const detail: DesktopPanelToggleDetail = {
+                        open: true,
+                        requestId: model().requestKey,
+                        sessionKey: model().sessionKey,
+                        environmentId:
+                          source.kind === "host"
+                            ? "gateway"
+                            : source.kind === "node"
+                              ? `node:${source.nodeId}`
+                              : source.environmentId,
+                      };
+                      window.dispatchEvent(new CustomEvent(DESKTOP_PANEL_TOGGLE_EVENT, { detail }));
+                      // Keep the child-targeted intent in the existing buffer
+                      // until its requesting conversation mounts.
+                      if (model().requestedBySession) {
+                        props.panel.onOpenSession?.();
+                      }
+                    }}
+                  >
+                    <Icon name="monitor" /> {t("chat.questions.openDesktop")}
+                  </button>
+                  <span class="muted">
+                    {t(
+                      desktopAvailable() ? "chat.questions.desktopStepHint" : "desktop.unavailable",
+                    )}
+                  </span>
                 </div>
               )}
               {item().url && (

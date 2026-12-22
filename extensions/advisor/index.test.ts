@@ -13,6 +13,9 @@ import plugin, { DEFAULT_REVIEW_INSTRUCTIONS } from "./index.js";
 type AgentEventSubscription = Parameters<Api["registerAgentEventSubscription"]>[0];
 type EventContext = Parameters<AgentEventSubscription["handle"]>[1];
 type Hook = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
+type ServiceContext = Parameters<
+  Extract<Parameters<Api["registerService"]>[0], { apiVersion: 2 }>["start"]
+>[0];
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -57,7 +60,16 @@ async function startAdvisor(
     throw new Error("Expected service API version 2");
   }
   const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-  const serviceContext = { config: {}, stateDir: "/tmp/advisor-test", logger, scheduler };
+  const onSessionsChanged = vi.fn<
+    NonNullable<ServiceContext["gatewayEvents"]>["onSessionsChanged"]
+  >(() => () => {});
+  const serviceContext: ServiceContext = {
+    config: {},
+    stateDir: "/tmp/advisor-test",
+    logger,
+    scheduler,
+    gatewayEvents: { emit: vi.fn(), onSessionsChanged },
+  };
   const stop = () => service?.stop?.(serviceContext);
   onTestFinished(async () => {
     await stop();
@@ -99,9 +111,10 @@ async function startAdvisor(
       expect(forkSession).toHaveBeenCalledTimes(reviews);
     }
   };
-  const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
-    | Hook
-    | undefined;
+  const findHook = (name: "before_agent_reply" | "after_compaction") =>
+    on.mock.calls.find(([hook]) => hook === name)?.[1] as Hook | undefined;
+  const beforeReply = findHook("before_agent_reply");
+  const afterCompaction = findHook("after_compaction");
   const admit = (
     runId = "run-1",
     trigger = "user",
@@ -148,6 +161,13 @@ async function startAdvisor(
     tool,
     clock,
     cleanup: registerRuntimeLifecycle.mock.calls[0]?.[0].cleanup,
+    compact: () =>
+      afterCompaction?.({ messageCount: 1, compactedCount: 2 }, { sessionKey: "agent:main:main" }),
+    rewind: () =>
+      onSessionsChanged.mock.calls[0]?.[0]({
+        sessionKey: "agent:main:main",
+        reason: "rewind",
+      }),
   };
 }
 
@@ -226,6 +246,42 @@ it.each([
   );
   expect(run.steer).not.toHaveBeenCalled();
 });
+
+it("reports the review deadline when the fork wraps the timeout in another error", async () => {
+  const run = await startAdvisor();
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  run.forkSession.mockImplementationOnce(async () => {
+    deadline.abort(new DOMException("Review expired", "TimeoutError"));
+    throw new Error("Compaction failed");
+  });
+  await run.tool(1);
+  expect(run.forkSession.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+  expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+    "advisor: review failed for session agent:main:main: timeout",
+  );
+  expect(run.steer).not.toHaveBeenCalled();
+});
+
+it.each(["compact", "rewind"] as const)(
+  "waits for the source to %s after a context-limit refusal",
+  async (change) => {
+    const run = await startAdvisor(1, "NO_CHANGE", "user", 1);
+    run.forkSession.mockRejectedValueOnce(
+      Object.assign(new Error("Context overflow"), { name: "SessionForkContextLimitError" }),
+    );
+    await run.tool(1);
+    expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+      "advisor: review skipped for session agent:main:main: context_limit",
+    );
+    await run.clock.advanceBy(120_000);
+    await run.tool(1);
+    expect(run.forkSession).toHaveBeenCalledTimes(1);
+    await run[change]();
+    await run.flush();
+    expect(run.forkSession).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("reviews subagent runs, ignores non-user runs and does not review at run end", async () => {
   const run = await startAdvisor(1, "NO_CHANGE", "cron");

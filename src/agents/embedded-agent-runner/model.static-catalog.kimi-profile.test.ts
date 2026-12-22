@@ -7,6 +7,10 @@ import {
   anthropicEvents,
   createAnthropicResponse,
 } from "../../../packages/ai/src/provider-transport-parity.test-support.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../../../test/helpers/expected-thinking-selection.js";
 import { resolveSupportedThinkingLevel } from "../../auto-reply/thinking.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { loadBundledPluginManifestRegistry } from "../../plugins/manifest-registry-build.js";
@@ -77,6 +81,20 @@ const k3Profiles = [
     contextWindow: 1048576,
     enabledOnly: true,
   })),
+  {
+    modelId: "k3.2-flash",
+    input: "k3.2-flash",
+    profileId: "openclaw/kimi-k3-2-flash",
+    contextWindow: 1048576,
+    enabledOnly: true,
+  },
+  {
+    modelId: "kimi-for-coding",
+    input: "kimi-code",
+    profileId: "openclaw/kimi-k2-8-preview",
+    contextWindow: 1048576,
+    enabledOnly: true,
+  },
 ] as const;
 
 it.each([
@@ -85,6 +103,8 @@ it.each([
   { provider: "kimi-code", modelId: "k3.1-pro", runtime: "native-fixture" },
   { provider: "kimi", modelId: "k3.1-pro-highspeed", runtime: "native-fixture" },
   { provider: "moonshot", modelId: "k3.1-pro", runtime: "openclaw" },
+  { provider: "kimi", modelId: "k3.2-flash", runtime: "native-fixture" },
+  { provider: "moonshot", modelId: "k3.2-flash", runtime: "openclaw" },
   { provider: "kimi", modelId: "kimi-k3", runtime: "openclaw" },
   { provider: "kimi", modelId: "k3-preview", runtime: "openclaw" },
   { provider: "kimi-code", modelId: "k3-preview", runtime: "openclaw" },
@@ -137,7 +157,7 @@ async function registerKimi(source: string) {
   return registerSingleProviderPlugin(entry.default);
 }
 
-it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+it.each(["kimi-for-coding-highspeed"])(
   "keeps the %s on-only policy separate from catalog defaults",
   async (modelId) => {
     const { source, activationKey } = prepareColdKimiCatalog();
@@ -269,12 +289,7 @@ it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (l
     inherited: false,
   });
   const cold = resolveThinkingSelectionCore({ ...target, cfg: {}, preparedModelProfile: authored });
-  expect(cold).toStrictEqual({
-    requestedLevel: "high",
-    level: "high",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(cold).toStrictEqual(expectedProfileThinking("high", "high", true));
   expect(
     resolveThinkingSelectionCore({
       ...target,
@@ -282,19 +297,10 @@ it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (l
       preparedModelProfile: authored,
       level: "off",
     }),
-  ).toStrictEqual({
-    requestedLevel: "off",
-    level: leaf.enabledOnly ? "minimal" : "off",
-    supported: !leaf.enabledOnly,
-  });
+  ).toStrictEqual(expectedThinking("off", leaf.enabledOnly ? "minimal" : "off", !leaf.enabledOnly));
   expect(
     resolveThinkingSelectionCore({ ...target, cfg: {}, preparedModelProfile: alternate }),
-  ).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  ).toStrictEqual(expectedProfileThinking("low", "low", true));
   const retargeted = prepareThinkingProfileFixture({
     ...route,
     wireModelId: modelId === "k3" ? "k3-256k" : "k3",
@@ -316,7 +322,8 @@ it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (l
     ["k3-256k", "high"],
     ["k3.1-pro", "high"],
     ["k3.1-pro-highspeed", "high"],
-    ["kimi-for-coding", undefined],
+    ["k3.2-flash", "high"],
+    ["kimi-for-coding", "high"],
     ["kimi-for-coding-highspeed", undefined],
   ] as const) {
     const [sibling] = buildThinkingCatalog({ cfg: {}, provider: "kimi", model: id });
@@ -430,12 +437,7 @@ it.each(k3Profiles)("resolves $input on cold and active routes", async (leaf) =>
       catalog: [row],
       preparedModelProfile: alternate,
     });
-    expect(selected).toStrictEqual({
-      requestedLevel: "low",
-      level: "low",
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(selected).toStrictEqual(expectedProfileThinking("low", "low", true));
     expect(resolveInitialThinkLevel({ ...changed, requested: selected.level })).toBe("low");
     expect(resolveInitialThinkLevel({ ...changed, requested: "off" })).toBe("off");
     expect(

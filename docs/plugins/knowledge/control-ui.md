@@ -11,26 +11,22 @@ sidebarTitle: "Control UI"
 The Knowledge page and chat panel. Part of the
 [Knowledge plugin](/plugins/knowledge) guide.
 
-The Knowledge UI is a read-only inspector of vault records, even when agent
-writes are enabled. The Scribes tab is the exception: it starts and controls
-scribe sessions and their automations, never vault records directly.
-**Ask** starts a new session with the selected agent and sends your request as its
-first message, with the record ID, revision, and hash attached. The Knowledge
-page does not need the **Custom plugin UI** Labs setting.
+You cannot edit records here. **Ask** starts a new session with the selected agent and
+sends your request with the record attached. The Scribes tab starts and controls scribes.
+The page does not need the **Custom plugin UI** Labs setting.
 
 ## Knowledge page
 
 Open **Knowledge** from the Control UI sidebar.
 
 - **Recent** and **Browse** list records; **Search** runs keyword retrieval.
+- **Browse** counts current pages, claims, and connections.
 - **Scribes** lists, starts, and controls [scribes](/plugins/knowledge/scribes).
-- Entity pages show a **Timeline** derived from records (one row per dated
-  source, with that source's note about the entity and its claim count), linked
-  claims with evidence, typed connections, references and backlinks, retained
-  originals under **File details**, and revision history.
+- Entity pages show a **Timeline** with one row per dated source, linked claims with
+  evidence, connections, backlinks, original files under **File details**, and revision
+  history.
 - **Activity & issues** shows validation findings and local Git checkpoint state.
-- An agent selector chooses whose effective store to view. It changes only what
-  you see; it does not change membership or create a store.
+- The agent selector chooses whose store to view.
 
 **Original file** downloads a retained source. Without a browser save picker,
 check browser downloads to confirm it was saved.
@@ -50,24 +46,18 @@ several people requires `operator.admin`.
 Store membership changes need `operator.admin`. The page shows only private
 partitions; Knowledge kept for individual sessions isn’t browsable.
 
-Views refresh on change events, on reconnect, and every 30 seconds while
-visible.
-
 ## Page addresses
 
 The page stores its navigation in Control UI `p.*` query parameters:
 
-- `p.agent` selects an authorized viewing context and `p.vault` pins the observed
-  store identity. Neither grants access. If the agent now uses a different store,
-  the page explains the mismatch instead of opening a record there.
+- `p.agent` selects the agent and `p.vault` the store. Neither grants access. If the
+  agent now uses a different store, the page says so instead of opening the record.
 - `p.record` is the stable record ID, so renames do not change the address.
 - `p.scribe` (with `p.view=scribes`) opens one scribe's detail.
 - `p.view`, `p.section`, `p.kind`, `p.type`, `p.q`, `p.filter`, `p.history`,
   `p.origin`, `p.offset`, `p.upper`, `p.before`, and `p.back` keep the view,
   search, filters, settings section, and pagination. Invalid values reset to
   defaults.
-
-Refresh and browser back/forward restore the addressed view.
 
 ## Links in chat
 
@@ -78,32 +68,19 @@ a Control UI served at the origin root:
 [Title](/plugin?plugin=knowledge&id=overview&p.agent=AGENT&p.vault=VAULT&p.record=RECORD)
 ```
 
-Values are URL-encoded: `agent` and `vault` from the current scoped status, and
-the record ID from a read or save. A known Control UI base path is preserved;
-otherwise agents fall back to a readable title with the record ID. Saved page
-bodies keep using portable wikilinks.
+Values are URL-encoded. If the agent does not know the Control UI base path, it writes the
+title and record ID instead of a link.
 
 ## Session activity panel
 
 The **Knowledge** chat side panel lists records the agent found, read, or changed
-in the current session. Open it from the host's side-panel controls. Each
-card shows the title, action, and time. Filter All, Reads, or Writes, switch the
-order, load earlier entries, and select a card for a read-only preview. **Back
-to activity** returns to the event you selected. **Open full page** opens the
-displayed record on the Knowledge page.
+in the current session. Filter by All, Reads, or Writes, and select a card for a
+preview. **Open full page** opens the record on the Knowledge page.
 
-- Writes are always recorded. Reads, lookups, searches, lists, and connection
-  queries are recorded on a best-effort basis; searches and lists show as Found
-  or Listed.
-- Provenance comes from host tool context (agent, session, tool call); tool
-  inputs cannot set it.
-- Operator inspection, provider projections, evidence downloads, and
-  revision-history reads are not
-  recorded. This is not a security audit log.
-- Events live in the store's `state.sqlite` and cannot be rebuilt from Markdown
-  or Git. They are not pruned.
-- The panel shows private-store activity for this session only; a session reset
-  starts a new list. Withdrawn, removed, and dependency-hidden records are not
-  shown. A preview shows current content, not the revision at the time.
-
-The panel refreshes every 10 seconds while visible and on the newest entries.
+- Writes are always recorded. Reads and searches can be missing, and your own browsing,
+  evidence downloads, and revision-history reads are not recorded. This is not a security
+  audit log.
+- Events are kept in the store's `state.sqlite` and are not pruned.
+- The panel covers private-store activity in this session only; a session reset starts a
+  new list. Withdrawn, removed, and hidden records are not shown.
+- A preview shows the current content, not the revision at the time.

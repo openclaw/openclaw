@@ -109,6 +109,8 @@ async function handleSessionFilesRead(
       "slow session files request",
       `sessions.files.${request.kind}`,
       "scopedRead",
+      undefined,
+      ["touchedFiles", "workspaceAccess", "workspaceList"],
     );
   const retainedTransport = request.kind === "download" || request.kind === "preview";
   const read = await retainSessionScopedRead(options, params.sessionKey, agentId, {
@@ -174,7 +176,7 @@ async function handleSessionFilesRead(
           retainedTransport ? () => read?.assertCurrent() : assertSourceCurrent,
           assertReaderCurrent,
           request.kind === "list" ? undefined : request.params.path,
-          { deviceActivity: request.kind === "list" },
+          { deviceActivity: request.kind === "list", observeSpan: timing?.observeSpan },
         );
         assertReadCurrent = loaded.readPath?.assertCurrent;
         timing?.mark("read");
@@ -304,17 +306,22 @@ async function handleSessionFilesRead(
             path: request.params.path,
             search: request.params.search,
           };
-          result =
-            repository?.kind === "stored"
-              ? await listRepositoryArtifacts(repository, query)
-              : repository
-                ? await repository.inspect("list", query)
-                : await listSessionWorkspaceFiles({
-                    ...loaded,
-                    ...query,
-                    assertCurrent,
-                    authorizeHostRead: hostRead.authorizeHostRead,
-                  });
+          const endWorkspaceList = timing?.observeSpan("workspaceList");
+          try {
+            result =
+              repository?.kind === "stored"
+                ? await listRepositoryArtifacts(repository, query)
+                : repository
+                  ? await repository.inspect("list", query)
+                  : await listSessionWorkspaceFiles({
+                      ...loaded,
+                      ...query,
+                      assertCurrent,
+                      authorizeHostRead: hostRead.authorizeHostRead,
+                    });
+          } finally {
+            endWorkspaceList?.();
+          }
           assertCurrent();
         } else if (request.kind === "assets") {
           result = await getSessionWorkspaceAssets({

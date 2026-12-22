@@ -1,9 +1,6 @@
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import {
-  consumeSelectedSystemEventEntries,
-  waitForSystemEventWakeCapacity,
-} from "../../infra/system-events.js";
+import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
@@ -15,6 +12,7 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
+import { withExecResultHandoff } from "../../state/agent-database-preparation-context.js";
 import {
   claimSessionEventOccurrenceInput,
   prepareSessionEventInput,
@@ -29,6 +27,13 @@ import {
   combineSessionEventTargetsForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
+
+function dispatchBatch(text: string, options: SessionEventOptions) {
+  const dispatch = () => enqueueSessionEventForHost(text, options);
+  return options.source === "exec" && options.expectedTarget
+    ? withExecResultHandoff(options.expectedTarget.sessionKey ?? options.sessionKey, dispatch)
+    : dispatch();
+}
 
 type BatchMode = "shared" | "individual" | "retry";
 
@@ -64,22 +69,11 @@ type BatchReceipt = SessionEventReceipt & {
 const lanes = new Map<string, HeldOccurrence[]>();
 
 const BATCH_SETTLE_MS = 1_000;
-const BATCH_ADMISSION_WAIT_MS = 10_000;
 
 const BATCH_MAX_CHARS = 8_000;
 
 function laneKey(agentId: string, sessionKey: string) {
   return JSON.stringify([agentId, sessionKey]);
-}
-
-export function takeSessionEventBatchRetry(agentId: string, sessionKey: string) {
-  if (!lanes.has(laneKey(agentId, sessionKey))) {
-    return undefined;
-  }
-  return waitForSystemEventWakeCapacity(
-    resolveSystemEventQueueKey(sessionKey, agentId),
-    BATCH_ADMISSION_WAIT_MS,
-  );
 }
 
 export function enqueueBatchedSessionEventForHost(
@@ -89,7 +83,7 @@ export function enqueueBatchedSessionEventForHost(
 ): BatchReceipt {
   const target = options.expectedTarget;
   if (!target || options.occurrences || isCronRunSessionKey(options.sessionKey)) {
-    return enqueueSessionEventForHost(text, options);
+    return dispatchBatch(text, options);
   }
   const key = laneKey(options.agentId, options.sessionKey);
   options.assertCurrent?.();
@@ -358,8 +352,7 @@ function startSharedTurn(
     }
     receipt = withPluginRuntimeGatewayContextResolver(
       resolveGatewayContext,
-      () =>
-        enqueueSessionEventForHost(text, { ...first.options, expectedTarget: target, occurrences }),
+      () => dispatchBatch(text, { ...first.options, expectedTarget: target, occurrences }),
       { inheritRequestScope: false },
     );
   } catch (error) {

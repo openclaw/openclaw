@@ -2,29 +2,19 @@ import { randomUUID } from "node:crypto";
 import type { Component, OverlayHandle, SelectItem } from "@earendil-works/pi-tui";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
 import { modelKey } from "../agents/model-ref-shared.js";
-import { resolveTextCommand } from "../auto-reply/commands-registry.js";
 import { shouldForwardModelCommandToServer } from "../auto-reply/commands-registry.shared.js";
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import { parseSoftResetCommand } from "../auto-reply/reply/commands-reset-mode.js";
 import {
   isSessionDefaultDirectiveValue,
-  listThinkingLevelOptions,
   normalizeUsageDisplay,
   resolveResponseUsageMode,
-} from "../auto-reply/thinking.js";
+} from "../auto-reply/thinking.shared.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
 import { formatFastModeValue } from "../shared/fast-mode.js";
-import {
-  formatTuiLevelCommandUsage,
-  helpText,
-  isTuiBtwCommand,
-  parseCommand,
-  resolveTuiCommandDescriptor,
-  type TuiCommandHandlerName,
-} from "./commands.js";
 import { FilterableSelectList } from "./components/filterable-select-list.js";
 import {
   createSearchableSelectList,
@@ -33,11 +23,25 @@ import {
 } from "./components/selectors.js";
 import { filterableSelectListTheme } from "./theme/theme.js";
 import type { TuiBackend } from "./tui-backend.js";
-import { runTuiBrowserSetup } from "./tui-browser-setup.js";
 import type { CommandHandlerContext } from "./tui-command-context.js";
+import {
+  formatTuiLevelCommandUsage,
+  isTuiBtwCommand,
+  parseTuiCommandFast,
+  resolveTuiCommandDescriptor,
+  type TuiCommandHandlerName,
+} from "./tui-command-rows.js";
 import { formatTuiErrorMessage } from "./tui-formatters.js";
-import { captureTuiSessionIncarnation } from "./tui-session-events.js";
-import { buildSessionChoices, loadRecentSessions } from "./tui-session-picker.js";
+import {
+  toTuiChatAttachment,
+  toTuiImageSource,
+  type TuiPendingImageAttachment,
+} from "./tui-image-attachments.js";
+import {
+  captureTuiSessionIncarnation,
+  captureTuiSessionSelection,
+  matchesTuiSessionSelection,
+} from "./tui-session-events.js";
 import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
@@ -55,9 +59,29 @@ import {
   type TuiChatSubmitSnapshot,
   type TuiEditorSubmit,
 } from "./tui-submit-state.js";
-import type { GatewayStatusSummary } from "./tui-types.js";
+import type { GatewayStatusSummary, TuiHistoryLoadResult } from "./tui-types.js";
 
 const TERMINAL_CHAT_SEND_FAILURE_MESSAGE = "Chat failed before the run started; try again.";
+
+type TuiCommandsModule = typeof import("./commands.js");
+let cachedCommandsModule: TuiCommandsModule | undefined;
+let loadingCommandsModule: Promise<TuiCommandsModule> | undefined;
+
+export function loadTuiCommandsModule(): Promise<TuiCommandsModule> {
+  if (cachedCommandsModule) {
+    return Promise.resolve(cachedCommandsModule);
+  }
+  loadingCommandsModule ??= import("./commands.js")
+    .then((mod) => {
+      cachedCommandsModule = mod;
+      return mod;
+    })
+    .catch((error: unknown) => {
+      loadingCommandsModule = undefined;
+      throw error;
+    });
+  return loadingCommandsModule;
+}
 
 export function createCommandHandlers(context: CommandHandlerContext) {
   const {
@@ -75,6 +99,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     refreshAgents,
     abortActive,
     setActivityStatus,
+    onEmojiShortcodesChanged,
     applySessionInfoFromPatch,
     applySessionMutationResult,
     noteLocalRunId,
@@ -144,6 +169,40 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const addUnsupportedLocalCommand = (name: string) => {
     chatLog.addSystem(`/${name} is not available in local embedded mode; message not sent`);
+  };
+
+  const autoMessage = opts.message?.trim();
+  let launchAfterTransition: (() => Promise<void>) | undefined;
+  const sendInitialMessage = async (options?: {
+    history?: Promise<TuiHistoryLoadResult>;
+    missingAfterRetry?: boolean;
+  }) => {
+    if (!autoMessage || state.autoMessageSent || !state.isConnected) {
+      return;
+    }
+    state.autoMessageSent = true;
+    const target = sessionTransition.active && captureTuiSessionSelection(state);
+    const send = async () => {
+      if (options?.missingAfterRetry) {
+        chatLog.addSystem(
+          "initial message not sent — remembered chat deleted; choose a chat and resend",
+        );
+      } else if (
+        (options?.history && !(await options.history).loaded) ||
+        (target && !matchesTuiSessionSelection(state, target)) ||
+        resolveMessageAdmission(autoMessage).status === "blocked"
+      ) {
+        chatLog.addSystem("initial message not sent — retry it after the session is ready");
+      } else {
+        await sendMessage(autoMessage, opts.initialMessageTimeoutMs, undefined, []);
+      }
+      tui.requestRender();
+    };
+    if (target) {
+      launchAfterTransition = send;
+    } else {
+      await send();
+    }
   };
 
   const setAgent = async (id: string) => {
@@ -341,6 +400,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     const selector = new FilterableSelectList(9, filterableSelectListTheme);
     openSelector(selector, setSession, picker);
     try {
+      const { buildSessionChoices, loadRecentSessions } = await import("./tui-session-picker.js");
       const sessions = await loadRecentSessions(client, { agentId: picker.selection.agentId });
       if (picker.ownsPicker()) {
         selector.setItems(buildSessionChoices(sessions));
@@ -365,6 +425,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (id === "thinking") {
           state.showThinking = value === "on";
           void loadHistory("toggle-thinking");
+        }
+        if (id === "emoji") {
+          state.emojiShortcodesEnabled = value === "on";
+          onEmojiShortcodesChanged?.();
         }
         tui.requestRender();
       },
@@ -470,6 +534,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       settleDraft?.();
       sessionTransition.active = null;
       sessionTransition.epoch += 1;
+      const launch = launchAfterTransition;
+      launchAfterTransition = undefined;
+      await launch?.();
     }
   };
 
@@ -481,7 +548,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   type ForwardCommand = () => Promise<void>;
   type CommandHandler = (args: string, send: ForwardCommand, raw: string) => void | Promise<void>;
   const commandHandlers = {
-    help: () => {
+    help: async () => {
+      const { helpText } = cachedCommandsModule ?? (await loadTuiCommandsModule());
       chatLog.addSystem(
         helpText({
           local: opts.local,
@@ -492,11 +560,24 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }),
       );
     },
+    attach: async (args) => {
+      const rawPath = args.trim();
+      if (!rawPath) {
+        chatLog.addSystem("usage: /attach <image-path>");
+        return;
+      }
+      if (!context.attachImageFromPath) {
+        chatLog.addSystem("image attachments are not available in this session");
+        return;
+      }
+      await context.attachImageFromPath(rawPath);
+    },
     "browser-setup": async (args) => {
       if (!context.localCli) {
         chatLog.addSystem("browser setup: local CLI runner unavailable; message not sent");
         return;
       }
+      const { runTuiBrowserSetup } = await import("./tui-browser-setup.js");
       await runTuiBrowserSetup({
         args,
         localCli: context.localCli,
@@ -574,7 +655,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           ["json", "Machine-readable context report"] as const,
         ].map(([value, description]) => ({ value, label: value, description }));
         const selector = createSearchableSelectList(items, 9);
-        openSelector(selector, (value) => sendMessage(`/context ${value}`), picker);
+        openSelector(
+          selector,
+          (value) => sendMessage(`/context ${value}`, opts.timeoutMs, undefined, []),
+          picker,
+        );
       } else {
         await sendCommand();
       }
@@ -591,7 +676,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           chatLog.addSystem(result.text);
           await refreshSessionInfo();
           if (result.continuationPrompt && isCurrent()) {
-            await sendMessage(result.continuationPrompt);
+            await sendMessage(result.continuationPrompt, opts.timeoutMs, undefined, []);
           }
         },
       );
@@ -638,7 +723,12 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       const { thinkingLevels, modelProvider, model, agentRuntime } = state.sessionInfo;
       const levels = thinkingLevels?.length
         ? thinkingLevels
-        : listThinkingLevelOptions(modelProvider, model, undefined, agentRuntime?.id);
+        : (await import("../auto-reply/thinking.js")).listThinkingLevelOptions(
+            modelProvider,
+            model,
+            undefined,
+            agentRuntime?.id,
+          );
       if (!args) {
         chatLog.addSystem(`usage: /think <${levels.map(({ label }) => label).join("|")}|default>`);
         return;
@@ -762,7 +852,14 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   } satisfies Record<TuiCommandHandlerName, CommandHandler>;
 
   const handleCommand = async (raw: string, input?: TuiEditorSubmit) => {
-    const { name, args } = parseCommand(raw);
+    let parsed: { name: string; args: string };
+    if (cachedCommandsModule) {
+      parsed = cachedCommandsModule.parseCommand(raw);
+    } else {
+      const fast = parseTuiCommandFast(raw);
+      parsed = fast.definite ? fast : (await loadTuiCommandsModule()).parseCommand(raw);
+    }
+    const { name, args } = parsed;
     if (!name) {
       return;
     }
@@ -775,10 +872,19 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;
     }
-    const sendCommand = () => sendMessage(raw, opts.timeoutMs, input);
+    const sendCommand = () =>
+      sendMessage(
+        raw,
+        opts.timeoutMs,
+        input,
+        descriptor && commandName !== "followup" ? [] : undefined,
+      );
     if (descriptor?.handler) {
       await commandHandlers[descriptor.name as TuiCommandHandlerName](args, sendCommand, raw);
-    } else if (opts.local && resolveTextCommand(raw) !== null) {
+    } else if (
+      opts.local &&
+      (await import("../auto-reply/commands-registry.js")).resolveTextCommand(raw) !== null
+    ) {
       addUnsupportedLocalCommand(name);
     } else {
       await sendCommand();
@@ -786,7 +892,16 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     tui.requestRender();
   };
 
-  const sendMessage = async (text: string, timeoutMs = opts.timeoutMs, input?: TuiEditorSubmit) => {
+  const sendMessage = async (
+    text: string,
+    timeoutMs = opts.timeoutMs,
+    input?: TuiEditorSubmit,
+    explicitAttachments?: readonly TuiPendingImageAttachment[],
+  ) => {
+    if (isAbortRequestText(text) && context.cancelQueuedStartupSubmit?.()) {
+      tui.requestRender();
+      return;
+    }
     const admission = resolveMessageAdmission(text, input?.snapshot);
     if (admission.status === "blocked") {
       input?.restoreDraft();
@@ -799,6 +914,14 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       await abortActive({ wholeSession: true });
       return;
     }
+    const pendingAttachments =
+      explicitAttachments !== undefined
+        ? [...explicitAttachments]
+        : isBtw
+          ? []
+          : (context.takePendingAttachments?.() ?? []);
+    const chatAttachments = pendingAttachments.map(toTuiChatAttachment);
+    const pendingImageSources = pendingAttachments.map(toTuiImageSource);
     const runId = randomUUID();
     const {
       selection: sendSelection,
@@ -819,12 +942,27 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (opts.local === true && state.activeChatRunId) {
           chatLog.reserveAssistantSlot(state.activeChatRunId);
         }
-        chatLog.addPendingUser(runId, text);
+        if (pendingImageSources.length > 0) {
+          chatLog.addPendingUser(runId, text, { images: pendingImageSources });
+        } else {
+          chatLog.addPendingUser(runId, text);
+        }
+        const pendingContent: Array<Record<string, unknown>> = [];
+        if (text) {
+          pendingContent.push({ type: "text", text });
+        }
+        for (const image of pendingAttachments) {
+          pendingContent.push({
+            type: "image",
+            data: image.content,
+            mimeType: image.mimeType,
+          });
+        }
         reduceTuiSessionProjection(state, {
           type: "sendPending",
           message: {
             role: "user",
-            content: [{ type: "text", text }],
+            content: pendingContent.length > 0 ? pendingContent : [{ type: "text", text }],
             __openclaw: { idempotencyKey: `${runId}:user` },
           },
           runId,
@@ -842,6 +980,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         ...sessionAgent(sendSelection),
         sessionId: sendSessionId,
         message: text,
+        ...(chatAttachments.length > 0 ? { attachments: chatAttachments } : {}),
         thinking: opts.thinking,
         deliver: deliverDefault,
         timeoutMs,
@@ -880,7 +1019,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       if (
         opts.local &&
         sendResult.status === "queued" &&
-        resolveTextCommand(text)?.command.key === "followup"
+        (await import("../auto-reply/commands-registry.js")).resolveTextCommand(text)?.command
+          .key === "followup"
       ) {
         chatLog.addSystem(
           "Your message is queued for a new turn after the current turn finishes. It hasn’t changed the work already in progress.",
@@ -970,6 +1110,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         clearPendingSubmit(state, runId);
         dropFailedSend(runId);
+        if (pendingAttachments.length > 0) {
+          context.restorePendingAttachments?.(pendingAttachments);
+        }
       }
       const canceled = isAbortError(err);
       chatLog.addSystem(
@@ -987,6 +1130,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   return {
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,

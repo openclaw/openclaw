@@ -26,16 +26,17 @@ For fork branch edits, follow CONTRIBUTING.md.
 
 <!--
 Describe the concrete user, product, or operational problem.
-What prompted this PR? Write for a reviewer who wasn't there. If a report or
-incident led to the change, give just enough of the example to explain what
-someone was trying to do, what happened instead, and why that mattered. For a
-feature or preventive change, name the task or risk that motivated it without
-presenting a possible failure as something that already happened.
+For a reported problem, start in the person's own words:
+what were they trying to do, what did they notice, and how did it affect them?
+Only describe thoughts or feelings they shared. Save technical explanations
+and measurements for the sections below.
 
-Good: "I asked the agent to run a command I'd just tested in my terminal. It
-quoted an earlier CLI error as its reason for declining, so I never got to see
-whether the same command worked from the agent's shell."
-Too vague: "The CLI error can lead to unintended behavior."
+Good: "I scrolled back to catch up on the chat, but it kept jumping. I lost
+my place and couldn't follow the conversation."
+Symptom alone: "Messages briefly disappear when scrolling back."
+
+For features, preventive changes, or internal work, name the task or risk
+that prompted the change without inventing an incident.
 -->
 
 ## User Impact
