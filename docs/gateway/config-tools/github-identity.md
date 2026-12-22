@@ -274,9 +274,10 @@ Ask the agent to file an issue. `create_issue` posts to the conversation's regis
 GitHub project and returns the issue URL. Guests can use it from their own conversation
 in a public project. The agent cannot choose another repository.
 
-If the project is missing, ask an administrator to
+If the conversation is archived, unarchive it or use another active conversation in
+the same project. If the repository is not registered, ask an administrator to
 [register the repository](/web/control-ui/sessions-and-sidebar#register-an-existing-repository),
-then open a conversation in it.
+then open a conversation in that project.
 
 `create_comment` posts a top-level comment (Markdown `body`) in the same repository
 without a separate approval.

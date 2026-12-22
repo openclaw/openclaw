@@ -10,7 +10,6 @@ docs/channels/slack/messaging.md	35
 docs/channels/telegram/messaging.md	46
 docs/cli/acp.md	31
 docs/cli/agent.md	40
-docs/cli/backup.md	33
 docs/cli/browser.md	39
 docs/cli/channels.md	40
 docs/cli/config.md	45
@@ -101,7 +100,6 @@ docs/gateway/trusted-proxy-auth.md	39
 docs/help/environment.md	37
 docs/help/faq-first-run/quick-start.md	33
 docs/install/backups.md	44
-docs/install/bun-compatibility.md	46
 docs/install/docker.md	54
 docs/install/installer.md	70
 docs/install/standalone.md	59
