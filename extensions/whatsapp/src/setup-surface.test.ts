@@ -329,6 +329,7 @@ describe("whatsapp setup wizard", () => {
     const result = await runFinalizeWithHarness({ harness });
 
     expectWhatsAppAllowlistModeSetup(result.cfg);
+    expect(harness.select).toHaveBeenCalledTimes(2);
   });
 
   it.each([

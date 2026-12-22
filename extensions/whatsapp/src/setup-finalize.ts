@@ -303,30 +303,42 @@ export async function finalizeWhatsAppSetup(params: {
       return accessConfig;
     }
 
-    const mode = await prompter.select({
-      message: t("wizard.whatsapp.allowFromPrompt"),
-      options: [
-        ...(existingAllowFrom.length > 0
-          ? [{ value: "keep", label: t("wizard.whatsapp.keepCurrentAllowFrom") }]
-          : []),
-        {
-          value: "unset",
-          label: t(
-            existingAllowFrom.length > 0
-              ? "wizard.whatsapp.unsetAllowFromPairing"
-              : "wizard.whatsapp.unsetAllowFromDefault",
-          ),
-        },
-        { value: "list", label: t("wizard.whatsapp.setAllowFromNumbers") },
-      ],
-    });
-
-    if (mode === "keep") {
-      return accessConfig;
-    }
-    if (mode === "unset") {
+    const canKeep =
+      existingAllowFrom.length > 0 &&
+      (policy !== "allowlist" ||
+        existingAllowFrom.every(
+          (entry) => entry !== "*" && Boolean(normalizeWhatsAppAllowFromEntry(entry)),
+        ));
+    const pairing = policy === "pairing";
+    const mode =
+      !canKeep && !pairing
+        ? "list"
+        : await prompter.select({
+            message: t(
+              pairing ? "wizard.whatsapp.allowFromPrompt" : "wizard.whatsapp.allowlistTitle",
+            ),
+            options: [
+              ...(canKeep
+                ? [{ value: "keep", label: t("wizard.whatsapp.keepCurrentAllowFrom") }]
+                : []),
+              ...(pairing
+                ? [
+                    {
+                      value: "unset",
+                      label: t(
+                        existingAllowFrom.length > 0
+                          ? "wizard.whatsapp.unsetAllowFromPairing"
+                          : "wizard.whatsapp.unsetAllowFromDefault",
+                      ),
+                    },
+                  ]
+                : []),
+              { value: "list", label: t("wizard.whatsapp.setAllowFromNumbers") },
+            ],
+          });
+    if (mode === "keep" && canKeep) return accessConfig;
+    if (mode === "unset" && pairing)
       return setWhatsAppAllowFrom(accessConfig, accountId, undefined);
-    }
 
     const allowRaw = await prompter.text({
       message: t("wizard.whatsapp.allowedSenderNumbers"),
