@@ -22,7 +22,7 @@ export function createV2Browser(
   const state: { grantId: string | undefined } = { grantId: "owner-1" };
   let channel: ReturnType<typeof createTunnelChannelOwner> | undefined;
   const emit = vi.spyOn(serverPrototype, "emit");
-  const forward = emit.getMockImplementation() ?? EventEmitter.prototype.emit;
+  const outer = emit.getMockImplementation();
   emit.mockImplementation(function (this: Server, event: string | symbol, ...args: unknown[]) {
     if (event === "upgrade" || event === "request") {
       const req = args[0] as IncomingMessage;
@@ -36,7 +36,9 @@ export function createV2Browser(
         });
       }
     }
-    return forward.call(this, event, ...args);
+    return outer
+      ? outer.call(this, event, ...args)
+      : EventEmitter.prototype.emit.call(this, event, ...args);
   });
   return {
     peerKey,

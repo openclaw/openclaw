@@ -28,11 +28,13 @@ const files = {
 };
 const source = "media://inbound/upload.png";
 let owner: ReturnType<typeof createV2Browser>;
+let ownerPhone: ReturnType<typeof createV2Browser>;
 let member: ReturnType<typeof createV2Browser>;
 let gateway: Awaited<ReturnType<typeof createGatewaySuiteHarness>> | undefined;
 
 beforeAll(async () => {
   owner = createV2Browser(http.Server.prototype);
+  ownerPhone = createV2Browser(http.Server.prototype, undefined, "12");
   member = createV2Browser(
     http.Server.prototype,
     { accountId: "acct_member", memberRole: "administrator" },
@@ -69,11 +71,13 @@ beforeEach(async () => {
     },
   });
   await owner.open();
+  await ownerPhone.open();
   await member.open();
 });
 
 afterAll(async () => {
   member.restore();
+  ownerPhone.restore();
   owner.restore();
   await gateway?.close();
 });
@@ -108,12 +112,13 @@ it.each([
   expect(await request(browser.headers, { ...file, mediaTicket })).toMatchObject(expected);
 });
 
-it("refuses a v2 media ticket for another person, connection type or session", async () => {
+it("refuses a v2 media ticket for another person, device, connection type or session", async () => {
   const mediaTicket = await issueTicket(owner.headers);
   const memberTicket = await issueTicket(member.headers);
   const localTicket = await issueTicket(local);
   for (const [headers, params] of [
     [member.headers, { mediaTicket }],
+    [ownerPhone.headers, { mediaTicket }],
     [owner.headers, { mediaTicket: memberTicket }],
     [owner.headers, { mediaTicket: localTicket }],
     [{}, { mediaTicket }],
@@ -138,21 +143,23 @@ it("refuses a v2 media ticket after it expires", async () => {
   expect((await request(owner.headers, { mediaTicket })).status).toBe(200);
 });
 
-it.each(["connection closes", "device is removed"] as const)(
-  "refuses a v2 media ticket once its %s",
-  async (change) => {
-    const mediaTicket = await issueTicket(owner.headers);
-    expect((await request(owner.headers, { mediaTicket })).status).toBe(200);
-    if (change === "device is removed") {
-      owner.state.grantId = undefined;
-    } else {
-      await owner.close();
-    }
-    try {
-      expect((await request(owner.headers, { mediaTicket })).status).toBe(401);
-      expect((await request({}, { mediaTicket })).status).toBe(404);
-    } finally {
-      owner.state.grantId = "owner-1";
-    }
-  },
-);
+it.each([
+  ["owner", "connection closes"],
+  ["owner", "device is removed"],
+  ["member", "access is removed"],
+] as const)("refuses a v2 %s's media ticket once their %s", async (who, change) => {
+  const browser = who === "owner" ? owner : member;
+  const mediaTicket = await issueTicket(browser.headers);
+  expect((await request(browser.headers, { mediaTicket })).status).toBe(200);
+  if (change === "connection closes") {
+    await browser.close();
+  } else {
+    browser.state.grantId = undefined;
+  }
+  try {
+    expect((await request(browser.headers, { mediaTicket })).status).toBe(401);
+    expect((await request({}, { mediaTicket })).status).toBe(404);
+  } finally {
+    browser.state.grantId = "owner-1";
+  }
+});
