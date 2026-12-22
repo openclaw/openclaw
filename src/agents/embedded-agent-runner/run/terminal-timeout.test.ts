@@ -39,9 +39,13 @@ vi.mock("./auth-profile-success.js", () => ({
 
 async function resolveTerminal(
   overrides: Partial<EmbeddedRunAttemptResult>,
-  commentary?: string,
-  usageAccumulator?: UsageAccumulator,
+  options: {
+    commentary?: string;
+    usageAccumulator?: UsageAccumulator;
+    oneShotCliRun?: boolean;
+  } = {},
 ) {
+  const { commentary, usageAccumulator } = options;
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: [
@@ -69,6 +73,7 @@ async function resolveTerminal(
     resolveReplayInvalid: (incompleteTurnText) =>
       resolveReplayInvalidFlag({ attempt, incompleteTurnText }),
   });
+  input.runParams.oneShotCliRun = options.oneShotCliRun;
   input.prepared = await prepareAttempt({
     attempt,
     currentAttemptCompletedAssistant: attempt.currentAttemptCompletedAssistant,
@@ -222,6 +227,29 @@ it("reports a final compaction timeout even when a child owes a completion", asy
   expect(result.meta.timeoutPhase).toBeUndefined();
 });
 
+it.each([false, true])(
+  "settles a tool timeout with a completion child (one-shot: %s)",
+  async (oneShotCliRun) => {
+    const { result } = await resolveTerminal(
+      { acceptedSessionSpawns: [child(true)] },
+      { oneShotCliRun },
+    );
+    if (oneShotCliRun) {
+      expect(result.meta).toMatchObject({
+        timeoutPhase: "tool_execution",
+        error: { kind: "incomplete_turn", fallbackSafe: false },
+      });
+      expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+        "timeout",
+      );
+      expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
+    } else {
+      expect(result.meta.error).toBeUndefined();
+      expect(markEmbeddedRunAuthProfileSuccess).toHaveBeenCalledOnce();
+    }
+  },
+);
+
 it.each([true, false])(
   "keeps compaction retry guidance consistent with replayInvalid=%s",
   async (replayInvalid) => {
@@ -248,7 +276,7 @@ it("reports the run tool summary in timeout metadata", async () => {
   const toolSummary = { calls: 3, tools: ["grep", "read"], failures: 1 };
   const usageAccumulator = Object.assign(createUsageAccumulator(), { toolSummary });
 
-  const { input, result } = await resolveTerminal({}, undefined, usageAccumulator);
+  const { input, result } = await resolveTerminal({}, { usageAccumulator });
 
   expect(input.prepared.attemptToolSummary).toStrictEqual(attemptToolSummary);
   expect(result.meta.toolSummary).toStrictEqual(toolSummary);
@@ -324,7 +352,7 @@ it.each<[string, number, Partial<EmbeddedRunAttemptResult>?, string?]>([
   async (name, payloads, overrides, commentary) => {
     const { input, attempt, result } = await resolveTerminal(
       { toolMediaUrls: [], ...overrides },
-      commentary,
+      { commentary },
     );
 
     expect(result.payloads).toHaveLength(payloads);

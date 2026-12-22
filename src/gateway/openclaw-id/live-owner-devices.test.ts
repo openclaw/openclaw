@@ -257,7 +257,7 @@ it("records the approving owner peer on a new device and revokes it with that pe
       kind: "owner",
       peerKey: a.peerKey,
     }),
-  ).toBe(true);
+  ).toEqual({ ok: true });
   const enrolled = await read();
   expect(enrolled.subjects[0]?.devices.at(-1)).toMatchObject({ peerKey, approvedBy: a.peerKey });
   await remove({ kind: "owner", peerKey: d.peerKey }, a.peerKey, enrolled);

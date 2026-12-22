@@ -30,8 +30,6 @@ import {
   insertVapidKeyPairIfAbsent,
   isValidWebPushEndpoint,
   isValidWebPushKey,
-  listWebPushSubscriptions,
-  withWebPushSubscriptions,
   readPersistedVapidKeyPair,
   upsertWebPushSubscription,
   setWebPushSubscriptionPreferences,
@@ -355,26 +353,4 @@ export async function prepareWebPushNotificationSender(
 
     return mapped;
   };
-}
-
-export async function broadcastWebPush(
-  payload: WebPushPayload,
-  baseDir?: string,
-): Promise<WebPushSendResult[]> {
-  assertLegacyWebPushMigrationComplete(baseDir);
-  const subscriptions = await listWebPushSubscriptions(baseDir);
-  if (subscriptions.length === 0) {
-    return [];
-  }
-  const subscriptionIds = new Set(subscriptions.map((entry) => entry.subscriptionId));
-  const send = await prepareWebPushNotificationSender(baseDir);
-  return (
-    (await withWebPushSubscriptions(baseDir, (current) => ({
-      start: () =>
-        send({
-          subscriptions: current.filter((entry) => subscriptionIds.has(entry.subscriptionId)),
-          payload,
-        }),
-    }))) ?? []
-  );
 }

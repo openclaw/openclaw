@@ -98,6 +98,7 @@ describe("resolveModelEntries", () => {
       const canonical = mode === "prefixed pin" ? `google/${model}` : model;
       const models = [
         alias,
+        ...(mode === "bare preference" ? [{ ...alias, model: `google/${model}` }] : []),
         { ...alias, provider: "google", model: canonical, profile: "google:canonical" },
       ];
       const pin = mode.endsWith("pin") ? { provider: "google", model } : undefined;

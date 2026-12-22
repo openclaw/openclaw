@@ -24,6 +24,7 @@ import { CommandLane } from "../process/lanes.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   disposeSessionReadContexts,
   identifiedClient,
@@ -68,18 +69,11 @@ function fork(client?: GatewayRequestOptions["client"]) {
 async function withSession(run: (client: GatewayClient) => Promise<void>) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const owner = ensureProfileForEmail("fork-owner@example.test");
-    config.gateway = {
-      roles: {
-        default: "limited",
-        definitions: {
-          limited: {
-            agents: ["research"],
-            scopes: ["operator.read", "operator.write"],
-            sessions: { others: "none" },
-          },
-        },
-      },
-    };
+    config.gateway = gatewayWithRole("limited", {
+      agents: ["research"],
+      scopes: ["operator.read", "operator.write"],
+      sessions: { others: "none" },
+    });
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
     await upsertSessionEntryCore(

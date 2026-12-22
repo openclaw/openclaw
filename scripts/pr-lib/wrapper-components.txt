@@ -1502,6 +1502,7 @@ src/infra/state-legacy-cron-presence.ts
 src/infra/state-migrations.cron-run-logs.ts
 src/infra/state-migrations.media-persistence-targets.ts
 src/infra/state-migrations.receipts.ts
+src/infra/state-migrations.step-layout.ts
 src/infra/tcp-port.ts
 src/infra/temp-artifact-cleanup.ts
 src/infra/thread-disk-io.ts
@@ -2654,6 +2655,10 @@ src/config/sessions/session-accessor.sqlite-read-scope.ts
 src/config/sessions/session-accessor.sqlite-scope.ts
 src/config/sessions/session-write-caller.ts
 src/config/sessions/session-accessor.sqlite-transcript-anchor.ts
+src/config/sessions/session-accessor.sqlite-history-projection.ts
+src/config/sessions/session-accessor.sqlite-history-interval.ts
+src/config/sessions/session-accessor.sqlite-closed-reset-interval.ts
+src/config/sessions/session-accessor.sqlite-display-position.ts
 src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts
 src/config/sessions/session-cold-storage-chunks.ts
 src/config/sessions/session-cold-storage-codec.ts
@@ -2904,6 +2909,7 @@ packages/tool-call-repair/src/stream-normalizer-suppression.ts
 packages/tool-call-repair/src/stream-normalizer.ts
 src/agents/auth-profiles/oauth-refresh-failure.ts
 src/agents/bash-tools.exec-output.ts
+src/agents/bash-tools.process-actions.ts
 src/agents/embedded-agent-helpers/image-errors.ts
 src/agents/embedded-agent-helpers/sanitize-user-facing-text.ts
 src/agents/embedded-agent-helpers/user-facing-text.ts

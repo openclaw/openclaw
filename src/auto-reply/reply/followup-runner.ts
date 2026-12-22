@@ -14,7 +14,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { CronDeliveryAuthorityError } from "../../cron/delivery-attempt-fence.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
@@ -191,6 +191,7 @@ export function createFollowupRunner(
     let withheld = false;
     let withheldError: unknown;
     let refusal: OperatorRefusalError | undefined;
+    let refusalNotice: string | undefined;
     const hasSurvivingSources = () => {
       const claim = queued.controllerClaim ?? queued.controllerInput?.claim;
       return Boolean(
@@ -218,15 +219,15 @@ export function createFollowupRunner(
       }
     };
     const onObservedReplyDelivery = async (terminal = true) => {
+      const firstTerminal = terminal && !terminalReplySent;
       terminalReplySent ||= terminal;
       if (terminal) {
         setExecRequestOwnersUnansweredUserReply([...followupExecRequestOwners], false);
       }
-      if (visibleReplySent) {
-        return;
-      }
       visibleReplySent = true;
-      await defaults.opts?.onObservedReplyDelivery?.();
+      if (firstTerminal) {
+        await defaults.opts?.onObservedReplyDelivery?.();
+      }
     };
     const deliverProgress = async (
       turn: AdmittedFollowupTurn,
@@ -420,6 +421,11 @@ export function createFollowupRunner(
       refusal = admittedTurn
         ? undefined
         : causes.find((cause) => cause instanceof OperatorRefusalError);
+      // An automatic successor carries no user input; name the stopped continuation instead.
+      refusalNotice =
+        refusal && (queued.planFollowup || queued.goalContinuation)
+          ? operatorRefusalText(refusal.refusal, "continue this work automatically")
+          : refusal?.message;
       const authorityLost =
         queued.operatorAuthority?.signal?.aborted === true ||
         refusal !== undefined ||
@@ -450,7 +456,7 @@ export function createFollowupRunner(
           ...(authorityLost
             ? {
                 notice:
-                  refusal?.message ??
+                  refusalNotice ??
                   `withheld: ${truncateSessionRunError(sanitizeSessionRunError(error), 512)}`,
               }
             : {}),
@@ -529,6 +535,7 @@ export function createFollowupRunner(
                 runId,
                 error,
                 notice,
+                ...(refusalNotice ? { summaryAsTitle: true as const } : {}),
               }),
           });
         } else {
@@ -564,7 +571,7 @@ export function createFollowupRunner(
               completion,
             });
           } else if (
-            refusal &&
+            refusalNotice &&
             !sourceDisposition &&
             queued.run.sessionEventOrigin?.deliver !== false &&
             isRoutableChannel(origin) &&
@@ -588,7 +595,7 @@ export function createFollowupRunner(
             const result =
               sendPolicy === "allow"
                 ? await routeReply({
-                    payload: { text: refusal.message, isError: true },
+                    payload: { text: refusalNotice, isError: true },
                     channel: origin,
                     to: queued.originatingDeliveryTo ?? queued.originatingTo,
                     agentId: queued.run.agentId,

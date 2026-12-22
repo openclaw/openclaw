@@ -15,6 +15,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import * as confirm from "../confirm-dialog.ts";
 import { OpenClawIdNotifications } from "./notifications.tsx";
 import { remoteSetupAction } from "./remote-setup-banner.tsx";
@@ -22,6 +23,19 @@ import { showRemoteSetupDialog } from "./remote-setup-dialog.tsx";
 let finish: () => void;
 const hostname = "studio.example.test";
 const bindingDigest = "A".repeat(43);
+const kitCode = `OCK2-${Array.from({ length: 14 }, () => "ABCD").join("-")}`;
+const subject = { accountId: "owner", clawId: "next" };
+function mockPrepared(expiresAtMs: number, prove: () => Promise<string> = async () => "proof") {
+  const approve = vi.fn(async () => ({ bindingDigest, expiresAtMs, prove }));
+  vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
+    kit: kitCode,
+    subject,
+    hostname,
+    kitId: "KITID0123456",
+    approve,
+  });
+  return approve;
+}
 const first: OpenClawIdStatusResult = {
   channel: "local_operator",
   accountSignIn: "popup",
@@ -40,6 +54,16 @@ const active: OpenClawIdStatusResult = {
   ...first,
   link: { linked: true, version: 2, clawId: "next", hostname },
   protocol: { active: "v2", offered: "v2" },
+};
+const pendingSetup = {
+  ...first,
+  protocol: active.protocol,
+  pendingSetup: { hostname, bindingDigest },
+};
+const discoveryUnavailable = {
+  code: "INVALID_REQUEST",
+  details: { code: "setup_refused", step: "discovery_confirm", httpStatus: 404 },
+  message: "Private server diagnostic",
 };
 function upgrade(
   state: NonNullable<OpenClawIdStatusResult["upgrade"]>["state"],
@@ -79,15 +103,28 @@ beforeEach(() => {
 afterEach(() => {
   finish();
   cleanupSolid();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-it.each(["unmount", "reconnect"])("retires a held dialog import on %s", async (change) => {
-  const request = vi.fn(async () => upgrade("available"));
+function mountUpgrade(state: "available" | "unavailable") {
+  const request = vi.fn(async () => upgrade(state));
   const h = createGatewayHarness(createTestGatewayClient(request));
   const context = createContext(h.gateway, createSessions("main", []));
   const view = mountSolid(() => <OpenClawIdNotifications />, {
     wrapper: createSolidApplicationContextProvider(context).wrapper,
   });
+  return { h, view, request };
+}
+it("leaves an interrupted upgrade on the banner when Discovery lacks v2", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  sessionStorage.setItem(`openclaw.remoteUpgrade.${hostname}`, "1");
+  const loadDialog = vi.spyOn(chunks, "retryControlUiImport");
+  mountUpgrade("unavailable");
+  await shows("Upgrade remote access");
+  expect(loadDialog).not.toHaveBeenCalled();
+});
+it.each(["unmount", "reconnect"])("retires a held dialog import on %s", async (change) => {
+  const { h, view, request } = mountUpgrade("available");
   await waitForSolid(() => expect(remoteSetupAction(h.gateway)).toBeTruthy());
   const held = Promise.withResolvers<{ showRemoteSetupDialog: typeof showRemoteSetupDialog }>();
   vi.spyOn(chunks, "retryControlUiImport").mockReturnValueOnce(held.promise);
@@ -343,12 +380,14 @@ it("stops unsupported browsers before sign-in or setup", async () => {
   expect(request).not.toHaveBeenCalled();
   expect(account.signInWithOpenClawId).not.toHaveBeenCalled();
 });
+it("shows the Discovery refusal when the saved setup remains pending", async () => {
+  const { request } = open(pendingSetup, pendingSetup);
+  request.mockRejectedValueOnce(discoveryUnavailable);
+  await click("Sign in with OpenClaw ID");
+  await shows("Discovery doesn’t support OpenClaw ID v2 yet");
+});
 it("resumes the first publication using a fresh sign-in and the saved digest", async () => {
-  const { request } = open({
-    ...first,
-    protocol: active.protocol,
-    pendingSetup: { hostname, bindingDigest },
-  });
+  const { request } = open(pendingSetup);
   await shows(hostname);
   await click("Sign in with OpenClaw ID");
   await shows("Remote access is ready");
@@ -381,13 +420,7 @@ it("keeps the modal open on dismissal during a name check and settles once ready
   expect(await result).toBe(false);
 });
 it("checks the name and cancels the prepared attempt", async () => {
-  vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
-    kit: "private",
-    hostname,
-    bindingDigest,
-    expiresAtMs: Date.now() + 5000,
-    prove: vi.fn(),
-  });
+  mockPrepared(Date.now() + 5000, vi.fn());
   const { request, result } = open(first);
   await click("Continue");
   await click("Sign in with OpenClaw ID");
@@ -811,19 +844,30 @@ it("returns to the first step when setup_key reports an insecure address", async
   expect(request.mock.calls).toEqual([["openclawId.authority", { action: "setup_key", hostname }]]);
 });
 
-async function readyToSwitch(latest: OpenClawIdStatusResult) {
+async function readyToSwitch(
+  latest: OpenClawIdStatusResult,
+  approve = mockPrepared(Date.now() + 60000),
+) {
   vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
-  vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
-    kit: "private",
-    hostname,
-    bindingDigest,
-    expiresAtMs: Date.now() + 60000,
-    prove: async () => "proof",
-  });
+  approve.mockClear();
   const { request } = open(upgrade("available"), latest);
   await click("Sign in to continue");
-  await click("Download recovery kit");
-  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  await click("Download as text file");
+  expect(downloads.downloadTextFile).toHaveBeenCalledWith(
+    expect.stringMatching(/^studio\.example\.test-recovery-\d{4}-\d{2}-\d{2}-KITID0123456\.txt$/),
+    expect.stringContaining(`Recovery code: ${kitCode}\n`),
+  );
+  const [, file] = vi.mocked(downloads.downloadTextFile).mock.calls[0]!;
+  expect(file).toContain("Account ID: owner\nClaw ID: next\n");
+  expect(file).not.toContain("{");
+  expect(document.querySelector("onepassword-save-button")).not.toBeNull();
+  const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(true);
+  await click("Copy");
+  await waitForSolid(() => expect(copy.mock.calls[0]?.[0]).toBe(file.trimEnd()));
+  const saved = document.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+  expect(saved.checked).toBe(false);
+  expect(document.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
+  saved.click();
   flush();
   await click("Continue");
   await shows("Confirm and switch");
@@ -831,6 +875,133 @@ async function readyToSwitch(latest: OpenClawIdStatusResult) {
   flush();
   return request;
 }
+
+it("starts the approval clock only after the kit is saved", async () => {
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const approve = mockPrepared(Date.now() + 120_000);
+  open(upgrade("available"));
+  await click("Sign in to continue");
+  await shows("Save your new recovery kit");
+  expect(document.body.textContent).toContain("KITID0123456");
+  await click("Download as text file");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  expect(approve).not.toHaveBeenCalled();
+  await click("Continue");
+  await shows("Confirm and switch");
+  expect(approve).toHaveBeenCalledOnce();
+});
+
+it("asks to sign in again when the approval expires before confirming and keeps the kit", async () => {
+  const approve = mockPrepared(Date.now() + 120_000);
+  approve.mockResolvedValueOnce({
+    bindingDigest,
+    expiresAtMs: Date.now() + 1000,
+    prove: async () => "stale",
+  });
+  const request = await readyToSwitch(active, approve);
+  await click("Switch remote access");
+  await shows("Your sign-in expired before you confirmed");
+  expect(document.body.textContent).not.toContain("Setup couldn’t finish");
+  expect(document.body.textContent).toContain("KITID0123456");
+  expect(request).not.toHaveBeenCalled();
+  vi.mocked(account.signInWithOpenClawId).mockResolvedValueOnce({
+    sub: "other",
+    idToken: "other",
+    email: null,
+    name: null,
+    exp: Date.now() / 1000 + 360,
+  });
+  await click("Sign in again");
+  await shows("Sign in with the same OpenClaw ID account");
+  expect(approve).toHaveBeenCalledOnce();
+  await click("Sign in again");
+  await shows("Confirm and switch");
+  expect(approve).toHaveBeenCalledTimes(2);
+  expect(setup.prepareRemoteSetup).toHaveBeenCalledOnce();
+  const match = document.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+  expect(match.checked).toBe(false);
+  match.click();
+  flush();
+  await click("Switch remote access");
+  await shows("Remote access is ready");
+  expect(request).toHaveBeenCalledWith(
+    "openclawId.authority",
+    expect.objectContaining({ action: "setup_commit", ownerProof: "proof", bindingDigest }),
+  );
+  expect(request).not.toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" });
+});
+
+it("renews the link code when the approval starts so a slow kit save cannot outlive it", async () => {
+  vi.mocked(account.requestOpenClawIdLinkCode)
+    .mockResolvedValueOnce("sign-in-code")
+    .mockResolvedValueOnce("confirm-code");
+  const request = await readyToSwitch(active);
+  await click("Switch remote access");
+  await shows("Remote access is ready");
+  expect(request).toHaveBeenCalledWith(
+    "openclawId.authority",
+    expect.objectContaining({ action: "setup_commit", enrollmentCode: "confirm-code" }),
+  );
+});
+
+it("shows the expired step when the sign-in lapses while the approval is requested", async () => {
+  const now = Date.now();
+  vi.mocked(account.signInWithOpenClawId).mockResolvedValueOnce({
+    sub: "owner",
+    idToken: "fresh",
+    email: null,
+    name: null,
+    exp: now / 1000 + 61,
+  });
+  const approve = mockPrepared(now + 120_000);
+  approve.mockImplementationOnce(async () => {
+    vi.spyOn(Date, "now").mockReturnValue(now + 2_000);
+    throw new Error("You signed out while linking was in progress. Sign in again.");
+  });
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  open(upgrade("available"));
+  await click("Sign in to continue");
+  await click("Download as text file");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  await click("Continue");
+  await shows("Your sign-in expired before you confirmed");
+  expect(document.body.textContent).not.toContain("Setup couldn’t finish");
+});
+
+it("cancels the attempt when closed while signing in again after expiry", async () => {
+  const approve = mockPrepared(Date.now() + 120_000);
+  approve.mockResolvedValueOnce({
+    bindingDigest,
+    expiresAtMs: Date.now() + 1000,
+    prove: async () => "stale",
+  });
+  const request = await readyToSwitch(upgrade("available"), approve);
+  await click("Switch remote access");
+  await shows("Your sign-in expired before you confirmed");
+  const signIn = Promise.withResolvers<Awaited<ReturnType<typeof account.signInWithOpenClawId>>>();
+  vi.mocked(account.signInWithOpenClawId).mockReturnValueOnce(signIn.promise);
+  await click("Sign in again");
+  const cancel = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === "Cancel",
+  )!;
+  expect(cancel.disabled).toBe(false);
+  cancel.click();
+  flush();
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" }),
+  );
+  signIn.resolve({
+    sub: "owner",
+    idToken: "late",
+    email: null,
+    name: null,
+    exp: Date.now() / 1000 + 360,
+  });
+  await signIn.promise;
+  expect(approve).toHaveBeenCalledOnce();
+});
 
 it("starts with an unchecked new kit after canceling a rejected confirmation", async () => {
   const request = await readyToSwitch(upgrade("available"));
@@ -841,11 +1012,20 @@ it("starts with an unchecked new kit after canceling a rejected confirmation", a
   await click("Sign in to cancel");
   await click("Sign in to continue");
   await shows("Save your new recovery kit");
-  expect(document.querySelector<HTMLInputElement>("input[type=checkbox]")?.disabled).toBe(true);
+  expect(document.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(false);
   await click("Cancel");
   expect(request.mock.calls.filter(([, params]) => params.action === "setup_cancel")).toHaveLength(
     2,
   );
+});
+
+it("names a Discovery without v2 when it refuses the setup confirmation", async () => {
+  const request = await readyToSwitch(upgrade("available"));
+  request.mockRejectedValueOnce(discoveryUnavailable);
+  await click("Switch remote access");
+  await shows("Discovery doesn’t support OpenClaw ID v2 yet");
+  await shows("Start again");
+  expect(document.body.textContent).not.toContain("Private server diagnostic");
 });
 
 it.each([
@@ -898,13 +1078,7 @@ it.each([
   ["none", []],
 ] as const)("commits only the reviewed member selection: %s", async (choice, members) => {
   vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
-  vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
-    kit: "private",
-    hostname,
-    bindingDigest,
-    expiresAtMs: Date.now() + 60000,
-    prove: async () => "proof",
-  });
+  mockPrepared(Date.now() + 60000, async () => "proof");
   const status = upgrade("available");
   if (choice === "duplicate labels") {
     status.upgrade!.members![1] = { accountId: "sam", label: "Morgan", role: "operator" };
@@ -926,8 +1100,9 @@ it.each([
   }
   await click("Sign in to continue");
   await shows("Save your new recovery kit");
-  expect(inputs()[0]?.disabled).toBe(true);
-  await click("Download recovery kit");
+  expect(inputs()[0]?.checked).toBe(false);
+  await click("Download as text file");
+  expect(inputs()[0]?.checked).toBe(false);
   inputs()[0]!.click();
   flush();
   await click("Continue");
@@ -984,16 +1159,10 @@ it.each(["Close", "Sign in to cancel", "Wrong account"])(
   async (action) => {
     vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
     const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
-    const prepare = vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
-      kit: "private",
-      hostname,
-      bindingDigest,
-      expiresAtMs: Date.now() + 60000,
-      prove: vi.fn(),
-    });
+    mockPrepared(Date.now() + 60000, vi.fn());
     const { request, result } = open(upgrade("available"), upgrade("preparing"));
     await click("Sign in to continue");
-    await click("Download recovery kit");
+    await click("Download as text file");
     request.mockRejectedValueOnce(refusal("setup_refused"));
     await click("Cancel");
     await shows("Sign in to cancel");
@@ -1016,7 +1185,7 @@ it.each(["Close", "Sign in to cancel", "Wrong account"])(
     const signingIn = action === "Sign in to cancel";
     expect(account.signInWithOpenClawId).toHaveBeenCalledTimes(action === "Close" ? 1 : 2);
     expect(account.requestOpenClawIdLinkCode).toHaveBeenCalledTimes(1);
-    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(setup.prepareRemoteSetup).toHaveBeenCalledTimes(1);
     expect(
       request.mock.calls
         .filter(([method]) => method === "openclawId.authority")
@@ -1026,24 +1195,17 @@ it.each(["Close", "Sign in to cancel", "Wrong account"])(
   },
 );
 
-it("tells the owner the canceled downloaded kit is inactive", async () => {
-  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+it("warns that the new kit is inactive when canceled before save confirmation", async () => {
   const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
-  vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
-    kit: "private",
-    hostname,
-    bindingDigest,
-    expiresAtMs: Date.now() + 60000,
-    prove: vi.fn(),
-  });
+  mockPrepared(Date.now() + 60000, vi.fn());
   const { request, result } = open(upgrade("available"));
   await click("Sign in to continue");
-  await click("Download recovery kit");
+  await shows("Save your new recovery kit");
   await click("Cancel");
   await result;
   expect(request).toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" });
   expect(notice).toHaveBeenCalledWith(
-    expect.objectContaining({ message: expect.stringContaining("never became active") }),
+    expect.objectContaining({ message: "Setup canceled. The new kit never became active." }),
   );
 });
 
@@ -1100,13 +1262,7 @@ it.each(["preparing", "available"] as const)(
   "refreshes changed members while %s without replaying the commit",
   async (state) => {
     vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
-    vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
-      kit: "private",
-      hostname,
-      bindingDigest,
-      expiresAtMs: Date.now() + 60000,
-      prove: async () => "proof",
-    });
+    mockPrepared(Date.now() + 60000, async () => "proof");
     const latest = upgrade("available");
     latest.upgrade!.members = [
       { accountId: "sam", label: "Sam", role: "reader" },
@@ -1117,7 +1273,7 @@ it.each(["preparing", "available"] as const)(
     before.upgrade!.members!.push({ accountId: "removed", label: "Robin", role: "reader" });
     const { request } = open(before, latest);
     await click("Sign in to continue");
-    await click("Download recovery kit");
+    await click("Download as text file");
     const boxes = () => [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
     boxes()[0]!.click();
     flush();
@@ -1156,6 +1312,6 @@ it.each(["preparing", "available"] as const)(
     ).toHaveLength(state === "preparing" ? 1 : 0);
     await click("Sign in to continue");
     await shows("Save your new recovery kit");
-    expect(boxes()[0]?.disabled).toBe(true);
+    expect(boxes()[0]?.checked).toBe(false);
   },
 );

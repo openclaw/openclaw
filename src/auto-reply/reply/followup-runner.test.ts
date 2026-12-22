@@ -296,7 +296,7 @@ describe("createFollowupRunner", () => {
       await createRunner({ opts: { onObservedReplyDelivery, onQueuedFollowupSettled } })(
         turn.queued,
       );
-      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(1);
+      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(answer ? 1 : 0);
       expect(onQueuedFollowupSettled).toHaveBeenCalledExactlyOnceWith("completed", answer);
     },
   );
@@ -730,7 +730,7 @@ describe("createFollowupRunner", () => {
       await createRunner({ sessionKey: "main" })(turn.queued);
       expect(state.execute).not.toHaveBeenCalled();
       expect(state.recordFailure).toHaveBeenCalledWith(
-        expect.objectContaining({ notice: refusal.message }),
+        expect.objectContaining({ notice: refusal.message, summaryAsTitle: true }),
       );
       expect(state.route.mock.calls).toEqual(
         send
@@ -748,6 +748,31 @@ describe("createFollowupRunner", () => {
           : [],
       );
       expect(state.completeLifecycle).toHaveBeenCalledWith(turn.queued);
+    },
+  );
+
+  it.each(["planFollowup", "goalContinuation"] as const)(
+    "names a withheld automatic %s instead of a failed reply",
+    async (successor) => {
+      Object.assign(turn.queued, {
+        messageId: "plan:session:source-run",
+        [successor]: { sessionId: "session" },
+      });
+      const deliver = attachSource(turn);
+      state.admit.mockRejectedValueOnce(new OperatorRefusalError("sign-in-ended"));
+      await createRunner({ sessionKey: "main" })(turn.queued);
+      const notice =
+        "OpenClaw did not continue this work automatically. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.";
+      expect(state.execute).not.toHaveBeenCalled();
+      expect(state.recordFailure).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runId: "plan:session:source-run", notice, summaryAsTitle: true }),
+      );
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          runId: "plan:session:source-run",
+          completion: expect.objectContaining({ kind: "failed", notice }),
+        }),
+      );
     },
   );
 

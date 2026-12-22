@@ -180,8 +180,8 @@ describe("backup commands", () => {
       const archivePath = path.join(home, "committed.tar.gz");
       const entered = createDeferred();
       const continueVerification = createDeferred();
-      const verify = backupVerify.verifyBackupArchive;
-      vi.spyOn(backupVerify, "verifyBackupArchive").mockImplementation(async (...args) => {
+      const verify = backupVerify.verifyCreatedBackupArchive;
+      vi.spyOn(backupVerify, "verifyCreatedBackupArchive").mockImplementation(async (...args) => {
         entered.resolve();
         await continueVerification.promise;
         return verify(...args);

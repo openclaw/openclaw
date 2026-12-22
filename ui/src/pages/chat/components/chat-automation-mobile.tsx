@@ -10,7 +10,11 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import "../../../styles/chat/automation-mobile.css";
 import "../../../styles/chat/summary-automations.css";
-import { SessionAutomationRead } from "./chat-summary-automations.tsx";
+import {
+  SessionAutomationRead,
+  SessionAutomationActions,
+  SessionAutomationError,
+} from "./chat-summary-automations.tsx";
 import type { SessionAutomationInventory } from "./session-automation-inventory.tsx";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -92,6 +96,10 @@ export function SessionAutomationMobileList(props: SessionAutomationMobileListPr
               description={t("chat.sessionAutomation.emptyHint")}
             />
           )}
+        <div class="session-automation-mobile__actions">
+          <SessionAutomationActions inventory={inventory()} />
+        </div>
+        <SessionAutomationError inventory={inventory()} />
         <div class="session-automation-mobile__group">
           <For each={inventory().jobs()} keyed={(job) => job.id}>
             {(job) => {
@@ -110,7 +118,7 @@ export function SessionAutomationMobileList(props: SessionAutomationMobileListPr
                     handleNavigationClick(event, () => props.onOpenAutomation(job().id))
                   }
                 >
-                  <span class="session-automation-mobile__list-icon">
+                  <span class="chat-summary__automation-icon">
                     <Icon name="clock" />
                     {job().autoDisabled ? (
                       <span class="chat-summary__automation-attention" />
