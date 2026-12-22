@@ -282,6 +282,9 @@ openclaw plugins update @scope/openclaw-plugin@beta
 openclaw plugins update @scope/openclaw-plugin
 ```
 
+An install or update that is killed partway can leave a hidden `.openclaw-install-stage-*` folder
+next to your plugins or hooks. A running Gateway removes it once it is more than 24 hours old.
+
 See [`openclaw plugins`](/cli/plugins#update) for fallback and pinning rules.
 
 ## Uninstall plugins
