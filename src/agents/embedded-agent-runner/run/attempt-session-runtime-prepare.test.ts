@@ -340,6 +340,7 @@ function createFixture() {
       effectiveWorkspace: "/tmp/workspace",
     },
     toolBase: {
+      toolSurfaceRuntime: { plan: {} },
       toolsEnabled: true,
       codeModeControlsEnabledForRun: false,
       toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
@@ -495,6 +496,25 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(await turn(false)).toBe("pinned");
     expect(await turn(true)).toBe("restarted:route:surface");
     expect(await turn(true)).toBe("pinned");
+  });
+
+  it("drops the full tool list an older version saved for an exact grant", async () => {
+    const fixture = createHistoryFixture();
+    const { input } = fixture;
+    const [read, write] = [createStubTool("read"), createStubTool("write")];
+    const turn = async (tools: AnyAgentTool[]) => {
+      const runtime = await fixture.prepare();
+      (await runtime.prepareSystemPromptUpdate!("same chat")).commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = (pinTools(tools) as AnyAgentTool[]).map((tool) => tool.name);
+      await fixture.persist(runtime);
+      return { series: runtime.state.systemPromptSeries, listed };
+    };
+    // Older versions saved the whole list without marking the run as narrowed.
+    expect((await turn([read, write])).listed).toEqual(["read", "write"]);
+    input.toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls = true;
+    expect(await turn([read])).toEqual({ series: "restarted:route:surface", listed: ["read"] });
+    expect(await turn([read])).toEqual({ series: "pinned", listed: ["read"] });
   });
 
   it.each(["direct", "search", "code-mode"] as const)(
