@@ -121,6 +121,7 @@ export type ToolStreamHost = {
   activityEventSeqById?: Map<string, number>;
   chatToolMessages: Record<string, unknown>[];
   guardianNotices?: ChatGuardianNotice[];
+  pendingHistoryNotice?: ChatGuardianNotice | null;
   providerPolicyNotice?: ProviderPolicyNotice | null;
   compactionStatus?: CompactionStatus | null;
   compactionClearTimer?: number | null;

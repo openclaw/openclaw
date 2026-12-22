@@ -10,7 +10,7 @@ import {
   claudeTextDelta,
   localCliBackend,
 } from "./cli-output.test-helpers.js";
-import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 
 type ParserOptions = Cli.CliJsonlStreamingParserOptions;
 type ExpectedOutput = Pick<Cli.CliOutput, "text"> & Partial<Cli.CliOutput>;

@@ -855,6 +855,7 @@ src/config/sessions/session-entry-state-format.ts
 src/config/sessions/transcript-append-parent.ts
 src/config/sessions/session-entry-window.types.ts
 src/config/sessions/types.ts
+src/config/sessions/session-history-read-spans.ts
 src/config/sessions/session-history-worker-errors.ts
 src/acp/runtime/session-meta-worker-mutation.ts
 src/acp/runtime/session-control-owner.ts

@@ -149,6 +149,20 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  it("keeps a suppressed failure diagnostic without a live or saved chat notice", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const { h, deliver, persisted } = terminalHarness(runId);
+      deliver({ stream: "lifecycle", data: { ...event.data, suppressErrorNotice: true } });
+      await persisted();
+      expect(await reports()).toMatchObject([{ display: false, details: { runId } }]);
+      expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+        { runId, state: "error", suppressErrorNotice: true },
+      ]);
+    });
+  });
+
   it.each([true, false].flatMap((direct) => [true, false].map((history) => ({ direct, history }))))(
     "preserves native timeout details through live=$direct and history=$history audiences",
     async ({ direct, history }) => {
