@@ -460,11 +460,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       const streamedText = assistantText.slice(segmentStart).trim();
       const preservedCandidate = assistantText.slice(preserveFrom).trim();
-      const keepStreamed = preferStreamedClaudeTextOverResult({
-        streamedText: preservedCandidate,
-        finalMessageText: assistantText.slice(currentMessageStart).trim(),
-        resultText: result.text.trim(),
-      });
+      const keepStreamed =
+        !params.omitPreToolText &&
+        preferStreamedClaudeTextOverResult({
+          streamedText: preservedCandidate,
+          finalMessageText: assistantText.slice(currentMessageStart).trim(),
+          resultText: result.text.trim(),
+        });
       const nextText = (
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
       ).trim();
