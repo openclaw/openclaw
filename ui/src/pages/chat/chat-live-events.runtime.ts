@@ -162,10 +162,7 @@ export function handleChatLiveEvent(
   );
 }
 
-function separateBoundedNotice(
-  state: ChatPageHost | undefined,
-  payload: ChatEventPayload,
-): ChatEventPayload {
+function separateBoundedNotice(state: ChatPageHost, payload: ChatEventPayload): ChatEventPayload {
   const raw = asNullableRecord(payload.message);
   const message = raw && projectAssistantDisplayContent(raw);
   if (!payload.runId || message?.role !== "assistant" || !Array.isArray(message.content)) {
@@ -183,23 +180,19 @@ function separateBoundedNotice(
     return payload;
   }
   const content = message.content.filter((part: unknown) => !isBoundedNotice(part));
-  if (state) {
-    const key = `system:${payload.runId}:context_bounded`;
-    if (
-      !state.guardianNotices?.some((notice) => notice.key === key && notice.source === "webchat")
-    ) {
-      publishGuardianNotice(state, {
-        key,
-        runId: payload.runId,
-        timestamp: typeof message.timestamp === "number" ? message.timestamp : Date.now(),
-        kind: "warning",
-        source: "webchat",
-        message: BOUNDED_CONTEXT_NOTICE,
-      });
-    }
-    if (state.chatRunId === payload.runId && state.chatStream === BOUNDED_CONTEXT_NOTICE) {
-      state.chatStream = null;
-    }
+  const key = `system:${payload.runId}:context_bounded`;
+  if (!state.guardianNotices?.some((notice) => notice.key === key && notice.source === "webchat")) {
+    publishGuardianNotice(state, {
+      key,
+      runId: payload.runId,
+      timestamp: typeof message.timestamp === "number" ? message.timestamp : Date.now(),
+      kind: "warning",
+      source: "webchat",
+      message: BOUNDED_CONTEXT_NOTICE,
+    });
+  }
+  if (state.chatRunId === payload.runId && state.chatStream === BOUNDED_CONTEXT_NOTICE) {
+    state.chatStream = null;
   }
   return {
     ...payload,
@@ -228,8 +221,8 @@ function applyPageGatewayEvent(
             uiConversationMatches(state, state.sessionKey, incoming.sessionKey, incoming.agentId),
           );
           const payload =
-            incoming?.state === "final"
-              ? separateBoundedNotice(sessionMatches ? state : undefined, incoming)
+            incoming?.state === "final" && sessionMatches
+              ? separateBoundedNotice(state, incoming)
               : incoming;
           const recoveryRunId =
             (payload?.state === "error" || payload?.state === "final") &&

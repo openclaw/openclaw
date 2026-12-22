@@ -18,6 +18,7 @@ import {
   renderedTranscript,
 } from "./chat-state.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
+import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
 
 function withAuthStatus(request: GatewayRequestHandler): GatewayRequestHandler {
   return (method, ...args) =>
@@ -264,6 +265,44 @@ describe("terminal reply recovery", () => {
       transcript(["user", "Finish"], ["assistant", "Done"]),
     );
   });
+
+  it.each([false, true])(
+    "retains a background warning in its own cache (combined=%s)",
+    (combined) => {
+      const runId = "background-notice";
+      const cache = new Map();
+      const { state } = fixture("foreground-run", "Stay here", [], {
+        chatMessagesBySession: cache,
+      });
+      const target = { sessionKey: "agent:main:background" };
+      cacheChatSessionSnapshot(cache, state, target, {
+        messages: [],
+        pagination: { hasMore: false, completeSnapshot: true },
+        sessionId: "background-session",
+      });
+      const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+      const frame = gatewayEventFrame("chat", {
+        ...target,
+        runId,
+        state: "final",
+        message: {
+          role: "assistant",
+          content: combined ? [...assistant("Background answer").content, notice] : [notice],
+        },
+      });
+      const finish = () => handlePageGatewayEvent(state, frame);
+      finish();
+      finish();
+      const cached = readChatMessagesFromCache(cache, state, target);
+      expect(cached).toHaveLength(1);
+      expect(JSON.stringify(cached)).toContain(BOUNDED_CONTEXT_NOTICE);
+      if (combined) {
+        expect(JSON.stringify(cached)).toContain("Background answer");
+      }
+      expect(state.guardianNotices ?? []).toHaveLength(0);
+      expect(renderedTranscript(state)).toEqual(transcript(["user", "Stay here"]));
+    },
+  );
 
   it("leaves quoted notice text alone and ignores another session's warning", () => {
     const runId = "quote-turn";
