@@ -171,7 +171,6 @@ it("stops promptly on abort when the ClickClack server hangs without sending hea
   const abort = new AbortController();
   const ctx = createGatewayContext(abort.signal, {
     apiBaseUrl: `http://127.0.0.1:${port}`,
-    workspace: "wsp_1",
     reconnectMs: 5,
     commandMenu: false,
   });

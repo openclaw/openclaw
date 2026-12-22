@@ -156,10 +156,16 @@ export function createClickClackClient(options: {
     Accept: "application/json",
   };
 
+  type RequestOptions = {
+    timeoutMs?: number;
+    disableTimeout?: boolean;
+    responseMode?: "json" | "none";
+  };
+
   async function request<T>(
     path: string,
     init: RequestInit = {},
-    requestOptions: { timeoutMs?: number; responseMode?: "json" | "none" } = {},
+    requestOptions: RequestOptions = {},
   ): Promise<T> {
     const requestHeaders = new Headers(init.headers);
     for (const [key, value] of Object.entries(headers)) {
@@ -171,12 +177,13 @@ export function createClickClackClient(options: {
     if (init.body && !(init.body instanceof FormData)) {
       requestHeaders.set("Content-Type", "application/json");
     }
-    const timeoutMs =
-      requestOptions.timeoutMs ?? options.timeoutMs ?? CLICKCLACK_REQUEST_TIMEOUT_MS;
+    const timeoutMs = requestOptions.disableTimeout
+      ? undefined
+      : (requestOptions.timeoutMs ?? options.timeoutMs ?? CLICKCLACK_REQUEST_TIMEOUT_MS);
     const signal = combineRequestSignals(
       options.signal,
       init.signal,
-      !init.signal ? AbortSignal.timeout(timeoutMs) : undefined,
+      !init.signal && timeoutMs !== undefined ? AbortSignal.timeout(timeoutMs) : undefined,
     );
     const { response, release } = await captureEffectAuthority().initiate(() => {
       return fetchWithSsrFGuard({
@@ -220,8 +227,9 @@ export function createClickClackClient(options: {
     key: K,
     path: string,
     init?: RequestInit,
+    requestOptions?: RequestOptions,
   ): Promise<ResponseObjects[K]> {
-    const data = await request<Pick<ResponseObjects, K>>(path, init);
+    const data = await request<Pick<ResponseObjects, K>>(path, init, requestOptions);
     return data[key];
   }
 
@@ -258,16 +266,21 @@ export function createClickClackClient(options: {
     opts?: MessageCreateOptions,
     activity?: { kind: "agent_commentary" | "agent_tool"; turnId?: string },
   ): Promise<ClickClackMessage> {
-    return requestObject("message", path, {
-      method: "POST",
-      body: JSON.stringify({
-        body,
-        ...(activity ? { kind: activity.kind, turn_id: activity.turnId } : {}),
-        ...(opts?.quotedMessageId ? { quoted_message_id: opts.quotedMessageId } : {}),
-        ...(opts?.nonce ? { nonce: opts.nonce } : {}),
-        ...provenanceFields(opts?.provenance),
-      }),
-    });
+    return requestObject(
+      "message",
+      path,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          body,
+          ...(activity ? { kind: activity.kind, turn_id: activity.turnId } : {}),
+          ...(opts?.quotedMessageId ? { quoted_message_id: opts.quotedMessageId } : {}),
+          ...(opts?.nonce ? { nonce: opts.nonce } : {}),
+          ...provenanceFields(opts?.provenance),
+        }),
+      },
+      { disableTimeout: true },
+    );
   }
 
   async function findByNonce<K extends keyof NonceObjects>(

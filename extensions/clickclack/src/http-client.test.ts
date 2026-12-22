@@ -615,6 +615,21 @@ describe("ClickClack HTTP client", () => {
       await vi.advanceTimersByTimeAsync(30_000);
       await timedExpectation;
       expect(timeout).toHaveBeenLastCalledWith(30_000);
+
+      const timeoutCallsBeforeMutation = timeout.mock.calls.length;
+      const mutationController = new AbortController();
+      const mutationClient = createTestClient(stalledFetch, {
+        signal: mutationController.signal,
+      });
+      const mutationRequest = mutationClient.createChannelMessage("channel_1", "message");
+      const mutationExpectation = expect(mutationRequest).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      await vi.waitFor(() => expect(stalledFetch).toHaveBeenCalledTimes(3));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(timeout).toHaveBeenCalledTimes(timeoutCallsBeforeMutation);
+      mutationController.abort();
+      await mutationExpectation;
     } finally {
       timeout.mockRestore();
       vi.useRealTimers();
