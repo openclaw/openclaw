@@ -194,7 +194,9 @@ it.each([
         const outcome = await runAgentHarnessAttempt(attempt.input);
         assert(outcome.terminal.kind === "failed");
         expect(outcome.terminal.error).toMatchObject({
-          userMessage: expect.stringContaining(
+          userMessage:
+            "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
+          desktopMessage: expect.stringContaining(
             "Google Antigravity could not start a contained session for this restricted turn",
           ),
         });
