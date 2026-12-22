@@ -13,10 +13,10 @@ import {
   resolveCommandResolutionFromArgv,
   type ShellChainOperator,
 } from "./exec-approvals-analysis.js";
-import { hasUnquotedShellExpansionSource } from "./exec-authorization-render.js";
 import {
   findUnanalyzableRisk,
   hasBlockingRisk,
+  hasUnquotedShellExpansionSource,
   NON_REUSABLE_RISKS,
   riskInsideStep,
   shellWrapperPreludeReasons,

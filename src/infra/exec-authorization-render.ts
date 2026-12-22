@@ -6,6 +6,7 @@ import type {
   ExecAuthorizationCandidate,
   ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
+import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import type { SystemRunMutableFileBinding } from "./system-run-approval-binding.js";
 
@@ -25,59 +26,6 @@ function renderBareShellToken(value: string): string {
   return value.length > 0 && SHELL_BARE_TOKEN_PATTERN.test(value)
     ? value
     : shellEscapeSingleArg(value);
-}
-
-export function hasUnquotedShellExpansionSource(value: string): boolean {
-  let quote: "single" | "double" | "ansi" | null = null;
-  let escaped = false;
-  let atWordStart = true;
-  let previousUnescapedDollar = false;
-  for (const char of value) {
-    if (escaped) {
-      escaped = false;
-      previousUnescapedDollar = false;
-      continue;
-    }
-    if (quote !== "single" && char === "\\") {
-      escaped = true;
-      previousUnescapedDollar = false;
-      continue;
-    }
-    if (quote === "single" || quote === "ansi") {
-      if (char === "'") {
-        quote = null;
-      }
-      continue;
-    }
-    if (quote === "double") {
-      if (char === '"') {
-        quote = null;
-      }
-      continue;
-    }
-    if (char === "'") {
-      quote = previousUnescapedDollar ? "ansi" : "single";
-      previousUnescapedDollar = false;
-      continue;
-    }
-    previousUnescapedDollar = char === "$" && !previousUnescapedDollar;
-    if (char === '"') {
-      quote = "double";
-      continue;
-    }
-    if (/\s/u.test(char)) {
-      atWordStart = true;
-      continue;
-    }
-    if (char === "~" && atWordStart) {
-      return true;
-    }
-    if (char === "{" || char === "*" || char === "?" || char === "[") {
-      return true;
-    }
-    atWordStart = false;
-  }
-  return false;
 }
 
 function hasArgumentShellExpansionSource(candidate: ExecAuthorizationCandidate): boolean {

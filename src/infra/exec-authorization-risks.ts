@@ -56,6 +56,59 @@ export function stepReasons(
   return uniqueStrings(reasons);
 }
 
+export function hasUnquotedShellExpansionSource(value: string): boolean {
+  let quote: "single" | "double" | "ansi" | null = null;
+  let escaped = false;
+  let atWordStart = true;
+  let previousUnescapedDollar = false;
+  for (const char of value) {
+    if (escaped) {
+      escaped = false;
+      previousUnescapedDollar = false;
+      continue;
+    }
+    if (quote !== "single" && char === "\\") {
+      escaped = true;
+      previousUnescapedDollar = false;
+      continue;
+    }
+    if (quote === "single" || quote === "ansi") {
+      if (char === "'") {
+        quote = null;
+      }
+      continue;
+    }
+    if (quote === "double") {
+      if (char === '"') {
+        quote = null;
+      }
+      continue;
+    }
+    if (char === "'") {
+      quote = previousUnescapedDollar ? "ansi" : "single";
+      previousUnescapedDollar = false;
+      continue;
+    }
+    previousUnescapedDollar = char === "$" && !previousUnescapedDollar;
+    if (char === '"') {
+      quote = "double";
+      continue;
+    }
+    if (/\s/u.test(char)) {
+      atWordStart = true;
+      continue;
+    }
+    if (char === "~" && atWordStart) {
+      return true;
+    }
+    if (char === "{" || char === "*" || char === "?" || char === "[") {
+      return true;
+    }
+    atWordStart = false;
+  }
+  return false;
+}
+
 function isShellExpansionDynamicArgument(risk: CommandRisk): boolean {
   return (
     risk.kind === "dynamic-argument" &&
