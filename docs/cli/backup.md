@@ -500,7 +500,11 @@ openclaw backup git create --repository ~/Backups/openclaw-git --all --push
 The repository root must be owned by the current user and must not be group- or
 world-writable. OpenClaw checks this when initializing or adopting a repository
 and before every create. On POSIX systems, repair unsafe permissions with
-`chmod 700 <repository>` after confirming its ownership.
+`chmod 700 <repository>` after confirming its ownership. An accepted root that
+other users can read or enter is set to `0700`, because Git writes `.git`
+objects with the process umask. If the filesystem ignores chmod, the backup
+continues with a warning and the root stays accessible; move the repository to
+storage that supports owner-only permissions.
 
 Use a dedicated repository for OpenClaw backups. Within `global/` and
 `agents/<agentId>/`, OpenClaw manages only `manifest.json`, `schema.sql`, and the

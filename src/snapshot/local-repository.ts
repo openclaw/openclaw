@@ -37,6 +37,8 @@ import {
 } from "../infra/sqlite-private-directory.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import {
   capturePostgresBackup,
   readBackupEngine,
@@ -57,10 +59,13 @@ import {
   isPrivateDirectoryAlreadyExists,
 } from "./local-repository-private-directory.js";
 import {
+  assertArtifactMatchesManifest,
+  assertAllowedDatabaseRole,
+} from "./local-repository-validation.js";
+import {
   copySnapshotArtifact,
   hashSnapshotArtifact,
   readSnapshotManifest,
-  type SnapshotArtifactDigest,
   writeSnapshotManifest,
 } from "./manifest.js";
 import {
@@ -584,35 +589,6 @@ async function readVerifiedSnapshotManifest(snapshotDir: string): Promise<Snapsh
   return await readSnapshotManifest(snapshotDir);
 }
 
-function assertArtifactMatchesManifest(
-  artifactPath: string,
-  artifact: SnapshotArtifactDigest,
-  manifest: SnapshotManifest,
-): void {
-  if (artifact.sizeBytes !== manifest.artifact.sizeBytes) {
-    throw new Error(
-      `Snapshot artifact size mismatch for ${artifactPath}: expected ${manifest.artifact.sizeBytes}, got ${artifact.sizeBytes}`,
-    );
-  }
-  if (artifact.sha256 !== manifest.artifact.sha256) {
-    throw new Error(
-      `Snapshot artifact hash mismatch for ${artifactPath}: expected ${manifest.artifact.sha256}, got ${artifact.sha256}`,
-    );
-  }
-}
-
-function assertAllowedDatabaseRole(
-  manifest: SnapshotManifest,
-  allowedRoles: readonly SnapshotDatabaseIdentity["role"][] | undefined,
-): void {
-  if (!allowedRoles || allowedRoles.includes(manifest.database.role)) {
-    return;
-  }
-  throw new Error(
-    `SQLite snapshot database role ${manifest.database.role} is not allowed for this operation.`,
-  );
-}
-
 async function verifySnapshotDatabaseFile(
   artifactPath: string,
   expectedIdentity: FileIdentityStat,
@@ -1101,14 +1077,23 @@ async function withPrivateSqliteStagingDirectory<T>(options: {
   return outcome.value;
 }
 
-/** Create or strictly admit a Git repository through the local snapshot root trust policy. */
-export async function ensurePrivateSnapshotRepositoryRoot(rootPath: string): Promise<string> {
-  const stat = await lstatIfExists(rootPath);
-  if (stat) {
-    return await assertTrustedStagingRoot(stat, rootPath);
-  }
+export async function ensurePrivateSnapshotRepositoryRoot(
+  rootPath: string,
+  admit?: () => Promise<void>,
+): Promise<string> {
+  const identity =
+    (await lstatIfExists(rootPath)) ??
+    (await ensurePrivateDirectory(rootPath, "Git backup repository")).exactIdentity;
+  await assertTrustedStagingRoot(identity, rootPath);
+  await admit?.();
   const receipt = await ensurePrivateDirectory(rootPath, "Git backup repository");
-  return await assertTrustedStagingRoot(receipt.exactIdentity, rootPath);
+  const trustedRootPath = await assertTrustedStagingRoot(receipt.exactIdentity, rootPath);
+  if (process.platform !== "win32" && ((await fs.stat(trustedRootPath)).mode & 0o077) !== 0) {
+    createSubsystemLogger("backup").warn(
+      `Backup repository is still accessible to other users because its filesystem ignored chmod: ${trustedRootPath}. Run chmod 700 ${shellEscape(trustedRootPath)} or move it to storage that supports owner-only permissions.`,
+    );
+  }
+  return trustedRootPath;
 }
 
 async function removePublishedSnapshotDirectoryIfOwned(
