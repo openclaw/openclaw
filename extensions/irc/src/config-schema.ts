@@ -7,7 +7,7 @@ import {
   ReplyToModeSchema,
   buildChannelConfigSchema,
   buildMultiAccountChannelSchema,
-  requireOpenAllowFrom,
+  refineChannelDmPolicy,
 } from "openclaw/plugin-sdk/channel-config-schema";
 import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/core";
@@ -90,9 +90,9 @@ const IrcAccountSchemaBase = z
     password: z.string().optional(),
     passwordFile: z.string().optional(),
     nickserv: IrcNickServSchema.optional(),
-    dmPolicy: DmPolicySchema.optional().default("pairing"),
+    dmPolicy: DmPolicySchema.optional(),
     allowFrom: z.array(z.union([z.string(), z.number()])).optional(),
-    groupPolicy: GroupPolicySchema.optional().default("allowlist"),
+    groupPolicy: GroupPolicySchema.optional(),
     groupAllowFrom: z.array(z.union([z.string(), z.number()])).optional(),
     groups: z.record(z.string(), ChannelGroupEntrySchema.optional()).optional(),
     channels: z.array(z.string()).optional(),
@@ -103,17 +103,20 @@ const IrcAccountSchemaBase = z
 
 export type IrcAccountConfigInput = z.input<typeof IrcAccountSchemaBase>;
 
-const IrcConfigSchema = buildMultiAccountChannelSchema(IrcAccountSchemaBase, {
-  optionalAccount: true,
-  refine: (value, ctx) => {
-    requireOpenAllowFrom({
-      policy: value.dmPolicy,
-      allowFrom: value.allowFrom,
-      ctx,
-      path: ["allowFrom"],
-      message: 'channels.irc.dmPolicy="open" requires channels.irc.allowFrom to include "*"',
-    });
+const IrcConfigSchema = buildMultiAccountChannelSchema(
+  IrcAccountSchemaBase.extend({
+    dmPolicy: IrcAccountSchemaBase.shape.dmPolicy.default("pairing"),
+    groupPolicy: IrcAccountSchemaBase.shape.groupPolicy.default("allowlist"),
+  }),
+  {
+    accountSchema: IrcAccountSchemaBase,
+    optionalAccount: true,
   },
+).superRefine((value, ctx) => {
+  refineChannelDmPolicy({ channelId: "irc", value, ctx });
+  for (const accountId of Object.keys(value.accounts ?? {})) {
+    refineChannelDmPolicy({ channelId: "irc", value, accountId, ctx });
+  }
 });
 
 export const IrcChannelConfigSchema = buildChannelConfigSchema(IrcConfigSchema, {
