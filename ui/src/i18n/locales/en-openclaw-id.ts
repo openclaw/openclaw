@@ -3,6 +3,11 @@ import { en } from "./en.ts";
 
 const enOpenClawId = {
   openclawId: {
+    remoteUpgrade: "Upgrade remote access",
+    remoteSetup: "Set up remote access",
+    remoteResume: "Finish remote access setup",
+    remotePeople: "Reconnect people",
+
     errorApprovalSignIn: "Sign in with OpenClaw ID to approve another browser.",
     errorApprovalBrowser:
       "This browser cannot approve another browser. Use a different approved owner browser or your recovery kit.",

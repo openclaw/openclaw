@@ -4,6 +4,10 @@ import {
   serializeSidebarEntry,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
+import {
+  beginControlUiInteraction,
+  classifyControlUiErrorOutcome,
+} from "../app/interaction-timing.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import {
   readSessionDragData,
@@ -121,15 +125,43 @@ export class SessionOrganizer {
     patch: SidebarSessionPatch,
     options: { sessionScope?: boolean } = {},
   ): Promise<SidebarSessionMutationResult> => {
-    const scope = this.deps.sessionData.beginSessionMutation(isSessionDeferredPatch(patch));
-    if (!scope) {
-      return "stale";
+    const editTiming = beginControlUiInteraction("session_edit");
+    try {
+      const scope = this.deps.sessionData.beginSessionMutation(isSessionDeferredPatch(patch));
+      if (!scope) {
+        editTiming?.cancel();
+        return "stale";
+      }
+      const operations = await this.loadOperations(scope);
+      if (!operations) {
+        const result = this.deps.sessionData.isSessionMutationScopeCurrent(scope)
+          ? "failed"
+          : "stale";
+        if (result === "failed") {
+          editTiming?.finish("error");
+        } else {
+          editTiming?.cancel();
+        }
+        return result;
+      }
+      const result = await operations.patchSession(this.deps, session, patch, scope, options);
+      if (result === "completed") {
+        editTiming?.finish("ok");
+      } else if (result === "failed") {
+        editTiming?.finish("error");
+      } else {
+        editTiming?.cancel();
+      }
+      return result;
+    } catch (err) {
+      const outcome = classifyControlUiErrorOutcome(err);
+      if (outcome) {
+        editTiming?.finish(outcome);
+      } else {
+        editTiming?.cancel();
+      }
+      throw err;
     }
-    const operations = await this.loadOperations(scope);
-    if (!operations) {
-      return this.deps.sessionData.isSessionMutationScopeCurrent(scope) ? "failed" : "stale";
-    }
-    return operations.patchSession(this.deps, session, patch, scope, options);
   };
 
   archiveSessionWithUndo(session: SidebarRecentSession, exitFrom?: HTMLElement): Promise<void> {

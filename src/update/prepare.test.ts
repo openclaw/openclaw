@@ -60,6 +60,7 @@ import {
   registerGitBuildContextTests,
   repository,
   root,
+  useIsolatedGitPath,
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
@@ -206,6 +207,24 @@ describe("release preparation", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps the fixture Git out of a host launcher's search path after changing directories",
+    async () => {
+      const host = path.join(root, "host");
+      await fs.mkdir(host);
+      await fs.rename(
+        await executable("git-probe", "process.stdout.write(process.env.PATH);"),
+        path.join(host, "git"),
+      );
+      vi.stubEnv("PATH", [bin, path.relative(process.cwd(), host)].join(path.delimiter));
+      await useIsolatedGitPath();
+      expect(process.env.PATH).toBe(bin);
+      const { stdout } = await exec("git", ["--version"], { cwd: root });
+      expect(path.isAbsolute(stdout)).toBe(true);
+      expect(path.resolve(stdout)).toBe(host);
+    },
+  );
+
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     const target = await repository();
     const pnpm = path.join(root, "pnpm-from-corepack");
@@ -220,28 +239,7 @@ if (args[0] !== 'enable' || args.at(-1) !== 'pnpm') process.exit(5);
 fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-directory') + 1], 'pnpm'));
 `,
     );
-    const [git = ""] = (
-      await exec(process.platform === "win32" ? "where" : "which", ["git"])
-    ).stdout
-      .trim()
-      .split(/\r?\n/u);
-    const gitPath = (process.env.PATH ?? "")
-      .split(path.delimiter)
-      .filter((entry) => entry !== bin)
-      .join(path.delimiter);
-    await executable(
-      "git",
-      `
-const { spawnSync } = require('node:child_process');
-const result = spawnSync(${JSON.stringify(git)}, process.argv.slice(2), {
-  env: { ...process.env, PATH: ${JSON.stringify(gitPath)} },
-  stdio: 'inherit',
-});
-if (result.error) throw result.error;
-process.exit(result.status ?? 1);
-`,
-    );
-    vi.stubEnv("PATH", bin);
+    await useIsolatedGitPath();
     const staging = path.join(root, "staging");
     const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
     expect(result).toMatchObject({ ok: true, version: "2026.11.21" });

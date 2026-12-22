@@ -605,6 +605,12 @@ it.each([
         }
         if (phase === "requester reset") {
           expect(subagentRuns.get("nested")?.execution.outcome).toEqual(completedNestedOutcome);
+          await registryTesting.sweepOnceForTests();
+          await fixture.settle();
+          expect(subagentRuns.get("nested")?.execution.outcome).toEqual(completedNestedOutcome);
+          expect(loadSubagentRegistryFromSqlite().get("nested")?.execution.outcome).toEqual(
+            completedNestedOutcome,
+          );
         } else {
           expect(subagentRuns.has("nested")).toBe(false);
           expect(loadSubagentRegistryFromSqlite().has("nested")).toBe(false);

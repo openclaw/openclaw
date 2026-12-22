@@ -184,6 +184,18 @@ export function matchesUsageCostSqliteMutation(
   );
 }
 
+type TranscriptRewrite = {
+  generation: string | null;
+  rewriteUpdatedAtMs?: number | null;
+};
+
+function sameTranscriptRewrite(previous: TranscriptRewrite, current: TranscriptRewrite): boolean {
+  return (
+    previous.generation === current.generation &&
+    previous.rewriteUpdatedAtMs === current.rewriteUpdatedAtMs
+  );
+}
+
 export function createUsageCostCollectionAccess(params: {
   input: UsageCostWorkerInput;
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;
@@ -247,9 +259,8 @@ export function createUsageCostCollectionAccess(params: {
         candidate.eventCount > 0 &&
         !candidate.cold &&
         currentHeader.generation !== null &&
-        candidate.generation === currentHeader.generation &&
         Number.isSafeInteger(candidate.rewriteUpdatedAtMs) &&
-        candidate.rewriteUpdatedAtMs === currentHeader.rewriteUpdatedAtMs &&
+        sameTranscriptRewrite(candidate, currentHeader) &&
         currentHeader.maxSeq !== null &&
         (candidate.appliedSeq ?? candidate.maxSeq) <= currentHeader.maxSeq &&
         candidate.maxSeq < currentHeader.maxSeq,
@@ -305,8 +316,7 @@ export function createUsageCostCollectionAccess(params: {
         }
         if (
           (header.maxSeq !== null && afterSeq < maxSeq) ||
-          latest.generation !== header.generation ||
-          latest.rewriteUpdatedAtMs !== header.rewriteUpdatedAtMs ||
+          !sameTranscriptRewrite(header, latest) ||
           latest.coldCount !== null
         ) {
           header = latest;

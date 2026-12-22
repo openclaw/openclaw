@@ -96,7 +96,7 @@ function createStatsFixture() {
 }
 
 describe("createUsageCostCollectionAccess readSqliteStats", () => {
-  it.each(["truncate", "rewrite", "continuous"])(
+  it.each(["truncate", "rewrite", "continuous", "generation only", "timestamp only"])(
     "restarts only the invalidated scan when pages change (%s)",
     async (change) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -144,6 +144,17 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
             expect(recovered?.sizeBytes).toBe(expectedBytes());
             expect(afterPage).toHaveBeenCalledTimes(3);
             return;
+          }
+          if (change === "generation only" || change === "timestamp only") {
+            runOpenClawAgentWriteTransaction(({ db }) => {
+              db.prepare(
+                "INSERT OR REPLACE INTO transcript_rewrite_watermarks (session_id, generation, updated_at) VALUES (?, ?, ?)",
+              ).run(
+                sessionId,
+                change === "timestamp only" ? "rewrite-1" : "original",
+                change === "generation only" ? 2_001 : 2_000,
+              );
+            }, targetDatabase);
           }
           afterPage.mockImplementationOnce(rewrite);
           const result = await collection.access.readSqliteStats([marker, marker]);

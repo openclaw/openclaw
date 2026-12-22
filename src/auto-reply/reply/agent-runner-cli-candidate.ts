@@ -1,4 +1,5 @@
 import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { withAudioUploadPrompt } from "../../agents/audio-upload-fallback.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -17,6 +18,7 @@ import {
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -26,7 +28,7 @@ import { assertParticipationRuntime } from "../../agents/participation-ceiling.j
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
-import { promptInputMedia } from "../../media/prompt-image-input.js";
+import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
@@ -56,6 +58,7 @@ import {
 import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import { readSourceReplyDeliveryRuntime } from "./source-reply-delivery-runtime.js";
@@ -69,12 +72,13 @@ export async function runCliFallbackCandidate(
 ): ReturnType<typeof runCliAgentWithLifecycle> {
   assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const turn = params.turn;
-  if (
-    promptInputMedia({
-      media: turn.followupRun.media,
-      userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
-    }).audio
-  ) {
+  const scribe = turn.followupRun.run.toolBindings?.knowledge_scribe;
+  const audio = promptAudioInput({
+    media: turn.followupRun.media,
+    replyOperation: turn.replyOperation,
+    userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+  });
+  if (audio === "recording") {
     const message =
       "This CLI cannot send recordings. Choose a model that accepts audio input and try again.";
     throw new AgentHarnessPreflightError(message, { userMessage: message });
@@ -92,7 +96,7 @@ export async function runCliFallbackCandidate(
     await deliverCompactionNoticePayload(
       createCompactionNoticePayload({
         phase,
-        currentMessageId: turn.sessionCtx.MessageSidFull ?? turn.sessionCtx.MessageSid,
+        currentMessageId: resolveSessionReplyMessageId(turn.sessionCtx),
         applyReplyToMode: turn.applyReplyToMode,
       }),
       turn.opts?.onBlockReply ?? turn.onCompactionNoticePayload,
@@ -284,6 +288,24 @@ export async function runCliFallbackCandidate(
         let droppedCliSessionReplacement = false;
         await params.prepareAgentRunStart();
         assertSettlementCurrent();
+        const current = buildFallbackCandidateTurnParams(params);
+        const input = audio
+          ? await withAudioUploadPrompt(current, audio, {
+              userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+              config: params.runtimeConfig,
+              modelSelectionLocked: params.candidateRun.modelSelectionLocked,
+              agentId: params.candidateRun.agentId,
+              agentDir: params.candidateRun.agentDir,
+              workspaceDir: params.candidateRun.workspaceDir,
+              messageProvider: hookMessageProvider,
+              chatType: turn.sessionCtx.ChatType,
+              sessionKey,
+              provider: params.provider,
+              modelId: params.model,
+              signal: params.runAbortSignal,
+              assertCurrent: assertSettlementCurrent,
+            })
+          : current;
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
@@ -401,7 +423,7 @@ export async function runCliFallbackCandidate(
                   })
               : undefined,
           runParams: {
-            ...buildFallbackCandidateTurnParams(params),
+            ...input,
             ...readSourceReplyDeliveryRuntime(params.turn.followupRun.run)?.projectSessionPrompt(
               {
                 extraSystemPrompt: params.turn.followupRun.run.extraSystemPrompt,
@@ -411,6 +433,7 @@ export async function runCliFallbackCandidate(
               params.turn.followupRun.run.cliSessionBindingFacts?.sourceReplyDeliveryMode,
             ),
             ...buildReplyRunStateParams(turn.followupRun.run),
+            ...(isMemoryScribeSelection(scribe) && { toolBindings: { knowledge_scribe: scribe } }),
             diagnosticOwner,
             publishContext,
             sessionId: turn.followupRun.run.sessionId,

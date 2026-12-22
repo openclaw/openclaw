@@ -1,6 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { captureOwedRequesterTarget, wakeOwedExec } from "../agents/bash-tools.exec-notify.js";
+import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -14,16 +16,23 @@ import {
   readOwedKind,
 } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
+import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { retryAsync } from "../infra/retry.js";
+import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
-import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
@@ -64,8 +73,166 @@ async function failQueuedInput(
   }
 }
 
-type QueuedInputReplayFailure = { error: unknown };
-type DeferredQueuedInputReplay = QueuedInputReplayFailure & { resume: () => Promise<void> };
+type QueuedInputReplayFailure = { error: unknown; retryScriptWake: boolean };
+type DeferredQueuedInputReplay = QueuedInputReplayFailure & {
+  resume: () => Promise<void>;
+  shouldRetry: (error: unknown) => boolean;
+};
+
+async function readScriptWakeJob(
+  context: GatewayRequestContext,
+  jobId: string,
+): Promise<
+  { job: Awaited<ReturnType<GatewayRequestContext["cron"]["readJob"]>> } | QueuedInputReplayFailure
+> {
+  try {
+    return { job: await context.cron.readJob(jobId) };
+  } catch (error) {
+    return scriptWakeReadFailure(context, error);
+  }
+}
+
+function scriptWakeReadFailure(context: GatewayRequestContext, error: unknown) {
+  const failure = classifyGatewayStorageFailure(error);
+  context.logGateway.warn(`Unable to check a queued automation follow-up: ${String(error)}`);
+  return {
+    error,
+    retryScriptWake:
+      failure === "SQLITE_BUSY" ||
+      failure === "SQLITE_LOCKED" ||
+      failure === "unavailable" ||
+      (error instanceof WorkerTaskError &&
+        (error.code === "timeout" || error.code === "overloaded")),
+  };
+}
+
+function readScriptWakeOrigin(
+  row: SessionPendingInputRow,
+  message: ReturnType<typeof parseSessionPendingInputMessage>,
+): ScriptWakeOrigin | undefined {
+  if (
+    message.provenance?.kind !== "internal_system" ||
+    message.provenance.sourceTool !== "cron" ||
+    !row.origin_source_json
+  ) {
+    return undefined;
+  }
+  const origin = asOptionalRecord(JSON.parse(row.origin_source_json));
+  if (
+    origin?.kind !== "script-wake" ||
+    typeof origin.jobId !== "string" ||
+    typeof origin.jobRevision !== "string" ||
+    typeof origin.policy !== "string"
+  ) {
+    return undefined;
+  }
+  const grant = asOptionalRecord(origin.gatewayAccessGrant);
+  if (
+    origin.gatewayAccessGrant !== undefined &&
+    (typeof grant?.pluginId !== "string" ||
+      typeof grant.grantId !== "string" ||
+      !grant.pluginId ||
+      !grant.grantId)
+  ) {
+    throw new Error("The automation follow-up has an invalid saved access grant.");
+  }
+  return {
+    kind: "script-wake",
+    jobId: origin.jobId,
+    jobRevision: origin.jobRevision,
+    policy: origin.policy,
+    ...(typeof grant?.pluginId === "string" && typeof grant.grantId === "string"
+      ? { gatewayAccessGrant: { pluginId: grant.pluginId, grantId: grant.grantId } }
+      : {}),
+  };
+}
+
+async function recoverScriptWake(
+  context: GatewayRequestContext,
+  target: Target,
+  row: SessionPendingInputRow,
+  origin: ScriptWakeOrigin,
+  text: string,
+  signal: AbortSignal,
+  assertCurrent: () => void,
+): Promise<QueuedInputReplayFailure | undefined> {
+  const lookup = await readScriptWakeJob(context, origin.jobId);
+  assertCurrent();
+  if ("error" in lookup) {
+    return lookup;
+  }
+  const { job } = lookup;
+  if (!job || job.payload.kind !== "script") {
+    throw new Error("The automation for this follow-up changed or no longer exists.");
+  }
+  const { captureCronJobTurnTarget } = await import("./cron-job-turn-target.js");
+  let expectedTarget: Awaited<ReturnType<typeof captureCronJobTurnTarget>>;
+  try {
+    expectedTarget = await captureCronJobTurnTarget({
+      job,
+      context,
+      agentId: target.agentId,
+      sessionKey: target.sessionKey,
+      purpose: "followup",
+    });
+  } catch (error) {
+    assertCurrent();
+    const failure = scriptWakeReadFailure(context, error);
+    if (failure.retryScriptWake) {
+      return failure;
+    }
+    throw error;
+  }
+  assertCurrent();
+  if (
+    expectedTarget.retainedScriptWake?.jobRevision !== origin.jobRevision ||
+    !matchesSessionTranscriptRef(expectedTarget, target.sessionKey, target.sessionId)
+  ) {
+    throw new Error("The automation or its original conversation changed.");
+  }
+  if (expectedTarget.storePath !== target.storePath) {
+    const [capturedStore, queuedStore] = await Promise.all([
+      preparePhysicalSessionStorePath(expectedTarget),
+      preparePhysicalSessionStorePath(target),
+    ]);
+    assertCurrent();
+    if (capturedStore !== queuedStore) {
+      throw new Error("The automation's original conversation store changed.");
+    }
+  }
+  let routeFailure: QueuedInputReplayFailure | undefined;
+  const deliveryContext =
+    expectedTarget.deliveryContext ??
+    (await resolveCronStoredDeliveryContext({
+      cfg: context.getRuntimeConfig(),
+      agentId: target.agentId,
+      sessionKey: target.sessionKey,
+      onReadError: (error) => {
+        routeFailure = scriptWakeReadFailure(context, error);
+      },
+    }));
+  assertCurrent();
+  if (routeFailure) {
+    return routeFailure;
+  }
+  const { enqueueSessionEventForHost } =
+    await import("../auto-reply/reply/session-event-handoff.js");
+  const receipt = enqueueSessionEventForHost(text, {
+    agentId: target.agentId,
+    sessionKey: target.sessionKey,
+    source: "cron",
+    expectedTarget,
+    deliveryContext,
+    recoverScriptWake: { row, origin },
+    assertCurrent,
+    abortSignal: signal,
+  });
+  const result = await receipt.accepted;
+  if (!result.ok) {
+    throw result.cause ?? new Error(result.error);
+  }
+  return undefined;
+}
 
 export async function continueSessionQueuedInputs(
   context: GatewayRequestContext,
@@ -76,10 +243,7 @@ export async function continueSessionQueuedInputs(
     endCause?: SessionPendingInputEndCause;
     physicalAgentId?: string;
     acquireAdmission?: () => Promise<() => void>;
-    onPending?: (
-      pending: Promise<DeferredQueuedInputReplay | undefined>,
-      savedChat?: Promise<void>,
-    ) => void;
+    onPending?: (pending: Promise<DeferredQueuedInputReplay | undefined>) => void;
     ownsInput?: (row: SessionPendingInputRow) => boolean;
   },
 ): Promise<DeferredQueuedInputReplay | undefined> {
@@ -87,20 +251,14 @@ export async function continueSessionQueuedInputs(
     options.signal.throwIfAborted();
     options.assertCurrent();
   };
-  const waiting: Array<
-    Pick<SessionPendingInputRow, "seq" | "input_id" | "run_id"> & { needsWake: boolean }
-  > = [];
+  // Only command results wait here. Everything else is dispatched in its saved order.
+  const waiting: Array<Pick<SessionPendingInputRow, "seq" | "input_id" | "run_id">> = [];
+  let firstResult: SessionPendingInputRow | undefined;
   let wake: Promise<void> | undefined;
-  let savedChat: { through: number; ready: Deferred } | undefined;
   let through = -1;
   let scanned = false;
+  let scanFailure: QueuedInputReplayFailure | undefined;
   let draining = false;
-  const deferInput = (row: SessionPendingInputRow, needsWake: boolean) => {
-    waiting.push({ seq: row.seq, input_id: row.input_id, run_id: row.run_id, needsWake });
-    if (!needsWake) {
-      savedChat = { through: row.seq, ready: savedChat?.ready ?? createDeferredCore() };
-    }
-  };
   const admit = async (row: SessionPendingInputRow, delayed = false) => {
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
@@ -124,10 +282,15 @@ export async function continueSessionQueuedInputs(
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     let dispatchAttempted = false;
+    let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
-        if (!delayed && (waiting.length || wake)) {
-          deferInput(row, true);
+        // Scan first, so a command result that cannot start never holds up a person's message.
+        if (!delayed) {
+          if (!waiting.length) {
+            firstResult = row;
+          }
+          waiting.push({ seq: row.seq, input_id: row.input_id, run_id: row.run_id });
           return undefined;
         }
         const source = owedSource;
@@ -168,7 +331,11 @@ export async function continueSessionQueuedInputs(
         });
         return undefined;
       }
-      if (message["__openclaw"]?.activeSteer) {
+      if (
+        message["__openclaw"]?.activeSteer ||
+        (!message["__openclaw"]?.chatSendRuntime?.recordingRevision &&
+          readPersistedMediaFacts(message)?.some(isRecordedAudioFact))
+      ) {
         await failQueuedInput(target, row, assertCurrent, "restart-unrecoverable");
         return undefined;
       }
@@ -178,6 +345,18 @@ export async function continueSessionQueuedInputs(
       }
       if (options.ownsInput?.(row)) {
         return undefined;
+      }
+      const scriptWake = readScriptWakeOrigin(row, message);
+      if (scriptWake) {
+        const text =
+          extractTextFromChatContent(message.content, {
+            joinWith: "\n",
+            normalizeText: (value) => value,
+          }) || MEDIA_ONLY_USER_TEXT;
+        recoveringScriptWake = true;
+        return await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+          recoverScriptWake(context, target, row, scriptWake, text, options.signal, assertCurrent),
+        );
       }
       if (
         message.provenance?.kind === "inter_session" &&
@@ -191,10 +370,7 @@ export async function continueSessionQueuedInputs(
       if (!row.origin_source_json) {
         throw new Error("Queued input has no original operator source; submit a new request.");
       }
-      if (!delayed && waiting.length) {
-        deferInput(row, false);
-        return undefined;
-      }
+      // A person's message never waits for older command results: each of those can take a turn.
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
@@ -289,7 +465,10 @@ export async function continueSessionQueuedInputs(
         context.logGateway.warn(
           `Queued input ${row.run_id} is waiting for restart authority: ${String(error)}`,
         );
-        return { error };
+        return {
+          error,
+          retryScriptWake: recoveringScriptWake && isOperatorAuthorityUnavailable(error),
+        };
       }
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
@@ -300,6 +479,37 @@ export async function continueSessionQueuedInputs(
     }
     return undefined;
   };
+  const includeBlockedScriptWake = async (
+    failure: QueuedInputReplayFailure,
+    younger: readonly SessionPendingInputRow[],
+  ) => {
+    if (!failure.retryScriptWake && isOperatorAuthorityUnavailable(failure.error)) {
+      for (const row of younger) {
+        if (!row.origin_source_json || row.consumed_event_id != null || options.ownsInput?.(row)) {
+          continue;
+        }
+        let scriptWake: ScriptWakeOrigin | undefined;
+        try {
+          scriptWake = readScriptWakeOrigin(row, parseSessionPendingInputMessage(row.message_json));
+        } catch {
+          continue;
+        }
+        if (scriptWake) {
+          const lookup = await readScriptWakeJob(context, scriptWake.jobId);
+          assertCurrent();
+          if (
+            "error" in lookup
+              ? lookup.retryScriptWake
+              : lookup.job?.payload.kind === "script" &&
+                resolveCronJobConfigRevision(lookup.job) === scriptWake.jobRevision
+          ) {
+            return { ...failure, retryScriptWake: true };
+          }
+        }
+      }
+    }
+    return failure;
+  };
   const continuePage = async (before?: number): Promise<QueuedInputReplayFailure | undefined> => {
     assertCurrent();
     const page = await readSessionQueuedInputPage(target, {
@@ -308,38 +518,42 @@ export async function continueSessionQueuedInputs(
     if (page.nextBefore !== undefined) {
       const deferred = await continuePage(page.nextBefore);
       if (deferred) {
-        return deferred;
+        return includeBlockedScriptWake(deferred, page.rows);
       }
     }
-    for (const row of page.rows.toReversed()) {
+    const rows = page.rows.toReversed();
+    for (const [index, row] of rows.entries()) {
       if (row.seq <= through) {
         continue;
       }
       const deferred = await admit(row);
       if (deferred) {
-        return deferred;
+        return includeBlockedScriptWake(deferred, rows.slice(index + 1));
       }
       through = row.seq;
     }
     return undefined;
   };
-  const dispatchNext = async () => {
+  const dispatchNext = async (scannedRow?: SessionPendingInputRow) => {
     const next = waiting[0];
     if (!next) {
       return undefined;
     }
-    const page = await retryAsync(
-      () => {
-        assertCurrent();
-        return readSessionQueuedInputPage(target, { id: next.input_id });
-      },
-      {
-        attempts: 2,
-        shouldRetry: () => !options.signal.aborted,
-        sleep: (ms) => sleepWithAbort(ms, options.signal, { ref: false }),
-      },
-    );
-    const [row] = page.rows;
+    const row =
+      scannedRow ??
+      (
+        await retryAsync(
+          () => {
+            assertCurrent();
+            return readSessionQueuedInputPage(target, { id: next.input_id });
+          },
+          {
+            attempts: 2,
+            shouldRetry: () => !options.signal.aborted,
+            sleep: (ms) => sleepWithAbort(ms, options.signal, { ref: false }),
+          },
+        )
+      ).rows[0];
     if (row?.seq === next.seq && row.input_id === next.input_id && row.run_id === next.run_id) {
       const failure = await admit(row, true);
       if (failure) {
@@ -347,10 +561,6 @@ export async function continueSessionQueuedInputs(
       }
     }
     waiting.shift();
-    if (next.seq === savedChat?.through) {
-      savedChat.ready.resolve();
-      savedChat = undefined;
-    }
     return undefined;
   };
   const run = <T>(work: () => Promise<T>) =>
@@ -375,19 +585,20 @@ export async function continueSessionQueuedInputs(
     draining = true;
     try {
       while (waiting.length) {
-        if (wake && waiting[0]?.needsWake) {
+        if (wake) {
           await racePromiseWithAbortSignal(wake, options.signal);
           wake = undefined;
         }
-        const failure = await run(dispatchNext);
+        const failure = await run(() => dispatchNext());
         if (failure) {
-          return { ...failure, resume };
+          // One retry covers both, so keep the scan's: it may have to run without a new message.
+          return defer(scanFailure ?? failure);
         }
       }
     } catch (error) {
       if (!options.signal.aborted) {
         context.logGateway.warn("Saved command results are waiting for restart recovery.");
-        return { error, resume };
+        return defer(scanFailure ?? { error, retryScriptWake: false });
       }
     } finally {
       draining = false;
@@ -395,35 +606,50 @@ export async function continueSessionQueuedInputs(
     return undefined;
   };
   const advance = async () => {
-    if (!draining && waiting.length && !(wake && waiting[0]?.needsWake)) {
-      const failure = await dispatchNext();
-      if (failure) {
-        return failure;
+    const retryLater = (error: unknown): QueuedInputReplayFailure => {
+      assertCurrent();
+      return { error, retryScriptWake: false };
+    };
+    const failure = scanned ? undefined : await continuePage().catch(retryLater);
+    scanFailure = failure;
+    scanned = !failure;
+    // Only this start may use the scanned row. A later one reads it again: it may be withdrawn.
+    const scannedRow = firstResult;
+    firstResult = undefined;
+    if (!draining && waiting.length && !wake) {
+      const blocked = await dispatchNext(scannedRow).catch(retryLater);
+      if (blocked) {
+        return failure ?? blocked;
       }
     }
-    try {
-      const failure = scanned ? undefined : await continuePage();
-      scanned = !failure;
-      return failure;
-    } finally {
-      if (!draining && waiting.length && !options.signal.aborted) {
-        const pending = drain();
-        options.onPending?.(pending, savedChat?.ready.promise);
-      }
+    if (!draining && waiting.length) {
+      options.onPending?.(drain());
     }
+    return failure;
   };
   let flight: Promise<void> | undefined;
-  function resume() {
-    flight ??= run(async () => {
-      const remaining = await advance();
-      if (remaining) {
-        throw remaining.error;
-      }
-    }).finally(() => {
-      flight = undefined;
-    });
-    return flight;
+  function defer(initial: QueuedInputReplayFailure): DeferredQueuedInputReplay {
+    let failure = initial;
+    return {
+      error: initial.error,
+      get retryScriptWake() {
+        return failure.retryScriptWake;
+      },
+      shouldRetry: (error) => failure.retryScriptWake && failure.error === error,
+      resume() {
+        flight ??= run(async () => {
+          const remaining = await advance();
+          if (remaining) {
+            failure = remaining;
+            throw remaining.error;
+          }
+        }).finally(() => {
+          flight = undefined;
+        });
+        return flight;
+      },
+    };
   }
   const deferred = await advance();
-  return deferred && { ...deferred, resume };
+  return deferred && defer(deferred);
 }

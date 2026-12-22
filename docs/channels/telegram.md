@@ -1,13 +1,11 @@
 ---
-summary: "Telegram bot support status, capabilities, and configuration"
+summary: "Telegram overview: where to find setup, access control, and message behavior"
 read_when:
   - Working on Telegram features or webhooks
 title: "Telegram"
 ---
 
-This page connects a Telegram bot to OpenClaw and sets who is allowed to message it.
-
-Telegram is production-ready for bot DMs and groups via grammY. Long polling is the default transport. Webhook mode is optional.
+OpenClaw connects to Telegram DMs and groups through a bot. Long polling is the default transport; webhook mode is optional.
 
 <CardGroup cols={3}>
   <Card title="Pairing" icon="link" href="/channels/pairing">
@@ -25,15 +23,13 @@ Telegram is production-ready for bot DMs and groups via grammY. Long polling is 
 
 - [Telegram setup](/channels/telegram/setup) — install the bot, set the token, approve the first DM, and add the bot to a group.
 - [Telegram access control](/channels/telegram/access-control) — DM policy, group allowlists, mention gating, and per-chat tool policy.
-- [Telegram message behavior](/channels/telegram/messaging) — runtime model, stream previews, commands, reply tags, send limits, forum topics and per-topic agents, reactions, config writes, error replies, and OpenClaw notifications.
+- [Telegram message behavior](/channels/telegram/messaging) — stream previews, commands, reply tags, send limits, forum topics and per-topic agents, reactions, config writes, error replies, and OpenClaw notifications.
 - [Telegram rich messages and media](/channels/telegram/rich-messages-and-media) — rich messages, inline buttons, message actions, polls, exec approvals, widgets, media, and stickers.
 - [Telegram transports](/channels/telegram/transports) — long polling and webhook mode compared.
 - [Telegram Control UI Mini App](/channels/telegram/mini-app) — open the Control UI inside Telegram with `/controlui`.
 - [Telegram troubleshooting](/channels/troubleshooting-teams-slack-telegram#telegram) — silent groups, missing commands, rejected tokens, and unstable polling.
 
 ## Where each section moved
-
-Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/channels/telegram#troubleshooting` still resolves. Each entry points at the page that now holds the content.
 
 - <a id="quick-setup" />[Quick setup](/channels/telegram/setup#quick-setup)
 - <a id="telegram-side-settings" />[Telegram side settings](/channels/telegram/setup#telegram-side-settings)
@@ -43,7 +39,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="finding-your-telegram-user-id" />[Finding your Telegram user ID](/channels/telegram/access-control#finding-your-telegram-user-id)
 - <a id="runtime-behavior" />[Runtime behavior](/channels/telegram/messaging#runtime-behavior)
 - <a id="feature-reference" />[Feature reference](/channels/telegram#what-each-page-covers)
-- <a id="device-pairing-commands-(device-pair-plugin)" />[Device pairing commands (`device-pair` plugin)](</channels/telegram/messaging#device-pairing-commands-(device-pair-plugin)>)
+- <a id="device-pairing-commands-(device-pair-plugin)" /><a id="device-pairing-commands-device-pair-plugin" />[Device pairing commands (`device-pair` plugin)](/channels/telegram/messaging#device-pairing-commands-device-pair-plugin)
 - <a id="photo-albums" />[Photo albums](/channels/telegram/rich-messages-and-media#photo-albums)
 - <a id="audio-messages" />[Audio messages](/channels/telegram/rich-messages-and-media#audio-messages)
 - <a id="video-messages" />[Video messages](/channels/telegram/rich-messages-and-media#video-messages)
@@ -51,7 +47,6 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="stickers" />[Stickers](/channels/telegram/rich-messages-and-media#stickers)
 - <a id="error-reply-controls" />[Error reply controls](/channels/telegram/messaging#error-reply-controls)
 - <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting-teams-slack-telegram#telegram)
-- <a id="device-pairing-commands-device-pair-plugin" />[Device pairing commands (`device-pair` plugin)](/channels/telegram/messaging#device-pairing-commands-device-pair-plugin)
 - <a id="create-the-bot-token-in-botfather" />[Create the bot token in BotFather](/channels/telegram/setup#create-the-bot-token-in-botfather)
 - <a id="configure-token-and-dm-policy" />[Configure token and DM policy](/channels/telegram/setup#configure-token-and-dm-policy)
 - <a id="restart-the-gateway" />[Verify the channel](/channels/telegram/setup#restart-the-gateway)
@@ -87,7 +82,7 @@ Every section heading from the previous single-page version keeps its anchor her
 
 Primary reference: [Configuration reference - Telegram](/gateway/config-channels#telegram).
 
-`openclaw doctor --fix` removes retired tuning settings (`timeoutSeconds`, `mediaGroupFlushMs`, `pollingStallThresholdMs`, `retry`, and `errorCooldownMs`) from their former configuration scopes. Account names and sender-specific tool-policy keys are preserved, even when they match a retired setting name.
+`openclaw doctor --fix` removes retired tuning settings (`timeoutSeconds`, `mediaGroupFlushMs`, `pollingStallThresholdMs`, `retry`, and `errorCooldownMs`).
 
 <Accordion title="High-signal Telegram fields">
 
@@ -102,7 +97,7 @@ Primary reference: [Configuration reference - Telegram](/gateway/config-channels
 - formatting/delivery: `textChunkLimit`, `streaming.chunkMode`, `richMessages`, `widgets` (opt-in message widgets), `markdown.tables` (`off | bullets | code | block`), `linkPreview`, `responsePrefix`
 - media/network: `mediaMaxMb`, `network.autoSelectFamily`, `network.dangerouslyAllowPrivateNetwork`, `proxy`
 - custom API root: `apiRoot` (Bot API root only; do not include `/bot<TOKEN>`), `trustedLocalFileRoots` (self-hosted Bot API absolute `file_path` roots)
-- webhook: `webhookUrl`, `webhookSecret`, `webhookPath`, `webhookCertPath`, `legacyWebhook` (optional explicit forwarding endpoint; omitted or `false` uses only the Gateway port)
+- webhook: `webhookUrl`, `webhookSecret`, `webhookPath`, `webhookCertPath`, `legacyWebhook` (extra listening port; omitted or `false` uses only the Gateway port)
 - actions/capabilities: `capabilities.inlineButtons`, `actions.sendMessage|editMessage|deleteMessage|reactions|sticker|createForumTopic|editForumTopic`
 - reactions: `reactionNotifications`, `reactionLevel`
 - errors: `errorPolicy`, `silentErrorReplies`
@@ -110,14 +105,7 @@ Primary reference: [Configuration reference - Telegram](/gateway/config-channels
 
 </Accordion>
 
-`mediaMaxMb` accepts fractional limits. For downloads, OpenClaw checks the account setting, the
-channel setting, then `agents.defaults.mediaMaxMb`, and a change applies to the next download.
-The cloud Bot API downloads up to its [20 MB `getFile` limit](https://core.telegram.org/bots/api#getfile);
-a larger setting does not raise it.
-The [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server) has no
-download limit; with a custom `apiRoot`, OpenClaw keeps its 100 MB default. Outbound media
-uses `mediaMaxMb` (default 100). Oversize warnings report the effective limit using binary units,
-so `mediaMaxMb: 0.5` appears as `512KB`.
+`mediaMaxMb` sets the media limit; see [limits](/channels/telegram/messaging#limits-and-cli-targets).
 
 <Note>
 `channels.telegram.defaultAccount` and account inheritance follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels). Omitted account `allowFrom` and `groupAllowFrom` also inherit the channel root, not `accounts.default.*`.
@@ -125,23 +113,18 @@ so `mediaMaxMb: 0.5` appears as `512KB`.
 
 ## Multi-agent account ownership
 
-Each Telegram account needs a resolvable agent owner. To bind the default account
+Each Telegram account needs an agent that owns it. To bind the default account
 to `main`, add this entry to the top-level `bindings` array:
 
 ```json5 validate=false
 { agentId: "main", match: { channel: "telegram", accountId: "default" } }
 ```
 
-Use the configured agent and account IDs for your Gateway. A missing owner leaves
-that account blocked with the exact binding remediation in channel status;
-other accounts keep running. Add the binding and restart the Gateway.
-
-When upgrading a legacy `agents.list` config, Doctor preserves the previous
-implicit account owner in a binding before saving explicit ownership. Doctor
-requires the original roster and never promotes a narrower conversation route
-to account-wide ownership. Missing historical ownership requires an operator
-choice; Doctor reports the exact binding to add without changing existing routes.
-See [migration repairs](/gateway/doctor/config-migrations#channel-ownership-during-an-update).
+Without an owner, that account stays blocked and channel status shows the exact
+binding to add; other accounts keep running. Add the binding and restart the
+Gateway. When you upgrade an old `agents.list` config, Doctor adds the binding
+or reports which one to add. See
+[migration repairs](/gateway/doctor/config-migrations#channel-ownership-during-an-update).
 
 ## Related
 

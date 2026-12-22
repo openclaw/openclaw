@@ -1,4 +1,10 @@
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
+import {
+  resolveClaimedReplyExpectation,
+  resolveReplyCompletion,
+  type ReplyDeliveryState,
+  type ReplyExpectation,
+} from "../../agents/reply-completion.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { isHostNoticePayload, isReplyPayloadTerminalContent } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -40,7 +46,23 @@ export function resolveAutomationReplyState(
       !automationNoChange
     : opts?.reasoningPayloadsEnabled === true;
   return {
-    blocked,
+    resolveCompletion: (expectation: ReplyExpectation, delivery: ReplyDeliveryState) => {
+      const claimed = resolveClaimedReplyExpectation(expectation, result.meta);
+      if (blocked) {
+        return resolveReplyCompletion(claimed, "blocked");
+      }
+      if (delivery !== "missing" && (!authoredSilence || expectation === "result-required")) {
+        return resolveReplyCompletion(claimed, delivery);
+      }
+      return resolveReplyCompletion(
+        claimed,
+        authoredSilence || automationNoChange
+          ? "silent"
+          : pendingContinuation
+            ? "pending"
+            : "empty",
+      );
+    },
     successfulTerminal,
     authoredSilence,
     pendingContinuation,

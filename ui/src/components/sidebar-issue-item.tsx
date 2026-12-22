@@ -329,7 +329,7 @@ export function SidebarIssueItem(props: {
             <Show
               when={
                 props.item.action.kind !== "openClawIdStandby" &&
-                (props.item.action.kind !== "gatewayHealth" || props.item.action.canAsk)
+                (props.item.action.kind !== "gatewayHealth" || props.item.action.canOpenChat)
               }
             >
               <div class="sidebar-issues-panel__actions">

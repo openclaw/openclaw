@@ -8,6 +8,7 @@ import type { NodeListNode } from "../../../src/shared/node-list-types.js";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { showToast } from "../lib/toast.ts";
+import { pendingReconnectDispatch } from "./connection-bootstrap.ts";
 import {
   canDecideApproval,
   clearExecApprovalTimers,
@@ -281,9 +282,31 @@ export function createApplicationOverlays(
       (connectedSourceChanged || accessTransition.reviewChanged) &&
       operatorAccess.canReviewApprovals
     ) {
-      void runConnectionBootstrap("approvals", () =>
-        refreshApprovals.refresh(connectedClient, connectedEpoch, approvalAccessGeneration),
-      ).catch(() => undefined);
+      const dispatch =
+        connectedSourceChanged &&
+        !promptState.execApprovalQueue.length &&
+        pendingReconnectDispatch(connectedClient);
+      const refresh = () =>
+        runConnectionBootstrap("approvals", () =>
+          refreshApprovals.refresh(connectedClient, connectedEpoch, approvalAccessGeneration),
+        ).catch(() => undefined);
+      if (dispatch) {
+        const epoch = connectedEpoch;
+        const access = approvalAccessGeneration;
+        void dispatch.ready.then((resume) => {
+          if (
+            resume &&
+            epoch === connectedEpoch &&
+            access === approvalAccessGeneration &&
+            isCurrentClient(connectedClient) &&
+            !disposed
+          ) {
+            void refresh();
+          }
+        });
+      } else {
+        void refresh();
+      }
     }
     if (connectedSourceChanged || nodeAccessChanged) {
       publish();

@@ -376,6 +376,7 @@ export function canApplySessionListSnapshot(
           ))) ||
       (countsOnly &&
         (existing.hasActiveRun !== next.hasActiveRun ||
+          existing.waitingForBackgroundProcess !== next.waitingForBackgroundProcess ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
           existing.subagentRunState !== next.subagentRunState ||
