@@ -230,12 +230,14 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         resolveGatewayDaemonRuntime(saved.programArguments),
         env,
       );
+      const physicalRoot = await fs.realpath(previousRoot);
       if (
         !runtimePath ||
-        isPathInside(await fs.realpath(previousRoot), await fs.realpath(runtimePath))
+        isPathInside(physicalRoot, await fs.realpath(runtimePath)) ||
+        isPathInside(physicalRoot, await fs.realpath(command.sourcePath))
       ) {
         fail(
-          "The disabled Gateway runtime would be removed with npm. Update it before removing npm.",
+          "The disabled Gateway launcher or runtime would be removed with npm. Update it before removing npm.",
         );
         return;
       }
