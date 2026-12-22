@@ -80,7 +80,7 @@ What Enter does during a run depends on **Busy Enter** in `/settings`:
 
 Commands that start work, such as `/compact` or a skill, and `!` shell lines always wait for the run to end. Commands such as `/status`, `/approve`, `/steer`, `/btw`, and `/stop` run at once. While something is queued, new messages wait behind it in every mode.
 
-If the agent is waiting for an answer to a [question](#questions), a message you send goes straight to it, even when other items are queued.
+If the agent is waiting for an answer to a [question](#questions), a message you send goes straight to it, even when other items are queued. If the TUI replies that the agent is busy, your text stays in the input; use `/question` to answer instead.
 
 Queued items run one at a time, in order, in the session you typed them in:
 
