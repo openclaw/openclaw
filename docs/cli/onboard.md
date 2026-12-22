@@ -404,6 +404,8 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 `--custom-base-url` defaults to `http://127.0.0.1:11434`. `--custom-model-id` is optional; if omitted, onboarding uses Ollama's suggested defaults. Cloud model IDs such as `kimi-k2.6:cloud` also work here.
 
+A missing selected local model is downloaded automatically without confirmation (the example is roughly 17.5 GB). If the download fails but another installed chat model exists, onboarding logs and saves that fallback as the default and can still exit 0; with no fallback it errors. Scripts should verify the saved default with `openclaw models status`, not the exit code alone.
+
 Non-interactive llama.cpp against an existing `llama-server`:
 
 ```bash
@@ -414,7 +416,7 @@ openclaw onboard --non-interactive --accept-risk \
   --llama-server-api-key "$LLAMA_SERVER_API_KEY"
 ```
 
-`--auth-choice llama-cpp` selects the managed local server instead. `--llama-server-api-key` is optional; if omitted, onboarding checks `LLAMA_SERVER_API_KEY` in env. See [llama.cpp](/plugins/llama-cpp) for endpoint-replacement and auth-profile behavior.
+`--auth-choice llama-cpp` selects the managed local server instead; `--llama-server-api-key` is optional (else `LLAMA_SERVER_API_KEY`). See [llama.cpp](/plugins/llama-cpp) for endpoint-replacement and auth-profile behavior.
 
 Store provider keys as refs instead of plaintext:
 
