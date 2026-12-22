@@ -7,6 +7,7 @@ import {
   resolveManifestProviderAuthChoices,
 } from "../../plugins/provider-auth-choices.js";
 import { listProviderLoginOptions } from "../../plugins/provider-login-options.js";
+import { groupPluginRecords } from "../../plugins/record-groups.js";
 import {
   supportsSetupManualSecret,
   supportsSetupTextInference,
@@ -36,7 +37,9 @@ export function resolveModelProviderCapabilities(params: {
     ...lookup,
     includeWorkspacePlugins: false,
   });
-  const loginOptions = listProviderLoginOptions(loginChoices);
+  const loginOptions = groupPluginRecords(listProviderLoginOptions(loginChoices), (option) =>
+    resolveProvider(option.brandId),
+  );
   for (const choice of resolveManifestProviderAuthChoices(lookup)) {
     const provider = resolveProvider(choice.providerId);
     if (!modelProviders.has(provider) || !supportsSetupTextInference(choice.onboardingScopes)) {
@@ -44,7 +47,7 @@ export function resolveModelProviderCapabilities(params: {
     }
     const current = capabilities.get(provider);
     const apiKeySupported = choice.methodId === "api-key";
-    const options = loginOptions.filter((option) => resolveProvider(option.brandId) === provider);
+    const options = loginOptions.get(provider) ?? [];
     const hasKeyChoices = options.some(
       (option) => option.kind === "secret" && option.requiresSetup,
     );
