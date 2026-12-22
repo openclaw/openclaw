@@ -275,9 +275,16 @@ it.each([
 
 it.each([
   { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
+  {
+    name: "Denied",
+    identityName: "birch",
+    snapshotName: "birch",
+    label: "Denied",
+    reason: "Choose a private workspace before importing notes.",
+  },
   { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
   { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
-])("describes partial import failures ($name)", async (scenario) => {
+])("continues past retryable notes and reports an agent failure ($name)", async (scenario) => {
   const { name, identityName, snapshotName, label } = scenario;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
@@ -320,8 +327,9 @@ it.each([
         queued = false;
         return { status: "pending" };
       }
-      const state = params.runId === "ember" ? "done" : "needs attention";
-      return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
+      const state = params.runId === "ember" ? "needs attention" : "failed";
+      const summary = scenario.reason ? ` — ${scenario.reason}` : "";
+      return { status: "ok", terminalReply: { text: `Scribe status: ${state}${summary}` } };
     }
     throw new Error(method);
   };
@@ -336,7 +344,7 @@ it.each([
   });
   await expect(
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow(`${label} couldn’t finish copying memories`);
+  ).rejects.toThrow(scenario.reason ?? `${label} couldn’t finish copying memories`);
   expect(sends).toMatchObject(
     ["ember", "birch"].map((agentId) => ({
       agentId,
@@ -844,6 +852,7 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
           kind,
           type: kind === "page" ? "meeting" : "decision",
           title: "Fictional garden notes",
+          assertionOrigin: kind === "claim" ? "user_belief" : undefined,
           path: "fictional-garden.md",
           hash: "b".repeat(64),
           revision: 1,
@@ -860,6 +869,7 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
     },
   );
   await shows("Fictional garden notes");
+  expect($(".knowledge-content")?.textContent).not.toMatch(/Learned in|Session not recorded/);
   const badge = kind === "claim" ? ".knowledge-claim-meta" : ".knowledge-source-file";
   const citation = $(".knowledge-evidence .knowledge-source-reference")?.closest("figure");
   expect([
