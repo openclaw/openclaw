@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createParticipationTestAuthority } from "../agents/participation-ceiling.test-support.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronSession } from "./isolated-agent/session.js";
@@ -332,6 +333,90 @@ it.each(["gateway", "session"] as const)(
     });
   },
 );
+
+it.each([false, true])(
+  "preserves saved limits on redeclaration (participant=%s)",
+  async (participant) => {
+    const { cron, storePath } = await setup();
+    const input = declaration({ agentId: "ops" });
+    const snapshot = participant
+      ? createParticipationTestAuthority({
+          kind: "send",
+          profileId: "owner",
+          sessionKey: "agent:ops:main",
+        }).recoverySnapshot!
+      : operatorRecoverySnapshotFixture("owner", "original", {
+          scopes: ["operator.read", "operator.write"],
+        });
+    const original: NonNullable<CronAddOptions["operatorSource"]> = {
+      version: 1,
+      kind: "gateway",
+      agentId: "ops",
+      sourceRunId: "original",
+      snapshot,
+    };
+    const { id } = await add(cron, input, { operatorSource: original });
+    const before = (await storedJob(storePath, id)).operatorSource!.source;
+    await add(
+      cron,
+      { ...input, schedule: { kind: "every", everyMs: 7_200_000 } },
+      {
+        operatorSource: {
+          ...original,
+          sourceRunId: "renewed",
+          snapshot: operatorRecoverySnapshotFixture("owner", "renewed", {
+            scopes: ["operator.admin"],
+            controlUiAdmin: true,
+            localOperator: true,
+          }),
+        },
+      },
+    );
+    const saved = (await storedJob(storePath, id)).operatorSource!.source;
+    expect(saved.snapshot.scopes).not.toContain("operator.admin");
+    expect(saved.snapshot.controlUiAdmin).toBe(before.snapshot.controlUiAdmin);
+    expect(saved.snapshot.localOperator).toBe(before.snapshot.localOperator);
+    if (participant) {
+      expect(saved).toEqual(before);
+    } else {
+      expect(saved.snapshot.scopes).toEqual(before.snapshot.scopes);
+      expect(saved.snapshot.authPolicy?.grantGeneration).toBe("renewed");
+    }
+  },
+);
+
+it("requires the saved Shared owner lineage for executable redeclarations", async () => {
+  const { cron, storePath } = await setup();
+  const input = declaration({ agentId: "ops" });
+  const capture = (
+    rootPub: string,
+    peer: string,
+  ): NonNullable<CronAddOptions["operatorSource"]> => ({
+    version: 1,
+    kind: "gateway",
+    agentId: "ops",
+    sourceRunId: peer,
+    snapshot: operatorRecoverySnapshotFixture("gateway-owner", "original", {
+      openclawIdPrincipal: {
+        kind: "owner",
+        peerKey: `iroh:${peer.repeat(64)}`,
+        authority: { clawId: "claw", rootPub, listedSeq: 1 },
+      },
+    }),
+  });
+  const { id } = await add(cron, input, { operatorSource: capture("original", "a") });
+  const before = await storedJob(storePath, id);
+  const executable = {
+    ...input,
+    payload: { kind: "agentTurn" as const, message: "changed instructions" },
+  };
+  await expect(
+    add(cron, executable, { operatorSource: capture("different", "b") }),
+  ).rejects.toThrow("original requester");
+  expect(await storedJob(storePath, id)).toEqual(before);
+  await add(cron, executable, { operatorSource: capture("original", "b") });
+  expect((await storedJob(storePath, id)).payload).toEqual(executable.payload);
+});
 
 it("keeps the first creator across declaration convergence and restart", async () => {
   const { cron: writer, storePath } = await setup();

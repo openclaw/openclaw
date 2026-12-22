@@ -4,6 +4,7 @@ import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
 import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
+import { retainCronOperatorSource } from "../cron/operator-source-retention.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -11,22 +12,8 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { freezeJsonSnapshot } from "../shared/immutable-data.js";
-import {
-  operatorScopeSatisfied,
-  intersectOperatorScopes,
-} from "../shared/operator-scope-compat.js";
-import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
-import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
-import {
-  AutomationEditError,
-  OperatorRefusalError,
-  operatorRefusalText,
-} from "./operator-refusal.js";
-import {
-  hasAutomationAdminDelegation,
-  decodeGatewayOperatorRecoverySource,
-} from "./operator-run-recovery-source.codec.js";
+import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
+import { decodeGatewayOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import type {
   OperatorRunRecoverySnapshot,
   RestartRecoveryOperatorSource,
@@ -213,103 +200,27 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   context: GatewayRequestContext;
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent" | "usesStandingAuthority"> {
   const previous = params.job.operatorSource;
-  const fresh = params.capture.operatorSource;
-  if (!previous) {
+  const retained = retainCronOperatorSource({
+    job: params.job,
+    currentExecutionRevision: resolveCronOperatorExecutionRevision(params.job),
+    executionChanged: params.executionChanged,
+    fresh: params.capture.operatorSource,
+    ownerDeviceAction: params.ownerDeviceAction,
+  });
+  if (retained.retention === "fresh") {
     return params.capture;
-  }
-  const replaceRemovedDevice = params.ownerDeviceAction === "replace";
-  if (replaceRemovedDevice) {
-    const original = previous.source.snapshot.openclawIdPrincipal;
-    const replacement = fresh?.snapshot.openclawIdPrincipal;
-    if (
-      !original?.authority ||
-      !replacement?.authority ||
-      original.kind !== replacement.kind ||
-      !sameScheduleLineage(original.authority, replacement.authority) ||
-      (original.kind === "member" &&
-        replacement.kind === "member" &&
-        original.accountId !== replacement.accountId) ||
-      fresh?.snapshot.sourceIngress !== "control-ui" ||
-      fresh.snapshot.participationCeiling ||
-      fresh.snapshot.profileId !== previous.source.snapshot.profileId ||
-      !isDeepStrictEqual(fresh.snapshot.grant, previous.source.snapshot.grant)
-    ) {
-      throw new AutomationEditError("device");
-    }
-  }
-  const currentRevision = resolveCronOperatorExecutionRevision(params.job);
-  const controlOnly =
-    !params.job.openClawIdSuspension &&
-    !params.job.requiresOperatorSource &&
-    !params.executionChanged;
-  if (controlOnly && previous.executionRevision !== currentRevision) {
-    throw new AutomationEditError("changed");
-  }
-  const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
-  if (!controlOnly && !fresh) {
-    return params.capture;
-  }
-  const sameRequester =
-    !participantControl && previous.source.snapshot.profileId === fresh?.snapshot.profileId;
-  const sameDevice = isSameOpenClawIdTunnelPrincipal(
-    previous.source.snapshot.openclawIdPrincipal,
-    fresh?.snapshot.openclawIdPrincipal,
-  );
-  if (sameRequester && !controlOnly && !replaceRemovedDevice) {
-    return params.capture;
-  }
-  if (
-    fresh &&
-    sameRequester &&
-    (sameDevice || replaceRemovedDevice) &&
-    (previous.source.kind === "gateway" || replaceRemovedDevice)
-  ) {
-    const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
-    return {
-      ...params.capture,
-      usesStandingAuthority: true,
-      operatorSource: freezeJsonSnapshot({
-        ...fresh,
-        snapshot: {
-          ...fresh.snapshot,
-          scopes,
-          modelPolicy: previous.source.snapshot.modelPolicy,
-          localOperator: previous.source.snapshot.localOperator && fresh.snapshot.localOperator,
-          ...(fresh.snapshot.sourceIngress !== "principal"
-            ? {
-                automationAdmin:
-                  hasAutomationAdminDelegation(previous.source.snapshot) &&
-                  hasAutomationAdminDelegation(fresh.snapshot) &&
-                  operatorScopeSatisfied("operator.admin", scopes),
-              }
-            : {}),
-          controlUiAdmin:
-            previous.source.snapshot.controlUiAdmin &&
-            fresh.snapshot.controlUiAdmin &&
-            operatorScopeSatisfied("operator.admin", scopes),
-        },
-      }),
-      assertOperatorSourceCurrent: () => {
-        if (
-          !isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)
-        ) {
-          throw new Error("The automation's standing scope changed during the control edit.");
-        }
-      },
-    };
-  }
-  if (!controlOnly) {
-    throw new TypeError(
-      operatorRefusalText("automation-execution-source-required", "save this automation edit"),
-    );
   }
   return {
     ...params.capture,
     usesStandingAuthority: true,
-    operatorSource: previous.source,
+    operatorSource: retained.operatorSource,
     assertOperatorSourceCurrent: () => {
       if (!isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)) {
-        throw new Error("The automation's original source changed during the control edit.");
+        throw new Error(
+          retained.retention === "narrowed"
+            ? "The automation's standing scope changed during the control edit."
+            : "The automation's original source changed during the control edit.",
+        );
       }
     },
   };

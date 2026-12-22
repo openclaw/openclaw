@@ -469,6 +469,7 @@ describe("Gateway automation policy", () => {
               context,
               executionHost: "gateway",
               deliveryAttemptFence: null,
+              sourceGuard: () => {},
             }),
           ).rejects.toThrow("your role requires a sandbox");
           expect(fixture.commandRunner).not.toHaveBeenCalled();

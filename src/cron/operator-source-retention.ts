@@ -1,0 +1,144 @@
+import { isDeepStrictEqual } from "node:util";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { sameScheduleLineage } from "../gateway/openclaw-id/schedule-lineage.js";
+import { isSameOpenClawIdTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
+import { AutomationEditError, operatorRefusalText } from "../gateway/operator-refusal.js";
+import {
+  hasAutomationAdminDelegation,
+  type OperatorRunRecoverySnapshot,
+  type RestartRecoveryOperatorSource,
+} from "../gateway/operator-run-recovery-source.codec.js";
+import { freezeJsonSnapshot } from "../shared/immutable-data.js";
+import {
+  intersectOperatorScopes,
+  operatorScopeSatisfied,
+} from "../shared/operator-scope-compat.js";
+import type { CronStoredJob } from "./types.js";
+
+function sameRequester(
+  previous: RestartRecoveryOperatorSource,
+  fresh: RestartRecoveryOperatorSource | undefined,
+) {
+  if (!fresh || previous.snapshot.profileId !== fresh.snapshot.profileId) {
+    return false;
+  }
+  if (previous.snapshot.profileId !== GATEWAY_OWNER_PROFILE_ID) {
+    return true;
+  }
+  const a = previous.snapshot.openclawIdPrincipal;
+  const b = fresh.snapshot.openclawIdPrincipal;
+  if (!a || !b) {
+    return a === b;
+  }
+  return (
+    a.kind === b.kind &&
+    sameScheduleLineage(a.authority, b.authority) &&
+    (a.kind !== "member" || (b.kind === "member" && a.accountId === b.accountId))
+  );
+}
+
+export function retainCronOperatorSource(params: {
+  job: CronStoredJob;
+  currentExecutionRevision: string;
+  executionChanged: boolean;
+  fresh?: RestartRecoveryOperatorSource;
+  ownerDeviceAction?: "control" | "replace";
+}): {
+  operatorSource?: RestartRecoveryOperatorSource;
+  retention: "fresh" | "narrowed" | "original";
+} {
+  const previous = params.job.operatorSource;
+  const fresh = params.fresh;
+  if (!previous) {
+    return { operatorSource: fresh, retention: "fresh" };
+  }
+  const replaceRemovedDevice = params.ownerDeviceAction === "replace";
+  if (replaceRemovedDevice) {
+    const original = previous.source.snapshot.openclawIdPrincipal;
+    const replacement = fresh?.snapshot.openclawIdPrincipal;
+    if (
+      !original?.authority ||
+      !replacement?.authority ||
+      original.kind !== replacement.kind ||
+      !sameScheduleLineage(original.authority, replacement.authority) ||
+      (original.kind === "member" &&
+        replacement.kind === "member" &&
+        original.accountId !== replacement.accountId) ||
+      fresh?.snapshot.sourceIngress !== "control-ui" ||
+      fresh.snapshot.participationCeiling ||
+      fresh.snapshot.profileId !== previous.source.snapshot.profileId ||
+      !isDeepStrictEqual(fresh.snapshot.grant, previous.source.snapshot.grant)
+    ) {
+      throw new AutomationEditError("device");
+    }
+  }
+  const controlOnly =
+    !params.job.openClawIdSuspension &&
+    !params.job.requiresOperatorSource &&
+    !params.executionChanged;
+  if (controlOnly && previous.executionRevision !== params.currentExecutionRevision) {
+    throw new AutomationEditError("changed");
+  }
+  const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
+  if (!controlOnly && !fresh) {
+    return { operatorSource: fresh, retention: "fresh" };
+  }
+  const compatibleRequester = !participantControl && sameRequester(previous.source, fresh);
+  const sameDevice = isSameOpenClawIdTunnelPrincipal(
+    previous.source.snapshot.openclawIdPrincipal,
+    fresh?.snapshot.openclawIdPrincipal,
+  );
+  if (compatibleRequester && !controlOnly && !replaceRemovedDevice) {
+    return { operatorSource: fresh, retention: "fresh" };
+  }
+  if (
+    fresh &&
+    compatibleRequester &&
+    (sameDevice || replaceRemovedDevice) &&
+    (previous.source.kind === "gateway" || replaceRemovedDevice)
+  ) {
+    const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
+    const {
+      modelPolicy: _freshModelPolicy,
+      automationAdmin: freshAutomationAdmin,
+      ...snapshot
+    } = fresh.snapshot;
+    const common = {
+      scopes,
+      ...(previous.source.snapshot.modelPolicy
+        ? { modelPolicy: previous.source.snapshot.modelPolicy }
+        : {}),
+    };
+    const narrowed: OperatorRunRecoverySnapshot =
+      snapshot.sourceIngress === "principal"
+        ? { ...snapshot, ...common, localOperator: false, controlUiAdmin: false }
+        : {
+            ...snapshot,
+            ...common,
+            localOperator: previous.source.snapshot.localOperator && fresh.snapshot.localOperator,
+            ...(freshAutomationAdmin !== undefined ||
+            previous.source.snapshot.automationAdmin !== undefined
+              ? {
+                  automationAdmin:
+                    hasAutomationAdminDelegation(previous.source.snapshot) &&
+                    hasAutomationAdminDelegation(fresh.snapshot) &&
+                    operatorScopeSatisfied("operator.admin", scopes),
+                }
+              : {}),
+            controlUiAdmin:
+              previous.source.snapshot.controlUiAdmin &&
+              fresh.snapshot.controlUiAdmin &&
+              operatorScopeSatisfied("operator.admin", scopes),
+          };
+    return {
+      retention: "narrowed",
+      operatorSource: freezeJsonSnapshot({ ...fresh, snapshot: narrowed }),
+    };
+  }
+  if (!controlOnly) {
+    throw new TypeError(
+      operatorRefusalText("automation-execution-source-required", "save this automation edit"),
+    );
+  }
+  return { operatorSource: previous.source, retention: "original" };
+}

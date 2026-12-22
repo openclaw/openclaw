@@ -2,11 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
-import { AutomationEditError, operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { isCronScriptClonerSource } from "../human-owner.js";
+import { retainCronOperatorSource } from "../operator-source-retention.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
 import {
@@ -234,25 +235,14 @@ export function reconcileCronOperatorSource(params: {
     return;
   }
   if (params.replacingDeclaration && previousJob && previous) {
-    const { executionChanged } = resolveCronExecutionChanges(previousJob, job);
-    const sameRequester = captured?.snapshot.profileId === previous.source.snapshot.profileId;
-    if (
-      !executionChanged &&
-      !previousJob.requiresOperatorSource &&
-      !previousJob.openClawIdSuspension
-    ) {
-      if (previous.executionRevision !== resolveCronOperatorExecutionRevision(previousJob)) {
-        throw new AutomationEditError("changed");
-      }
-      if (!sameRequester || previous.source.kind !== "gateway") {
-        captured = previous.source;
-        source = captured;
-      }
-    } else if (captured && !sameRequester) {
-      throw new TypeError(
-        operatorRefusalText("automation-execution-source-required", "save this automation edit"),
-      );
-    }
+    const retained = retainCronOperatorSource({
+      job: previousJob,
+      currentExecutionRevision: resolveCronOperatorExecutionRevision(previousJob),
+      executionChanged: resolveCronExecutionChanges(previousJob, job).executionChanged,
+      fresh: captured,
+    });
+    captured = retained.operatorSource;
+    source = captured ?? previous.source;
   }
   if (job.requiresOperatorSource && !isCronScriptClonerSource(job, source)) {
     if (
