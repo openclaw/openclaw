@@ -529,7 +529,7 @@ export function planCronJobMutation(
       const acceptingPendingOwner =
         previousJob?.ownerTransferPending === true && receivingOwnerCaptured;
       if (acceptingPendingOwner) {
-        if (previousJob.runtimeAuthority && !options.runtimeAuthority) {
+        if (previousJob?.runtimeAuthority && !options.runtimeAuthority) {
           throw new TypeError(
             "This automation needs its new owner's app authorization before it can transfer.",
           );

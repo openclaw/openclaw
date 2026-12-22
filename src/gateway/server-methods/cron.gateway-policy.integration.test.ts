@@ -2492,6 +2492,11 @@ it.each(["enable", "instructions"] as const)(
         context,
         config: context.getRuntimeConfig(),
       });
+      client.internal = {
+        ...client.internal,
+        authenticatedControlUi: true,
+        operatorAccessAuthority: null,
+      };
       const job: CronStoredJob = {
         ...createCronJob({ ...jobInput, ownerProfileId: profileId }),
         ownerTransferPending: true,
