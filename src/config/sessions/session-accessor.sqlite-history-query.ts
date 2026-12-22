@@ -101,6 +101,7 @@ function readVisibleHistoryRange(
   history: VisibleHistoryProjection,
   /** Page readers bound their rows; exact-read context decodes payloads whole. */
   standInAboveBytes?: number,
+  omitDisplayPositions = false,
 ): SessionTranscriptMessageEvent[] {
   const range = resolveVisibleHistoryRange(history, start, endExclusive);
   if (range.boundedEnd <= range.boundedStart) {
@@ -117,11 +118,10 @@ function readVisibleHistoryRange(
     range.boundaries.values(),
     standInAboveBytes,
   );
-  return positionTranscriptDisplayEvents(
-    projection,
-    history.displaySource,
-    Array.from(mergeVisibleHistoryEvents(range, messages, boundaryEvents)),
-  );
+  const events = Array.from(mergeVisibleHistoryEvents(range, messages, boundaryEvents));
+  return omitDisplayPositions
+    ? events
+    : positionTranscriptDisplayEvents(projection, history.displaySource, events);
 }
 
 function* mergeVisibleHistoryEvents(
@@ -458,6 +458,7 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
     maxBytes?: number;
     allowOversizedFirst?: boolean;
     recentAtHead?: TranscriptRecentReadLimits;
+    omitDisplayPositions?: boolean;
   } & TranscriptReadWindowOptions,
 ): SessionTranscriptMessageEventPage {
   let options = inputOptions;
@@ -521,6 +522,7 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
     endExclusive,
     history,
     resolveTranscriptStandInThresholdBytes(maxBytes),
+    options.omitDisplayPositions,
   );
   return {
     activeLeafEntryId: projection.state.leafEventId,

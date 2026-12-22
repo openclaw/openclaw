@@ -367,12 +367,15 @@ export function readLegacySessionTranscriptCatalogTitle(params: {
     sessionEntry: params.entry,
   };
   try {
+    // The synchronous SDK title needs only message text, not worker-owned display metadata.
     const snapshot = readSessionTranscriptHistoryEventPage(scope, {
+      omitDisplayPositions: true,
       offset: 0,
       maxMessages: 0,
       readOnly: true,
     });
     const page = readSessionTranscriptHistoryEventPage(scope, {
+      omitDisplayPositions: true,
       offset: Math.max(0, snapshot.totalMessages - 100),
       maxMessages: 100,
       maxBytes: MAX_CATALOG_READ_BYTES,
