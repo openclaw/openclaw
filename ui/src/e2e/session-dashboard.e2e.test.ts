@@ -246,7 +246,7 @@ suite.define(() => {
     if (!sandboxAddress || typeof sandboxAddress === "string") {
       throw new Error("sandbox host did not bind a TCP address");
     }
-    const context = await suite.browser.newContext();
+    const context = await suite.newBrowserContext({ permissions: ["local-network-access"] });
     try {
       const page = await context.newPage();
       const escapeRequests: string[] = [];
@@ -255,7 +255,11 @@ suite.define(() => {
           escapeRequests.push(request.url());
         }
       });
-      await page.goto(suite.server.baseUrl);
+      const parentUrl = new URL("widget-document-probe", suite.server.baseUrl).href;
+      await page.route(parentUrl, (route) =>
+        route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
+      );
+      await page.goto(parentUrl);
       await page.evaluate((sandboxUrl) => {
         Reflect.set(globalThis, "widgetProbes", []);
         addEventListener("message", (event) => {
@@ -311,7 +315,7 @@ suite.define(() => {
       expect(widgetFrame!.url()).not.toContain("attacker.invalid");
       expect(escapeRequests).toEqual([]);
     } finally {
-      await context.close();
+      await suite.closeBrowserContext(context);
       await new Promise<void>((resolve, reject) => {
         sandboxHost.close((error) => (error ? reject(error) : resolve()));
       });
