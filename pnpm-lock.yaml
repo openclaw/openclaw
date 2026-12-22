@@ -535,8 +535,8 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@vitest/browser@5.1.2)(vitest@5.1.2)
       acpx:
-        specifier: 0.26.0
-        version: 0.26.0
+        specifier: 0.27.2
+        version: 0.27.2(@modelcontextprotocol/server@2.4.0)
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -723,8 +723,8 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
       acpx:
-        specifier: 0.26.0
-        version: 0.26.0
+        specifier: 0.27.2
+        version: 0.27.2(@modelcontextprotocol/server@2.4.0)
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
@@ -3456,11 +3456,6 @@ packages:
     resolution: {integrity: sha512-VdTYaOGXqLh/aVuAKIgFG7BIzbeq537FHGo28kgBhybDbeOdFVFTtc43k/tCpScFhZyqPQWHuWf8w/QQd0qtXQ==}
     hasBin: true
 
-  '@agentclientprotocol/sdk@1.9.0':
-    resolution: {integrity: sha512-saCOTPYBK1iqWqJFAYHXbg3+zCoFXyZZFoqQAwdTWkbrZZPpAETr80QOnYr2l+dzPwL0jpNhn3eDY8MoEIDbUA==}
-    peerDependencies:
-      zod: ^3.25.0 || ^4.0.0
-
   '@agentclientprotocol/sdk@2.0.2':
     resolution: {integrity: sha512-jLywRB42hZMRMc4aUgt0uRjkY9FQnMdybv4XgLl+ddi75QuJn8Vbl0+CHcVHJDC0+WDfi1KQXRWtHaR5vp6gHw==}
     peerDependencies:
@@ -3468,6 +3463,15 @@ packages:
 
   '@agentclientprotocol/sdk@2.1.0':
     resolution: {integrity: sha512-IuKjJmHLPzbmbg26eK9Jopd8AVxgLuu8fX114YzYAU6tLYclCo2DUzLL4vbCpYGr9mzvs2T0kigE3ZCueL06tg==}
+    peerDependencies:
+      '@modelcontextprotocol/server': ^2.4.0
+      zod: ^3.25.76 || ^4.0.0
+    peerDependenciesMeta:
+      '@modelcontextprotocol/server':
+        optional: true
+
+  '@agentclientprotocol/sdk@2.15.0':
+    resolution: {integrity: sha512-mB6TH8bRutv8sIO6/nfUzPbTGU+8wYgrK/YCl77CZppBw+LJngYIWVqho5W5ZdkUc7gApjw973HrRIAwfu6Cbg==}
     peerDependencies:
       '@modelcontextprotocol/server': ^2.4.0
       zod: ^3.25.76 || ^4.0.0
@@ -7320,8 +7324,8 @@ packages:
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  acpx@0.26.0:
-    resolution: {integrity: sha512-fLZBX0OFlHiDYPrzLV41OMyr266hFyTNWzdfp2iBd+QqLSgsBLhI68KKR3fRDZQXGgGVIDipRINa4EQ4M2yJgA==}
+  acpx@0.27.2:
+    resolution: {integrity: sha512-30Bh9rdTZXVSjFuS9KvKpxM6PNu/f46Bbd8fZNRoFQmA2dqUxugnR7nxYhUhgaQnY2lp82QjxaQMe3Y25Kwmtg==}
     engines: {node: '>=22.13.0'}
     hasBin: true
 
@@ -11228,15 +11232,17 @@ snapshots:
       vscode-jsonrpc: 9.0.3
       zod: 4.6.7
 
-  '@agentclientprotocol/sdk@1.9.0(zod@4.6.7)':
-    dependencies:
-      zod: 4.6.7
-
   '@agentclientprotocol/sdk@2.0.2(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 
   '@agentclientprotocol/sdk@2.1.0(@modelcontextprotocol/server@2.4.0)(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
+    optionalDependencies:
+      '@modelcontextprotocol/server': 2.4.0
+
+  '@agentclientprotocol/sdk@2.15.0(@modelcontextprotocol/server@2.4.0)(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
     optionalDependencies:
@@ -15275,15 +15281,16 @@ snapshots:
 
   acorn@8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a): {}
 
-  acpx@0.26.0:
+  acpx@0.27.2(@modelcontextprotocol/server@2.4.0):
     dependencies:
-      '@agentclientprotocol/sdk': 1.9.0(zod@4.6.7)
+      '@agentclientprotocol/sdk': 2.15.0(@modelcontextprotocol/server@2.4.0)(zod@4.6.7)
       '@openclaw/fs-safe': 0.29.0
       commander: 15.1.0
       skillflag: 0.2.1
       tsx: 4.23.15
       zod: 4.6.7
     transitivePeerDependencies:
+      - '@modelcontextprotocol/server'
       - bare-abort-controller
       - bare-buffer
       - react-native-b4a

@@ -1022,6 +1022,11 @@ export function createAgentEventHandler({
             canMoveToBackground: canMoveChatRunToBackground(source),
           },
         }),
+      ...(evt.stream === "compaction" &&
+        evt.data.phase === "context_bounded" &&
+        runContext?.webchatCompactionNotices && {
+          data: { ...eventForClients.data, webchatNotice: true },
+        }),
       ...(!isControlUiVisible && {
         sessionId: eventForClients.sessionId ?? runContext?.sessionId,
       }),

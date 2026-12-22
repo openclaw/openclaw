@@ -219,15 +219,22 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         if (result.status === "timeout" && result.endedAt === undefined) {
           continue;
         }
+        const report = statusFromText(result.terminalReply?.text ?? "");
+        if (result.status === "ok" && report?.state === "failed" && report.summary) {
+          throw new MemoryImportError(report.summary);
+        }
         if (
           result.status !== "ok" ||
-          statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
+          (report?.state !== "done" && report?.state !== "needs-attention")
         ) {
           throw incomplete();
         }
         break;
       }
     } catch (error) {
+      if (error instanceof MemoryImportError) {
+        throw error;
+      }
       throw error instanceof MissingScribeTools ? failure(id, "importTools") : incomplete();
     }
   }
