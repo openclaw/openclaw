@@ -130,11 +130,6 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         agentId: "main",
         signal: new AbortController().signal,
         turnSource: options.turnSource,
-        transcript: () => ({
-          entries: [{ kind: "user", origin: "operator", text: "Print the worker marker." }],
-          omittedEntries: 0,
-          truncated: false,
-        }),
       }),
     });
     const client = {

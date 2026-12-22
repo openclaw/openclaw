@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals.js";
-import type { ExecAutoReviewer, ExecAutoReviewTranscript } from "../infra/exec-auto-review.js";
+import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import type { SafeBinProfileFixture } from "../infra/exec-safe-bin-policy.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
@@ -40,8 +40,6 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   preparedSubagentExecution?: boolean;
   autoReviewer?: ExecAutoReviewer;
   createApprovalTransport?: (toolCallId: string, signal?: AbortSignal) => ExecApprovalTransport;
-  /** Reads current attempt context only when a command needs review. */
-  reviewTranscript?: () => ExecAutoReviewTranscript | undefined;
   agentId?: string;
   /** Credential owner when execution borrows another agent's tool policy. */
   executionAgentId?: string;

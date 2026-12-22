@@ -63,11 +63,6 @@ import {
 } from "./bash-tools.exec-approval-request.js";
 import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
 import {
-  recordAutoReviewDenial,
-  clearAutoReviewDenials,
-  MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS,
-} from "./bash-tools.exec-gateway-review-denials.js";
-import {
   buildGatewayExecApprovalFollowupSummary,
   buildGatewayExecAllowlistDeniedMessage,
   publishGatewayGuardianReview,
@@ -671,9 +666,6 @@ export async function processGatewayAllowlist(
         publishGatewayGuardianReview(params, "aborted");
         throw error;
       }
-      const denialEscalated =
-        decision.decision === "deny" &&
-        recordAutoReviewDenial(params.sessionKey) >= MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS;
       publishGatewayGuardianReview(
         params,
         decision.decision === "allow-once" ? "approved" : "denied",
@@ -684,9 +676,6 @@ export async function processGatewayAllowlist(
           // Custom reviewers still have to satisfy the runtime risk contract.
           if (decision.risk !== "low" && decision.risk !== "medium") {
             break;
-          }
-          if (params.sessionKey) {
-            clearAutoReviewDenials(params.sessionKey);
           }
           const deniedResult = await revalidateGatewayExecApprovalBinding({
             binding: approvalMutableFileBinding,
@@ -717,12 +706,6 @@ export async function processGatewayAllowlist(
           };
         }
         case "deny": {
-          if (denialEscalated) {
-            params.warnings.push(
-              "Exec auto-review denied 3 consecutive commands for this session; escalating to human approval",
-            );
-            break;
-          }
           emitApprovalEvent({
             action: "exec.approval.denied",
             outcome: "denied",
@@ -910,9 +893,6 @@ export async function processGatewayAllowlist(
       }
 
       const { decision, state: resolvedDecision } = approvalOutcome;
-      if (decision !== null && params.sessionKey) {
-        clearAutoReviewDenials(params.sessionKey);
-      }
       const { approvedByAsk } = resolvedDecision;
       let { deniedReason } = resolvedDecision;
 

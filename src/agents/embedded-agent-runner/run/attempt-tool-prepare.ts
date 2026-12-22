@@ -83,7 +83,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   skillsSnapshot: EmbeddedRunAttemptParams["skillsSnapshot"];
   codeModeSkills: readonly CodeModeSkill[];
   installedSkills?: OpenClawCodingToolsOptions["installedSkills"];
-  reviewTranscript?: NonNullable<OpenClawCodingToolsOptions["exec"]>["reviewTranscript"];
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
 }) {
   const { attempt } = params;
@@ -354,7 +353,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             : {}),
           config: attempt.config,
           elevated: attempt.bashElevated,
-          reviewTranscript: params.reviewTranscript,
         },
         sandbox: params.setup.sandbox,
         stagedMediaPaths: resolveStagedInputMediaPaths(attempt.media),

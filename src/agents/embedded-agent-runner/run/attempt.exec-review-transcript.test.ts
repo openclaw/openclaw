@@ -1,6 +1,4 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import type { ExecAutoReviewTranscript } from "../../../infra/exec-auto-review.js";
 import type { createOpenClawCodingTools } from "../../agent-tools.js";
 import {
   makeAgentAssistantMessage,
@@ -12,10 +10,8 @@ const user = (content: string, timestamp = 1) => makeAgentUserMessage({ content,
 
 const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:exec-review-transcript");
 
-it("reads live messages and releases the review transcript after prompt failure", async () => {
-  let reviewTranscript: (() => ExecAutoReviewTranscript | undefined) | undefined;
+it("keeps the conversation out of exec review and disposes after prompt failure", async () => {
   const atDispose = vi.fn();
-  const seen: ExecAutoReviewTranscript[] = [];
   await runAttempt({
     sessionMessages: [],
     attemptOverrides: {
@@ -26,9 +22,7 @@ it("reads live messages and releases the review transcript after prompt failure"
       const options = hoisted.createOpenClawCodingToolsMock.mock.calls.at(-1)?.[0] as
         | Parameters<typeof createOpenClawCodingTools>[0]
         | undefined;
-      reviewTranscript = options?.exec?.reviewTranscript;
-      expect(reviewTranscript).toBeTypeOf("function");
-      expect(reviewTranscript?.()).toBeUndefined();
+      expect(options?.exec).not.toHaveProperty("reviewTranscript");
       const session = createDefaultEmbeddedSession({
         prompt: async (activeSession) => {
           const originalUser = {
@@ -46,32 +40,21 @@ it("reads live messages and releases the review transcript after prompt failure"
               content: [{ type: "text", text: "tenant-private-marker" }],
             }),
           ];
-          seen.push(expectDefined(reviewTranscript?.(), "first live transcript"));
           activeSession.messages.push({
             ...user("Keep the existing output directory.", 2),
             provenance: { kind: "inter_session" },
           });
-          seen.push(expectDefined(reviewTranscript?.(), "updated live transcript"));
           throw new Error("synthetic prompt failure");
         },
       });
       const dispose = session.dispose;
       session.dispose = () => {
-        atDispose(reviewTranscript?.());
+        atDispose();
         dispose();
       };
       return session;
     },
   });
 
-  expect(seen[0]?.entries).toEqual([
-    { kind: "user", origin: "operator", text: "Build the project." },
-    { kind: "assistant", text: "tenant-private-marker" },
-  ]);
-  expect(seen[1]?.entries).toEqual([
-    ...seen[0]!.entries,
-    { kind: "user", origin: "inter_session", text: "Keep the existing output directory." },
-  ]);
-  expect(atDispose).toHaveBeenCalledExactlyOnceWith(undefined);
-  expect(reviewTranscript?.()).toBeUndefined();
+  expect(atDispose).toHaveBeenCalledOnce();
 });

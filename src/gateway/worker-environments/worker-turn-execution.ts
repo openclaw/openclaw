@@ -424,7 +424,7 @@ export async function executeWorkerTurn(
         signal,
       });
       const assertInputAdmitted = bindWorkerTurnCapabilities(params.placements, params.turnClaim, {
-        execApproval: prepareWorkerExecApproval({ exec, turn, manager, signal, placement }),
+        execApproval: prepareWorkerExecApproval({ exec, turn, signal, placement }),
         toolSurface: toolRuntime,
         prepareReplyMedia,
         inference: inference ? (...args) => runPrepared(() => inference(...args)) : undefined,
