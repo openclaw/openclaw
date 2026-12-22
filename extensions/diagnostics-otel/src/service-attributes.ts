@@ -31,6 +31,7 @@ const DROPPED_OTEL_ATTRIBUTE_KEYS = new Set([
   "openclaw.traceId",
   "openclaw.trace_id",
 ]);
+const OTEL_LOG_IDENTITY_KEY_RE = /(?:sender[_.:-]?id|session[_.:-]?key)$/iu;
 const MAX_OTEL_LOG_ATTRIBUTE_COUNT = 64;
 const MAX_OTEL_LOG_ATTRIBUTE_VALUE_CHARS = 4 * 1024;
 const OTEL_LOG_RAW_ATTRIBUTE_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/u;
@@ -49,10 +50,16 @@ export function assignOptionalNumberAttrs(
   }
 }
 
-export function redactOtelAttributes(attributes: Record<string, string | number | boolean>) {
+export function redactOtelAttributes(
+  attributes: Record<string, string | number | boolean>,
+  omitLogIdentities = false,
+) {
   const redactedAttributes: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(attributes)) {
-    if (DROPPED_OTEL_ATTRIBUTE_KEYS.has(key)) {
+    if (
+      DROPPED_OTEL_ATTRIBUTE_KEYS.has(key) ||
+      (omitLogIdentities && OTEL_LOG_IDENTITY_KEY_RE.test(key))
+    ) {
       continue;
     }
     redactedAttributes[key] = typeof value === "string" ? redactSensitiveText(value) : value;
