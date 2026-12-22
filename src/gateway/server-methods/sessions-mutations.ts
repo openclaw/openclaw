@@ -273,7 +273,6 @@ function createSessionPatchHandler(
       diagnostics?.scope("response");
       const { targetAgentId: agentId, canonicalKey: sessionKey } = prepared;
       const catalog = await executed.catalogs.available(agentId);
-      const operatorPolicy = (await preparingOperator)?.authority.modelPolicy;
       const [acpMeta] = await readAcpSessionMetaForEntries({
         cfg: executed.cfg,
         entries: [{ agentId, sessionKey, entry: outcome.entry }],
@@ -282,7 +281,7 @@ function createSessionPatchHandler(
       archive.caller?.assertCurrent();
       const result = projectSessionPatchResult({
         ...prepared,
-        operatorPolicy,
+        operatorPolicy: executed.operatorPolicy,
         cfg: executed.cfg,
         preparedAcpMeta: acpMeta ?? null,
         entry: {

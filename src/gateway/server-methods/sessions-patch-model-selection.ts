@@ -117,6 +117,7 @@ export function persistSessionPatchModelSelection(params: {
 }
 
 export function refreshSessionPatchQueuedSelection(params: {
+  operatorPolicy?: AdmittedRunOperatorAuthority["modelPolicy"];
   cfg: OpenClawConfig;
   entry: SessionEntry;
   directClient?: boolean;
@@ -130,9 +131,9 @@ export function refreshSessionPatchQueuedSelection(params: {
   if (!thinkingChanged && params.patch.cyberAccessProgram === undefined) {
     return;
   }
-  const { cfg, entry, target, agentId } = params;
+  const { cfg, entry, target, agentId, operatorPolicy } = params;
   const { sessionKey } = target;
-  const model = resolvePatchedSessionModelRef(cfg, entry, agentId, sessionKey);
+  const model = resolvePatchedSessionModelRef(cfg, entry, agentId, sessionKey, operatorPolicy);
   if (!model) {
     return;
   }
