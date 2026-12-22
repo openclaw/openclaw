@@ -7,12 +7,25 @@ import { forwardToReleaseLauncher } from "../../release-launcher-forward.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 
-const metadata = vi.hoisted(() => ({ unsafePath: "", foreignOwner: false, writable: false }));
+const metadata = vi.hoisted(() => ({
+  entryPath: "",
+  blocked: false,
+  unsafePath: "",
+  foreignOwner: false,
+  writable: false,
+}));
 vi.mock("node:fs", async (original) => {
   const native = await original<typeof NodeFs>();
   return {
     ...native,
     lstatSync: (entry: NodeFs.PathLike) => {
+      if (entry === metadata.entryPath) {
+        throw Object.assign(new Error("unknown error"), {
+          code: metadata.blocked ? "UNKNOWN" : "ENOENT",
+          errno: metadata.blocked ? -4094 : -4058,
+          path: entry,
+        });
+      }
       const stat = native.lstatSync(entry);
       stat.uid = metadata.foreignOwner && entry === metadata.unsafePath ? 2001 : 0;
       stat.mode &= ~0o022;
@@ -71,3 +84,48 @@ it.skipIf(process.platform === "win32").each([
     process.argv.splice(0, process.argv.length, ...argv);
   }
 });
+
+it.each([true, false])(
+  "explains a Windows release link only when access fails (blocked: %s)",
+  async (blocked) => {
+    const root = dirs.make("windows-release-link-");
+    const launcher = path.join(root, "openclaw-launcher.mjs");
+    const slot = path.join(root, "openclaw");
+    const release = path.join(root, "release");
+    await fs.mkdir(release);
+    await fs.symlink(release, slot, "junction");
+    const entry = path.join(slot, "dist", "entry.js");
+    const url = pathToFileURL(entry).href + "?release-launcher";
+    await fs.writeFile(path.join(root, ".openclaw-launcher"), launcher);
+    await fs.writeFile(
+      launcher,
+      `throw Object.assign(new Error("missing entry"), {code: "ERR_MODULE_NOT_FOUND", url: ${JSON.stringify(url)}});`,
+    );
+    const local = Object.create(process, {
+      platform: { value: "win32" },
+      argv: { value: [...process.argv] },
+      exitCode: { value: 0, writable: true },
+      geteuid: { value: undefined },
+    });
+    vi.stubGlobal("process", local);
+    vi.stubEnv("OPENCLAW_RELEASE_LAUNCHER_FORWARDED", undefined);
+    const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+    metadata.entryPath = entry;
+    metadata.blocked = blocked;
+    try {
+      const result = forwardToReleaseLauncher(pathToFileURL(root + path.sep));
+      if (!blocked) {
+        await expect(result).rejects.toThrow("missing entry");
+        expect(warning).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(result).resolves.toBe(true);
+      expect(local.exitCode).toBe(1);
+      expect(warning).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("PowerShell"));
+    } finally {
+      metadata.entryPath = "";
+      metadata.blocked = false;
+      vi.unstubAllGlobals();
+    }
+  },
+);
