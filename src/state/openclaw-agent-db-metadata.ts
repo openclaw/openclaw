@@ -2,12 +2,12 @@ import { normalizeNullableString } from "@openclaw/normalization-core/string-coe
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { isValidSchemaMinReader } from "../infra/database-engine/schema-floor.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
-import { coerceRequiredSqliteNumber } from "../infra/sqlite-number.js";
 import {
   getSqliteDatabaseAdmission,
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
+import { readFiniteSqliteNumber } from "../infra/sqlite-number.js";
 import { schemaAdmission } from "../infra/sqlite-schema-admission.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
@@ -66,13 +66,6 @@ export function publishAgentSchemaMetadata(
   }
 }
 
-// Restore/port open the export image with readBigInts, so INTEGER columns arrive as bigint.
-// Only bigint is coerced; other shapes are left intact so the existing validation still rejects
-// malformed values. Out-of-safe-range bigints become imprecise numbers and fail isValidSchemaMinReader.
-function normalizePersistedInteger(value: unknown): unknown {
-  return typeof value === "bigint" ? coerceRequiredSqliteNumber(value) : value;
-}
-
 export function readExistingAgentSchemaMeta(db: EngineConnection): ExistingAgentSchemaMeta | null {
   const schema = getAdmittedSqliteSchemaFacts(db);
   const historical =
@@ -111,14 +104,15 @@ export function readExistingAgentSchemaMeta(db: EngineConnection): ExistingAgent
   if (!row) {
     return null;
   }
-  const schemaVersionRaw = normalizePersistedInteger(row.schema_version);
-  const schemaVersion = typeof schemaVersionRaw === "number" ? schemaVersionRaw : null;
+  const schemaVersion = readFiniteSqliteNumber(row.schema_version) ?? null;
   const physical = isPostgresSqlConnection(db) ? getPostgresPhysicalFacts(db) : undefined;
   const minReader = isPostgresSqlConnection(db)
     ? physical && physical.minReader !== physical.version
       ? physical.minReader
       : undefined
-    : normalizePersistedInteger(row.min_reader);
+    : typeof row.min_reader === "bigint"
+      ? Number(row.min_reader)
+      : row.min_reader;
   if (
     minReader != null &&
     (typeof minReader !== "number" ||
