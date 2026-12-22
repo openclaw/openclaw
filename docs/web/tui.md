@@ -126,6 +126,7 @@ Press Esc to return to the composer. The question stays pending; `/question` reo
 | Ctrl+T                            | Show or hide thinking                                                                                               |
 
 To attach a local PNG, JPEG, WebP, or GIF, drag it into the terminal, paste its path, or use `/attach <path>`.
+If you press Enter while an image is loading, press Esc to cancel the paste and restore your unsent text.
 
 ## Slash commands
 
