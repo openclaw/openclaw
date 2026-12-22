@@ -206,6 +206,39 @@ it.each([1, 64])("checks membership readiness without enumerating %i stores", as
   check(false);
 });
 
+it("keeps pending work balanced across aliases, full rereads and detached stores", async () => {
+  const alias = { ...target, storePath: "/alias/sessions.json" };
+  const sibling = { agentId: "other", identity: "1:3", storePath: "/other/store.json" };
+  readFacts.mockResolvedValue({ kind: "session-membership-facts", facts: [] });
+  using projection = membershipProjection([target, alias, sibling]);
+  await projection.prepare();
+  expect(readFacts).toHaveBeenCalledTimes(2);
+  expect(projection.needsPreparation).toBe(false);
+
+  for (const key of [sessionKey, "agent:main:sibling"]) {
+    projection.invalidate({ sessionKey: key, storePath: alias.storePath, factsInvalidated: true });
+  }
+  projection.invalidate({ sessionKey, storePath: target.filename, facts: { kind: "removed" } });
+  expect(projection.needsPreparation).toBe(true);
+  const reread = { all: true, scope: { storePath: target.filename } } as const;
+  projection.invalidate(reread);
+  const preparing = projection.prepare();
+  projection.invalidate(reread);
+  await preparing;
+  expect(projection.needsPreparation).toBe(true);
+  expect(projection.needsPreparationIn([alias.storePath])).toBe(true);
+
+  projection.invalidate({ sessionKey, storePath: sibling.storePath, factsInvalidated: true });
+  projection.updateTargets([sibling]);
+  expect(projection.needsPreparation).toBe(true);
+  projection.invalidate({ sessionKey, storePath: sibling.storePath, facts: { kind: "removed" } });
+  expect(projection.needsPreparation).toBe(false);
+  projection.updateTargets([alias, target, sibling]);
+  await projection.prepare();
+  expect(readFacts).toHaveBeenCalledTimes(4);
+  expect(projection.needsPreparation).toBe(false);
+});
+
 it.each(["member revocation", "owner reassignment"] as const)(
   "coalesces viewer preparation without replaying stale membership after %s",
   async (change) => {

@@ -14,6 +14,7 @@ import { normalizeWebSocketProtocol } from "../gateway/websocket-protocol.js";
 import { normalizeEnv } from "../infra/env.js";
 import {
   withGatewayServiceInstallation,
+  type GatewayServiceInstallation,
   type GatewayServiceInstallationContext,
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
@@ -27,6 +28,7 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
+  hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
   rewriteUpdateFlagArgv,
@@ -812,10 +814,28 @@ async function runCliWithPreparedOutputMode(
   }
   if (!offlineSetup) {
     if (!isHelpOrVersionInvocation) {
-      const service = await import("./run-main-service-installation.js");
-      options.serviceInstallation.installation = await service.inspectCliGatewayServiceInstallation(
-        process.env,
-      );
+      const deferServiceInspection =
+        normalizedInvocation.primary === "tui" && !hasFlag(normalizedArgv, "--local");
+      if (deferServiceInspection) {
+        let pendingInspection: Promise<GatewayServiceInstallation | undefined> | undefined;
+        options.serviceInstallation.ensureReady = () => {
+          pendingInspection ??= import("./run-main-service-installation.js")
+            .then((service) => service.inspectCliGatewayServiceInstallation(process.env))
+            .then((installation) => {
+              options.serviceInstallation.installation = installation;
+              return installation;
+            })
+            .catch((error: unknown) => {
+              pendingInspection = undefined;
+              throw error;
+            });
+          return pendingInspection;
+        };
+      } else {
+        const service = await import("./run-main-service-installation.js");
+        options.serviceInstallation.installation =
+          await service.inspectCliGatewayServiceInstallation(process.env);
+      }
     }
     const db = await import("./database-engine-selection.js");
     if (

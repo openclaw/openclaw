@@ -301,7 +301,7 @@ Google AI Ultra plan models share one monthly token allowance; switching plan mo
 
 When a profile fails due to auth or rate-limit errors, OpenClaw moves to the next profile. Auth failures put the profile in cooldown. A timeout that looks like rate limiting counts as a rate limit.
 
-A rate-limited profile enters cooldown only when the provider says how long to wait, and the cooldown lasts exactly that long. Timing comes from `retry-after-ms`, `Retry-After` (seconds or an HTTP date), retry text such as OpenAI's `Please try again in 6s` or Gemini's `Please retry in 32s`, or Google `RetryInfo.retryDelay`. Without a retry instruction, the reset time of an exhausted bucket applies: OpenAI `x-ratelimit-reset-*` or Anthropic `anthropic-ratelimit-*-reset`. Without any provider timing, the profile stays available for the next turn; the current turn still rotates. A later provider deadline extends a cooldown; repeated rate limits never lengthen it otherwise. Provider usage-window resets, such as Codex subscription limits, are separate blocks.
+Rate-limit cooldowns follow provider timing: `retry-after-ms`, `Retry-After` (seconds or an HTTP date), OpenAI or Gemini retry text, Google `RetryInfo.retryDelay`, or Claude Code resets such as `resets Dec 6 at 4am (Europe/Amsterdam)` (local time if no zone is given). Without a retry instruction, the reset time of an exhausted bucket applies: OpenAI `x-ratelimit-reset-*` or Anthropic `anthropic-ratelimit-*-reset`. Without any provider timing, the profile stays available for the next turn; the current turn still rotates. A later provider deadline extends a cooldown; repeated rate limits never lengthen it otherwise. Provider usage-window resets, such as Codex subscription limits, are separate blocks.
 
 Model-scoped cooldowns still allow other models on the same profile. After a rate limit, an automatic fallback returns to an earlier profile in an explicit `auth.order` as soon as it is usable; a successful request clears its rate-limit record.
 
@@ -455,6 +455,15 @@ Gateway transcript-validation failures are local format errors. They do not cool
 A message saying only that a model is "not available" does not mean it was retired. Configuration guidance appears only for a missing-model response or an explicit account/model restriction.
 
 A chat reply can use the agent's configured fallbacks even when you pick a different API model, such as `/model ollama/qwen3.5:27b`. The agent's primary is tried as a backup only if it is in the fallback list. One-off CLI model overrides stay strict.
+
+An explicit non-CLI model chosen when launching a hidden native subagent keeps
+its configured child backups on launch and later turns. Child fallback settings
+win over default child settings, then agent settings, then the default model
+chain. An explicit list, including `[]`, is exhaustive. Existing saved user pins
+without launch provenance stay strict on host-generated turns when they differ
+from the agent's effective configured primary. Pins equal to that primary retain
+its configured fallback policy. Direct human chat replies retain the chat policy
+above.
 
 ### Candidate chain rules
 

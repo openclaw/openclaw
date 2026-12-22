@@ -6,6 +6,7 @@ import {
 import { prepareCanonicalSessionReaderContinuation } from "../config/sessions/session-canonical-key.js";
 import type {
   SessionMembershipFact,
+  SessionMembershipSeed,
   SessionParticipantProjection,
 } from "../config/sessions/session-membership-facts.types.js";
 import { withPreparedSessionParticipants } from "../config/sessions/session-participant-prepared-read.js";
@@ -32,6 +33,7 @@ type Store = {
   all: boolean;
   dirty: Set<string>;
   facts: Map<string, SessionMembershipFact>;
+  seed?: SessionMembershipSeed;
   publishedSource?: SessionEntryPublicationSource;
 };
 const noMembership: readonly string[] = Object.freeze([]);
@@ -70,6 +72,8 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   let aliases = new Map<string, Store>();
   let disposed = false;
   let pending: Promise<void> | undefined;
+  let pendingRevision = 0;
+  let pendingStoreCount = 0;
   let groups: ReadonlyMap<string, readonly GroupTarget[]> | undefined;
   const listeners = new Set<(sessionKey?: string) => void>();
   const publishMembership = (sessionKey?: string) => notifyListeners(listeners, sessionKey);
@@ -86,22 +90,45 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       (previous.length !== next.length || previous.some((id, index) => id !== next[index]))
     );
   };
-  let pendingStores = new Set<Store>();
-  const needsPreparation = () => !disposed && pendingStores.size > 0;
-  function trackPending(store: Store, collection = pendingStores) {
-    if (store.all || store.dirty.size > 0) {
-      collection.add(store);
+  const storeNeedsPreparation = (store: Store) => store.all || store.dirty.size > 0;
+  const needsPreparation = () => !disposed && pendingStoreCount > 0;
+  function setAllPending(store: Store, all: boolean) {
+    if (store.all === all) {
+      return;
+    }
+    if (store.dirty.size === 0) {
+      pendingStoreCount += all ? 1 : -1;
+    }
+    store.all = all;
+    pendingRevision++;
+  }
+  function setKeyPending(store: Store, key: string, isPending: boolean) {
+    if (isPending === store.dirty.has(key)) {
+      return;
+    }
+    const wasPending = storeNeedsPreparation(store);
+    if (isPending) {
+      store.dirty.add(key);
     } else {
-      collection.delete(store);
+      store.dirty.delete(key);
+    }
+    if (!store.all) {
+      if (wasPending !== storeNeedsPreparation(store)) {
+        pendingStoreCount += isPending ? 1 : -1;
+      }
+      pendingRevision++;
     }
   }
-  function updateTargets(targets: readonly SessionMembershipProjectionTarget[]) {
+  function updateTargets(
+    targets: readonly SessionMembershipProjectionTarget[],
+    seeds?: ReadonlyMap<string, SessionMembershipSeed>,
+  ) {
     if (disposed) {
       return;
     }
     const next = new Map<string | symbol, Store>();
     const nextAliases = new Map<string, Store>();
-    const nextPending = new Set<Store>();
+    let nextPendingStoreCount = 0;
     for (const target of targets) {
       if (typeof target.identity !== "string") {
         continue;
@@ -118,7 +145,9 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         };
         store.target = { ...target };
         next.set(target.identity, store);
-        trackPending(store, nextPending);
+        if (storeNeedsPreparation(store)) {
+          nextPendingStoreCount++;
+        }
       } else if (
         target.discoveryAgentId != null &&
         (store.target.discoveryAgentId == null ||
@@ -131,14 +160,18 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           discoveryOrder: target.discoveryOrder,
         };
       }
+      if (store.initial) {
+        store.seed ??= seeds?.get(target.storePath);
+      }
       nextAliases.set(target.storePath, store);
       if (target.filename) {
         nextAliases.set(target.filename, store);
       }
     }
     stores = next;
+    pendingStoreCount = nextPendingStoreCount;
     aliases = nextAliases;
-    pendingStores = nextPending;
+    pendingRevision++;
     groups = undefined;
   }
   function matching(change: { agentId?: string; storePath?: string }) {
@@ -165,8 +198,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         }
       }
       for (const store of matching(typeof change.scope === "string" ? {} : change.scope)) {
-        store.all = true;
-        trackPending(store);
+        setAllPending(store, true);
         if (change.factsInvalidated) {
           store.facts.clear();
           store.read = undefined;
@@ -208,14 +240,12 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               structuredClone(prepared.projection.membership),
             ) || membershipChanged;
           store.publishedSource = source;
-          store.dirty.delete(change.sessionKey);
-          trackPending(store);
+          setKeyPending(store, change.sessionKey, false);
           continue;
         }
         if (change.factsInvalidated) {
           membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
-          store.dirty.add(change.sessionKey);
-          trackPending(store);
+          setKeyPending(store, change.sessionKey, true);
           continue;
         }
         if (
@@ -228,8 +258,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         }
         if (facts.kind === "removed") {
           membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
-          store.dirty.delete(change.sessionKey);
-          trackPending(store);
+          setKeyPending(store, change.sessionKey, false);
           continue;
         }
         const previous = store.facts.get(change.sessionKey);
@@ -246,8 +275,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           (facts.kind === "participants" && !facts.projection && facts.projectionChanged !== false)
         ) {
           membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
-          store.dirty.add(change.sessionKey);
-          trackPending(store);
+          setKeyPending(store, change.sessionKey, true);
           continue;
         }
         let category = previous[1];
@@ -304,11 +332,13 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   }
   async function refresh() {
     if (needsPreparation()) {
-      const selected = [...stores.values()].filter((store) => pendingStores.has(store));
+      const selected = [...stores.values()].filter(storeNeedsPreparation);
       const requests = selected.map((store) => {
         const read: NonNullable<Store["read"]> = { changes: [], rerun: false };
         store.read = read;
-        return { store, read, keys: store.all ? undefined : [...store.dirty] };
+        const seed = store.seed;
+        store.seed = undefined;
+        return { store, read, keys: store.all ? undefined : [...store.dirty], seed };
       });
       const nativeReaders = retainOpenClawAgentDatabaseReadCandidates(
         selected.flatMap(({ target }) => [
@@ -335,7 +365,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           })),
           async (owners) => {
             for (const [index, request] of requests.entries()) {
-              const { store, read, keys } = request;
+              const { store, read, keys, seed } = request;
               const continuation = continuations.find(
                 ({ receipt }) =>
                   receipt.identity === store.target.identity &&
@@ -346,6 +376,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
                 sessionKeys: keys,
                 env,
                 continuation: continuation?.receipt,
+                ...(seed ? { seed } : {}),
               });
               await continuation?.prepareCurrent();
               continuation?.assertCurrent();
@@ -366,15 +397,14 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               } else {
                 for (const key of keys) {
                   store.facts.delete(key);
-                  store.dirty.delete(key);
+                  setKeyPending(store, key, false);
                 }
               }
               for (const fact of result.facts) {
                 store.facts.set(fact[0], freezeFact(fact));
               }
               store.initial = false;
-              store.all = read.rerun;
-              trackPending(store);
+              setAllPending(store, read.rerun);
               groups = undefined;
               if (keys === undefined) {
                 publishMembership();
@@ -437,6 +467,13 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         : undefined;
     },
     ready,
+    get pendingRevision() {
+      return pendingRevision;
+    },
+    pendingKeys(storePath: string): ReadonlySet<string> | undefined {
+      const store = aliases.get(storePath);
+      return !disposed && store && !store.initial && !store.all ? store.dirty : undefined;
+    },
     matchesSession(storePath: string, sessionKey: string, sessionId: string | undefined) {
       return (
         ready(storePath, sessionKey) &&
@@ -463,7 +500,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     needsPreparationIn(paths: Iterable<string>) {
       for (const path of paths) {
         const store = aliases.get(path);
-        if (store && pendingStores.has(store)) {
+        if (store && storeNeedsPreparation(store)) {
           return true;
         }
       }
@@ -517,7 +554,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     dispose() {
       disposed = true;
       stores.clear();
-      pendingStores.clear();
+      pendingStoreCount = 0;
       aliases.clear();
       listeners.clear();
       groups = undefined;

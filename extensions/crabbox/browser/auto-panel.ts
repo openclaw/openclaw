@@ -1,10 +1,9 @@
 import { consoleTools, record } from "../console-shared.js";
+import { compareGeneration, type Generation } from "./session-generation.js";
 
 const trackingLimit = 64;
 const names = new Set(["crabbox", ...consoleTools.map((t) => t.name)]);
-const generationFields = ["sessionId", "lifecycleRevision"] as const;
 type Target = { agentId: string; sessionKey: string };
-type Generation<T = string> = Partial<Record<(typeof generationFields)[number], T>>;
 type Conversation = Target & Generation;
 type View = Conversation & {
   presented: boolean;
@@ -16,23 +15,6 @@ export type ToolActivity = Conversation & {
   state: "running" | "finished" | "failed";
 };
 type Activity = ToolActivity & { call: string; run: string };
-
-function compareGeneration(scope: Generation, known: Generation<unknown>) {
-  let incomplete = false;
-  for (const field of generationFields) {
-    const required = scope[field];
-    if (!required) {
-      continue;
-    }
-    const actual = known[field];
-    if (!actual) {
-      incomplete = true;
-    } else if (actual !== required) {
-      return "conflict";
-    }
-  }
-  return incomplete ? "incomplete" : "match";
-}
 
 function compatibleGeneration(a: Generation, b: Generation) {
   return compareGeneration(a, b) !== "conflict";

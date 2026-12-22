@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { prepareCombinedSessionStoreForGatewayAsync } from "../config/sessions/combined-store-gateway-read.js";
 import { mergeCombinedSessionStore } from "../config/sessions/combined-store-gateway.js";
@@ -7,6 +8,7 @@ import type {
 } from "../config/sessions/combined-store.types.js";
 import type { SessionEntrySummary } from "../config/sessions/session-accessor.types.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
+import type { SessionMembershipSeed } from "../config/sessions/session-membership-facts.types.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
@@ -41,15 +43,8 @@ export function createSessionRowFactsReadiness(
 ) {
   const categories = new Set<string>();
   const structural = new Map<string, Set<string>>();
-  const pendingLinkedMetadata = new Set<string>();
-  function track(row: records.Row, state: "present" | "removed" = "present") {
-    const domain = state === "present" ? row.unresolvedDatabaseFacts : undefined;
+  function track(row: records.Row, domain: records.Row["unresolvedDatabaseFacts"]) {
     const id = records.identity(row);
-    if (state === "present" && row.parents.size && records.hasPendingSessionRowMetadata(row)) {
-      pendingLinkedMetadata.add(id);
-    } else if (pendingLinkedMetadata.size) {
-      pendingLinkedMetadata.delete(id);
-    }
     if (domain === "category") {
       categories.add(id);
     } else {
@@ -71,7 +66,7 @@ export function createSessionRowFactsReadiness(
       const next = row.unresolvedDatabaseFacts === true ? true : domain;
       row.unresolvedDatabaseFacts = next;
       if (rows.has(records.identity(row))) {
-        track(row);
+        track(row, next);
       }
       return next === "category";
     },
@@ -93,7 +88,6 @@ export function createSessionRowFactsReadiness(
       }
       return change;
     },
-    hasPendingLinkedMetadata: () => pendingLinkedMetadata.size > 0,
     needsPreparation: () => categories.size > 0,
     async prepare(this: void) {
       const pending = [...categories];
@@ -116,7 +110,6 @@ export function createSessionRowFactsReadiness(
     clear() {
       categories.clear();
       structural.clear();
-      pendingLinkedMetadata.clear();
     },
   };
 }
@@ -282,6 +275,7 @@ export function createSessionRowEntryReadAccess(
       const { stores, rows, byStore } = params;
       const sources = new Map<string, records.SessionRowStore>();
       const replaced = new Set<string>();
+      const membershipSeeds = new Map<string, SessionMembershipSeed>();
       const read = {
         sources,
         replaced,
@@ -371,6 +365,16 @@ export function createSessionRowEntryReadAccess(
                 if (prepared) {
                   replaced.add(target.storePath);
                   entries.set(target.storePath, prepared.entries);
+                  if (prepared.membership) {
+                    membershipSeeds.set(target.storePath, {
+                      ...prepared.membership,
+                      entries: prepared.entries.map(({ sessionKey, entry }) => [
+                        sessionKey,
+                        normalizeOptionalString(entry.category) ?? null,
+                        entry.sessionId,
+                      ]),
+                    });
+                  }
                 } else if (capturedEntries) {
                   entries.set(target.storePath, capturedEntries);
                 }
@@ -414,6 +418,7 @@ export function createSessionRowEntryReadAccess(
               birthtime: source.birthtime,
               filename: source.filename,
             })),
+            membershipSeeds,
           );
         },
       };

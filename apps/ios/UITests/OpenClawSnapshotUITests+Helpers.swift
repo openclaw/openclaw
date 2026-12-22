@@ -400,7 +400,11 @@ extension OpenClawSnapshotUITests {
         app.launch()
         self.app = app
 
-        submitGatewaySetupLink(in: app) { setup in
+        let dismissSystemPrompt: (() -> Void)? =
+            ProcessInfo.processInfo.environment["OPENCLAW_IOS_LIVE_CAMERA"] == "1" ||
+            ProcessInfo.processInfo.environment["OPENCLAW_IOS_LIVE_CAMERA_LAYOUT"] == "1"
+            ? { self.acceptLiveCameraPermissionIfPresented() } : nil
+        submitGatewaySetupLink(in: app, dismissSystemPrompt: dismissSystemPrompt) { setup in
             setup.press(forDuration: 1)
             XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 3))
             app.menuItems["Paste"].tap()

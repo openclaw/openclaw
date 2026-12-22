@@ -80,6 +80,7 @@ function createFixture(boundary: "activation" | "pairing" | "attachment") {
     nodeRegistry.unregister(client.connId);
   });
   return {
+    service,
     stop: () => service.stopNode("node-1"),
     observe: async (requester?: DesktopObserveRequester, stream?: PassThrough) => {
       const pending = service.observe({ nodeId: "node-1", control: false, credentials, requester });
@@ -190,4 +191,34 @@ it.each([
     await Promise.resolve();
     expect(fixture.forwarded).not.toHaveBeenCalled();
   }
+});
+
+it("arbitrates only the current node desktop and does not replay takeover against a new controller", async () => {
+  const f = createFixture("activation");
+  const pending = f.observe();
+  void pending.catch(() => undefined);
+  await f.gate.reached.promise;
+  const close = vi.fn();
+  expect(
+    f.desktopRegistry.attachObserver("node:node-1", { ownerEpoch: 1, control: true, close }),
+  ).toBeDefined();
+  expect(() => f.service.assertComputerInputAllowed("node-1")).toThrow("Computer input paused");
+  expect(() => f.service.assertComputerInputAllowed("another-node")).not.toThrow();
+  f.service.takeControl("node-1", "takeover-1");
+  expect(close).toHaveBeenCalledWith(4000, "control-taken:Agent");
+  expect(() => f.service.assertComputerInputAllowed("node-1")).not.toThrow();
+  const replacement = vi.fn();
+  f.desktopRegistry.attachObserver("node:node-1", {
+    ownerEpoch: 1,
+    control: true,
+    close: replacement,
+  });
+  expect(() => f.service.takeControl("node-1", "takeover-1")).toThrow("Computer input paused");
+  expect(replacement).not.toHaveBeenCalled();
+  f.revoke();
+  expect(() => f.service.assertAvailable("node-1")).toThrow("Node desktop is unavailable");
+  expect(() => f.service.takeControl("node-1", "takeover-2")).toThrow(
+    "Node desktop is unavailable",
+  );
+  await f.stop();
 });

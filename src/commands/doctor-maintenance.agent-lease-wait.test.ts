@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { TICK_INTERVAL_MS } from "../gateway/server-constants.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayLock, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
@@ -173,7 +173,7 @@ it("keeps legacy startup excluded until Doctor's own resources drain", async () 
       fs.closeSync(fs.openSync(stateLockPath, "wx", 0o600));
       fs.unlinkSync(stateLockPath);
     };
-    const closing = createDeferredCore();
+    const closing = createTestCheckpoint();
     const settle = createDeferredCore();
     let releasing: Promise<void> | undefined;
     try {
@@ -199,11 +199,7 @@ it("keeps legacy startup excluded until Doctor's own resources drain", async () 
         );
       });
       releasing = maintenance.release();
-      await awaitGateBeforeSettlement(
-        closing.promise,
-        releasing,
-        "Doctor released before draining its resource",
-      );
+      await closing.waitBefore(releasing, "Doctor released before draining its resource");
       expect(claimLegacyLock).toThrow(/EEXIST/);
       settle.resolve();
       await releasing;

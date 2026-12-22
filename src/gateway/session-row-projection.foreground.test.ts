@@ -26,6 +26,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { sessionByKeyReadHandlers } from "./server-methods/sessions-read-by-key.js";
 import {
   identifiedClient,
@@ -73,6 +74,38 @@ const snapshot = (
 ) => projection.snapshot(query, { includeLastMessage: true }).row;
 const preview = (...args: Parameters<typeof snapshot>) => snapshot(...args)?.lastMessagePreview;
 
+function observeLinkedWork() {
+  const work = { calls: 0, visits: 0, keys: new Map<string, number>() };
+  let counting = false;
+  const createRelations = relations.createSessionRowRelationReads;
+  const spy = vi.spyOn(relations, "createSessionRowRelationReads").mockImplementation((owner) => {
+    const get = owner.rows.get.bind(owner.rows);
+    owner.rows.get = (id) => {
+      const row = get(id);
+      if (counting) {
+        work.visits++;
+        if (row) {
+          work.keys.set(row.key, (work.keys.get(row.key) ?? 0) + 1);
+        }
+      }
+      return row;
+    };
+    const read = createRelations(owner);
+    const pending = read.pendingLinkedRows;
+    read.pendingLinkedRows = function* (...args) {
+      work.calls++;
+      counting = true;
+      try {
+        yield* pending(...args);
+      } finally {
+        counting = false;
+      }
+    };
+    return read;
+  });
+  return { work, [Symbol.dispose]: () => spy.mockRestore() };
+}
+
 it("keeps pending link preparation flat as unrelated dirty rows grow", async () => {
   for (const size of [8, 2_048]) {
     await withSessionRowProjectionState(async (create) => {
@@ -82,71 +115,34 @@ it("keeps pending link preparation flat as unrelated dirty rows grow", async () 
       setRuntimeConfigSnapshot(config);
       const { query } = seedProjectionRow("parent", { updatedAt: 2 });
       const child = seedProjectionRow("subagent:linked", { spawnedBy: query.key }, "other");
-      const unrelated = seedProjectionRow("unrelated", {}, "other");
-      for (let index = 1; index < size; index++) {
+      for (let index = 0; index < size; index++) {
         seedProjectionRow(`unrelated-${index}`, {}, "other");
       }
-      let calls = 0;
-      let visits = 0;
-      let counting = false;
-      const createRelations = relations.createSessionRowRelationReads;
-      using _ = vi.spyOn(relations, "createSessionRowRelationReads").mockImplementation((owner) => {
-        const get = owner.rows.get.bind(owner.rows);
-        owner.rows.get = (id) => {
-          visits += Number(counting);
-          return get(id);
-        };
-        const read = createRelations(owner);
-        const pending = read.pendingLinkedRows;
-        read.pendingLinkedRows = function* (...args) {
-          calls++;
-          counting = true;
-          try {
-            yield* pending(...args);
-          } finally {
-            counting = false;
-          }
-        };
-        return read;
-      });
+      using observed = observeLinkedWork();
+      const { work } = observed;
       const projection = await create({ cfg: config, modelCatalog: [] });
       const context = bindSessionRowProjection(requestContext(config), () => projection);
       await projection.ensureMaterialized();
-      const checkSidebar = async () => {
-        calls = visits = 0;
-        const { sessions: rows } = await listSessions({
-          client: { connect: gatewayConnect(["operator.admin"]) },
-          context,
-          request: { agentId: "main", rowMode: "sidebar", limit: 1 },
-        });
-        expect(rows.map((row) => [row.key, row.childSessions])).toEqual([
-          [query.key, [child.query.key]],
-        ]);
-        expect(calls).toBeGreaterThan(0);
-        expect(calls).toBeLessThanOrEqual(2);
-      };
       await projection.withSelectionPreparation(async () => {
-        sessionChanges.emit({ ...unrelated.scope, scope: "automation" });
-        expect(projection.dirtyRowCount).toBe(1);
-        await checkSidebar();
-        expect(visits).toBe(0);
-
-        sessionChanges.emit({ ...child.scope, scope: "session-entry" });
-        expect(projection.capture(child.query)?.sharingEntry).toBeUndefined();
-        await checkSidebar();
-        expect(visits).toBeGreaterThan(0);
-        expect(projection.capture(child.query)?.sharingEntry?.spawnedBy).toBe(query.key);
-        await checkSidebar();
-        expect(visits).toBe(0);
-
         sessionChanges.emit({ all: true, scope: { agentId: "other" } });
         expect(projection.dirtyRowCount).toBe(size + 1);
         for (let sample = 0; sample < 5; sample++) {
-          await checkSidebar();
-          expect(visits, `${size} unrelated dirty rows, sample ${sample + 1}`).toBeLessThanOrEqual(
-            calls * 3,
-          );
-          calls = visits = 0;
+          work.calls = work.visits = 0;
+          const { sessions: rows } = await listSessions({
+            client: { connect: gatewayConnect(["operator.admin"]) },
+            context,
+            request: { agentId: "main", rowMode: "sidebar", limit: 1 },
+          });
+          expect(rows.map((row) => [row.key, row.childSessions])).toEqual([
+            [query.key, [child.query.key]],
+          ]);
+          expect(work.calls).toBeGreaterThan(0);
+          expect(work.calls).toBeLessThanOrEqual(2);
+          expect(
+            work.visits,
+            `${size} unrelated dirty rows, sample ${sample + 1}`,
+          ).toBeLessThanOrEqual(work.calls * 3);
+          work.calls = work.visits = 0;
           const respond = vi.fn();
           await requestSessionRow(
             sessionByKeyReadHandlers["sessions.describe"]!,
@@ -159,8 +155,8 @@ it("keeps pending link preparation flat as unrelated dirty rows grow", async () 
             true,
             expect.objectContaining({ session: expect.objectContaining({ key: query.key }) }),
           );
-          expect([calls, visits]).toEqual([0, 0]);
-          calls = visits = 0;
+          expect([work.calls, work.visits]).toEqual([0, 0]);
+          work.calls = work.visits = 0;
           const published = vi.fn();
           await withPreparedEventRow(projection, query, published);
           expect(published).toHaveBeenCalledExactlyOnceWith(
@@ -168,34 +164,99 @@ it("keeps pending link preparation flat as unrelated dirty rows grow", async () 
             [],
             expect.objectContaining({ key: query.key }),
           );
-          expect([calls, visits]).toEqual([0, 0]);
+          expect([work.calls, work.visits]).toEqual([0, 0]);
         }
       });
     }, true);
   }
 });
 
+it("prepares a dirty descendant without visiting its prepared siblings", async () => {
+  await withSessionRowProjectionState(async (create) => {
+    const config = {
+      agents: { ownership: "explicit", entries: { main: {}, other: {} } },
+    } as const;
+    setRuntimeConfigSnapshot(config);
+    const { query } = seedProjectionRow("parent", { updatedAt: 2 });
+    const middle = seedProjectionRow("subagent:middle", { spawnedBy: query.key }, "other");
+    const child = seedProjectionRow("subagent:child", { spawnedBy: middle.query.key }, "other");
+    const siblings = Array.from({ length: 256 }, (_, index) =>
+      seedProjectionRow(`subagent:sibling-${index}`, { spawnedBy: query.key }, "other"),
+    );
+    const unrelatedRoot = seedProjectionRow("unrelated", {}, "other");
+    const unrelatedParent = seedProjectionRow(
+      "subagent:unrelated-parent",
+      { spawnedBy: unrelatedRoot.query.key },
+      "other",
+    );
+    const unrelatedChildren = Array.from({ length: 16 }, (_, index) =>
+      seedProjectionRow(
+        `subagent:unrelated-child-${index}`,
+        { spawnedBy: unrelatedParent.query.key },
+        "other",
+      ),
+    );
+    using observed = observeLinkedWork();
+    const projection = await create({ cfg: config, modelCatalog: [] });
+    const context = bindSessionRowProjection(requestContext(config), () => projection);
+    const client = { connect: gatewayConnect(["operator.admin"]) };
+    const request = { agentId: "main", rowMode: "sidebar" as const, limit: 1 };
+    await projection.ensureMaterialized();
+    const readKeys = new Set<string>();
+    observeRowFacts((worker) => async (input) => {
+      for (const key of input.sessionKeys ?? []) {
+        readKeys.add(key);
+      }
+      return worker.readRowFacts(input);
+    });
+    await projection.withSelectionPreparation(async () => {
+      for (const pending of [child, ...unrelatedChildren]) {
+        sessionChanges.emit({
+          agentId: pending.query.agentId,
+          sessionKey: pending.query.key,
+          storePath: resolveOpenClawAgentSqlitePath({ agentId: pending.query.agentId }),
+          factsInvalidated: true,
+        });
+      }
+      const { sessions: rows } = await listSessions({ client, context, request });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.key).toBe(query.key);
+      expect(rows[0]?.childSessions).toEqual(
+        [middle, ...siblings].map((descendant) => descendant.query.key).toSorted(),
+      );
+      expect(readKeys.has(child.query.key)).toBe(true);
+      expect(siblings.filter((sibling) => observed.work.keys.has(sibling.query.key))).toEqual([]);
+      const unrelatedRootVisits = observed.work.keys.get(unrelatedRoot.query.key) ?? 0;
+      expect(unrelatedRootVisits).toBeGreaterThan(0);
+      expect(unrelatedRootVisits).toBeLessThanOrEqual(observed.work.calls);
+    });
+  }, true);
+});
+
 it("prepares a sidebar page's linked child from another agent before disclosure", ({ signal }) =>
   withSessionRowProjectionState(async (create) => {
     const config: OpenClawConfig = {
       agents: { ownership: "explicit", entries: { main: {}, other: {} } },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: { agents: "*", scopes: ["operator.read"], sessions: { others: "invited" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        agents: "*",
+        scopes: ["operator.read"],
+        sessions: { others: "invited" },
+      }),
     };
     setRuntimeConfigSnapshot(config);
     const viewer = ensureProfileForEmail("viewer@linked.test");
     const owner = ensureProfileForEmail("owner@linked.test");
     const parent = { agentId: "main", sessionKey: "agent:main:parent" };
+    const nextParent = { agentId: "main", sessionKey: "agent:main:next-parent" };
     const child = { agentId: "other", sessionKey: "agent:other:subagent:child" };
     sessions.replaceSessionEntrySync(parent, {
       sessionId: "parent",
       updatedAt: 1,
+      createdActor: { type: "human", source: "profile", id: viewer.id },
+    });
+    sessions.replaceSessionEntrySync(nextParent, {
+      sessionId: "next-parent",
+      updatedAt: 2,
       createdActor: { type: "human", source: "profile", id: viewer.id },
     });
     sessions.replaceSessionEntrySync(child, {
@@ -218,8 +279,10 @@ it("prepares a sidebar page's linked child from another agent before disclosure"
           limit: 200,
         },
       });
+    const children = (result: Awaited<ReturnType<typeof list>>, key = parent.sessionKey) =>
+      result.sessions.find((row) => row.key === key)?.childSessions;
     await projection.ensureMaterialized();
-    expect((await list()).sessions[0]?.childSessions).toBeUndefined();
+    expect(children(await list())).toBeUndefined();
     await projection.withSelectionPreparation(async () => {
       const stop = sessionChanges.subscribeFacts((change) => {
         if (!("sessionKey" in change) || change.sessionKey !== child.sessionKey) {
@@ -246,9 +309,9 @@ it("prepares a sidebar page's linked child from another agent before disclosure"
       const pending = projection.capture({ agentId: child.agentId, key: child.sessionKey });
       expect(pending?.sharingEntry?.spawnedBy).toBe(parent.sessionKey);
       expect(pending?.storedEntry?.spawnedBy).toBeUndefined();
-      expect((await list()).sessions[0]?.childSessions).toEqual([child.sessionKey]);
+      expect(children(await list())).toEqual([child.sessionKey]);
     });
-    expect((await list()).sessions[0]?.childSessions).toEqual([child.sessionKey]);
+    expect(children(await list())).toEqual([child.sessionKey]);
 
     const gate = createEnteredGate();
     observeRowFacts((worker) => async (input) => {
@@ -262,11 +325,19 @@ it("prepares a sidebar page's linked child from another agent before disclosure"
     const reading = list();
     try {
       await gate.waitForEntry(reading, "Sidebar replied before linked read", signal);
+      await updateSessionEntry(child, () => ({ spawnedBy: nextParent.sessionKey }));
+      expect(removeSessionMember(child, viewer.id)).not.toBeNull();
     } finally {
       gate.release();
       await reading.catch(() => {});
     }
-    expect((await reading).sessions[0]?.childSessions).toEqual([child.sessionKey]);
+    const removed = await reading;
+    expect(children(removed)).toBeUndefined();
+    expect(children(removed, nextParent.sessionKey)).toBeUndefined();
+    addSessionMember(child, { identityId: viewer.id, addedBy: owner.id, addedAt: 2 });
+    const restored = await list();
+    expect(children(restored)).toBeUndefined();
+    expect(children(restored, nextParent.sessionKey)).toEqual([child.sessionKey]);
   }));
 
 it("serves a legacy transcript preview from the page's exact read without a background publication", async () => {

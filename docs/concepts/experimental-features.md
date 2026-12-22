@@ -38,12 +38,14 @@ Open **Settings → Labs** to manage experiments that have a
 Control UI switch. Enabling or disabling a lab patches the saved Gateway
 config immediately without restarting the Gateway.
 
-Labs includes Speech bubbles, Decision assistance, Composer predictions,
+Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions,
 Usage-ranked tool index,
 This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop. Under the default reload mode,
 desktop availability updates in connected Control UI pages. The Cloud device desktop lab
 controls access to existing desktop-capable workers; changing a profile’s
 `settings.desktop` affects only newly provisioned workers.
+
+**Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models, including clips from drafts or a restored queue. With it off, the mic dictates text. You can still upload files and play recordings in chat history.
 
 <a id="advisor" />Advisor has graduated from Labs. It stays off by default;
 turn it on in **Settings → Plugins → Advisor**. See

@@ -432,7 +432,7 @@ export function runPerFileCountRatchet(
       : null;
     const current = options.collectCurrent({ staged: args.staged });
 
-    if (args.prune && !args.staged && baseBaseline === null) {
+    if (args.prune && baseBaseline === null && !fs.existsSync(path.join(root, baselinePath))) {
       writeBaseline(current);
       console.log(
         `Initialized ${baselinePath}: ${current.size} files, ${totalCount(current)} ${messages.countNoun}.`,
@@ -496,11 +496,16 @@ export function runPerFileCountRatchet(
     }
 
     if (args.prune) {
-      const oldFiles = baseline.size;
-      const oldCount = totalCount(baseline);
-      writeBaseline(current);
+      const pruned = new Map<string, number>();
+      for (const [file, limit] of baseline) {
+        const count = Math.min(limit, current.get(file) ?? 0);
+        if (count > 0) {
+          pruned.set(file, count);
+        }
+      }
+      writeBaseline(pruned);
       console.log(
-        `Pruned ${baselinePath}: ${oldFiles} -> ${current.size} files; ${oldCount} -> ${totalCount(current)} ${messages.countNoun}.`,
+        `Pruned ${baselinePath}: ${baseline.size} -> ${pruned.size} files; ${totalCount(baseline)} -> ${totalCount(pruned)} ${messages.countNoun}.`,
       );
       return 0;
     }

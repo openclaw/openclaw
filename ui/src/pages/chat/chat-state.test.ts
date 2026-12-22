@@ -1620,6 +1620,7 @@ describe("chat state render lifecycle", () => {
     });
     const stop = vi.fn(() => {
       expect(state.realtimeTalk.snapshot.realtimeTalkSession).toBeNull();
+      return Promise.resolve();
     });
     state.realtimeTalk.update({
       realtimeTalkSession: {

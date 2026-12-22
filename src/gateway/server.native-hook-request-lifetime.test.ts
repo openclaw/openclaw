@@ -5,7 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import { nativeHookRelayState } from "../agents/harness/native-hook-relay-state.js";
 import {
@@ -166,10 +166,7 @@ it.for([false, true])(
   "keeps accepted approval ownership across a lost callback (admitted host: %s)",
   async (owned, { signal }) => {
     const beforeSettlement = <T>(gate: PromiseLike<T>, operation: PromiseLike<unknown>) =>
-      withinTest(
-        awaitGateBeforeSettlement(gate, operation, "relay settled before approval"),
-        signal,
-      );
+      waitForGate(gate, operation, "relay settled before approval", signal);
     const accepted = createDeferredCore<string>();
     const otherRecorded = createDeferredCore();
     const retryRecorded = createDeferredCore();

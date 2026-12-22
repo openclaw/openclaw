@@ -7,6 +7,7 @@ import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpe
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../../plugins/provider-auth-choices.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
@@ -250,13 +251,11 @@ describe("models.authLogin ownership", () => {
       expect(hooks.login).toHaveBeenCalledTimes(credentialOnly ? 1 : 0);
       expect(hooks.activate).toHaveBeenCalledTimes(credentialOnly ? 0 : 1);
       if (!credentialOnly) {
-        expect(hooks.activate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            kind: "provider-auth",
-            authChoice: "fixture-device",
-            selectModel: false,
-          }),
-        );
+        expectPartialCall(hooks.activate, {
+          kind: "provider-auth",
+          authChoice: "fixture-device",
+          selectModel: false,
+        });
       }
     },
   );
@@ -290,14 +289,12 @@ describe("models.authLogin ownership", () => {
       const terminal = await h.next();
       expect(terminal).toMatchObject({ done: true, status: "done" });
       if (selects) {
-        expect(hooks.activate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            kind: "saved-auth:fixture%3Aowner",
-            modelRef: "fixture/best",
-            selectModel: true,
-            requireUnconfiguredPrimary: true,
-          }),
-        );
+        expectPartialCall(hooks.activate, {
+          kind: "saved-auth:fixture%3Aowner",
+          modelRef: "fixture/best",
+          selectModel: true,
+          requireUnconfiguredPrimary: true,
+        });
         expect(terminal.modelActivation).toEqual({ modelRef: "fixture/best", modelName: "Best" });
       } else {
         expect(hooks.catalog).not.toHaveBeenCalled();
