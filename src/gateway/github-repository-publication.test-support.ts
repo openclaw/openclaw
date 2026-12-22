@@ -264,8 +264,10 @@ export async function createRepositoryPublicationFixture(
         const mapped = args.map((arg) => (arg === upstream ? pathToFileURL(remote).href : arg));
         let gitOptions = options;
         if (
-          (args.includes(upstream) || args.includes("origin")) &&
-          args.some((arg) => ["fetch", "push", "ls-remote"].includes(arg))
+          // Writing a tree can lazily fetch missing objects from the fixture's partial clone.
+          args.includes("write-tree") ||
+          ((args.includes(upstream) || args.includes("origin")) &&
+            args.some((arg) => ["fetch", "push", "ls-remote"].includes(arg)))
         ) {
           expect(options.env?.GIT_ALLOW_PROTOCOL).toBe("https");
           gitOptions = { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: "file" } };
