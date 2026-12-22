@@ -275,6 +275,63 @@ it.each([false, true])(
   },
 );
 
+it.each([true, false])(
+  "binds recording input to the selected subscription (advertised=%s)",
+  async (advertised) => {
+    const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");
+    const route = {
+      api: "openai-chatgpt-responses" as const,
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    };
+    const model = { ...openaiModel, ...route, input: ["text" as const] };
+    const listing = {
+      ...model,
+      input: advertised ? ["text" as const] : ["text" as const, "audio" as const],
+      ...(advertised ? { inference: { chat: true, audioInput: false } } : {}),
+    };
+    const snapshot = {
+      entries: [listing],
+      routeVariants: [listing],
+      providerOutcomes: ["openai:a", "openai:b"].map((profileId) => ({
+        provider: "openai",
+        profileId,
+        status: "ready" as const,
+        listedModelIds: [model.id],
+        modelAudioInput: {
+          ...route,
+          byModel: { [model.id]: profileId === "openai:b" ? advertised : !advertised },
+        },
+      })),
+    };
+    const cfg = {
+      ...modelConfig,
+      agents: {
+        defaults: {
+          ...modelConfig.agents?.defaults,
+          models: { ["openai/" + model.id]: { agentRuntime: { id: "openclaw" } } },
+        },
+      },
+    };
+    const projector = decisions(
+      snapshot,
+      modelAuthStore({ "openai:a": oauth("a"), "openai:b": oauth("b") }),
+      cfg,
+      "openai:b",
+    );
+    const response = await buildModelsListResult({
+      ...preloaded(cfg, snapshot, projector, false),
+      agentId: "main",
+    });
+    expect(response.models.find((m) => m.id === model.id)?.input?.includes("audio") ?? false).toBe(
+      advertised,
+    );
+    expect(
+      resolveAttemptProviderInput(model, cfg, snapshot, undefined, "openai:b")?.includes("audio") ??
+        false,
+    ).toBe(advertised);
+  },
+);
+
 it("does not apply one profile rejection to a different selected profile", () => {
   const subscriptionModel = {
     ...openaiModel,
@@ -1547,6 +1604,26 @@ it("distinguishes defaulted text input from explicit text-only choices across pi
   );
   expect(resolveAttemptProviderInput(googleFlashRoute, googleCfg)).toBeUndefined();
 
+  const platform = {
+    provider: "openai",
+    id: "gpt-6.3-astra",
+    api: "openai-responses" as const,
+    baseUrl: "https://api.openai.com/v1",
+    input: ["text" as const],
+  };
+  const rootConfig = {
+    models: {
+      providers: {
+        openai: {
+          baseUrl: "https://api.openai.com",
+          api: platform.api,
+          models: [configuredModel(platform.id, "Voice", { input: ["text"] })],
+        },
+      },
+    },
+  };
+  expect(supportsRecordingInput(platform, platform, { cfg: rootConfig })).toBe(false);
+  expect(resolveAttemptProviderInput(platform, rootConfig)).toBeUndefined();
   const googleProRoute = {
     provider: "google",
     id: "gemini-2.5-pro",

@@ -244,16 +244,17 @@ async function buildOpenAICodexLiveProviderConfig(params: {
         if (rows.length === 0) {
           throw new Error("OpenAI Codex model discovery returned no models");
         }
+        const models = rows
+          .map((row) => buildOpenAICodexModelFromLiveRow(row, catalogRuntime))
+          .filter((model): model is ModelDefinitionConfig => Boolean(model));
         return {
           provider: {
             baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
             api: "openai-chatgpt-responses",
             auth: "oauth",
-            models: rows
-              .map((row) => buildOpenAICodexModelFromLiveRow(row, catalogRuntime))
-              .filter((model): model is ModelDefinitionConfig => Boolean(model)),
+            models,
           },
-          outcome: buildOpenAICodexReadyOutcome(rows),
+          outcome: buildOpenAICodexReadyOutcome(rows, models),
         };
       },
     });

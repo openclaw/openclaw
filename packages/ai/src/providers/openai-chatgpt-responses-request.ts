@@ -2,6 +2,7 @@ import type { ResponseCreateParamsStreaming } from "openai/resources/responses/r
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import { PROVIDER_MODEL_INPUT, type ProviderContext } from "../provider-types.js";
 import { resolveResponsesAudioHandoff } from "../transports/openai-responses-replay-messages-internal.js";
+import { inlineOpenAIResponsesAudio } from "../transports/openai-transport-shared.js";
 import { awaitProviderLifecycleCallback } from "../transports/transport-stream-shared.js";
 import type { Context, Model } from "../types.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -117,10 +118,11 @@ export async function buildHookedRequestBody(params: {
     CODEX_TOOL_CALL_PROVIDERS,
     params.options,
   );
-  const nextBody = await awaitProviderLifecycleCallback(
+  const replacement = await awaitProviderLifecycleCallback(
     params.options?.onPayload ? () => params.options?.onPayload?.(body, params.model) : undefined,
     params.options?.signal,
   );
+  const nextBody = handoff ? inlineOpenAIResponsesAudio(body, replacement) : replacement;
   if (nextBody !== undefined) {
     // SAFETY: The host payload hook replaces this adapter's request body, preserving its wire shape.
     body = nextBody as RequestBody;

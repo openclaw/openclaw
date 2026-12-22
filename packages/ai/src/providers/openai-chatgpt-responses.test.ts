@@ -869,6 +869,32 @@ describe("streamOpenAICodexResponses transport", () => {
     ]);
   });
 
+  it("encodes a standalone subscription recording on the wire without an extension hook", async () => {
+    const options = {
+      transport: "sse" as const,
+      [PROVIDER_MODEL_INPUT]: ["text" as const, "audio" as const],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          {
+            role: "user" as const,
+            timestamp: 1,
+            content: [{ type: "audio" as const, mimeType: "audio/wav", data: "UklGRgQAAABXQVZF" }],
+          },
+        ],
+      }),
+    };
+    const payload = await simplePayload(options, {
+      ...model,
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    });
+    expect(payload.input).toMatchObject([
+      {
+        role: "user",
+        content: [{ type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" }],
+      },
+    ]);
+  });
+
   async function simplePayload(
     options: SimpleStreamOptions,
     requestModel: Model<"openai-chatgpt-responses"> = model,

@@ -580,6 +580,10 @@ export async function prepareModelsListResult({
           supportsRecordingInput(entry, route, {
             cfg,
             lookup,
+            account: {
+              profileId: evaluation.selectedProfileId,
+              outcomes: decisions.snapshot.providerOutcomes,
+            },
             manifestRegistry: metadataSnapshot?.manifestRegistry,
           });
         const deniedInput =

@@ -69,7 +69,9 @@ export type ProviderContext = Omit<Llm.Context, "messages"> & { messages: Provid
 export type ProviderModel<TApi extends Llm.Api = Llm.Api> = Omit<Llm.Model<TApi>, "input"> & {
   input: ModelInputContent["type"][];
 };
-export type ProviderContextHandoff = () => Promise<ProviderContext>;
+export type ProviderContextHandoff = (() => Promise<ProviderContext>) & {
+  hasAudio?: () => boolean;
+};
 export type ProviderStreamOptions = Llm.StreamOptions & {
   [PROVIDER_CONTEXT_HANDOFF]?: ProviderContextHandoff;
   [PROVIDER_MODEL_INPUT]?: ProviderModel["input"];

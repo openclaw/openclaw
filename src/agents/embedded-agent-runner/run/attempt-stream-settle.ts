@@ -1,4 +1,5 @@
 import {
+  acceptsAudioBlocks,
   PROVIDER_DEFERRED_TOOL_NAMES,
   type ProviderStreamOptions,
   PROVIDER_MODEL_INPUT,
@@ -546,11 +547,33 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
+  const admitted = runtime?.capturedModelCatalog?.admitted ?? runtime?.modelCatalog;
+  const account =
+    profileId &&
+    credential &&
+    selectedCredential?.source === "profile" &&
+    selectedCredential.requirement === "subscription" &&
+    acceptsAudioBlocks(attempt.model.api)
+      ? await runtime?.accountCatalog?.acquire({
+          profileId,
+          credential,
+          allowDiscovery: false,
+          load: async () => [],
+        })
+      : undefined;
+  if (account && !account.isCurrent()) {
+    throw new AgentHarnessPreflightError(
+      "The selected model account changed. Select the model again.",
+    );
+  }
   const providerInput = resolveAttemptProviderInput(
     attempt.model,
     attempt.config,
-    runtime?.capturedModelCatalog?.admitted ?? runtime?.modelCatalog,
+    admitted && account?.hasPublishedCatalog
+      ? { ...admitted, providerOutcomes: account.outcomes }
+      : admitted,
     runtime?.metadataSnapshot?.manifestRegistry,
+    profileId,
   );
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
   const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);

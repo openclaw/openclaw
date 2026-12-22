@@ -161,6 +161,20 @@ describe("azure-openai-responses", () => {
     },
   );
 
+  it("honors a different Azure resource for an ordinary turn on a model that accepts audio", async () => {
+    const handoff = Object.assign(
+      vi.fn(async () => context),
+      { hasAudio: () => false },
+    );
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", "https://different.openai.azure.com/openai/v1");
+    await run({ [PROVIDER_MODEL_INPUT]: ["text", "audio"], [PROVIDER_CONTEXT_HANDOFF]: handoff });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url.hostname).toBe("different.openai.azure.com");
+    expect(requests[0]?.body.input).toMatchObject([
+      { role: "user", content: [{ type: "input_text", text: "hello" }] },
+    ]);
+  });
+
   it("does not materialize or send an admitted recording to a different Azure resource", async () => {
     const handoff = vi.fn(async () => ({
       messages: [

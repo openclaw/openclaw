@@ -142,6 +142,10 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
       expect(openai?.api).toBe("openai-chatgpt-responses");
       expect(openai?.auth).toBe("oauth");
       expect(openai?.baseUrl).toBe("https://chatgpt.com/backend-api/codex");
+      expect(result.outcomes?.[0]?.modelAudioInput?.byModel).toMatchObject({
+        "gpt-5.6-sol": true,
+        "gpt-5.5": false,
+      });
       const shown = openai?.models.map((model) => model.id) ?? [];
       expect(shown).toEqual(["gpt-5.6-sol", "gpt-5.5", "gpt-5.6-terra", "gpt-5.3-codex-spark"]);
       const hidden = ["codex-auto-review", "codex-internal-fallback"];

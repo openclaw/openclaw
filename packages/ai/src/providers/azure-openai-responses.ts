@@ -3,6 +3,7 @@ import type { ResponseCreateParamsStreaming } from "openai/resources/responses/r
 import { getEnvApiKey } from "../env-api-keys.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import {
+  PROVIDER_CONTEXT_HANDOFF,
   PROVIDER_MODEL_INPUT,
   resolveProviderContext,
   type ProviderContext,
@@ -64,7 +65,9 @@ export const streamAzureOpenAIResponses: StreamFunction<
       const { baseUrl } = resolveAzureConfig(requestModel, options);
       if (
         options?.[PROVIDER_MODEL_INPUT]?.includes("audio") &&
-        (!requestModel.baseUrl || baseUrl !== normalizeAzureBaseUrl(requestModel.baseUrl))
+        (!requestModel.baseUrl || baseUrl !== normalizeAzureBaseUrl(requestModel.baseUrl)) &&
+        options[PROVIDER_CONTEXT_HANDOFF] &&
+        options[PROVIDER_CONTEXT_HANDOFF].hasAudio?.() !== false
       ) {
         throw new Error(
           "Azure OpenAI endpoint changed after recording admission. Select the model again before sending audio.",

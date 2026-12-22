@@ -208,6 +208,35 @@ export async function recordingMatchesAttempt(
   );
 }
 
+type AccountInput = { profileId?: string; outcomes?: ModelCatalogSnapshot["providerOutcomes"] };
+
+export function accountAudioInput(
+  provider: string,
+  id: string,
+  route: RecordingRoute,
+  account?: AccountInput,
+): boolean | undefined {
+  if (!account?.profileId || !route.api || !route.baseUrl) {
+    return undefined;
+  }
+  let scoped = false;
+  for (const outcome of account.outcomes ?? []) {
+    const listing = outcome.modelAudioInput;
+    if (
+      outcome.provider !== provider ||
+      !listing ||
+      !modelTransportRoutesPhysicallyMatch(route, listing)
+    ) {
+      continue;
+    }
+    scoped = true;
+    if (outcome.profileId === account.profileId) {
+      return outcome.status === "ready" && listing.byModel[id] === true;
+    }
+  }
+  return scoped ? false : undefined;
+}
+
 export function supportsRecordingInput(
   model: RecordingRoute & {
     provider: string;
@@ -220,16 +249,18 @@ export function supportsRecordingInput(
     cfg?: OpenClawConfig;
     authoredInput?: boolean;
     lookup?: typeof configuredInput;
+    account?: AccountInput;
     manifestRegistry?: { plugins: readonly PluginManifestRecord[] };
   },
 ): boolean {
   if (!route.api || !acceptsAudioBlocks(route.api)) {
     return false;
   }
-  if (model.inference?.audioInput === false) {
+  const selected = accountAudioInput(model.provider, model.id, route, options?.account);
+  if (selected === false || (selected === undefined && model.inference?.audioInput === false)) {
     return false;
   }
-  if (model.input?.includes("audio") === true) {
+  if (selected === undefined && model.input?.includes("audio") === true) {
     return true;
   }
   const authoredRestriction =
@@ -243,6 +274,9 @@ export function supportsRecordingInput(
     });
   if (authoredRestriction) {
     return false;
+  }
+  if (selected === true) {
+    return true;
   }
   const manifestRegistry = options?.manifestRegistry?.plugins.length
     ? options.manifestRegistry
@@ -273,6 +307,7 @@ export function resolveAttemptProviderInput(
   cfg?: OpenClawConfig,
   admitted?: ModelCatalogSnapshot,
   manifestRegistry?: { plugins: readonly PluginManifestRecord[] },
+  profileId?: string,
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   const extra: ProviderModel["input"] = [];
@@ -317,7 +352,8 @@ export function resolveAttemptProviderInput(
     }
     if (
       supportsRecordingInput({ ...model, input: modalities, inference }, model, {
-        authoredInput,
+        authoredInput: authoredInput && !modalities?.includes("audio"),
+        account: { profileId, outcomes: admitted?.providerOutcomes },
         manifestRegistry,
       })
     ) {

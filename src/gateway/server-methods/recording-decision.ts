@@ -11,6 +11,7 @@ import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
 import {
+  accountAudioInput,
   hasAuthoredInputWithoutAudio,
   recordingDestinationRevision,
   supportsRecordingInput,
@@ -203,9 +204,14 @@ export function recordingDecision(input: {
   ) {
     return unavailable;
   }
+  const account = {
+    profileId: evaluation?.selectedProfileId ?? profile,
+    outcomes: chosen?.snapshot.providerOutcomes,
+  };
   const supported = entry
     ? supportsRecordingInput(entry, evaluation?.selectedRoute, {
         cfg,
+        account,
         manifestRegistry: facts?.projector.metadataSnapshot?.manifestRegistry,
       })
     : choice.input?.includes("audio") === true;
@@ -213,6 +219,9 @@ export function recordingDecision(input: {
     const discovered = input.discovered;
     const refreshed = findSelectedCatalogEntry({ catalog: discovered?.entries, provider, model });
     if (
+      (entry &&
+        accountAudioInput(provider, model, evaluation?.selectedRoute ?? entry, account) ===
+          false) ||
       entry?.inference?.audioInput === false ||
       (entry &&
         hasAuthoredInputWithoutAudio({
