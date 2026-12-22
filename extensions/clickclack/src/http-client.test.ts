@@ -473,6 +473,49 @@ describe("ClickClack HTTP client", () => {
     });
   });
 
+  it("allows a progressing multipart upload beyond the default request timeout", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const controller = new AbortController();
+    const fetchMock = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+        await new Promise<Response>((resolve, reject) => {
+          const onAbort = () => {
+            const error = new Error("aborted");
+            error.name = "AbortError";
+            reject(error);
+          };
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          init?.signal?.addEventListener("abort", onAbort, { once: true });
+          setTimeout(() => resolve(Response.json({ upload: { id: "upl_slow" } })), 35_000);
+        }),
+    );
+    try {
+      const client = createTestClient(fetchMock, { signal: controller.signal });
+      const upload = client.createUpload({
+        workspaceId: "wsp_1",
+        buffer: Buffer.from("slow upload"),
+        filename: "slow.txt",
+        contentType: "text/plain",
+      });
+
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(timeout).not.toHaveBeenCalled();
+      expect(fetchMock.mock.calls[0]?.[1]?.signal).toMatchObject({ aborted: false });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(upload).resolves.toEqual({ id: "upl_slow" });
+    } finally {
+      controller.abort();
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { kind: "upload", nonce: "upload-queue-1", found: { id: "upl_1", nonce: "upload-queue-1" } },
     {

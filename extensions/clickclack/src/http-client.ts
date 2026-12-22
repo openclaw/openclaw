@@ -475,10 +475,15 @@ export function createClickClackClient(options: {
       if (params.nonce) {
         query.set("nonce", params.nonce);
       }
-      return requestObject("upload", `/api/uploads?${query.toString()}`, {
-        method: "POST",
-        body: form,
-      });
+      return requestObject(
+        "upload",
+        `/api/uploads?${query.toString()}`,
+        {
+          method: "POST",
+          body: form,
+        },
+        { disableTimeout: true },
+      );
     },
     findUploadByNonce: async (params: {
       workspaceId: string;
