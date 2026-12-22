@@ -539,9 +539,9 @@ export function createTelegramCallbackRouter({
             cfg: runtimeCfg,
             agentId: sessionState.agentId,
           });
-          const isDefaultSelection =
-            selection.provider === resolvedDefault.provider &&
-            selection.model === resolvedDefault.model;
+          const matchesAgentDefault =
+            selection.provider === resolvedDefault?.provider &&
+            selection.model === resolvedDefault?.model;
           const persistedSessionEntry = sessionState.sessionEntry;
           const sessionEntryMissing = persistedSessionEntry === undefined;
           const sessionEntry = persistedSessionEntry ?? {
@@ -577,8 +577,8 @@ export function createTelegramCallbackRouter({
               request: {
                 provider: selection.provider,
                 model: selection.model,
-                isDefault: isDefaultSelection,
-                runtime: isDefaultSelection ? { kind: "clear" } : { kind: "unchanged" },
+                isDefault: matchesAgentDefault,
+                runtime: matchesAgentDefault ? { kind: "clear" } : { kind: "unchanged" },
               },
               markLiveSwitchPending: true,
             }),
@@ -587,6 +587,7 @@ export function createTelegramCallbackRouter({
             await showModelReply(`❌ ${applied.message}`, []);
             return;
           }
+          const isDefaultSelection = sessionEntry.modelOverrideSource === "default";
           const defaultAuthProfileNotice =
             isDefaultSelection && previousAuthProfileId
               ? sessionStore[sessionState.sessionKey]?.authProfileOverride?.trim() ===

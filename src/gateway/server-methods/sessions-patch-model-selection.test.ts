@@ -376,6 +376,28 @@ it("keeps the agent's fallback list when the user picks a different model", () =
     });
   }));
 
+it.each(["agent:main:discord:channel:room", "agent:main:telegram:direct:123"])(
+  "pins a named agent default over the mapping for %s until a null patch",
+  (key) =>
+    withState(async () => {
+      const config = {
+        ...cfg,
+        channels: {
+          modelByChannel: { discord: { "*": "fixture/y" }, telegram: { "123": "fixture/y" } },
+        },
+      };
+      const target = { agentId: "main", sessionKey: key };
+      await patchSuccessfully({ key, model: "fixture/configured" }, config);
+      expect(loadSessionEntry(target)).toMatchObject({
+        providerOverride: "fixture",
+        modelOverride: "configured",
+        modelOverrideSource: "user",
+      });
+      await patchSuccessfully({ key, model: null }, config);
+      expect(loadSessionEntry(target)?.modelOverride).toBeUndefined();
+    }),
+);
+
 it.each([null, "fixture/configured", "Fixture/configured", "preferred"])(
   "follows the agent default and retains fallbacks after selecting %s",
   (model) =>

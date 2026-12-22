@@ -3,17 +3,85 @@ import {
   readSessionRuntimeOwnershipAsync,
 } from "../agents/harness/session-runtime-ownership.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
-import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
+import type { ModelManifestNormalizationContext, ModelRef } from "../agents/model-ref-shared.js";
+import {
+  buildModelAliasIndex,
+  resolveModelRefFromString,
+} from "../agents/model-selection-shared.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
+import type { MsgContext } from "../auto-reply/templating.js";
+import { resolveSessionChannelModelOverride } from "../channels/model-overrides.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import {
   resolveStoredModelOverrideCore,
   type StoredModelOverride,
 } from "../sessions/stored-model-overrides.js";
+import { modelKey } from "../shared/model-key.js";
 import type {
   GatewaySessionModelSource,
   SessionListRowContext,
 } from "./session-utils-contracts.js";
+
+function resolveSessionChannelModelRef(
+  params: {
+    cfg: OpenClawConfig;
+    agentId: string;
+    entry: SessionEntry | undefined;
+    sessionKey?: string;
+    ctx?: MsgContext;
+    defaultProvider: string;
+    allowPluginNormalization?: boolean;
+  } & ModelManifestNormalizationContext,
+) {
+  const { cfg, entry } = params;
+  if (!cfg.channels?.modelByChannel || !entry || isModelSelectionLocked(entry)) {
+    return undefined;
+  }
+  const channelModel = resolveSessionChannelModelOverride({
+    cfg,
+    sessionEntry: entry,
+    sessionKey: params.sessionKey,
+    ctx: params.ctx,
+  });
+  return channelModel
+    ? resolveModelRefFromString({
+        aliasIndex: buildModelAliasIndex(params),
+        cfg,
+        agentId: params.agentId,
+        raw: channelModel.model,
+        defaultProvider: params.defaultProvider,
+        allowPluginNormalization: params.allowPluginNormalization,
+        manifestPlugins: params.manifestPlugins,
+      })?.ref
+    : undefined;
+}
+
+export function shouldClearSessionModelPin(
+  selection: ModelRef & { isDefault: boolean; resetToDefault?: true },
+  entry: SessionEntry,
+  session: {
+    cfg: OpenClawConfig;
+    agentId: string;
+    sessionKey: string;
+    ctx?: MsgContext;
+  },
+): boolean {
+  if (!selection.isDefault || selection.resetToDefault || !session.cfg.channels?.modelByChannel) {
+    return selection.isDefault;
+  }
+  const channel = resolveSessionChannelModelRef({
+    ...session,
+    entry,
+    defaultProvider: selection.provider,
+  });
+  return (
+    !channel ||
+    (selection.provider === channel.provider &&
+      modelKey(selection.provider, selection.model) === modelKey(channel.provider, channel.model))
+  );
+}
 
 export function resolveSessionSelectedModelRef(
   params: {
