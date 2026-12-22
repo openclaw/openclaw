@@ -534,6 +534,13 @@ function resolveResetWindowStart(entries: SessionEntry[]): number {
   return keptIndex >= 0 && keptIndex < boundaryIndex ? keptIndex : boundaryIndex + 1;
 }
 
+export function matchesCliSessionBinding(
+  binding: CliSessionBinding,
+  nativeSessionId: string | undefined,
+): boolean {
+  return binding.sessionId === nativeSessionId;
+}
+
 /** Reads one active branch for bounded reference notes and eligible fresh-session history. */
 export async function loadCliSessionPromptContext(
   params: CliSessionHistoryParams & {
@@ -596,7 +603,8 @@ export async function loadCliSessionPromptContext(
   const resumeContext =
     assertActive &&
     params.nativeSessionId &&
-    (!params.cliSessionBinding || params.cliSessionBinding.sessionId === params.nativeSessionId) &&
+    (!params.cliSessionBinding ||
+      matchesCliSessionBinding(params.cliSessionBinding, params.nativeSessionId)) &&
     !params.cliSessionBinding?.forceReuse &&
     !params.cliSessionBinding?.forkNextResume &&
     params.rawTranscriptReseedReason !== "auth-profile" &&

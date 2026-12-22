@@ -36,6 +36,7 @@ import {
   buildCliLiveOwnerKey,
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
+import { resolveCliSessionId } from "./cli-run-recovery.js";
 import {
   attachCliMessagingDeliveryEvidence,
   getCliMessagingDeliveryEvidence,
@@ -124,7 +125,10 @@ export async function executePreparedCliRun(
   const attemptPrompt = cliSessionIdToUse
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
-  const resumeContext = await resolveCheckpointResume(context, useResume, cliSessionIdToUse);
+  // Recovery reuses preparation. Only the same native resume receives this handoff.
+  const sameResume =
+    useResume && cliSessionIdToUse === resolveCliSessionId(context.reusableCliSession);
+  const resumeContext = await resolveCheckpointResume(context, sameResume, cliSessionIdToUse);
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
     .filter(Boolean)
     .join("\n\n");
