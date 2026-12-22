@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
+import { StartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { encodePairingSetupCode } from "../../pairing/setup-code.js";
 import { registerNodeCli } from "./register.js";
 
@@ -186,6 +187,17 @@ it.each([
   expect(mocks.runNodeHost).not.toHaveBeenCalled();
   expect(runtime.error).toHaveBeenCalledWith(error);
   expect(runtime.exit).toHaveBeenCalledWith(1);
+});
+
+it("propagates a newer schema from saved node settings to the CLI exit handler", async () => {
+  const error = new Error("Cannot load node settings", {
+    cause: new StartupMaintenanceRequiredError("newer-schema", "State schema is too new"),
+  });
+  mocks.loadNodeHostConfig.mockRejectedValueOnce(error);
+  await expect(run("run")).rejects.toBe(error);
+  expect(mocks.runNodeHost).not.toHaveBeenCalled();
+  expect(runtime.error).not.toHaveBeenCalled();
+  expect(runtime.exit).not.toHaveBeenCalled();
 });
 
 it.each([
