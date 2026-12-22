@@ -423,8 +423,13 @@ function isShortClusterPrefixAllowed(clusterFlag: ShortClusterFlagSpec, prefix: 
 export function resolveProgramFileIndex(
   argv: string[],
   executable: string,
-  context: { sourceArgv: string[]; env?: NodeJS.ProcessEnv; unknownInheritedEnv?: boolean },
-): number | null | "ambiguous" {
+  context: {
+    sourceArgv: string[];
+    env?: NodeJS.ProcessEnv;
+    unknownInheritedEnv?: boolean;
+    prelude?: string;
+  },
+): number | null | "ambiguous" | "search" {
   const spec = POSITIONAL_INTERPRETER_INLINE_EVAL_SPECS.find(
     (entry) => entry.flag === "<program>" && entry.names.includes(executable),
   );
@@ -440,18 +445,20 @@ export function resolveProgramFileIndex(
     }
     if (spec.fileFlags?.has(token)) {
       const file = argv[++index];
-      if (
-        program !== null ||
-        !file ||
-        (awk &&
-          !file.includes("/") &&
-          (context.unknownInheritedEnv ||
-            (context.env ?? process.env).AWKPATH ||
-            context.sourceArgv
-              .slice(0, context.sourceArgv.length - argv.length)
-              .some((arg) => arg.startsWith("AWKPATH="))))
-      ) {
+      if (program !== null || !file) {
         return "ambiguous";
+      }
+      if (
+        awk &&
+        !file.includes("/") &&
+        (context.unknownInheritedEnv ||
+          (context.env ?? process.env).AWKPATH ||
+          /(?:^|\s)AWKPATH\+?=/u.test(context.prelude ?? "") ||
+          context.sourceArgv
+            .slice(0, context.sourceArgv.length - argv.length)
+            .some((arg) => arg.startsWith("AWKPATH=")))
+      ) {
+        return "search";
       }
       program = index;
     } else if (
@@ -460,11 +467,21 @@ export function resolveProgramFileIndex(
       spec.exactValueFlags?.has(token)
     ) {
       index++;
-    } else if (
-      spec.fileFlagPrefixes?.some((flag) => token.startsWith(flag)) ||
-      /^-[^-ef]*f/u.test(token)
-    ) {
+    } else if (spec.fileFlagPrefixes?.some((flag) => token.startsWith(flag))) {
       return "ambiguous";
+    } else if (token.startsWith("-") && !token.startsWith("--")) {
+      for (let offset = 1; offset < token.length; offset++) {
+        const flag = "-" + token[offset];
+        if (spec.fileFlags?.has(flag)) {
+          return "ambiguous";
+        }
+        if (flag === "-e" || spec.exactValueFlags?.has(flag)) {
+          if (offset + 1 === token.length) {
+            index++;
+          }
+          break;
+        }
+      }
     }
   }
   return program;

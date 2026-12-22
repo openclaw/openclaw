@@ -1666,6 +1666,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "export BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
       "BASH_ENV=./startup; export BASH_ENV; /bin/bash -c true",
       "builtin export BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
+      "f() { export BASH_ENV; }; f; BASH_ENV=./startup; /bin/bash -c true",
+      "f() { set -a; }; f; BASH_ENV=./startup; /bin/bash -c true",
+      "declare -x BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
+      "typeset -x BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
+      "f() { declare -g -x BASH_ENV; }; f; BASH_ENV=./startup; /bin/bash -c true",
     ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");
@@ -1679,22 +1684,21 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
   });
 
-  it.runIf(process.platform !== "win32")(
-    "keeps an inert seed eligible for a shell skill",
-    async () => {
-      approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
-      vi.stubEnv("PATH", "/bin:/usr/bin");
-      const invoke = await runLocal({
-        security: "allowlist",
-        ask: "off",
-        command: ["/bin/sh", "-c", "bash -c 'RANDOM=2; /bin/true'"],
-        skillBinsCurrent: async () => [
-          { name: "bash", resolvedPath: fs.realpathSync("/bin/bash") },
-        ],
-      });
-      expect(invoke.runCommand).toHaveBeenCalledOnce();
-    },
-  );
+  it.runIf(process.platform !== "win32").each([
+    ["an inert seed", "RANDOM=2"],
+    ["an inactive function", "f() { export BASH_ENV=./startup; }; RANDOM=2"],
+    ["a function-local declaration", "f() { declare -x BASH_ENV; }; f; BASH_ENV=./startup"],
+  ])("keeps %s eligible for a shell skill", async (_label, payload) => {
+    approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
+    vi.stubEnv("PATH", "/bin:/usr/bin");
+    const invoke = await runLocal({
+      security: "allowlist",
+      ask: "off",
+      command: ["/bin/sh", "-c", "bash -c '" + payload + "; /bin/true'"],
+      skillBinsCurrent: async () => [{ name: "bash", resolvedPath: fs.realpathSync("/bin/bash") }],
+    });
+    expect(invoke.runCommand).toHaveBeenCalledOnce();
+  });
 
   it.runIf(process.platform !== "win32").each([
     { args: ["-ac"], name: "BASH_ENV" },

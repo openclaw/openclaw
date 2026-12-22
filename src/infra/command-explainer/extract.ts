@@ -65,13 +65,34 @@ type CommandArgv = {
   dynamicArguments: CommandArgument[];
 };
 
+type ExportAttribute = "exported" | "local" | "written";
+type ShellAttributes = {
+  autoExport: boolean;
+  exports: Map<string, ExportAttribute>;
+};
+
 type FunctionAction =
-  | { step: RecordedCommandStep | null; conditional: boolean; returns?: boolean }
+  | {
+      update: (
+        shell: ShellAttributes,
+        conditional: boolean,
+        locals?: Map<string, ExportAttribute | undefined>,
+      ) => void;
+      conditional: boolean;
+    }
+  | {
+      step: RecordedCommandStep | null;
+      conditional: boolean;
+      returns?: boolean;
+      handler?: string;
+      traps?: string[];
+    }
   | {
       body: FunctionAction[];
       name?: string;
       conditional?: boolean;
       fresh?: boolean;
+      autoExport?: boolean;
       loop?: boolean;
     };
 
@@ -81,8 +102,6 @@ type WalkState = {
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
   shellArgv: readonly string[];
-  autoExport?: boolean;
-  exports: Map<string, "exported" | "local" | "written">;
   env?: NodeJS.ProcessEnv;
   outerWrapper?: RecordedCommandStep;
   actions: FunctionAction[];
@@ -240,8 +259,7 @@ function argvFromCommand(
     } else if (
       COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
       (node.type === "declaration_command" &&
-        (child.type === "variable_assignment" ||
-          (executable === "export" && child.type === "variable_name")))
+        (child.type === "variable_assignment" || child.type === "variable_name"))
     ) {
       appendCommandArgument(child, parsed, state);
     }
@@ -328,10 +346,10 @@ const ZSH_SPECIAL_TARGETS = new Set([
   "UID",
 ]);
 
-function assignmentIsExported(name: string, state: WalkState) {
-  const attribute = state.exports.get(name);
-  if (attribute || state.autoExport) {
-    return state.autoExport || attribute === "exported";
+function assignmentIsExported(name: string, state: WalkState, shell: ShellAttributes) {
+  const attribute = shell.exports.get(name);
+  if (attribute || shell.autoExport) {
+    return shell.autoExport || attribute === "exported";
   }
   return (
     state.env?.[name] !== undefined ||
@@ -339,27 +357,57 @@ function assignmentIsExported(name: string, state: WalkState) {
   );
 }
 
-function recordExport(argv: string[], index: number, state: WalkState, conditional: boolean) {
-  const remove = argv[index + 1] === "-n";
-  for (const token of argv.slice(index + 1)) {
+function recordExport(
+  argv: string[],
+  index: number,
+  shell: ShellAttributes,
+  conditional: boolean,
+  locals?: Map<string, ExportAttribute | undefined>,
+  wrapper?: RecordedCommandStep,
+) {
+  const declaration = argv[index] !== "export";
+  let global = !declaration;
+  let enabled: boolean | undefined = declaration ? undefined : true;
+  let start = index + 1;
+  for (; start < argv.length; start++) {
+    const option = argv[start] ?? "";
+    if (!/^[+-][a-zA-Z]+$/u.test(option)) {
+      break;
+    }
+    if (declaration) {
+      global ||= option.startsWith("-") && option.includes("g");
+      if (option.includes("x")) {
+        enabled = option.startsWith("-");
+      }
+    } else if (option.includes("n")) {
+      enabled = false;
+    }
+  }
+  if (enabled === undefined) {
+    return;
+  }
+  for (const token of argv.slice(start)) {
     const name = token.split("=", 1)[0];
     if (!name || !isHostExecutionEnvVarName(name)) {
       continue;
     }
-    if (remove) {
+    if (!global && locals && !locals.has(name)) {
+      locals.set(name, shell.exports.get(name));
+    }
+    if (!enabled) {
       if (!conditional) {
-        state.exports.set(name, "local");
+        shell.exports.set(name, "local");
       }
     } else {
-      if (state.outerWrapper && (token.includes("=") || state.exports.get(name) === "written")) {
-        state.outerWrapper.assignment = "opaque";
+      if (wrapper && (token.includes("=") || shell.exports.get(name) === "written")) {
+        wrapper.assignment = "opaque";
       }
-      state.exports.set(name, "exported");
+      shell.exports.set(name, "exported");
     }
   }
 }
 
-function assignmentEffect(name: string, state: WalkState, shell: string) {
+function assignmentEffect(name: string, shell: string) {
   if (name === "PATH" || (name === "path" && shell !== "bash" && shell !== "dash")) {
     return "path";
   }
@@ -377,11 +425,7 @@ function assignmentEffect(name: string, state: WalkState, shell: string) {
     return "integer";
   }
   if (isHostExecutionEnvVarName(name)) {
-    if (assignmentIsExported(name, state)) {
-      state.exports.set(name, "exported");
-      return name === "ZDOTDIR" ? "home" : "external";
-    }
-    state.exports.set(name, "written");
+    return name === "ZDOTDIR" ? "home" : "external";
   }
   return undefined;
 }
@@ -391,6 +435,8 @@ function recordStandaloneAssignment(
   state: WalkState,
   span: SourceSpan,
   output: MutableExplanation,
+  calls: FunctionAction[],
+  conditional: boolean,
 ): void {
   const parentType = node.parent?.type;
   if (parentType === "command" || parentType === "declaration_command") {
@@ -412,13 +458,10 @@ function recordStandaloneAssignment(
     output.risks.push({ kind: "dynamic-assignment", span });
   }
   const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
-  const effect = target && assignmentEffect(target, state, shell);
+  const effect = target && assignmentEffect(target, shell);
   if (!target || !effect) {
     state.assignmentContext ??= { kind: "inert" };
     return;
-  }
-  if (!state.outerWrapper) {
-    output.shapes.add("top-level-special-assignment");
   }
   const word = value && shellWordValue(value);
   const direct = !dynamic && node.text.startsWith(target + "=");
@@ -445,22 +488,39 @@ function recordStandaloneAssignment(
       label ||
       (effect === "integer" && /^[0-9]+(?:[+*/%-][0-9]+)*$/u.test(word.value)));
   const prior = state.assignmentContext;
-  const kind = inert ? (prior?.kind ?? "inert") : bindable ? "effect" : "opaque";
-  state.assignmentContext = {
-    kind,
-    path: (!inert && effect === "path") || Boolean(prior?.path),
-    home:
-      prior?.home ||
-      (!inert && effect === "home" && (!state.env || assignmentIsExported(target, state))),
-  };
-  if (state.outerWrapper) {
-    const previous = state.outerWrapper.assignment;
-    if (!previous || previous === "inert" || kind === "opaque") {
-      state.outerWrapper.assignment = kind;
-    }
-  } else if (kind === "opaque" && !dynamic) {
-    output.risks.push({ kind: "dynamic-assignment", span });
-  }
+  const context: NonNullable<WalkState["assignmentContext"]> = { kind: "inert" };
+  state.assignmentContext = context;
+  const wrapper = state.outerWrapper;
+  calls.push({
+    conditional,
+    update(attributes) {
+      if (prior) {
+        Object.assign(context, prior);
+      }
+      const exported = assignmentIsExported(target, state, attributes);
+      if (effect === "external" || target === "ZDOTDIR") {
+        attributes.exports.set(target, exported ? "exported" : "written");
+        if (!exported) {
+          return;
+        }
+      }
+      if (!wrapper) {
+        output.shapes.add("top-level-special-assignment");
+      }
+      if (!inert) {
+        context.kind = bindable ? "effect" : "opaque";
+        context.path ||= effect === "path";
+        context.home ||= effect === "home" && (!state.env || exported);
+      }
+      if (wrapper) {
+        if (!wrapper.assignment || wrapper.assignment === "inert" || context.kind === "opaque") {
+          wrapper.assignment = context.kind;
+        }
+      } else if (context.kind === "opaque" && !dynamic) {
+        output.risks.push({ kind: "dynamic-assignment", span });
+      }
+    },
+  });
 }
 
 function recordShape(node: TreeSitterNode, output: MutableExplanation): void {
@@ -731,7 +791,7 @@ function visitNode(
   } else if (node.type === "ERROR") {
     output.risks.push({ kind: "syntax-error", span });
   } else if (node.type === "variable_assignment") {
-    recordStandaloneAssignment(node, state, span, output);
+    recordStandaloneAssignment(node, state, span, output, calls, conditional);
   } else if (
     node.type === "unset_command" &&
     !conditional &&
@@ -739,7 +799,15 @@ function visitNode(
   ) {
     for (const child of node.namedChildren) {
       if (child.type === "variable_name" && isHostExecutionEnvVarName(child.text)) {
-        state.exports.set(child.text, "local");
+        const name = child.text;
+        calls.push({
+          conditional,
+          update(shell, uncertain) {
+            if (!uncertain) {
+              shell.exports.set(name, "local");
+            }
+          },
+        });
       }
     }
   }
@@ -796,27 +864,47 @@ function visitNode(
           index = next;
         }
         const builtin = step.argv[index];
-        if (builtin === "export") {
-          if (
-            state.outerWrapper &&
-            parsed.dynamicArguments.some((arg) => arg.node.type !== "variable_assignment")
-          ) {
-            state.outerWrapper.assignment = "opaque";
-          }
-          recordExport(step.argv, index, state, conditional);
-        } else if (builtin === "set") {
-          const enabled = resolvePosixAutoExport(
-            [state.shellArgv[0] ?? "", ...step.argv.slice(index + 1)],
-            state.autoExport,
+        if (builtin === "export" || builtin === "declare" || builtin === "typeset") {
+          const unknown = parsed.dynamicArguments.some(
+            (arg) => arg.node.type !== "variable_assignment",
           );
-          if (enabled || !conditional) {
-            state.autoExport = enabled;
-          }
+          const wrapper = state.outerWrapper;
+          calls.push({
+            conditional,
+            update(shell, uncertain, locals) {
+              if (wrapper && unknown) {
+                wrapper.assignment = "opaque";
+              }
+              recordExport(step.argv, index, shell, uncertain, locals, wrapper);
+            },
+          });
+        } else if (builtin === "set") {
+          const options = [state.shellArgv[0] ?? "", ...step.argv.slice(index + 1)];
+          calls.push({
+            conditional,
+            update(shell, uncertain) {
+              const enabled = resolvePosixAutoExport(options, shell.autoExport);
+              if (enabled || !uncertain) {
+                shell.autoExport = enabled;
+              }
+            },
+          });
         }
         const returns =
           builtin === "return" ||
           (index > 0 && parsed.dynamicArguments.some((arg) => arg === parsed.arguments[index - 1]));
-        calls.push({ step, conditional, returns });
+        if (builtin === "trap" && step.argv.length > index + 2) {
+          const first = index + (step.argv[index + 1] === "--" ? 2 : 1);
+          calls.push({
+            step,
+            conditional,
+            returns,
+            handler: step.argv[first],
+            traps: step.argv.slice(first + 1),
+          });
+        } else {
+          calls.push({ step, conditional, returns });
+        }
         if (state.inFunction) {
           step.functionInvoked = false;
         }
@@ -844,10 +932,13 @@ function visitNode(
               });
             }
             const actions: FunctionAction[] = [];
-            calls.push({ body: actions, fresh: true });
+            calls.push({
+              body: actions,
+              fresh: true,
+              autoExport: resolvePosixAutoExport(wrapperPayload.shellArgv),
+            });
             walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
-              exports: new Map(state.exports),
               actions,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
@@ -887,9 +978,14 @@ function hasOnlyLiteralControlArguments(source: string, root: TreeSitterNode): b
   return !SHELL_CONTROL_CHARACTERS.test(source.slice(checkedThrough));
 }
 
-function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanation) {
+function applyShellActions(
+  actions: FunctionAction[],
+  output: MutableExplanation,
+  autoExport: boolean,
+) {
   type Definition = { body: FunctionAction[]; prior?: Definition };
-  type Scope = {
+  type Scope = ShellAttributes & {
+    traps: Map<string, string | undefined>;
     definitions: Map<string, Definition>;
     inspected: Set<FunctionAction[]>;
   };
@@ -901,12 +997,19 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
     conditional: boolean;
     loop?: Loop;
     enclosing?: Frame;
+    endScope?: boolean;
+    locals?: Map<string, ExportAttribute | undefined>;
   };
-  const newScope = (parent?: Scope): Scope => ({
-    definitions: new Map(parent?.definitions),
+  const newScope = (parent?: Scope, fresh?: boolean, enabled?: boolean): Scope => ({
+    definitions: new Map(fresh ? undefined : parent?.definitions),
     inspected: new Set(),
+    autoExport: enabled ?? parent?.autoExport ?? autoExport,
+    exports: new Map(parent?.exports),
+    traps: new Map(),
   });
-  const pending: Frame[] = [{ body: actions, index: 0, scope: newScope(), conditional: false }];
+  const pending: Frame[] = [
+    { body: actions, index: 0, scope: newScope(), conditional: false, endScope: true },
+  ];
   inspect: for (
     let frame = pending.at(-1);
     frame && output.remainingNodes >= 0;
@@ -915,12 +1018,48 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
     const action = frame.body[frame.index++];
     if (!action) {
       pending.pop();
+      if (frame.locals?.size) {
+        for (const [name, previous] of frame.locals) {
+          if (previous) {
+            frame.scope.exports.set(name, previous);
+          } else {
+            frame.scope.exports.delete(name);
+          }
+        }
+        frame.scope.inspected.clear();
+      }
+      if (frame.endScope && frame.scope.traps.size) {
+        const body: FunctionAction[] = Array.from(frame.scope.traps.values(), (handler) => ({
+          step: null,
+          handler,
+          conditional: true,
+        }));
+        output.remainingNodes -= body.length;
+        pending.push({ body, index: 0, scope: frame.scope, conditional: true });
+      }
       continue;
     }
     const { scope, loop } = frame;
     const { definitions, inspected } = scope;
     const conditional = frame.conditional || Boolean(action.conditional);
-    if ("step" in action) {
+    if ("update" in action) {
+      action.update(scope, conditional, (frame.enclosing ?? frame).locals);
+      inspected.clear();
+    } else if ("step" in action) {
+      if (action.traps) {
+        const handler = action.handler ?? "";
+        for (const token of action.traps) {
+          const signal = token === "0" ? "EXIT" : token;
+          if (!handler || handler === "-") {
+            if (!conditional) {
+              scope.traps.delete(signal);
+            }
+          } else {
+            const simple = /^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler);
+            scope.traps.set(signal, simple && !conditional ? handler : undefined);
+          }
+        }
+      }
       if (action.step?.functionInvoked === false) {
         action.step.functionInvoked = true;
       }
@@ -933,9 +1072,8 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
       if (!action.step || action.returns) {
         (frame.enclosing ?? frame).conditional = true;
       }
-      const targets = action.step
-        ? [definitions.get(action.step.executable)]
-        : definitions.values();
+      const name = action.step?.executable ?? action.handler;
+      const targets = name ? [definitions.get(name)] : definitions.values();
       for (const target of targets) {
         for (let def = target; def; def = def.prior) {
           if (--output.remainingNodes < 0) {
@@ -946,6 +1084,7 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
             output.remainingNodes -= def.body.length;
             pending.push({
               body: def.body,
+              locals: new Map(),
               index: 0,
               scope,
               loop,
@@ -961,7 +1100,14 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
       if (loop?.scope === scope && (loop.calls.has(action.name) || loop.calls.has(undefined))) {
         output.remainingNodes -= action.body.length;
         inspected.add(action.body);
-        pending.push({ body: action.body, index: 0, scope, conditional: true, loop });
+        pending.push({
+          body: action.body,
+          index: 0,
+          scope,
+          conditional: true,
+          loop,
+          locals: new Map(),
+        });
       }
     } else if (action.loop) {
       output.remainingNodes -= action.body.length;
@@ -975,18 +1121,29 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
         loop: loop?.scope === scope ? loop : { scope, calls: new Set(), outer: loop },
       });
     } else {
-      output.remainingNodes -= action.body.length + (action.fresh ? 0 : definitions.size);
+      output.remainingNodes -=
+        action.body.length + scope.exports.size + (action.fresh ? 0 : definitions.size);
       pending.push({
         body: action.body,
         index: 0,
-        scope: newScope(action.fresh ? undefined : scope),
+        scope: newScope(scope, action.fresh, action.autoExport),
+        endScope: true,
         loop: action.fresh ? undefined : loop,
         conditional: false,
       });
     }
   }
   if (output.remainingNodes < 0) {
+    if (output.assignmentScopes.has(undefined)) {
+      output.shapes.add("top-level-special-assignment");
+    }
     for (const step of output.commands) {
+      if (
+        step.context === "top-level" &&
+        (output.assignmentScopes.has(step.id) || isShellWrapperExecutable(step.executable))
+      ) {
+        step.assignment = "opaque";
+      }
       if (step.functionInvoked === false) {
         step.functionInvoked = true;
       }
@@ -1007,7 +1164,6 @@ function walk(
     );
   }
   output.remainingNodes -= root.descendantCount;
-  rootState.autoExport = resolvePosixAutoExport(rootState.shellArgv);
 
   const initialRiskCount = output.risks.length;
   const pending: (WalkFrame | { deferred: FunctionAction[]; target: FunctionAction[] })[] = [
@@ -1024,7 +1180,7 @@ function walk(
     if (node.nextSibling?.type === "&") {
       const actions: FunctionAction[] = [];
       (loop ?? state.actions).push({ body: actions });
-      state = { ...state, actions, exports: new Map(state.exports) };
+      state = { ...state, actions };
       loop = undefined;
     }
     if (
@@ -1057,7 +1213,6 @@ function walk(
       state = {
         ...state,
         actions,
-        exports: new Map(state.exports),
         inFunction: state.inFunction || Boolean(name),
       };
       conditional = false;
@@ -1126,7 +1281,6 @@ export async function explainShellCommand(
     const actions: FunctionAction[] = [];
     walk(source, tree.rootNode, output, "top-level", {
       actions,
-      exports: new Map(),
       allowLiteralControlArguments,
       parse,
       shellArgv,
@@ -1135,9 +1289,7 @@ export async function explainShellCommand(
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });
-    if (output.risks.some((risk) => risk.kind === "function-definition")) {
-      markInvokedFunctions(actions, output);
-    }
+    applyShellActions(actions, output, resolvePosixAutoExport(shellArgv));
     const topLevelCommands: RecordedCommandStep[] = [];
     const nestedCommands: RecordedCommandStep[] = [];
     for (const step of output.commands) {

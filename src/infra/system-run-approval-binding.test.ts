@@ -382,21 +382,26 @@ describe("mutable file operand binding", () => {
 
   it.runIf(process.platform !== "win32").each([
     ["sed", "-e '1p' -f rules.sed", "rules.sed"],
+    ["sed", "-f rules.sed input.txt", "rules.sed", "x=local; command "],
+    ["sed", "-f rules.sed input.txt", "rules.sed", "x=local; exec "],
+    ["gawk", "-f ./rules.awk input.txt", "rules.awk", "AWKPATH=other "],
     ["sed", "-e '1p' -f rules.sed ' input.txt '", "rules.sed"],
     ["sed", "-e '1p' -f rules.sed input.txt", "rules.sed"],
     ["gawk", "-e 1 -f rules.awk ' input.txt '", "rules.awk"],
     ["gawk", "-e 1 -f rules.awk input.txt", "rules.awk"],
     ["gawk", "-F -f -f ./rules.awk input.txt", "rules.awk"],
+    ["gawk", "-Ffoo -f ./rules.awk", "rules.awk"],
+    ["gawk", "-vfoo=1 -f ./rules.awk", "rules.awk"],
     ["gawk", "-f './[ab].awk' input.txt", "[ab].awk"],
     ["python3", "-W ' ignore ' task.py", "task.py"],
-  ])("revalidates the script after %s options", async (program, args, filename) => {
+  ])("revalidates the script after %s options", async (program, args, filename, prefix = "") => {
     await withTempDir("approval-options-", async (cwd) => {
       await fsp.writeFile(path.join(cwd, program), "fixture", { mode: 0o755 });
       const file = path.join(cwd, filename);
       await fsp.writeFile(file, "original");
       const data = path.join(cwd, args.includes("' input.txt '") ? " input.txt " : "input.txt");
       await fsp.writeFile(data, "input");
-      const text = program + " " + args;
+      const text = prefix + program + " " + args;
       const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
       expect(scriptPaths(binding)).toEqual([file]);
       await fsp.writeFile(data, "other");
@@ -409,6 +414,7 @@ describe("mutable file operand binding", () => {
   it.runIf(process.platform !== "win32").each([
     ["gawk -f ./[ab].awk input.txt", false],
     ["gawk -e 1 -f rules.awk input.txt", true],
+    ["AWKPATH=search gawk -f rules.awk input.txt", false],
   ] as const)("refuses an unresolved program file in %s", async (text, search) => {
     await withTempDir("approval-search-", async (cwd) => {
       for (const name of ["gawk", "[ab].awk", "a.awk", "rules.awk", "input.txt"]) {
@@ -418,10 +424,15 @@ describe("mutable file operand binding", () => {
       await fsp.mkdir(dir);
       await fsp.writeFile(path.join(dir, "rules.awk"), "other");
       const env = { PATH: cwd, AWKPATH: search ? dir : undefined };
-      expect(
-        (await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd, env }))
-          .ok,
-      ).toBe(false);
+      const result = await prepareSystemRunMutableFileBinding({
+        command: { kind: "shell", text },
+        cwd,
+        env,
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok && text.includes("rules.awk")) {
+        expect(result.message).toContain("explicit path");
+      }
       const binding = await bind(
         { kind: "argv", argv: ["gawk", "-f", "./[ab].awk", "input.txt"] },
         cwd,
@@ -893,6 +904,18 @@ describe("mutable file operand binding", () => {
         expect(scriptPaths(local)).toEqual([script]);
         await expectRevalidation(local, cwd);
         expect(scriptPaths(binding)).toEqual([script]);
+        for (const payload of ["bash -o pipe* report.sh", "bash *.sh | head", "ls | bash *.sh"]) {
+          const uncertain = { kind: "shell" as const, text: `/bin/bash -lc '${payload}'` };
+          expect(
+            (await prepareSystemRunMutableFileBinding({ command: uncertain, cwd })).ok,
+            payload,
+          ).toBe(false);
+        }
+        expect(
+          scriptPaths(
+            await bind({ kind: "shell", text: "/bin/bash -lc 'bash report.sh *.txt'" }, cwd),
+          ),
+        ).toEqual([script]);
         await expectRevalidation(binding, cwd);
         fs.writeFileSync(script, "#!/bin/sh\necho changed\n");
         await expectRevalidation(parent, cwd, false);
@@ -901,6 +924,8 @@ describe("mutable file operand binding", () => {
         await expectRevalidation(local, cwd, false);
         for (const payload of [
           "rg x | head",
+          "ls *.txt | head",
+          "ls | head *.txt",
           "cd a && pnpm test",
           "pnpm test",
           "git status",
@@ -909,6 +934,13 @@ describe("mutable file operand binding", () => {
         ]) {
           const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
           expect(scriptPaths(unbound), payload).toEqual([]);
+          if (payload.includes("*.txt")) {
+            const reader = await bind(
+              { kind: "shell", text: `x=local; /bin/bash -lc '${payload}'` },
+              cwd,
+            );
+            expect(scriptPaths(reader), payload).toEqual([]);
+          }
         }
       });
     },

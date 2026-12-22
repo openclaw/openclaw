@@ -493,8 +493,16 @@ export async function processGatewayAllowlist(
       };
     }
   }
+  const exactProgramGrant =
+    exactCommandDurableApprovalSatisfied &&
+    inspectionSegments.length === 1 &&
+    inspectionSegments[0]?.shellBinding === "program" &&
+    !mutableFileBinding?.operands.some(
+      (operand) => operand.kind === "mutable" && operand.executable,
+    );
   const requiresAsk =
-    policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot);
+    policyRequiresAsk ||
+    (durableApprovalRequiresBinding && savedGrantRequiresOneShot && !exactProgramGrant);
   const autoReviewEnforcedCommand =
     gatewayEnforcedCommand?.ok === true &&
     !allowlistEval.segments.some((segment) => segment.inspection)

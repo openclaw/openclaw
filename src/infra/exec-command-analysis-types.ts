@@ -7,7 +7,7 @@ export type ExecCommandSegment = {
   sourceArgv?: string[];
   inspection?: ExecCommandSegment[];
   nestedInlineEval?: InterpreterInlineEvalHit;
-  shellBinding?: "parsed" | "changed-path" | "unverified";
+  shellBinding?: "parsed" | "changed-path" | "unverified" | "program-search" | "program";
   resolution: CommandResolution | null;
 };
 

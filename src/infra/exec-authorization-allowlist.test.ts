@@ -114,6 +114,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["GRADLE_USER_HOME=profile; true", { GRADLE_USER_HOME: "prior" }],
     ["RUSTUP_HOME=profile; true", { RUSTUP_HOME: "prior" }],
     ["RUSTUP_TOOLCHAIN=fixture; true", { RUSTUP_TOOLCHAIN: "prior" }],
+    ["KUBECONFIG=fixture; true", { KUBECONFIG: "prior" }],
+    ["AWS_CONFIG_FILE=fixture; true", { AWS_CONFIG_FILE: "prior" }],
     ["GIT_PAGER=fixture; true", { GIT_PAGER: "" }],
     ["MANPAGER=fixture; true", { MANPAGER: "" }],
     ["MANPAGER=cat; true", { MANPAGER: "prior" }],

@@ -603,6 +603,12 @@ export type SystemRunBindingFailure = {
   reason?: "unsupported-command-shape";
 };
 
+export const PROGRAM_SEARCH_DENIED = {
+  ok: false,
+  message:
+    "SYSTEM_RUN_DENIED: approval cannot verify AWKPATH. Use an explicit path such as -f ./rules.awk.",
+} as const;
+
 export async function resolveSystemRunMutableFileOperandTarget(params: {
   argv: string[];
   env?: NodeJS.ProcessEnv;
@@ -653,6 +659,9 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     env: params.env,
   });
   if (program !== null) {
+    if (program === "search") {
+      return PROGRAM_SEARCH_DENIED;
+    }
     if (program === "ambiguous" || unwrapped.opaqueMultiplexerSeen) {
       return {
         ok: false,

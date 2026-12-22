@@ -164,12 +164,14 @@ export async function commandSegmentFromStep(
   const {
     argv,
     dispatchChain: chain,
+    wrapperChain,
     shellWrapperExecutable,
   } = resolveExecWrapperTrustPlan(step.argv);
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const zshEquals = Boolean(assignment && step.zshEquals);
   const programIndex = resolveProgramFileIndex(argv, shell, {
     sourceArgv: step.argv,
+    prelude: wrapperPrefixForStep(step),
     env: context.env,
     unknownInheritedEnv: context.unknownInheritedEnv,
   });
@@ -231,7 +233,7 @@ export async function commandSegmentFromStep(
     }
   }
   if (blocked) {
-    segment.shellBinding = "unverified";
+    segment.shellBinding = programIndex === "search" ? "program-search" : "unverified";
     if (segment.resolution) {
       segment.resolution.policyBlocked = true;
     }
@@ -244,6 +246,17 @@ export async function commandSegmentFromStep(
     segment.sourceArgv = step.argv;
     segment.argv = [resolved, ...segment.argv.slice(1)];
   }
+  if (
+    assignment?.kind === "inert" &&
+    !segment.shellBinding &&
+    !segment.resolution?.policyBlocked &&
+    typeof programIndex === "number" &&
+    !chain &&
+    wrapperChain.length &&
+    wrapperChain.every((name) => name === "command" || name === "exec" || name === "builtin")
+  ) {
+    segment.shellBinding = "program";
+  }
   if (assignment) {
     if (assignment.path && !chain?.every(([program]) => program?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
@@ -254,7 +267,11 @@ export async function commandSegmentFromStep(
         (shell === "zsh"
           ? !(argv[1] === "-f" && argv[2] && !/^[+-]/u.test(argv[2]))
           : hasPosixLoginStartupBeforeScript(argv))) ||
-      (!chain && !(assignment.kind === "inert" && isLoginShell(step.argv))) ||
+      (!chain &&
+        !(
+          assignment.kind === "inert" &&
+          (segment.shellBinding === "program" || isLoginShell(step.argv))
+        )) ||
       (step.pipeInput && shellWrapperExecutable) ||
       hasUnquotedShellExpansionSource(
         homeScript
@@ -682,10 +699,7 @@ async function planFromExplanation(params: {
     }
     const segment = await commandSegmentFromStep(step, params.context);
     const loginPayload =
-      wrapper &&
-      wrapper.parent !== wrapper.root &&
-      isLoginShell(wrapper.parent.argv) &&
-      step.assignmentContext?.kind === "inert";
+      wrapper && isLoginShell(wrapper.parent.argv) && step.assignmentContext?.kind === "inert";
     if (!loginPayload && !step.functionInvoked && step.context === "wrapper-payload") {
       nestedSteps.push({ step, segment });
     }

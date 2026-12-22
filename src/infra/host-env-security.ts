@@ -159,6 +159,8 @@ export function isDangerousHostEnvOverrideVarName(rawKey: string): boolean {
 }
 
 const EXECUTION_OVERRIDES = new Set([
+  "AWS_CONFIG_FILE",
+  "KUBECONFIG",
   "EDITOR",
   "VISUAL",
   "GOFLAGS",
