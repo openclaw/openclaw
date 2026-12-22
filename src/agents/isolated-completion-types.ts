@@ -15,6 +15,7 @@ export type RunIsolatedCompletionParams = {
   model: string;
   authProfileId?: string;
   onWebSearchResults?: (results: Array<{ url: string; title: string }>) => void;
+  requiredAuthProfileId?: string;
   accountProbe?: ReturnType<typeof prepareAuthProfileModelProbe> & { api: ModelApi };
   agentId?: string;
   agentDir?: string;

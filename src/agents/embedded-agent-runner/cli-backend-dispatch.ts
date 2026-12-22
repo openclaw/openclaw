@@ -70,13 +70,21 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     return undefined;
   }
   const toolsAllow = [...new Set(names)];
-  const eligibility = await resolveEmbeddedCliBackendDispatchEligibilityAsync(params);
+  const requiredProfile = params.requiredAuthProfileId;
+  const selectedProfile = requiredProfile ?? params.authProfileId;
+  const eligibility = await resolveEmbeddedCliBackendDispatchEligibilityAsync({
+    ...params,
+    authProfileId: selectedProfile,
+  });
   if (!eligibility) {
     return undefined;
   }
   const { runCliAgent } = await import("../cli-runner.runtime.js");
-  const { cliBackendAcceptsAuthProfileForwarding, resolveCliExecutionAuthProfileId } =
-    await import("../cli-execution-auth.js");
+  const {
+    CliExecutionAuthProfileError,
+    cliBackendAcceptsAuthProfileForwarding,
+    resolveCliExecutionAuthProfileId,
+  } = await import("../cli-execution-auth.js");
   const { config, agentDir } = params;
   const { storePath, expectedLifecycleRevision, expectedWriterRunId } = params.sessionTarget;
   const policySessionKey =
@@ -111,23 +119,34 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     }))
       ? { binding: sourceBinding, resumeAt }
       : undefined;
-  const authProfileId =
-    config &&
-    agentDir &&
+  const canForwardProfile =
+    config !== undefined &&
+    agentDir !== undefined &&
     cliBackendAcceptsAuthProfileForwarding({
       provider: eligibility.provider,
       config,
       agentId: params.agentId,
-    })
-      ? await resolveCliExecutionAuthProfileId({
-          cliExecutionProvider: eligibility.provider,
-          authProfileProvider: params.provider ?? eligibility.provider,
-          config,
-          agentDir,
-          selected: { authProfileId: params.authProfileId },
-          ...(nativeFork ? { sessionBinding: nativeFork.binding } : {}),
-        })
-      : params.authProfileId;
+    });
+  if (requiredProfile && !canForwardProfile) {
+    throw new CliExecutionAuthProfileError(
+      `CLI backend "${eligibility.provider}" cannot honor the required auth profile "${requiredProfile}".`,
+    );
+  }
+  const authProfileId = canForwardProfile
+    ? await resolveCliExecutionAuthProfileId({
+        cliExecutionProvider: eligibility.provider,
+        authProfileProvider: params.provider ?? eligibility.provider,
+        config,
+        agentDir,
+        selected: { authProfileId: selectedProfile },
+        ...(nativeFork ? { sessionBinding: nativeFork.binding } : {}),
+      })
+    : params.authProfileId;
+  if (requiredProfile && authProfileId !== requiredProfile) {
+    throw new CliExecutionAuthProfileError(
+      `CLI backend "${eligibility.provider}" cannot honor the required auth profile "${requiredProfile}".`,
+    );
+  }
   const admittedRunContext = await resolvePreparedRunAdmission({
     runId: params.runId,
     runtimeKind: "embedded",

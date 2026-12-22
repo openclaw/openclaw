@@ -56,6 +56,7 @@ export type CompactionAccountingFact = Readonly<
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;
+  requiredAuthProfileId?: string;
   beforeRecoveryCompaction?: (context: {
     sessionId: string;
     provider: string;

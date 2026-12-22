@@ -368,6 +368,7 @@ export async function runSessionSideFork(
               agentId: sessionAgentId,
               agentDir: params.agentDir,
               workspaceDir,
+              requiredAuthProfileId: runtime.requiredAuthProfileId,
               authProfileId: runtime.authProfileId,
               authProfileIdSource: runtime.authProfileIdSource,
               harnessId: selectedHarness.id,

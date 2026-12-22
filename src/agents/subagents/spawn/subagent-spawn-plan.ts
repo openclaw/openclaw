@@ -156,6 +156,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
         ? ({
             authProfileOverride: authProfileId,
             authProfileOverrideSource: choice.fallbackProfileId ? "auto" : "user",
+            ...(modelOverrideSource === "user" ? { authProfileOverrideRequired: true } : {}),
           } as const)
         : {}),
       ...thinkingPlan.initialSessionPatch,

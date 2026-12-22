@@ -519,7 +519,7 @@ OpenClaw keeps a durable log of material session state changes (direct human mes
 Key options:
 
 - `runtime: "subagent"` (default) or `"acp"` for external harness agents.
-- `model` and `thinking` overrides for the child session.
+- `model` and `thinking` child overrides; `model@<auth-profile-id>` requires that profile for native sub-agents (no fallback). ACP rejects it.
 - `runTimeoutSeconds` to override the configured child-run timeout; `0` disables it.
 - `thread: true` to bind the spawn to a chat thread (Discord, Slack, etc.).
 - `sandbox: "require"` to enforce sandboxing on the child.

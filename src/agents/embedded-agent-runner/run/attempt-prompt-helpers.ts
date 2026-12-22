@@ -379,6 +379,7 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "ownerNumbers"
   | "authProfileId"
   | "authProfileIdSource"
+  | "requiredAuthProfileId"
   | "runtimePlan"
   | "userTurnTranscriptRecorder"
 > & {
@@ -428,6 +429,7 @@ export function buildAfterTurnRuntimeContext(params: {
         currentMessageId: params.attempt.currentMessageId,
         authProfileId: params.attempt.authProfileId,
         authProfileIdSource: params.attempt.authProfileIdSource,
+        requiredAuthProfileId: params.attempt.requiredAuthProfileId,
         modelSelectionLocked: params.attempt.modelSelectionLocked,
         config: params.attempt.config,
         // The attempt projects exact grants onto a closed list for array consumers.
@@ -468,6 +470,9 @@ export function buildAfterTurnRuntimeContext(params: {
       sessionKey: params.attempt.sessionKey,
       explicitAgentId: params.attempt.contextEngineAgentId,
       authProfileId: params.attempt.authProfileId,
+      requiredAuthProfileId: params.attempt.requiredAuthProfileId,
+      provider: params.attempt.provider,
+      model: params.attempt.modelId,
       contextEnginePluginId: params.contextEnginePluginId,
       purpose: "context-engine.after-turn",
     }),
