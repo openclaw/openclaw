@@ -586,7 +586,7 @@ async function sendApnsPush(
         ? Math.trunc(body.status)
         : response.status;
     const environment = parseRelayEnvironment(body.environment);
-    return toPushResult({
+    const result = toPushResult({
       registration,
       response: {
         ok: typeof body.ok === "boolean" ? body.ok : response.ok && status >= 200 && status < 300,
@@ -597,6 +597,16 @@ async function sendApnsPush(
         tokenSuffix: normalizeOptionalString(body.tokenSuffix),
       },
     });
+    if (
+      !result.ok &&
+      result.status === 410 &&
+      result.reason === "Unregistered" &&
+      result.environment === registration.environment &&
+      (controls?.signal || controls?.isCurrent)
+    ) {
+      await requireCurrentApnsSend(lifecycleControls);
+    }
+    return result;
   }
   const { auth, registration, timeoutMs, requestSender } = transport as DirectApnsTransportParams;
   const token = normalizeApnsToken(registration.token);
