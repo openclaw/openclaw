@@ -29,7 +29,6 @@ import type { AutomationChecks } from "../automation-checks-schema.js";
 import {
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
-  supportsCronFailureDestination,
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
@@ -387,25 +386,33 @@ export function prepareDeclaredFailureAlert(
   previous: CronStoredJob,
   next: CronStoredJob,
 ) {
-  if (!next.failureAlert) {
+  const { delivery, failureAlert: original } = next;
+  if (!original) {
     return undefined;
   }
-  const candidate = { ...next, failureAlert: { ...next.failureAlert } };
-  const change = retargetFailureDelivery(state, previous, candidate, { delivery: next.delivery });
+  const candidate = { ...next, failureAlert: { ...original } };
+  retargetFailureDelivery(state, previous, candidate, { delivery });
+  const { failureAlert } = candidate;
   const prior = previous.delivery?.failureDestination;
-  const direct =
-    hasFailureRepairOwner(next) &&
-    !hasJobFailureDestination({ ...next, failureAlert: candidate.failureAlert }, "announce") &&
-    (hasJobFailureDestination(next, "announce") ||
-      (hasDirectAlertTopic(previous) &&
-        prior?.threadId === undefined &&
-        !prior?.channel &&
-        !prior?.to &&
-        !prior?.accountId));
-  if (direct && (!next.delivery || !supportsCronFailureDestination(next))) {
-    return undefined;
+  const unpinned = !hasJobFailureDestination({ ...next, failureAlert }, "announce");
+  const mainEvent = next.sessionTarget === "main" && next.payload.kind !== "agentTurn";
+  if (!delivery || (mainEvent && delivery.mode !== "webhook")) {
+    if (unpinned && hasFailureRepairOwner(next) && original.accountId) {
+      const channel = resolveFailureAlert(state, next)?.channel;
+      return channel && channel !== "last"
+        ? { failureAlert: { ...failureAlert, channel } }
+        : undefined;
+    }
+    return { failureAlert };
   }
-  return change.failureAlert || direct ? { policy: candidate.failureAlert, direct } : undefined;
+  const bare =
+    prior && !prior.channel && !prior.to && !prior.accountId && prior.threadId === undefined;
+  const nested = candidate.delivery?.failureDestination;
+  const failureDestination = bare && unpinned && Object.hasOwn(prior, "threadId") ? prior : nested;
+  return {
+    failureAlert,
+    delivery: failureDestination ? { ...delivery, failureDestination } : delivery,
+  };
 }
 
 export function retargetFailureDelivery(

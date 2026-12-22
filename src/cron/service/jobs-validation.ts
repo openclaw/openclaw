@@ -12,7 +12,6 @@ import {
   cronDeliveryUsesDefaultDestination,
   resolveCronDefaultDeliveryDestination,
   resolveCronDeliveryMode,
-  supportsCronFailureDestination,
 } from "../delivery-defaults.js";
 import { parseCronPacingBounds } from "../pacing.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
@@ -413,7 +412,11 @@ export function assertFailureDestinationSupport(
   ) {
     return;
   }
-  if (!supportsCronFailureDestination(job)) {
+  if (
+    job.sessionTarget === "main" &&
+    job.payload.kind !== "agentTurn" &&
+    job.delivery?.mode !== "webhook"
+  ) {
     throw new Error(
       'cron delivery.failureDestination is only supported for sessionTarget="isolated" unless delivery.mode="webhook"',
     );

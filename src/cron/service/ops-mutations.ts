@@ -237,13 +237,25 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
+    const { matchingJobIds: visible } = mutation;
+    const declared =
+      declarationKey &&
+      !opts?.keepDeclarationFor &&
+      state.store?.jobs.find(
+        (job) => job.declarationKey === declarationKey && (!visible || visible.includes(job.id)),
+      );
+    const last =
+      declared && declared.failureAlert && declared.failureAlert.threadId !== undefined
+        ? await resolveLastCronChannel(state, declared, { delivery: input.delivery })
+        : undefined;
     const plan = await prepareCronJobMutation(
       state,
       source,
       mutation,
       mutationSnapshot,
       (previousJob, nextJob) => {
-        mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
+        const before = withKnownLastChannel(previousJob, nextJob, last);
+        mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, before, nextJob);
       },
     )
       .then((prepared) => {

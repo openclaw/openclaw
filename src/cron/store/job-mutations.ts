@@ -278,12 +278,7 @@ export function planCronJobMutation(
           nowMs: now,
         });
         prepareDelivery?.(previousJob, nextJob);
-        if (options.declaredAlert) {
-          nextJob.failureAlert = options.declaredAlert.policy;
-          if (options.declaredAlert.direct && nextJob.delivery) {
-            nextJob.delivery.failureDestination = { mode: "announce", threadId: undefined };
-          }
-        }
+        Object.assign(nextJob, options.declaredAlert);
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
         applyCronStreamOperatorSource({
           job: nextJob,
