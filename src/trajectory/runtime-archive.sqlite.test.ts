@@ -146,6 +146,34 @@ it.each(["age", "bytes"])(
   },
 );
 
+const limit = 3000;
+
+function guardedLog(options: Parameters<typeof appendTrajectoryLog>[0]) {
+  let windowFacts: Awaited<ReturnType<typeof appendTrajectoryLog>> | undefined;
+  return {
+    append: async (
+      items: ReturnType<typeof event>[],
+      maxRuntimeBytes = limit,
+      guard = () => true,
+    ) => {
+      windowFacts = await appendTrajectoryLog(
+        options,
+        {
+          sessionId: "a",
+          maxRuntimeBytes,
+          windowFacts,
+          events: items.map((item) => ({ ...item, line: JSON.stringify(item) })),
+        },
+        () => ({ trajectoryArchiveGuard: guard() }),
+        () => {},
+      );
+    },
+    forget: () => {
+      windowFacts = undefined;
+    },
+  };
+}
+
 it.each([
   "nothing",
   "acknowledgment",
@@ -159,27 +187,7 @@ it.each([
   const { call } = archiveGateway(storePath);
   using clock = vi.spyOn(Date, "now").mockReturnValue(now);
   using read = vi.spyOn(logs, "readTrajectoryLog");
-  const limit = 3000;
-  let windowFacts: Awaited<ReturnType<typeof appendTrajectoryLog>> | undefined;
-  const append = async (
-    items: ReturnType<typeof event>[],
-    maxRuntimeBytes = limit,
-    guard = true,
-  ) => {
-    read.mockClear();
-    windowFacts = await appendTrajectoryLog(
-      options,
-      {
-        sessionId: "a",
-        maxRuntimeBytes,
-        windowFacts,
-        events: items.map((item) => ({ ...item, line: JSON.stringify(item) })),
-      },
-      () => ({ trajectoryArchiveGuard: guard }),
-      () => {},
-    );
-    return read.mock.calls.length > 0;
-  };
+  const { append, forget } = guardedLog(options);
   const stored = () =>
     loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" }).map((row) => row.event);
   const old = [event("a", "old", "session.started", now, 4096), event("a", "old", "session.ended")];
@@ -188,8 +196,10 @@ it.each([
   // Written under a higher limit, so the old run is over the limit without being the active one.
   await append(old, 10_000);
   const small = tool("active");
-  expect(await append([tool("other")])).toBe(true);
-  expect(await append([small])).toBe(false);
+  await append([tool("other")]);
+  read.mockClear();
+  await append([small]);
+  expect(read).not.toHaveBeenCalled();
   const kept = [...old, tool("other"), small];
   expect(stored()).toEqual(kept);
 
@@ -201,11 +211,11 @@ it.each([
     expect((await call("ack", { agentId: "main", cursor: 1 }))?.[0]).toBe(true);
     expected = [tool("other"), small, next];
   } else if (change === "guard") {
-    await append([tool("third", 2500)], limit, false);
+    await append([tool("third", 2500)], limit, () => false);
     expected = [tool("third", 2500), next];
     expect(stored()).toEqual(expected.slice(0, 1));
   } else if (change === "restart") {
-    windowFacts = undefined;
+    forget();
   } else if (change === "run without an id") {
     next = { ...next, runId: undefined };
     // Rows without a run are never archived, so they are the first to go.
@@ -214,9 +224,42 @@ it.each([
     next = tool("active", 2400);
     expected = [...old, tool("other"), next];
   }
-  const reread = await append([next], change === "limit" ? limit - 1 : limit);
-  expect(reread).toBe(change !== "nothing");
+  read.mockClear();
+  await append([next], change === "limit" ? limit - 1 : limit);
+  expect(read.mock.calls.length > 0).toBe(change !== "nothing");
   expect(stored()).toEqual(expected);
+});
+
+it("trims a guarded active run by its UTF-16 size", async () => {
+  const { options, storePath } = await setup("UTF-16le");
+  const { append } = guardedLog(options);
+  const old = event("a", "old", "session.started", now, 4096);
+  // Two of these fit the limit as UTF-8 but not as UTF-16.
+  const [first, second] = ["first", "second"].map((type) => event("a", "active", type, now, 700));
+  await append([old], 10_000);
+  await append([first!]);
+  await append([second!]);
+  expect(
+    loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" }).map((row) => row.event),
+  ).toEqual([old, second]);
+});
+
+it("refuses a held append when the guard turns off during it", async () => {
+  const { options, storePath } = await setup();
+  const { append } = guardedLog(options);
+  const old = event("a", "old", "session.started", now, 4096);
+  const kept = event("a", "active", "kept");
+  await append([old], 10_000);
+  await append([kept]);
+  using read = vi.spyOn(logs, "readTrajectoryLog");
+  const guard = vi.fn(() => false).mockReturnValueOnce(true);
+  await expect(append([event("a", "active", "refused")], limit, guard)).rejects.toThrow(
+    "Trajectory archive policy changed during append",
+  );
+  expect(read).not.toHaveBeenCalled();
+  expect(
+    loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" }).map((row) => row.event),
+  ).toEqual([old, kept]);
 });
 
 it("resumes archive registration after the per-pass limit", async () => {
