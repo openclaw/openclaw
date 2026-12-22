@@ -10,12 +10,24 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
-import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../state/user-channel-identities.js";
+import {
+  ensureOpenClawIdUserProfile,
+  linkOpenClawIdUserProfile,
+} from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
+import {
+  ensureProfileForEmail,
+  ensureProfileForTailscaleIdentity,
+} from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureAgentTurnPrincipal } from "./agent-turn/principal.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { setOpenClawIdOwnerAccountResolver } from "./openclaw-id/owner-account.js";
 import {
   guardBrowserChannel,
   setOpenClawIdMemberAccountLookup,
@@ -380,6 +392,88 @@ it.each([
         setOpenClawIdMemberAccountLookup(undefined);
       }
     }),
+);
+
+async function roleOnlyTurn(stateDir: string, profileId: string) {
+  const config: OpenClawConfig = {
+    gateway: {
+      openclawId: { enabled: true },
+      roles: {
+        default: "worker",
+        definitions: {
+          worker: { agents: "*", scopes: ["operator.write"], sessions: { others: "none" } },
+        },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(config);
+  setUserProfileRole(profileId, "worker");
+  const { context, target } = await recoveryFixture(stateDir, profileId, {
+    config,
+    scopes: ["operator.write"],
+  });
+  return async () => {
+    const admitted = await prepareSessionPrincipalRunAuthority({
+      context,
+      profileId,
+      ...target,
+      sessionPrincipal: true,
+    });
+    admitted.release();
+    return admitted.authority.scopes;
+  };
+}
+
+it("stops role-only session turns once a person's only sign-in has ended", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { id } = ensureOpenClawIdUserProfile(
+      { accountId: "acct", email: "person@id.example.test" },
+      {},
+    );
+    const turn = await roleOnlyTurn(stateDir, id);
+    try {
+      // OpenClaw ID is still starting, so membership is unknown rather than ended.
+      await expect(turn()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
+      setOpenClawIdMemberAccountLookup((account) => account === "acct");
+      expect(await turn()).toEqual(["operator.write"]);
+      setOpenClawIdMemberAccountLookup(() => false);
+      await expect(turn()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+      setOpenClawIdOwnerAccountResolver(() => "acct");
+      expect(await turn()).toEqual(["operator.write"]);
+      setOpenClawIdOwnerAccountResolver(undefined);
+
+      const channel = { channelId: "telegram", accountId: "default", senderId: "42" };
+      linkUserChannelIdentity(id, channel);
+      expect(await turn()).toEqual(["operator.write"]);
+      unlinkUserChannelIdentity(id, channel);
+      await expect(turn()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    } finally {
+      setOpenClawIdMemberAccountLookup(undefined);
+      setOpenClawIdOwnerAccountResolver(undefined);
+    }
+  }));
+
+it.each([
+  ["email", () => ensureProfileForEmail("person@example.test")],
+  ["Tailscale passkey", () => ensureProfileForTailscaleIdentity({ login: "person@passkey" })],
+])("keeps role-only session turns for a former member who still has %s sign-in", (_, create) =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { id } = create();
+    linkOpenClawIdUserProfile({ profileId: id, accountId: "acct", email: null }, {});
+    const turn = await roleOnlyTurn(stateDir, id);
+    setOpenClawIdMemberAccountLookup(() => false);
+    // A failed OpenClaw ID load must not affect another way in.
+    setOpenClawIdTunnelPrincipalLookup(
+      () => undefined,
+      () => Promise.reject(new Error("membership storage is unavailable")),
+    );
+    try {
+      expect(await turn()).toEqual(["operator.write"]);
+    } finally {
+      setOpenClawIdMemberAccountLookup(undefined);
+      setOpenClawIdTunnelPrincipalLookup(undefined);
+    }
+  }),
 );
 
 it("saves a v2 member's automation source without scopes and keeps their own", () =>

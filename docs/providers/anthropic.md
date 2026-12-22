@@ -64,7 +64,7 @@ the direct API.
     ```json5
     {
       env: { vars: { ANTHROPIC_API_KEY: "example-anthropic-key-not-real" } },
-      agents: { defaults: { model: { primary: "anthropic/claude-opus-5-5" } } },
+      agents: { defaults: { model: { primary: "anthropic/claude-opus-5-6" } } },
     }
     ```
 
@@ -131,9 +131,9 @@ the direct API.
     {
       agents: {
         defaults: {
-          model: { primary: "anthropic/claude-opus-5-5" },
+          model: { primary: "anthropic/claude-opus-5-6" },
           models: {
-            "anthropic/claude-opus-5-5": {
+            "anthropic/claude-opus-5-6": {
               agentRuntime: { id: "claude-cli" },
             },
           },
@@ -169,16 +169,21 @@ the direct API.
 
 ## Models
 
-Select with `openclaw models set anthropic/claude-opus-5-6`.
-Opus 5.5 remains the default. [Opus 5.6 requires 30-day retention unless eligible for zero retention](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#data-retention).
+New Anthropic API and Claude CLI setups default to Opus 5.6. The built-in `opus` and
+`sonnet` aliases select 5.6. Both models always use thinking at `medium` effort by default.
+Your explicit versions and custom aliases stay in place.
+
+[Opus 5.6 requires 30-day data retention unless your organization qualifies for zero data retention](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#data-retention).
+To stay on 5.5 or switch back, run `openclaw models set anthropic/claude-opus-5-5`
+or `openclaw models set anthropic/claude-sonnet-5-5`.
 
 | Model ref                     | Aliases                              | Input / output per 1M tokens                 | Cache read / 5-min write |
 | ----------------------------- | ------------------------------------ | -------------------------------------------- | ------------------------ |
-| `anthropic/claude-opus-5-6`   | `opus-5.6`, `opus-5-6`               | $4 / $20                                     | $0.20 / $5               |
-| `anthropic/claude-opus-5-5`   | `opus`, `opus-5.5`, `opus-5-5`       | $4 / $20                                     | $0.20 / $5               |
+| `anthropic/claude-opus-5-6`   | `opus`, `opus-5.6`, `opus-5-6`       | $4 / $20                                     | $0.20 / $5               |
+| `anthropic/claude-opus-5-5`   | `opus-5.5`, `opus-5-5`               | $4 / $20                                     | $0.20 / $5               |
 | `anthropic/claude-opus-5`     | `opus-5`                             | $5 / $25                                     |                          |
-| `anthropic/claude-sonnet-5-6` | `sonnet-5.6`, `sonnet-5-6`           | $2 / $10                                     | $0.10 / $2.50            |
-| `anthropic/claude-sonnet-5-5` | `sonnet`, `sonnet-5.5`, `sonnet-5-5` | $2 / $10                                     | $0.10 / $2.50            |
+| `anthropic/claude-sonnet-5-6` | `sonnet`, `sonnet-5.6`, `sonnet-5-6` | $2 / $10                                     | $0.10 / $2.50            |
+| `anthropic/claude-sonnet-5-5` | `sonnet-5.5`, `sonnet-5-5`           | $2 / $10                                     | $0.10 / $2.50            |
 | `anthropic/claude-sonnet-5`   | `sonnet-5`                           | $2 / $10                                     |                          |
 | `anthropic/claude-fable-5-1`  | `fable`                              | $10 / $50                                    | $0.25 read               |
 | `anthropic/claude-fable-5`    | `fable-5`                            | $10 / $50                                    |                          |
@@ -363,7 +368,8 @@ view-only. See
 
   <Accordion title="Media understanding (image and PDF)">
     Image and PDF understanding use your Anthropic auth with no extra config. The
-    default model is `claude-opus-5-5`.
+    default is `claude-opus-5-6`, independent of your chat model. To keep 5.5, set
+    `agents.defaults.imageModel` and `agents.defaults.pdfModel` explicitly.
   </Accordion>
 
   <Accordion title="1M context window">
