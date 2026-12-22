@@ -97,6 +97,7 @@ async function readVoyageBatchError(params: {
 export async function runVoyageEmbeddingBatches(
   params: {
     client: RemoteEmbeddingClient;
+    dimensions?: number;
     agentId: string;
     requests: VoyageBatchRequest[];
   } & EmbeddingBatchExecutionParams,
@@ -125,7 +126,7 @@ export async function runVoyageEmbeddingBatches(
           completion_window: VOYAGE_BATCH_COMPLETION_WINDOW,
           request_params: {
             model: client.model,
-            input_type: "document",
+            ...voyageEmbeddingRequestFields("document", params.dimensions),
           },
           metadata: {
             source: "clawdbot-memory",
@@ -179,4 +180,11 @@ export async function runVoyageEmbeddingBatches(
       });
     },
   });
+}
+
+export function voyageEmbeddingRequestFields(kind: "query" | "document", dimensions?: number) {
+  return {
+    input_type: kind,
+    ...(dimensions === undefined ? {} : { output_dimension: dimensions }),
+  };
 }
