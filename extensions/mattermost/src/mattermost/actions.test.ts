@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { saveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
@@ -83,7 +84,7 @@ const routes: Record<string, unknown> = {
   "POST /api/v4/posts": { id: "post-upload", channel_id: CH, message: "shot" },
 };
 
-type Request = { method: string; url: string; body?: string };
+type Request = { method: string; url: string; body?: string; rawBody?: Buffer };
 
 function withLoopbackMattermost(body: (baseUrl: string, requests: Request[]) => Promise<void>) {
   const requests: Request[] = [];
@@ -91,12 +92,13 @@ function withLoopbackMattermost(body: (baseUrl: string, requests: Request[]) => 
     (request, response) => {
       const method = request.method ?? "GET";
       const url = request.url ?? "";
-      let requestBody = "";
+      const chunks: Buffer[] = [];
       request.on("data", (chunk) => {
-        requestBody += String(chunk);
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       });
       request.on("end", () => {
-        requests.push({ method, url, body: requestBody });
+        const rawBody = Buffer.concat(chunks);
+        requests.push({ method, url, body: rawBody.toString("utf8"), rawBody });
         response.setHeader("content-type", "application/json");
         if (request.headers.authorization !== `Bearer ${TOKEN}`) {
           response.writeHead(401);
@@ -397,6 +399,86 @@ describe("mattermost message actions", () => {
         file_ids: ["file-up"],
       });
       expect(result).toMatchObject({ ok: true, messageId: "post-upload", channelId: CH });
+    });
+  });
+
+  it("consumes hydrated upload-file bytes without reloading filePath and preserves exact bytes", async () => {
+    await withLoopbackMattermost(async (baseUrl, requests) => {
+      const originalBytes = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.from("3000x1000-png-sentinel-bytes-preserved"),
+      ]);
+      const result = parse(
+        await run(baseUrl, "upload-file", {
+          to: TO,
+          filePath: "/tmp/w/wide.png",
+          forceDocument: true,
+          buffer: originalBytes.toString("base64"),
+          filename: "wide.png",
+          contentType: "image/png",
+          caption: "preserved",
+        }),
+      );
+      expect(state.loadOutboundMediaFromUrl).not.toHaveBeenCalled();
+      const uploadReq = requests.find((entry) => entry.url === "/api/v4/files");
+      expect(uploadReq?.rawBody).toBeDefined();
+      expect(uploadReq?.rawBody?.includes(originalBytes)).toBe(true);
+      expect(uploadReq?.body).toContain('filename="wide.png"');
+      expect(uploadReq?.body).toContain("Content-Type: image/png");
+      const created = requests.find((entry) => entry.url === "/api/v4/posts");
+      expect(JSON.parse(created?.body ?? "{}")).toEqual({
+        channel_id: CH,
+        message: "preserved",
+        file_ids: ["file-up"],
+      });
+      expect(result).toMatchObject({ ok: true, messageId: "post-upload", channelId: CH });
+    });
+  });
+
+  it("supports buffer-only upload-file without filePath and rejects invalid or oversized buffers", async () => {
+    await withLoopbackMattermost(async (baseUrl, requests) => {
+      const rawBytes = Buffer.from("buffer-only-attachment-payload");
+      const digest = crypto.createHash("sha256").update(rawBytes).digest("hex");
+      const result = parse(
+        await run(baseUrl, "upload-file", {
+          to: TO,
+          buffer: `data:text/plain;base64,${rawBytes.toString("base64")}`,
+          filename: "note.txt",
+          message: `sha256:${digest}`,
+        }),
+      );
+      expect(state.loadOutboundMediaFromUrl).not.toHaveBeenCalled();
+      const uploadReq = requests.find((entry) => entry.url === "/api/v4/files");
+      expect(uploadReq?.rawBody?.includes(rawBytes)).toBe(true);
+      expect(uploadReq?.body).toContain('filename="note.txt"');
+      expect(uploadReq?.body).toContain("Content-Type: text/plain");
+      expect(result).toMatchObject({ ok: true, messageId: "post-upload", channelId: CH });
+
+      requests.length = 0;
+      await expect(
+        run(baseUrl, "upload-file", { to: TO, buffer: "%%%not-base64%%%" }),
+      ).rejects.toThrow("valid base64");
+      const tinyLimitCfg = {
+        channels: {
+          mattermost: {
+            enabled: true,
+            baseUrl,
+            botToken: TOKEN,
+            groupPolicy: "open" as const,
+            mediaMaxMb: 0.00001,
+            network: { dangerouslyAllowPrivateNetwork: true },
+          },
+        },
+      };
+      await expect(
+        run(
+          baseUrl,
+          "upload-file",
+          { to: TO, buffer: Buffer.alloc(64, 0x61).toString("base64"), filename: "big.bin" },
+          { cfg: tinyLimitCfg },
+        ),
+      ).rejects.toThrow("exceeds configured media limit");
+      expect(requests).toEqual([]);
     });
   });
 });

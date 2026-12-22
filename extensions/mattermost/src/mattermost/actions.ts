@@ -1,3 +1,4 @@
+import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import {
   jsonResult,
   readPositiveIntegerParam,
@@ -7,6 +8,7 @@ import type {
   ChannelMessageActionContext,
   ChannelMessageActionName,
 } from "openclaw/plugin-sdk/channel-contract";
+import { canonicalizeBase64, estimateBase64DecodedBytes } from "openclaw/plugin-sdk/media-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { normalizeMattermostMessagingTarget } from "../normalize.js";
@@ -34,7 +36,7 @@ import {
   type MattermostReadContext,
 } from "./read.js";
 import { resolveChannelMediaMaxBytes, type OpenClawConfig } from "./runtime-api.js";
-import { sendMessageMattermost } from "./send.js";
+import { sendMessageMattermost, type MattermostMediaPayload } from "./send.js";
 
 type MattermostUserDetails = {
   id: string;
@@ -416,13 +418,17 @@ export async function runMattermostMessageAction(
       if (!to) {
         throw new Error("Mattermost upload-file requires a target.");
       }
+      const encodedPayload = readStringParam(params, "buffer", { trim: false });
       const filePath =
         readStringParam(params, "filePath", { trim: false }) ??
         readStringParam(params, "path", { trim: false }) ??
         readStringParam(params, "media", { trim: false }) ??
-        readStringParam(params, "mediaUrl", { trim: false });
-      if (!filePath) {
-        throw new Error("Mattermost upload-file requires filePath, path, media, or mediaUrl.");
+        readStringParam(params, "mediaUrl", { trim: false }) ??
+        readStringParam(params, "fileUrl", { trim: false });
+      if (!filePath && encodedPayload === undefined) {
+        throw new Error(
+          "Mattermost upload-file requires filePath, path, media, mediaUrl, fileUrl, or buffer.",
+        );
       }
       if (delegated) {
         const target = normalizeMattermostMessagingTarget(to);
@@ -442,27 +448,75 @@ export async function runMattermostMessageAction(
           throw new Error("Mattermost delegated upload-file requires a channel: or user: target.");
         }
       }
+      const contentType =
+        readStringParam(params, "contentType") ?? readStringParam(params, "mimeType");
+      const fileName = readStringParam(params, "filename") ?? readStringParam(params, "fileName");
+      let mediaPayload: MattermostMediaPayload | undefined;
+      if (encodedPayload) {
+        const dataUrl = /^data:([^;]+);base64,(.*)$/is.exec(encodedPayload.trim());
+        const payload = dataUrl?.[2] ?? encodedPayload;
+        const maxBytes = resolveChannelMediaMaxBytes({
+          cfg,
+          accountId: account.accountId,
+          resolveChannelLimitMb: () => account.config.mediaMaxMb,
+        });
+        if (maxBytes !== undefined) {
+          const estimatedBytes = estimateBase64DecodedBytes(payload);
+          if (estimatedBytes > maxBytes) {
+            throw new Error(
+              `Mattermost upload-file buffer exceeds configured media limit (${estimatedBytes} bytes > ${maxBytes} bytes).`,
+            );
+          }
+        }
+        const mediaContentType = contentType ?? dataUrl?.[1];
+        const canonicalPayload = canonicalizeBase64(payload);
+        if (!canonicalPayload) {
+          throw new Error(
+            "Mattermost upload-file buffer must be valid base64 or a base64 data URL.",
+          );
+        }
+        mediaPayload = {
+          buffer: Buffer.from(canonicalPayload, "base64"),
+          ...(mediaContentType ? { contentType: mediaContentType } : {}),
+          ...(fileName ? { fileName } : {}),
+        };
+      }
+      const forceDocument =
+        readBooleanParam(params, "forceDocument") ??
+        readBooleanParam(params, "asDocument") ??
+        false;
+      const caption =
+        readStringParam(params, "message", { allowEmpty: true }) ??
+        readStringParam(params, "content", { allowEmpty: true }) ??
+        readStringParam(params, "caption", { allowEmpty: true }) ??
+        "";
       const threadId =
         readStringParam(params, "threadId") ??
         readStringParam(params, "replyToId") ??
         readStringParam(params, "replyTo");
-      const result = await sendMessageMattermost(
-        to,
-        readStringParam(params, "message", { allowEmpty: true }) ?? "",
-        {
-          cfg,
-          accountId: account.accountId,
-          mediaUrl: filePath,
-          mediaAccess: input.mediaAccess,
-          mediaLocalRoots: input.mediaLocalRoots,
-          mediaReadFile: input.mediaReadFile,
-          ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
-          requireMediaUpload: true,
-          replyToId: threadId,
-          assertDirectAdapterHandoff: assertCallerCurrent,
-        },
-      );
-      return jsonResult({ ok: true, messageId: result.messageId, channelId: result.channelId });
+      const result = await sendMessageMattermost(to, caption, {
+        cfg,
+        accountId: account.accountId,
+        ...(mediaPayload
+          ? { mediaPayload }
+          : {
+              mediaUrl: filePath,
+              mediaAccess: input.mediaAccess,
+              mediaLocalRoots: input.mediaLocalRoots,
+              mediaReadFile: input.mediaReadFile,
+              ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
+              ...(forceDocument ? { optimizeImages: false } : {}),
+            }),
+        requireMediaUpload: true,
+        replyToId: threadId,
+        assertDirectAdapterHandoff: assertCallerCurrent,
+      });
+      return jsonResult({
+        ok: true,
+        messageId: result.messageId,
+        channelId: result.channelId,
+        ...(result.fileIds?.length ? { fileIds: result.fileIds } : {}),
+      });
     }
     default:
       throw new Error(`Unsupported Mattermost action: ${action}`);

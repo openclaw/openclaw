@@ -37,6 +37,12 @@ import {
 import { loadOutboundMediaFromUrl, type OpenClawConfig } from "./runtime-api.js";
 import { parseMattermostTarget, resolveMattermostOpaqueTarget } from "./target-resolution.js";
 
+export type MattermostMediaPayload = {
+  buffer: Buffer;
+  contentType?: string;
+  fileName?: string;
+};
+
 type MattermostSendOpts = Pick<
   ChannelOutboundContext,
   "assertDirectAdapterHandoff" | "onPlatformSendDispatch" | "mediaAccess"
@@ -47,6 +53,8 @@ type MattermostSendOpts = Pick<
   accountId?: string;
   mediaUrl?: string;
   mediaUrls?: readonly string[];
+  mediaPayload?: MattermostMediaPayload;
+  optimizeImages?: boolean;
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   workspaceDir?: string;
@@ -64,6 +72,7 @@ export type MattermostSendResult = {
   channelId: string;
   receipt: MessageReceipt;
   content: string;
+  fileIds?: string[];
 };
 
 const MATTERMOST_MAX_FILES_PER_POST = 10;
@@ -207,6 +216,30 @@ export async function sendMessageMattermost(
   let message = normalizeOptionalString(text) ?? "";
   let fileIds: string[] | undefined;
   let uploadError: Error | undefined;
+  if (opts.mediaPayload) {
+    try {
+      if (mediaMaxBytes !== undefined && opts.mediaPayload.buffer.length > mediaMaxBytes) {
+        throw new Error(
+          `Media too large: ${opts.mediaPayload.buffer.length} bytes (limit: ${mediaMaxBytes} bytes)`,
+        );
+      }
+      const fileInfo = await uploadMattermostFile(client, {
+        channelId,
+        buffer: opts.mediaPayload.buffer,
+        fileName:
+          opts.mediaPayload.fileName ??
+          `upload${extensionForMime(opts.mediaPayload.contentType) ?? ""}`,
+        contentType: opts.mediaPayload.contentType,
+      });
+      fileIds = [...(fileIds ?? []), fileInfo.id];
+    } catch (err) {
+      client.assertRequestCurrent?.();
+      uploadError = err instanceof Error ? err : new Error(String(err));
+      throw new Error(`Mattermost media upload failed: ${uploadError.message}`, {
+        cause: err,
+      });
+    }
+  }
   const mediaUrls = [
     ...new Set(
       [opts.mediaUrl, ...(opts.mediaUrls ?? [])]
@@ -222,6 +255,7 @@ export async function sendMessageMattermost(
         mediaLocalRoots: opts.mediaLocalRoots,
         mediaReadFile: opts.mediaReadFile,
         workspaceDir: opts.workspaceDir,
+        ...(opts.optimizeImages !== undefined ? { optimizeImages: opts.optimizeImages } : {}),
       });
       const fileInfo = await uploadMattermostFile(client, {
         channelId,
@@ -296,6 +330,7 @@ export async function sendMessageMattermost(
       .map((post) => post.content)
       .filter(Boolean)
       .join("\n"),
+    ...(fileIds?.length ? { fileIds } : {}),
   });
 
   client.assertRequestCurrent?.();
