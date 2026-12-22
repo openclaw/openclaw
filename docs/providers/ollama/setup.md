@@ -173,7 +173,7 @@ when you want both.
 
 OpenClaw prompts for the base URL, discovers local models, and checks
 `ollama signin` status. When signed in, it suggests hosted defaults
-(`minimax-m2.7:cloud`, `minimax-m3:cloud`, `kimi-k3:cloud`, `glm-5.2:cloud`).
+(`minimax-m3:cloud`, `kimi-k3:cloud`, `glm-5.2:cloud`).
 If the host is signed out, setup skips cloud models even if `ollama list`
 still shows them. They are not saved or selected as the default. To include them,
 run `ollama signin` on the host and repeat setup. If account verification is
@@ -184,7 +184,7 @@ For cloud-only access without a local daemon, use `openclaw onboard --auth-choic
 
 ```bash
 openclaw onboard --auth-choice ollama-cloud
-openclaw models set ollama-cloud/minimax-m2.7:cloud
+openclaw models set ollama-cloud/minimax-m3
 ```
 
 The Ollama Cloud model list comes from live `https://ollama.com/api/tags`

@@ -1,7 +1,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { Icon, type IconName } from "./icon.tsx";
 
-export type PluginSvgIconProps = {
+type PluginSvgIconProps = {
   icon: IconName;
   iconSvg?: string;
   class?: string;
@@ -25,15 +25,13 @@ function SvgMaskIcon(props: PluginSvgIconProps & { source: string }) {
           "mask-image": `url("${props.source}")`,
         }}
       >
-        {/* Image context never inserts plugin markup into the document. Its error
-            event also supplies a fallback for malformed XML or unrenderable SVG. */}
+        {}
         <img src={props.source} alt="" hidden onError={() => setFailed(true)} />
       </i>
     </Show>
   );
 }
 
-/** Host-admitted plugin SVG artwork drawn in currentColor, falling back to a registry icon. */
 export function PluginSvgIcon(props: PluginSvgIconProps) {
   return (
     <For

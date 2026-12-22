@@ -59,7 +59,6 @@ export function AgentSkills(params: AgentSkillsProps) {
   return (
     <Show when={scope()} keyed>
       {(capturedScope) => {
-        // Keep one list mounted; JSX reads this scope's cached report until the first result.
         const report = createDeferred<
           { report: SkillStatusReport | null; error?: string } | undefined
         >(
@@ -102,7 +101,6 @@ export function AgentSkills(params: AgentSkillsProps) {
             return;
           }
           setCommand({ completion });
-          // Publish the new receipt before the action holds its pending frame.
           onSettled(() => {
             void reset(completion).catch(() => undefined);
           });

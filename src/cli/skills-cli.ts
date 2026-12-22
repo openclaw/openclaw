@@ -11,7 +11,7 @@ import {
   type ClawHubSkillVerificationResponse,
 } from "../infra/clawhub-skills.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveSkillStatusEntry } from "../skills/discovery/skill-index.js";
@@ -106,7 +106,7 @@ async function loadSkillsStatusReport(
     if (agentId === undefined) {
       return requestStatus();
     }
-    const explicit = normalizeAgentIdStrict(agentId);
+    const explicit = normalizeAgentIdSelectorStrict(agentId);
     if (explicit.ok) {
       return requestStatus(explicit.value);
     }
@@ -626,10 +626,6 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
   await registerSkillsPluginSubcommands(program, skills, argv);
 }
 
-/**
- * Plugins add subcommand groups under `skills` (manifest `activation.onCommands`). Built-ins
- * and completion never load the plugin runtime; bare `skills --help` lists plugin groups.
- */
 async function registerSkillsPluginSubcommands(
   program: Command,
   skills: Command,
@@ -647,7 +643,7 @@ async function registerSkillsPluginSubcommands(
   const parentHelp =
     commandPath.length === 1 && (hasFlag([...argv], "--help") || hasFlag([...argv], "-h"));
   if (commandPath.length === 1 && !parentHelp) {
-    return; // Bare skills runs the built-in inventory, just like skills list.
+    return;
   }
   const { withConsoleLogsRoutedToStderrForJson } = await import("./json-output-mode.js");
   const { registerPluginCliCommandsFromValidatedConfig } = await import("../plugins/cli.js");

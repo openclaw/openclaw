@@ -23,6 +23,8 @@ export type PluginCaptureResourceReply =
       ok: true;
       root?: PluginCaptureResourceRoot;
       copiedBytes?: number;
+      hashReadBytes?: number;
+      capturedIdentities?: Map<string, string>;
       retainBrokerUntilProcessExit?: boolean;
     }
   | { id: number; ok: false; error: NativeWorkerFailure; sourceAcquisitionFailure?: true };

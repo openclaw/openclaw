@@ -10,7 +10,107 @@ import type {
   CliToolUseStartDelta,
   CliUsage,
 } from "./cli-output-contracts.js";
-import { normalizeUsage, type UsageLike } from "./usage.js";
+import { normalizeUsage, type NormalizedUsage, type UsageLike } from "./usage.js";
+
+export function isCliTokenCount(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function readCliOutputCount(raw: UsageLike) {
+  return (
+    raw.output ??
+    raw.outputTokens ??
+    raw.output_tokens ??
+    raw.completionTokens ??
+    raw.completion_tokens ??
+    raw.predicted_n ??
+    raw.timings?.predicted_n
+  );
+}
+
+export function readCliTotalCount(raw: UsageLike) {
+  return raw.total ?? raw.totalTokens ?? raw.total_tokens;
+}
+
+function completeMeasurement(raw: UsageLike | undefined): boolean {
+  if (!raw || raw.usageReport?.state === "unavailable") {
+    return false;
+  }
+  const total = readCliTotalCount(raw);
+  const input =
+    raw.input ??
+    raw.inputTokens ??
+    raw.input_tokens ??
+    raw.promptTokens ??
+    raw.prompt_tokens ??
+    raw.prompt_n ??
+    raw.timings?.prompt_n;
+  return total !== undefined
+    ? isCliTokenCount(total)
+    : isCliTokenCount(input) && isCliTokenCount(readCliOutputCount(raw));
+}
+
+export function measureCliUsage(raw: UsageLike) {
+  const normalized = normalizeUsage(raw);
+  const positive = readCliUsage({ usage: raw });
+  const complete = completeMeasurement(raw);
+  const known =
+    positive ??
+    (complete ? { ...normalized, usageReport: { state: "available" as const } } : undefined);
+  return { normalized, positive, complete, known };
+}
+
+export function readCliUsageMeasurement(parsed: Record<string, unknown>) {
+  let supplied = false;
+  for (const raw of [
+    isRecord(parsed.message) ? parsed.message.usage : undefined,
+    parsed.usage,
+    parsed.stats,
+  ]) {
+    if (isRecord(raw)) {
+      supplied = true;
+      const measurement = measureCliUsage(raw);
+      if (measurement.known) {
+        return { supplied, ...measurement };
+      }
+    }
+  }
+  const models =
+    isRecord(parsed.stats) && isRecord(parsed.stats.models)
+      ? Object.values(parsed.stats.models)
+      : undefined;
+  if (models) {
+    let complete = models.length > 0;
+    let measured = false;
+    let total = 0;
+    for (const model of models) {
+      const tokens = isRecord(model) && isRecord(model.tokens) ? model.tokens.total : undefined;
+      const errors = isRecord(model) && isRecord(model.api) ? model.api.totalErrors : undefined;
+      if (errors !== undefined && (!isCliTokenCount(errors) || errors !== 0)) {
+        complete = false;
+      }
+      if (
+        typeof tokens !== "number" ||
+        !isCliTokenCount(tokens) ||
+        !isCliTokenCount(total + tokens)
+      ) {
+        complete = false;
+        continue;
+      }
+      measured = true;
+      total += tokens;
+    }
+    const known: NormalizedUsage | undefined = measured ? { total } : undefined;
+    return { supplied: true, complete, known, normalized: known, positive: undefined };
+  }
+  return {
+    supplied,
+    complete: false,
+    known: undefined,
+    positive: undefined,
+    normalized: undefined,
+  };
+}
 
 export function isClaudeCliProvider(providerId: string): boolean {
   return normalizeLowercaseStringOrEmpty(providerId) === "claude-cli";
@@ -60,6 +160,14 @@ export function isClaudeSyntheticNoResponse(parsed: Record<string, unknown>): bo
   );
 }
 
+export function normalizeClaudeObservedModel(model: unknown): string | undefined {
+  if (typeof model !== "string") {
+    return undefined;
+  }
+  const trimmed = model.trim();
+  return trimmed && trimmed !== "<synthetic>" ? trimmed : undefined;
+}
+
 export function decodeCliRecords(raw: string): Record<string, unknown>[] {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -72,7 +180,6 @@ export function decodeCliRecords(raw: string): Record<string, unknown>[] {
   }
 
   const parsedRecords: Record<string, unknown>[] = [];
-  // Some CLIs prefix JSON with banners/logs; balanced scanning recovers structured records.
   for (const { json } of extractBalancedJsonFragments(trimmed, {
     openers: ["{"],
     skipQuotedOpeners: true,
@@ -86,7 +193,7 @@ export function decodeCliRecords(raw: string): Record<string, unknown>[] {
   return parsedRecords;
 }
 
-function readNestedErrorMessage(parsed: Record<string, unknown>): string | undefined {
+export function readNestedErrorMessage(parsed: Record<string, unknown>): string | undefined {
   if (isRecord(parsed.error)) {
     const errorMessage = readNestedErrorMessage(parsed.error);
     if (errorMessage) {
@@ -136,12 +243,153 @@ function normalizeCliUsageRecord(raw: unknown): CliUsage | undefined {
   const cliUsage: CliUsage = {
     input: cacheAdjustedInput ? 0 : usage.input || undefined,
     output: usage.output || undefined,
-    cacheRead: usage.cacheRead || undefined,
-    cacheWrite: usage.cacheWrite || undefined,
+    cacheRead: usage.cacheRead,
+    cacheWrite: usage.cacheWrite,
+    ...(usage.cacheUnmeasuredInput !== undefined
+      ? { cacheUnmeasuredInput: usage.cacheUnmeasuredInput }
+      : {}),
     cacheWrite1h: usage.cacheWrite1h || undefined,
     total: usage.total || undefined,
   };
-  return Object.values(cliUsage).some((value) => (value ?? 0) > 0) ? cliUsage : undefined;
+  if (!Object.values(cliUsage).some((value) => typeof value === "number" && value > 0)) {
+    return undefined;
+  }
+  return usage.cacheTelemetry ? { ...cliUsage, cacheTelemetry: usage.cacheTelemetry } : cliUsage;
+}
+
+export function createClaudeTaskResultFilter() {
+  const parentTools = new Set<string>();
+  type Task = { runId?: string; current: boolean; foreground: boolean };
+  const started = new Map<string, Task>();
+  const pending = new Map<string, Task>();
+  let currentQuery = true;
+  let replayedTaskId: string | undefined;
+  const admit = (record: Record<string, unknown>): boolean => {
+    if (record.type === "system" && !isClaudeSubagentRecord(record)) {
+      if (record.subtype === "background_tasks_changed" && Array.isArray(record.tasks)) {
+        for (const entry of record.tasks) {
+          const task =
+            isRecord(entry) && typeof entry.task_id === "string"
+              ? started.get(entry.task_id)
+              : undefined;
+          if (task) {
+            task.foreground = false;
+          }
+        }
+      }
+      if (typeof record.task_id === "string") {
+        const id = record.task_id;
+        const runId = typeof record.run_id === "string" ? record.run_id : undefined;
+        const hasTool = typeof record.tool_use_id === "string";
+        const parentTool =
+          typeof record.tool_use_id === "string" && parentTools.has(record.tool_use_id);
+        if (record.subtype === "task_started") {
+          started.set(id, {
+            runId,
+            current: parentTool,
+            foreground: record.is_backgrounded === false,
+          });
+        } else if (record.subtype === "task_notification") {
+          const task = started.get(id);
+          const sameRun = !runId || !task?.runId || runId === task.runId;
+          if (record.status === "stopped" || (sameRun && task?.foreground)) {
+            pending.delete(id);
+          } else {
+            pending.set(id, {
+              runId: runId ?? task?.runId,
+              current: sameRun && (hasTool ? parentTool : task?.current === true),
+              foreground: false,
+            });
+          }
+        }
+      }
+    }
+    const origin = isRecord(record.origin) ? record.origin : undefined;
+    if (record.type === "user" && record.isReplay === true && !isClaudeSubagentRecord(record)) {
+      const content = isRecord(record.message) ? record.message.content : undefined;
+      const first = Array.isArray(content) ? content[0] : undefined;
+      const text =
+        typeof content === "string"
+          ? content
+          : isRecord(first) && first.type === "text" && typeof first.text === "string"
+            ? first.text
+            : "";
+      const taskId = /^<task-notification>\s*<task-id>([^<]+)<\/task-id>/u.exec(text)?.[1];
+      replayedTaskId = taskId;
+      if (taskId || origin?.kind === "task-notification") {
+        const task = taskId ? (pending.get(taskId) ?? started.get(taskId)) : undefined;
+        currentQuery =
+          typeof record.openclaw_current_input_task === "boolean"
+            ? record.openclaw_current_input_task
+            : origin?.subkind === undefined && task?.current === true;
+        if (taskId && task && currentQuery) {
+          pending.set(taskId, task);
+        }
+      } else {
+        currentQuery = true;
+      }
+      return currentQuery;
+    }
+    if (record.type !== "result") {
+      return currentQuery || !["assistant", "stream_event", "user"].includes(String(record.type));
+    }
+    const taskNotification = origin?.kind === "task-notification";
+    const originRunId = origin?.runId;
+    const match =
+      taskNotification && origin.subkind === undefined
+        ? typeof originRunId === "string" || replayedTaskId !== undefined
+          ? [...pending].find(([id, receipt]) =>
+              typeof originRunId === "string"
+                ? receipt.runId === originRunId
+                : id === replayedTaskId,
+            )
+          : pending.entries().next().value
+        : undefined;
+    const accepted =
+      !isClaudeSubagentRecord(record) &&
+      (typeof record.openclaw_current_input_task === "boolean"
+        ? record.openclaw_current_input_task
+        : taskNotification
+          ? match?.[1].current === true
+          : currentQuery);
+    if (!isClaudeSubagentRecord(record) && match && (accepted || !match[1].current)) {
+      pending.delete(match[0]);
+      started.delete(match[0]);
+    }
+    if (!isClaudeSubagentRecord(record)) {
+      replayedTaskId = undefined;
+      currentQuery = true;
+    }
+    return accepted;
+  };
+  return (record: Record<string, unknown>): boolean => {
+    const accepted = admit(record);
+    if (accepted && !isClaudeSubagentRecord(record)) {
+      const event =
+        record.type === "stream_event" && isRecord(record.event) ? record.event : undefined;
+      const content =
+        record.type === "assistant" &&
+        isRecord(record.message) &&
+        Array.isArray(record.message.content)
+          ? record.message.content
+          : event?.type === "content_block_start"
+            ? [event.content_block]
+            : [];
+      for (const block of content) {
+        if (
+          isRecord(block) &&
+          isClaudeToolUseBlockType(block.type) &&
+          typeof block.id === "string" &&
+          block.id.trim() &&
+          typeof block.name === "string" &&
+          block.name.trim()
+        ) {
+          parentTools.add(block.id.trim());
+        }
+      }
+    }
+    return accepted;
+  };
 }
 
 export function readCliUsage(parsed: Record<string, unknown>): CliUsage | undefined {
@@ -152,7 +400,7 @@ export function readCliUsage(parsed: Record<string, unknown>): CliUsage | undefi
   );
 }
 
-function collectCliText(value: unknown): string {
+export function collectCliText(value: unknown): string {
   if (typeof value === "string") {
     return value;
   }
@@ -176,14 +424,13 @@ function collectCliText(value: unknown): string {
   return "";
 }
 
-function unwrapNestedCliResultText(raw: string): string {
+export function unwrapNestedCliResultText(raw: string): string {
   let text = raw;
   for (let depth = 0; depth < 8; depth += 1) {
     const parsed = safeParseJsonRecord(text.trim());
     if (!parsed || parsed.type !== "result" || typeof parsed.result !== "string") {
       return text;
     }
-    // Claude can wrap a result payload inside repeated JSON-string result envelopes.
     text = parsed.result;
   }
   return text;
@@ -234,9 +481,6 @@ export function collectExplicitCliErrorText(parsed: Record<string, unknown>): st
 
 const CLI_TERMINAL_REASON_MAX_CHARS = 64;
 
-// The reason is a backend-controlled string repeated into operator- and
-// model-visible text, so collapse whitespace and control characters before it
-// can break that text apart, then bound its length.
 function normalizeCliTerminalReason(raw: string): string {
   return truncateUtf16Safe(
     raw.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim(),
@@ -251,10 +495,6 @@ export function describeClaudeTurnStop(
   return `Claude CLI ended the turn without a reply (terminal_reason: ${failure.terminalReason}${stopReason}).`;
 }
 
-// Reasons the CLI reports when it ended the turn on purpose after work may
-// already have run: a hook or an abort cut the turn short, or a budget ran
-// out. Replaying one of these on another model would re-run its tool effects.
-// Other reasons keep the existing retryable provider/setup path.
 const CLAUDE_TURN_STOP_REASONS = new Set([
   "hook_stopped",
   "stop_hook_prevented",
@@ -263,7 +503,7 @@ const CLAUDE_TURN_STOP_REASONS = new Set([
   "budget_exhausted",
 ]);
 
-function readClaudeTerminalFailure(
+export function readClaudeTerminalFailure(
   parsed: Record<string, unknown>,
 ): CliTerminalFailure | undefined {
   const subtype = typeof parsed.subtype === "string" ? parsed.subtype.trim() : "";
@@ -274,10 +514,6 @@ function readClaudeTerminalFailure(
       typeof parsed.terminal_reason === "string"
         ? normalizeCliTerminalReason(parsed.terminal_reason)
         : "";
-    // Only a reply-less result counts: a turn that still delivered text is a
-    // normal answer. A backgrounded turn continues and reports later, and a
-    // result that already carries an explicit CLI error keeps that error's own
-    // classification (an API failure must stay failover-able, not terminal).
     if (
       parsed.type !== "result" ||
       !CLAUDE_TURN_STOP_REASONS.has(stopTerminalReason) ||
@@ -288,8 +524,6 @@ function readClaudeTerminalFailure(
     }
     const stopReason =
       typeof parsed.stop_reason === "string" ? normalizeCliTerminalReason(parsed.stop_reason) : "";
-    // Both fields reach operator- and model-visible failure text, so cap the
-    // CLI-controlled strings here rather than injecting unbounded backend text.
     return {
       reason: "turn_stopped",
       terminalReason: stopTerminalReason,
@@ -315,9 +549,6 @@ function readClaudeTerminalFailure(
   return { reason: "max_turns" };
 }
 
-// Claude Code error results carry the user-facing failure in `errors[]`;
-// `[ede_diagnostic] ...` entries are CLI-internal telemetry that the CLI hides
-// from its own UI, so they never become the operator-visible error.
 function readClaudeResultErrorsText(parsed: Record<string, unknown>): string | undefined {
   if (!Array.isArray(parsed.errors)) {
     return undefined;
@@ -331,7 +562,7 @@ function readClaudeResultErrorsText(parsed: Record<string, unknown>): string | u
   return undefined;
 }
 
-function resolveCliTerminalErrorText(
+export function resolveCliTerminalErrorText(
   parsed: Record<string, unknown>,
   terminalFailure: CliTerminalFailure | undefined,
 ): string {
@@ -357,22 +588,14 @@ export function pickCliSessionId(
   return readTrimmedStringAlias(parsed, fields);
 }
 
-// Claude Code forwards subagent (Agent tool) traffic with `parent_tool_use_id`
-// set to the spawning tool call; only records with a null/absent parent belong
-// to the parent conversation. Subagent output reaches the parent through the
-// Agent tool result, so parent-lane consumers must skip these records.
 export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean {
   return parsed.parent_tool_use_id != null;
 }
 
-// A pause can reach the Stop hook without completing the turn. None of these
-// reasons is a rejection unless the hook supplies blocking feedback.
 export function isClaudeStopHookEligibleReason(reason: unknown): boolean {
   return reason === "end_turn" || reason === "stop_sequence" || reason === "pause_turn";
 }
 
-// Claude sends this notification after a Stop hook warns or blocks; it ends the reply
-// segment but does not say the reply was refused.
 export function isClaudeStopHookNotification(parsed: Record<string, unknown>): boolean {
   return (
     parsed.type === "system" &&
@@ -382,7 +605,6 @@ export function isClaudeStopHookNotification(parsed: Record<string, unknown>): b
   );
 }
 
-// Synthetic input also carries unrelated harness nudges; replayed stdin can quote feedback.
 export function isClaudeStopHookFeedbackRecord(parsed: Record<string, unknown>): boolean {
   const content = isRecord(parsed.message) ? parsed.message.content : undefined;
   const block = Array.isArray(content) && content.length === 1 ? content[0] : undefined;
@@ -407,7 +629,6 @@ export function isClaudeToolUseBlockType(type: unknown): type is CliToolUseStart
   return type === "tool_use" || type === "server_tool_use" || type === "mcp_tool_use";
 }
 
-/** A snapshot may introduce text after the call. Its wire offset then belongs to that later text. */
 export function claudeSnapshotEndsAtTool(content: unknown, callId: string): boolean {
   return (
     Array.isArray(content) &&
@@ -454,7 +675,6 @@ function isClaudeSemanticSubagentProgressRecord(parsed: Record<string, unknown>)
   return isClaudeToolUseBlockType(blockType) || isClaudeToolResultBlockType(blockType);
 }
 
-/** Parent id of a semantic subagent record. Partial deltas and system chatter stay out. */
 export function readClaudeAttributedSubagentProgressId(
   parsed: Record<string, unknown>,
 ): string | undefined {
@@ -482,72 +702,6 @@ export function pickCliResumeCheckpointId(
   return checkpointId || undefined;
 }
 
-export function parseCliJson(
-  raw: string,
-  backend: CliBackendConfig,
-  providerId?: string,
-): CliOutput | null {
-  const parsedRecords = decodeCliRecords(raw);
-  const claudeDialect = isClaudeStreamJsonDialect({ backend, providerId: providerId ?? "" });
-  const unwrapResultText = Boolean(providerId && isClaudeCliProvider(providerId));
-  let sessionId: string | undefined;
-  let usage: CliUsage | undefined;
-  let text = "";
-  let sawStructuredOutput = false;
-  for (const parsed of parsedRecords) {
-    sessionId = pickCliSessionId(parsed, backend) ?? sessionId;
-    usage = readCliUsage(parsed) ?? usage;
-    const terminalFailure = claudeDialect ? readClaudeTerminalFailure(parsed) : undefined;
-    if (terminalFailure && !(terminalFailure.reason === "turn_stopped" && text.trim())) {
-      return {
-        text: "",
-        sessionId,
-        usage,
-        errorText: resolveCliTerminalErrorText(parsed, terminalFailure),
-        terminalFailure,
-      };
-    }
-    const subtype = typeof parsed.subtype === "string" ? parsed.subtype.trim() : "";
-    const shouldClassifyError =
-      parsed.is_error === true ||
-      parsed.type === "error" ||
-      (parsed.type === "result" &&
-        (subtype.startsWith("error_") ||
-          parsed.status === "error" ||
-          (typeof parsed.error === "string"
-            ? Boolean(parsed.error.trim())
-            : isRecord(parsed.error) && Boolean(readNestedErrorMessage(parsed.error)))));
-    const errorText = shouldClassifyError ? collectExplicitCliErrorText(parsed) : "";
-    if (errorText) {
-      return { text: "", sessionId, usage, errorText };
-    }
-    const nextText =
-      collectCliText(parsed.message) ||
-      collectCliText(parsed.content) ||
-      collectCliText(parsed.result) ||
-      collectCliText(parsed.response) ||
-      collectCliText(parsed);
-    const trimmedText = (
-      unwrapResultText && (!Object.hasOwn(parsed, "type") || parsed.type === "result")
-        ? unwrapNestedCliResultText(nextText)
-        : nextText
-    ).trim();
-    if (trimmedText) {
-      text = trimmedText;
-      sawStructuredOutput = true;
-      continue;
-    }
-    if (sessionId || usage) {
-      sawStructuredOutput = true;
-    }
-  }
-
-  if (!text && !sawStructuredOutput) {
-    return null;
-  }
-  return { text, sessionId, usage };
-}
-
 export function parseClaudeCliJsonlResult(params: {
   backend: CliBackendConfig;
   providerId: string;
@@ -567,7 +721,6 @@ export function parseClaudeCliJsonlResult(params: {
     if (typeof params.parsed.result !== "string") {
       return null;
     }
-    // Tool-only turns may have an empty result and still carry continuity and usage.
     text = unwrapNestedCliResultText(params.parsed.result).trimEnd();
   }
   const childReceipt = isClaudeStreamJsonDialect(params)
@@ -601,11 +754,6 @@ export function parseClaudeCliJsonlResult(params: {
   };
 }
 
-// A tool-split turn streams pre-tool answer text the terminal result envelope
-// omits (it carries only the final message). Prefer the fuller streamed text so
-// final delivery cannot erase already-streamed content. The result
-// must match the complete final streamed message: a bare suffix match inside a
-// single divergent message defers to the authoritative result envelope.
 export function preferStreamedClaudeTextOverResult(params: {
   streamedText: string;
   finalMessageText: string;
@@ -618,9 +766,6 @@ export function preferStreamedClaudeTextOverResult(params: {
   );
 }
 
-// Assistant-message boundaries join with one blank line; add only the missing
-// newlines so messages that already end or start with breaks are not
-// double-spaced.
 export function missingMessageBoundarySeparator(previousText: string, nextDelta: string): string {
   if (!previousText) {
     return "";
@@ -647,7 +792,6 @@ export function parseClaudeCliStreamingDelta(
       : null;
   }
   if (
-    // `--include-partial-messages` marks cumulative assistant snapshots with an explicit null.
     !isClaudeStreamJsonDialect(params) ||
     params.parsed.type !== "assistant" ||
     isClaudeSubagentRecord(params.parsed) ||
@@ -662,8 +806,6 @@ export function parseClaudeCliStreamingDelta(
       isRecord(block) && block.type === "text" && typeof block.text === "string" ? block.text : "",
     )
     .join("");
-  // The delivery lane is append-only. Emit only cumulative suffixes and let
-  // a divergent revision defer to the terminal result instead of duplicating text.
   return snapshot.startsWith(params.previousText)
     ? snapshot.slice(params.previousText.length) || null
     : null;

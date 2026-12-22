@@ -1,16 +1,3 @@
-/**
- * Team-shaped Code Mode load against an owned, built Gateway (never a live service).
- * Build the pinned revision first. Run baseline/candidate with separate new state dirs:
- * node --import ./scripts/tsx.mjs scripts/perf/code-mode-json-gateway-measure.ts \
- *   --state-dir .local/json-fit/base --port 42715 --revision <sha> --duration-ms 600000
- * Repeat with --allocations in a fresh directory for sampled allocation rates;
- * only the untraced run supplies latency/GC gates. --smoke uses 100 sessions,
- * 80 runs and 4 MiB transcripts for a short setup check, never stress evidence.
- * Defaults: 10,000 finished sessions (8,000 children), 40 plugins, 64 sockets.
- * Protocol v2: eight concurrent mock turns, 16 staggered sidebar/list/search
- * pollers every five seconds, and 40 idle subscribers. Admission lasts the full
- * window; in-flight work drains afterward and its duration is reported.
- */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -215,7 +202,6 @@ async function healthy(url: string, child: ChildProcess, listening: () => boolea
 async function turn(client: (typeof clients)[number], index: number, warmup = false) {
   const variant = variants[index % variants.length]!;
   const runId = randomUUID();
-  // Fresh conversations keep history growth from changing the workload over time.
   const sessionKey = `agent:main:json-fit-${warmup ? "warmup" : "load"}-${index}`;
   startedTurns++;
   const accepted = await rpc(client, "agent", {
@@ -316,7 +302,6 @@ try {
   );
   networkManifest.contracts = { tools: ["fixture_json_network"] };
   writeFileSync(networkManifestPath, JSON.stringify(networkManifest, null, 2) + "\n");
-  // A real network-classified plugin tool exercises the ordinary untrusted wrapper.
   writeFileSync(
     path.join(plugins.pluginsDir, plugins.pluginIds[0]!, "index.cjs"),
     `module.exports = { id: ${JSON.stringify(plugins.pluginIds[0])}, register(api) {
@@ -347,7 +332,6 @@ try {
       ),
     }),
   );
-  // Fixture generation can take minutes; another lane may claim a port meanwhile.
   await checkPorts();
   const mock = spawn(process.execPath, ["scripts/e2e/mock-openai-server.mjs"], {
     detached: process.platform !== "win32",
@@ -551,7 +535,6 @@ try {
       ? allocation.sampledAllocatedBytes / (cpu.wallMs / 1000)
       : null,
   });
-  // Provider records prove real model-visible control results, not helper-only calls.
   const outputs: Record<
     string,
     { count: number; truncated: number; errorTruncated: number; wrapped: number; first: string }

@@ -181,7 +181,6 @@ suite.define(() => {
               .getByRole("button", { name: "Close", exact: true })
           : pane.locator(".agent-chat__composer-combobox textarea:visible");
         await other.evaluate((el) => {
-          // Move focus after handling the actual Back click, before Details settles.
           window.addEventListener("click", () => el.focus({ preventScroll: true }), { once: true });
         });
         await page.keyboard.press("Enter");

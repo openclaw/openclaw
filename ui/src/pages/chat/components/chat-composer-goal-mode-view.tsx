@@ -22,9 +22,6 @@ export function GoalComposerMode(props: { composer: GoalComposer }) {
               {t(mode().action === "edit" ? "chat.goals.edit" : "chat.goals.composerMode")}
             </span>
           </span>
-          <span class="agent-chat__goal-mode-hint composer-context-strip__text">
-            {t(mode().action === "edit" ? "chat.goals.editHint" : "chat.goals.startHint")}
-          </span>
           <IconButton
             size={28}
             class="composer-context-strip__dismiss"

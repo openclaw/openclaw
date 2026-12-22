@@ -14,7 +14,7 @@ export interface TooltipRuntime {
 
 const SKIP_DELAY = 300;
 
-export class TooltipProvider extends HTMLElement {
+class TooltipProvider extends HTMLElement {
   delayed = true;
   #focusInput: "keyboard" | "pointer" = "keyboard";
   #skipDelayTimer: number | null = null;
@@ -23,8 +23,6 @@ export class TooltipProvider extends HTMLElement {
   connectedCallback() {
     this.style.display = "contents";
     this.#focusInput = "keyboard";
-    // Pointer focus can arrive after an action re-renders. Keep modality at
-    // the provider so delayed focus cannot reopen the action's tooltip.
     this.#stopListeners = [
       listen(this.ownerDocument, "keydown", this.#handleDocumentKeyDown, true),
       listen(this.ownerDocument, "pointerdown", this.#handleDocumentPointerDown, true),
@@ -101,7 +99,6 @@ const attributes = new Map([
 type MountTooltipView = typeof import("./solid/tooltip.tsx").mountTooltipView;
 let viewImport: Promise<MountTooltipView> | undefined;
 
-/** Policy and descriptions are eager; presentation loads only for actual reveal intent. */
 export class TooltipElement extends HTMLElement implements TooltipPolicyProps {
   static observedAttributes = [...attributes.keys()];
   declare content: string;
@@ -190,7 +187,6 @@ export class TooltipElement extends HTMLElement implements TooltipPolicyProps {
     this.#stopListeners = [
       listen(this.#triggerSlot, "slotchange", () => this.#owner.refresh()),
       listen(this.#contentSlot, "slotchange", () => this.#owner.contentChanged()),
-      // The whole visible card, padding included, keeps rich content open.
       listen(this.#surface, "pointerenter", (event) =>
         this.#owner.handleContentPointerEnter(event),
       ),
@@ -209,9 +205,7 @@ export class TooltipElement extends HTMLElement implements TooltipPolicyProps {
     this.#owner.refresh();
   }
 
-  connectedMoveCallback() {
-    // Native atomic parking preserves the owner and its current presentation.
-  }
+  connectedMoveCallback() {}
 
   disconnectedCallback() {
     this.#wanted = false;
@@ -277,7 +271,6 @@ export class TooltipElement extends HTMLElement implements TooltipPolicyProps {
       return true;
     }
     this.#owner.pendingOpen();
-    // Even a cached view mounts after the caller's Solid focus effect has finished.
     viewImport ??= import("./solid/tooltip.tsx")
       .then((module) => module.mountTooltipView)
       .catch((error: unknown) => {

@@ -23,6 +23,7 @@ import {
   waitForSessionTranscriptProjection,
   type SessionTranscriptReadScope,
 } from "./session-accessor.js";
+import { readSessionTranscriptCompactionPlanInTransaction } from "./session-accessor.sqlite-active-context-read.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
 import { readRecentSessionTranscriptHistoryEvents } from "./session-accessor.sqlite-history-events.test-support.js";
 import {
@@ -78,7 +79,6 @@ function observeQueries(nativeDb: ReturnType<typeof requireNativeSqliteDatabase>
       new Proxy(original, {
         apply(invoke, statement: StatementSync, args) {
           const result = Reflect.apply(invoke, statement, args);
-          // Snapshot bound metadata before the executor releases the native statement.
           statements.set(statement, {
             columns: statement.columns().map(({ name }) => name),
             expandedSQL: statement.expandedSQL,
@@ -132,6 +132,27 @@ function readHistoryWithQueryPlans(
   return { page, drivingSearch: searches(markers)[0], anchorSearches: searches(anchors) };
 }
 
+it("plans compaction beyond the function argument limit without losing transcript rows", async () => {
+  const { scope, database } = await seedHistory("long-compaction");
+  const eventCount = 150_001;
+  insertSyntheticHistory(database, scope.sessionId, eventCount - 1);
+  let selected = 0;
+  const plan = runSqliteReadSnapshotSync(database.db, () =>
+    readSessionTranscriptCompactionPlanInTransaction(database, scope, {
+      compaction: true,
+      onRead: (_projection, rows) => {
+        // The header occupies sequence zero, followed by the seed and appended events.
+        selected = rows.length;
+        expect(rows.every((row, index) => row.rawSeq === index)).toBe(true);
+      },
+    }),
+  );
+  expect(selected).toBe(eventCount + 1);
+  expect(plan.totalEvents).toBe(eventCount);
+  expect(plan.truncated).toBe(false);
+  expect(plan.activeLeafEntryId).toBe(`synthetic-message-${eventCount}`);
+});
+
 it.each([false, true])("keeps history marker reads selective (analyzed=%s)", async (analyzed) => {
   const { scope, database } = await seedHistory("history-events-test");
   const sibling = (sessionId: string) => ({
@@ -147,8 +168,6 @@ it.each([false, true])("keeps history marker reads selective (analyzed=%s)", asy
   }
   const messageCount = 10_000;
   insertSyntheticHistory(database, scope.sessionId, messageCount);
-  // Session/type averages from the dense peer can favor scanning every active row
-  // instead of selecting and sorting this session's few markers.
   insertSyntheticHistory(database, denseScope.sessionId, messageCount, true, "custom_message");
   insertSyntheticHistory(database, plainScope.sessionId, messageCount);
   insertSyntheticHistory(database, compactionScope.sessionId, messageCount / 2, true);
@@ -193,7 +212,6 @@ it.each([false, true])("keeps history marker reads selective (analyzed=%s)", asy
     return readHistoryWithQueryPlans(database, target);
   }
 
-  // Neither inactive dense markers nor discarded ordinary messages should drive a sparse branch.
   for (const [target, type, search] of [
     [denseScope, "custom_message", /^SEARCH active .*\(session_id=\?/u],
     [plainScope, "compaction", /\(session_id=\? AND event_type=\?/u],
@@ -272,7 +290,6 @@ it.each([false, true])(
           expect(context.events.slice(1)).toMatchObject([{ id: "pending-result" }, { id: "tail" }]);
           full ??= context;
           expect(context).toEqual(full);
-          // A covered dependency must never execute the native payload projection.
           expect(dependencyProjections).toBe(coverage === "full" ? 0 : 1);
         }
       } finally {
@@ -285,7 +302,6 @@ it.each([false, true])(
       const eventSearches = observed
         .plans(dependencies)
         .filter((detail) => typeof detail === "string" && detail.startsWith("SEARCH event "));
-      // Dependency discovery must never drive a whole-session payload-index range scan.
       expect(eventSearches.length).toBeGreaterThan(0);
       for (const search of eventSearches) {
         expect(search).toMatch(/\(session_id=\? AND seq=\?\)/u);
@@ -363,7 +379,6 @@ it("reads only appended metadata for a warm marker-heavy page and quoted message
         found: true,
         seq: 2_000,
       });
-      // Bound transferred rows across both native execution methods, including cached statements.
       expect(counter.rowCounts.read).toBeGreaterThan(3);
       expect(counter.rowCounts.read).toBeLessThan(100);
     } finally {
@@ -417,8 +432,6 @@ it("looks up nested activity anchors without scanning unrelated transcript ident
 it("probes the append parent without transcript event statistics", async () => {
   const { scope, database } = await seedHistory("append-parent-plan");
   insertSyntheticHistory(database, scope.sessionId, 200);
-  // A long-lived database analyzed identities but never transcript_events, which let
-  // the planner drive the parent probe from every event and sort the projections.
   database.db.exec("ANALYZE");
   database.db.exec("DELETE FROM sqlite_stat1");
   const stat = database.db.prepare("INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)");

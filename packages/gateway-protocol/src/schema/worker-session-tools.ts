@@ -24,8 +24,6 @@ export const PlacedSessionsSendSchema = closedObject({
 export type PlacedSessionsSpawnArguments = Static<typeof PlacedSessionsSpawnSchema>;
 export type PlacedSessionsSendArguments = Static<typeof PlacedSessionsSendSchema>;
 
-// Published 2026.9.6/2026.9.7 decoders; remove only in an announced breaking
-// package release after migration to WorkerGatewayTool (see package README).
 export const WORKER_SESSION_TOOLS_PROTOCOL_FEATURE = "worker-session-tools-v1";
 export const WORKER_PORTAL_PROTOCOL_FEATURE = "worker-portal-v1";
 export const WORKER_PRESENCE_PROTOCOL_FEATURE = "worker-presence-v1";
@@ -35,7 +33,6 @@ const WorkerSessionToolCallIdSchema = Type.String({ minLength: 1, maxLength: 256
 export const WorkerSessionsSpawnParamsSchema = closedObject({
   ...PlacedSessionsSpawnSchema.properties,
   toolCallId: WorkerSessionToolCallIdSchema,
-  // The retired wire contract also rejected surrounding agent-id whitespace.
   agentId: Type.Optional(WorkerIdentifierSchema),
 });
 export const WorkerSessionsSendParamsSchema = closedObject({

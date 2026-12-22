@@ -1,11 +1,19 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../cron/scheduled-occurrence.test-support.js";
+import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { markReplyOperationUserReplyAccepted } from "../sessions/reply-operation-accepted-reply.js";
 import { attachSessionControllerInputOperation } from "../sessions/session-controller.mailbox-claim.js";
 import {
@@ -15,8 +23,82 @@ import {
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
+import { registerRpcSourceForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import * as restartSelection from "./session-restart-resume-selection.js";
 import { persistRunningSessionsForRestart } from "./session-restart-resume.js";
+
+const helperRunId = "finishing-helper-run";
+it.for([
+  { name: "finished", update: undefined, marked: false },
+  { name: "same writer", update: { activeWriterRunId: helperRunId }, marked: false },
+  { name: "new writer", update: { activeWriterRunId: "new-writer" }, marked: true },
+  { name: "other run", update: { lastRunId: "other-run" }, marked: true },
+  { name: "active lifecycle", update: { lifecycleRunId: "new-run" }, marked: true },
+])("saves restart state after helper completion ($name)", ({ update, marked }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:finishing-helper",
+      sessionId: "finishing-helper",
+    };
+    const runId = helperRunId;
+    const startedAt = Date.now();
+    replaceSessionEntrySync(target, {
+      sessionId: target.sessionId,
+      updatedAt: startedAt,
+      startedAt,
+      lifecycleRunId: runId,
+      activeWriterRunId: runId,
+    });
+    subagentRuns.set(
+      runId,
+      createSubagentRunRecord({
+        runId,
+        childSessionKey: target.sessionKey,
+        childAgentId: target.agentId,
+        childSessionIdentity: { sessionId: target.sessionId },
+      }),
+    );
+    const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
+    const select = restartSelection.selectLiveRestartResumeSessions;
+    using _ = vi
+      .spyOn(restartSelection, "selectLiveRestartResumeSessions")
+      .mockImplementationOnce(async (...args) => {
+        const selected = await select(...args);
+        await persistGatewaySessionLifecycleEvent({
+          sessionKey: target.sessionKey,
+          agentId: target.agentId,
+          event: {
+            runId,
+            sessionId: target.sessionId,
+            lifecycleGeneration: getAgentEventLifecycleGeneration(),
+            ts: startedAt + 1,
+            data: { phase: "end", startedAt, endedAt: startedAt + 1, stopReason: "stop" },
+          },
+        });
+        if (update) {
+          replaceSessionEntrySync(target, { ...loadExactSessionEntry(target)!.entry, ...update });
+        }
+        return selected;
+      });
+    try {
+      markGatewayRestartDraining();
+      await persistRunningSessionsForRestart({ cfg: {} });
+      const entry = loadExactSessionEntry(target)?.entry;
+      expect(entry).toMatchObject({ status: "done", lastRunId: runId, ...update });
+      expect(entry?.resumeAfterRestart).toEqual(marked ? expect.any(Object) : undefined);
+    } finally {
+      releaseAgentRunContext(runId, claim);
+      subagentRuns.delete(runId);
+      resetGatewayWorkAdmission();
+    }
+  }),
+);
 
 it("preserves accepted user work while an automation backend is detached between attempts", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -25,7 +107,12 @@ it("preserves accepted user work while an automation backend is detached between
       sessionKey: "agent:main:steered-cron",
       sessionId: "steered-cron",
     };
-    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const runId = "steered-cron-attempt";
+    replaceSessionEntrySync(scope, {
+      sessionId: scope.sessionId,
+      lifecycleRunId: runId,
+      updatedAt: 1,
+    });
     const target = captureSessionTarget({
       ...scope,
       incarnation: scope.sessionId,
@@ -45,7 +132,6 @@ it("preserves accepted user work while an automation backend is detached between
     });
     bindSessionControllerSource(input, source);
     attachSessionControllerInputOperation(source, operation);
-    const runId = "steered-cron-attempt";
     const claim = claimAgentRunContext(
       runId,
       {
@@ -62,11 +148,92 @@ it("preserves accepted user work while an automation backend is detached between
       markReplyOperationUserReplyAccepted(operation, "required");
       operation.detachBackend(backend);
       await persistRunningSessionsForRestart({ cfg: {} });
-      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toBeDefined();
+      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.sourceRunId).toBe(runId);
     } finally {
       operation.complete();
       releaseSessionControllerClaim(input.claim!);
       await input.claim!.settlement.promise;
       releaseAgentRunContext(runId, claim);
+    }
+  }));
+
+it("retains the exact chat requester after a late restart terminal arrives", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    setRuntimeConfigSnapshot({});
+    const requester = await recoveryFixture(
+      stateDir,
+      ensureProfileForEmail("restart@example.test").id,
+      {
+        device: pairedOperator(),
+        sourceIngress: "internal",
+      },
+    );
+    const { target: scope } = requester;
+    const runId = "committed-chat-input";
+    const startedAt = Date.now();
+    replaceSessionEntrySync(scope, {
+      ...requester.entry,
+      updatedAt: startedAt,
+      startedAt,
+      activeWriterRunId: runId,
+      lifecycleRunId: runId,
+    });
+    const target = captureSessionTarget({
+      ...scope,
+      incarnation: scope.sessionId,
+      storeScope: scope.storePath,
+    });
+    const operation = createReplyOperation({ ...scope, target, resetTriggered: false });
+    const registration = registerRpcSourceForTest({ ...scope, runId, storeScope: scope.storePath });
+    const { input, adapter } = registration.entry;
+    adapter.kind = "chat-send";
+    adapter.admittedOperatorAuthority = requester.sourceAuthority;
+    const source = createQueueTestRun(
+      { prompt: "Continue.", operatorAuthority: requester.sourceAuthority },
+      scope,
+    );
+    bindSessionControllerSource(input, source);
+    attachSessionControllerInputOperation(source, operation);
+    const claim = input.claim!;
+
+    try {
+      markGatewayRestartDraining();
+      await persistRunningSessionsForRestart({ cfg: {} });
+      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.operatorSource).toEqual({
+        kind: "gateway",
+        snapshot: requester.snapshot,
+      });
+      operation.complete();
+      releaseSessionControllerClaim(claim);
+      await claim.settlement.promise;
+
+      await persistGatewaySessionLifecycleEvent({
+        sessionKey: scope.sessionKey,
+        agentId: scope.agentId,
+        event: {
+          runId,
+          sessionId: scope.sessionId,
+          lifecycleGeneration: getAgentEventLifecycleGeneration(),
+          ts: startedAt + 1,
+          data: {
+            phase: "end",
+            startedAt,
+            endedAt: startedAt + 1,
+            aborted: true,
+            stopReason: "restart",
+          },
+        },
+      });
+
+      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toMatchObject({
+        sourceRunId: runId,
+        operatorSource: { kind: "gateway", snapshot: requester.snapshot },
+      });
+    } finally {
+      operation.complete();
+      releaseSessionControllerClaim(claim);
+      await claim.settlement.promise;
+      registration.cleanup();
+      resetGatewayWorkAdmission();
     }
   }));

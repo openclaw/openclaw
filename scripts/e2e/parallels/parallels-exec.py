@@ -23,21 +23,16 @@ import sys
 import time
 
 APP = Path("/Applications/Parallels Desktop.app/Contents")
-# These digests identify the verified CLIs and their installed SDK ABI.
-# EVT_PARAM_VM_EXEC_APP_RET_CODE changed in 27.1; pin it with the CLI ABI.
 CLI_EXIT_CODE_PARAMETERS = {
-    "759030a682c31ae71878ab71f1bf1560957ff89308c9de621d1b9bee4b9fcd80": {"posix": 0x13e},  # 27.0.0
-    "aa112c4e83bb63ae4fe88ef3fbc76aeba643cb7e1fcd3acdc12f00b4ac3d45b3": {"posix": 0x13e},  # 27.0.2
-    "2f61a1c60db2d51591fb8479a248a982a81658f136f1501a94733b7a81731c57": {"windows": 0x13d},  # 27.1.0
+    "759030a682c31ae71878ab71f1bf1560957ff89308c9de621d1b9bee4b9fcd80": {"posix": 0x13e},
+    "aa112c4e83bb63ae4fe88ef3fbc76aeba643cb7e1fcd3acdc12f00b4ac3d45b3": {"posix": 0x13e},
+    "2f61a1c60db2d51591fb8479a248a982a81658f136f1501a94733b7a81731c57": {"windows": 0x13d},
 }
 DEFAULT_TIMEOUT_MS = 1_800_000
 MAX_TIMEOUT_MS = (1 << 31) - 1
 CLEANUP_TIMEOUT_MS = 5_000
-# Public session selectors, not credentials; host/VM ownership still applies.
 PRIVILEGED = b"531582ac-3dce-446f-8c26-dd7e3384dcf4"
 CURRENT_USER = b"4a5533a7-31c6-4d7a-a400-1f330dc57a9d"
-# PrlCommandsFlags.h: PACF_MAX=10, UUID=1<<(10+1), NAME=1<<(10+2).
-# GetVmConfig searches UUID first, then name when both flags are supplied.
 VM_SEARCH_BY_NAME = 1 << 12
 VM_SEARCH_FLAGS = (1 << 11) | VM_SEARCH_BY_NAME
 PRL_ERR_VM_UUID_NOT_FOUND = -105
@@ -63,8 +58,6 @@ def verified_sdk_exit_code_parameter(windows: bool) -> int | None:
     if selected is None:
         return None
     try:
-        # Honor PATH-selected fakes/custom installs. The standard prlctl symlink
-        # resolves to this bundle's parallels_wrapper, not its native CLI binary.
         if Path(selected).resolve(strict=True) not in {
             APP / "MacOS/prlctl",
             APP / "MacOS/parallels_wrapper",
@@ -107,7 +100,6 @@ class GuestSdk:
             "PrlJob_GetResult": (R, [H, HP]),
             "PrlResult_GetParam": (R, [H, HP]),
             "PrlJob_GetEvent": (R, [H, HP]),
-            # Verified binary ABI uses an integer event-parameter identifier.
             "PrlEvent_GetParamByName": (R, [H, U, HP]),
             "PrlEvtPrm_ToUint32": (R, [H, C.POINTER(U)]),
         }
@@ -122,8 +114,6 @@ class GuestSdk:
         return self
 
     def __exit__(self, exc_type, exc, traceback):
-        # Cleanup gets one bounded reserve even after the command budget expires.
-        # The host process watchdog remains the outer hard cap.
         self.deadline = time.monotonic() + CLEANUP_TIMEOUT_MS / 1000
         self.resources.close()
         if self.cleanup_error is not None:
@@ -137,7 +127,6 @@ class GuestSdk:
         try:
             checked(function(*args), function.__name__)
         except Exception as error:
-            # All remaining releases must run, without replacing the primary error.
             if self.cleanup_error is None:
                 self.cleanup_error = error
 
@@ -169,8 +158,6 @@ class GuestSdk:
         self.wait(self.own(job))
 
     def result(self, job):
-        # Retain the job through completion and result extraction. Releasing it
-        # before Wait/GetRetCode is the affected CLI's ownership defect.
         self.finish(job)
         result = self.output(self.api.PrlJob_GetResult, job)
         return self.output(self.api.PrlResult_GetParam, result)
@@ -198,7 +185,6 @@ class GuestSdk:
         except JobError as error:
             if identifier == vm_name or error.code != PRL_ERR_VM_UUID_NOT_FOUND:
                 raise
-            # Match the CLI's literal-name lookup only after the braced UUID was absent.
             vm = self.result(self.api.PrlSrv_GetVmConfig(server, vm_name.encode(), VM_SEARCH_BY_NAME))
         self.finish(self.api.PrlVm_TerminalConnect(vm, 0))
         self.resources.callback(self.cleanup, self.api.PrlVm_TerminalDisconnect, vm)
@@ -214,14 +200,11 @@ class GuestSdk:
         args = self.output(self.api.PrlApi_CreateStringsList)
         env = self.output(self.api.PrlApi_CreateStringsList)
         if windows:
-            # Windows resolves the program separately; SDK argv keeps the CLI's
-            # raw quoting, including cmd.exe /s /c payloads.
             command = command_args[0]
             for argument in command_args[1:]:
                 checked(self.api.PrlStrList_AddItem(args, argument.encode()), "PrlStrList_AddItem")
         else:
             command = " ".join(command_args)
-        # Preserve the verified CLI shell/streaming flags and untouched stdin.
         flags = 0xb808 | (0x20000 if current_user else 0)
         self.remaining_timeout_ms()
         job = self.api.PrlVmGuest_RunProgram(guest, command.encode(), args, env, flags, 0, 1, 2)
@@ -233,13 +216,11 @@ class GuestSdk:
         self.exit_code = exit_code.value
         if windows and self.exit_code > 255:
             print(f"[parallels-exec] Windows guest exit code 0x{self.exit_code:08x}", file=sys.stderr)
-        # Match prlctl: Windows codes must not wrap to POSIX success (e.g. 256).
         return min(self.exit_code, 255) if windows else self.exit_code
 
 
 class Arguments(argparse.ArgumentParser):
     def error(self, message):
-        # Unsupported auth input may contain credentials; do not echo argv.
         raise ValueError("invalid wrapper arguments; use [--windows] --timeout-ms N -- exec VM COMMAND...")
 
 

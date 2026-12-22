@@ -2,7 +2,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
-/** Derives a connection-local effect fence from its admitted Gateway delivery owner. */
 export function createCodexNodeResourceReadiness(params: {
   required?: boolean;
   signal: AbortSignal;

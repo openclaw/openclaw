@@ -7,7 +7,6 @@ const diagnostics = resolveGlobalSingleton(
   () => new AsyncLocalStorage<PluginDiagnostic[]>(),
 );
 
-/** Retain observed failures after temporary inspection registries have been released. */
 export function withPluginLoadDiagnostics<T>(run: (observed: PluginDiagnostic[]) => T): T {
   const observed: PluginDiagnostic[] = [];
   return diagnostics.run(observed, () => run(observed));

@@ -40,8 +40,6 @@ export function createSubagentRegistryGatewayCaller(
     if (request.method === "agent.wait") {
       const gatewayRuntime = getGatewayContextResolver()?.()?.lifecycleRuntime;
       if (gatewayRuntime) {
-        // Registry waits are Gateway-owned lifecycle work. Keep them on the
-        // owning instance when one exists; standalone processes authenticate normally.
         return await gatewayRuntime.waitForAgent<T>(
           // SAFETY: the instance-owned wait facade validates AgentWaitParams before execution.
           (request.params ?? {}) as AgentWaitParams,
@@ -53,11 +51,6 @@ export function createSubagentRegistryGatewayCaller(
   };
 }
 
-/**
- * Subagent end handling runs after the requester's turn, whose invocation scope it may still
- * carry as the ambient store. That closed scope grants nothing, so post-turn plugin loading
- * acquires fresh admission, like the `subagent_ended` dispatch it feeds.
- */
 export function loadSubagentRegistryPluginRuntimeHandle(params: {
   config: OpenClawConfig;
   agentId?: string;

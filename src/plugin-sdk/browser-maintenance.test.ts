@@ -133,7 +133,6 @@ describe("browser maintenance", () => {
           ? { sessionEntryCurrent: { source: sessionSource, assertCurrent } }
           : {}),
       };
-      // The unpaired row intentionally represents an untyped caller.
       await expect(
         Reflect.apply(closeTrackedBrowserTabsForSessions, undefined, [params]),
       ).resolves.toBe(0);

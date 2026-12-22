@@ -2,6 +2,21 @@
 
 Keep existing insertion anchors when extending these patches: pnpm 12 can apply a zero-context, zero-length insertion one line early. After regeneration and installation, verify installed files against the patch's target blob hashes before testing.
 
+`@discord/embedded-app-sdk@2.5.0` has an approved patch for its vendored Zod 3
+runtime in both ESM and CJS. The upstream release backport is `0c38cbb44b5e`.
+Configured array and set upper bounds reject before traversing elements; valid
+inputs, lower bounds, and the separate installed Zod dependency are unchanged.
+Remove the patch and exact-version guard once an upstream SDK passes
+`test/scripts/discord-sdk-zod.test.ts`, including the browser bundle, without it.
+
+The patch SHA-256 is
+`016b529034315344702f9c7ac79ce5538b0934cf55381229946597b54343fdfd`.
+
+| Target | Patched SHA-256 |
+| --- | --- |
+| `output/lib/zod/lib/index.mjs` | `c520fe1f39ce21e24425fdfc49ab7905e23a2be049450eb549649ef87faabe75` |
+| `output/lib/zod/lib/index.cjs` | `a7ad12c2c2f0cf5b5435d7b4232f4c78adc19812ec9c4ddada333518e06cd92a` |
+
 `acorn@8.19.0` has an approved optional-member token-context patch. Keywords
 and contextual names (`of` and generator `yield`) after `?.` end a property
 access, just as after `.`, so a following slash remains division. Both published
@@ -184,7 +199,7 @@ dependency files manually. A clean `pnpm install --frozen-lockfile` must apply
 the recorded patch hash to the published integrity and reproduce every patched
 target hash above.
 
-`baileys@7.0.0-rc14` contains two independent repairs. Its adapter for `audio-decode@3.12.0` must
+`baileys@7.0.0-rc14` contains three independent repairs. Its adapter for `audio-decode@3.12.0` must
 read the first decoded channel from `channelData[0]` and require the matching
 3.x peer. Version 3 returns raw channel arrays instead of an AudioBuffer;
 Baileys otherwise catches the missing `getChannelData()` method and silently
@@ -192,7 +207,7 @@ omits voice-note waveforms. The existing Baileys owner retains waveform
 normalization, media preparation, and best-effort decoding errors.
 
 The patch SHA-256 is
-`c3c4601486630c689ffd1a0e7a34f4b8cf8e7231e41c312ad33afdf4487d8ded`.
+`efd7d43463b1f7d50a7db35972c44f336e6913cc9373d1420b65cd131bea413a`.
 The regression in `extensions/whatsapp/src/baileys-audio.test.ts` prepares a
 real Baileys voice-note payload from deterministic PCM and checks its complete
 64-byte waveform. Isolated dependency proof also covered Buffer, file, and
@@ -205,7 +220,12 @@ uploader on Bun, preserving configured proxy agents and replayable redirect
 bodies, and keeps diagnostics for upload errors without a stack. Retire that
 part only when unpatched Baileys passes
 `extensions/whatsapp/src/session.media-upload.test.ts` on Node and supported Bun;
-an audio-only upstream fix does not replace the upload contract.
+an audio-only upstream fix does not replace the upload contract. The download
+repair connects the media response body to the decrypt stream with `pipeline()`
+instead of `pipe()`, so a body that ends early fails the download instead of
+raising an unhandled stream error that ends the Gateway. Retire that part only
+when unpatched Baileys passes the cut-short body case in
+`extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
 `ghostty-web@0.4.0` releases the selection manager’s document mousedown
 listener and retained target on disposal. It also adds an optional terminal
@@ -235,14 +255,8 @@ covers all numeric codec wire bytes and fragmented transactional reads, plus a
 real werift DTLS handshake and encrypted application-data exchange over an
 in-memory datagram transport, with string compilation disabled throughout.
 
-`@openclaw/crabline@0.2.0` uses fixed generated protobuf codecs for Feishu frames instead of building codecs from a reflected schema on first use. The protobuf wire format, required fields, decimal uint64 IDs, object conversion, and private schema ownership are unchanged. The runtime imports only `protobufjs/minimal.js`; no dynamic-code-generation setting is required.
-
-The patch includes the canonical `dist/src/servers/feishu-wire.proto` plus `dist/src/servers/generate-feishu-wire.mjs`. Regenerate in the extracted package with `node dist/src/servers/generate-feishu-wire.mjs` (the generator uses pinned protobufjs-cli 2.7.0 and protobufjs 8.8.0 at build time). The original reflection source map is removed with its source-map reference rather than shipping incorrect debugger mappings. Existing public declarations remain unchanged; the new codec is an internal JavaScript module.
-
-Remove this patch and its registration when an upstream release passes `extensions/qa-lab/src/crabline-feishu-wire.test.ts`, including the real installed dependency round trip under Node's string-code-generation ban. The synthetic fixtures cover uint64 values beyond JavaScript's safe-integer range, negative int32, UTF-8 headers, arbitrary payload bytes, optional fields, unknown fields, malformed/truncated frames, and invalid IDs. They make no live Feishu or Gateway request.
-
 The owning plugin manifests bundle these patched runtime dependencies. Selected-plugin distributions carry those bundle declarations and their installed dependency closures into Docker and node artifacts; the default core package does not gain optional media or QA dependencies.
-`playwright-core@1.64.1` has an approved syntax-only normalizer patch. Acorn
+`playwright-core@1.66.0` has an approved syntax-only normalizer patch. Acorn
 parses serialized callbacks in the same function-body grammar instead of
 constructing a host Function. Execution remains in the target browser; ordinary
 functions, method shorthand, and async methods retain Playwright's normalization.

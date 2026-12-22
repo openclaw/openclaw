@@ -17,7 +17,9 @@ struct ChatTranscriptTypographyTests {
         #expect(points(response.proseFont) == 15)
         #expect(points(reader.typography.proseFont) == 17)
         #expect(points(OpenClawChatTypography.body) == 17)
-        #expect((1...6).map { points(response.headingFont(level: $0)) } == [22, 19, 17, 15, 15, 15])
+        let transcriptHeadings: [CGFloat] = [28, 22, 17].map { $0 * 15 / 17 } + [15, 15, 15]
+        #expect(zip((1...6).map { points(response.headingFont(level: $0)) }, transcriptHeadings)
+            .allSatisfy { abs($0 - $1) < 0.5 })
         #expect((1...6).map { points(reader.typography.headingFont(level: $0)) } == [24, 21, 19, 17, 16, 15])
     }
 
@@ -101,5 +103,46 @@ struct ChatTranscriptTypographyTests {
         #expect(abs(codeSize - 15 * OpenClawChatTypography.Reading.inlineCode) < 0.5)
         #expect(strong.font == typography.proseFont.weight(.semibold))
         #expect(String(styled.characters) == String(source.characters))
+    }
+
+    @Test func `only six digit inline code colors get swatches`() throws {
+        let typography = AssistantTextSegment.Kind.response.markdownTypography
+        var fonts = typography.inlineFonts(base: typography.proseFont, ink: .primary)
+        let source = try AttributedString(markdown: """
+        `#aB12ef` and `#000000`, plain #318D85, `#fff`, `#12345678`, `#notacolor`, `#+12345`,
+        `#12345g`, `318D85`, `color: #318D85` and [`#318D85`](https://openclaw.ai).
+        """)
+        let styled = ChatMarkdownInlineChips.restyled(source, fonts: &fonts)
+        let samples = styled.runs[ChatInlineCodeSwatchAttribute.self].filter { $0.0 != nil }
+        #expect(samples.map { String(styled[$0.1].characters) } == ["#aB12ef", "#000000"])
+        let first = try #require(samples.first?.0)
+        #expect(first.color == Color(.sRGB, red: 171.0 / 255, green: 18.0 / 255, blue: 239.0 / 255))
+        #expect(first.size > 0)
+        #expect(String(styled.characters) == String(source.characters))
+    }
+
+    @Test func `answer prose pads code for its fill and marks struck text and links`() throws {
+        let typography = AssistantTextSegment.Kind.response.markdownTypography
+        let source = try AttributedString(markdown: "Pin `v12`, ~~not this~~, see [the run](https://docs.openclaw.ai).")
+        var fonts = typography.inlineFonts(base: typography.proseFont, ink: .primary)
+        let styled = ChatMarkdownInlineChips.restyled(source, fonts: &fonts)
+
+        let marked = styled.runs[ChatInlineCodeInsetAttribute.self].filter { $0.0 != nil }
+        try #require(marked.count == 1)
+        let (inset, range) = (try #require(marked[0].0), marked[0].1)
+        #expect(String(styled[range].characters) == "v12")
+        #expect(inset > 0)
+        let before = styled.characters.index(before: range.lowerBound)
+        let last = styled.characters.index(before: range.upperBound)
+        #expect(styled[before..<range.lowerBound].runs.first?.kern == inset)
+        #expect(styled[last..<range.upperBound].runs.first?.kern == inset)
+        let struck = try #require(styled.runs.first { String(styled[$0.range].characters) == "not this" })
+        #expect(struck.foregroundColor != nil)
+        #expect(try #require(styled.runs.first { $0.link != nil }).underlineStyle != nil)
+        #expect(String(styled.characters) == String(source.characters))
+
+        var plainFonts = typography.inlineFonts(base: typography.proseFont)
+        let plain = ChatMarkdownInlineChips.restyled(source, fonts: &plainFonts)
+        #expect(plain.runs.allSatisfy { $0[ChatInlineCodeInsetAttribute.self] == nil && $0.underlineStyle == nil })
     }
 }

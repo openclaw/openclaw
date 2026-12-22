@@ -9,7 +9,6 @@ import {
   type LinkedClaw,
 } from "./openclaw-id.test-support.js";
 
-// Delivers a redemption through the mailbox path the Gateway's reader uses.
 async function redeem(claw: LinkedClaw, invite: Awaited<ReturnType<typeof ownerInvite>>) {
   const mail = await redemptionMail({
     clawId: claw.clawId,

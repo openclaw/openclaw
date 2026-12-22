@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const inventories = new Map();
 
-// Share one process snapshot across UI ownership and fast-lane discovery.
 /** @param {"literal" | "glob"} [pathspecMode] */
 export function getRepositoryFileInventory(directory, selected, pathspecMode = "literal") {
   const cwd = resolve(directory ?? repoRoot);
@@ -35,7 +34,6 @@ export function getRepositoryFileInventory(directory, selected, pathspecMode = "
     for (const file of selected ?? []) {
       const arg = `:(${pathspecMode})${file}`;
       const bytes = Buffer.byteLength(arg, "utf8") + 3;
-      // Leave room for quoting on platforms with small command-line limits.
       if (batchBytes > baseBytes && batchBytes + bytes > 24 * 1024) {
         batches.push([...baseArgs]);
         batchBytes = baseBytes;
@@ -43,8 +41,6 @@ export function getRepositoryFileInventory(directory, selected, pathspecMode = "
       batches.at(-1).push(arg);
       batchBytes += bytes;
     }
-    // Share working-tree facts without probing each inventoried owner. Include
-    // untracked destinations and remove indexed paths deleted by unstaged renames.
     let files = new Set();
     for (const args of batches) {
       const result = spawnSync("git", args, {
@@ -72,12 +68,10 @@ export function getRepositoryFileInventory(directory, selected, pathspecMode = "
   return inventories.get(key);
 }
 
-/** Resolve an inventoried owner after a TS/TSX rename, retaining absent paths. */
 export function resolveUiTypeScriptPath(file, cwd = repoRoot) {
   if (!/\.tsx?$/u.test(file)) {
     return file;
   }
-  // UI ownership imports resolve many directories from the same source tree.
   const scope = file.startsWith("ui/src/") ? "ui/src" : dirname(file);
   const inventory = getRepositoryFileInventory(cwd, [scope]);
   const exists = (candidate) =>
@@ -89,18 +83,31 @@ export function resolveUiTypeScriptPath(file, cwd = repoRoot) {
   return exists(alternate) ? alternate : file;
 }
 
-/** Watch both extensions, including deleted paths that cannot be resolved on disk. */
 export function uiTypeScriptPathGlob(file) {
   return file.replace(/\.tsx?$/u, ".{ts,tsx}");
 }
 
-// Wall-clock render budgets must not compete with the UI's Chromium workers.
-export const uiTimingTestFiles = ["ui/src/components/markdown.progress.node.test.ts"].map((file) =>
-  resolveUiTypeScriptPath(file),
-);
+const uiTimingTestFiles = ["ui/src/components/markdown.progress.node.test.ts"];
 
-// These files launch Playwright from Node; all other .browser tests run in Chromium.
-export const uiNodeDrivenBrowserTestFiles = [
+export function getUiTimingTestFiles(cwd) {
+  return uiTimingTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
+
+export function matchesUiTypeScriptPath(value, files, cwd) {
+  const file = value.replaceAll("\\", "/");
+  const normalized = file.replace(/\.tsx$/u, ".ts");
+  return files.some(
+    (candidate) =>
+      candidate.replace(/\.tsx$/u, ".ts") === normalized &&
+      resolveUiTypeScriptPath(candidate, cwd) === file,
+  );
+}
+
+export function isUiTimingTestFile(file, cwd) {
+  return matchesUiTypeScriptPath(file, uiTimingTestFiles, cwd);
+}
+
+const uiNodeDrivenBrowserTestFiles = [
   "ui/src/pages/chat/chat-responsive.browser.test.ts",
   "ui/src/pages/chat/chat-run-spacing.browser.test.ts",
   "ui/src/pages/chat/chat-rhythm-alignment.browser.test.ts",
@@ -121,7 +128,11 @@ export const uiNodeDrivenBrowserTestFiles = [
   "ui/src/styles/incognito-shade.browser.test.ts",
   "ui/src/styles/forced-colors-indicators.browser.test.ts",
   "ui/src/styles/sr-only.browser.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];
+
+export function getUiNodeDrivenBrowserTestFiles(cwd) {
+  return uiNodeDrivenBrowserTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
 
 export function isUiBrowserTestFile(relative) {
   return (
@@ -136,7 +147,6 @@ export function isUiBrowserTestFile(relative) {
 
 export const pluginControlUiPathGlob = "extensions/*/browser/**";
 const controlUiRoots = ["ui/src", "extensions/*/browser"];
-// Git's :(glob) pathspecs consume these too and do not expand braces.
 export const controlUiTestGlobs = controlUiRoots.flatMap((root) =>
   ["ts", "tsx"].map((extension) => `${root}/**/*.test.${extension}`),
 );
@@ -165,7 +175,7 @@ export function isUiTestTarget(relative) {
   );
 }
 
-export const uiE2eRealGatewayTestFiles = [
+const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/theme-startup.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-owner-filter.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-dictation-recovery.real-gateway.e2e.test.ts",
@@ -176,12 +186,14 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/gateway-fresh-visit.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-widget-runtime-error-wake.real-gateway.e2e.test.ts",
   "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-daybreak.real-gateway.e2e.test.ts",
   "ui/src/e2e/plugin-inline-view.real-gateway.e2e.test.ts",
   "ui/src/e2e/deepseek-search.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-companion-private.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-diff-folding.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-session-file-names.real-gateway.e2e.test.ts",
   "ui/src/pages/workboard/workboard-distribution.e2e.test.ts",
   "ui/src/e2e/chat-wait-clock.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-yield-pending-reply.real-gateway.e2e.test.ts",
@@ -210,6 +222,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-context-ring.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-managed-media-order.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-html-csp.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-html-publication.real-gateway.e2e.test.ts",
@@ -224,7 +237,9 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/chat-steer-deferred-custody.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-steer-send-now.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-send-leaf-ancestor.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-fork-seq.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-incognito-send.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-file-citations.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-new-session-readers.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-owned-exec.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
@@ -235,6 +250,8 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/command-palette-catalog.real-gateway.e2e.test.ts",
   "ui/src/e2e/command-palette-search.real-gateway.e2e.test.ts",
   "ui/src/e2e/control-ui-auth-transports.e2e.test.ts",
+  "ui/src/e2e/control-ui-plugin-cookie.real-gateway.e2e.test.ts",
+  "ui/src/e2e/control-ui-tracing.real-gateway.e2e.test.ts",
   "ui/src/e2e/config-form.real-gateway.e2e.test.ts",
   "ui/src/e2e/labs-graduation.real-gateway.e2e.test.ts",
   "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
@@ -262,12 +279,13 @@ export const uiE2eRealGatewayTestFiles = [
   "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];
 
-// New real-Gateway files stay serial until their shared readers/writers are audited.
-// Listed fixtures own their HOME, state, ports, and cleanup; UI bytes are either
-// borrowed from the invocation preview or read by their prepared Gateway child.
-export const uiE2ePrebuiltParallelTestFiles = [
+export function getUiE2eRealGatewayTestFiles(cwd) {
+  return uiE2eRealGatewayTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
+
+const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
   "ui/src/e2e/agent-file-lifecycle.real-gateway.e2e.test.ts",
   "ui/src/e2e/background-work.real-gateway.e2e.test.ts",
@@ -276,6 +294,7 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/chat-composer-websearch-kill-switch.real-gateway.e2e.test.ts",
   "ui/src/e2e/skill-workshop-plugin-enable.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-context-ring.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-daybreak.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-flow.catalog-bootstrap.e2e.test.ts",
   "ui/src/e2e/chat-html-csp.real-gateway.e2e.test.ts",
@@ -290,6 +309,7 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/chat-stop-long-turn.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-compaction.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-incognito-send.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-file-citations.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-new-session-readers.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-owned-exec.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-thinking-metadata.real-gateway.e2e.test.ts",
@@ -333,4 +353,12 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];
+
+export function getUiE2ePrebuiltParallelTestFiles(cwd) {
+  return uiE2ePrebuiltParallelTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
+
+export function isUiE2eRealGatewayTestFile(file, cwd) {
+  return matchesUiTypeScriptPath(file, uiE2eRealGatewayTestFiles, cwd);
+}

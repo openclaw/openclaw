@@ -72,9 +72,7 @@ function resourceFixture() {
       if (lease?.attachment.ownerPort) {
         try {
           lease.ownerMessage("permit-close");
-        } catch {
-          /* Already released. */
-        }
+        } catch {}
       }
       client?.dispose();
       port1.close();
@@ -135,7 +133,6 @@ it.skipIf(process.platform === "win32")(
 
 const untouched = { entries: ["existing-owner"], existingOwner: "synthetic existing owner" };
 
-/** A pre-existing owner at a path the real authority sized for a socket on this host. */
 async function existingOwnerDirectory() {
   const authority = resourceAuthority.createNativeResourceAuthority();
   const directory = path.dirname(authority.endpoint);
@@ -143,13 +140,11 @@ async function existingOwnerDirectory() {
   const owned = {
     authority,
     directory,
-    /** The host under test receives this decision; the broker child stays real. */
     selectAuthority(selected: resourceAuthority.NativeResourceAuthority) {
       selection = vi
         .spyOn(resourceAuthority, "createNativeResourceAuthority")
         .mockReturnValue(selected);
     },
-    /** Sorted names plus the pre-existing owner's content, which the broker must never touch. */
     async contents() {
       return {
         entries: (await fs.promises.readdir(directory)).toSorted(),
@@ -306,7 +301,6 @@ it.skipIf(process.platform === "win32")(
     await client.close();
     await lease.close();
     lease.release();
-    // Asserted here so a wrong request fails the test instead of stalling the socket callback.
     expect(ownerRequests).toEqual(["close-requested"]);
   },
   20_000,
@@ -425,7 +419,6 @@ it.skipIf(process.platform === "win32")(
   "removes only the authority's directory when its endpoint cannot listen",
   async () => {
     await using owned = await existingOwnerDirectory();
-    // Only the broker's own creation can occupy this path and make listening on it fail.
     const endpoint = path.join(owned.directory, "private");
     owned.selectAuthority({ ...owned.authority, directory: endpoint, endpoint });
     const host = createSpawnBrokerHost({ nativeResources: true });

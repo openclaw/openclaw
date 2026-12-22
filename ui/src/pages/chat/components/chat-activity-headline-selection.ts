@@ -13,7 +13,6 @@ export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"
   status: AgentActivityItem["status"];
 };
 
-/** Select the recorded operation; execution containers never replace a child's action. */
 export function selectActivityHeadline(
   activity: readonly AgentActivityItem[],
   raw?: {
@@ -23,16 +22,16 @@ export function selectActivityHeadline(
   subagentSessions?: readonly GatewaySessionRow[],
   recordedStopNames?: ReadonlyMap<string, string>,
 ): ActivityHeadline | undefined {
-  const latest = activity.at(-1);
+  const operations = activity.filter((item) => item.kind !== "status");
+  const latest = operations.at(-1);
   const urgent = latest?.status === "failed" || latest?.status === "blocked";
   const operation = urgent
     ? latest
-    : (activity.findLast((item) => item.status === "running") ?? latest);
+    : (operations.findLast((item) => item.status === "running") ?? latest);
   if (!operation) {
     return undefined;
   }
   const status = operation.status;
-  // The latest prepared outcome owns the headline even when the raw card lags.
   const callId = operation.toolCallId;
   let operationLabel: string | undefined;
   let hasRawCard = false;

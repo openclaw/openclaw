@@ -8,8 +8,6 @@ import {
   installProviderHttpMockCleanup,
 } from "../../plugin-sdk/provider-http-test-mocks.js";
 
-// A model list on a provider is examples. Any id reaches the provider, whose
-// error is the answer; no adapter refuses an id because it is missing from a local list.
 const UNLISTED_MODEL = "openclaw-unlisted-model-7";
 const sentinel = new Error("provider request intercepted");
 const { postJsonRequestMock, postMultipartRequestMock, fetchWithTimeoutMock } =
@@ -25,7 +23,6 @@ const fixtures = fs.readdirSync(extensions).flatMap((dir) => {
   }
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   const ids: string[] = manifest.contracts?.videoGenerationProviders ?? [];
-  // Comfy runs a configured workflow and has no model id to send.
   return ids.length && dir !== "comfy" ? [{ dir, ids }] : [];
 });
 
@@ -33,7 +30,12 @@ it.each(fixtures)("$dir video generation sends an unlisted model id", async ({ d
   const requests: string[] = [];
   const record = (...args: unknown[]) => {
     requests.push(
-      JSON.stringify(args, (_key, value) => (value instanceof URL ? value.href : value)),
+      JSON.stringify(args, (_key, value) => {
+        if (value instanceof ArrayBuffer) {
+          return new TextDecoder().decode(value);
+        }
+        return value instanceof URL ? value.href : value;
+      }),
     );
     throw sentinel;
   };
@@ -41,7 +43,6 @@ it.each(fixtures)("$dir video generation sends an unlisted model id", async ({ d
   postMultipartRequestMock.mockImplementation(record);
   fetchWithTimeoutMock.mockImplementation(record);
   vi.stubGlobal("fetch", vi.fn(record));
-  // Each bundled plugin entry is selected from its manifest at runtime.
   const { default: plugin } = await import(
     pathToFileURL(path.join(extensions, dir, "index.ts")).href
   );

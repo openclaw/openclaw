@@ -127,8 +127,6 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
   }
 
   override setSyncToken(token: string): void {
-    // Classic sync assigns its next token before delivering events. Admission
-    // owns that advance while bound, including in-memory retries after failure.
     if (!this.frozen && !this.syncIngressHandler) {
       super.setSyncToken(token);
     }

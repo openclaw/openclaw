@@ -14,7 +14,6 @@ type Postimage = {
   placements?: WorkerEnvironmentFacts["placements"];
 };
 
-/** Each key replaces its entire environment, credential, and attachment set. */
 export function createWorkerEnvironmentReceipt(
   source: SqliteCommitSource,
   facts: WorkerEnvironmentFacts,

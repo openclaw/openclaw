@@ -16,7 +16,6 @@ export async function json<T>(
   return (await response.json()) as T;
 }
 
-/** Bind a compiled plugin's declared entry and source bytes to the candidate proof. */
 export async function pluginIdentity(repoRoot: string, plugin: string) {
   const root = path.join(await fs.realpath(repoRoot), "dist/extensions", plugin);
   const packageBytes = await fs.readFile(path.join(root, "package.json"));

@@ -136,7 +136,7 @@ internal fun OpenClawWearScreens(
   realtimeCapturing: Boolean,
   realtimePlaying: Boolean,
   realtimeMouthLevel: Float,
-  realtimePlaybackFailed: Boolean,
+  realtimePlaybackFailure: WearTalkAudioFailure?,
   realtimeThinkingOverride: Boolean,
   actionBusy: Boolean,
   inputEnabled: Boolean,
@@ -144,6 +144,7 @@ internal fun OpenClawWearScreens(
   themeMode: WearThemeMode,
   autoSpeak: Boolean,
   notificationsGranted: Boolean,
+  refreshEnabled: Boolean = !actionBusy,
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
   draftText: String? = null,
@@ -367,7 +368,7 @@ internal fun OpenClawWearScreens(
                   realtimeCapturing = realtimeCapturing,
                   realtimePlaying = realtimePlaying,
                   realtimeMouthLevel = realtimeMouthLevel,
-                  realtimePlaybackFailed = realtimePlaybackFailed,
+                  realtimePlaybackFailure = realtimePlaybackFailure,
                   realtimeThinkingOverride = realtimeThinkingOverride,
                   realtimeElapsedSeconds = realtimeElapsedSeconds,
                   actionBusy = actionBusy,
@@ -395,6 +396,7 @@ internal fun OpenClawWearScreens(
               backgroundTalkBlocked = backgroundTalkBlocked,
               notificationsGranted = notificationsGranted,
               actionBusy = actionBusy,
+              refreshEnabled = refreshEnabled,
               onThemeModeChange = onThemeModeChange,
               onAutoSpeakChange = onAutoSpeakChange,
               onBackgroundTalkChange = onBackgroundTalkChange,
@@ -1178,6 +1180,7 @@ private fun ControlsPage(
   backgroundTalkBlocked: Boolean,
   notificationsGranted: Boolean,
   actionBusy: Boolean,
+  refreshEnabled: Boolean,
   onThemeModeChange: (WearThemeMode) -> Unit,
   onAutoSpeakChange: (Boolean) -> Unit,
   onBackgroundTalkChange: (Boolean) -> Unit,
@@ -1275,7 +1278,7 @@ private fun ControlsPage(
     item {
       SecondaryButton(
         label = stringResource(R.string.refresh),
-        enabled = !actionBusy,
+        enabled = refreshEnabled,
         onClick = onRefresh,
       )
     }
@@ -1649,8 +1652,8 @@ private fun ConversationContextPicker(
 
 @Composable
 private fun selectedAgentName(snapshot: WearConversationSnapshot): String {
-  val agent = snapshot.agents.firstOrNull(WearAgent::selected) ?: snapshot.agents.firstOrNull()
-  return listOfNotNull(agent?.emoji?.takeIf(String::isNotBlank), agent?.name ?: stringResource(R.string.agent)).joinToString(" ")
+  val agent = snapshot.agents.firstOrNull { it.id == snapshot.activeAgentId }
+  return listOfNotNull(agent?.emoji?.takeIf(String::isNotBlank), agent?.name ?: snapshot.activeAgentId ?: stringResource(R.string.agent)).joinToString(" ")
 }
 
 @Composable
@@ -1740,7 +1743,7 @@ private fun ContextPickerOverlay(
               title = listOfNotNull(agent.emoji?.takeIf(String::isNotBlank), agent.name).joinToString(" "),
               detail = agent.id,
               status = null,
-              selected = agent.selected,
+              selected = agent.id == snapshot.activeAgentId,
               enabled = !actionBusy,
               onClick = { onSelectAgent(agent.id) },
             )

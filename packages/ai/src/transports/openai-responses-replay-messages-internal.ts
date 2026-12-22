@@ -11,18 +11,26 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ResponseFunctionCallOutputItemList,
   ResponseInput,
+  ResponseInputAudio,
+  ResponseInputContent,
   ResponseInputItem,
   ResponseInputMessageContentList,
 } from "openai/resources/responses/responses.js";
 import { getAiTransportHost, type AiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { preparedRequestSuffix } from "../provider-options.js";
-import { transformProviderMessages } from "../provider-transcript-transform.js";
+import {
+  AUDIO_OMISSION,
+  projectProviderMessages,
+  supportsResponsesAudioInput,
+} from "../provider-transcript-transform.js";
+import type { ModelInputContent, ProviderContext, ProviderModel } from "../provider-types.js";
 import {
   describeToolResultMediaPlaceholder,
   extractToolResultBlockText,
   extractToolResultText,
 } from "../providers/tool-result-text.js";
+import { transformMessages as transformTranscriptMessages } from "../transcript-transform.js";
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { parseOpenAIResponsesTextSignature } from "../utils/text-signature.js";
@@ -53,6 +61,7 @@ import {
   providerReplayContextMatches,
   type ProviderReplayContext,
 } from "./provider-replay-context.js";
+import { setResponsesInputOrigin } from "./responses-image-input-sanitizer.js";
 import { buildResponsesInputImage } from "./responses-image-payload-sanitizer.js";
 import { sanitizeTransportPayloadText } from "./transport-stream-shared.js";
 
@@ -140,7 +149,6 @@ function prepareOpenAIResponsesReasoningItemForReplay(
 export { encodeTextSignatureV1 } from "../utils/text-signature.js";
 
 function responsesAssistantTurnKey(message: AssistantHistoryMessage) {
-  // Early fragments keep this identity when the provider ID arrives at completion.
   const id = message.turnId || message.responseId;
   return id ? `${message.provider}:${message.api}:${message.model}:${id}` : undefined;
 }
@@ -189,7 +197,6 @@ function orderResponsesAsyncToolResults(source: Context["messages"]): Context["m
 
 const responsesInputSource = Symbol("openclaw.responsesInputSource");
 
-/** Source identity survives payload spreads but never enters serialized provider input. */
 export function bindResponsesInputMessage(
   source: Extract<Context["messages"][number], { role: "user" }>,
 ): (input: unknown) => boolean {
@@ -199,6 +206,44 @@ export function bindResponsesInputMessage(
     typeof input === "object" &&
     input !== null &&
     Reflect.get(input, responsesInputSource) === identity;
+}
+
+function isMediaBlock(block: { type: string }) {
+  return block.type === "image" || block.type === "audio";
+}
+
+function appendResponsesUserContent(
+  content: (ResponseInputContent | ResponseInputAudio)[],
+  blocks: ModelInputContent[],
+  images: boolean,
+  audio: boolean,
+) {
+  const hasAudio = audio && blocks.some((part) => part.type === "audio");
+  for (const block of blocks) {
+    if (block.type === "text") {
+      if (block.text || !hasAudio) {
+        content.push({ type: "input_text", text: sanitizeTransportPayloadText(block.text) });
+      }
+    } else if (block.type === "audio") {
+      if (!audio) {
+        content.push({ type: "input_text", text: AUDIO_OMISSION });
+        continue;
+      }
+      const format =
+        block.mimeType === "audio/wav"
+          ? "wav"
+          : block.mimeType === "audio/mpeg"
+            ? "mp3"
+            : undefined;
+      if (!format || !block.data.trim()) {
+        content.push({ type: "input_text", text: "(audio omitted: expected WAV or MP3 audio)" });
+      } else {
+        content.push({ type: "input_audio", input_audio: { data: block.data, format } });
+      }
+    } else if (block.type === "image" && images) {
+      content.push(buildResponsesInputImage(block));
+    }
+  }
 }
 
 export function buildResponsesInputMessage(
@@ -218,16 +263,16 @@ export function buildResponsesInputMessage(
 export { createAssistantOutput as createOpenAIResponsesAssistantOutput } from "./assistant-output.js";
 
 export type ConvertResponsesMessagesOptions = {
+  providerInput?: ProviderModel["input"];
   includeSystemPrompt?: boolean;
   replayResponsesItemIds?: boolean;
   sessionId?: string;
   replayMode?: OpenAIResponsesReplayMode;
   mutableInput?: boolean;
+  completedReplies?: Map<ResponseInputItem, string>;
   onItemRecovery?: () => void;
 };
 
-// Weak source keys release projections with history. Keep a bounded set of route/position
-// variants so interleaved requests reuse their own result without retaining every route.
 type ResponsesMessageSource = Context["messages"][number] | PreparedSystemPrompt;
 const messageProjections = new WeakMap<ResponsesMessageSource, Map<string, ResponseInput>>();
 
@@ -246,7 +291,6 @@ function publishResponsesProjection(
   messageProjections.set(source, projections);
 }
 
-/** Detach hook-editable JSON containers while retaining scalar strings. */
 export function cloneResponsesInputForPayloadHook<T>(value: T): T {
   if (!value || typeof value !== "object") {
     return value;
@@ -255,7 +299,6 @@ export function cloneResponsesInputForPayloadHook<T>(value: T): T {
     // SAFETY: Copying converter-owned JSON preserves the array shape and every member's type.
     return value.map(cloneResponsesInputForPayloadHook) as T;
   }
-  // Non-wire source/provenance symbols retain identity through payload spreads.
   const copy = { ...value };
   for (const key of Object.keys(copy)) {
     Reflect.set(copy, key, cloneResponsesInputForPayloadHook(Reflect.get(value, key)));
@@ -328,18 +371,17 @@ function convertResponsesMessagesWithStyle(
   const immutable = host.immutableData;
   const transformMessages = (source: Context["messages"]) =>
     providerStyle
-      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw", immutable)
+      ? transformTranscriptMessages(source, model, normalizeToolCallId, undefined, "raw", immutable)
       : host.transformTransportMessages(source, model, normalizeToolCallId, {
           toolArgumentReplay: "raw",
           normalizeSameModelToolCallIds: shouldNormalizeSameModelToolCallIds,
           preserveUnframedToolResults: preparedRequestSuffix.has(context),
         });
-  // Results are durable when jobs finish, but Responses continuation must replay
-  // every output fragment before adding results to that response's input suffix.
   const transformedMessages = orderResponsesAsyncToolResults(
     transformMessages(replayPlan.messages),
   );
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
+  const supportsAudio = supportsResponsesAudioInput(model.api, options?.providerInput);
   const instructionRole = resolveResponsesInstructionRole(model);
   if ((options?.includeSystemPrompt ?? true) && context.systemPrompt) {
     const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
@@ -366,7 +408,8 @@ function convertResponsesMessagesWithStyle(
   const recoveredCalls = recoveryAnchor ? new Set<string>() : undefined;
   const replayCallId = (id: string) =>
     recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
-  const appendAssistant = createResponsesInputReplay(model);
+  const appendAssistant = createResponsesInputReplay(replayContext);
+  const completed = options?.completedReplies;
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,
@@ -389,19 +432,17 @@ function convertResponsesMessagesWithStyle(
         (typeof msg.content === "string" || msg.content.every((block) => block.type === "text"))
           ? resolveResponsesInstructionRole(model)
           : "user";
-      const content: ResponseInputMessageContentList =
-        typeof msg.content === "string"
-          ? [{ type: "input_text", text: sanitizeTransportPayloadText(msg.content) }]
-          : (
-              msg.content.map((item) =>
-                item.type === "text"
-                  ? { type: "input_text", text: sanitizeTransportPayloadText(item.text) }
-                  : buildResponsesInputImage(item),
-              ) as ResponseInputMessageContentList
-            ).filter(
-              (item) =>
-                providerStyle || model.input.includes("image") || item.type !== "input_image",
-            );
+      const content: ResponseInputMessageContentList = [];
+      if (typeof msg.content === "string") {
+        content.push({ type: "input_text", text: sanitizeTransportPayloadText(msg.content) });
+      } else {
+        appendResponsesUserContent(
+          content,
+          msg.content,
+          providerStyle || model.input.includes("image"),
+          supportsAudio,
+        );
+      }
       if (content.length > 0) {
         converted.push(buildResponsesInputMessage(role, content, msg));
       }
@@ -422,8 +463,6 @@ function convertResponsesMessagesWithStyle(
             block.thinkingSignature &&
             (providerStyle || block.thinkingSignature.startsWith("{"))
           ) {
-            // Persisted signatures are provider-owned data. Skip malformed or unrelated
-            // shapes so one corrupt history item cannot prevent the next request.
             let reasoningItem: unknown;
             try {
               reasoningItem = JSON.parse(block.thinkingSignature);
@@ -439,14 +478,9 @@ function convertResponsesMessagesWithStyle(
               readOpenAIResponsesReasoningReplayBlockMetadata(isRecord(block) ? block : {}),
               providerStyle ? { preserveUnattributedEncryptedContent: true } : undefined,
             );
-            // OpenAI's store records replayed ciphertext under its ID. An ID from a store:false
-            // or compacted turn names no stored record, so the second stored replay fails with
-            // item_conflict. Ciphertext is self-contained; dependent message and call IDs follow.
-            // Foundry instead validates ciphertext against its original ID.
             if (replayableReasoningItem.encrypted_content && (nativeOpenAI || !replayItemIds)) {
               delete replayableReasoningItem.id;
             } else if (
-              // Summaries alone cannot verify stateless reasoning and poison the next cached continuation.
               !replayItemIds ||
               (!providerStyle &&
                 model.provider === "github-copilot" &&
@@ -465,12 +499,10 @@ function convertResponsesMessagesWithStyle(
           let msgId: string | undefined;
           if (replayItemIds) {
             if (textSignature?.id) {
-              // Signed text can only replay its ID after its reasoning ID.
               msgId = previousReasoningHasId ? textSignature.id : undefined;
             } else {
               if (!textFallbackId) {
                 const sourceTurnKey = responsesAssistantTurnKey(msg);
-                // Async prefixes own a call; the final tail has none. Both survive history pruning.
                 const sourceFragmentId = msg.content.find((item) => item.type === "toolCall")?.id;
                 textFallbackId = sourceTurnKey
                   ? `msg_${shortHash(JSON.stringify([sourceTurnKey, sourceFragmentId]))}`
@@ -486,8 +518,6 @@ function convertResponsesMessagesWithStyle(
           if (msgId && msgId.length > OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH) {
             msgId = `msg_${shortHash(msgId)}`;
           }
-          // Source links are OpenClaw's rendering, not provider output. Replaying the
-          // provider text keeps history equal to the stored response for continuation.
           const sources = textSignature?.sources;
           const providerText =
             sources && block.text.endsWith(sources)
@@ -513,7 +543,6 @@ function convertResponsesMessagesWithStyle(
           const separatorIndex = block.id.indexOf("|");
           const callId = separatorIndex === -1 ? block.id : block.id.slice(0, separatorIndex);
           const itemIdRaw = separatorIndex === -1 ? undefined : block.id.slice(separatorIndex + 1);
-          // Orphan fc_* ids can be rejected; omit them on the wire without rewriting history.
           const itemId =
             replayItemIds &&
             (!itemIdRaw?.startsWith("fc_") || (seenReplayableReasoning && !isDifferentModel))
@@ -526,7 +555,6 @@ function convertResponsesMessagesWithStyle(
           );
           output.push({
             type: "function_call",
-            // A saved provider item is immutable, including its argument bytes.
             ...(itemId && !args.rewritten ? { id: itemId } : {}),
             call_id: replayCallId(callId),
             name: block.name,
@@ -536,8 +564,6 @@ function convertResponsesMessagesWithStyle(
           previousReasoningHasId = false;
         }
       }
-      // Completed encrypted reasoning is self-contained, including steered async
-      // fragments. After route checks strip ciphertext, bare ids still need a following item.
       while (true) {
         const last = output.at(-1);
         if (
@@ -612,7 +638,6 @@ function convertResponsesMessagesWithStyle(
     model.input.includes("image"),
   ]);
   for (const msg of replayMessages) {
-    // The recovery receipt anchors only the rejected past. New output keeps its IDs.
     if (
       msg.role === "assistant" &&
       replayPlan.anchor &&
@@ -624,7 +649,6 @@ function convertResponsesMessagesWithStyle(
       !pastRecoveryBoundary || (msg.role === "toolResult" && recoveredCalls?.has(msg.toolCallId))
         ? replayPlan.anchor
         : undefined;
-    // Delayed async results keep their call's repair identity across the boundary.
     if (recoveryAnchor && msg.role === "assistant") {
       for (const block of msg.content) {
         if (block.type === "toolCall") {
@@ -632,16 +656,13 @@ function convertResponsesMessagesWithStyle(
         }
       }
     }
-    // Prepared suffix results resolve IDs against the current request's call map.
-    // Retained projections already prove source immutability. Images retain their own scalar facts.
     const projections = messageProjections.get(msg);
     const reusable =
       immutable &&
       !preparedRequestSuffix.has(context) &&
       (projections ||
         (immutable.isDeeplyFrozenPlainData(msg) &&
-          (typeof msg.content === "string" ||
-            !msg.content.some((block) => block.type === "image"))));
+          (typeof msg.content === "string" || !msg.content.some(isMediaBlock))));
     const key = recoveryAnchor
       ? `${projectionKey}:${msgIndex}:${recoveryAnchor}`
       : `${projectionKey}:${msgIndex}`;
@@ -653,9 +674,27 @@ function convertResponsesMessagesWithStyle(
       }
     }
     if (reusable && options?.mutableInput) {
-      output = cloneResponsesInputForPayloadHook(output);
+      output = output.map((item) => {
+        const copy = cloneResponsesInputForPayloadHook(item);
+        setResponsesInputOrigin(copy, item);
+        return copy;
+      });
     }
     if (msg.role === "assistant") {
+      if (completed && msg.stopReason === "stop" && msg.endTurn !== false) {
+        const source = JSON.stringify([
+          msg.provider,
+          msg.api,
+          msg.model,
+          msg.turnId,
+          msg.responseId,
+        ]);
+        for (const item of output) {
+          if ("role" in item && item.role === "assistant") {
+            completed.set(item, source);
+          }
+        }
+      }
       appendAssistant(messages, output, msg);
     } else {
       messages.push(...output);
@@ -684,13 +723,19 @@ export function convertResponsesMessages(
 
 export function convertProviderResponsesMessages<TApi extends Api>(
   model: Model<TApi>,
-  context: Context,
+  context: ProviderContext,
   allowedToolCallProviders: ReadonlySet<string>,
   options?: ConvertResponsesMessagesOptions,
 ): ResponseInput {
   return convertResponsesMessagesWithStyle(
     model,
-    context,
+    {
+      ...context,
+      messages: projectProviderMessages(context.messages, {
+        ...model,
+        input: options?.providerInput ?? model.input,
+      }),
+    },
     allowedToolCallProviders,
     options,
     "provider",

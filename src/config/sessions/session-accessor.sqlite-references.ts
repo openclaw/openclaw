@@ -3,10 +3,13 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { sql } from "kysely";
 import {
   executeSqliteQuerySync,
+  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { isCronRunSessionKey, isCronSessionKey } from "../../sessions/session-key-utils.js";
+import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readLegacyCompactionHistory } from "./legacy-compaction-history.js";
 import {
@@ -20,7 +23,6 @@ import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { isSessionEntryDiskBudgetEvictable } from "./store-maintenance.js";
 import type { SessionEntry } from "./types.js";
 
-/** Every transcript generation retained by one canonical logical-session record. */
 export function collectSessionStateIdsForEntry(entry: SessionEntry): string[] {
   const sessionIds: string[] = [];
   const add = (sessionId: string | undefined) => {
@@ -42,17 +44,15 @@ export function collectSessionStateIdsForEntry(entry: SessionEntry): string[] {
   return uniqueStrings(sessionIds);
 }
 
-/** Retained logical owners protect generations absent from their entry references. */
 function addRetainedWindowSessionReferences(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionIds: Set<string>,
   excludedSessionKeys: ReadonlySet<string>,
   candidateSessionIds?: readonly string[],
   diskBudget?: { preserveRecentMs?: number | null },
+  assertCurrent?: () => void,
 ): void {
   const db = getSessionKysely(database.db);
-  // Explicit reset/delete excludes its target owner. Automatic deletion rechecks
-  // window ownership inside the commit after archive materialization has awaited.
   let query = db
     .selectFrom("session_windows")
     .innerJoin("session_nodes", "session_nodes.session_key", "session_windows.session_key")
@@ -74,11 +74,10 @@ function addRetainedWindowSessionReferences(
     query = query.where("session_windows.session_id", "in", sqliteStringSet(candidateSessionIds));
   }
   for (const row of iterateSqliteQuerySync(database.db, query)) {
+    assertCurrent?.();
     if (excludedSessionKeys.has(row.session_key)) {
       continue;
     }
-    // Only the physical-budget owner may reclaim cap-created history. Node references
-    // (including the current generation) remain protected until its final entry tier.
     if (
       diskBudget &&
       row.pinned_at === null &&
@@ -95,16 +94,23 @@ function addRetainedWindowSessionReferences(
   }
 }
 
-/** Reference rows shared by reclamation and deterministic window rehoming. */
+type SessionNodesRowidDatabase = {
+  session_nodes: OpenClawAgentKyselyDatabase["session_nodes"] & { rowid: number };
+  session_windows: OpenClawAgentKyselyDatabase["session_windows"];
+};
+
 function* readSessionNodeReferences(
   database: Pick<OpenClawAgentDatabase, "db">,
   excludedSessionKeys: ReadonlySet<string>,
   candidateSessionIds?: readonly string[],
-  ordered = false,
+  mode: "ordered" | "nodes" | "with-retained-windows" = "nodes",
+  assertCurrent?: () => void,
+  budgetWindowOwners?: ReadonlyMap<string, string>,
 ): Generator<{ sessionKey: string; sessionId: string }> {
-  const db = getSessionKysely(database.db);
+  const db = getNodeSqliteKysely<SessionNodesRowidDatabase>(database.db);
   const postgres = isPostgresSqlConnection(database.db);
-  // Only push down keys unchanged by Node/SQLite text conversion; retain exact membership below.
+  const ordered = mode === "ordered";
+  const includeWindows = mode === "with-retained-windows";
   const excludedKeys = [...excludedSessionKeys].filter(
     (key) => toUSVString(key) === key && !key.includes("\0") && !/[\uFFFE\uFFFF]/u.test(key),
   );
@@ -116,9 +122,6 @@ function* readSessionNodeReferences(
     .$if(excludedKeys.length > 0, (builder) =>
       builder.where("session_key", "not in", sqliteStringSet(excludedKeys)),
     );
-  // Narrow all target IDs together. Optional/malformed references stay eligible
-  // for the projection or raw fallback, including escaped and duplicate keys.
-  // Bulk plans scan once instead of comparing each surviving row with every candidate.
   if (
     candidateSessionIds?.length &&
     candidateSessionIds.length <= 16 &&
@@ -126,28 +129,53 @@ function* readSessionNodeReferences(
       (candidate) => toUSVString(candidate) === candidate && !/[\0\uFFFD-\uFFFF]/u.test(candidate),
     )
   ) {
-    query = query.where((eb) =>
-      eb.or([
-        eb.or(
-          candidateSessionIds.map((candidate) =>
-            postgres
-              ? /* kysely-allow-raw: PostgreSQL substring narrowing retains trimmed current IDs. */ sql<boolean>`strpos(current_session_id, ${candidate}) > 0`
-              : /* kysely-allow-raw: substring narrowing retains trimmed current IDs. */ sql<boolean>`instr(current_session_id, ${candidate}) > 0`,
+    if (postgres) {
+      query = query.where((eb) =>
+        eb.or([
+          eb.or(
+            candidateSessionIds.map(
+              (candidate) =>
+                /* kysely-allow-raw: PostgreSQL substring narrowing retains trimmed current IDs. */ sql<boolean>`strpos(current_session_id, ${candidate}) > 0`,
+            ),
           ),
-        ),
-        eb("has_optional_references", "=", 1),
-      ]),
-    );
+          eb("has_optional_references", "=", 1),
+        ]),
+      );
+    } else {
+      // Split into covering-index rowid subqueries so SQLite scans only the compact
+      // current_session_id and partial has_optional_references indexes instead of
+      // reading full entry_json table pages for every session_nodes row.
+      const matchingRowids = db
+        .selectFrom("session_nodes")
+        .select("rowid")
+        .where((eb) =>
+          eb.or(
+            candidateSessionIds.map(
+              (candidate) =>
+                /* kysely-allow-raw: substring narrowing retains trimmed current IDs. */ sql<boolean>`instr(current_session_id, ${candidate}) > 0`,
+            ),
+          ),
+        )
+        .unionAll(
+          db.selectFrom("session_nodes").select("rowid").where("has_optional_references", "=", 1),
+        );
+      query = query.where("rowid", "in", matchingRowids);
+    }
   }
+  const candidate = candidateSessionIds?.length === 1 ? candidateSessionIds[0] : undefined;
   const referenceQuery = db
     .with(
       (cte) => cte("projected_nodes").materialized(),
-      // Deletion validates optional references against the stored timestamp. Plain
-      // rows protect only their raw current ID; exceptional rows use the parser.
       () =>
-        query.select((eb) =>
-          sessionReferenceProjection(ordered ? eb.ref("updated_at") : undefined),
-        ),
+        query
+          .$if(includeWindows, (builder) =>
+            builder.select((eb) =>
+              eb
+                .or([eb("archived_at", "is not", null), eb("pinned_at", "is not", null)])
+                .as("retain_windows"),
+            ),
+          )
+          .select((eb) => sessionReferenceProjection(ordered ? eb.ref("updated_at") : undefined)),
     )
     .with(
       (cte) => cte("reference_nodes").materialized(),
@@ -155,6 +183,17 @@ function* readSessionNodeReferences(
         builder.selectFrom("projected_nodes").selectAll().select(usableSessionReferenceProjection),
     )
     .selectFrom("reference_nodes")
+    // A plain ID survives JSON encoding verbatim. Keep exceptional rows for the entry
+    // parser and check the current ID independently of the optional projection.
+    .$if(candidate !== undefined && /^[A-Za-z0-9._:@-]+$/u.test(candidate), (builder) =>
+      builder.where((eb) =>
+        eb.or([
+          eb("references", "is", null),
+          eb(eb.fn<number>("instr", ["current_session_id", eb.val(candidate)]), ">", 0),
+          eb(eb.fn<number>("instr", ["references", eb.val(candidate)]), ">", 0),
+        ]),
+      ),
+    )
     .leftJoin(sessionReferenceAtoms, (join) => join.on(sessionReferenceAtomPath))
     .select(["current_session_id", "session_key", "reference.atom", "reference.fullkey"])
     .$if(ordered, (builder) => builder.select("updated_at"))
@@ -165,15 +204,35 @@ function* readSessionNodeReferences(
         "entry_json",
       ),
     )
+    // Drive the window lookup from the compact projection. A second scan of
+    // session_nodes would read the wide entry pages again during a full inventory.
+    .$if(includeWindows, (builder) =>
+      builder.unionAll((eb) =>
+        eb
+          .selectFrom("projected_nodes")
+          .crossJoin("session_windows")
+          .where("projected_nodes.retain_windows", "=", 1)
+          .whereRef("session_windows.session_key", "=", "projected_nodes.session_key")
+          .select([
+            "session_windows.session_id as current_session_id",
+            "projected_nodes.session_key",
+          ])
+          .select((row) => [
+            row.val(null).as("atom"),
+            row.val(null).as("fullkey"),
+            row.val(null).as("entry_json"),
+          ]),
+      ),
+    )
     .$if(ordered, (builder) => builder.orderBy("session_key", "asc"));
-  // PostgreSQL uses the canonical entry parser; the native JSON projection is SQLite-specific.
   const rows = iterateSqliteQuerySync(
     database.db,
-    postgres
+    postgres || assertCurrent
       ? query.select((eb) => ["entry_json", eb.val(null).as("atom"), eb.val(null).as("fullkey")])
       : referenceQuery,
   );
   for (const row of rows) {
+    assertCurrent?.();
     if (excludedSessionKeys.has(row.session_key)) {
       continue;
     }
@@ -181,6 +240,11 @@ function* readSessionNodeReferences(
     if (row.entry_json !== null) {
       const entry = parseSessionEntryJson({ ...row, entry_json: row.entry_json });
       if (entry) {
+        if (budgetWindowOwners) {
+          entry.usageFamilySessionIds = entry.usageFamilySessionIds?.filter(
+            (id) => budgetWindowOwners.get(id?.trim() ?? "") !== row.session_key,
+          );
+        }
         for (const sessionId of collectSessionStateIdsForEntry(entry)) {
           yield { sessionKey: row.session_key, sessionId };
         }
@@ -193,14 +257,19 @@ function* readSessionNodeReferences(
       )
     ) {
       const sessionId = row.atom.trim();
-      if (sessionId) {
+      if (
+        sessionId &&
+        !(
+          row.fullkey.startsWith("$.usageFamilySessionIds[") &&
+          budgetWindowOwners?.get(sessionId) === row.session_key
+        )
+      ) {
         yield { sessionKey: row.session_key, sessionId };
       }
     }
   }
 }
 
-/** First surviving logical owner in SQLite's canonical key order for each generation. */
 export function readSessionReferenceOwners(
   database: Pick<OpenClawAgentDatabase, "db">,
   excludedSessionKeys: ReadonlySet<string>,
@@ -215,7 +284,7 @@ export function readSessionReferenceOwners(
     database,
     excludedSessionKeys,
     candidateSessionIds,
-    true,
+    "ordered",
   )) {
     if (pending.delete(sessionId)) {
       owners.set(sessionId, sessionKey);
@@ -227,26 +296,68 @@ export function readSessionReferenceOwners(
   return owners;
 }
 
-/** Session ids protected by live node state. */
 export function readReferencedSessionIds(
   database: Pick<OpenClawAgentDatabase, "db">,
   excludedSessionKeys: ReadonlySet<string> = new Set(),
   candidateSessionIds?: readonly string[],
   diskBudget?: { preserveRecentMs?: number | null },
+  assertCurrent?: () => void,
 ): Set<string> {
   if (candidateSessionIds?.length === 0) {
     return new Set();
   }
   const sessionIds = new Set<string>();
   const candidates = candidateSessionIds ? new Set(candidateSessionIds) : undefined;
+  const budgetWindowOwners = diskBudget ? new Map<string, string>() : undefined;
+  if (budgetWindowOwners) {
+    const db = getSessionKysely(database.db);
+    let query = db
+      .selectFrom("session_windows")
+      .select(["session_id", "session_key"])
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_cold_archives")
+              .select("session_id")
+              .whereRef(
+                "session_transcript_cold_archives.session_id",
+                "=",
+                "session_windows.session_id",
+              ),
+          ),
+        ),
+      );
+    if (candidateSessionIds) {
+      query = query.where("session_id", "in", sqliteStringSet(candidateSessionIds));
+    }
+    for (const row of iterateSqliteQuerySync(database.db, query)) {
+      assertCurrent?.();
+      if (
+        row.session_key &&
+        isCronSessionKey(row.session_key) &&
+        !isCronRunSessionKey(row.session_key)
+      ) {
+        budgetWindowOwners.set(row.session_id, row.session_key);
+      }
+    }
+  }
+  const includeWindows =
+    !candidates && !diskBudget && !assertCurrent && !isPostgresSqlConnection(database.db);
   for (const { sessionId } of readSessionNodeReferences(
     database,
     excludedSessionKeys,
     candidateSessionIds,
+    includeWindows ? "with-retained-windows" : "nodes",
+    assertCurrent,
+    budgetWindowOwners,
   )) {
     if (!candidates || candidates.has(sessionId)) {
       sessionIds.add(sessionId);
     }
+  }
+  if (includeWindows) {
+    return sessionIds;
   }
   addRetainedWindowSessionReferences(
     database,
@@ -254,14 +365,13 @@ export function readReferencedSessionIds(
     excludedSessionKeys,
     candidateSessionIds,
     diskBudget,
+    assertCurrent,
   );
   return candidateSessionIds
     ? new Set(candidateSessionIds.filter((sessionId) => sessionIds.has(sessionId)))
     : sessionIds;
 }
 
-// Projects references after a lifecycle mutation so reset/delete can archive
-// before removing entry rows while still preserving shared session ids.
 export function readReferencedSessionIdsAfterTargetMutation(
   database: OpenClawAgentDatabase,
   target: { canonicalKey: string; storeKeys: string[] },
@@ -273,9 +383,8 @@ export function readReferencedSessionIdsAfterTargetMutation(
   return readReferencedSessionIds(database, removedKeys, candidateSessionIds);
 }
 
-/** Ids of every persisted generation owned by the given logical session keys. */
 export function readSessionGenerationIdsForKeys(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db">,
   keys: Iterable<string>,
   options: { exactStoredKeys?: boolean } = {},
 ): string[] {
@@ -293,8 +402,6 @@ export function readSessionGenerationIdsForKeys(
   ).rows.map((row) => row.session_id);
 }
 
-// Projected deletes must preserve raw session_nodes.current_session_id references for
-// remaining rows whose entry_json cannot be parsed into a SessionEntry.
 export function collectProjectedReferencedSessionIds(params: {
   database: Pick<OpenClawAgentDatabase, "db">;
   excludedSessionKeys: Iterable<string>;

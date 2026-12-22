@@ -30,9 +30,6 @@ export async function resolveUpdateCommandChildBinding(
   const childName = grant.childKey.slice(
     grant.childKey.lastIndexOf("/.openclaw-update-child-") + "/.openclaw-update-child-".length,
   );
-  // v2026.9.4 sent this exact private-stdin format. Pin its existing database
-  // before reading/admitting the live parent and registered receiver. Modern
-  // names cannot downgrade by stripping their lineage or supplied physical pin.
   const legacyGrant =
     !slot &&
     !retainedFields &&
@@ -68,9 +65,6 @@ export async function resolveUpdateCommandChildBinding(
       "Candidate executor lineage is missing or invalid.",
     );
   }
-  // Lineage authenticates the original bytes before legacy pins are normalized.
-  // Bound descendants differ from self-owned, bare-UUID legacy bridges; only
-  // the initial hop from an older original or its bridge can need rounding.
   databaseIdentity = captureManagedUpdateLeaseDatabaseIdentity(
     databasePath,
     databaseIdentity,
@@ -90,8 +84,6 @@ export async function resolveUpdateCommandChildBinding(
     existingIdentity: databaseIdentity,
     onProcessIdentityWarning,
   });
-  // A published parent on a release link keys its lease by the release's real
-  // path; the same installation under the link's spelling keeps the parent's key.
   const installKey = updateInstallRootsMatch(grant.root, root)
     ? grant.root
     : resolveUpdateInstallRoot(root);

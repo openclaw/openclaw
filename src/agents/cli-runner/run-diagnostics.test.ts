@@ -46,7 +46,6 @@ function captureLifecycle(runId: string) {
     privateData: DiagnosticEventPrivateData;
   };
   const events: Captured[] = [];
-  // afterEach clears listeners; keep this one subscribed through post-turn probes.
   onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
     if ("runId" in event && event.runId === runId) {
       events.push({ event, privateData });
@@ -131,6 +130,20 @@ describe("Claude CLI run diagnostics", () => {
     }
   });
 
+  it("reports the CLI failure kind without publishing the failure message", async () => {
+    const diagnostics = captureLifecycle("run-claude-result-error");
+    await diagnostics.run(async () => ({
+      payloads: [],
+      meta: { durationMs: 1, error: { kind: "incomplete_turn", message: "private detail" } },
+    }));
+    const event = diagnostics.eventOf("harness.run.completed");
+    expect(event).toMatchObject({ outcome: "error", errorCategory: "incomplete_turn" });
+    expect(JSON.stringify(event)).not.toContain("private detail");
+    expect(diagnostics.record("harness.run.completed")?.privateData.errorMessage).toBe(
+      "private detail",
+    );
+  });
+
   it("nests model calls beneath synthetic run and harness spans", async () => {
     const runId = "run-claude-hierarchy";
     const diagnostics = captureLifecycle(runId);
@@ -209,7 +222,6 @@ describe("Claude CLI run diagnostics", () => {
     );
     expect(diagnostics.types()).toEqual(expect.arrayContaining(modelEventTypes));
     const { eventOf } = diagnostics;
-    // Start events retain the requester; preparation owns subsequent attribution.
     expect([
       eventOf("harness.run.started").agentId,
       eventOf("run.started").agentId,

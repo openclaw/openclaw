@@ -4,11 +4,12 @@ import {
   fetchGraphJson,
   type GraphResponse,
   type GraphUser,
+  type MSTeamsGraphToken,
   type PaginatedResult,
 } from "./graph.js";
 
 export async function searchGraphUsers(params: {
-  token: string;
+  token: MSTeamsGraphToken;
   query: string;
   top?: number;
 }): Promise<GraphUser[]> {
@@ -36,7 +37,7 @@ export async function searchGraphUsers(params: {
 }
 
 export async function findGraphUsersByExactIdentity(params: {
-  token: string;
+  token: MSTeamsGraphToken;
   query: string;
 }): Promise<PaginatedResult<GraphUser>> {
   const query = params.query.trim();

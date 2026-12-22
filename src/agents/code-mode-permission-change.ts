@@ -1,13 +1,11 @@
 const permissionChangeReasons = new WeakSet<object>();
 
-/** Mint the exact host-owned reason for an operator's permission transition. */
 export function createCodeModePermissionChangeReason(): Error {
   const reason = new Error("Permission change");
   permissionChangeReasons.add(reason);
   return reason;
 }
 
-/** Preserve the operator transition without claiming interrupted actions never started. */
 export function markCodeModePermissionChangeResult(
   details: { status: string; code?: unknown; error?: unknown },
   signal?: AbortSignal,

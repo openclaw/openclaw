@@ -1,5 +1,3 @@
-// Per-family ceilings count aggregate label sets, not histogram bucket rows.
-// Unused capacity remains available to other families under the hard total cap.
 export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_chat_history_requests_total: 128,
   openclaw_chat_history_response_bytes_total: 128,
@@ -8,11 +6,26 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_code_mode_worker_heap_bytes: 128,
   openclaw_code_mode_worker_memory_bytes: 128,
   openclaw_control_ui_document_duration_seconds: 128,
+  openclaw_control_ui_interaction_seconds: 64,
   openclaw_cron_list_requests_total: 128,
   openclaw_diagnostic_async_queue_dropped_total: 128,
   openclaw_diagnostic_async_queue_length: 128,
   openclaw_diff_cache_misses_total: 128,
   openclaw_diff_stage_seconds: 128,
+  openclaw_agent_cleanup_pending: 11,
+  openclaw_agent_cleanup_oldest_pending_seconds: 11,
+  openclaw_agent_cleanup_timeouts_total: 11,
+  openclaw_agent_cleanup_late_settlements_total: 22,
+  openclaw_agent_cleanup_waiting_sessions: 2,
+  openclaw_agent_cleanup_waiting_messages: 2,
+  openclaw_agent_run_registry_contexts: 1,
+  openclaw_agent_run_registry_claims: 1,
+  openclaw_agent_run_registry_queued_leases: 1,
+  openclaw_agent_run_registry_deferred_clears: 1,
+  openclaw_agent_run_registry_oldest_deferred_clear_seconds: 1,
+  openclaw_agent_run_registry_installs_total: 1,
+  openclaw_agent_run_registry_replacements_total: 1,
+  openclaw_agent_run_registry_removals_total: 2,
   openclaw_gateway_active_work: 128,
   openclaw_gateway_build_info: 128,
   openclaw_gateway_event_loop_delay_max_seconds: 128,
@@ -88,6 +101,8 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_run_completed_total: 128,
   openclaw_run_duration_seconds: 128,
   openclaw_secret_egress_requests_total: 128,
+  openclaw_session_actor_replica_entries: 1,
+  openclaw_session_actor_replica_estimated_bytes: 1,
   openclaw_session_event_rows_reset_total: 128,
   openclaw_session_event_rows_retained_bytes: 128,
   openclaw_session_event_rows_retained_entries: 128,
@@ -107,6 +122,10 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_session_stuck_age_seconds: 128,
   openclaw_session_stuck_total: 128,
   openclaw_session_turn_created_total: 128,
+  openclaw_turn_objects_created: 864,
+  openclaw_turn_objects_finalized: 864,
+  openclaw_turn_objects_live: 864,
+  openclaw_turn_objects_live_settled: 864,
   openclaw_sessions_active: 128,
   openclaw_sessions_list_base_misses_total: 128,
   openclaw_sessions_list_baseline_retirements_total: 128,
@@ -116,7 +135,7 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_sessions_list_retained_refs: 128,
   openclaw_sessions_list_retained_views: 128,
   openclaw_skill_used_total: 128,
-  // The reader metric owner retains 256 operation names plus its overflow bucket.
+  openclaw_sqlite_cached_statements: 1,
   openclaw_sqlite_reader_operations_total: 257,
   openclaw_sqlite_reader_read_bytes_total: 257,
   openclaw_talk_audio_bytes: 128,
@@ -146,6 +165,8 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_worker_authority_component_samples_total: 128,
   openclaw_worker_message_unmeasured_total: 128,
   openclaw_worker_messages_total: 128,
+  openclaw_worker_pool_admitted_input_bytes: 128,
+  openclaw_worker_pool_admitted_tasks: 128,
   openclaw_worker_queue_depth: 512,
   openclaw_worker_queue_wait_seconds: 512,
   openclaw_worker_request_phase_seconds: 1024,
@@ -158,5 +179,4 @@ export const PROMETHEUS_FAMILY_LIMITS = {
 
 export type PrometheusMetricName = keyof typeof PROMETHEUS_FAMILY_LIMITS;
 export const MAX_PROMETHEUS_SERIES = 16576;
-// Host-admitted plugin families use the default ceiling.
 export const MAX_PROMETHEUS_FAMILY_SERIES = 128;

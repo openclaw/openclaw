@@ -497,7 +497,6 @@
 }
 
 .ocid-access__request-details[open] summary::after {
-  /* Preserve both resting positions without changing the marker's layout. */
   transform: translateY(3px) rotate(225deg);
 }
 
@@ -538,7 +537,6 @@
   transform: translateY(-50%);
 }
 
-/* Keep the role edge fixed, while making room for the revealed action. */
 .ocid-access__row--member:is(:hover, :focus-within) .ocid-access__person {
   padding-inline-end: 76px;
 }
@@ -868,7 +866,8 @@
   flex-basis: 100%;
 }
 
-.ocid-access__sandbox-notice {
+.ocid-access__sandbox-notice,
+.ocid-access__code-mode-notice {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -879,15 +878,24 @@
   border-radius: var(--radius-md);
 }
 
-.ocid-access__sandbox-text {
+.ocid-access__sandbox-text,
+.ocid-access__code-mode-text {
   flex: 1 1 260px;
   min-width: 0;
 }
 
-.ocid-access__sandbox-text p {
+.ocid-access__sandbox-text p,
+.ocid-access__code-mode-text p {
   margin: 0;
 }
 
-.ocid-access__sandbox-text p + p {
+.ocid-access__sandbox-text p + p,
+.ocid-access__code-mode-text p + p {
   margin-top: var(--space-1);
+}
+
+.ocid-code-mode-dialog__changes {
+  margin: 0;
+  padding-left: var(--space-4);
+  overflow-wrap: anywhere;
 }

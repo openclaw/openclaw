@@ -23,7 +23,6 @@ export function buildDirectoryCacheKey(key: DirectoryCacheKey): string {
   return `${key.channel}:${key.accountId ?? "default"}:${key.kind}:${signature}:query:${key.query ?? ""}`;
 }
 
-/** TTL and capacity are scoped to a config object reference. */
 export class DirectoryCache<T> {
   private cachesByConfig = new WeakMap<OpenClawConfig, Map<string, CacheEntry<T>>>();
   private readonly ttlMs: number;
@@ -44,7 +43,6 @@ export class DirectoryCache<T> {
     const cache = getOrCreateWeakOwnerMap(this.cachesByConfig, cfg);
     const now = monotonicNow();
     this.pruneExpired(cache, now);
-    // Refresh insertion order so active keys are less likely to be evicted.
     cache.delete(key);
     cache.set(key, { value, fetchedAt: now });
     pruneMapToMaxSize(cache, this.maxSize);

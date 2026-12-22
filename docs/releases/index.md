@@ -14,6 +14,36 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.17" href="/releases/2026.12.17">
+    Patch fixes for interrupted chats, message delivery, updates and model settings.
+  </Card>
+  <Card title="v2026.12.16" href="/releases/2026.12.16">
+    Fixes for missing replies, interrupted automations, and unexpected model changes, plus Google transcription for calls.
+  </Card>
+  <Card title="v2026.12.15" href="/releases/2026.12.15">
+    Steer a coding agent while it works, schedule a retry when your usage limit resets, and download local models from Settings.
+  </Card>
+  <Card title="v2026.12.14" href="/releases/2026.12.14">
+    Fixes for chats that stall, missing attachments, unexpected model switches, and Gateway restarts.
+  </Card>
+  <Card title="v2026.12.13" href="/releases/2026.12.13">
+    Fixes for interrupted chats, Gateway updates, model settings, and notifications from scheduled tasks.
+  </Card>
+  <Card title="v2026.12.12" href="/releases/2026.12.12">
+    More reliable agent collaboration, better memory for long conversations and more dependable messaging and automations.
+  </Card>
+  <Card title="v2026.12.11" href="/releases/2026.12.11">
+    Stability fixes for chats, updates, model selection, messaging, and automations, plus more reliable plugin and sandbox setup.
+  </Card>
+  <Card title="v2026.12.10" href="/releases/2026.12.10">
+    GPT-6.3 Astra fixes for ChatGPT subscriptions, context windows, speed selection, and audio transcription, plus Persistent reasoning.
+  </Card>
+  <Card title="v2026.12.9" href="/releases/2026.12.9">
+    Local app pages with permanent portals, steering during eligible command waits, original-task continuation after supported plugin setup, worker questions in the requesting chat, and a structured compaction migration alongside broad fixes.
+  </Card>
+  <Card title="v2026.12.8" href="/releases/2026.12.8">
+    Reliability and security fixes across native apps, updates, models, the Web UI, messaging, plugins, and automations.
+  </Card>
   <Card title="v2026.12.7" href="/releases/2026.12.7">
     Reliability and security fixes across updates, messaging, models, automations, plugins, and the Web UI, plus Google AI Ultra and Gemini subscription improvements.
   </Card>

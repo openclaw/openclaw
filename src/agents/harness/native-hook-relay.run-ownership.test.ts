@@ -1,8 +1,15 @@
 import { PassThrough, Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNativeHookRelayCliFromArgvForTest } from "../../cli/native-hook-relay-cli.test-support.js";
+import {
+  getCurrentSessionControllerOwner,
+  withSessionControllerOwner,
+} from "../../sessions/session-controller.context.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import { splitShellArgs } from "../../utils/shell-argv.js";
+import { invokeNativeHookRelayBridge } from "./native-hook-relay-client.js";
 import {
   invokeNativeHookRelay,
   registerOwnedNativeHookRelay,
@@ -98,5 +105,78 @@ it("denies a retired run's hook when its successor reuses the native thread cred
     await Promise.all([first.drain(), successor.drain()]);
     expect(testing.getNativeHookRelayRegistrationForTests(successor.relayId)).toBeUndefined();
     expect(await testing.getNativeHookRelayBridgeRecordForTests(successor.relayId)).toBeUndefined();
+  });
+});
+
+async function denyLateTool() {
+  expect(getCurrentSessionControllerOwner()).toBeUndefined();
+  return { blocked: true as const, kind: "veto" as const, reason: "Retained relay policy" };
+}
+
+async function completeRelayOwner(close: boolean) {
+  const operation = createReplyOperation({
+    sessionKey: "agent:main:relay-retention",
+    sessionId: "relay-retention",
+    resetTriggered: false,
+  });
+  const references = [new WeakRef(operation), new WeakRef(operation.abortSignal)];
+  const relay = withSessionControllerOwner(operation, () =>
+    registerOwnedNativeHookRelay({
+      provider: "codex",
+      sessionId: "relay-retention",
+      runId: "relay-retention",
+      allowedEvents: ["pre_tool_use"],
+      requireForegroundTurn: true,
+      runBeforeToolCall: denyLateTool,
+    }),
+  );
+  try {
+    await relay.ready;
+    relay.bindForegroundTurn("native-thread", "native-turn");
+    await relay.drain();
+  } finally {
+    operation.complete();
+    await operation.ownerSettlement;
+  }
+  if (close) {
+    relay.unregister();
+    await relay.drain();
+    return { references, relay: undefined };
+  }
+  return { references, relay };
+}
+
+it.each([false, true])("collects a completed reply owner with relay closed=%s", async (close) => {
+  await withOpenClawTestState({ label: "native-hook-relay-retention" }, async () => {
+    const { references, relay } = await completeRelayOwner(close);
+    try {
+      if (relay) {
+        expect(testing.getNativeHookRelayRegistrationForTests(relay.relayId)).toBeDefined();
+        expect(await testing.getNativeHookRelayBridgeRecordForTests(relay.relayId)).toBeDefined();
+      }
+      await expectCollected(...references);
+      if (relay) {
+        await expect(
+          invokeNativeHookRelayBridge({
+            provider: "codex",
+            relayId: relay.relayId,
+            generation: relay.generation,
+            event: "pre_tool_use",
+            rawPayload: {
+              session_id: "native-thread",
+              turn_id: "native-turn",
+              tool_name: "Bash",
+              tool_input: { command: "echo synthetic" },
+            },
+          }),
+        ).resolves.toMatchObject({
+          exitCode: 0,
+          stdout: expect.stringContaining("Retained relay policy"),
+        });
+      }
+    } finally {
+      relay?.unregister();
+      await relay?.drain();
+    }
   });
 });

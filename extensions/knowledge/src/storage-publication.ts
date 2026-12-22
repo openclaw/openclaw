@@ -1,33 +1,41 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  runSqliteImmediateTransactionSync,
+  sqliteStringSet,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
 import { parseDocument, stringify } from "yaml";
 import type { VaultAccess } from "./access.js";
 import { annotationEvidence } from "./annotations.js";
 import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
-import { claimDateWrite } from "./claim-date-write.js";
+import { claimCorrectionWrite } from "./claim-correction-write.js";
 import { EvidenceInspector, inspectEvidence, settledStamp } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
+import { checkpointOriginal } from "./git-history.js";
+import { GroupOriginals } from "./git-originals.js";
 import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, lifecycleImpact, assertLifecycleTarget } from "./lifecycle.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
-import { effectiveRecord, mergeRedirects } from "./merge.js";
-import { Envelope, RecordAnnotations, type LoadedRecord } from "./model.js";
+import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
+import { Envelope, RecordAnnotations, type Evidence, type LoadedRecord } from "./model.js";
 import {
   SavePage,
   ClaimInput,
   RelationshipInput,
   CorrectInput,
-  type ClaimDateWrite,
+  ClaimUserExcerpt,
+  type ClaimCorrectionWrite,
   type WriteInput,
   type WriteKind,
   type Receipt,
 } from "./mutation-contract.js";
 import { DEFAULT_HUB_PERCENTILE, pageBudgetRejection } from "./page-budget.js";
 import { PublicationFiles, type FileChange } from "./publication-files.js";
-import { publicationReceipt } from "./publication-receipt.js";
+import { claimPublication, publicationReceipt } from "./publication-receipt.js";
 import { recordPath } from "./record-path.js";
 import { applyClaimOccurrence } from "./remember.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
@@ -37,17 +45,10 @@ import {
   recordSourceDependencies,
 } from "./source-records.js";
 import { StorageJournal } from "./storage-journal.js";
-import {
-  canonical,
-  scopeKey,
-  blocked,
-  PageBudgetError,
-  type Plan,
-  type Prepared,
-} from "./storage-types.js";
+import type { StorageTables } from "./storage-tables.js";
+import { canonical, scopeKey, PageBudgetError, type Plan, type Prepared } from "./storage-types.js";
 import type { SampleVault } from "./vault.js";
 import { digest } from "./vault.js";
-/** Validation and journaled acceptance of planned publications, plus single-record writes. */
 export class StoragePublication extends StorageJournal {
   save(input: SavePage, access: VaultAccess, actor: string) {
     return this.publish(input, "page", access, actor);
@@ -59,14 +60,14 @@ export class StoragePublication extends StorageJournal {
     return this.publish(input, "relationship", access, actor);
   }
   protected async publish(
-    input: WriteInput | ClaimDateWrite,
+    input: WriteInput | ClaimCorrectionWrite,
     kind: WriteKind,
     access: VaultAccess,
     actor: string,
     correction?: CorrectInput,
+    authoredExcerpt?: string,
   ): Promise<Receipt> {
     const schema = kind === "page" ? SavePage : kind === "claim" ? ClaimInput : RelationshipInput;
-    // correct() has already validated the full replacement or the closed date-only form.
     if (!correction && !Check(schema, input)) {
       throw new Error("Invalid structured write input.");
     }
@@ -105,9 +106,16 @@ export class StoragePublication extends StorageJournal {
       this.checkReplay(prior, intent);
       return this.resume(access, input.requestId);
     }
+    let draft = input;
+    if ("userExcerpt" in input) {
+      if (!Check(ClaimUserExcerpt, authoredExcerpt)) {
+        throw new Error(
+          "Nothing was corrected. Copy up to 500 characters directly from the current user's message. Keep the exact first letter, including lowercase mid-sentence. Retry the same verified target. If you cannot verify it, ask. Do not save a second claim.",
+        );
+      }
+      draft = { ...input, userExcerpt: authoredExcerpt };
+    }
     this.assertReadable();
-    // Old clients may still submit source text. Large values use the same file
-    // retention service; the page journal never needs to carry a large original.
     let sourceAttachment: import("./model.js").Evidence | undefined;
     if (page?.source && Buffer.byteLength(page.source.text) > 65536) {
       const bytes = Buffer.from(page.source.text);
@@ -129,13 +137,13 @@ export class StoragePublication extends StorageJournal {
       }
     }
     const prepared = await this.real.run(access, (vault) =>
-      this.prepare(vault, input, kind, access, actor, correction, sourceAttachment),
+      this.prepare(vault, draft, kind, access, actor, correction, sourceAttachment),
     );
     return this.accept(input.requestId, intent, prepared, access, actor);
   }
   protected async prepare(
     vault: SampleVault,
-    draft: WriteInput | ClaimDateWrite,
+    draft: WriteInput | ClaimCorrectionWrite,
     kind: WriteKind,
     access: VaultAccess,
     actor: string,
@@ -168,8 +176,8 @@ export class StoragePublication extends StorageJournal {
     }
     const redirects = mergeRedirects(data.records);
     const priorClaim = corrected && effectiveRecord(corrected, redirects);
-    // SAFETY: Full writes pass their schema. Date-only writes use fields from the revision-fenced claim.
-    const input = ("body" in draft ? draft : claimDateWrite(priorClaim!, draft)) as SavePage &
+    // SAFETY: Full writes pass their schema. Compact corrections expand only after fencing a claim of the same kind.
+    const input = ("body" in draft ? draft : claimCorrectionWrite(priorClaim!, draft)) as SavePage &
       ClaimInput &
       RelationshipInput;
     const allowed = batch
@@ -191,7 +199,6 @@ export class StoragePublication extends StorageJournal {
     if (affected && references.some((id) => affected.has(id))) {
       throw new Error("Replacement cannot depend on its superseded original.");
     }
-    // A stale ID of a merged page must not quietly start a new fragment.
     const stale = [...references, ...(input.source_page ? [input.source_page] : [])].find((id) =>
       redirects.has(id),
     );
@@ -212,7 +219,7 @@ export class StoragePublication extends StorageJournal {
     ) {
       throw new Error("Entity, owner and endpoint references must be pages.");
     }
-    const matches = data.records.filter((r) => r.id === input.id);
+    const matches = input.id ? data.records.filter((r) => r.id === input.id) : [];
     const previous = input.id && matches.length === 1 ? matches[0] : undefined;
     if (previous?.lifecycle === "merged") {
       throw new Error(
@@ -252,7 +259,6 @@ export class StoragePublication extends StorageJournal {
     }
     const now = new Date().toISOString(),
       id = previous?.id ?? batch?.id ?? randomUUID();
-    // Relative links in a corrected claim still resolve from its authored directory.
     const relative =
       previous?.path ??
       recordPath(
@@ -289,7 +295,6 @@ export class StoragePublication extends StorageJournal {
         request_id: correction.requestId,
       };
     }
-    // Legacy approval metadata has no meaning; remove it on the next journaled save.
     // SAFETY: record metadata is parsed frontmatter, a plain object keyed by field name.
     delete (metadata as Record<string, unknown>).acceptance;
     const portable = [
@@ -346,7 +351,6 @@ export class StoragePublication extends StorageJournal {
           end_line: input.source.text.split(/\r?\n/).length,
         },
       ];
-      // Attribution travels with the portable page, not only in the receipt.
       metadata.attribution = input.source.attribution;
     }
     const extra = annotationEvidence(metadata);
@@ -392,8 +396,6 @@ export class StoragePublication extends StorageJournal {
       yaml = stringify(metadata, { aliasDuplicateObjects: false });
     }
     const raw = `---\n${yaml}---\n${input.body}`;
-    // Validate the serialized representation too: annotation support may reuse
-    // evidence objects, but the portable reader deliberately rejects aliases.
     parseYaml(yaml);
     if (!Check(Envelope, metadata)) {
       throw new Error("Record has invalid metadata.");
@@ -464,8 +466,6 @@ export class StoragePublication extends StorageJournal {
     const scope = scopeKey(access.scope);
     this.hook("before-accept");
     access.assertCurrent();
-    // Every page-body write reaches this point, so the budget has one owner. The
-    // transaction below fences the same snapshot the budget was measured against.
     const rejection = pageBudgetRejection({
       changes: [
         { before: prepared.previous, after: prepared.record },
@@ -500,25 +500,22 @@ export class StoragePublication extends StorageJournal {
       const rival = this.row(db, scope, requestId);
       if (rival) {
         this.checkReplay(rival, intent);
+        if (prepared.claims) {
+          throw new Error("Claims changed during validation; retry the publication.");
+        }
         return;
       }
-      if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-        throw blocked();
-      }
+      this.assertNoPendingPublication(db);
       const files = new PublicationFiles(this.config.root),
         before = this.identity(db, files);
       if (files.snapshot(scope) !== prepared.snapshot) {
         throw new Error("Edit conflict: vault changed during validation.");
       }
-      // A descriptor already read during preparation cannot disappear and be recreated.
       for (const [p, raw] of Object.entries(prepared.requiredDescriptors ?? {})) {
         if (readSourceDescriptor(path.join(this.config.root, scope), p) !== raw) {
           throw new Error("Source descriptor changed during validation.");
         }
       }
-      // Fence the exact snapshot used for schema and reference validation. The
-      // equal snapshot already fences every settled record by its change stamp;
-      // only a record rewritten too recently to trust its stamp is compared by content.
       // SAFETY: the snapshot is the JSON [path, stamp] list PublicationFiles serialized.
       const stamps = new Map(JSON.parse(prepared.snapshot) as [string, string][]);
       for (const r of prepared.data.records) {
@@ -532,66 +529,82 @@ export class StoragePublication extends StorageJournal {
           throw new Error("Ontology changed during validation.");
         }
       }
-      // Batches cite the same retained transcript many times; read each file once.
+      const originals = prepared.claims ? new GroupOriginals(scope) : undefined;
       const cited = new EvidenceInspector(path.join(this.config.root, scope));
+      const retainedPaths: Record<string, string> = {};
+      const inspectOriginal = (evidence: Evidence) => {
+        const { size } = cited.inspect(evidence);
+        if (originals) {
+          originals.collect(evidence, size, cited);
+        } else if (evidence.path.startsWith("artifacts/") && checkpointOriginal(evidence, size)) {
+          retainedPaths[evidence.path] = evidence.sha256;
+        }
+      };
       const records =
         prepared.annotation ||
         prepared.metadataOnly ||
         (prepared.lifecycle && !("replacement" in prepared.lifecycle))
           ? []
           : [prepared.record];
-      if (prepared.batch) {
+      if (prepared.batch || prepared.claims) {
         records.push(...(prepared.additional ?? []).map(({ after }) => after));
       }
       for (const record of records) {
         for (const evidence of record.metadata.evidence ?? []) {
           if (!(evidence.path in prepared.artifacts)) {
-            cited.inspect(evidence);
+            inspectOriginal(evidence);
           }
         }
       }
       for (const evidence of prepared.annotationEvidence ?? []) {
-        cited.inspect(evidence);
+        inspectOriginal(evidence);
       }
-      const stillActive = eligible(
-        prepared.data,
-        withdrawnIds(db, this.retrievalBinding(access)),
-        false,
-      );
-      const m = prepared.record.metadata;
-      const references = [
-        ...(m.dependencies ?? []),
-        ...(m.entities ?? []),
-        ...[m.from, m.to, m.owner].filter((id): id is string => Boolean(id)),
-      ];
-      if (
-        !prepared.batch &&
-        !prepared.annotation &&
-        !prepared.metadataOnly &&
-        (!prepared.lifecycle || "replacement" in prepared.lifecycle) &&
-        references.some((id) => !stillActive.some((r) => r.id === id))
-      ) {
-        throw new Error("Reference unavailable or inactive in this scope.");
+      const paths = Object.keys(retainedPaths);
+      if (paths.length) {
+        const tracked = executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<StorageTables>(db)
+            .selectFrom("git_files")
+            .select(["path", "hash"])
+            .where("scope", "=", scope)
+            .where("path", "in", sqliteStringSet(paths.map((p) => `${scope}/${p}`))),
+        );
+        for (const file of tracked.rows) {
+          const relative = file.path.slice(scope.length + 1);
+          if (file.hash === retainedPaths[relative]) {
+            delete retainedPaths[relative];
+          }
+        }
       }
-      if (
-        prepared.annotationReferences?.some(
-          (id) => !stillActive.some((r) => r.id === id && r.kind === "page"),
-        )
-      ) {
-        throw new Error("Reference unavailable or inactive in this scope.");
-      }
-      // Bind every descriptor of every resulting record. New sidecars are
-      // journaled; reused sidecars remain explicit replay dependencies.
-      const descriptors: Record<string, string> = {};
-      for (const record of [prepared.record, ...(prepared.additional ?? []).map((c) => c.after)]) {
-        Object.assign(
-          descriptors,
-          recordSourceDependencies(
-            record,
-            (p) =>
-              prepared.artifacts[p] ?? readSourceDescriptor(path.join(this.config.root, scope), p),
+      const references = prepared.batch
+        ? []
+        : records.flatMap((record) => referenceIds(record.metadata));
+      if (references.length || prepared.annotationReferences?.length) {
+        const active = new Map(
+          eligible(prepared.data, withdrawnIds(db, this.retrievalBinding(access)), false).map(
+            (record) => [record.id, record.kind],
           ),
         );
+        if (
+          references.some((id) => !active.has(id)) ||
+          prepared.annotationReferences?.some((id) => active.get(id) !== "page")
+        ) {
+          throw new Error("Reference unavailable or inactive in this scope.");
+        }
+      }
+      const descriptors: Record<string, string> = {};
+      const changed = [prepared.record, ...(prepared.additional ?? []).map((c) => c.after)];
+      const memberFiles: string[][] = [];
+      for (const record of changed) {
+        const sources = recordSourceDependencies(
+          record,
+          (p) =>
+            prepared.artifacts[p] ?? readSourceDescriptor(path.join(this.config.root, scope), p),
+        );
+        Object.assign(descriptors, sources);
+        if (prepared.claims) {
+          memberFiles.push([record.path, ...Object.keys(sources)]);
+        }
       }
       const after = { ...before, generation: before.generation + 1, publicationId: randomUUID() };
       const changes: FileChange[] = [];
@@ -627,9 +640,11 @@ export class StoragePublication extends StorageJournal {
           throw new Error("Edit conflict: destination changed or already exists.");
         }
       }
-      const changed = [prepared.record, ...(prepared.additional ?? []).map((c) => c.after)];
       const receipt = publicationReceipt(requestId, prepared, changed);
       const plan: Plan = {
+        memoryImportRows: prepared.memoryImportRows,
+        originals:
+          originals?.paths ?? (Object.keys(retainedPaths).length ? retainedPaths : undefined),
         descriptors,
         activity: access.activity,
         rootIdentity: files.identity(),
@@ -648,8 +663,12 @@ export class StoragePublication extends StorageJournal {
           ? { restored: changed.map((r) => r.id) }
           : {}),
       };
-      const serializedPlan = JSON.stringify(plan),
-        serializedReceipt = JSON.stringify(receipt);
+      if (prepared.claims) {
+        files.checkBulkInstall(scope, changes);
+      }
+      const bulk = prepared.claims && claimPublication(plan, receipt, prepared.claims, memberFiles);
+      const storedPlan = bulk?.plan ?? JSON.stringify(plan);
+      const members = bulk?.members;
       this.hook("before-accept-commit");
       access.assertCurrent();
       runSqliteImmediateTransactionSync(
@@ -658,26 +677,36 @@ export class StoragePublication extends StorageJournal {
           const current = this.row(db, scope, requestId);
           if (current) {
             this.checkReplay(current, intent);
+            if (prepared.claims) {
+              throw new Error("Claims changed during validation; retry the publication.");
+            }
             return;
           }
-          if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-            throw blocked();
-          }
+          this.assertNoPendingPublication(db);
           this.assertCheckpoint(db, before);
+          if (members) {
+            const prior = db.prepare("SELECT 1 FROM mutations WHERE scope=? AND request=?");
+            if (members.some((c) => prior.get(scope, c.request))) {
+              throw new Error("Claims changed during validation; retry the publication.");
+            }
+          }
           if (prepared.batch?.source) {
             const prior = this.sourceRow(db, scope, prepared.batch.source);
             if (prior?.request !== prepared.batch.expectedPreviousRequestId) {
               throw new Error("Source changed during validation; no batch accepted.");
             }
           }
-          db.prepare("INSERT INTO mutations VALUES (?,?,?,?,?,?)").run(
-            scope,
-            requestId,
-            intent,
-            "accepted",
-            serializedPlan,
-            serializedReceipt,
-          );
+          const insert = db.prepare("INSERT INTO mutations VALUES (?,?,?,?,?,?)");
+          originals?.retain(db, scope, this.publicationToken(scope, requestId));
+          if (members) {
+            const bind = db.prepare("INSERT INTO claim_publications_v1 VALUES(?,?,?,?,?)");
+            for (const [i, member] of members.entries()) {
+              bind.run(scope, member.request, requestId, i, i === 0 ? storedPlan : null);
+              insert.run(scope, member.request, member.intent, "bulk", member.plan, member.receipt);
+            }
+          } else {
+            insert.run(scope, requestId, intent, "accepted", storedPlan, JSON.stringify(receipt));
+          }
         },
         { operationLabel: "knowledge.accept" },
       );

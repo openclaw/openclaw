@@ -6,12 +6,28 @@ import {
 } from "./core-descriptor-options.js";
 import type { CoreGatewayMethodSpecRow } from "./core-descriptor-types.js";
 
-// Append new rows here to preserve the order of existing core method descriptors.
 export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["openclawId.status", "openclaw-id", "operator.read", "2026.11"],
   ["openclawId.people", "openclaw-id", "operator.admin", "2026.11"],
   ["openclawId.authority", "openclaw-id", "operator.admin", "2026.11", CONTROL_PLANE_WRITE],
   ["openclawId.account", "openclaw-id", "operator.read", "2026.11"],
+  [
+    "openclawId.membership",
+    "openclaw-id",
+    "operator.sessions.read",
+    "2026.12",
+    CONTROL_PLANE_WRITE,
+  ],
+  ["openclawId.enrollment.pending", "openclaw-id", "operator.sessions.read", "2026.12"],
+  [
+    "openclawId.enrollment.approve",
+    "openclaw-id",
+    "operator.sessions.read",
+    "2026.12",
+    CONTROL_PLANE_WRITE,
+  ],
+  ["openclawId.formerPeople", "openclaw-id", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
+  ["openclawId.reset", "openclaw-id", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
   ["chat.steerNow", "chat", "operator.write", "2026.11", OWN_SESSION_WRITE],
   ["toolUsage.status", "tool-usage", "operator.admin", "2026.11"],
   ["toolUsage.import", "tool-usage", "operator.admin", "2026.11", CONTROL_PLANE_WRITE],
@@ -45,5 +61,24 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["mcp.authStatus", "mcp-auth-status", "operator.read", "2026.11"],
   ["worktrees.sessionOwners", "worktrees", "operator.write", "2026.12"],
   ["chat.videoUpload", "chat", "operator.write", "2026.12", OWN_SESSION_WRITE],
+  ["systems.history", "system", "operator.read", "2026.12"],
   ["talk.dictation.recovery", "talk", "operator.talk", "2026.12"],
+  ["sessions.trajectoryArchive.status", "sessions-trajectory-archive", "operator.admin", "2026.12"],
+  ["sessions.trajectoryArchive.ack", "sessions-trajectory-archive", "operator.admin", "2026.12"],
+  ["openclaw.setup.welcome", "system-agent", "operator.admin", "2026.12", PROFILE_DEPENDENT],
+  ["openclaw.setup.welcome.start", "system-agent", "operator.write", "2026.12", OWN_SESSION_WRITE],
+  ["templates.scripts.list", "templates", "operator.admin", "2026.12", OBSERVATION],
+  ["templates.scripts.review", "templates", "operator.admin", "2026.12", OBSERVATION],
+  ["templates.scripts.enable", "templates", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
+  ["session.members.revokeToolGrant", "sessions-sharing", "operator.write", "2026.12"],
+  ["plugins.recipes", "plugins", "operator.read", "2026.12"],
+  ["users.create", "users", "operator.admin", "2026.12", PROFILE_DEPENDENT],
+  ["cron.listSuspended", "cron", "operator.cron", "2026.12", PROFILE_DEPENDENT],
+  [
+    "cron.reauthorize",
+    "cron",
+    "operator.cron",
+    "2026.12",
+    { ...CONTROL_PLANE_WRITE, ...PROFILE_DEPENDENT },
+  ],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

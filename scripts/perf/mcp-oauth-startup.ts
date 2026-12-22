@@ -1,27 +1,14 @@
-/**
- * OAuth-denied MCP startup owner probe, using real loopback HTTP and native state.
- * Run separately on pinned base/candidate sources, timing then allocation:
- * node --import ./scripts/tsx.mjs scripts/perf/mcp-oauth-startup.ts \
- *   --output .local/mcp-oauth-base [--root <source-root>] [--allocation]
- * Defaults: 3,000 native acquisitions with distinct capability contexts, 40
- * enabled plugin metadata records and one OAuth server. --sessions shortens smoke
- * runs; --port defaults to loopback 45037. Each acquisition runs real transport,
- * OAuth and cleanup owners. These are startup-owner costs, NOT Gateway throughput
- * or latency under a 10-minute load campaign.
- * Acceptance: one initial 401 and warning, no repeated startup while credentials
- * are unchanged, denied native acquisition with a sign-in log, lower CPU/allocation.
- */
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../../src/plugins/manifest-registry.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -176,9 +163,7 @@ try {
   let sampledBytes: number | undefined;
   if (values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-    sampledBytes = bytes(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
   }
   await logging.flushLogger();
   const log = await readFile(logPath, "utf8");

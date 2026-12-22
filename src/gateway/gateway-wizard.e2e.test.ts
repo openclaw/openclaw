@@ -65,7 +65,6 @@ describe("gateway wizard e2e", () => {
       channelWizardRunner: runner,
     });
     const client = await gateway.connect();
-    // Catch a regressed host exit without terminating the Vitest worker.
     const processExit = vi.spyOn(process, "exit").mockImplementation((code) => {
       throw new Error(`Gateway process exit ${code}`);
     });
@@ -162,7 +161,6 @@ describe("gateway wizard e2e", () => {
     { timeout: GATEWAY_E2E_TIMEOUT_MS },
     async () => {
       let gate = { entered: createDeferredCore(), resume: createDeferredCore() };
-      // Model completion after the start reply, through the real runtime LLM owner.
       const probe = async (prompter: WizardPrompter) => {
         const progress = prompter.progress("Testing the selected connection");
         gate.entered.resolve();
@@ -225,7 +223,6 @@ describe("gateway wizard e2e", () => {
             sessionId: start.sessionId,
           });
         } while (!result.done);
-        // Reconnecting collects the already-admitted work's outcome after revocation.
         expect(result, label).toMatchObject({ status: "done" });
       }
     },

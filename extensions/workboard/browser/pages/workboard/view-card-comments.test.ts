@@ -30,7 +30,6 @@ it.each([
     renderView();
   }
   const input = expectDefined(container.querySelector<HTMLTextAreaElement>(field), "comment");
-  // Setting the value in jsdom skips the native length constraint applied during paste.
   expect(pasted.length).toBeLessThanOrEqual(input.maxLength < 0 ? Infinity : input.maxLength);
   input.value = pasted;
   input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));

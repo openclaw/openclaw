@@ -63,7 +63,7 @@ suite.define(() => {
         peopleIncomplete: false,
       };
       const associatedSessions = sessionList.sessions.slice(1);
-      await installMockGateway(page, {
+      const gateway = await installMockGateway(page, {
         featureMethods: ["chat.metadata", "chat.startup", "progressCard.get"],
         hasMultipleSessionSharingIdentities: true,
         presenceUsers: [
@@ -132,7 +132,6 @@ suite.define(() => {
       ).toBe("underline");
       await participant.hover();
 
-      // The decorative avatar link stays out of the tab order; the name link is the target.
       await trigger.focus();
       await page.keyboard.press("Tab");
       expect(await identity.evaluate((element) => document.activeElement === element)).toBe(true);
@@ -150,7 +149,6 @@ suite.define(() => {
         await activityPage.locator(`[data-activity-session="${selectedSessionKey}"]`).count(),
       ).toBe(0);
 
-      // Reopen the session with its Sessions list; Activity shows the People list.
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, selectedSessionKey));
       await expect.poll(() => ownerTitle.getAttribute("aria-label")).toBe("Owners: All owners");
       await row.waitFor({ state: "visible" });
@@ -165,22 +163,67 @@ suite.define(() => {
       await page.goto(new URL(adaPath, suite.server.baseUrl).href);
       await waitForActivity(page, adaPath);
       await expectVisible(adaIdentity);
-      await activityPage.getByRole("button", { name: "Last 30 days", exact: true }).click();
-      await waitForActivity(page, adaPath, "?time=30d");
+      await expectVisible(adaSession);
+      const header = await adaIdentity.elementHandle();
+      const period = activityPage.locator(".activity-feed__period-trigger");
+      const recent = { involvingProfileId: "a1b2c3d41234", activeMinutes: 90 * 1440 };
+      await gateway.deferNext("sessions.list", recent);
+      await period.click();
+      await page.getByRole("menuitemradio", { name: "Last 90 days" }).click();
+      await waitForActivity(page, adaPath, "?time=90d");
+      await gateway.waitForRequest("sessions.list", { match: recent });
+      expect(await header.evaluate((node) => node.isConnected)).toBe(true);
+      expect(await period.locator(".activity-feed__period-full").textContent()).toBe(
+        "Last 90 days",
+      );
+      expect(await period.evaluate((node) => node === document.activeElement)).toBe(true);
+      expect(await adaSession.count()).toBe(0);
+      const sessions = [
+        ...associatedSessions,
+        ...Array.from({ length: 32 }, (_, index) => ({
+          ...associatedSessions[0],
+          key: `agent:main:history-${index}`,
+          label: `Project ${index}`,
+        })),
+      ];
+      const history = {
+        ...sessionList,
+        involvingProfileId: adaId,
+        sessions,
+        count: sessions.length,
+        totalCount: sessions.length,
+      };
+      await gateway.resolveDeferred("sessions.list", history);
+      await expectVisible(adaSession);
+      expect(await header.evaluate((node) => node.isConnected)).toBe(true);
+      const feed = activityPage.locator(".activity-profile");
+      await feed.evaluate((element) => {
+        element.scrollTop = 1200;
+      });
+      const offset = () => feed.evaluate((element) => element.scrollTop);
+      await expect.poll(offset).toBe(1200);
+      await gateway.deferNext("sessions.list", { ...recent, activeMinutes: 30 * 1440 });
+      await page.goBack();
+      await waitForActivity(page, adaPath);
+      await feed.locator(".activity-feed__loading").waitFor();
+      expect(await offset()).toBe(1200);
+      await gateway.resolveDeferred("sessions.list", history);
+      await expectVisible(adaSession);
+      expect(await offset()).toBe(1200);
+      await page.goForward();
+      await waitForActivity(page, adaPath, "?time=90d");
+      await expectVisible(adaSession);
       await activityPage.getByRole("searchbox").fill("Ada");
-      const filterSearch = "?time=30d&q=Ada";
+      const filterSearch = "?time=90d&q=Ada";
       await waitForActivity(page, adaPath, filterSearch);
       await page.reload();
       await waitForActivity(page, adaPath, filterSearch);
       await expect.poll(() => activityPage.getByRole("searchbox").inputValue()).toBe("Ada");
       await expectVisible(adaIdentity);
-      // An exact missing bookmark must never broaden into another person's shared prefix.
       const missingUrl = new URL(`/activity?person=${missingId}`, suite.server.baseUrl);
       await page.goto(missingUrl.href);
       await expectVisible(missingPerson);
       expect(page.url()).toBe(missingUrl.href);
-      await activityPage.getByRole("button", { name: "Last 30 days", exact: true }).click();
-      await waitForActivity(page, `/activity/${missingId.replaceAll("-", "")}`, "?time=30d");
       await page.reload();
       await expectVisible(missingPerson);
       expect(await adaIdentity.count()).toBe(0);

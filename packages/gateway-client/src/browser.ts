@@ -1,5 +1,3 @@
-// Browser-safe gateway client surface. Keep Node transport/TLS dependencies out
-// of this entry so browser consumers share the wire engine without polyfills.
 export * from "./device-auth.js";
 export * from "./chat-stream-message.js";
 export * from "./chat-stream-projection.js";

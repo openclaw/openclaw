@@ -179,7 +179,6 @@ test("sidebar wire caches retain deltas across real runtime publications", async
         clearAgentRunContext(runIds[0]!);
         await patchSessionEntryCore(target, () => ({ status: "done" }));
         await read("keyed-run-end", "delta", done);
-        // Session-id-only runs are a real registry contract and publish broad runtime changes.
         registerAgentRunContext(runIds[1]!, {
           agentId: "main",
           sessionId: "sidebar-session-0",

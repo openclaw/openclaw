@@ -31,8 +31,6 @@ it("keeps composer conflict recovery outside the durable transcript entry", asyn
         enforce: "pre",
         resolveId(source, importer) {
           const resolved = importer && path.resolve(path.dirname(importer), source);
-          // Keep both real entries and the complete conflict/copy catalog boundary.
-          // Unrelated shell, rendering, and Gateway owners do not affect this split.
           if (resolved && !owners.has(resolved) && !owners.has(resolved.replace(/\.js$/, ".ts"))) {
             return { id: source, external: true };
           }
@@ -83,7 +81,7 @@ it("keeps composer conflict recovery outside the durable transcript entry", asyn
   for (const marker of [
     "chat-workspace-conflict-notice",
     "git show ",
-    "Local versions kept. Review them or use the cloud version.",
+    "Expand to see affected paths.",
   ]) {
     expect(hot.code).not.toContain(marker);
     expect(cold.code).toContain(marker);

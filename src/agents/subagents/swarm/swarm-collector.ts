@@ -12,20 +12,12 @@ import { updateSubagentArchiveAtMs } from "../registry/subagent-registry-helpers
 import type { SwarmCollectorStatus } from "../registry/subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
-function resolveStatus(
-  entry: SubagentRunRecord,
-  hasStructuredResult: boolean,
-): SwarmCollectorStatus {
+function resolveStatus(entry: SubagentRunRecord): SwarmCollectorStatus {
   const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
   if (ended === "interrupted" || ended === "killed" || ended === "timeout") {
     return ended;
   }
-  if (ended === "ok") {
-    return "done";
-  }
-  // Tool-only structured turns can surface the runner's synthetic completion
-  // marker as an error despite having fulfilled the collector contract.
-  return hasStructuredResult && entry.execution.outcome?.error === "completed" ? "done" : "failed";
+  return ended === "ok" ? "done" : "failed";
 }
 
 export function prepareTerminatedCollectorLaunch(
@@ -49,7 +41,6 @@ export function prepareTerminatedCollectorLaunch(
   updateSwarmCollectorCompletion(entry, getRuntimeConfig(), prepared);
 }
 
-/** Freeze the waitable collector record after raw completion capture. */
 export function updateSwarmCollectorCompletion(
   entry: SubagentRunRecord,
   cfg: OpenClawConfig,
@@ -87,7 +78,7 @@ export function updateSwarmCollectorCompletion(
           outputTokens: session.outputTokens ?? 0,
         }
       : undefined;
-  const resolvedStatus = resolveStatus(entry, captured?.structured !== undefined);
+  const resolvedStatus = resolveStatus(entry);
   entry.collectorCompletion = {
     status: schemaError && resolvedStatus === "done" ? ("failed" as const) : resolvedStatus,
     ...(captured?.structured !== undefined ? { structured: captured.structured } : {}),
@@ -98,7 +89,6 @@ export function updateSwarmCollectorCompletion(
   return true;
 }
 
-/** Prepare optional usage facts without placing session I/O inside a row mutation plan. */
 export async function prepareSwarmCollectorCompletion(
   entry: SubagentRunRecord,
   cfg: OpenClawConfig,
@@ -120,7 +110,6 @@ export async function prepareSwarmCollectorCompletion(
   );
 }
 
-/** Ephemeral capture retires only after the durable collector result has published. */
 export function clearPublishedSwarmCollectorOutput(entry: SubagentRunRecord): void {
   if (!entry.collectorCompletion) {
     return;

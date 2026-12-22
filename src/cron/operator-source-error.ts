@@ -1,6 +1,13 @@
-import { OperatorRefusalError, operatorRefusalText } from "../gateway/operator-refusal.js";
+import {
+  OperatorRefusalError,
+  operatorRefusalHashInput,
+  operatorRefusalText,
+} from "../gateway/operator-refusal.js";
 import { createCronRunDiagnosticsFromError } from "./run-diagnostics.js";
 import type { CronStoredJob } from "./types.js";
+
+const CRON_OPERATOR_SOURCE_REFUSAL_PREFIX =
+  "The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: ";
 
 export class CronOperatorSourceError extends Error {
   constructor(cause: unknown) {
@@ -8,13 +15,28 @@ export class CronOperatorSourceError extends Error {
     super(
       cause instanceof OperatorRefusalError && cause.refusal === "automation-host-sandbox-required"
         ? reason
-        : `The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: ${reason}`,
+        : CRON_OPERATOR_SOURCE_REFUSAL_PREFIX + reason,
       { cause },
     );
   }
 }
 
-/** A refused operator source ends the job's runs for good; any other error keeps propagating. */
+// Preserve the old hash preimage for both plain refusals and a refusal in this exact envelope.
+export function cronRefusalHashInput(error: string | undefined): string | undefined {
+  const text = error?.trim();
+  if (!text?.startsWith(CRON_OPERATOR_SOURCE_REFUSAL_PREFIX)) {
+    return operatorRefusalHashInput(text);
+  }
+  const reason = text.slice(CRON_OPERATOR_SOURCE_REFUSAL_PREFIX.length);
+  if (reason !== reason.trimStart()) {
+    return text;
+  }
+  const legacyReason = operatorRefusalHashInput(reason);
+  return legacyReason === undefined || legacyReason === reason
+    ? text
+    : CRON_OPERATOR_SOURCE_REFUSAL_PREFIX + legacyReason;
+}
+
 export function cronOperatorSourceRefusal(
   error: unknown,
   job?: Pick<CronStoredJob, "requiresOperatorSource">,
