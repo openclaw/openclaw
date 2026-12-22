@@ -440,6 +440,13 @@ export async function switchChatModel(
   }
   setChatError(host, null);
   const switchPromiseRef: { current?: Promise<boolean> } = {};
+  const releasePicker = () => {
+    if (host.chatModelSwitchPromises?.[targetSessionKey] === switchPromiseRef.current) {
+      const nextSwitches = { ...host.chatModelSwitchPromises };
+      delete nextSwitches[targetSessionKey];
+      host.chatModelSwitchPromises = nextSwitches;
+    }
+  };
   const switchPromise: Promise<boolean> = (async () => {
     try {
       const hasHistory = host.chatMessages?.some((message) => {
@@ -478,6 +485,7 @@ export async function switchChatModel(
         expectedSessionId: selection.expectedSessionId,
         ownsModelOverride,
         canDispatch,
+        onAccepted: releasePicker,
       });
       return patched !== null;
     } catch (err) {
@@ -494,11 +502,7 @@ export async function switchChatModel(
         return false;
       }
     } finally {
-      if (host.chatModelSwitchPromises?.[targetSessionKey] === switchPromiseRef.current) {
-        const nextSwitches = { ...host.chatModelSwitchPromises };
-        delete nextSwitches[targetSessionKey];
-        host.chatModelSwitchPromises = nextSwitches;
-      }
+      releasePicker();
     }
   })();
   switchPromiseRef.current = switchPromise;

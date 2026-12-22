@@ -26,7 +26,8 @@ type ChatCommandSettingsContext = {
   agentId?: string;
 };
 type PendingChatPickerPatch = {
-  ready: Promise<boolean>;
+  accepted: Promise<boolean>;
+  settled: boolean;
   receipt: ReturnType<typeof createChatPickerPatchReceipt>;
 };
 const pendingChatPickerPatches = new WeakMap<
@@ -96,7 +97,8 @@ export function getPendingChatPickerPatch(
   agentId?: string,
 ): Promise<boolean> | undefined {
   const patchKey = resolveChatPickerPatchKey(host, sessionKey, agentId);
-  return pendingChatPickerPatches.get(host.sessions)?.get(patchKey)?.ready;
+  const patch = pendingChatPickerPatches.get(host.sessions)?.get(patchKey);
+  return patch?.settled ? undefined : patch?.accepted;
 }
 
 export function patchChatSessionSettings(
@@ -108,6 +110,7 @@ export function patchChatSessionSettings(
     expectedSessionId?: string;
     ownsModelOverride?: () => boolean;
     canDispatch?: (receipt: SessionPatchResult | null) => boolean;
+    onAccepted?: () => void;
     onRejected?: (error: unknown, receipt: SessionPatchResult | null) => void;
   } = {},
 ): Promise<SessionPatchResult | null> {
@@ -117,7 +120,7 @@ export function patchChatSessionSettings(
     pendingChatPickerPatches.get(sessions) ?? new Map<string, PendingChatPickerPatch>();
   pendingChatPickerPatches.set(sessions, pendingBySession);
   const previous = pendingBySession.get(patchKey);
-  const waitFor = previous?.ready;
+  const waitFor = previous?.accepted;
   // One flat receipt source survives failed intermediate writes without retaining
   // settled predecessors. Each pending capability claim owns its subscription.
   const receipt = previous?.receipt.isCurrent()
@@ -127,29 +130,40 @@ export function patchChatSessionSettings(
   // Run-affecting settings and sends share this canonical per-session tail.
   // The capability captures this route before waiting, so a reconnect cannot
   // redirect queued intent to a replacement Gateway.
+  const { promise: accepted, resolve } = Promise.withResolvers<boolean>();
+  const pending: PendingChatPickerPatch = { accepted, settled: false, receipt };
+  const settle = (ok: boolean) => {
+    pending.settled = true;
+    resolve(ok);
+  };
   const operation = sessions.patch(sessionKey, patch, {
     agentId: options.agentId,
     expectedSessionId: options.expectedSessionId,
     ownsModelOverride: options.ownsModelOverride,
     canDispatch: canDispatch ? () => canDispatch(receipt.read()) : undefined,
-    onConfirmed: receipt.confirm,
+    onConfirmed: (result) => {
+      receipt.confirm(result);
+      if (result) {
+        settle(true);
+        options.onAccepted?.();
+      }
+    },
     onRejected: (error) => options.onRejected?.(error, receipt.read()),
     waitFor,
     ...(waitFor ? { predecessorReceipt: receipt } : {}),
   });
-  const pending: PendingChatPickerPatch = {
-    ready: operation.then(
+  pendingBySession.set(patchKey, pending);
+  void operation
+    .then(
       (result) => result !== null,
       () => false,
-    ),
-    receipt,
-  };
-  pendingBySession.set(patchKey, pending);
-  void pending.ready.finally(() => {
-    if (pendingBySession.get(patchKey) === pending) {
-      pendingBySession.delete(patchKey);
-    }
-  });
+    )
+    .then((ok) => {
+      settle(ok);
+      if (pendingBySession.get(patchKey) === pending) {
+        pendingBySession.delete(patchKey);
+      }
+    });
   return operation.then((result) => (result && "queued" in result ? null : result));
 }
 
