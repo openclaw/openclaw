@@ -78,15 +78,22 @@ function readAnthropicBilledUsage(
   usage: AnthropicUsagePayload,
   missingCacheTokens?: 0,
 ): Partial<AnthropicBilledUsage> {
+  const writes = readAnthropicCacheWriteUsage(usage);
   return {
     input: readAnthropicUsageTokenCount(usage.input_tokens),
     output: readAnthropicUsageTokenCount(usage.output_tokens),
     cacheRead: readAnthropicUsageTokenCount(usage.cache_read_input_tokens ?? missingCacheTokens),
     cacheWrite: readAnthropicUsageTokenCount(
-      usage.cache_creation_input_tokens ?? missingCacheTokens,
+      usage.cache_creation_input_tokens ?? sumCacheWrites(writes) ?? missingCacheTokens,
     ),
-    ...readAnthropicCacheWriteUsage(usage),
+    ...writes,
   };
+}
+
+function sumCacheWrites({ cacheWrite5m, cacheWrite1h }: AnthropicCacheWriteUsage) {
+  return cacheWrite5m !== undefined && cacheWrite1h !== undefined
+    ? cacheWrite5m + cacheWrite1h
+    : undefined;
 }
 
 function applyAnthropicBilledUsage(target: Usage, resolved: Partial<AnthropicBilledUsage>): void {
@@ -145,15 +152,14 @@ export function readAnthropicCacheWriteUsage(
 export function readAnthropicPromptUsageSnapshot(
   usage: AnthropicUsagePayload,
 ): AnthropicPromptUsageSnapshot | undefined {
-  const input = readAnthropicUsageTokenCount(usage.input_tokens);
-  const cacheRead =
-    usage.cache_read_input_tokens == null
-      ? 0
-      : readAnthropicUsageTokenCount(usage.cache_read_input_tokens);
-  const cacheWrite =
-    usage.cache_creation_input_tokens == null
-      ? 0
-      : readAnthropicUsageTokenCount(usage.cache_creation_input_tokens);
+  return promptSnapshot(readAnthropicBilledUsage(usage, 0));
+}
+
+function promptSnapshot({
+  input,
+  cacheRead,
+  cacheWrite,
+}: Partial<AnthropicBilledUsage>): AnthropicPromptUsageSnapshot | undefined {
   if (input === undefined || cacheRead === undefined || cacheWrite === undefined) {
     return undefined;
   }
@@ -212,17 +218,43 @@ function readAnthropicCompactionBilledUsage(iterations: unknown): AnthropicBille
   return sawCompaction ? billed : undefined;
 }
 
-/** Rewrite inclusive `input_tokens` to the uncached bucket; omitted cache reads keep the last report. */
-function excludeCacheReadFromInput(
+// Keep raw wire counters separate from derived billing values across sparse deltas.
+const measuredUsage = new WeakMap<Usage, { input?: number; cacheWrite?: number }>();
+
+function reconcileReportedUsage(
   target: Usage,
   usage: AnthropicUsagePayload,
-): AnthropicUsagePayload {
-  const input = readAnthropicUsageTokenCount(usage.input_tokens);
-  if (input === undefined) {
-    return usage;
+  inclusive: boolean,
+  start = false,
+) {
+  const measured: { input?: number; cacheWrite?: number } = start
+    ? {}
+    : (measuredUsage.get(target) ?? {});
+  const reported = readAnthropicBilledUsage(usage, start ? 0 : undefined);
+  if (reported.input !== undefined) {
+    measured.input = reported.input;
   }
-  const cacheRead = readAnthropicUsageTokenCount(usage.cache_read_input_tokens) ?? target.cacheRead;
-  return { ...usage, input_tokens: Math.max(0, input - cacheRead) };
+  if (usage.cache_creation_input_tokens != null && reported.cacheWrite !== undefined) {
+    measured.cacheWrite = reported.cacheWrite;
+  }
+  measuredUsage.set(target, measured);
+  if (inclusive && measured.input !== undefined) {
+    reported.input = Math.max(0, measured.input - (reported.cacheRead ?? target.cacheRead));
+  }
+  if (
+    !start &&
+    usage.cache_creation_input_tokens == null &&
+    (reported.cacheWrite5m !== undefined || reported.cacheWrite1h !== undefined)
+  ) {
+    reported.cacheWrite =
+      measured.cacheWrite ??
+      sumCacheWrites({
+        cacheWrite5m: reported.cacheWrite5m ?? target.cacheWrite5m,
+        cacheWrite1h: reported.cacheWrite1h ?? target.cacheWrite1h,
+      }) ??
+      reported.cacheWrite;
+  }
+  return reported;
 }
 
 /** Record independent billing buckets without treating zero placeholders as context proof. */
@@ -231,14 +263,16 @@ export function applyAnthropicMessageStartUsage(
   reportedPayload: AnthropicUsagePayload,
   model?: { compat?: AnthropicMessagesCompat },
 ): AnthropicPromptUsageSnapshot | undefined {
-  const payload = model?.compat?.inputTokensIncludeCacheRead
-    ? excludeCacheReadFromInput(target, reportedPayload)
-    : reportedPayload;
-  const promptUsage = readAnthropicPromptUsageSnapshot(payload);
+  const resolved = reconcileReportedUsage(
+    target,
+    reportedPayload,
+    model?.compat?.inputTokensIncludeCacheRead === true,
+    true,
+  );
+  const promptUsage = promptSnapshot(resolved);
   const promptTokens = promptUsage
     ? promptUsage.input + promptUsage.cacheRead + promptUsage.cacheWrite
     : 0;
-  const resolved = readAnthropicBilledUsage(payload, 0);
   applyAnthropicBilledUsage(target, resolved);
   if (promptTokens > 0 && resolved.output !== undefined) {
     target.contextUsage = {
@@ -260,14 +294,15 @@ export function applyAnthropicMessageDeltaUsage(
   if (!reportedUsage) {
     return;
   }
-  const usage = model?.compat?.inputTokensIncludeCacheRead
-    ? excludeCacheReadFromInput(target, reportedUsage)
-    : reportedUsage;
-  const billedIterations = readAnthropicCompactionBilledUsage(usage.iterations);
-  const reported = readAnthropicBilledUsage(usage);
+  const billedIterations = readAnthropicCompactionBilledUsage(reportedUsage.iterations);
+  const reported = reconcileReportedUsage(
+    target,
+    reportedUsage,
+    model?.compat?.inputTokensIncludeCacheRead === true,
+  );
   // Iteration totals replace blended counters; omitted TTL buckets keep top-level reports.
   applyAnthropicBilledUsage(target, { ...reported, ...billedIterations });
-  const iterationUsage = readLastAnthropicIterationUsage(usage);
+  const iterationUsage = readLastAnthropicIterationUsage(reportedUsage);
   if (iterationUsage.state === "valid") {
     target.contextUsage = {
       state: "available",
@@ -280,7 +315,7 @@ export function applyAnthropicMessageDeltaUsage(
     reported.output !== undefined &&
     (messageStartPromptUsage !== undefined ||
       ((reported.cacheRead !== undefined || reported.cacheWrite !== undefined) &&
-        readAnthropicPromptUsageSnapshot(usage) !== undefined))
+        readAnthropicPromptUsageSnapshot(reportedUsage) !== undefined))
   ) {
     const promptTokens = target.input + target.cacheRead + target.cacheWrite;
     target.contextUsage = {

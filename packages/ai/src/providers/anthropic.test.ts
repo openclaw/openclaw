@@ -517,32 +517,40 @@ describe("Anthropic provider", () => {
     expect(result.usage.contextUsage).toEqual(contextUsage);
   });
 
-  it("prices reported 1-hour cache writes at twice the input rate", async () => {
-    const client = createAnthropicSseClient([
-      messageStart(
-        {
-          ...wireUsage(100, 0, 0, 1_000_000),
-          cache_creation: {
-            ephemeral_5m_input_tokens: 600_000,
-            ephemeral_1h_input_tokens: 400_000,
+  it.each([1_000_000, null])(
+    "prices reported 1-hour cache writes at twice the input rate with aggregate %s",
+    async (aggregate) => {
+      const client = createAnthropicSseClient([
+        messageStart(
+          {
+            ...wireUsage(100, 0, 0, aggregate),
+            cache_creation: {
+              ephemeral_5m_input_tokens: 600_000,
+              ephemeral_1h_input_tokens: 400_000,
+            },
           },
-        },
-        "claude-sonnet-4-6",
-      ),
-      ...messageEnd({ output_tokens: 5 }),
-    ]);
+          "claude-sonnet-4-6",
+        ),
+        ...messageEnd({ output_tokens: 5 }),
+      ]);
 
-    const result = await startStream(client, {
-      cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-    }).result();
+      const result = await startStream(client, {
+        cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+      }).result();
 
-    expect(result.usage).toMatchObject({
-      cacheWrite: 1_000_000,
-      cacheWrite1h: 400_000,
-      cacheWrite5m: 600_000,
-    });
-    expect(result.usage.cost.cacheWrite).toBeCloseTo(7.75, 10);
-  });
+      expect(result.usage).toMatchObject({
+        cacheWrite: 1_000_000,
+        cacheWrite1h: 400_000,
+        cacheWrite5m: 600_000,
+      });
+      expect(result.usage.contextUsage).toEqual({
+        state: "available",
+        promptTokens: 1_000_100,
+        totalTokens: 1_000_105,
+      });
+      expect(result.usage.cost.cacheWrite).toBeCloseTo(7.75, 10);
+    },
+  );
 
   it("pins Anthropic SDK retries to zero", async () => {
     const model = makeAnthropicModel();
