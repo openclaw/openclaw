@@ -782,7 +782,7 @@ struct ChatProTab: View {
                 showsTurnRecap: false,
                 talkControl: Self.shouldExposeCaptureControl(
                     isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
-                    isCaptureInFlight: self.appModel.talkMode.isEnabled)
+                    isCaptureInFlight: self.appModel.talkMode.showsChatTalkBar)
                     ? self.chatTalkControl
                     : nil,
                 dictationControl: Self.shouldExposeCaptureControl(
@@ -1066,22 +1066,21 @@ struct ChatProTab: View {
     }
 
     private var headerAgentAccessibilityLabel: String {
-        let identity = self.voiceAvatarAccessibilityLabel
+        let identity = "\(self.agentDisplayName), \(Self.voiceAccessibilityStatus(appModel: self.appModel))"
         guard let title = headerSessionTitle else { return identity }
         return [identity, title, self.headerProjectName].compactMap(\.self).joined(separator: ". ")
     }
 
-    private var voiceAvatarAccessibilityLabel: String {
-        // Talk on: the same phrase the composer's Talk row shows, never the owner's raw status.
-        let state = self.appModel.talkMode.isEnabled
-            ? Self.talkControl(appModel: self.appModel).statusPhrase
+    static func voiceAccessibilityStatus(appModel: NodeAppModel) -> String {
+        appModel.talkMode.showsChatTalkBar
+            ? self.talkControl(appModel: appModel).statusPhrase
             : String(localized: "Voice off")
-        return "\(self.agentDisplayName), \(state)"
     }
 
     static func talkControl(appModel: NodeAppModel) -> OpenClawChatTalkControl {
+        let showsGatewayPushToTalk = !appModel.talkMode.isEnabled && appModel.talkMode.isGatewayPushToTalkRecording
         var control = OpenClawChatTalkControl(
-            isEnabled: appModel.talkMode.isEnabled,
+            isEnabled: appModel.talkMode.showsChatTalkBar,
             isListening: appModel.talkMode.isListening,
             isSpeaking: appModel.talkMode.isSpeaking,
             isGatewayConnected: appModel.talkMode.isGatewayConnected,
@@ -1116,12 +1115,20 @@ struct ChatProTab: View {
                 }
             },
             toggle: { sessionKey in
+                if showsGatewayPushToTalk {
+                    appModel.cancelGatewayPushToTalk()
+                    return
+                }
                 if !appModel.talkMode.isEnabled {
                     appModel.focusChatSession(sessionKey)
                 }
                 appModel.setTalkEnabled(!appModel.talkMode.isEnabled)
             })
-        if UIDevice.current.userInterfaceIdiom != .phone {
+        if showsGatewayPushToTalk {
+            control.isMicrophoneMuted = false
+            control.toggleMicrophone = nil
+            control.endAccessibilityLabel = String(localized: "Cancel recording")
+        } else if UIDevice.current.userInterfaceIdiom != .phone {
             control.cameraFacing = appModel.preferredCameraFacing == .front ? .front : .back
             control.flipCamera = { appModel.flipPreferredCameraFacing() }
         }

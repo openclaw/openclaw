@@ -59,9 +59,13 @@ function startSteer(
 }
 
 describe("question response custody through reply adoption", () => {
-  it("leaves unmatched hidden-run input in visible FIFO followups", async ({ signal }) => {
-    const key = "agent:main:hidden-followup";
-    const first = createQueueTestRun({ prompt: "first input", messageId: "hidden-first" });
+  it.for(["hidden", "silent"])("queues DMs in order behind %s runs", async (mode, { signal }) => {
+    const key = `agent:main:${mode}-followup`;
+    const first = createQueueTestRun({
+      prompt: "first input",
+      messageId: `${mode}-first`,
+      originatingChannel: "telegram",
+    });
     const firstEntered = createDeferred();
     const secondEntered = createDeferred();
     const releaseFirst = createDeferred();
@@ -85,13 +89,15 @@ describe("question response custody through reply adoption", () => {
               assertCurrent,
             }),
         });
-        registerAgentRunContext("accepted-backing-work", {
-          isControlUiVisible: false,
-          projectSessionMessages: false,
-        });
+        registerAgentRunContext(
+          "accepted-backing-work",
+          mode === "silent"
+            ? { sessionEventDelivery: false }
+            : { isControlUiVisible: false, projectSessionMessages: false },
+        );
         for (const run of [
           first,
-          { ...first, prompt: "second input", messageId: "hidden-second" },
+          { ...first, prompt: "second input", messageId: `${mode}-second` },
         ]) {
           const state: ReplyOperationRunState = {};
           await startSteer(key, run, operation, followup, state);

@@ -397,6 +397,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     }
     const bunNeedsNativeSource =
       Boolean(process.versions.bun) &&
+      !artifact.moduleFacts(capturedSource)?.nativeScope.modeSpecificImports &&
       supportsBunRuntimeOnResolveTargets() &&
       (bunSourceFacts?.hasComputedImport === true ||
         bunSourceFacts?.staticImports.some(

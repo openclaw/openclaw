@@ -36,7 +36,6 @@ import { sessionEntrySnapshotColumnsForKeys } from "./session-entry-snapshots.js
 import { sessionEntryWindowColumns } from "./session-entry-window.types.js";
 import { sessionMemberWithAccess } from "./session-member-access-facts.js";
 import { projectTranscriptNavigationSql } from "./session-model-context-projection.js";
-import { projectSessionPendingInputCustody } from "./session-pending-input-value.js";
 import { projectSessionTranscriptFacts } from "./session-transcript-projection-facts.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -521,7 +520,7 @@ export function hydrateSessionActorState(
       hasBoard: Boolean(selected?.actor_has_board),
       participants,
       members,
-      pendingInputs: [],
+      hasUnconsumedInputs: false,
       completionKeys: [],
       transcript: {
         version: contextVersion,
@@ -578,7 +577,7 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
     writeToken: state.hot.writeToken,
     hasBoard: state.hasBoard,
     dependencySessionIds: [],
-    pendingInputs: [],
+    hasUnconsumedInputs: false,
     completionKeys: [],
     transcript: {
       version: { ...state.hot.transcript.version },
@@ -602,7 +601,12 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
       ...(hot.entry ? [hot.entry.sessionId] : []),
     ]),
   ].toSorted();
-  hot.pendingInputs = [...state.pendingInputs.values()].map(projectSessionPendingInputCustody);
+  for (const row of state.pendingInputs.values()) {
+    if (row.consumed_event_id === null) {
+      hot.hasUnconsumedInputs = true;
+      break;
+    }
+  }
   hot.transcript.modelContext = {
     kind: "unavailable",
     reason: state.transcript.coldArchive ? "cold" : "projection",

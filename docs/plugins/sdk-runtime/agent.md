@@ -491,9 +491,9 @@ Each `SessionTranscriptMessageEntry` contains:
 
     **Running work.** Use `runWithWorkAdmission(...)` when a plugin starts work on a persisted session. It rejects archived or replaced sessions, holds archive, reset, and delete until the callback completes, and passes an `AbortSignal` that you must forward to the agent run. A harness can name trusted execution delegates with the experimental `delegatedExecutionPluginIds` registration field. See [Agent harness plugins](/plugins/sdk-agent-harness#delegated-execution).
 
-    **Deleting entries.** Maintenance and repair plugins may use `deleteSessionEntry(...)` for one entry and `cleanupSessionLifecycleArtifacts(...)` for scratch sessions. These are not a general deletion API.
+    **Deleting entries.** Maintenance and repair plugins can use `deleteSessionEntry(...)` for one entry. For temporary sessions, `cleanupSessionLifecycleArtifacts({ agentId, sessionKey, storePath })` removes that key and its unreferenced history without archiving it.
 
-    - Pass `backupDir` to write a standalone SQLite backup, including cold transcripts, before deletion. When deleting several entries in one store, pass it on the first deletion only. Use a fresh directory; existing files are never overwritten. `resolveSessionStoreBackupPaths(...)` lists artifacts but is not a safe copy method.
+    - For `deleteSessionEntry`, pass a fresh `backupDir` on the first deletion per store for a standalone SQLite backup including cold transcripts. Existing files are never overwritten. `resolveSessionStoreBackupPaths(...)` only lists artifacts.
     - Pass `expectedSessionId` and `expectedUpdatedAt` to avoid racing a concurrent update. Use `expectedSessionId: null` when the earlier snapshot had no session ID.
 
     **Person-filtered disclosure.** Use `api.runtime.agent.session.withSessionEntriesAsync({ stores: [{ agentId, storePath, sessionKeys }], involvingProfileId, profileRelation, env }, consume)`.
