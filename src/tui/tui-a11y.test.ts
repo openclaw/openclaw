@@ -1,20 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { tuiTheme } from "./theme/theme.js";
-import {
-  createA11yStatusReporter,
-  noForcedRender,
-  resolveTuiA11y,
-  withTuiA11y,
-} from "./tui-a11y.js";
+import { createA11yStatusReporter, resolveTuiA11y, withTuiA11y } from "./tui-a11y.js";
 
-const configOn = { ui: { tui: { screenReader: true } } } as OpenClawConfig;
-const configOff = { ui: { tui: { screenReader: false } } } as OpenClawConfig;
+const configOn = { ui: { tui: { screenReader: true } } } satisfies OpenClawConfig;
+const configOff = { ui: { tui: { screenReader: false } } } satisfies OpenClawConfig;
 
 describe("resolveTuiA11y", () => {
   it("defaults to off", () => {
     expect(resolveTuiA11y({})).toEqual({ screenReader: false });
-    expect(resolveTuiA11y({ config: {} as OpenClawConfig })).toEqual({ screenReader: false });
+    expect(resolveTuiA11y({ config: {} })).toEqual({ screenReader: false });
   });
 
   it("enables from the flag even when config is off", () => {
@@ -23,6 +18,7 @@ describe("resolveTuiA11y", () => {
 
   it("enables from config alone", () => {
     expect(resolveTuiA11y({ config: configOn })).toEqual({ screenReader: true });
+    expect(resolveTuiA11y({ flag: false, config: configOn })).toEqual({ screenReader: true });
   });
 
   it("stays off when the flag is false and config is off", () => {
@@ -95,13 +91,5 @@ describe("withTuiA11y", () => {
       write.mockRestore();
       chalk.level = saved;
     }
-  });
-});
-
-describe("noForcedRender", () => {
-  it("drops the force flag so finished runs keep differential rendering", () => {
-    const tui = { requestRender: vi.fn() };
-    noForcedRender(tui).requestRender(true);
-    expect(tui.requestRender.mock.calls).toEqual([[]]);
   });
 });

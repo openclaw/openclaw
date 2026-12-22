@@ -35,7 +35,9 @@ it(
         20_000,
       );
       const text = rows.join("\n");
-      expect(text).toContain("You: " + message);
+      const prompt = `You: ${message}`;
+      expect(text).toContain(prompt);
+      expect(fixture.run.visibleOutput().split(prompt).length - 1).toBe(1);
       expect(text).toContain("Assistant: ");
       expect(rows.some((row) => row.startsWith("$"))).toBe(true);
       expect(countBells(fixture.run.output())).toBe(1);
