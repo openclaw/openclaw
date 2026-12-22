@@ -146,7 +146,24 @@ function dailyNoteDay(sourcePath: string) {
 
 function matchesSourceInstant(text: string, value: string) {
   const instants = text.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu);
-  return instants?.some((stamp) => {
+  if (!instants) {
+    const clock = /\b(\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)\s*(UTC|Z|[+-]\d{2}:\d{2})\b/iu.exec(
+      text,
+    );
+    if (!clock) {
+      return undefined;
+    }
+    const zone = clock[2]!.length === 6 ? clock[2]! : "Z";
+    const midnight = Date.parse(`1970-01-01T00:00:00${zone}`);
+    if (!Number.isFinite(midnight) || !validSourceDate(value)) {
+      return false;
+    }
+    const day = new Date(Date.parse(value) - midnight).toISOString().slice(0, 10);
+    return (
+      statesCalendarDate(text, day) && Date.parse(`${day}T${clock[1]}${zone}`) === Date.parse(value)
+    );
+  }
+  return instants.some((stamp) => {
     const instant = stamp.replace(/T(\d{2}:\d{2})(?=Z|[+-])/u, "T$1:00");
     return validSourceDate(instant) && Date.parse(instant) === Date.parse(value);
   });
