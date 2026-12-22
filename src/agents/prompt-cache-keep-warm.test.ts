@@ -1104,22 +1104,38 @@ describe("keep-warm eligibility", () => {
   });
 
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
+  const inactiveRun = "This agent run is no longer active. Start a new turn to retry.";
   it.each([
-    ["refused before sending", "Cache prewarm is not available with budget thinking.", false],
-    ["retargeted locally", "Cache prewarm is not available with a changed model route.", false],
-    ["failed at the provider", "429 rate limited", true],
-  ])("backs off the provider for a ping %s: %s", async (_label, message, backsOff) => {
-    await withWarmSession("keep-warm-refusal", async ({ seed, workspaceDir }) => {
-      await seed("refused");
-      await mockWorker(workspaceDir);
-      vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) =>
-        settle({ ok: false, error: new Error(message), cancelled: false }),
-      );
+    ["refused before sending", "Cache prewarm is not available with budget thinking.", false, []],
+    ["retargeted locally", "Cache prewarm is not available with a changed model route.", false, []],
+    ["failed at the provider", "429 rate limited", true, []],
+    ["rate limited during preparation", "429 rate limited", true, ["runner_entered"]],
+    ["retired locally", inactiveRun, false, ["runner_entered", "attempt_dispatch"]],
+    ["without progress information", inactiveRun, true, []],
+    [
+      "after a model call",
+      inactiveRun,
+      true,
+      ["runner_entered", "model_call_started", "attempt_dispatch"],
+    ],
+  ] as const)(
+    "backs off the provider for a ping %s: %s",
+    async (_label, message, backsOff, phases) => {
+      await withWarmSession("keep-warm-refusal", async ({ seed, workspaceDir }) => {
+        await seed("refused");
+        await mockWorker(workspaceDir);
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
+          for (const phase of phases) {
+            params.onExecutionPhase?.({ phase });
+          }
+          return settle({ ok: false, error: new Error(message), cancelled: false });
+        });
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
-      expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
-    });
-  });
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
+      });
+    },
+  );
 
   const anthropic = {
     api: "anthropic-messages" as const,
@@ -1913,6 +1929,9 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("late" in row) {
+          expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+        }
         if ("idleView" in row) {
           // The summary reads only the view, so it must not quote the request the view left out,
           // whose outcome it cannot see.
