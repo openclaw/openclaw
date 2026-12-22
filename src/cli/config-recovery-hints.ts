@@ -1,20 +1,44 @@
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
+import { findJsonRootSuffix } from "../config/io.recovery.js";
 import { isPluginPackagingRuntimeOutputInvalidConfigSnapshot } from "../config/recovery-policy.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { formatCliCommand } from "./command-format.js";
 
+export function formatConfigSourceRepairHint(
+  snapshot: ConfigFileSnapshot,
+  recoveryFailed = false,
+): string | undefined {
+  const issue = snapshot.issues.find((item) => item.errorCode === "CONFIG_SOURCE_INVALID");
+  if (!issue) {
+    return undefined;
+  }
+  if (issue.source !== snapshot.path) {
+    return "Fix the include error shown above.";
+  }
+  if (!recoveryFailed && snapshot.raw && findJsonRootSuffix(snapshot.raw)) {
+    return `Try ${formatCliCommand("openclaw doctor --fix")} to remove the extra text before the config.`;
+  }
+  return formatUnparseableConfigNextSteps(recoveryFailed);
+}
+
+export function formatUnparseableConfigNextSteps(recoveryFailed: boolean): string {
+  const manual =
+    "Edit the config file or check for .last-good and .bak backups beside it. If a backup has the settings you want, save the broken file separately, then copy the backup over it.";
+  return recoveryFailed
+    ? `${manual} Run \`${formatCliCommand("openclaw config validate")}\` to check the result. To start over, move the config file aside and run ${formatCliCommand("openclaw onboard")}.`
+    : manual;
+}
+
 export function formatInvalidConfigRepairHint(
-  snapshot: Pick<
-    ConfigFileSnapshot,
-    "valid" | "issues" | "warnings" | "legacyIssues" | "readError"
-  >,
+  snapshot: ConfigFileSnapshot,
   doctorMessage: string,
 ): string {
   if (isConfigReadFailure(snapshot)) {
     return "Resolve the read error shown above, then retry.";
   }
-  if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
-    return `Edit the config file to correct the reported error, then rerun \`${formatCliCommand("openclaw config validate")}\`. To try automatic recovery first, run \`${formatCliCommand("openclaw doctor --fix")}\`.`;
+  const sourceHint = formatConfigSourceRepairHint(snapshot);
+  if (sourceHint) {
+    return sourceHint;
   }
   return isPluginPackagingRuntimeOutputInvalidConfigSnapshot(snapshot)
     ? formatPluginPackagingRuntimeOutputRecoveryHint()

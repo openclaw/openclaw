@@ -55,6 +55,7 @@ import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js"
 import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
+  isOpenClawIdBrowserChannelRequest,
   prepareGatewayIngressAttribution,
   PROXY_ATTRIBUTION_REQUIRED_REASON,
 } from "./ingress-attribution.js";
@@ -531,11 +532,12 @@ export function setControlUiPluginAuthCookieForRequest(
   if (hasGatewayDelegationClaim(req, cfg.gateway?.auth?.trustedProxy?.userHeader)) {
     return [];
   }
-  const grants = listControlUiPluginTabAuthGrants(authenticatedScopes);
+  const basePath = isOpenClawIdBrowserChannelRequest(req) ? "" : cfg.gateway?.controlUi?.basePath;
+  const grants = listControlUiPluginTabAuthGrants(authenticatedScopes, basePath);
   if (grants.length > 0) {
     return setControlUiPluginAuthCookie(res, grants, {
       generation: resolveControlUiPluginAuthCookieGeneration(authGeneration, cfg),
-      basePath: cfg.gateway?.controlUi?.basePath,
+      basePath,
       request: req,
       ...(authenticatedProfileId ? { profileId: authenticatedProfileId } : {}),
       ...(pairedDeviceAccess ? { pairedDeviceAccess } : {}),

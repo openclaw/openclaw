@@ -2,6 +2,7 @@ import { sleepWithAbort } from "@openclaw/retry";
 import type { Connection, Endpoint } from "../../crates/openclaw-iroh-node/index.js";
 import {
   ADMISSION_WAIT_MS,
+  BROWSER_CHANNEL_ALPN,
   CONNECTION_CLOSE,
   LIVENESS_PROBE_TIMEOUT_MS,
   LIVENESS_REPROBE_MS,
@@ -11,6 +12,12 @@ import {
   TUNNEL_ALPN,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { NodeDiscoveryError, OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
+
+type NodeDialTarget = {
+  serverKey: string;
+  relayUrl?: string;
+  admit?: (conn: Connection, signal: AbortSignal) => Promise<void>;
+};
 
 export class NodeTunnelConnection {
   private current?: Promise<Connection>;
@@ -26,7 +33,7 @@ export class NodeTunnelConnection {
   constructor(
     private readonly options: {
       endpoint: Endpoint;
-      resolveTarget: (signal: AbortSignal) => Promise<{ serverKey: string; relayUrl?: string }>;
+      resolveTarget: (signal: AbortSignal) => Promise<NodeDialTarget>;
       directAddrs?: string[];
       onTerminal: (error: Error) => void;
     },
@@ -80,7 +87,7 @@ export class NodeTunnelConnection {
     }
     const pending = this.options.endpoint.connect(
       target.serverKey.slice(5),
-      Buffer.from(TUNNEL_ALPN),
+      Buffer.from(target.admit ? BROWSER_CHANNEL_ALPN : TUNNEL_ALPN),
       {
         relayUrl: target.relayUrl,
         directAddrs: this.options.directAddrs,
@@ -101,20 +108,24 @@ export class NodeTunnelConnection {
       },
       () => {},
     );
+    let conn: Connection | undefined;
     try {
-      const conn = await Promise.race([pending, deadline]);
+      conn = await Promise.race([pending, deadline]);
       const close = await Promise.race([
         conn.closed(),
-        sleepWithAbort(ADMISSION_WAIT_MS, this.abort.signal),
+        target.admit ? target.admit(conn, signal) : sleepWithAbort(ADMISSION_WAIT_MS, signal),
+        deadline,
       ]);
       if (close) {
         this.checkClosed(close.code);
         throw new Error("OpenClaw ID tunnel closed before admission");
       }
+      this.checkStopped();
       this.backoff = RELAY_DENIAL_BACKOFF_INITIAL_MS;
       this.nextDialAt = 0;
       return conn;
     } catch (error) {
+      conn?.close(CONNECTION_CLOSE.claw_lost, "admission failed");
       if (this.options.endpoint.homeRelayStatus().some((status) => status.authDeniedReason)) {
         this.nextDialAt = Date.now() + this.backoff;
         this.backoff = Math.min(this.backoff * 2, RELAY_DENIAL_BACKOFF_MAX_MS);

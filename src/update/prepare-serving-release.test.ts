@@ -174,7 +174,11 @@ it.each([
       await git("worktree", "add", "--detach", releaseRoot, sha);
       await fs.mkdir(path.join(releaseRoot, "dist"));
       await fs.writeFile(path.join(releaseRoot, overridden), candidateBytes);
-      return { ok: true, releaseRoot, version: targetVersion, buildId: "walker-build" };
+      await fs.writeFile(
+        path.join(releaseRoot, "dist", "build-info.json"),
+        JSON.stringify({ buildId: "walker-build" }),
+      );
+      return { ok: true, releaseRoot, version: targetVersion };
     });
     const outcome = await prepareUpdate({
       runId,
@@ -362,7 +366,7 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
   vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
     const releaseRoot = path.join(params.staging, "openclaw");
     await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
-    return { ok: true, releaseRoot, version: targetVersion, buildId: params.staging };
+    return { ok: true, releaseRoot, version: targetVersion };
   });
   const runs = [];
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -493,6 +497,41 @@ describe("preparing the selected Git release", () => {
     } finally {
       process.exitCode = previousExit;
     }
+  });
+
+  it("updates from the selected release when a finished trial names another one", async () => {
+    const fixture = await selectedRelease();
+    const previous = await createUpdateRunAsync({ trigger: "cli" });
+    await writeTrial({
+      v: 2,
+      runId: previous.runId,
+      phase: "rolled-back",
+      target: path.relative(fixture.prefix, fixture.updater),
+      previous: path.relative(fixture.prefix, fixture.updater),
+      version: targetVersion,
+      buildId: "candidate-build",
+      createdAt: 0,
+      attempts: 2,
+      reported: true,
+      outcome: { status: "rolled-back", reason: "candidate failed to start", at: Date.now() },
+    });
+    const run = await createUpdateRunAsync({ trigger: "cli" });
+
+    expect(
+      await prepareUpdate({
+        runId: run.runId,
+        runningRoot: fixture.updater,
+        runningVersion: targetVersion,
+        channel: "dev",
+        sha: fixture.targetSha,
+        node,
+      }),
+    ).toMatchObject({ status: "pending" });
+    expect(await readTrial()).toMatchObject({
+      runId: run.runId,
+      phase: "pending",
+      previous: fixture.serving,
+    });
   });
 
   it.each(["committed", "rolled-back"] as const)(
@@ -1237,7 +1276,7 @@ describe("preparing the selected Git release", () => {
     const built = vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
       const releaseRoot = path.join(params.staging, "openclaw");
       await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
-      return { ok: true, releaseRoot, version: targetVersion, buildId: "after-clear-build" };
+      return { ok: true, releaseRoot, version: targetVersion };
     });
     const devResult = await prepareUpdate({
       runId: devRun.runId,

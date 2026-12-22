@@ -8,14 +8,14 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readAgentMemoryFile } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { expect, it, vi } from "vitest";
-import { MemoryFileWatcher } from "../memory/file-watcher.js";
-import { MemoryWatchPolicy } from "../memory/watch-policy.js";
 import {
   commitMemoryContent,
   hashMemoryContent,
   readMemoryContent,
   resolveMemoryWritePath,
-} from "../short-term-promotion-memory-write.js";
+} from "../memory-file-write.js";
+import { MemoryFileWatcher } from "../memory/file-watcher.js";
+import { MemoryWatchPolicy } from "../memory/watch-policy.js";
 import { serveMemoryFiles } from "./memory-files-worker.js";
 import { memoryWatchFixture, request } from "./memory-worker.test-support.js";
 
@@ -76,7 +76,7 @@ it.runIf(process.platform !== "win32")(
     const target = path.join(remote, "notes.md");
     const memoryPath = path.join(remote, "MEMORY.md");
     const original = "# Remote memory\n";
-    const content = `${original}- promoted note\n`;
+    const content = `${original}- imported note\n`;
     await fs.writeFile(target, original);
     await fs.symlink(target, memoryPath);
     const files = createWorkspaceMemoryFileClient({
@@ -98,6 +98,10 @@ it.runIf(process.platform !== "win32")(
       }),
     );
 
+    await fs.writeFile(path.join(remote, "DREAMS.md"), "Existing note.");
+    expect(await files.maintenance!.readDreams(path.join(gateway, "DREAMS.md"))).toBe(
+      "Existing note.",
+    );
     const resolved = await resolveMemoryWritePath(path.join(gateway, "MEMORY.md"), gateway);
     expect(await readMemoryContent(resolved, gateway)).toBe(original);
     await commitMemoryContent({

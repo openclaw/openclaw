@@ -416,7 +416,10 @@ async function commitGitBackup(params: {
     await requireGit(
       params.repositoryPath,
       ["reset", "--quiet", commit, "--pathspec-from-file=-", "--pathspec-file-nul"],
-      { input: paths.map((file) => `:(literal)${file}\0`).join("") },
+      {
+        input: paths.map((file) => `:(literal)${file}\0`).join(""),
+        timeoutMs: await backupPathTimeout(params.repositoryPath, paths),
+      },
     );
     return commit;
   } finally {

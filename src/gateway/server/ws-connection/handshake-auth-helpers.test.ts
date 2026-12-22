@@ -106,7 +106,7 @@ function resolveNodeLoopbackLocality(overrides: PairingLocalityOverrides = {}) {
   return resolveLoopbackLocality(NODE_HOST_CONNECT_PARAMS, overrides);
 }
 
-function resolveCliLoopbackLocality(overrides: PairingLocalityOverrides = {}) {
+function resolveCliLoopbackLocality(overrides: PairingLocalityOverrides) {
   return resolveLoopbackLocality(CLI_CONNECT_PARAMS, overrides, "172.17.0.2:18789");
 }
 
@@ -122,7 +122,7 @@ function allowSilentLocalPairing(overrides: Partial<SilentLocalPairingParams>) {
   });
 }
 
-function skipBackendSelfPairing(overrides: Partial<BackendSelfPairingParams> = {}) {
+function skipBackendSelfPairing(overrides: Partial<BackendSelfPairingParams>) {
   return shouldSkipLocalBackendSelfPairing({
     connectParams: GATEWAY_BACKEND_CONNECT_PARAMS,
     locality: "direct_local",
@@ -133,7 +133,7 @@ function skipBackendSelfPairing(overrides: Partial<BackendSelfPairingParams> = {
   });
 }
 
-function preserveLocalCliSharedAuthScopes(overrides: Partial<LocalCliSharedAuthScopeParams> = {}) {
+function preserveLocalCliSharedAuthScopes(overrides: Partial<LocalCliSharedAuthScopeParams>) {
   return shouldPreserveLocalCliSharedAuthScopes({
     connectParams: CLI_CONNECT_PARAMS,
     locality: "direct_local",

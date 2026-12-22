@@ -22,6 +22,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as allocation from "./allocation.js";
 import {
   createWorktreeCapacityStatfs,
@@ -345,15 +346,11 @@ describe("ManagedWorktreeService garbage collection", () => {
     const ordinary = await materializeRunOwnedFixture("ordinary-backlog", "workboard");
     await git(repo, "worktree", "lock", "--reason", "openclaw pid=999999", ordinary.path);
     await ageForCollection(ordinary.id);
-    const waiting = createDeferred();
-    const resume = createDeferred();
+    const waitingGate = createEnteredGate();
     const beforeTemplateRemoval = vi.fn(async () => {});
     const logical = service.gc({
       deferArtifacts: true,
-      beforeRemoval: async () => {
-        waiting.resolve();
-        await resume.promise;
-      },
+      beforeRemoval: waitingGate.wait,
       beforeTemplateRemoval,
     });
     const events: string[] = [];
@@ -384,7 +381,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       return await deleteRow(...args);
     });
     try {
-      await waiting.promise;
+      await waitingGate.entered;
       const admitOrphanRemoval = vi.fn(() => true);
 
       const result = await service.collectArtifacts({ admitOrphanRemoval });
@@ -410,7 +407,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(await registrations()).not.toContain(idle.path);
     } finally {
       vi.restoreAllMocks();
-      resume.resolve();
+      waitingGate.release();
       await logical;
       await reader!.release();
     }

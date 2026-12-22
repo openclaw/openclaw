@@ -268,6 +268,7 @@ export type ReplyBackendHandle = {
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   readonly supportsQueueMessageImages?: boolean;
+  readonly supportsQueueMessageAudio?: boolean;
   readonly supportsTranscriptCommitWait?: boolean;
   readonly supportsCrossProfileSteering?: boolean;
   claimPendingUserInputAnswer?: (

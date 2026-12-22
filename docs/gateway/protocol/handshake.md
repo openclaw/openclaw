@@ -218,7 +218,10 @@ retryable `UNAVAILABLE` error with `details.reason: "startup-sidecars"` and
 a terminal handshake failure. Once that state is ready, authenticated clients can
 connect and read available sessions while background recovery continues. Writes
 retain their startup and per-agent recovery gates; node enrollment retains its
-startup-specific admission checks.
+startup-specific admission checks. Until startup plugins have registered their
+methods, a call to a method the Gateway does not know yet returns the same
+retryable `UNAVAILABLE` error with `details.method` instead of a scope refusal;
+after startup, unknown methods are refused as before.
 
 When a device token is issued, `hello-ok.auth` adds it:
 
@@ -339,8 +342,11 @@ infer support from the protocol version or method list. Examples:
 
 ### Client capabilities
 
-Declare optional capabilities in `connect.params.caps`. Older Gateways ignore
-unsupported capability declarations.
+Older Gateways ignore unknown `connect.params.caps`.
+
+- `chat-history-compact-delta-v1` omits repeated session snapshots from cursor deltas.
+- `chat-cursor-commands-on-demand` lets Control UI fetch uncached cursor commands via `chat.metadata`.
+- `chat-history-silent-reply` lets history identify a saved silent reply at the active leaf via `sessionInfo.silentReplyRunId`. Never infer silence from `done`.
 
 Offer `long-operation-receipts-v1` only if the client waits for the final response
 after a [long-operation receipt](/gateway/protocol/transport#long-operation-receipts).
@@ -349,7 +355,7 @@ after a [long-operation receipt](/gateway/protocol/transport#long-operation-rece
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hello-health-on-demand`   | Sends `snapshot.health: {}` instead of cached health; required snapshot fields, version counters, health RPCs, and events remain.                                                      |
 | `health-summary`           | Omits `agents` and `sessions` from health events and cached hello health. Other health fields remain; the `health` RPC retains full diagnostics.                                       |
-| `hello-presence-self`      | Sends only the connecting client's hello presence row. The presence event stream supplies the full roster, including the initial reset for `presence-deltas` clients.                  |
+| `hello-presence-self`      | Sends only the connecting client's hello presence row. The presence stream supplies the full roster unless [deferred](/gateway/protocol/presence#opt-in-presence-deltas).              |
 | `tool-events`              | Accepts structured tool lifecycle events.                                                                                                                                              |
 | `inline-widgets`           | Renders hosted inline widget tool results.                                                                                                                                             |
 | `no-question-input`        | Cannot collect structured answers; `ask_user` refuses its calls, so the agent asks in ordinary text (used by the ACP bridge).                                                          |
@@ -385,6 +391,19 @@ initial `models.snapshot` event after hello. This works for native apps and othe
 operator clients as well as the browser Control UI; the Gateway uses the same
 `models.list` scope and session-access checks for each client. Clients that do not
 request a snapshot continue to load the catalog through `models.list`.
+
+Only send `connect.params.knownModelCatalogRevision` when
+`connect.challenge.payload.capabilities` includes `model-catalog-revision`.
+Send an empty string to request a full snapshot with a revision, or send the
+revision of a catalog you still hold for the same target and scope. Omit the
+field for a full snapshot without a revision.
+
+A full `models.snapshot` includes `target`, `scope`, `catalog`, and optionally
+`revision`. If the authorized catalog still matches, the Gateway can send
+`target`, `scope`, `revision`, and `unchanged: true` without `catalog`. Reuse
+only the matching catalog. If you no longer have it, call `models.list` for the
+current scope or request a full snapshot on the next connection. A revision
+does not grant access or replace the current authorization checks.
 
 Capabilities do not grant authorization. For tools that require client capabilities:
 

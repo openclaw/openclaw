@@ -301,7 +301,7 @@ Google AI Ultra plan models share one monthly token allowance; switching plan mo
 
 When a profile fails due to auth or rate-limit errors, OpenClaw moves to the next profile. Auth failures put the profile in cooldown. A timeout that looks like rate limiting counts as a rate limit.
 
-A rate-limited profile enters cooldown only when the provider says how long to wait, and the cooldown lasts exactly that long. Timing comes from `retry-after-ms`, `Retry-After` (seconds or an HTTP date), retry text such as OpenAI's `Please try again in 6s` or Gemini's `Please retry in 32s`, or Google `RetryInfo.retryDelay`. Without a retry instruction, the reset time of an exhausted bucket applies: OpenAI `x-ratelimit-reset-*` or Anthropic `anthropic-ratelimit-*-reset`. Without any provider timing, the profile stays available for the next turn; the current turn still rotates. A later provider deadline extends a cooldown; repeated rate limits never lengthen it otherwise. Provider usage-window resets, such as Codex subscription limits, are separate blocks.
+Rate-limit cooldowns follow provider timing: `retry-after-ms`, `Retry-After` (seconds or an HTTP date), OpenAI or Gemini retry text, Google `RetryInfo.retryDelay`, or Claude Code resets such as `resets Dec 6 at 4am (Europe/Amsterdam)` (local time if no zone is given). Without a retry instruction, the reset time of an exhausted bucket applies: OpenAI `x-ratelimit-reset-*` or Anthropic `anthropic-ratelimit-*-reset`. Without any provider timing, the profile stays available for the next turn; the current turn still rotates. A later provider deadline extends a cooldown; repeated rate limits never lengthen it otherwise. Provider usage-window resets, such as Codex subscription limits, are separate blocks.
 
 Model-scoped cooldowns still allow other models on the same profile. After a rate limit, an automatic fallback returns to an earlier profile in an explicit `auth.order` as soon as it is usable; a successful request clears its rate-limit record.
 
@@ -456,6 +456,15 @@ A message saying only that a model is "not available" does not mean it was retir
 
 A chat reply can use the agent's configured fallbacks even when you pick a different API model, such as `/model ollama/qwen3.5:27b`. The agent's primary is tried as a backup only if it is in the fallback list. One-off CLI model overrides stay strict.
 
+An explicit non-CLI model chosen when launching a hidden native subagent keeps
+its configured child backups on launch and later turns. Child fallback settings
+win over default child settings, then agent settings, then the default model
+chain. An explicit list, including `[]`, is exhaustive. Existing saved user pins
+without launch provenance stay strict on host-generated turns when they differ
+from the agent's effective configured primary. Pins equal to that primary retain
+its configured fallback policy. Direct human chat replies retain the chat policy
+above.
+
 ### Candidate chain rules
 
 OpenClaw builds the candidate list from the currently requested `provider/model` plus configured fallbacks.
@@ -575,7 +584,7 @@ When a direct API model (the embedded runner) takes over a conversation, by an e
 - On the new model's later turns, the view stays identical and new turns are appended, so its prompt cache keeps working. When a later turn reaches the compaction threshold, the summary is made from the full transcript.
 - A tool result longer than 4,000 characters becomes a short stub. When `sessions_history` is available, the stub names its message id and the pointer explains how to read it (`includeTools: true`).
 - The first line is a pointer: the previous model, the session key, how many messages are included, the ids of up to 8 of the newest left-out messages, and how to look them up with `sessions_history`. Without `sessions_history`, the pointer suggests `sessions_search` if available, or says to ask the user.
-- The view adds nothing to the transcript. The Control UI labels the model change or fallback divider **Context handoff** (previous model → new model) as soon as the request is sent (hover shows **Context handoff sent** while the turn runs), then keeps the label from the record on the replies. When both replies report usage, the divider shows the whole prompt size before the change and on the new model's first reply (for example `182.4k → 24.1k tokens`); otherwise hovering shows **Context handoff done**.
+- The view adds nothing to the transcript. The Control UI labels the model change or fallback divider **Context handoff** (previous model → new model) as soon as the request is sent (hover shows **Context handoff sent** while the turn runs), then keeps the label from the record on the replies. The record saves the prompt size of the last reply before the view. With it and the new model's first reply's own prompt size, the divider shows both (for example `182.4k → 24.1k tokens`); otherwise hovering shows **Context handoff done**. Replies saved before the record carried that size show no sizes.
 - A switch or fallback into Claude CLI, the Codex app-server, or an ACP agent uses the same view to seed a new native session. A resumed Codex thread gets only the messages it missed.
 - Other CLI backends and custom context engines keep their own history handling. Changing only the runtime between the Codex app-server and the direct API for the same provider and model is not a switch.
 

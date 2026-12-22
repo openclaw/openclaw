@@ -11,6 +11,7 @@ export type MediaGenerationOperation = {
   sourceId?: string;
   provider?: string;
   model?: string;
+  usedFallback?: true;
   requestKey?: string;
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -165,6 +166,7 @@ export function updateMediaGenerationOperation(
       | "progressSummary"
       | "provider"
       | "model"
+      | "usedFallback"
       | "completionDelivery"
       | "terminalOutcome"
     >

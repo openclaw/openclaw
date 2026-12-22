@@ -45,6 +45,7 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
     {
       name: "protocol generated models",
       script: "protocol:check",
+      toolingEntrypoint: "scripts/check-protocol.mts",
       args: [],
       fix: "pnpm protocol:gen:swift && pnpm protocol:gen:kotlin",
       selects: hasProtocolGenerationInput,

@@ -130,6 +130,30 @@ it.each<[ProviderModel, ModelInputContent[]]>([
   }
 });
 
+it.each([
+  ["openai-responses", true],
+  ["openclaw-openai-responses-transport", true],
+  ["openai-completions", true],
+  ["google-interactions", true],
+  ["google-generative-ai", true],
+  ["anthropic-messages", false],
+  ["google-vertex", false],
+] as const)("projects audio only on admitted %s routes", (api, supported) => {
+  const audio = { type: "audio" as const, data: "audio-sentinel", mimeType: "audio/wav" };
+  const omitted = text("(audio omitted: provider does not support audio input)");
+  const messages = [
+    { role: "user", content: [text("before"), audio, text("after")], timestamp: 1 },
+  ] satisfies ProviderMessage[];
+  for (const declared of [true, false]) {
+    const target: ProviderModel = { ...model, api, input: declared ? ["text", "audio"] : ["text"] };
+    expect(transformProviderMessages(messages, target)[0]?.content).toEqual([
+      text("before"),
+      supported && declared ? audio : omitted,
+      text("after"),
+    ]);
+  }
+});
+
 it("preserves structured tool blocks while projecting only real images", () => {
   const resource = { type: "resource", uri: "file:///tmp/result.json" };
   const blocks = [resource, image("a"), image(""), image("b"), resource, image("c")];

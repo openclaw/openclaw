@@ -13,7 +13,6 @@ import {
   MISSING_REPLY_NOTICE_TEXT,
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
-  resolveClaimedReplyExpectation,
   resolveReplyCompletion,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -80,7 +79,10 @@ import {
 } from "./reply-operation-run-state.js";
 import { createReplyToModeFilterForChannel } from "./reply-threading.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
-import { resolveSourceReplyExpectation } from "./source-reply-delivery-mode.js";
+import {
+  resolveEffectiveRunTerminalReplyExpectation,
+  resolveSourceReplyExpectation,
+} from "./source-reply-delivery-mode.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 import { buildWaitingStatusPayload, prepareWaitingStatusContinuation } from "./waiting-status.js";
 export async function prepareReplyAgentPayloads(state: {
@@ -137,8 +139,8 @@ export async function prepareReplyAgentPayloads(state: {
     replyOperation,
     scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
     config: cfg,
-    terminalReplyExpectation:
-      followupRun.run.terminalReplyExpectation ??
+    terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(
+      followupRun.run,
       resolveSourceReplyExpectation({
         ctx: {
           ...sessionCtx,
@@ -148,6 +150,7 @@ export async function prepareReplyAgentPayloads(state: {
         cfg,
         scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
       }),
+    ),
     trigger: resolveReplyRunTrigger(context),
     currentInboundEventKind: followupRun.currentInboundEventKind,
   } satisfies Parameters<typeof shouldDeliverMissingReplyNotice>[0];
@@ -160,7 +163,7 @@ export async function prepareReplyAgentPayloads(state: {
         runResult.meta.error.message.startsWith(MISSING_REPLY_NOTICE_TEXT)));
   const replyOperationRunState = resolveReplyOperationRunState(opts);
   const {
-    blocked,
+    resolveCompletion,
     successfulTerminal,
     authoredSilence,
     pendingContinuation,
@@ -211,20 +214,7 @@ export async function prepareReplyAgentPayloads(state: {
     sourceReplyDeliveryState: runResult.sourceReplyDeliveryState,
   });
   const sourceReplyDelivery = resolveSourceReplyDelivery(runResult, terminalReplyDelivery);
-  let completion = resolveReplyCompletion(
-    resolveClaimedReplyExpectation(terminalReplyExpectation, runResult.meta),
-    blocked
-      ? "blocked"
-      : authoredSilence
-        ? "silent"
-        : sourceReplyDelivery !== "missing"
-          ? sourceReplyDelivery
-          : automationNoChange
-            ? "silent"
-            : pendingContinuation
-              ? "pending"
-              : "empty",
-  );
+  let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
   const explicitSilence = completion.outcome === "silent";
   if (replyOperationRunState) {
     replyOperationRunState.replyCompletion = completion;
@@ -264,6 +254,7 @@ export async function prepareReplyAgentPayloads(state: {
   const needsMissingNotice =
     completion.outcome === "missing" &&
     missingReplyNoticeAllowed &&
+    runResult.meta.suppressErrorNotice !== true &&
     !strandedFinal &&
     !hasSpecificFallbackFailure;
   const additionalPayload =
@@ -302,7 +293,7 @@ export async function prepareReplyAgentPayloads(state: {
     });
     return recovery.kind === "diagnostic" ? recovery.payload : undefined;
   };
-  if (sourceReplyDelivery === "delivered") {
+  if (sourceReplyDelivery === "delivered" && (successfulTerminal || completedSourceReplyDelivery)) {
     await opts?.onObservedReplyDelivery?.();
   }
   const recorder = followupRun.userTurnTranscriptRecorder;
@@ -351,7 +342,7 @@ export async function prepareReplyAgentPayloads(state: {
   };
   const returnSilentFallbackFailureIfNeeded = async (): Promise<ReplyPayload | undefined> => {
     // The first private final still has a delivery retry, even on a fallback model.
-    if (strandedFinal || backgroundMissingReply) {
+    if (strandedFinal || backgroundMissingReply || runResult.meta.suppressErrorNotice === true) {
       return undefined;
     }
     const silentFallbackFailurePayload = buildSilentFallbackFailurePayload({

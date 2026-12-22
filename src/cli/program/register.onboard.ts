@@ -360,6 +360,15 @@ export function registerOnboardCommand(program: Command): void {
           );
           return;
         }
+        if (opts.agentName !== undefined) {
+          const { validateFirstOnboardingAgentName } =
+            await import("../../commands/onboard-agent.js");
+          const agentNameError = validateFirstOnboardingAgentName(opts.agentName);
+          if (agentNameError) {
+            rejectOption(`Invalid --agent-name: ${agentNameError}`);
+            return;
+          }
+        }
         if (opts.nonInteractive && opts.acceptRisk !== true) {
           rejectOption(
             [

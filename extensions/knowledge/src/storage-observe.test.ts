@@ -8,12 +8,13 @@ import { createVault, plainAccess, useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
 
-it("reads observation metadata once per scan while retaining rename, deletion and restoration revisions", async () => {
+it("batches observations while retaining rename, deletion and restoration revisions", async () => {
   const { config, root } = await createVault(tempDirs.make("knowledge-observe-"), {
     writesEnabled: false,
   });
   let reads = 0;
   let writerReads = 0;
+  let inserts = 0;
   class CountingStore extends SqliteIdentityStore {
     override withDatabase<T>(run: (db: DatabaseSync) => T): T {
       return super.withDatabase((db) => {
@@ -21,6 +22,9 @@ it("reads observation metadata once per scan while retaining rename, deletion an
         db.prepare = (sql) => {
           const statement = prepare(sql);
           const writer = /^SELECT/i.test(sql) && /\b(?:FROM|JOIN)\s+"?history"?\b/i.test(sql);
+          if (/^INSERT INTO "?(?:history|observations)"?\s/i.test(sql)) {
+            inserts++;
+          }
           if (writer || /^SELECT .* FROM "?observations"? WHERE/i.test(sql)) {
             const count = <Method extends (...args: never[]) => unknown>(method: Method): Method =>
               new Proxy(method, {
@@ -67,7 +71,8 @@ it("reads observation metadata once per scan while retaining rename, deletion an
       lifecycle: "active",
     })}\n---\nSynthetic note.\n`;
   const a = path.join(root, "private", "notes", "record-a.md"),
-    b = path.join(root, "private", "notes", "record-b.md");
+    b = path.join(root, "private", "notes", "record-b.md"),
+    c = path.join(root, "private", "notes", "record-c.md");
   await writeFile(a, raw("record-a"));
   await writeFile(b, raw("record-b"));
   const scan = async () => {
@@ -85,6 +90,7 @@ it("reads observation metadata once per scan while retaining rename, deletion an
     { id: "record-a", revision: 1 },
     { id: "record-b", revision: 1 },
   ]);
+  expect(inserts).toBe(2);
   await writeFile(a, raw("record-a"));
   expect(await scan()).toEqual([
     { id: "record-a", revision: 1 },
@@ -93,13 +99,30 @@ it("reads observation metadata once per scan while retaining rename, deletion an
   expect(writerReads).toBe(1);
   await rename(a, a + "-renamed.md");
   await rm(b);
-  expect(await scan()).toEqual([{ id: "record-a", revision: 2 }]);
+  await writeFile(c, raw("record-c"));
+  expect(await scan()).toEqual([
+    { id: "record-a", revision: 2 },
+    { id: "record-c", revision: 1 },
+  ]);
+  await rm(c);
   await writeFile(b, raw("record-b"));
   expect(await scan()).toEqual([
     { id: "record-a", revision: 2 },
     { id: "record-b", revision: 3 },
   ]);
   store.withDatabase((db) => {
+    expect(
+      db
+        .prepare(
+          "SELECT id,provenance FROM history WHERE revision=2 OR id='record-c' ORDER BY sequence",
+        )
+        .all(),
+    ).toEqual([
+      { id: "record-a", provenance: "external-edit" },
+      { id: "record-c", provenance: "observed" },
+      { id: "record-b", provenance: "external-unavailable" },
+      { id: "record-c", provenance: "external-unavailable" },
+    ]);
     expect(
       db
         .prepare("SELECT provenance,revision FROM history WHERE id='record-b' ORDER BY sequence")

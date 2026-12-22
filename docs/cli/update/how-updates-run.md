@@ -242,7 +242,7 @@ failed.
     Runs the checks described in [Validation and activation](#validation-and-activation). A failure leaves the old Gateway serving.
   </Step>
   <Step title="Activate and verify">
-    Checks that the service Node can run the release, then points `<state>/git-install/openclaw` at it (a symlink, or a junction on Windows). The service and `openclaw` on PATH start through `<state>/git-install/openclaw-launcher.mjs`. The next Gateway start loads the release and migrates state. With `--no-restart`, the release stays pending.
+    Checks that the service Node can run the release, then points `<state>/git-install/openclaw` at it (a symlink, or a junction on Windows). The service and `openclaw` on PATH start through `<state>/git-install/openclaw-launcher.mjs`. The next Gateway start loads the release and migrates state. With `--no-restart`, the release stays pending, however long that takes; `openclaw update repair` leaves it pending and points to `openclaw gateway start`.
   </Step>
   <Step title="Sync plugins">
     Syncs plugins to the channel: bundled for dev, npm or ClawHub for stable and beta. A normal update runs it from the new release after the restarted Gateway is ready and reloads changed plugins without a restart when possible. A schema-compatible downgrade runs it before the restart. When `already-current`, it restarts if plugins changed, unless `--no-restart` is set. Changed plugins run a fresh Doctor.

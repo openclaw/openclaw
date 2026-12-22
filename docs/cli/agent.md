@@ -239,6 +239,10 @@ When the agent hands work to subagents and yields (`sessions_yield`), the comman
 - If the follow-up fails or is aborted, the command exits `1`. If the wait ends early (`--timeout` on the Gateway route, or a dropped connection), it exits `75` and the subagents keep running. Both name the session on stderr; `--json` writes the [failure envelope](#json-failures).
 - Stopping the CLI wait does not stop the subagents. Stopping the yielded parent session cancels its follow-up; the waiting CLI then exits `1`.
 - Without `--timeout`, the wait has no CLI deadline: each subagent follows its own `runTimeoutSeconds` (default `agents.defaults.subagents.runTimeoutSeconds`, `0` = no deadline). On the Gateway route, `--timeout <seconds>` ends the wait that many seconds after the yield. Unattended callers should pass `--timeout`.
+- With `--local --json`, the command also follows when the agent answers while subagents it started are still running. The answer stays in `payloads`, the revised reply is in `followUpPayloads`, and the process waits for the remaining subagents before it exits.
+- With `--local`, `--timeout` also bounds that wait. Work this run started that is still running at the deadline, or when the turn fails, is cancelled: subagents and a follow-up turn in progress. Each is named on stderr (`Stopped unfinished work this run started: ...`), marked `(cancelled)` or `(still running)` if cancelling failed. `--json` writes the [failure envelope](#json-failures) instead of the reply, and the command exits `1`, never `75`.
+- A `--local` run ends when it answers, so `sessions_spawn` refuses children it could not collect: threads, visible sessions, `mode: "session"`, ACP, and children that do not report back. Start that work from a Gateway session or a cron job.
+- In a `--local` run, `sessions_yield` with a background command still running waits for the command and returns its output. When the run waits on its own background commands, it closes their input, so a command reading stdin gets end-of-file instead of holding the run open.
 
 ### Signals and connection loss
 
@@ -253,7 +257,7 @@ When the agent hands work to subagents and yields (`sessions_yield`), the comman
 
 When the agent yields to subagents, `openclaw agent --json` adds a top-level `followUpPayloads` field: the final payloads of the follow-up turn, in the same shape as `result.payloads`, on both the Gateway route and `--local`. Every other field still describes the yielding turn.
 
-- A turn that does not yield has no `followUpPayloads`.
+- A turn that does not yield has no `followUpPayloads`, except a `--local` turn that answers while its subagents still run.
 - `followUpPayloads` is absent when the follow-up fails, is aborted, or times out: the command prints the [failure envelope](#json-failures) and exits `1`.
 - If the follow-up completes but its payloads can no longer be read, the field is absent, the command exits `0`, and stderr says the reply is in the session.
 - Known limit: the first turn that starts in the session after a subagent ends counts as the follow-up, even a heartbeat or inbound message.

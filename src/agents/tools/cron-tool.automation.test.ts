@@ -159,6 +159,16 @@ describe("automation invocation tools", () => {
         checks: [{ id: "replies", verified: true }],
       }),
     ).rejects.toThrow("record_result already accepted");
+    await expect(
+      tool.execute("changed-result", {
+        action: "record_result",
+        outcome: "done",
+        summary: "Nothing new.",
+        checks,
+      }),
+    ).rejects.toThrow("record_result already accepted");
+    expect(invocation.result).toEqual({ outcome: "no_change", summary: "Nothing new." });
+    expect(invocation.checks).toEqual(checks);
     expect(callGatewayMock).not.toHaveBeenCalled();
   });
 
