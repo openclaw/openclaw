@@ -431,20 +431,7 @@ const catalog = {
 export const registerChatSessionOptionalEnglish = Object.assign(
   () => {
     registerChatSessionEnglish();
-    mergeCatalog(en.chat.sessionDetails, catalog.chat.sessionDetails);
-    Object.assign(en.chat.sessionAutomation, catalog.chat.sessionAutomation);
-    Object.assign(en.chat.activityPills, catalog.chat.activityPills);
-    Object.assign(en.chat.usageLimit, catalog.chat.usageLimit);
-    Object.assign(en.chat.providerPolicy, catalog.chat.providerPolicy);
-    Object.assign(en.chat.diskSpace, catalog.chat.diskSpace);
-    Object.assign(en.chat.workerRuntimeInstall, catalog.chat.workerRuntimeInstall);
-    Object.assign(en.chat.skillLearned, catalog.chat.skillLearned);
-    Object.assign(en.chat.youtube, catalog.chat.youtube);
-    Object.assign(en.chat.sessionDiff, catalog.chat.sessionDiff);
-    mergeCatalog(en.chat.subagentsPanel, catalog.chat.subagentsPanel);
-    mergeCatalog(en.chat.sessionHeader, catalog.chat.sessionHeader);
-    Object.assign(en.chat.workspaceConflict, catalog.chat.workspaceConflict);
-    Object.assign(en.chat.workspaceFiles, catalog.chat.workspaceFiles);
+    mergeCatalog(en, catalog);
   },
   { catalog },
 );
