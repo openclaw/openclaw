@@ -142,7 +142,7 @@ openclaw automations scratch <job-id> --set "Check only for newly blocked work."
 openclaw automations scratch <job-id> --json
 ```
 
-Use `--unset` to remove scratch and `--expected-revision <n>` to pin a known revision on writes. When the run allows `automations`, the tool exposes these self-scoped actions:
+Clear scratch with `--unset`. Pin writes with `--expected-revision <n>`. If allowed, `automations` exposes these self-scoped actions:
 
 - `scratch_get` returns content and its revision. Large content is paged: continue with the returned `nextRead` until `nextOffset` is null. When `totalChars` is present, `scratch.content.length` must equal `(nextOffset ?? totalChars) - (offset ?? 0)` (UTF-16 units). If a page is truncated or unparseable, retry the same offset and revision with a smaller `maxChars`. If the revision changes, start again. A Code Mode call without `offset` or `maxChars` gets the whole value.
 - `scratch_set` replaces the whole content (or clears it with `null`) and requires `expectedRevision`. On a conflict, read again and reconcile.
@@ -278,7 +278,7 @@ Codex-created automations can keep the app IDs and permission ceiling of the aut
   <Accordion title="Unattended run contract">
     A started run finishes under the configuration it started with; edits apply to the next run.
 
-    Isolated automation and hook turns are unattended: the final reply must be the deliverable, not a plan or a question. An intentionally quiet check returns `NO_REPLY` and, if the run allows `automations`, can record `{"action":"record_result","outcome":"no_change"}`. Use `no_change`, not `done`, for routine upkeep so it stays out of **Unread** in the Control UI.
+    Isolated automation and hook turns are unattended. Return the deliverable, not a plan or question. Quiet checks return `NO_REPLY` and, if `automations` is allowed, can record `{"action":"record_result","outcome":"no_change"}`. Use `no_change`, not `done`, for routine upkeep so it stays out of **Unread** in the Control UI.
 
     A completed model run does not prove the task succeeded. A blocker report is ordinary output and does not trigger retries, backoff, or failure alerts; runtime failures such as provider errors or timeouts do. See [Failure notifications](/automation/cron-jobs/delivery#failure-notifications).
 
