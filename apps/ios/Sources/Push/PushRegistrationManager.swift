@@ -49,18 +49,20 @@ enum RelayRegistrationPublication {
             let final = try await submit(replacement)
             guard let final, final.ok, final.handled, final.event == "push.apns.register",
                   final.reason == "registered"
-            else { throw staleRegistration() }
+            else { throw self.staleRegistration() }
             return final
         case "relay_registration_stale":
             onStale()
-            throw staleRegistration()
+            throw self.staleRegistration()
         default:
             return initial
         }
     }
 
     nonisolated static func staleRegistration() -> PushRelayError {
-        .invalidResponse("Relay enrollment is still rejected. Check notification permission and run a push test after the device registers a new enrollment.")
+        .invalidResponse(
+            "Relay enrollment is still rejected. Check notification permission and run a push test " +
+                "after the device registers a new enrollment.")
     }
 }
 
@@ -99,8 +101,14 @@ struct RelayEnrollmentAttempt {
     private let rejectedHandle: String?
 
     init(
-        snapshot: State?, replacing payload: String?, gatewayID: String, installationID: String,
-        topic: String, tokenHash: String, relayOrigin: String, build: PushBuildConfig) throws
+        snapshot: State?,
+        replacing payload: String?,
+        gatewayID: String,
+        installationID: String,
+        topic: String,
+        tokenHash: String,
+        relayOrigin: String,
+        build: PushBuildConfig) throws
     {
         self.snapshot = snapshot
         let scoped = snapshot.flatMap { stored -> State? in
@@ -157,7 +165,8 @@ actor PushRegistrationManager {
         agentFinished: Bool,
         replacing rejectedPayload: String? = nil,
         isCurrent: @MainActor @Sendable () async -> Bool = { true })
-    async throws -> String {
+        async throws -> String
+    {
         switch self.buildConfig.transport {
         case .direct:
             return try Self.encodePayload(
@@ -204,9 +213,14 @@ actor PushRegistrationManager {
         let relayOrigin = relayClient.normalizedBaseURLString
         let registrationState: PushRelayRegistrationStore.RegistrationState
         let attempt = try RelayEnrollmentAttempt(
-            snapshot: PushRelayRegistrationStore.loadRegistrationState(), replacing: rejectedPayload,
-            gatewayID: gatewayIdentity.deviceId, installationID: installationId, topic: topic,
-            tokenHash: tokenHashHex, relayOrigin: relayOrigin, build: self.buildConfig)
+            snapshot: PushRelayRegistrationStore.loadRegistrationState(),
+            replacing: rejectedPayload,
+            gatewayID: gatewayIdentity.deviceId,
+            installationID: installationId,
+            topic: topic,
+            tokenHash: tokenHashHex,
+            relayOrigin: relayOrigin,
+            build: self.buildConfig)
         if let stored = attempt.cached {
             registrationState = stored
         } else {
@@ -238,7 +252,8 @@ actor PushRegistrationManager {
                 proofPolicy: self.buildConfig.proofPolicy.rawValue)
             let saved = PushRelayRegistrationStore.saveRegistrationState(registrationState)
             if rejectedPayload != nil, !saved {
-                throw PushRelayError.invalidResponse("Could not save the renewed relay enrollment. Check device Keychain access.")
+                throw PushRelayError
+                    .invalidResponse("Could not save the renewed relay enrollment. Check device Keychain access.")
             }
         }
         return try Self.encodePayload(
