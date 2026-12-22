@@ -229,7 +229,9 @@ describe("runDaemonInstall integration", () => {
       process.env.OPENCLAW_WINDOWS_TASK_NAME = taskName;
       delete process.env.OPENCLAW_CONFIG_PATH;
       if (retainedDependency === "launcher") {
-        process.env.OPENCLAW_TASK_SCRIPT = path.join(previousRoot, "gateway.cmd");
+        const junction = path.join(accountHome, "external-launcher");
+        await fs.symlink(previousRoot, junction, "junction");
+        process.env.OPENCLAW_TASK_SCRIPT = path.join(junction, "gateway.cmd");
       } else {
         delete process.env.OPENCLAW_TASK_SCRIPT;
       }
@@ -290,6 +292,21 @@ describe("runDaemonInstall integration", () => {
       );
       const taskProbe = await import("../../daemon/schtasks-state-probe.js");
       vi.spyOn(taskProbe, "probeScheduledTaskExists").mockReturnValue(true);
+      const { getWindowsCmdExePath } = await import("../../infra/windows-install-roots.js");
+      vi.spyOn(taskProbe, "probeScheduledTaskState").mockReturnValue({
+        status: "found",
+        taskPath: taskName,
+        state: 1,
+        enabled: false,
+        actions: [
+          {
+            type: 0,
+            path: getWindowsCmdExePath(env),
+            arguments: `/d /s /c ""${sourcePath}""`,
+            workingDirectory: path.dirname(sourcePath),
+          },
+        ],
+      });
       const roots = await import("../../infra/openclaw-root.js");
       vi.spyOn(roots, "resolveOpenClawPackageRoot").mockResolvedValue(replacementRoot);
       const processExec = await import("../../process/exec.js");
@@ -305,8 +322,8 @@ describe("runDaemonInstall integration", () => {
       const actual =
         await vi.importActual<typeof import("../../daemon/service.js")>("../../daemon/service.js");
       const service = actual.resolveGatewayService();
-      const read = () => readScheduledTaskCommand(env, { requireEffective: true });
-      vi.spyOn(service, "readCommand").mockImplementation(read);
+      const read = () => readScheduledTaskCommand(env, { requireLoaded: true });
+      vi.spyOn(service, "readCommand").mockImplementation(readScheduledTaskCommand);
       vi.spyOn(service, "isEnabled").mockResolvedValue(false);
       const serviceModule = await import("../../daemon/service.js");
       vi.spyOn(serviceModule, "resolveGatewayService").mockReturnValue(service);

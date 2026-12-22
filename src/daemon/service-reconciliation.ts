@@ -75,6 +75,7 @@ export async function reconcileGatewayServiceDefinition(params: {
       inspect: async (definitionEnv) => {
         const current = await resolveGatewayService().readCommand(params.env, {
           requireEffective: true,
+          requireLoaded: params.windowsTaskAutoStartSuspended,
         });
         assertCurrent();
         if (!isDeepStrictEqual(current, command)) {
