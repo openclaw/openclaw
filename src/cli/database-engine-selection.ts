@@ -248,7 +248,7 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     throw createConfigReadError(snapshot);
   }
   if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
-    if (command === "config schema") {
+    if (command === "config schema" || invocation.primary === "triage") {
       return false;
     }
     throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
