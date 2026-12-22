@@ -64,6 +64,9 @@ export function readSessionActorMemoryAnchors(
     } else if (
       !current ||
       current.sessionId !== window.hot.entry?.sessionId ||
+      (replay.expectedOwner !== undefined &&
+        (current.lifecycleRevision !== replay.expectedOwner.lifecycleRevision ||
+          current.activeWriterRunId !== replay.expectedOwner.activeWriterRunId)) ||
       (replay.expectedLifecycleRevision !== undefined &&
         current.lifecycleRevision !== replay.expectedLifecycleRevision) ||
       (replay.expectedWriterRunId !== undefined &&

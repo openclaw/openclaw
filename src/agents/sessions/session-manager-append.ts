@@ -24,10 +24,9 @@ import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcri
 import { prepareTranscriptPayloadForReuse } from "../../config/sessions/transcript-payload.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { isSessionTranscriptSideAppendEntry } from "../../config/sessions/transcript-tree.js";
-import type { SessionTranscriptWriteTarget } from "../../config/sessions/transcript-write-context-store.js";
 import {
+  getEffectiveSessionTranscriptWriterValidation,
   SessionTranscriptWriterClaimReboundError,
-  withOwnedSessionTranscriptWriterFence,
 } from "../../config/sessions/transcript-write-context.js";
 import type { Message } from "../../llm/types.js";
 import { readOwnNestedToolActivity } from "../../sessions/nested-tool-activity.js";
@@ -223,16 +222,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
               isRebuildingSessionTranscript(failure, target) &&
               !this.hasNewerPublishedTranscriptView(committed.committedVersion)
             ) {
-              const fenced =
-                withOwnedSessionTranscriptWriterFence<SessionTranscriptWriteTarget>(target);
-              const fence =
-                fenced.expectedWriterRunId !== undefined ||
-                fenced.expectedLifecycleRevision !== undefined
-                  ? {
-                      expectedWriterRunId: fenced.expectedWriterRunId,
-                      expectedLifecycleRevision: fenced.expectedLifecycleRevision,
-                    }
-                  : undefined;
               return {
                 kind: "recover" as const,
                 target,
@@ -242,7 +231,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
                 assertAdmission: admission.assertCurrent,
                 failCommitted,
                 failure,
-                fence,
+                fence: getEffectiveSessionTranscriptWriterValidation(target),
               };
             }
             const adopted = await this.adoptWorkerCommittedEntry(

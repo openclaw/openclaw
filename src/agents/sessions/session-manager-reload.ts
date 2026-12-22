@@ -5,7 +5,7 @@ import { findSessionTranscriptHeader } from "../../config/sessions/session-entry
 import { withSessionTranscriptReadSource } from "../../config/sessions/session-transcript-read-source.js";
 import {
   captureOwnedTranscriptWriteAssertion,
-  type SessionTranscriptWriterFence,
+  type SessionTranscriptWriterValidation,
 } from "../../config/sessions/transcript-write-context.js";
 import { captureSessionManagerIncognitoBinding } from "./session-manager-incognito-scope.js";
 import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
@@ -117,7 +117,7 @@ export function consumeSessionManagerReload(
 export function readCommittedSessionManagerReload(
   target: SessionTranscriptRuntimeTarget,
   limits: SessionManagerBoundedContextLimits | undefined,
-  recovery?: { signal: AbortSignal; fence?: Partial<SessionTranscriptWriterFence> },
+  recovery?: { signal: AbortSignal; fence?: SessionTranscriptWriterValidation },
 ): Promise<PreparedSessionTranscriptReload> {
   const memory = captureSessionManagerIncognitoBinding(target);
   if (memory) {

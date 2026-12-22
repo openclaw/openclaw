@@ -910,62 +910,68 @@ it("preserves a newer published branch while recovering a committed message", as
   expect(manager.getBranch()).toEqual(reopened.getBranch());
 });
 
-it.each(["current", "replaced"])(
-  "checks a %s writer claim during committed recovery",
-  async (claim) => {
-    const { manager, scope } = await prepareBoundedBranch();
-    const authority = { assertCurrent() {}, authorize() {} };
-    const adopt = (runId: string) =>
-      withSelectedTranscriptReader(
-        scope,
-        async (actor) => {
-          const entry = actor?.snapshot(authority)?.entry;
-          if (!actor || !entry) {
-            throw new Error("Expected a durable actor and session");
-          }
-          const result = await actor.adoptRun(
-            {
-              commandId: `adopt-${runId}`,
-              phaseId: "turn",
-              sessionId: scope.sessionId,
-              expectedState: buildSessionTranscriptTurnExpectedState(entry),
-              lifecycle: {},
-              runId,
-            },
-            authority,
-          );
-          expect(result.kind).toBe("committed");
-        },
-        true,
-      );
-    await adopt("first");
-    const read = reloads.readCommittedSessionManagerReload;
-    using reload = vi
-      .spyOn(reloads, "readCommittedSessionManagerReload")
-      .mockImplementationOnce(async (...args) => {
-        if (claim === "replaced") {
-          await adopt("second");
+it.each([
+  ["writer", "current"],
+  ["writer", "replaced"],
+  ["owner", "current"],
+  ["owner", "replaced"],
+] as const)("checks a %s %s claim during committed recovery", async (mode, claim) => {
+  const { manager, scope } = await prepareBoundedBranch();
+  const authority = { assertCurrent() {}, authorize() {} };
+  const adopt = (runId: string) =>
+    withSelectedTranscriptReader(
+      scope,
+      async (actor) => {
+        const entry = actor?.snapshot(authority)?.entry;
+        if (!actor || !entry) {
+          throw new Error("Expected a durable actor and session");
         }
-        return read(...args);
-      });
-    const target = { ...scope, expectedWriterRunId: "first" };
-    const append = withSelectedTranscriptReader(
-      target,
-      () => manager.appendMessageWithTranscriptAnchorAsync(toolResult("result")),
+        const result = await actor.adoptRun(
+          {
+            commandId: `adopt-${runId}`,
+            phaseId: "turn",
+            sessionId: scope.sessionId,
+            expectedState: buildSessionTranscriptTurnExpectedState(entry),
+            lifecycle: {},
+            runId,
+          },
+          authority,
+        );
+        expect(result.kind).toBe("committed");
+        return actor.snapshot(authority)?.entry?.lifecycleRevision;
+      },
       true,
     );
-    if (claim === "replaced") {
-      await expect(append).rejects.toMatchObject({
-        name: "SessionMessageCommittedError",
-        cause: { name: "SessionTranscriptWriterClaimReboundError" },
-      });
-    } else {
-      await expect(append).resolves.toMatchObject({ appended: true });
-    }
-    expect(reload).toHaveBeenCalledOnce();
-    expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
-  },
-);
+  const lifecycleRevision = await adopt("first");
+  const read = reloads.readCommittedSessionManagerReload;
+  using reload = vi
+    .spyOn(reloads, "readCommittedSessionManagerReload")
+    .mockImplementationOnce(async (...args) => {
+      if (claim === "replaced") {
+        await adopt("second");
+      }
+      return read(...args);
+    });
+  const target =
+    mode === "owner"
+      ? { ...scope, expectedOwner: { lifecycleRevision, activeWriterRunId: "first" } }
+      : { ...scope, expectedWriterRunId: "first" };
+  const append = withSelectedTranscriptReader(
+    target,
+    () => manager.appendMessageWithTranscriptAnchorAsync(toolResult("result")),
+    true,
+  );
+  if (claim === "replaced") {
+    await expect(append).rejects.toMatchObject({
+      name: "SessionMessageCommittedError",
+      cause: { name: "SessionTranscriptWriterClaimReboundError" },
+    });
+  } else {
+    await expect(append).resolves.toMatchObject({ appended: true });
+  }
+  expect(reload).toHaveBeenCalledOnce();
+  expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
+});
 
 it.each(["stopped", "stale", "missing"] as const)(
   "rejects a %s committed message reload without replay",

@@ -20,7 +20,10 @@ import {
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
-import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import {
+  transcriptWriteScopeIsCurrent,
+  type ResolvedTranscriptScope,
+} from "./session-accessor.sqlite-scope.js";
 import {
   isOnActivePathInProjection,
   readActiveTranscriptEntryAnchorFromProjection,
@@ -68,7 +71,7 @@ export type SessionTranscriptAnchorSelection = {
   contextAuthority?: true | { permissionMode: InternalSessionEntry["permissionMode"] };
   replayValidation?: Pick<
     SessionTranscriptWriteScope,
-    "expectedLifecycleRevision" | "expectedWriterRunId"
+    "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
   > & { allowInitial: boolean; admission?: UserTurnTranscriptAdmissionReceipt };
 };
 
@@ -202,14 +205,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         readTranscriptHeaderFromDatabase(database, resolved.sessionId) === undefined
       ) {
         replayValidated = "initial";
-      } else if (
-        !entry ||
-        entry.sessionId !== resolved.sessionId ||
-        (replay.expectedLifecycleRevision !== undefined &&
-          entry.lifecycleRevision !== replay.expectedLifecycleRevision) ||
-        (replay.expectedWriterRunId !== undefined &&
-          entry.activeWriterRunId !== replay.expectedWriterRunId)
-      ) {
+      } else if (!transcriptWriteScopeIsCurrent(entry, resolved.sessionId, replay)) {
         throw new SessionTranscriptWriterClaimReboundError();
       } else {
         replayValidated = "current";

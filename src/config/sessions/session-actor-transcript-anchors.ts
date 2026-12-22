@@ -74,6 +74,9 @@ export function readSessionActorTranscriptAnchors(
     if (
       !current ||
       current.sessionId !== scope.sessionId ||
+      (replay.expectedOwner !== undefined &&
+        (current.lifecycleRevision !== replay.expectedOwner.lifecycleRevision ||
+          current.activeWriterRunId !== replay.expectedOwner.activeWriterRunId)) ||
       (replay.expectedLifecycleRevision !== undefined &&
         current.lifecycleRevision !== replay.expectedLifecycleRevision) ||
       (replay.expectedWriterRunId !== undefined &&
