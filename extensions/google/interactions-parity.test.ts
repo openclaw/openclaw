@@ -81,7 +81,11 @@ describe("Google Interactions provider parity", () => {
   it.each([
     ["gemini-helium", true, true],
     ["gemini-helium", false, false],
-    ["gemini-4-hydrogen", true, false],
+    ["gemini-4-hydrogen", true, true],
+    ["gemini-4-hydrogen", false, false],
+    ["gemini-3.5-flash-lite", true, true],
+    ["gemini-3.5-flash-lite", false, false],
+    ["gemini-flash-lite-latest", true, false],
   ] as const)("gates streamed arguments for %s (plan=%s)", async (id, plan, enabled) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
     vi.stubGlobal("fetch", fetch);
