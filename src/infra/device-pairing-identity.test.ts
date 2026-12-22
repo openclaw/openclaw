@@ -4,6 +4,7 @@ import {
   isPairedDeviceTokenIdentityCurrent,
   hasEffectivePairedDeviceRole,
   listEffectivePairedDeviceRoles,
+  resolveBootstrapRecoveryGeneration,
   resolveNodePairingState,
   resolveAuthenticatedDeviceTokenIdentity,
 } from "./device-pairing-identity.js";
@@ -147,4 +148,17 @@ test("filters active token roles to the approved pairing role set", () => {
 
   expect(listEffectivePairedDeviceRoles(device)).toEqual(["operator"]);
   expect(hasEffectivePairedDeviceRole(device, "node")).toBe(false);
+});
+
+test("bootstrap recovery tracks enrollment rather than routine activity", () => {
+  const device = createPairedOperator();
+  const generation = resolveBootstrapRecoveryGeneration(device);
+  expect(generation).toBeDefined();
+  device.lastSeenAtMs = 42;
+  operatorToken(device).lastUsedAtMs = 42;
+  expect(resolveBootstrapRecoveryGeneration(device)).toBe(generation);
+  expect(resolveBootstrapRecoveryGeneration(null)).toBeUndefined();
+  expect(resolveBootstrapRecoveryGeneration({ ...device, approvedAtMs: 2 })).not.toBe(generation);
+  operatorToken(device).token = "replacement";
+  expect(resolveBootstrapRecoveryGeneration(device)).not.toBe(generation);
 });

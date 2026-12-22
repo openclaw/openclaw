@@ -24,6 +24,7 @@ import {
 import { normalizeDevicePublicKeyBase64Url } from "./device-identity.js";
 import { hasCloudWorkerSetupDeviceBinding } from "./device-pairing-cloud-worker.js";
 import { devicePairingMutation } from "./device-pairing-dispatch.worker.js";
+import { resolveBootstrapRecoveryGeneration } from "./device-pairing-identity.js";
 import {
   requestDevicePairingMutationAdmission,
   withDevicePairingMutationAdmission,
@@ -34,6 +35,7 @@ import {
   consumeDeviceBootstrapTokenWithSetupCompletionInTransaction,
   readDevicePairSetupCompletionExpiryInDatabase,
   loadDeviceBootstrapTokenRecords,
+  loadPairedDevicePairingStoreRecordFromDatabase,
   withDevicePairingStoreDatabase,
   loadDevicePairSetupCompletionRecord,
   persistDeviceBootstrapTokenRecords as persistState,
@@ -201,9 +203,14 @@ function ensureDevicePairSetupBootstrapToken(params: {
 function consumeDeviceBootstrapTokenWithSetupCompletion(
   params: { token: string; deviceId: string; completedAtMs: number; nowMs: number },
   recordWorkerEnvironment: (facts: CloudWorkerSetupCompletionPublication) => void,
-): { record: DeviceBootstrapTokenRecord; completion?: DevicePairSetupCompletionRecord } | null {
+): {
+  record: DeviceBootstrapTokenRecord;
+  recoveryGeneration?: string;
+  completion?: DevicePairSetupCompletionRecord;
+} | null {
   const nowMs = params.nowMs;
-  return consumeDeviceBootstrapTokenWithSetupCompletionInTransaction({
+  let generation: string | undefined;
+  const consumed = consumeDeviceBootstrapTokenWithSetupCompletionInTransaction({
     token: params.token,
     deviceId: params.deviceId,
     completedAtMs: params.completedAtMs,
@@ -213,6 +220,9 @@ function consumeDeviceBootstrapTokenWithSetupCompletion(
     retentionNowMs: nowMs,
     retainUntilMs: nowMs + DEVICE_PAIR_SETUP_COMPLETION_RETENTION_MS,
     pairedDeviceMatches: (pairedDevice, record) => {
+      if (!record.setupId) {
+        generation = resolveBootstrapRecoveryGeneration(pairedDevice);
+      }
       requestDevicePairingMutationAdmission({
         kind: "bootstrap.consume",
         pairedDevice,
@@ -221,6 +231,7 @@ function consumeDeviceBootstrapTokenWithSetupCompletion(
       return true;
     },
   });
+  return consumed && generation ? { ...consumed, recoveryGeneration: generation } : consumed;
 }
 
 function clearDeviceBootstrapTokens(params: { nowMs: number }): { removed: number } {
@@ -292,12 +303,25 @@ export function revokeDeviceBootstrapTokensForDeviceInDatabase(
 }
 
 /** Restore an uncorrelated bootstrap bearer when its credential response was not delivered. */
-function restoreGenericDeviceBootstrapToken(params: {
-  record: DeviceBootstrapTokenRecord;
-  nowMs: number;
-}): boolean {
-  if (params.record.setupId) {
-    // Correlated setup credentials are settled only by their exact completion owner.
+function restoreGenericDeviceBootstrapToken(
+  params: {
+    recoveryGeneration: string | undefined;
+    record: DeviceBootstrapTokenRecord;
+    nowMs: number;
+  },
+  { database }: { database: OpenClawStateDatabase },
+): boolean {
+  const { record, recoveryGeneration: expected } = params;
+  if (
+    record.setupId ||
+    !record.deviceId ||
+    !expected ||
+    params.nowMs > resolveDeviceBootstrapTokenExpiresAtMs(record)
+  ) {
+    return false;
+  }
+  const current = loadPairedDevicePairingStoreRecordFromDatabase(database.db, record.deviceId);
+  if (resolveBootstrapRecoveryGeneration(current) !== expected) {
     return false;
   }
   const state = loadState(params.nowMs);

@@ -758,9 +758,8 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           return;
         }
         try {
-          await restoreGenericDeviceBootstrapToken({
-            record: bootstrapHandoff.record,
-          });
+          const { recoveryGeneration, record } = bootstrapHandoff;
+          await restoreGenericDeviceBootstrapToken({ recoveryGeneration, record });
         } catch (error) {
           options.onError?.("watch node generic bootstrap restore failed", error);
         }

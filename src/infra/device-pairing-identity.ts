@@ -194,3 +194,18 @@ export function resolveNodePairingState(device: PairedDevice | null): NodePairin
     generation: resolveNodePairingGeneration(device),
   };
 }
+
+// Bind retries to the enrollment, not activity timestamps or the device key alone.
+export function resolveBootstrapRecoveryGeneration(
+  device: PairedDevice | null,
+): string | undefined {
+  if (!device) {
+    return undefined;
+  }
+  const tokens = Object.entries(device.tokens ?? {})
+    .toSorted(([a], [b]) => a.localeCompare(b))
+    .map(([role, entry]) => [role, entry.token, entry.revokedAtMs]);
+  return sha256Hex(
+    JSON.stringify([device.deviceId, device.publicKey, device.approvedAtMs, tokens]),
+  );
+}
