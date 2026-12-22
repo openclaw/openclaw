@@ -12,6 +12,10 @@ import { pathDisplayName } from "../../../lib/path-display.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { showToast } from "../../../lib/toast.ts";
+import {
+  applyCachedFileLinkAvailability,
+  checkFileLinkAvailability,
+} from "./chat-file-link-availability.ts";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import type { WorkspaceFileSearchTarget } from "./chat-message-media-actions.ts";
 import { resolveSessionWorkspaceDiff } from "./chat-session-workspace-diff.ts";
@@ -66,14 +70,14 @@ export async function readWorkspaceContent<T>(
 ): Promise<T | null> {
   const client = state.client;
   const {
-    checkFileLinkAvailability,
+    checkFileLinkAvailability: checkRuntimeFileLinkAvailability,
     downloadSessionFile,
     loadSessionWorkspaceArtifactContent,
     loadSessionWorkspaceFileContent,
   } = await retryControlUiImport(() => import("./chat-session-workspace-content.runtime.ts"));
   return state.connected && state.client === client && isCurrentSessionWorkspace(state, workspace)
     ? read({
-        checkFileLinkAvailability,
+        checkFileLinkAvailability: checkRuntimeFileLinkAvailability,
         downloadSessionFile,
         loadSessionWorkspaceArtifactContent,
         loadSessionWorkspaceFileContent,
@@ -206,10 +210,12 @@ function checkSessionWorkspaceFileLinks(
   links: HTMLElement[],
   scope: string,
 ) {
+  if (!state.connected || !state.client) {
+    return;
+  }
   const workspace = getSessionWorkspace(state);
-  readWorkspaceContent(state, workspace, (runtime) =>
-    runtime.checkFileLinkAvailability(state, workspace, links, scope),
-  ).catch(() => {});
+  const currentLinks = applyCachedFileLinkAvailability(state, workspace, links, scope);
+  void checkFileLinkAvailability(state, workspace, currentLinks, scope).catch(() => {});
 }
 
 function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost, href: string) {

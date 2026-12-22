@@ -40,6 +40,7 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 
 .chat-pane-cache {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
@@ -63,13 +64,30 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 .chat-pane-cache__pane {
   opacity: 0;
   content-visibility: hidden;
+  pointer-events: none;
   grid-area: 1 / 1;
 }
 
 .chat-pane-cache__pane--visible {
   opacity: 1;
   content-visibility: visible;
+  pointer-events: auto;
   z-index: 1;
+}
+
+.chat-pane-cache__pane--visible[data-switch-incoming],
+.chat-pane-cache:has(> .chat-pane-cache__pane[data-switch-outgoing])
+  > .chat-pane-cache__pane--visible:not([data-switch-outgoing]) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chat-pane-cache__pane[data-switch-outgoing]:not(.chat-pane-cache__pane--visible) {
+  opacity: 1;
+  content-visibility: visible;
+  pointer-events: none;
+  background: var(--bg);
+  z-index: 2;
 }
 
 .chat-pane-cache__pane:not(.chat-pane-cache__pane--active) .chat-inline-approval {

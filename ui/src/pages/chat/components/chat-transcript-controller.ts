@@ -69,11 +69,17 @@ export function createChatTranscript(
     get hasMessageRows(): boolean {
       return sessionVirtualizer?.hasMessageRows ?? false;
     },
+    get hasActiveVirtualRow(): boolean {
+      return sessionVirtualizer?.hasActiveVirtualRow ?? false;
+    },
     get observedScrollTop(): number | null {
       return sessionVirtualizer?.observedScrollTop ?? null;
     },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
+    },
+    get isScrollSettled(): boolean {
+      return sessionVirtualizer?.isScrollSettled ?? false;
     },
     scrollToEnd(options: ChatScrollToEndOptions = {}): boolean {
       return sessionVirtualizer?.scrollToEnd(options) ?? false;
@@ -97,6 +103,9 @@ export function createChatTranscript(
     },
     get scrollElement(): HTMLDivElement | null {
       return sessionVirtualizer?.scrollElement ?? null;
+    },
+    get contentElement(): HTMLDivElement | null {
+      return sessionVirtualizer?.contentElement ?? null;
     },
     get messageElements() {
       return sessionVirtualizer?.messageElements;

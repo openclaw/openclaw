@@ -138,6 +138,9 @@ export function GroupedMessage(props: {
                     ref={[bindEntry]}
                     aria-busy={props.options.pendingDelivery ? "true" : undefined}
                     data-message-id={props.messageKey}
+                    data-full-message-loading={
+                      props.options.assistantMessageDisclosure?.loading ? "" : undefined
+                    }
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
                     data-message-text={state().actionText || undefined}

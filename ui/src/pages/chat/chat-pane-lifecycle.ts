@@ -270,6 +270,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       !state ||
       !this.active ||
       !this.presented ||
+      this.element.hasAttribute("inert") ||
       event.defaultPrevented ||
       hasModalSurface(this.element.ownerDocument) ||
       this.handleArchiveSessionShortcut(event)
@@ -314,7 +315,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   };
 
   protected readonly handleUnclaimedEscape = (event: KeyboardEvent) => {
-    if (this.state && this.active && this.presented) {
+    if (this.state && this.active && this.presented && !this.element.hasAttribute("inert")) {
       const { stopRunFromEscape } = getChatComposerState(this.presentationId);
       stopChatRunFromEscape(this.element, event, stopRunFromEscape);
     }

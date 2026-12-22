@@ -660,4 +660,34 @@ describe("ChatComposerCapabilityHost", () => {
     props().onOpenToolAccess?.("github");
     await vi.waitFor(() => expect(props().toolsEffectiveResult).not.toBeNull());
   });
+
+  it("refetches effective tools for connectors view after same-client reconnect or settled run", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(toolsResult("initial"))
+      .mockResolvedValueOnce(toolsResult("reconnected"))
+      .mockResolvedValueOnce(toolsResult("after-run"));
+    const { state, props, open, load, result } = toolsHarness(request);
+    state.connectionEpoch = 1;
+
+    open();
+    await result("initial");
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // Same-client reconnect must invalidate cached tools even for non-forced connectors view loads.
+    state.connectionEpoch = 2;
+    expect(props().toolsEffectiveResult).toBeNull();
+    load();
+    await result("reconnected");
+    expect(request).toHaveBeenCalledTimes(2);
+
+    // Settled run must invalidate cached tools for subsequent connectors view loads.
+    state.chatRunId = "run-1";
+    props();
+    state.chatRunId = null;
+    props();
+    load();
+    await result("after-run");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
 });

@@ -369,8 +369,11 @@ export function sessionPullRequestsForGateway(
           }),
         };
       }
+      const unchanged = current !== undefined && JSON.stringify(current) === JSON.stringify(next);
       snapshots.set(sessionKey, next);
-      updated = true;
+      if (!unchanged) {
+        updated = true;
+      }
       settle(sessionKey, next);
     }
     if (updated) {

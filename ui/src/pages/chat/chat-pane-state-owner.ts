@@ -71,6 +71,7 @@ import type {
   ChatTypingOverflow,
 } from "./chat-typing-presence.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
+import { hasPendingFileLinkInViewport } from "./components/chat-file-link-availability.ts";
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
 import type { ChatSessionSharingState } from "./components/chat-session-sharing-shared.tsx";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
@@ -94,6 +95,17 @@ export type ChatPaneInputChanges = {
 
 export abstract class ChatPaneStateOwner {
   protected readonly mobileScrollFades = createMobileSheetScrollFades();
+  private threadScrollPort: HTMLElement | null = null;
+  protected readonly registerThreadScrollPort = (port: HTMLElement) => {
+    this.threadScrollPort = port;
+    const stopFade = this.mobileScrollFades.register(port);
+    return () => {
+      if (this.threadScrollPort === port) {
+        this.threadScrollPort = null;
+      }
+      stopFade();
+    };
+  };
   readonly presentation = {
     active: false,
     presented: true,
@@ -320,6 +332,89 @@ export abstract class ChatPaneStateOwner {
   }
   private readonly reconnectRun = () =>
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
+  get transcriptPositionSettled(): boolean {
+    return this.transcript.isScrollSettled;
+  }
+  private get isEmptyTranscript(): boolean {
+    return (
+      !this.transcript.contentElement &&
+      !this.transcript.hasMessageRows &&
+      (this.state?.chatMessages.length ?? 0) === 0 &&
+      !this.state?.chatStream &&
+      !this.state?.chatLoading &&
+      !this.history.catalogLoading
+    );
+  }
+  get hasChatThread(): boolean {
+    return (this.routeFace ?? "chat") === "chat" && Boolean(this.threadScrollPort?.isConnected);
+  }
+  get switchFrameSettled(): boolean {
+    if (!this.transcriptReady || this.transcriptLoading || (this.routeFace ?? "chat") !== "chat") {
+      return false;
+    }
+    const thread = this.threadScrollPort;
+    if (!thread || !thread.isConnected || thread.hasAttribute("data-restoring")) {
+      return false;
+    }
+    if (this.isEmptyTranscript) {
+      return true;
+    }
+    if (!this.transcriptPositionSettled || !this.transcript.hasActiveVirtualRow) {
+      return false;
+    }
+    if (
+      thread.clientHeight > 0 &&
+      thread.scrollHeight <= thread.clientHeight &&
+      (this.history.loadingOlder || this.history.catalogLoading || this.state?.chatLoading)
+    ) {
+      return false;
+    }
+    const viewport = thread.getBoundingClientRect();
+    if (viewport.height > 0) {
+      const elements = this.transcript.messageElements;
+      if (elements) {
+        for (const element of elements.elements.values()) {
+          if (element.isConnected && element.hasAttribute("data-full-message-loading")) {
+            const box = element.getBoundingClientRect();
+            if (box.bottom > viewport.top && box.top < viewport.bottom) {
+              return false;
+            }
+          }
+        }
+        for (const image of elements.images) {
+          if (!image.isConnected) {
+            continue;
+          }
+          const src = image.getAttribute("src")?.trim() ?? "";
+          if (src && !image.complete) {
+            const box = image.getBoundingClientRect();
+            if (box.bottom > viewport.top && box.top < viewport.bottom) {
+              return false;
+            }
+          }
+        }
+      }
+      if (hasPendingFileLinkInViewport(this.state?.sessionWorkspaceState, viewport)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  readSwitchFrameGeometry(): string | null {
+    const thread = this.threadScrollPort;
+    if (!thread || !thread.isConnected || thread.clientHeight <= 0 || this.isEmptyTranscript) {
+      return null;
+    }
+    return `${Math.round(thread.scrollTop)}:${Math.round(thread.scrollHeight)}`;
+  }
+  cancelSwitchRevealAnimations(): void {
+    const inner = this.transcript.contentElement;
+    if (inner && typeof inner.getAnimations === "function") {
+      for (const animation of inner.getAnimations()) {
+        animation.cancel();
+      }
+    }
+  }
   protected readonly synchronizeForegroundTranscript = () => {
     const state = this.state;
     if (state) {

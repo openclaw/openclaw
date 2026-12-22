@@ -213,11 +213,21 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
       sessionKey: state.sessionKey,
     });
+    const cachedState =
+      snapshot?.sessionId === state.currentSessionId ? snapshot?.sessionState : undefined;
+    const cachedReasoning =
+      cachedState?.reasoningLevel !== undefined || cachedState?.reasoningDefault !== undefined
+        ? {
+            reasoningLevel: cachedState.reasoningLevel,
+            reasoningDefault: cachedState.reasoningDefault,
+          }
+        : undefined;
     return {
       selectedSession: session,
       skillCommands,
       transcriptMetadata:
         snapshot?.sessionId === state.currentSessionId ? snapshot?.transcriptMetadata : undefined,
+      cachedReasoning,
     };
   }
 
