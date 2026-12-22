@@ -124,3 +124,11 @@ it.each([
   await createExec().execute("exec-other", { command: command() });
   await expectUsage(0);
 });
+
+it("does not count a skipped read when a later command succeeds", async () => {
+  const result = await createExec().execute("exec-skipped", {
+    command: `false && cat ${skillFile}; true`,
+  });
+  expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+  await expectUsage(0);
+});

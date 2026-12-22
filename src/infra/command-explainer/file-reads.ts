@@ -243,6 +243,18 @@ function collectReads(
   }
 }
 
+function hasMaskedAndChain(explanation: CommandExplanation): boolean {
+  let sawAnd = false;
+  for (const { kind } of explanation.operators ?? []) {
+    if (kind === "and") {
+      sawAnd = true;
+    } else if (sawAnd && (kind === "sequence" || kind === "newline-sequence")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function findShellCommandFileReads(
   command: string,
   syntax: ShellSyntax = "posix",
@@ -262,6 +274,7 @@ export async function findShellCommandFileReads(
   if (
     !explanation.ok ||
     !hasOnlyHarmlessRisks(explanation) ||
+    hasMaskedAndChain(explanation) ||
     explanation.shapes.some((shape) => CONDITIONAL_SHAPES.has(shape))
   ) {
     return [];
