@@ -48,7 +48,7 @@ function configuredInput(params: ConfiguredModelRef) {
 export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): boolean {
   const configured = configuredInput(params);
   return (
-    (params.api ?? configured.api) === "openai-completions" &&
+    transportMedia(params.api ?? configured.api)?.video === "configured" &&
     (configured.modalities?.includes("video") ?? false)
   );
 }
