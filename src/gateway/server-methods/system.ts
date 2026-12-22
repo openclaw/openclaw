@@ -35,6 +35,7 @@ import { setLegacyHeartbeatsEnabled } from "../../infra/heartbeat-compat.js";
 import { getLastHeartbeatEvent } from "../../infra/heartbeat-events.js";
 import { readHostFreeMemoryBytes } from "../../infra/host-memory.js";
 import { getMachineDisplayName } from "../../infra/machine-name.js";
+import { tryReadDiskAvailableWithPurgeable } from "../../infra/macos-purgeable-disk.js";
 import { resolveRuntimeOsLabel } from "../../infra/os-summary.js";
 import { readSystemDisks } from "../../infra/system-disks.js";
 import {
@@ -70,7 +71,12 @@ import { assertValidParams, defineValidatedGatewayMethod } from "./validation.js
 
 let advertisedLanHostPromise: Promise<string | null> | null = null;
 let stateDiskSnapshot:
-  | { stateDir: string; expiresAt: number; disk: ReturnType<typeof tryReadDiskSpace> }
+  | {
+      stateDir: string;
+      expiresAt: number;
+      disk: ReturnType<typeof tryReadDiskSpace>;
+      availableWithPurgeable: Promise<number | undefined>;
+    }
   | undefined;
 const cpuInfoSnapshot = (() => {
   const cpus = os.cpus();
@@ -95,18 +101,27 @@ async function collectSystemInfo(
     stateDiskSnapshot.stateDir !== stateDir ||
     monotonicNow() >= stateDiskSnapshot.expiresAt
   ) {
+    const stateDisk = tryReadDiskSpace(stateDir);
     stateDiskSnapshot = {
       stateDir,
-      disk: tryReadDiskSpace(stateDir),
+      disk: stateDisk,
+      availableWithPurgeable:
+        stateDisk?.totalBytes == null
+          ? Promise.resolve(undefined)
+          : tryReadDiskAvailableWithPurgeable(stateDir, {
+              availableBytes: stateDisk.availableBytes,
+              totalBytes: stateDisk.totalBytes,
+            }),
       expiresAt: monotonicNow() + 30_000,
     };
   }
-  const { disk } = stateDiskSnapshot;
+  const { disk, availableWithPurgeable } = stateDiskSnapshot;
   const config = context.getRuntimeConfig();
   const port = resolveGatewayPort(config);
-  const [lanAddress, disks] = await Promise.all([
+  const [lanAddress, disks, diskAvailableWithPurgeableBytes] = await Promise.all([
     resolveCachedAdvertisedLanHost(),
     includePaths ? readSystemDisks() : undefined,
+    availableWithPurgeable,
   ]);
   const soleAgentId = tryResolveLegacyCompatibilityAgentId(config);
   const defaultAgentUtilityModel: SystemInfoResult["defaultAgentUtilityModel"] =
@@ -197,6 +212,9 @@ async function collectSystemInfo(
       ? {
           diskTotalBytes: disk.totalBytes,
           diskAvailableBytes: disk.availableBytes,
+          ...(diskAvailableWithPurgeableBytes !== undefined
+            ? { diskAvailableWithPurgeableBytes }
+            : {}),
           ...(includePaths ? { diskPath: stateDir } : {}),
         }
       : {}),

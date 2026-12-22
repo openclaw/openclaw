@@ -114,6 +114,9 @@ process.stdout.write(JSON.stringify(gatewaySubsystems));`,
       expect(features.capabilities?.includes(GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS)).toBe(
         nodes,
       );
+      expect(
+        features.capabilities?.includes(GATEWAY_SERVER_CAPS.NODE_HOST_STATS_PURGEABLE_DISK),
+      ).toBe(nodes);
       expect(features.capabilities?.includes(GATEWAY_SERVER_CAPS.NODE_WORKER_PORTAL_STREAM)).toBe(
         nodes && portals,
       );

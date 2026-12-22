@@ -17,6 +17,7 @@ export function persistedNodeHostStats(stats: NodeHostStats): NodeHostStats {
     uptimeMs: _uptimeMs,
     networkRxBytes: _networkRxBytes,
     networkTxBytes: _networkTxBytes,
+    diskAvailableWithPurgeableBytes: _diskAvailableWithPurgeableBytes,
     ...persisted
   } = stats;
   return persisted;

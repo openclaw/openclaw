@@ -420,6 +420,7 @@ function InventoryEntry(props: {
         </Show>
         <HostStats
           stats={props.entry.node?.hostStats}
+          platform={props.entry.node?.platform}
           lastKnownAtMs={!rowConnected() ? props.entry.node?.hostStats?.updatedAtMs : undefined}
         />
         <Show when={capacity()}>
@@ -564,7 +565,10 @@ function GatewayEntry(props: { entry: PresenceEntry; devices: DevicesProps }) {
         desktopEnvironment={deviceDesktopEnvironment(props.devices, "gateway")}
       />
       <dl class="device-entry__facts">
-        <HostStats stats={props.devices.gatewaySystemInfo} />
+        <HostStats
+          stats={props.devices.gatewaySystemInfo}
+          platform={props.devices.gatewaySystemInfo?.platform}
+        />
         <VersionFacts modelIdentifier={props.entry.modelIdentifier} version={props.entry.version} />
         <Show when={props.entry.lastInputSeconds != null}>
           <DeviceFact label={t("devices.inventory.lastInputLabel")}>

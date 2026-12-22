@@ -44,6 +44,7 @@ function Meter(props: {
   used?: number;
   total?: number;
   value: string;
+  title?: string;
   tone: string;
 }) {
   const fraction = () =>
@@ -51,7 +52,7 @@ function Meter(props: {
       ? Math.min(1, Math.max(0, props.used / props.total))
       : 0;
   return (
-    <div class="systems-meter">
+    <div class="systems-meter" title={props.title}>
       <span class="systems-meter__label">{props.label}</span>
       <span class="systems-meter__track" aria-hidden="true">
         <span
@@ -355,6 +356,14 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
             }
             total={stats()?.diskTotalBytes}
             value={t("systems.free", { value: formatBytes(stats()?.diskAvailableBytes) })}
+            title={
+              stats()?.diskAvailableWithPurgeableBytes === undefined
+                ? undefined
+                : t("systems.diskPurgeableTitle", {
+                    value: formatBytes(stats()?.diskAvailableBytes),
+                    withPurgeable: formatBytes(stats()?.diskAvailableWithPurgeableBytes),
+                  })
+            }
           />
         </div>
       </Show>

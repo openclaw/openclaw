@@ -273,6 +273,26 @@ it("sends machine details in the first sample to a Gateway that accepts them", a
   ]);
 });
 
+it.each([
+  [[GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS], false],
+  [
+    [
+      GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS,
+      GATEWAY_SERVER_CAPS.NODE_HOST_STATS_PURGEABLE_DISK,
+    ],
+    true,
+  ],
+])(
+  "asks for purgeable disk space only for a Gateway that accepts it (%j)",
+  async (capabilities, purgeableDisk) => {
+    const sample = vi.spyOn(hostStats, "sampleNodeHostStatsDetails").mockResolvedValue(stats);
+    const { connection } = startConnectionFixture();
+    connection.connect({ ...gateway, capabilities });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sample).toHaveBeenCalledWith(undefined, { purgeableDisk });
+  },
+);
+
 it("logs failures once per connection, redacts secrets, and waits for the next cadence", async () => {
   const { connection, request, publications, writeStderrLine } = startConnectionFixture();
   request.mockImplementation(async (method) => {

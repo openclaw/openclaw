@@ -116,6 +116,17 @@
   height: 4px;
 }
 
+.device-resource--disk .device-meter {
+  grid-template-columns: minmax(max-content, 9rem) minmax(0, 10rem) auto;
+  justify-content: start;
+  row-gap: 0;
+}
+
+.device-resource__purgeable {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .device-resource__note {
   display: block;
   color: var(--muted);
@@ -312,8 +323,14 @@ textarea.device-allowlist__input.settings-input {
     justify-content: flex-start;
   }
 
-  .device-meter {
+  .device-meter,
+  .device-resource--disk .device-meter {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    justify-content: normal;
+  }
+
+  .device-resource__purgeable {
+    grid-column: 1 / -1;
   }
 
   .device-policy__fields,

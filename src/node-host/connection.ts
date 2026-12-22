@@ -134,7 +134,11 @@ export function startNodeHostConnection({
       try {
         // Sample first so the single ownership check below also covers the detail read's await.
         const stats = gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS)
-          ? await sampleNodeHostStatsDetails()
+          ? await sampleNodeHostStatsDetails(undefined, {
+              purgeableDisk: gatewayCapabilities.has(
+                GATEWAY_SERVER_CAPS.NODE_HOST_STATS_PURGEABLE_DISK,
+              ),
+            })
           : sampleNodeHostStats();
         if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
           return;
