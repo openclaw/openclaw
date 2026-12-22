@@ -47,6 +47,52 @@ describe("sessions-list-tool", () => {
     mocks.getSessionStateVersions.mockReturnValue({});
   });
 
+  it.each([false, true])(
+    "enriches a retained row over RPC without mixing session identities (changed: %s)",
+    async (changed) => {
+      const key = "agent:retired:main";
+      const row = { ...sessionRow(key, "main", "retired"), sessionId: "original" };
+      mocks.gatewayCall
+        .mockResolvedValueOnce({ sessions: [row] })
+        .mockResolvedValueOnce({ session: { ...row, lastMessagePreview: "Original" } })
+        .mockResolvedValueOnce({
+          sessionId: changed ? "replacement" : row.sessionId,
+          messages: [{ role: "assistant", content: changed ? "Wrong session" : "Original" }],
+        });
+
+      const result = await list(
+        { includeLastMessage: true, messageLimit: 1 },
+        {
+          agentSessionKey: "agent:main:work",
+          config: {
+            ...VALID_CONFIG,
+            session: { mainKey: "work" },
+            tools: {
+              sessions: { visibility: "all" },
+              agentToAgent: { enabled: true, allow: ["*"] },
+            },
+          },
+        },
+      );
+
+      expect(mocks.gatewayCall).toHaveBeenNthCalledWith(2, {
+        method: "sessions.describe",
+        params: { key, includeDerivedTitles: false, includeLastMessage: true },
+      });
+      expect(mocks.gatewayCall).toHaveBeenNthCalledWith(3, {
+        method: "chat.history",
+        params: { sessionKey: key, limit: 1 },
+      });
+      if (changed) {
+        expect(result.sessions).toEqual([]);
+      } else {
+        expect(result.sessions).toMatchObject([
+          { lastMessagePreview: "Original", messages: [{ content: "Original" }] },
+        ]);
+      }
+    },
+  );
+
   it("filters Gateway-projected agent sessions by their authoritative classification", async () => {
     const cases = [
       ["agent:main:main", "direct", "main", "main"],

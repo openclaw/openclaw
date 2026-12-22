@@ -591,6 +591,11 @@ export function createSessionsListTool(opts?: {
         rows.push(row);
       }
 
+      const configuredAgents = new Set(listAgentIds(cfg));
+      const previewSelector = (row: SessionListRow, key: string) =>
+        !configuredAgents.has(row.agentId) && parseAgentSessionKey(key)?.agentId === row.agentId
+          ? {}
+          : { agentId: row.agentId };
       const unavailableRows = new Set<SessionListRow>();
       await pMap(
         titleTargets,
@@ -618,7 +623,7 @@ export function createSessionsListTool(opts?: {
                   ...(signal ? { signal } : {}),
                   params: {
                     key: target.sessionKey,
-                    agentId: target.row.agentId,
+                    ...previewSelector(target.row, target.sessionKey),
                     includeDerivedTitles,
                     includeLastMessage,
                   },
@@ -644,24 +649,22 @@ export function createSessionsListTool(opts?: {
       );
 
       if (messageLimit > 0 && historyTargets.length > 0) {
-        const configuredAgents = new Set(listAgentIds(cfg));
         await pMap(
           historyTargets.filter((target) => !unavailableRows.has(target.row)),
           async (target) => {
-            const history = await gatewayCall<{ messages: Array<unknown> }>({
+            const history = await gatewayCall<{ sessionId?: string; messages: Array<unknown> }>({
               method: "chat.history",
               ...(signal ? { signal } : {}),
               params: {
                 sessionKey: target.resolvedKey,
-                // Qualified historical keys retain their owner even after agent removal.
-                // An explicit agent selector instead requires a currently configured agent.
-                ...(configuredAgents.has(target.row.agentId) ||
-                parseAgentSessionKey(target.resolvedKey)?.agentId !== target.row.agentId
-                  ? { agentId: target.row.agentId }
-                  : {}),
+                ...previewSelector(target.row, target.resolvedKey),
                 limit: messageLimit,
               },
             });
+            if (target.row.sessionId && history.sessionId !== target.row.sessionId) {
+              unavailableRows.add(target.row);
+              return;
+            }
             const rawMessages = Array.isArray(history?.messages) ? history.messages : [];
             const filtered = stripToolMessages(rawMessages);
             target.row.messages =
