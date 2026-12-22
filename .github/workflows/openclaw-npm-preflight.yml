@@ -251,7 +251,15 @@ jobs:
               # Keep preflight and policy in one invocation: policy reuses completed guards.
               guards) pnpm check --include-test-types --include-architecture --stage preflight --stage policy ;;
               types) pnpm check --include-test-types --include-architecture --stage typecheck ;;
-              lint-core) node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
+              lint-core)
+                # One complete stripe isolates large targets without dropping any core files.
+                split=()
+                if grep -q -- '--split-core' scripts/run-oxlint-shards.mts &&
+                  grep -q -- '--core-stripe=' scripts/run-oxlint-shards.mts; then
+                  split=(--split-core --core-stripe=1/1)
+                fi
+                GOMAXPROCS=4 GOMEMLIMIT=8GiB node --import tsx scripts/run-oxlint-shards.mts --only=core "${split[@]}" --threads=2
+                ;;
               lint-extensions) node --import tsx scripts/run-oxlint-shards.mts --only=extensions ;;
               lintformat)
                 # The canonical lint wrapper also owns controller, i18n, and style checks.
