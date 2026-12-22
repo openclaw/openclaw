@@ -540,7 +540,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       if (shouldExit) {
         void finish(1).finally(() => requestExitAfterOneShotOutput(undefined, 1));
       } else if (updating) {
-        void startAutoUpdate().catch((error: unknown) => {
+        void updateRefusedNode().catch((error: unknown) => {
           writeStderrLine(`node host update check failed: ${String(error)}`);
         });
       }
@@ -570,11 +570,28 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     );
   }
 
+  async function updateRefusedNode(): Promise<void> {
+    // An OpenClaw ID target is saved before the first connection, and joining again is refused.
+    // Other targets may still need the pairing code in their original command.
+    if (tunnel) {
+      await saveRestartArguments();
+    }
+    await startAutoUpdate();
+  }
+
   async function announceLauncherReady(url: string, tlsFingerprint?: string) {
     if (!canAutoUpdate()) {
       return;
     }
-    const endpoint = tunnel ? undefined : new URL(url);
+    await saveRestartArguments(tunnel ? undefined : new URL(url), tlsFingerprint);
+    if (autoUpdateAbort.signal.aborted) {
+      return;
+    }
+    await notifyNodeHostLauncherReady(VERSION);
+    await startAutoUpdate();
+  }
+
+  async function saveRestartArguments(endpoint?: URL, tlsFingerprint?: string): Promise<void> {
     const args = [
       "node",
       "run",
@@ -615,11 +632,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       args.push("--parent-stdin");
     }
     await setNodeHostLauncherRestartArguments(args);
-    if (autoUpdateAbort.signal.aborted) {
-      return;
-    }
-    await notifyNodeHostLauncherReady(VERSION);
-    await startAutoUpdate();
   }
 
   async function startAutoUpdate(): Promise<void> {

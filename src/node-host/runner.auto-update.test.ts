@@ -1,9 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { fingerprint } from "../../packages/openclaw-id-protocol/src/index.js";
+import { buildWorld } from "../../packages/openclaw-id-protocol/src/testing/world.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { VERSION } from "../version.js";
 import type { PreparedNodeRuntimeUpdate } from "./auto-update-install.js";
 import "./auto-update.js";
+import * as nodeTunnel from "./openclaw-id-transport.js";
 import {
   expectCalls,
   mocks,
@@ -235,6 +238,52 @@ describe("node runner auto-update handoff", () => {
       );
       expect(updateMocks.send.mock.calls.map(([message]) => message)).not.toContainEqual(
         expect.objectContaining({ type: "openclaw.node.ready" }),
+      );
+    });
+  });
+
+  it("resumes a joined OpenClaw ID node instead of joining again after a refused protocol", async () => {
+    const world = await buildWorld();
+    const tunnel = vi.spyOn(nodeTunnel, "startNodeTunnelTransport").mockResolvedValue({
+      url: "ws://127.0.0.1:12345/fixture",
+      peerKey: "iroh:fixture",
+      formatDiagnostic: (message: string) => message,
+      close: async () => {},
+    });
+    onTestFinished(() => tunnel.mockRestore());
+    const gatewayTarget = {
+      kind: "openclaw-id" as const,
+      openclawId: {
+        hostname: world.binding.body.hostname,
+        relayUrl: "https://relay.example/",
+        discoveryUrl: "https://discovery.example",
+        pin: {
+          claw_id: world.binding.body.claw_id,
+          root_fp: await fingerprint(world.rootPub),
+          binding_seq: 1,
+        },
+        evidence: { root_pub: world.rootPub, binding: world.binding },
+      },
+    };
+    await withRunningNodeHost({ gatewayTarget }, async () => {
+      mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
+        code: 1002,
+        reason: "protocol mismatch",
+        detailCode: "PROTOCOL_MISMATCH",
+      });
+      await vi.waitFor(() =>
+        expect(updateMocks.send).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "openclaw.node.restart" }),
+          expect.any(Function),
+        ),
+      );
+      const messages = updateMocks.send.mock.calls.map(([message]) => message);
+      expect(messages[0]).toEqual({
+        type: "openclaw.node.restart-args",
+        argv: expect.arrayContaining(["node", "run", "--node-id"]),
+      });
+      expect(messages[0]).not.toEqual(
+        expect.objectContaining({ argv: expect.arrayContaining(["--host"]) }),
       );
     });
   });
