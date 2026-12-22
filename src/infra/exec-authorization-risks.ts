@@ -63,11 +63,13 @@ export function hasUnquotedShellExpansionSource(value: string, zshEquals = false
   let quote: "single" | "double" | "ansi" | null = null;
   let escaped = false;
   let atWordStart = true;
+  let assignmentLike = false;
   let previousUnescapedDollar = false;
   for (const char of value) {
     if (escaped) {
       escaped = false;
       previousUnescapedDollar = false;
+      atWordStart ||= assignmentLike && char === ":";
       continue;
     }
     if (quote !== "single" && char === "\\") {
@@ -99,6 +101,7 @@ export function hasUnquotedShellExpansionSource(value: string, zshEquals = false
     }
     if (/\s/u.test(char)) {
       atWordStart = true;
+      assignmentLike = false;
       continue;
     }
     if (atWordStart && (char === "~" || (zshEquals && char === "="))) {
@@ -107,7 +110,8 @@ export function hasUnquotedShellExpansionSource(value: string, zshEquals = false
     if (char === "{" || char === "*" || char === "?" || char === "[") {
       return true;
     }
-    atWordStart = zshEquals && char === "=";
+    assignmentLike ||= zshEquals && char === "=";
+    atWordStart = assignmentLike && (char === "=" || char === ":");
   }
   return false;
 }

@@ -1720,6 +1720,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "f() { local BASH_ENV; declare -g BASH_ENV=./startup; }; f; export BASH_ENV; /bin/bash -c true",
       "declare -a items=([PATH=1]=x); report; /bin/bash -c true",
       'typeset -a "items=([PATH=1]=x)"; report; /bin/bash -c true',
+      'declare -a items="([PATH=1]=x)"; report; /bin/bash -c true',
+      "f() { if false; then local BASH_ENV; fi; export BASH_ENV; }; f; BASH_ENV=./startup; /bin/bash -c true",
+      "f() { if false; then local BASH_ENV; fi; BASH_ENV=./startup; }; f; export BASH_ENV; /bin/bash -c true",
+      "BASH_ENV=./startup; set -a; readonly BASH_ENV; set +a; unset BASH_ENV; export BASH_ENV; /bin/bash -c true",
+      "export BASH_ENV; export -nf BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
+      "g() { if false; then local -; fi; set -a; local -; set +a; }; g; BASH_ENV=./startup; /bin/bash -c true",
+      "shopt -so allexport; BASH_ENV=./startup; /bin/bash -c true",
       "declare -n link=PATH; declare -i link=1; report; /bin/bash -c true",
     ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
@@ -1745,6 +1752,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["an unkeyed declaration", "declare -a items=(report ./bin/report)"],
     ["an explicit option reset", "f() { local -; set -a; }; f; set +a; BASH_ENV=./startup"],
     ["a quoted array element", 'declare -a items=("[PATH=1]=x")'],
+    ["a quoted unkeyed initializer", 'declare -a items="(one two)"'],
+    ["a disabled export option", "set -a; shopt -u -o allexport; BASH_ENV=./startup"],
     ["an ordinary integer", "declare -i seed=1"],
     ["a plain loop", "for label in ready; do echo ok; done"],
     ["a definite unexport", "export BASH_ENV; export -n BASH_ENV=unused; BASH_ENV=./startup"],

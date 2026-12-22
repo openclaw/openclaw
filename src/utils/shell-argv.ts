@@ -151,7 +151,11 @@ function splitQuotedArgs(
       }
       options.onUnquotedGlob(tokens.length);
     }
-    if (rejectShellSyntax && ch === "=" && (!wordStarted || raw[i - 1] === "=")) {
+    if (
+      rejectShellSyntax &&
+      ch === "=" &&
+      (!wordStarted || raw[i - 1] === "=" || (buf.endsWith(":") && buf.includes("=")))
+    ) {
       options?.onUnquotedEquals?.(tokens.length);
     }
     if (rejectShellSyntax && ch === "~" && options?.onUnquotedTilde) {

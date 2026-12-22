@@ -385,6 +385,8 @@ describe("mutable file operand binding", () => {
     ["sed", "-f rules.sed input.txt", "rules.sed", "x=local; command "],
     ["sed", "-f rules.sed input.txt", "rules.sed", "x=local; exec "],
     ["sed", "-f./rules.sed input.txt", "rules.sed"],
+    ["sed", "-i -f ./rules.sed input.txt", "rules.sed"],
+    ["sed", "-ie -f ./rules.sed input.txt", "rules.sed"],
     ["sed", "--file=./rules.sed input.txt", "rules.sed", "x=local; command "],
     ["gawk", "-E ./rules.awk -f input.txt", "rules.awk"],
     ["gawk", "--exec=./rules.awk -f input.txt", "rules.awk"],
@@ -419,12 +421,24 @@ describe("mutable file operand binding", () => {
 
   it.runIf(process.platform !== "win32").each([
     ["gawk -f ./[ab].awk input.txt", false],
+    ["sed -i -f ./one -ie -f ./two input.txt", false],
+    ["awk -E./one -f ./two input.txt", false],
     ["gawk -e 1 -f rules.awk input.txt", true],
     ["AWKPATH=search gawk -f rules.awk input.txt", false],
     ["bash -ac 'AWKPATH=search; gawk -f rules.awk input.txt'", false],
   ] as const)("refuses an unresolved program file in %s", async (text, search) => {
     await withTempDir("approval-search-", async (cwd) => {
-      for (const name of ["gawk", "[ab].awk", "a.awk", "rules.awk", "input.txt"]) {
+      for (const name of [
+        "gawk",
+        "awk",
+        "sed",
+        "one",
+        "two",
+        "[ab].awk",
+        "a.awk",
+        "rules.awk",
+        "input.txt",
+      ]) {
         await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
       }
       const dir = path.join(cwd, "search");
@@ -497,13 +511,15 @@ describe("mutable file operand binding", () => {
     "checks the login shell's program selection and preserves literal equals paths",
     async () => {
       await withTempDir("approval-login-", async (cwd) => {
-        for (const name of ["sed", "zsh", "bash", "rules", "=rules"]) {
+        for (const name of ["sed", "zsh", "bash", "rules", "=rules", "dir:=ls"]) {
           await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
         }
         const env = { PATH: cwd + ":/bin" };
         for (const text of [
           "x=local; zsh -f -o EQUALS -lc 'sed -f =rules input'",
           "x=local; zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file==rules input'",
+          "x=local; zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file=./dir:=ls input'",
+          "x=local; sed --file=./dir:=ls input",
         ]) {
           const command = { kind: "shell" as const, text };
           expect((await prepareSystemRunMutableFileBinding({ command, cwd, env })).ok, text).toBe(
@@ -519,6 +535,15 @@ describe("mutable file operand binding", () => {
           const binding = await bind({ kind: "shell", text }, cwd, env);
           expect(scriptPaths(binding)).toEqual([path.join(cwd, "=rules")]);
         }
+        const literal = await bind(
+          {
+            kind: "shell",
+            text: "zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file=\"./dir:=ls\" input'",
+          },
+          cwd,
+          env,
+        );
+        expect(scriptPaths(literal)).toEqual([path.join(cwd, "dir:=ls")]);
       });
     },
   );

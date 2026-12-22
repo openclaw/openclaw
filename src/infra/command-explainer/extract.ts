@@ -65,12 +65,18 @@ type CommandArgv = {
   dynamicArguments: CommandArgument[];
 };
 
-type VariableAttribute = "exported" | "local" | "written" | "readonly" | "integer" | "reference";
+type VariableAttribute = {
+  exported?: boolean;
+  written?: boolean;
+  readOnly?: boolean;
+  type?: "integer" | "reference";
+};
 type ShellVariables = Map<string, VariableAttribute | undefined>;
 type ShellOptions = ReturnType<typeof resolvePosixShellOptions>;
 type FunctionLocals = {
   variables: ShellVariables;
-  options?: ShellOptions;
+  conditional?: Set<string>;
+  options?: ShellOptions & { conditional: boolean };
 };
 type ShellAttributes = ShellOptions & {
   variables: ShellVariables;
@@ -350,19 +356,11 @@ const ZSH_SPECIAL_TARGETS = new Set([
   "UID",
 ]);
 
-function assignmentIsExported(
-  name: string,
-  state: WalkState,
-  shell: ShellAttributes,
-  variables = shell.variables,
-) {
-  const attribute = variables.get(name);
-  if (attribute || shell.autoExport) {
-    return shell.autoExport || attribute === "exported";
-  }
+function inheritedExport(name: string, state: WalkState) {
   return (
     state.env?.[name] !== undefined ||
-    (state.unknownInheritedEnv && (!state.env || !isDangerousHostInheritedEnvVarName(name)))
+    (state.unknownInheritedEnv === true &&
+      (!state.env || !isDangerousHostInheritedEnvVarName(name)))
   );
 }
 
@@ -387,6 +385,9 @@ function recordDeclaration(
     if (!/^[+-][a-zA-Z]+$/u.test(option)) {
       break;
     }
+    if (option.includes("f") || option.includes("F")) {
+      return;
+    }
     if (declaration) {
       if (option.startsWith("-")) {
         global ||= option.includes("g");
@@ -406,7 +407,13 @@ function recordDeclaration(
   }
   for (const token of argv.slice(start)) {
     if (token === "-" && argv[index] === "local" && locals) {
-      locals.options ??= { autoExport: shell.autoExport, errexit: shell.errexit };
+      if (!locals.options || locals.options.conditional) {
+        locals.options = {
+          autoExport: shell.autoExport || Boolean(locals.options?.autoExport),
+          errexit: shell.errexit || Boolean(locals.options?.errexit),
+          conditional,
+        };
+      }
       continue;
     }
     const name = token.split(/\+?=/u, 1)[0];
@@ -420,11 +427,11 @@ function recordDeclaration(
     const variables = (global && shell.shadowed.get(name)) || shell.variables;
     const previous = variables.get(name);
     const effect = assignmentEffect(name, owner);
-    const type = previous === "reference" ? previous : (attribute ?? previous);
-    const typed = type === "integer" || type === "reference";
-    if (!effect && !typed) {
+    const type = previous?.type === "reference" ? previous.type : (attribute ?? previous?.type);
+    if (!effect && !type) {
       continue;
     }
+    const wasExported = previous?.exported ?? inheritedExport(name, state);
     if (
       declaration &&
       argv[index] !== "readonly" &&
@@ -432,37 +439,36 @@ function recordDeclaration(
       locals &&
       !locals.variables.has(name)
     ) {
-      locals.variables.set(name, previous);
+      locals.variables.set(name, conditional && !previous ? { exported: wasExported } : previous);
+      if (conditional) {
+        (locals.conditional ??= new Set()).add(name);
+      }
       if (!shell.shadowed.has(name)) {
         shell.shadowed.set(name, locals.variables);
       }
     }
     const written = token.includes("=");
-    if (typed) {
+    if (type) {
       const evaluates =
         type === "integer"
           ? !/^[+-]?[0-9]+$/u.test(token.slice(token.indexOf("=") + 1))
-          : previous === "reference";
+          : previous?.type === "reference";
       if (wrapper && (effect || (written && evaluates) || (type === "reference" && enabled))) {
         wrapper.assignment = "opaque";
       }
-      variables.set(name, type);
+      variables.set(name, { ...previous, type });
       continue;
     }
-    const wasExported = assignmentIsExported(name, state, shell, variables);
-    const exported = enabled ?? wasExported;
-    const hasValue = previous === "written" || previous === "readonly";
+    const exported = enabled ?? (wasExported || (written && shell.autoExport));
     const special = effect !== "external" && effect !== "search" && name !== "ZDOTDIR";
-    if (wrapper && ((written && (special || exported)) || (enabled && hasValue))) {
+    if (wrapper && ((written && (special || exported)) || (enabled && previous?.written))) {
       wrapper.assignment = "opaque";
     }
-    if (exported || (conditional && wasExported)) {
-      variables.set(name, "exported");
-    } else if (written || hasValue) {
-      variables.set(name, readOnly || previous === "readonly" ? "readonly" : "written");
-    } else if (enabled === false && !conditional) {
-      variables.set(name, "local");
-    }
+    variables.set(name, {
+      exported: exported || (conditional && wasExported),
+      written: written || previous?.written,
+      readOnly: readOnly || previous?.readOnly,
+    });
   }
 }
 
@@ -501,6 +507,30 @@ function hasArrayKey(value: TreeSitterNode | null) {
     value?.type === "array" &&
     value.namedChildren.some((entry) => /^\s*\[[\s\S]*\]\+?=/u.test(entry.text))
   );
+}
+
+function shoptSetArguments(args: string[]) {
+  let index = 0;
+  let flags = "";
+  while (/^-[osu]+$/u.test(args[index] ?? "")) {
+    flags += args[index++];
+  }
+  if (!flags.includes("o") || flags.includes("s") === flags.includes("u")) {
+    return [];
+  }
+  const mode = flags.includes("s") ? "-o" : "+o";
+  return args
+    .slice(index)
+    .flatMap((name) => (name === "errexit" || name === "allexport" ? [mode, name] : []));
+}
+
+function declarationHasArrayKey({ node, value }: CommandArgument) {
+  const initializer = node.type === "variable_assignment" ? node.childForFieldName("value") : null;
+  if (initializer?.type === "array") {
+    return hasArrayKey(initializer);
+  }
+  const text = initializer ? shellWordValue(initializer).value : value.replace(/^\w+\+?=/u, "");
+  return text.startsWith("(") && /[(\s]\[/u.test(text) && /\]\+?=/u.test(text);
 }
 
 function recordStandaloneAssignment(
@@ -571,15 +601,15 @@ function recordStandaloneAssignment(
       if (prior) {
         Object.assign(context, prior);
       }
-      const type = attributes.variables.get(target);
+      const previous = attributes.variables.get(target);
+      const type = previous?.type;
       if (!effect && type !== "reference" && (type !== "integer" || numeric)) {
         return;
       }
-      const exported = assignmentIsExported(target, state, attributes);
+      const exported =
+        attributes.autoExport || (previous?.exported ?? inheritedExport(target, state));
       if (effect === "external" || effect === "search" || target === "ZDOTDIR") {
-        if (type !== "readonly") {
-          attributes.variables.set(target, exported ? "exported" : "written");
-        }
+        attributes.variables.set(target, { ...previous, exported, written: true });
         if (!exported || effect === "search") {
           return;
         }
@@ -883,8 +913,8 @@ function visitNode(
         calls.push({
           conditional,
           update(shell, uncertain) {
-            if (!uncertain && shell.variables.get(name) !== "readonly") {
-              shell.variables.set(name, "local");
+            if (!uncertain && !shell.variables.get(name)?.readOnly) {
+              shell.variables.set(name, { exported: false });
             }
           },
         });
@@ -953,11 +983,7 @@ function visitNode(
         ) {
           const unknown =
             parsed.dynamicArguments.some((arg) => arg.node.type !== "variable_assignment") ||
-            parsed.arguments.some(({ node: argument, value }) =>
-              argument.type === "variable_assignment"
-                ? hasArrayKey(argument.childForFieldName("value"))
-                : /^\w+\+?=\(/u.test(value) && /[(\s]\[/u.test(value) && /\]\+?=/u.test(value),
-            );
+            parsed.arguments.some(declarationHasArrayKey);
           const wrapper = state.outerWrapper;
           calls.push({
             conditional,
@@ -968,8 +994,12 @@ function visitNode(
               recordDeclaration(step.argv, index, shell, uncertain, locals, state);
             },
           });
-        } else if (builtin === "set") {
-          const options = [state.shellArgv[0] ?? "", ...step.argv.slice(index + 1)];
+        } else if (builtin === "set" || builtin === "shopt") {
+          const args = step.argv.slice(index + 1);
+          const options = [
+            state.shellArgv[0] ?? "",
+            ...(builtin === "set" ? args : shoptSetArguments(args)),
+          ];
           calls.push({
             conditional,
             update(shell, uncertain) {
@@ -1128,7 +1158,16 @@ function applyShellActions(
           if (frame.scope.shadowed.get(name) === variables) {
             frame.scope.shadowed.delete(name);
           }
-          if (previous) {
+          const current = frame.scope.variables.get(name);
+          if (current && frame.locals.conditional?.has(name)) {
+            frame.scope.variables.set(name, {
+              exported: current.exported || previous?.exported,
+              written: current.written || previous?.written,
+              readOnly: current.readOnly || previous?.readOnly,
+              type:
+                previous?.type === "reference" ? previous.type : (current.type ?? previous?.type),
+            });
+          } else if (previous) {
             frame.scope.variables.set(name, previous);
           } else {
             frame.scope.variables.delete(name);
@@ -1156,7 +1195,7 @@ function applyShellActions(
       action.update(scope, conditional, (frame.enclosing ?? frame).locals);
       inspected.clear();
     } else if ("step" in action) {
-      if (action.step && scope.variables.get("AWKPATH") === "exported") {
+      if (action.step && scope.variables.get("AWKPATH")?.exported) {
         action.step.changedAwkPath = true;
       }
       if (

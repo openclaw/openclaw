@@ -462,7 +462,7 @@ export function resolveProgramFile(
     } else {
       for (let offset = 1; offset < token.length; offset++) {
         flag = "-" + token[offset];
-        if (awk && /^-[dDLop]$/u.test(flag)) {
+        if (awk ? /^-[dDLop]$/u.test(flag) : flag === "-i") {
           break;
         }
         if (flag === "-e" || (awk && flag === "-E") || spec.exactValueFlags?.has(flag)) {
@@ -487,6 +487,9 @@ export function resolveProgramFile(
       return "ambiguous";
     }
     const last = awk && (flag === "-E" || flag === "--exec");
+    if (last && executable !== "gawk") {
+      return "ambiguous";
+    }
     if (!last && !spec.fileFlags?.has(flag)) {
       if (
         value === undefined &&
