@@ -9,6 +9,7 @@ import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js"
 import * as restartModule from "../infra/restart.js";
 import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import {
   resetGatewayWorkAdmission,
   runWithGatewayIndependentRootWorkAdmission,
@@ -349,12 +350,13 @@ describe("gateway restart readiness preflight", () => {
     },
   );
 
-  it("prepares recovery config outside a plugin invocation scope", async () => {
+  it("prepares recovery config outside retiring plugin runtime scopes", async () => {
     const instance = new PluginInstance("firecrawl");
     const coordinator = createCoordinator();
     const { requestRecoveryRestart } = coordinator;
     const prepareRuntimeConfig = vi.fn(async () => {
       expect(pluginInstanceInvocation.getStore()).toBeUndefined();
+      expect(getPluginRuntimeGenerationRegistry()).toBeUndefined();
       return {} as OpenClawConfig;
     });
 
