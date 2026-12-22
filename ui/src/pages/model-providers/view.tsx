@@ -181,9 +181,16 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     return ids;
   });
   const providerSetUp = () => props.cards.some(isProviderUsable);
-  const first = createMemo<boolean | undefined>((previous) =>
-    props.providerDetailsReady === false || props.loading ? previous : !providerSetUp(),
-  );
+  // Keep section order stable while provider details reload.
+  const placement = createMemo<"new" | "saved" | "connected" | undefined>((previous) => {
+    if (props.providerDetailsReady === false || props.loading) return previous;
+    if (providerSetUp()) return "connected";
+    return props.renderCatalog &&
+      props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0)
+      ? "saved"
+      : "new";
+  });
+  const needsProvider = () => placement() === "new" || placement() === "saved";
   const available = (model: { available?: boolean }) => model.available !== false;
   const savedDefaults = () => {
     const saved = props.defaultModels;
@@ -204,7 +211,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.configuredModels.some(available) ||
     providerSetUp() ||
     props.decisionModels.length > 0;
-  const defaultsBelow = () => first() === true && !savedDefaults();
+  const defaultsBelow = () => needsProvider() && !savedDefaults();
   const defaults = () => (
     <div id={MODEL_SETTINGS_TARGET_IDS.behavior}>
       <DefaultModels
@@ -228,10 +235,10 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     const Catalog = props.renderCatalog ?? ProviderCatalog;
     return (
       <Catalog
-        presented={first() !== undefined}
+        presented={placement() !== undefined}
         providers={props.catalogProviders}
         connected={connected()}
-        first={first() === true}
+        first={needsProvider()}
         disabled={
           configMutationDisabled(props) ||
           props.loginBusy ||
@@ -265,7 +272,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   const catalog = () => settingsCatalog ?? makeCatalog();
   const providerDetails = () => (
     <>
-      <Show when={props.loading && first() === false}>
+      <Show when={props.loading && placement() === "connected"}>
         <SettingsLoadingSkeleton rows={2} />
       </Show>
       <Show
@@ -296,9 +303,11 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             {t("modelProviders.readiness.signedInNoModels")}
           </InlineAlert>
         </Show>
-        <Show when={hasDefaults() && (first() === false || savedDefaults())}>{defaults()}</Show>
+        <Show when={hasDefaults() && (placement() === "connected" || savedDefaults())}>
+          {defaults()}
+        </Show>
         <Show
-          when={first() !== undefined}
+          when={placement() !== undefined}
           fallback={
             <div class="model-providers__loading">
               <SettingsLoadingSkeleton rows={2} />
@@ -306,7 +315,9 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           }
         >
           {props.renderCatalog ? props.installedAgents : undefined}
-          <For each={first() ? [catalog, providerDetails] : [providerDetails, catalog]}>
+          <For
+            each={placement() === "new" ? [catalog, providerDetails] : [providerDetails, catalog]}
+          >
             {(renderSection) => renderSection()}
           </For>
           {props.providerUsageStalled ? (

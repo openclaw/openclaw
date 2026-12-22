@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import type { Page } from "playwright";
@@ -18,7 +18,11 @@ const root = path.resolve("dist/control-ui");
 const models = "/settings/model-providers";
 const profile = "/settings/profile";
 const modulePath = "ui/src/pages/model-setup/model-setup-page.tsx";
-const target = '[data-models-catalog-provider="anthropic"] button[aria-label="Connect: Anthropic"]';
+const targets = {
+  connect: '[data-models-catalog-provider="anthropic"] button[aria-label="Connect: Anthropic"]',
+  remove: '[data-provider-id="lmstudio"] button[aria-label="Remove provider: LM Studio"]',
+};
+type Action = keyof typeof targets;
 const modelKey = "cold-layout-fixture";
 const modelRef = `lmstudio/${modelKey}`;
 const listing = JSON.stringify({
@@ -115,7 +119,7 @@ async function gateInventory(page: Page) {
   };
 }
 
-function trackTarget(page: Page) {
+function trackTarget(page: Page, target: string) {
   return page.evaluateHandle((selector) => {
     if (!PerformanceObserver.supportedEntryTypes.includes("layout-shift"))
       throw Error("Chromium layout-shift required");
@@ -155,12 +159,20 @@ function trackTarget(page: Page) {
   }, target);
 }
 
-async function measure(page: Page, entry: string, width: number, order: string, label: string) {
+async function measure(
+  page: Page,
+  entry: string,
+  width: number,
+  order: string,
+  label: string,
+  action: Action,
+) {
+  const before = await readFile(fixture.instance.configPath);
   const chunk = await ui.holdModuleResponse(page, controlUiE2eBuiltModuleRequest(modulePath, root));
   const { release, received, ...wire } = await gateInventory(page);
   const { replies, unexpected, scanGets } = wire;
   const catalog = page.locator("[data-models-catalog]");
-  const connect = page.locator(target);
+  const control = page.locator(targets[action]);
   const refresh = page.getByRole("button", { name: "Refresh local models", exact: true });
   const local = catalog.locator(".model-providers__catalog-group").filter({ has: refresh });
   const rows = local.locator("[data-models-catalog-provider]");
@@ -168,6 +180,7 @@ async function measure(page: Page, entry: string, width: number, order: string, 
   const proof: Record<string, unknown> = {
     entry,
     order,
+    action,
     viewport: page.viewportSize(),
     frames,
     ...wire,
@@ -182,7 +195,7 @@ async function measure(page: Page, entry: string, width: number, order: string, 
       .toEqual(methods);
   const frame = async (phase: string) => {
     const name = `${label}-${phase}.png`;
-    await capture(name, catalog);
+    await capture(name, action === "remove" ? control : catalog);
     frames.push(name);
   };
   try {
@@ -194,17 +207,17 @@ async function measure(page: Page, entry: string, width: number, order: string, 
       await page.getByRole("link", { name: "Models", exact: true }).click();
     }
     await page.waitForURL((u) => u.pathname === models && !u.search);
-    await connect.waitFor();
-    await expect.poll(() => connect.isEnabled()).toBe(true);
+    await control.waitFor();
+    await expect.poll(() => control.isEnabled()).toBe(true);
     await assertServedUi(page, suite.server.baseUrl);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    await connect.scrollIntoViewIfNeeded();
-    await connect.focus(); // No further scroll or focus actions until the original coordinate click.
-    await frame("remote-visible"); // Common catalog state; main need not mount inline setup.
+    await control.scrollIntoViewIfNeeded();
+    await control.focus(); // No further scroll or focus actions until the original coordinate click.
+    await frame(action === "remove" ? "saved-visible" : "remote-visible");
     await expect.poll(() => chunk.requests()).toBeGreaterThan(0);
     proof.chunk = new URL(await chunk.request).pathname;
     expect(await rows.count()).toBe(0);
-    const probe = await trackTarget(page);
+    const probe = await trackTarget(page, targets[action]);
     const shifts = await observeLayoutShifts(page);
     const { point, initial } = await probe.evaluate(({ point, initial }) => ({ point, initial }));
     const click = { ...point, sent: false, destination: null as string | null };
@@ -232,7 +245,7 @@ async function measure(page: Page, entry: string, width: number, order: string, 
       release(second);
       await expectReceived(first, second);
       await expect.poll(() => refresh.isEnabled()).toBe(true);
-      await waitForControlUiFrameLayout([connect]);
+      await waitForControlUiFrameLayout([control]);
       await probe.evaluate((p) => p.mark("settled"));
       await frame("settled");
     }
@@ -244,13 +257,25 @@ async function measure(page: Page, entry: string, width: number, order: string, 
     const shift = await shifts.evaluate((s) => s.read());
     proof.samples = samples;
     proof.shiftSum = shift.value;
-    proof.shifts = shift.entries.map((s) => [s.startTime, s.value, s.hadRecentInput]);
+    proof.shifts = shift.entries;
     // Record the measured rollback before failing; never click a displaced action.
     for (const { state, phase } of samples) expect(state, phase).toEqual(initial);
     expect(shift.value).toBe(0);
     expect(unexpected).toEqual([]);
+    expect((await readFile(fixture.instance.configPath)).equals(before)).toBe(true);
     await page.mouse.click(point.x, point.y);
     click.sent = true;
+    if (action === "remove") {
+      const dialog = page.getByRole("dialog", { name: "Remove LM Studio?", exact: true });
+      await dialog.getByRole("button", { name: "Remove provider", exact: true }).waitFor();
+      click.destination = "LM Studio removal confirmation";
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      expect(await control.isEnabled()).toBe(true);
+      expect(unexpected).toEqual([]);
+      expect((await readFile(fixture.instance.configPath)).equals(before)).toBe(true);
+      return;
+    }
     const form = page.getByRole("dialog", { name: "Add provider", exact: true });
     await form.getByRole("textbox", { name: "API key", exact: true }).waitFor();
     await form.getByRole("heading", { name: "Anthropic", exact: true }).waitFor();
@@ -292,9 +317,13 @@ suite.define(() => {
       for (const order of orders) {
         const label = `${entry}-${width}x${height}-${order}`;
         const context = { ...defaults, viewport: { width, height } };
-        const run = () =>
-          suite.withPage(context, ({ page }) => measure(page, entry, width, order, label));
-        it(label, run, 120_000);
+        for (const action of ["connect", "remove"] as const) {
+          if (order === "held-click" && action === "remove") continue;
+          const name = action === "connect" ? label : `${label}-remove`;
+          const run = () =>
+            suite.withPage(context, ({ page }) => measure(page, entry, width, order, name, action));
+          it(name, run, 120_000);
+        }
       }
     }
   }
