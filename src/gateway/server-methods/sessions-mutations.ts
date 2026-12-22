@@ -261,6 +261,7 @@ function createSessionPatchHandler(
       archive.caller?.assertCurrent();
       const result = projectSessionPatchResult({
         ...prepared,
+        operatorPolicy: executed.operatorPolicy,
         cfg: executed.cfg,
         preparedAcpMeta: acpMeta ?? null,
         entry: {

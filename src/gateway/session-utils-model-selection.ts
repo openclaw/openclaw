@@ -6,6 +6,8 @@ import {
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { ModelManifestNormalizationContext, ModelRef } from "../agents/model-ref-shared.js";
 import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
+import type { ModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
+import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { resolveSessionChannelModelOverride } from "../channels/model-overrides.js";
@@ -22,25 +24,21 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 
-function resolveSessionChannelModelRef(
+export function resolveSessionChannelModelRef(
   params: {
     cfg: OpenClawConfig;
     agentId: string;
     entry: SessionEntry | undefined;
     sessionKey?: string;
     ctx?: MsgContext;
+    agentPolicy?: Pick<ModelVisibilityPolicy, "allows">;
+    operatorPolicy?: PreparedOperatorModelPolicy;
     defaultProvider: string;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
 ) {
   const { cfg, entry } = params;
-  if (
-    !cfg.channels?.modelByChannel ||
-    !entry ||
-    entry.modelOverride?.trim() ||
-    entry.providerOverride?.trim() ||
-    isModelSelectionLocked(entry)
-  ) {
+  if (!cfg.channels?.modelByChannel || !entry || isModelSelectionLocked(entry)) {
     return undefined;
   }
   const channelModel = resolveSessionChannelModelOverride({
@@ -49,7 +47,7 @@ function resolveSessionChannelModelRef(
     sessionKey: params.sessionKey,
     ctx: params.ctx,
   });
-  return channelModel
+  const ref = channelModel
     ? resolveModelRefWithConfiguredAliases({
         cfg,
         agentId: params.agentId,
@@ -59,6 +57,13 @@ function resolveSessionChannelModelRef(
         manifestPlugins: params.manifestPlugins,
       })?.ref
     : undefined;
+  if (
+    ref &&
+    (params.agentPolicy?.allows(ref) === false || params.operatorPolicy?.allows(ref) === false)
+  ) {
+    return undefined;
+  }
+  return ref;
 }
 
 export function shouldClearSessionModelPin(
@@ -86,6 +91,7 @@ export function resolveSessionSelectedModelRef(
   params: {
     cfg: OpenClawConfig;
     source: GatewaySessionModelSource;
+    operatorPolicy?: PreparedOperatorModelPolicy;
     agentId: string;
     sessionKey?: string;
     rowContext?: Pick<SessionListRowContext, "configuredDefaultModelByAgent">;
@@ -129,6 +135,8 @@ export function resolveSessionSelectedModelRef(
         cfg: params.cfg,
         agentId: params.agentId,
         entry: params.source.entry,
+        sessionKey: params.sessionKey,
+        operatorPolicy: params.operatorPolicy,
         defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
         allowPluginNormalization: params.allowPluginNormalization,
         manifestPlugins: params.manifestPlugins,
@@ -140,6 +148,23 @@ export function resolveSessionSelectedModelRef(
     model: storedOverride.model,
     storedOverrideSource: storedOverride.source,
   };
+}
+
+export function resolvePatchedSessionModelRef(
+  cfg: OpenClawConfig,
+  entry: SessionEntry,
+  agentId: string,
+  sessionKey: string,
+  operatorPolicy?: PreparedOperatorModelPolicy,
+) {
+  return resolveSessionSelectedModelRef({
+    operatorPolicy,
+    cfg,
+    agentId,
+    sessionKey,
+    source: { entry, readSourceEntry: () => undefined },
+    preparedRuntimeOwnership: null,
+  });
 }
 
 export async function resolveSessionSelectedModelRefAsync(
