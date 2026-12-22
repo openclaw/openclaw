@@ -92,6 +92,8 @@ export type GatewayTemplateAddPlanningContext = {
   /** Trusted in-flight creation receipt; never a wire field. */
   admittedWorkspace?: string;
   packagePreflight?: TemplatePackagePreflight;
+  /** False when the caller cannot apply: bundled plugins are previewed without installing dependencies. */
+  prepareDependencies?: false;
 };
 
 export async function buildGatewayTemplateAddPlan(
@@ -135,6 +137,7 @@ export async function buildGatewayTemplateAddPlan(
         ((pkg, destinationWorkspace, sourceContext) =>
           preflightTemplatePackage(pkg, destinationWorkspace, {
             config: context.config,
+            prepareDependencies: context.prepareDependencies,
             ...sourceContext,
           })),
     },

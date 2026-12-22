@@ -97,7 +97,7 @@ export function reportTemplateAddFailure(error: unknown, operation: "plan" | "ap
 export async function planTemplateAddForRequest(
   options: GatewayRequestHandlerOptions & { params: TemplatesAddPlanParams },
 ): Promise<TemplateLifecyclePlanResult> {
-  const { params, context } = options;
+  const { params, context, client } = options;
   assertTemplatesLabsEnabled(context.getRuntimeConfig());
   const config = await readCurrentConfigForPolicyCheckAsync({
     configPath: resolveConfigPath(),
@@ -107,6 +107,9 @@ export async function planTemplateAddForRequest(
   const plan = await planTemplateAddForGateway({
     source: params.source,
     ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(client && !client.connect.scopes?.includes(ADMIN_SCOPE)
+      ? { prepareDependencies: false as const }
+      : {}),
     config,
     sourceMcpServers: async () => {
       const listedMcp = await listConfiguredMcpServers();

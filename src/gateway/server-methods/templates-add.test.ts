@@ -91,13 +91,14 @@ async function callAdd(
   operation: "plan" | "apply",
   getRuntimeConfig: () => unknown = () => enabled,
   options: {
+    scopes?: string[];
     hasCurrentClientAuthority?: () => boolean;
     cron?: unknown;
     applyPluginLifecycleChange?: unknown;
     applyParams?: Record<string, unknown>;
   } = {},
 ) {
-  const { hasCurrentClientAuthority, applyParams = params, ...runtime } = options;
+  const { scopes, hasCurrentClientAuthority, applyParams = params, ...runtime } = options;
   const method = `templates.add.${operation}`;
   const respond = vi.fn<RespondFn>();
   const handler = expectDefined(templatesAddHandlers[method], method);
@@ -107,8 +108,8 @@ async function callAdd(
     respond,
     context: { getRuntimeConfig, ...runtime } as never,
     client:
-      operation === "apply"
-        ? ({ connect: { role: "operator", scopes: ["operator.admin"] } } as never)
+      scopes || operation === "apply"
+        ? ({ connect: { role: "operator", scopes: scopes ?? ["operator.admin"] } } as never)
         : null,
     hasCurrentClientAuthority,
     isWebchatConnect: () => false,
@@ -161,6 +162,18 @@ it("plans from the persisted roster, not a stale Gateway cache", async () => {
   expect(listMcp).not.toHaveBeenCalled();
   expect(request).toEqual([[true, plan]]);
 });
+
+it.each([
+  [["operator.read"], false],
+  [["operator.read", "operator.admin"], undefined],
+])(
+  "prepares bundled plugin dependencies only for callers that can apply (%j)",
+  async (scopes, prepareDependencies) => {
+    planAdd.mockResolvedValue(plan);
+    expect(await callAdd("plan", () => enabled, { scopes })).toEqual([[true, plan]]);
+    expect(planAdd.mock.calls[0]?.[0]?.prepareDependencies).toBe(prepareDependencies);
+  },
+);
 
 it("drops a preview if Labs is switched off mid-request", async () => {
   let calls = 0;

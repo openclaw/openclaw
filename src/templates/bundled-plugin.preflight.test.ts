@@ -38,8 +38,8 @@ afterEach(() => {
   io.run.mockReset();
 });
 
-it.each([false, true])(
-  "reviews source/dependency policy warnings before bundled plugin commit (source warning: %s)",
+it.each([false, true, "offline"] as const)(
+  "checks bundled plugin preview and policy before commit (source warning or mode: %s)",
   async (sourceWarning) => {
     const root = dirs.make("template-plugin-preflight-");
     const env = {
@@ -76,7 +76,9 @@ it.each([false, true])(
       },
     };
     const configText = JSON.stringify(config);
-    await fs.writeFile(env.OPENCLAW_CONFIG_PATH, configText);
+    if (sourceWarning !== "offline") {
+      await fs.writeFile(env.OPENCLAW_CONFIG_PATH, configText);
+    }
     writeJsonFile(path.join(root, "package.json"), {
       name: "reviewed-template",
       version: "1.0.0",
@@ -86,6 +88,31 @@ it.each([false, true])(
       path.join(root, "CLAW.md"),
       `---\n${JSON.stringify({ schemaVersion: 1, agent: { id: "reviewed" }, plugins: [{ path: "plugins/checked" }] })}\n---\nReview checked evidence.\n`,
     );
+    if (sourceWarning === "offline") {
+      io.run.mockResolvedValue({ code: 0, stdout: "", stderr: "", killed: false });
+      await withEnvAsync(env, async () => {
+        const validated = await validateTemplateProject(root);
+        if (!validated.ok) {
+          throw new Error(JSON.stringify(validated.diagnostics));
+        }
+        const plan = await buildTemplateAddPlan({
+          ...validated.template,
+          bundledSources: validated.template.snapshot.bundledSources,
+          context: { config: {}, workspace: path.join(root, "workspace") },
+        });
+        expect(plan.blockers).toEqual([]);
+        expect(plan.actions).toContainEqual(
+          expect.objectContaining({
+            id: "plugin:bundled:plugins/checked",
+            blocked: false,
+            details: expect.objectContaining({ installId: "checked" }),
+          }),
+        );
+        expect(io.run).not.toHaveBeenCalled();
+        expect(await fs.readdir(env.OPENCLAW_STATE_DIR)).not.toContain("extensions");
+      });
+      return;
+    }
     const phases: string[] = [];
     let dependencyScans = 0;
     let changeAt = Number.POSITIVE_INFINITY;
