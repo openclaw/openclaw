@@ -122,15 +122,6 @@ export class ConfigMutationAgentRoster {
   }
 }
 
-/**
- * Rewrites the `agents.entries.<id>` key segment to its stored spelling when the
- * requested key differs only by casing. The runtime and `agents` commands identify
- * entries by their normalized id, while the config file keeps the authored key.
- * Exact keys always win, ambiguity stays untouched so the duplicate-id validation
- * keeps its current behavior, and ids that differ beyond casing never match — do
- * not "simplify" this to normalizeAgentId, which sanitizes characters and maps
- * unrepresentable input to `main`.
- */
 export function resolveStoredAgentsEntryKey(
   root: Record<string, unknown>,
   path: PathSegment[],

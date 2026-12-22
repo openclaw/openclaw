@@ -100,8 +100,6 @@ describe("config cli roster integration", () => {
     await withConfig(raw, async ({ configPath }) => {
       await reject(invoke(["config", "unset", 'agents.entries["!!!"].name']));
       expect(read(configPath)).toBe(raw);
-      // A stored "work" entry makes unintended id sanitization visible: if
-      // "work!" resolved to "work", this unset would delete work.name.
       await reject(invoke(["config", "unset", "agents.entries.work!.name"]));
       expect(read(configPath)).toBe(raw);
     });

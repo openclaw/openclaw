@@ -251,10 +251,6 @@ export async function runConfigOperations(params: {
     const merge =
       operation.mutation === "merge" || (options.merge && operation.mutation !== "replace");
     roster.prepare(operation, Boolean(merge));
-    // Address a mixed-case stored agents.entries key by its normalized id before
-    // the conditional-write guard: a casing resolution changes the requested
-    // persistent path, and the documented contract rejects redirected
-    // conditional writes so expectations apply only to the exact authored path.
     operation.setPath = resolveStoredAgentsEntryKey(next, operation.setPath);
     if (
       currentExpectation &&

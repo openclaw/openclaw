@@ -230,9 +230,8 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
     const uiHints =
       runtimeSchema?.uiHints ??
       (await import("../config/schema-base.js")).computeBaseConfigUiHints();
-    const redactedConfig = redactConfigObject(snapshot.config, uiHints);
-    // Address a mixed-case stored agents.entries key by its normalized id.
-    const res = getAtPath(redactedConfig, resolveStoredAgentsEntryKey(redactedConfig, parsedPath));
+    const redacted = redactConfigObject(snapshot.config, uiHints);
+    const res = getAtPath(redacted, resolveStoredAgentsEntryKey(redacted, parsedPath));
     if (!res.found || res.value === undefined) {
       const schema =
         runtimeSchema?.schema ??
