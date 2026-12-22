@@ -15,6 +15,7 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeAllowFrom } from "./bot-access.js";
+import { formatTelegramForwardedMessageBody } from "./bot-message-context.forwarded.js";
 import type { BuildTelegramInboundContextPayloadParams } from "./bot-message-context.session.types.js";
 import type {
   TelegramMediaRef,
@@ -91,18 +92,6 @@ function replyTargetToChainEntry(
     ...(forwardedFrom?.fromUsername ? { forwardedFromUsername: forwardedFrom.fromUsername } : {}),
     ...(forwardedFrom?.date ? { forwardedDate: forwardedFrom.date * 1000 } : {}),
   };
-}
-
-function formatTelegramForwardedMessageBody(params: {
-  body: string;
-  forwardedFrom?: string;
-  forwardedDate?: number;
-}): string {
-  const forwardedAt = timestampMsToIsoString(params.forwardedDate);
-  const forwardPrefix = params.forwardedFrom
-    ? `[Forwarded from ${params.forwardedFrom}${forwardedAt ? ` at ${forwardedAt}` : ""}]`
-    : undefined;
-  return [forwardPrefix, params.body].filter(Boolean).join("\n");
 }
 
 function formatReplyChainEntry(entry: TelegramReplyChainEntry, index: number): string {
@@ -193,6 +182,7 @@ export async function buildTelegramInboundContextPayload(
     mentionFacts,
     groupThread,
     commandSource,
+    commandInterpretationSuppressed,
     nativeCommandBody,
     stickerCacheHit,
     audioTranscribedMediaIndex,
@@ -627,6 +617,7 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,

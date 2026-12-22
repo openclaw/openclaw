@@ -231,11 +231,10 @@ export function createTelegramInboundMedia({
     const requireMention =
       sessionState.bindingMode.kind === "plugin-owned-runtime" ? false : threadRequireMention;
     const botUsername = ctx.me?.username?.trim().toLowerCase();
-    const hasControlCommandInMessage = hasControlCommand(
-      textParts.text,
-      authorization.authorizationCfg,
-      { botUsername },
-    );
+    // A forwarded caption is someone else's text, not the sender's command.
+    const hasControlCommandInMessage =
+      !msg.forward_origin &&
+      hasControlCommand(textParts.text, authorization.authorizationCfg, { botUsername });
     if (!requireMention && !hasControlCommandInMessage) {
       return "process";
     }

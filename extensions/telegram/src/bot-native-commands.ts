@@ -215,7 +215,8 @@ export const registerTelegramNativeCommands = async ({
   };
   for (const command of nativeCommands) {
     bot.command(normalizeTelegramCommandName(command.name), async (ctx, next) => {
-      if (!ctx.message) {
+      // A forwarded command is someone else's text; the message path keeps it as ordinary content.
+      if (!ctx.message || ctx.message.forward_origin) {
         await next();
         return;
       }
@@ -233,7 +234,11 @@ export const registerTelegramNativeCommands = async ({
   }
 
   for (const pluginCommand of pluginCatalog.selectedCommands) {
-    bot.command(pluginCommand.command, async (ctx: TelegramNativeCommandContext) => {
+    bot.command(pluginCommand.command, async (ctx: TelegramNativeCommandContext, next) => {
+      if (ctx.message?.forward_origin) {
+        await next();
+        return;
+      }
       if (shouldSkipUpdate(ctx) || !ctx.message) {
         return;
       }

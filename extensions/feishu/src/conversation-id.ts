@@ -153,3 +153,9 @@ export function buildFeishuModelOverrideParentCandidates(
   }
   return [chatId];
 }
+
+export function isFeishuTopicSessionScope(
+  scope: ReturnType<typeof resolveConfiguredFeishuGroupSessionScope>,
+): boolean {
+  return scope === "group_topic" || scope === "group_topic_sender";
+}

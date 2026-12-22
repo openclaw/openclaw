@@ -42,6 +42,7 @@ import {
   resolveBroadcastAgents,
 } from "./bot-broadcast.js";
 import {
+  resolveFeishuCommandProbe,
   normalizeFeishuCommandProbeBody,
   parseFeishuMessageEvent,
   resolveFeishuGroupSession,
@@ -52,7 +53,10 @@ import { resolveFeishuBotName } from "./bot-name.js";
 import { resolveFeishuSenderName, type FeishuPermissionError } from "./bot-sender-name.js";
 import { prepareFeishuThreadRoot } from "./bot-thread-mentions.js";
 import { createFeishuClient } from "./client.js";
-import { resolveConfiguredFeishuGroupSessionScope } from "./conversation-id.js";
+import {
+  isFeishuTopicSessionScope,
+  resolveConfiguredFeishuGroupSessionScope,
+} from "./conversation-id.js";
 import {
   claimUnprocessedFeishuMessage,
   finalizeFeishuMessageProcessing,
@@ -86,12 +90,6 @@ export type { FeishuBotAddedEvent, FeishuMessageEvent } from "./event-types.js";
 // App-scoped cooldown prevents repeated permission notifications.
 const permissionErrorNotifiedAt = new Map<string, number>();
 const PERMISSION_ERROR_COOLDOWN_MS = 5 * 60 * 1000;
-
-function isFeishuTopicSessionScope(
-  scope: ReturnType<typeof resolveConfiguredFeishuGroupSessionScope>,
-): boolean {
-  return scope === "group_topic" || scope === "group_topic_sender";
-}
 
 export async function handleFeishuMessage(params: {
   cfg: ClawdbotConfig;
@@ -487,7 +485,7 @@ export async function handleFeishuMessage(params: {
       channel: "feishu",
       accountId: account.accountId,
     });
-    const commandProbeBody = normalizeFeishuCommandProbeBody(ctx.content);
+    const { senderAuthored, commandProbeBody } = resolveFeishuCommandProbe(ctx);
     const shouldComputeCommandAuthorized = core.channel.commands.shouldComputeCommandAuthorized(
       commandProbeBody,
       cfg,
@@ -1206,6 +1204,7 @@ export async function handleFeishuMessage(params: {
           },
         },
         extra: {
+          CommandInterpretationSuppressed: senderAuthored ? undefined : true,
           RootMessageId: ctx.rootId,
           Transcript: audioTranscript,
           GroupSubject: isGroup ? groupName || ctx.chatId : undefined,

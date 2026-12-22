@@ -176,6 +176,22 @@ function parseMessageContent(content: string, messageType: string): string {
 
 const FEISHU_MEDIA_MESSAGE_TYPES = new Set(["image", "file", "audio", "video", "media", "sticker"]);
 
+/**
+ * Users write text and post messages and record media; bots also write the cards they send.
+ * Anything else (a card a user forwards, a shared chat, a merged forward) renders text
+ * somebody else wrote: it is prompt content, never the sender's commands.
+ */
+export function isFeishuSenderAuthoredContent(
+  ctx: Pick<FeishuMessageContext, "contentType" | "senderType">,
+): boolean {
+  return (
+    ctx.contentType === "text" ||
+    ctx.contentType === "post" ||
+    FEISHU_MEDIA_MESSAGE_TYPES.has(ctx.contentType) ||
+    (ctx.contentType === "interactive" && ctx.senderType === "bot")
+  );
+}
+
 function checkBotMentioned(event: FeishuMessageLike, botOpenId?: string): boolean {
   if (!botOpenId) {
     return false;
@@ -321,4 +337,12 @@ export async function resolveFeishuMediaList(params: {
     }
   }
   return out;
+}
+
+export function resolveFeishuCommandProbe(ctx: FeishuMessageContext) {
+  const senderAuthored = isFeishuSenderAuthoredContent(ctx);
+  return {
+    senderAuthored,
+    commandProbeBody: senderAuthored ? normalizeFeishuCommandProbeBody(ctx.content) : "",
+  };
 }

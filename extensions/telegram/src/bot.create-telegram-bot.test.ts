@@ -35,6 +35,7 @@ import {
   runTelegramTestMiddlewareChain,
   type TelegramTestContext as TelegramMiddlewareTestContext,
 } from "./bot.test-helpers.js";
+import { takeLatestTimerCallback } from "./bot.timer.test-support.js";
 import type { TelegramBotOptions } from "./bot.types.js";
 import { buildTelegramOpaqueCallbackData } from "./native-command-callback-data.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
@@ -147,17 +148,6 @@ function getTelegramHandler(name: "message" | "callback_query"): TelegramMessage
 
 const getMessageHandler = () => getTelegramHandler("message");
 const getCallbackHandler = () => getTelegramHandler("callback_query");
-
-function takeLatestTimerCallback(delayMs: number): () => void {
-  const setTimeoutMock = vi.mocked(globalThis.setTimeout);
-  const callIndex = setTimeoutMock.mock.calls.findLastIndex((call) => call[1] === delayMs);
-  expect(callIndex).toBeGreaterThanOrEqual(0);
-  clearTimeout(setTimeoutMock.mock.results[callIndex]?.value as ReturnType<typeof setTimeout>);
-  return requireValue(
-    setTimeoutMock.mock.calls[callIndex]?.[0] as (() => void) | undefined,
-    `timer callback for ${delayMs}ms`,
-  );
-}
 
 async function createBufferedReplayPair(firstMessageId: number) {
   const handler = getMessageHandler();
@@ -1388,6 +1378,7 @@ describe("createTelegramBot", () => {
           expect(payload.BodyForAgent).toContain("read [docs](https://docs.example)");
           expect(payload.BodyForAgent).toContain("[Forwarded from Original A");
           expect(payload.BodyForAgent).toContain("[Forwarded from Original B");
+          expect(payload.CommandInterpretationSuppressed).toBe(true);
           expect(payload.CommandBody).toBe("😀 **bold**\nread [docs](https://docs.example)");
           expect(payload.BodyForAgent).toMatch(
             /\[Forwarded from Original A[^\]]*\]\n😀 \*\*bold\*\*\n\[Forwarded from Original B[^\]]*\]\nread \[docs\]\(https:\/\/docs\.example\)/,
