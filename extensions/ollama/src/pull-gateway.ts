@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { findNormalizedProviderKey } from "openclaw/plugin-sdk/provider-model-metadata";
@@ -46,13 +47,45 @@ function resolvePullBaseUrl(config: OpenClawConfig, provider: PullProvider): str
 
 function canConnectLocalOllama(config: OpenClawConfig) {
   const providers = config.models?.providers;
+  const key = findNormalizedProviderKey(providers, "ollama");
+  const existing = providers?.ollama;
   const plugin: OllamaPluginConfig = resolvePluginConfigObject(config, "ollama") ?? {};
   return (
     config.models?.mode !== "replace" &&
     plugin.discovery?.enabled !== false &&
-    !findNormalizedProviderKey(providers, "ollama") &&
+    (!key || key === "ollama") &&
+    resolveOllamaApiBase(readProviderBaseUrl(existing)) === OLLAMA_DEFAULT_BASE_URL &&
+    (!existing?.api || existing.api === "ollama") &&
+    !existing?.auth &&
+    existing?.apiKey === undefined &&
+    !existing?.models?.length &&
     !hasExplicitRemoteOllamaApiProvider(providers)
   );
+}
+
+async function connectLocalOllama(api: OpenClawPluginApi) {
+  try {
+    await api.runtime.config.mutateConfigFile({
+      afterWrite: { mode: "auto" },
+      mutate(draft) {
+        if (!canConnectLocalOllama(draft)) {
+          return;
+        }
+        draft.models ??= {};
+        draft.models.providers ??= {};
+        draft.models.providers.ollama ??= {
+          baseUrl: OLLAMA_DEFAULT_BASE_URL,
+          models: [],
+        };
+        draft.models.providers.ollama.api ??= "ollama";
+        draft.models.providers.ollama.apiKey = OLLAMA_DEFAULT_API_KEY;
+      },
+    });
+  } catch (error) {
+    api.logger.warn(
+      `Ollama download completed, but saving the connection failed: ${formatErrorMessage(error)}`,
+    );
+  }
 }
 
 export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
@@ -138,22 +171,7 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
             !isOllamaCloudModel(model) &&
             canConnectLocalOllama(config)
           ) {
-            await api.runtime.config.mutateConfigFile({
-              afterWrite: { mode: "auto" },
-              mutate(draft) {
-                if (!canConnectLocalOllama(draft)) {
-                  return;
-                }
-                draft.models ??= {};
-                draft.models.providers ??= {};
-                draft.models.providers.ollama = {
-                  baseUrl,
-                  api: "ollama",
-                  apiKey: OLLAMA_DEFAULT_API_KEY,
-                  models: [],
-                };
-              },
-            });
+            await connectLocalOllama(api);
           }
           return { outcome: "succeeded" as const, provider, model };
         }

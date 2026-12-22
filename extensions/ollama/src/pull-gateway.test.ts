@@ -71,9 +71,13 @@ function providerConfig(provider: string, baseUrl: string): OpenClawConfig {
 const lines = (...entries: unknown[]) => entries.map((entry) => `${JSON.stringify(entry)}\n`);
 
 describe("ollama.pull.start", () => {
-  it("connects the local server after a pull without switching the default model", async () => {
+  it.each([
+    ["missing", {}],
+    ["empty", providerConfig("ollama", "http://127.0.0.1:11434")],
+  ] as const)("connects a %s local provider without switching the default", async (_, initial) => {
     await withOpenClawTestState({ layout: "home" }, async (state) => {
-      const config = { agents: { defaults: { model: "openai/existing" } } };
+      const agents = { defaults: { model: "openai/existing" } };
+      const config = { agents, ...initial };
       await state.writeConfig(config);
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"status":"success"}\n')));
       const runtime = createPluginRuntimeMock({ config: { mutateConfigFile } });
@@ -85,7 +89,7 @@ describe("ollama.pull.start", () => {
       });
       await expect(result).resolves.toMatchObject({ outcome: "succeeded" });
       expect(JSON.parse(await readFile(state.configPath, "utf8"))).toMatchObject({
-        ...config,
+        agents,
         models: {
           providers: {
             ollama: { baseUrl: "http://127.0.0.1:11434", api: "ollama", apiKey: "ollama-local" },
