@@ -352,6 +352,86 @@ describe("collectDevicePairingHealthFindings", () => {
     });
   });
 
+  it.each(["local", "local:0123abcd"])(
+    "matches v2 device auth owned by %s by its decoded role",
+    async (gateway) => {
+      const role = `v2.${Buffer.from(gateway).toString("base64url")}.b3BlcmF0b3I`;
+      await withApprovedOperatorPairing(async ({ identity }) => {
+        const rotated = await rotateDeviceToken({ deviceId: identity.deviceId, role: "operator" });
+        expect(rotated.ok).toBe(true);
+        await seedDeviceAuthToken({
+          deviceId: identity.deviceId,
+          role,
+          token: "local-gateway-token",
+          scopes: ["operator.read"],
+        });
+
+        expect(await collect("local")).toEqual([]);
+
+        await seedDeviceAuthToken({
+          deviceId: identity.deviceId,
+          role,
+          token: "local-gateway-token",
+          scopes: ["operator.write"],
+        });
+        const findings = await collect("local");
+        expect(findings).toHaveLength(1);
+        expect(findings[0]).toMatchObject({
+          requirement: "local-scopes-mismatch",
+          target: `${identity.deviceId}:operator`,
+        });
+        expect(findings[0]?.message).toContain("--role operator");
+      });
+    },
+  );
+
+  it("reports an unapproved local gateway v2 role by its decoded name", async () => {
+    await withApprovedOperatorPairing(async ({ identity }) => {
+      await seedDeviceAuthToken({
+        deviceId: identity.deviceId,
+        role: "v2.bG9jYWw.bm9kZQ",
+        token: "stale-node-token",
+        scopes: [],
+      });
+
+      const findings = await collect("local");
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        requirement: "local-role-no-longer-approved",
+        target: `${identity.deviceId}:node`,
+      });
+      expect(findings[0]?.message).toContain("Local cached node device auth");
+    });
+  });
+
+  it.each([
+    { mode: "local" as const, gateway: "wss://other.example" },
+    { mode: "remote" as const, gateway: "local" },
+  ])(
+    "does not compare v2 device auth owned by $gateway in $mode mode",
+    async ({ mode, gateway }) => {
+      await withApprovedOperatorPairing(async ({ identity }) => {
+        await seedDeviceAuthToken({
+          deviceId: identity.deviceId,
+          role: `v2.${Buffer.from(gateway).toString("base64url")}.bm9kZQ`,
+          token: "other-gateway-token",
+          scopes: [],
+        });
+        callGatewayMock.mockResolvedValue({
+          pending: [],
+          paired: [
+            pairedDevice({
+              deviceId: identity.deviceId,
+              tokens: [{ role: "operator", scopes: ["operator.read"], createdAtMs: 1 }],
+            }),
+          ],
+        });
+
+        expect(await collect(mode, true)).toEqual([]);
+      });
+    },
+  );
+
   it("sanitizes device labels in findings", async () => {
     callGatewayMock.mockResolvedValue({
       pending: [

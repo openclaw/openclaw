@@ -5,6 +5,7 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
+import { decodeClientNativeTokenRole } from "../infra/client-credential-operations.js";
 import { loadDeviceAuthTokens } from "../infra/device-auth-store.js";
 import { loadDeviceIdentityIfPresentAsync } from "../infra/device-identity-async.js";
 import type { DeviceIdentity } from "../infra/device-identity-store.js";
@@ -271,8 +272,13 @@ function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): He
   };
 }
 
+function isLocalGatewayOwner(gateway: string): boolean {
+  return gateway === "local" || gateway.startsWith("local:");
+}
+
 async function collectLocalDeviceAuthFindings(
   snapshot: DoctorPairingSnapshot,
+  cfg: OpenClawConfig,
 ): Promise<HealthFinding[]> {
   let identity: DeviceIdentity | null;
   try {
@@ -300,8 +306,15 @@ async function collectLocalDeviceAuthFindings(
   const findings: HealthFinding[] = [];
   const approvedRoles = new Set(listApprovedPairedDeviceRoles(paired));
   for (const entry of localTokens) {
-    const role = entry.role.trim();
+    const decoded = decodeClientNativeTokenRole(entry.role.trim());
+    const role = decoded.role.trim();
     if (!role) {
+      continue;
+    }
+    if (
+      decoded.gateway !== null &&
+      (cfg.gateway?.mode === "remote" || !isLocalGatewayOwner(decoded.gateway))
+    ) {
       continue;
     }
     const finding = {
@@ -405,6 +418,6 @@ export async function collectDevicePairingHealthFindings(params: {
     ...legacyStoreFindings,
     ...collectPendingPairingFindings(snapshot),
     ...collectPairedRecordFindings(snapshot),
-    ...(await collectLocalDeviceAuthFindings(snapshot)),
+    ...(await collectLocalDeviceAuthFindings(snapshot, params.cfg)),
   ];
 }
