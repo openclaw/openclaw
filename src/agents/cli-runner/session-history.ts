@@ -670,11 +670,11 @@ function renderCliPreservedTurns(
       ) === true);
   const replayFork = freshOpening
     ? !params.forkRequesterUserEntryId ||
-      (!params.sessionManager && !params.cliSessionBinding && !sentImages)
+      (!params.sessionManager && !requester?.opening && !sentImages)
     : binding?.forkNextResume === true;
-  const candidates =
+  const selected =
     freshOpening && !replayFork
-      ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+      ? []
       : selectCliResumeEntries(
           entries,
           inherited && binding
@@ -687,6 +687,10 @@ function renderCliPreservedTurns(
           isRequesterInput,
           modelRow,
         );
+  const candidates =
+    freshOpening && !selected.length && params.forkRequesterUserEntryId
+      ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+      : selected;
   const isImageInput =
     replayFork && !inherited
       ? (entry: SessionMessageEntry) => entry.message.role === "user"

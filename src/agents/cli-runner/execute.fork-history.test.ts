@@ -440,18 +440,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     await executePreparedCliRun(context, undefined, { forkImages: fresh.forkImages });
     const freshRequest = execute.mock.lastCall?.[0];
     expect(freshRequest?.args).not.toContain("--resume");
-    if (imageBudget) {
-      expect(
-        freshRequest?.promptContext?.forkInputImages?.map((image) =>
-          sha256Hex(Buffer.from(image.data, "base64")),
-        ),
-      ).toEqual([sha256Hex(png)]);
-      expect(freshRequest?.promptContext?.appendContext).toContain(
-        "Attached screenshots in order: 1.",
-      );
-    } else {
-      expectStoppedImages(freshRequest);
-    }
+    expectStoppedImages(freshRequest);
     return;
   }
   if (requesterId) {
@@ -668,8 +657,9 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       ...(captioned ? [] : [middleImage]),
       { type: "image", mimeType: "image/png", data: steerPng.toString("base64") },
     ];
+    const withoutReceipt = captioned ? [...steered, ...opening.forkImages] : steered;
     rememberCliForkRequester(requesterTarget, leaf, requester);
-    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(withoutReceipt);
     await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
     expect((await fresh("message-policy", leaf, taskId)).forkImages).toEqual(steered);
     context.beforeModelRequest = undefined;
@@ -722,7 +712,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       ...opening.forkImages,
     ]);
     rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
-    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(withoutReceipt);
     await executePreparedCliRun(context, binding.sessionId, { forkImages: [] });
     expect(execute.mock.lastCall?.[0].args).toContain("--resume");
     expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual([]);
