@@ -235,16 +235,16 @@ the fresh operations from `update` when the view is presented again.
 
 ### Composer actions
 
-A composer action's `run` context also receives `composer`, bound to the pane
-that invoked it. `composer.draft` returns the draft and `composer.setDraft(text)`
-replaces it; both throw once the action's `signal` aborts. Header and session
+A composer action's `run` context also receives `composer`, bound to its
+pane. `composer.draft` returns the draft and `composer.setDraft(text)`
+replaces it. `composer.hasAttachments` is true while files are attached or
+loading. All three throw once the action's `signal` aborts. Header and session
 actions receive no `composer`.
 
 An action with a host `icon` renders as a toolbar button; on mobile it is under
 **+** and the plugin's name, with the [plugin icon](/plugins/manifest/surfaces#plugin-icon).
-Without an icon it is a text button above the composer. `resolve` receives the
-pane's current `draft`, so an action that needs text can return
-`{ disabled: !draft.trim() }`.
+Without one, a text button shows above the composer. `resolve` receives the
+current `draft`; return `{ disabled: !draft.trim() }` when text is required.
 
 For work that produces a draft, call `composer.startTask({ title })`. The host
 shows one card above the input:
