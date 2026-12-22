@@ -183,6 +183,8 @@ export interface ToolCall {
   thoughtSignature?: string;
   thoughtSignatureFormat?: "google" | "provider_specific_fields" | "tool_call" | "function";
   executionMode?: "sequential" | "parallel";
+  /** Display-only link to the enclosing call, such as a Code Mode script; never sent to providers. */
+  parentToolCallId?: string;
 }
 
 export interface Usage {

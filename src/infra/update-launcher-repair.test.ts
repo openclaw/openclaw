@@ -66,18 +66,6 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
     vi.restoreAllMocks();
   });
 
-  it("skips a standalone executable on PATH without reading it", async () =>
-    withTestDir({ prefix: "launcher-executable-" }, async (base) => {
-      const file = path.join(base, "openclaw");
-      await fs.writeFile(file, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
-      await fs.truncate(file, 65537);
-      const read = vi.spyOn(fs, "readFile");
-      const params = { root: base, env: { PATH: base } };
-      expect(await hasPublishedPnpmLauncherRepairWork(params)).toBe(false);
-      expect(await repairPublishedPnpmLaunchers(params)).toEqual({ repaired: [], failed: [] });
-      expect(read.mock.calls.map(([name]) => name)).not.toContain(file);
-    }));
-
   it.each([
     ["global", "pnpm-home"],
     ["team's global", "pnpm-home"],
@@ -161,6 +149,21 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
       ]);
       const [entry, liveNodePath] = (await runFile(launcher)).stdout.split("\n");
       expect([path.resolve(entry ?? ""), liveNodePath]).toEqual([recorded, nodePath]);
+    }));
+
+  it("does not load a standalone executable that PATH lists as openclaw", async () =>
+    withTestDir({ prefix: "launcher-repair-standalone-" }, async (base) => {
+      const { home, packageRoot, launcher } = await pnpmHome(base);
+      await fs.truncate(launcher, 64 * 1024 * 1024);
+      const readFile = vi.spyOn(fs, "readFile");
+      const env = { PATH: path.join(home, "bin") };
+
+      expect(await repairPublishedPnpmLaunchers({ root: packageRoot, env })).toEqual({
+        repaired: [],
+        failed: [],
+      });
+      expect(await hasPublishedPnpmLauncherRepairWork({ root: packageRoot, env })).toBe(false);
+      expect(readFile.mock.calls.map(([file]) => file)).not.toContain(launcher);
     }));
 
   it("leaves another account's launcher unchanged and reports why", async () =>

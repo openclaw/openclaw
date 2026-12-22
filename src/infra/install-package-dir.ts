@@ -17,6 +17,8 @@ import {
   assertCanonicalPathWithinBase,
   assertInstallBaseStable,
   INSTALL_BASE_CHANGED_ERROR_MESSAGE,
+  INSTALL_ROLLBACK_DIR_PREFIX,
+  INSTALL_STAGE_DIR_PREFIX,
   INSTALL_TRANSACTION_DIR_PREFIX,
   resolveInstallPublishTarget,
 } from "./install-safe-path.js";
@@ -353,7 +355,7 @@ export async function installPackageDir<
       }
       if (!quarantine) {
         const directory = await fs.mkdtemp(
-          path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}rollback-`),
+          path.join(installBaseRealPath, INSTALL_ROLLBACK_DIR_PREFIX),
         );
         const identity = await readDirectoryIdentity(directory);
         try {
@@ -503,7 +505,7 @@ export async function installPackageDir<
     stageDir = await fs.mkdtemp(
       path.join(
         params.publishDependenciesOnly ? path.dirname(installBaseRealPath) : installBaseRealPath,
-        `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`,
+        INSTALL_STAGE_DIR_PREFIX,
       ),
     );
     if (params.sourceDir !== undefined) {

@@ -53,7 +53,13 @@ export function createTunnelPrincipalPublisher(params: {
       setOpenClawIdMemberAccountLookup(
         (accountId) =>
           params.enabled() &&
-          Object.hasOwn(params.current()?.current()?.authority?.members ?? {}, accountId),
+          (Object.hasOwn(params.current()?.current()?.authority?.members ?? {}, accountId) ||
+            params
+              .current()
+              ?.current()
+              ?.client_trust?.subjects.some(
+                (s) => s.member && s.registration.accountId === accountId,
+              ) === true),
       );
       setOpenClawIdTunnelPrincipalResolver(async (peerKey) => {
         const owner = await params.authority();
@@ -81,7 +87,11 @@ export function createTunnelPrincipalPublisher(params: {
       );
       setOpenClawIdNodeDescriptionLookup((peerKey) =>
         params.enabled() && isIrohEndpointKey(peerKey)
-          ? params.current()?.current()?.authority?.nodes[peerKey]?.description
+          ? (params
+              .current()
+              ?.current()
+              ?.client_trust?.nodes?.find((n) => n.peerKey === peerKey)?.description ??
+            params.current()?.current()?.authority?.nodes[peerKey]?.description)
           : undefined,
       );
       setOpenClawIdTunnelActivityRecorder((peerKey) => {
@@ -108,7 +118,9 @@ export function createTunnelPrincipalPublisher(params: {
       });
       setOpenClawIdOwnerAccountResolver(() =>
         params.enabled()
-          ? (params.current()?.current()?.discovery.owner_account_id ?? undefined)
+          ? (params.current()?.current()?.client_trust?.publicBinding?.accountId ??
+            params.current()?.current()?.discovery.owner_account_id ??
+            undefined)
           : undefined,
       );
     },

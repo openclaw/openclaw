@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { resolveFailedInputText } from "../chat-failed-input.ts";
 import { createState as createChatState } from "../chat-gateway.test-support.ts";
+import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { ChatFailedReply } from "./chat-failed-reply.tsx";
 import { MessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroup } from "./chat-message.test-support.ts";
@@ -50,7 +51,7 @@ describe("message copy actions", () => {
   );
 });
 
-it("copies only the submitted text of the explicitly selected own message", () => {
+it("keeps submitted-text copy on recovery cards but never on compact failure alerts", () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const container = document.createElement("div");
@@ -86,7 +87,14 @@ it("copies only the submitted text of the explicitly selected own message", () =
       text: "",
       timestamp: 1,
       label: "",
-      runError: { runId: "run-notes", summary: "Not sent" },
+      runError: {
+        runId: "run-notes",
+        summary: "Not sent",
+        presentation: {
+          title: "No reply received",
+          description: "The provider returned no reply.",
+        },
+      },
     },
     recovery: {
       sessionKey,
@@ -97,8 +105,8 @@ it("copies only the submitted text of the explicitly selected own message", () =
       selectedSession: { key: sessionKey, sessionId, kind: "direct" },
       historyState: createChatState({ sessionKey, currentSessionId: sessionId }),
     },
-  } satisfies Parameters<typeof ChatFailedReply>[0];
-  const view = mountSolid(ChatFailedReply, props, container);
+  } satisfies ChatNoticeProps;
+  const view = mountSolid<ChatNoticeProps>(ChatFailedReply, props, container);
   const copy = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
     (button) => button.textContent === "Copy message text",
   );
@@ -111,6 +119,15 @@ it("copies only the submitted text of the explicitly selected own message", () =
   expect(writeText).toHaveBeenCalledTimes(1);
   view.update({ ...props, recovery: { ...props.recovery, messages: [message, newer] } });
   expect(container.textContent).not.toContain("Copy message text");
+  const title = "The session ended before the reply was saved.";
+  view.update({
+    ...props,
+    item: {
+      ...props.item,
+      runError: { ...props.item.runError, summaryAsTitle: true, presentation: { title } },
+    },
+  });
+  expect(container.textContent?.trim()).toBe(title);
   view.dispose();
   container.remove();
 });

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type * as Protocol from "@openclaw/gateway-protocol";
 import { lazy, Loading } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
@@ -12,6 +12,7 @@ import type { PortalPanelToggleDetail } from "../../components/panel-toggle-cont
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createApplicationGateway,
@@ -148,10 +149,7 @@ async function mountPage(
   await page.updateComplete;
   return { page, provider };
 }
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 beforeEach(() => {
   probePortalReachable.mockReset().mockResolvedValue("reachable");
   showConfirmDialog.mockReset().mockResolvedValue(true);
@@ -215,14 +213,16 @@ it.each(["catalogued", "uncatalogued", "unsupported"])(
     expectText(page).not.toContain("Ask the agent to start a portal:");
     expect(source.request).not.toHaveBeenCalled();
     source.updateSnapshot({ phase: "connected", hello });
-    await waitForText(page, "Ask the agent to start a portal:");
     if (mode === "unsupported") {
+      await waitForText(page, "This Gateway doesn’t support portals.");
+      expectText(page).not.toContain("Ask the agent to start a portal:");
+      expectText(page).not.toContain("Show me in a portal.");
+      expect(source.request).not.toHaveBeenCalled();
+    } else {
+      await waitForText(page, "Ask the agent to start a portal:");
       expectText(page).toContain("Show me in a portal.");
       expectText(page).toContain("Start the application in a portal.");
       expectText(page).toContain("Make the server available in a portal.");
-      expectText(page).toContain("This Gateway doesn’t support portals.");
-      expect(source.request).not.toHaveBeenCalled();
-    } else {
       await waitForRequest(source, "portal.list", {});
       expect(source.request).toHaveBeenCalledOnce();
     }

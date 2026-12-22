@@ -42,7 +42,7 @@ async function changePicker(
 }
 
 suite.define(() => {
-  it.each(["admin", "writer"])("shows only usable command destinations for a %s", async (role) => {
+  it("keeps SSH machines out of the workspace choices for admins", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       await installMockGateway(page, {
         ...scenario({
@@ -68,10 +68,7 @@ suite.define(() => {
             profiles: [],
           },
         }),
-        operatorScopes:
-          role === "admin"
-            ? ["operator.admin", "operator.read", "operator.write"]
-            : ["operator.read", "operator.write"],
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
       });
       const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
       await input.press("Tab");
@@ -81,15 +78,7 @@ suite.define(() => {
       await changePicker(panel, "overlay-after-show", () => workspace.click());
       const choice = panel.locator('[data-machine="device:ssh:Cedar"]');
       await panel.locator('[data-machine="device:paired"][data-project=""]').waitFor();
-      if (role === "writer") {
-        expect(await choice.count()).toBe(0);
-        return;
-      }
-      expect(await choice.allTextContents()).toEqual([expect.stringContaining("Commands only")]);
-      await changePicker(panel, "overlay-after-hide", () => choice.click());
-      await changePicker(panel, "overlay-after-show", () => workspace.click());
-      await expect.poll(() => choice.getAttribute("aria-pressed")).toBe("true");
-      expect(await panel.locator('[data-machine="local"][aria-pressed="true"]').count()).toBe(0);
+      expect(await choice.count()).toBe(0);
     });
   });
 

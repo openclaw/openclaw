@@ -8,7 +8,7 @@ import {
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 
 export type NotificationDestination = {
-  deliver: (intent: NotificationIntent) => void;
+  deliver: (intent: NotificationIntent) => void | Promise<boolean>;
 };
 
 export function createNotificationDelivery(
@@ -23,11 +23,17 @@ export function createNotificationDelivery(
         ? { ...produced, readSummary: () => (summary ??= summarize(source)) }
         : produced;
     for (const destination of destinations) {
-      destination.deliver(intent);
+      void destination.deliver(intent);
     }
   };
   return {
     deliver,
+    async deliverConfirmed(this: void, intent: NotificationIntent) {
+      const results = await Promise.allSettled(
+        destinations.map(async (destination) => destination.deliver(intent)),
+      );
+      return results.some((result) => result.status === "fulfilled" && result.value === true);
+    },
     handleEvent(event: string, payload: unknown, opts?: GatewayBroadcastOpts): void {
       const intent = resolveEventNotificationIntent(event, payload, opts);
       if (intent) {

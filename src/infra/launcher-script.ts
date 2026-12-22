@@ -1,1 +1,1 @@
-export const MAX_LAUNCHER_SCRIPT_BYTES = 64 * 1024;
+export const MAX_LAUNCHER_SCRIPT_BYTES = 1024 * 1024;

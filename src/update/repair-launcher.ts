@@ -27,7 +27,6 @@ export async function repairLegacyGitReleaseLauncher(params: {
   const uid = process.getuid?.();
   if (
     !stat?.isFile() ||
-    stat.size === 0 ||
     stat.size > MAX_LAUNCHER_SCRIPT_BYTES ||
     (uid !== undefined && (stat.uid !== uid || (await fs.stat(slot.prefix)).uid !== uid))
   ) {

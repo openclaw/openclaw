@@ -18,7 +18,7 @@ afterEach(() => {
 it("does not read oversized files at the legacy launcher path", async () => {
   const state = dirs.make("legacy-launcher-size-");
   const { root, launcher } = createLegacyLauncherFixture(state);
-  await fs.truncate(launcher, 65537);
+  await fs.truncate(launcher, 1024 * 1024 + 1);
   const read = vi.spyOn(fs, "readFile");
   expect(
     await repairLegacyGitReleaseLauncher({ root, env: { OPENCLAW_STATE_DIR: state } }),
