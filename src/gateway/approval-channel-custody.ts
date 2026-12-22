@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ApprovalChannelReviewer } from "../../packages/gateway-protocol/src/index.js";
-import { isConfiguredCommandOwner } from "../auto-reply/command-auth.js";
+import { prepareCommandOwnerAuthority } from "../auto-reply/command-auth.js";
 import {
   getLoadedChannelPlugin,
   resolveChannelApprovalCapability,
@@ -61,20 +61,41 @@ export function prepareApprovalChannelCustody(params: {
   const authorizeActorAction =
     capability?.authorizeActorActionAsync ?? capability?.authorizeActorAction;
   const configCurrent = () =>
-    (!params.getCfg || params.getCfg() === params.cfg) &&
-    getLoadedChannelPlugin(channel) === plugin;
-  if (!authorizeActorAction) {
-    if (
-      params.approvalKind !== "system-agent" ||
-      !isConfiguredCommandOwner(params.cfg, { channel, accountId, senderId })
-    ) {
-      return null;
-    }
+    !authorizeActorAction ||
+    ((!params.getCfg || params.getCfg() === params.cfg) &&
+      getLoadedChannelPlugin(channel) === plugin);
+  if (!authorizeActorAction && params.approvalKind === "system-agent") {
+    const admitted = new Map<ApprovalRequestLike, boolean>();
+    let active = true;
     return {
       resolverId: `${channel}:${accountId}`,
-      authorizes: async () => configCurrent(),
-      isCurrent: configCurrent,
-      [Symbol.dispose]() {},
+      async authorizes(request) {
+        if (!active) {
+          return false;
+        }
+        const existing = admitted.get(request);
+        if (existing !== undefined) {
+          return existing;
+        }
+        params.assertCurrent?.();
+        const owner = await prepareCommandOwnerAuthority(params.cfg, {
+          channel,
+          accountId,
+          senderId,
+        });
+        params.assertCurrent?.();
+        const authorized =
+          active && Boolean(owner.source) && owner.isCurrent(params.cfg) && !owner.signal?.aborted;
+        admitted.set(request, authorized);
+        return authorized;
+      },
+      isCurrent(request) {
+        return active && admitted.get(request) === true;
+      },
+      [Symbol.dispose]() {
+        active = false;
+        admitted.clear();
+      },
     };
   }
   if (!plugin || !plugin.config.listAccountIds(params.cfg).includes(accountId)) {
@@ -165,6 +186,16 @@ export function prepareApprovalChannelCustody(params: {
             : (
                 await Promise.all(
                   accountIds.map(async (candidateAccountId) => {
+                    if (!authorizeActorAction) {
+                      const owner = await prepareCommandOwnerAuthority(params.cfg, {
+                        channel,
+                        accountId: candidateAccountId,
+                        senderId,
+                      });
+                      return owner.source && owner.isCurrent(params.cfg) && !owner.signal?.aborted
+                        ? candidateAccountId
+                        : undefined;
+                    }
                     const result = await authorizeActorAction({
                       cfg: params.cfg,
                       accountId: candidateAccountId,
@@ -179,6 +210,7 @@ export function prepareApprovalChannelCustody(params: {
                 )
               ).filter((value): value is string => value !== undefined);
         assertCurrent();
+        // The Gateway commit guard owns request authority. Retain only delivery integrity here.
         const authorized =
           eligibleAccountIds.includes(accountId) &&
           doesApprovalRequestSelectChannelAccountFromDelivery(
