@@ -549,9 +549,28 @@ export function createStandaloneSourceGraph({
     const exported = sourceEntries.resolveImport?.(selected);
     return exported?.source ?? resolveSource(selected, path.dirname(importer));
   };
-  const resolve = ({ path: specifier, importer }) => {
+  const isRuntimeImport = ({ importer, path: specifier, kind }, { native }) => {
+    if (kind !== "dynamic-import") {
+      return false;
+    }
+    const edge = `${importer}\0${specifier}`;
+    if (native) {
+      return !discoveredImports.has(edge);
+    }
+    discoveredImports.add(edge);
+    return false;
+  };
+  const resolve = (args, { native = false } = {}) => {
+    const { path: specifier, importer } = args;
     const original = files.get(importer);
     if (!original) {
+      if (
+        !/^(?:\.|\/|[a-z]+:)/.test(specifier) &&
+        !path.isAbsolute(specifier) &&
+        isRuntimeImport(args, { native })
+      ) {
+        return { path: specifier, external: true };
+      }
       let absolute;
       if (specifier.startsWith("file:")) {
         absolute = fileURLToPath(specifier);
@@ -665,17 +684,7 @@ export function createStandaloneSourceGraph({
     },
     resolveOriginal,
     resolve,
-    isRuntimeImport({ importer, path: specifier, kind }, { native }) {
-      if (kind !== "dynamic-import") {
-        return false;
-      }
-      const edge = `${importer}\0${specifier}`;
-      if (native) {
-        return !discoveredImports.has(edge);
-      }
-      discoveredImports.add(edge);
-      return false;
-    },
+    isRuntimeImport,
     recordLoaded(filename, contents) {
       const file = files.get(filename);
       if (file) {

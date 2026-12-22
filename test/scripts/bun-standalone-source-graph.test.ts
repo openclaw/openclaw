@@ -1,8 +1,10 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { assertStandaloneCompiler } from "../../scripts/lib/bun-standalone-contract.mjs";
 import { createStandaloneSourceEntries } from "../../scripts/lib/bun-standalone-source-entries.mjs";
 import { createStandaloneSourceGraph } from "../../scripts/lib/bun-standalone-source-graph.mjs";
 import { prepareStandaloneWorkers } from "../../scripts/lib/bun-standalone-workers.mjs";
@@ -11,6 +13,17 @@ import { createNativeTypeScriptProject } from "../../scripts/lib/native-typescri
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const bunCommand = process.env.OPENCLAW_BUN_PATH?.trim() || "bun";
+function supportsAot(): boolean {
+  const help = spawnSync(bunCommand, ["build", "--help"], { encoding: "utf8", timeout: 10_000 });
+  try {
+    assertStandaloneCompiler("aot", help.stdout ?? "");
+    return help.status === 0;
+  } catch {
+    return false;
+  }
+}
+const hasAotBun = supportsAot();
 
 function fixture() {
   const root = tempDirs.make("openclaw-source-graph-");
@@ -97,6 +110,74 @@ describe("standalone original-source graph", () => {
     expect(graph.isRuntimeImport(edge("vite"), { native: true })).toBe(true);
     expect(graph.isRuntimeImport(edge("vite", "import-statement"), { native: true })).toBe(false);
   });
+
+  it.skipIf(!hasAotBun)(
+    "leaves packages only native compilation finds in staged runtime code to the runtime loader",
+    (context) => {
+      const fixtureRoot = fixture();
+      const { root, sourceRoot, outputRoot, runtimeRoot, write } = fixtureRoot;
+      write(sourceRoot, "src/index.ts", "export {};\n");
+      for (const name of ["hidden-tool", "seen-tool"]) {
+        write(
+          runtimeRoot,
+          `node_modules/${name}/package.json`,
+          `{"name":"${name}","main":"index.js"}`,
+        );
+        write(runtimeRoot, `node_modules/${name}/index.js`, `exports.name = "${name}";\n`);
+      }
+      write(
+        runtimeRoot,
+        "dist/chunk.js",
+        `export const hidden = () => new Function('return import("hidden-tool")')();
+export const seen = () => import("seen-tool");
+`,
+      );
+      const script = path.join(root, "compile.mjs");
+      fs.writeFileSync(
+        script,
+        `import path from "node:path";
+import { createStandaloneSourceEntries } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-source-entries.mjs", import.meta.url).href)};
+import { createStandaloneSourceGraph } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-source-graph.mjs", import.meta.url).href)};
+const [sourceRoot, outputRoot, runtimeRoot] = ${JSON.stringify([sourceRoot, outputRoot, runtimeRoot])};
+const sourceEntries = createStandaloneSourceEntries({ sourceRoot, configs: [{ entry: { entry: "src/index.ts" } }] });
+const graph = createStandaloneSourceGraph({ sourceRoot, runtimeRoot, outputRoot, sourceEntries, embeddedPaths: {} });
+const requested = [];
+const build = async (native) => {
+  const loads = [];
+  const result = await Bun.build({
+    entrypoints: [path.join(runtimeRoot, "dist/chunk.js")],
+    root: outputRoot,
+    target: "bun",
+    ...(native ? { compile: { outfile: path.join(outputRoot, "openclaw"), aot: true } } : {}),
+    plugins: [{ name: "graph", setup(build) {
+      build.onResolve({ filter: /.*/ }, (args) => {
+        if (native) requested.push(args.path);
+        return graph.resolve(args, { native });
+      });
+      build.onLoad({ filter: /\\.js$/ }, (args) => { loads.push(path.relative(runtimeRoot, args.path)); return undefined; });
+    } }],
+  });
+  if (!result.success) throw new AggregateError(result.logs, "build failed");
+  return loads.toSorted();
+};
+await build(false);
+const loads = await build(true);
+console.log(JSON.stringify({ hiddenRequested: requested.includes("hidden-tool"), loads }));
+`,
+      );
+      const result = spawnSync(bunCommand, [script], {
+        cwd: root,
+        encoding: "utf8",
+        timeout: 120_000,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const { hiddenRequested, loads } = JSON.parse(result.stdout.trim());
+      if (!hiddenRequested) {
+        context.skip("This Bun does not follow imports inside Function strings");
+      }
+      expect(loads).toEqual(["dist/chunk.js", "node_modules/seen-tool/index.js"]);
+    },
+  );
 
   it("shares the application package across synthetic contexts and preserves real child packages", () => {
     const fixtureRoot = fixture();

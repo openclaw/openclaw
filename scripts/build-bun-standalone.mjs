@@ -570,7 +570,7 @@ const buildOptions = {
           build.onResolve({ filter: /.*/ }, async (args) => {
             const file = sourceGraph.files.get(args.importer);
             if (!file) {
-              return sourceGraph.resolve(args);
+              return sourceGraph.resolve(args, { native: reuseSourceLoads });
             }
             if (sourceGraph.isRuntimeImport(args, { native: reuseSourceLoads })) {
               return { path: args.path, external: true };
