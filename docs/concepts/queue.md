@@ -270,6 +270,8 @@ not a local-mode command.
 
 ## Input durability
 
+After a restart, messages from people and automation follow-ups do not wait for older command results. Those results arrive one at a time.
+
 Ordinary user input sent through `chat.send` to an existing session is stored in the per-agent database
 before the Gateway acknowledges it. This includes the Control UI, TUI, CLI, native apps, and RPC clients.
 Other connected clients can display the accepted input while it waits, without waiting for a new agent turn.

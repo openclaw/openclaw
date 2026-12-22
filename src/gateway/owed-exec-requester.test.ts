@@ -32,6 +32,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import * as bootLifecycle from "../infra/gateway-boot-lifecycle.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { consumeSelectedSystemEventEntries } from "../infra/system-events.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -521,78 +522,62 @@ describe("configured channel owner's saved work after a restart", () => {
       );
     }));
 
-  async function prepareSavedFollowup(stateDir: string, laterResults: string[] = []) {
+  async function prepareSavedInputs(stateDir: string, inputs: string[]) {
     const { exec, source, oweExec } = await ownerFixture(stateDir);
-    await oweExec("exec:first", source);
-    await oweExec("exec:second", source);
     const id = exec.sourceAuthority.profileId;
-    const stored = await stageSessionPendingInput(exec.target, {
-      runId: "saved-followup",
-      recoverySource: captureQueuedOperatorRecoverySource(exec.sourceAuthority),
-      message: buildPersistedUserTurnMessage({
-        text: "Use both command results",
-        idempotencyKey: "saved-followup",
-        sender: { id, identity: { type: "profile", id } },
-      }),
-      assertCurrent() {},
-      trackCompletion: false,
-    });
-    expect(stored).toBeDefined();
-    for (const result of laterResults) {
-      await oweExec(result, source);
+    const stored = [];
+    for (const input of inputs) {
+      if (input.startsWith("exec:")) {
+        await oweExec(input, source);
+        continue;
+      }
+      const automation = input.startsWith("automation:");
+      stored.push(
+        await stageSessionPendingInput(exec.target, {
+          runId: input,
+          ...(automation
+            ? {
+                scriptWakeOrigin: {
+                  kind: "script-wake" as const,
+                  jobId: input,
+                  jobRevision: "one",
+                  policy: "{}",
+                },
+              }
+            : { recoverySource: captureQueuedOperatorRecoverySource(exec.sourceAuthority) }),
+          message: buildPersistedUserTurnMessage({
+            text: `Text of ${input}`,
+            idempotencyKey: input,
+            ...(automation
+              ? { provenance: { kind: "internal_system" as const, sourceTool: "cron" } }
+              : { sender: { id, identity: { type: "profile" as const, id } } }),
+          }),
+          assertCurrent() {},
+          trackCompletion: false,
+        }),
+      );
     }
     const retained = await pendingInputs.captureSessionQueuedInputsForRestart(exec.target, [
       exec.target,
     ]);
     retained.preserve();
     rotateAgentEventLifecycleGeneration();
-    stored?.finish("interrupted", "failed");
-    await stored?.settled?.();
+    for (const input of stored) {
+      expect(input).toBeDefined();
+      input?.finish("interrupted", "failed");
+      await input?.settled?.();
+    }
     return exec;
   }
+  const prepareSavedFollowup = (stateDir: string, laterResults: string[] = []) =>
+    prepareSavedInputs(stateDir, ["exec:first", "exec:second", "saved-followup", ...laterResults]);
 
-  it("admits the next result on adoption without making an owned input block fresh sends", ({
-    signal,
-  }) =>
-    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-      const exec = await prepareSavedFollowup(stateDir);
-      const first = Promise.withResolvers<void>();
-      let pending: Promise<unknown> | undefined;
-      let chatWait = false;
-      using wake = vi
-        .spyOn(execNotify, "wakeOwedExec")
-        .mockResolvedValue()
-        .mockReturnValueOnce(first.promise);
-      try {
-        await continueSessionQueuedInputs(exec.context, exec.target, {
-          signal,
-          assertCurrent: () => signal.throwIfAborted(),
-          ownsInput: (row) => row.run_id === "saved-followup",
-          onPending(work, savedChat) {
-            pending = work;
-            chatWait = Boolean(savedChat);
-          },
-        });
-        expect(wake).toHaveBeenCalledOnce();
-        const adopt = wake.mock.calls[0]?.[1]?.onAdopted;
-        if (adopt) {
-          await adopt();
-          await pending;
-        }
-        expect([chatWait, wake.mock.calls.length]).toEqual([false, 2]);
-      } finally {
-        first.resolve();
-        await pending;
-      }
-    }));
-
-  it("keeps a saved request behind earlier results and ahead of a fresh send", ({ signal }) =>
+  it("admits a saved request before waiting results and ahead of a fresh send", ({ signal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const exec = await prepareSavedFollowup(stateDir, ["exec:third"]);
       const first = Promise.withResolvers<void>();
       const second = Promise.withResolvers<void>();
       const last = Promise.withResolvers<void>();
-      const dispatched = Promise.withResolvers<void>();
       const startup = createAgentDatabaseStartupObservation(new Map(), signal);
       const deliver = execNotify.wakeOwedExec;
       using wake = vi.spyOn(execNotify, "wakeOwedExec").mockImplementation((...args) => {
@@ -625,12 +610,11 @@ describe("configured channel owner's saved work after a restart", () => {
             settled,
           };
         });
-      let priorResults = 0;
+      let priorResults: number | undefined;
       using send = vi
         .spyOn(inProcess, "dispatchGatewayRequestInProcess")
         .mockImplementation(async () => {
           priorResults = wake.mock.calls.length;
-          dispatched.resolve();
         });
       try {
         await resumeMarkedSessions({
@@ -639,28 +623,18 @@ describe("configured channel owner's saved work after a restart", () => {
           log: exec.context.logGateway,
         });
         expect(wake).toHaveBeenCalledOnce();
-        let fresh = false;
-        const sending = Promise.resolve(
-          startup.waitForAgentPreparation(exec.target.agentId, {
-            forInput: true,
-            sessionKey: exec.target.sessionKey,
-            signal,
-          }),
-        ).then(() => {
-          fresh = true;
+        // The first result still holds the chat, so neither message may wait for it.
+        expect(send).toHaveBeenCalledOnce();
+        await startup.waitForAgentPreparation(exec.target.agentId, {
+          forInput: true,
+          sessionKey: exec.target.sessionKey,
+          signal,
         });
-        await nextEventLoopTurn();
-        const passedSavedRequest = fresh;
+        expect(wake).toHaveBeenCalledOnce();
         first.resolve();
-        await dispatched.promise;
-        await nextEventLoopTurn();
-        const waitedForLaterResult = !fresh;
         second.resolve();
         await last.promise;
-        await sending;
         expect(host).toHaveBeenCalledTimes(3);
-        expect(passedSavedRequest).toBe(false);
-        expect(waitedForLaterResult).toBe(false);
         expect(wake.mock.calls.map(([owed]) => owed.id)).toEqual([
           "exec:first",
           "exec:second",
@@ -668,11 +642,128 @@ describe("configured channel owner's saved work after a restart", () => {
         ]);
         expect(send).toHaveBeenCalledOnce();
         expect(send.mock.calls[0]?.[0]).toBe("chat.send");
-        expect(priorResults).toBe(2);
+        expect(priorResults).toBe(0);
       } finally {
         first.resolve();
         second.resolve();
       }
+    }));
+
+  it.each(["refused", "unavailable"] as const)(
+    "sends a person's saved message when the first command result is %s",
+    (failure) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await prepareSavedFollowup(stateDir);
+        using requester = vi
+          .spyOn(execNotify, "captureOwedRequesterTarget")
+          .mockRejectedValueOnce(
+            failure === "refused"
+              ? new Error("Requester is gone")
+              : new GatewayOperatorAccessUnavailableError(),
+          );
+        using wake = vi.spyOn(execNotify, "wakeOwedExec").mockResolvedValue();
+        using send = vi
+          .spyOn(inProcess, "dispatchGatewayRequestInProcess")
+          .mockResolvedValue(undefined);
+        using warning = vi.spyOn(exec.context.logGateway, "warn");
+        const work = trackReplay();
+        const replay = await continueSessionQueuedInputs(exec.context, exec.target, work);
+        expect(send).toHaveBeenCalledOnce();
+        expect(warning).toHaveBeenCalledOnce();
+        if (failure === "unavailable") {
+          expect(wake).not.toHaveBeenCalled();
+          await replay?.resume();
+        }
+        expect(await work.settle()).toBeUndefined();
+        expect(send).toHaveBeenCalledOnce();
+        expect(wake.mock.calls.map(([owed]) => owed.id)).toEqual(
+          failure === "refused" ? ["exec:second"] : ["exec:first", "exec:second"],
+        );
+        expect(requester).toHaveBeenCalledTimes(failure === "refused" ? 2 : 3);
+      }),
+  );
+
+  it("keeps people and automation follow-ups in their saved order ahead of waiting results", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const saved = [
+        "person:one",
+        "automation:one",
+        "person:two",
+        "automation:two",
+        "person:three",
+      ];
+      const exec = await prepareSavedInputs(stateDir, ["exec:first", "exec:second", ...saved]);
+      const order: string[] = [];
+      const readJob = vi.fn(async (id: string) => {
+        order.push(id);
+        return undefined;
+      });
+      const context = { ...exec.context, cron: { ...exec.context.cron, readJob } };
+      const held = Promise.withResolvers<void>();
+      using wake = vi.spyOn(execNotify, "wakeOwedExec").mockImplementation(async ({ id }) => {
+        order.push(id);
+        await held.promise;
+      });
+      using send = vi
+        .spyOn(inProcess, "dispatchGatewayRequestInProcess")
+        .mockImplementation(async (_method, params) => {
+          order.push((params as { idempotencyKey: string }).idempotencyKey);
+        });
+      const work = trackReplay();
+      try {
+        await continueSessionQueuedInputs(context, exec.target, work);
+        expect(order).toEqual([...saved, "exec:first"]);
+      } finally {
+        held.resolve();
+      }
+      expect(await work.settle()).toBeUndefined();
+      expect(order).toEqual([...saved, "exec:first", "exec:second"]);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(wake).toHaveBeenCalledTimes(2);
+    }));
+
+  it("retries an automation follow-up by itself when a command result is blocked too", ({
+    signal,
+  }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await prepareSavedInputs(stateDir, [
+        "exec:first",
+        "exec:second",
+        "automation:one",
+        "person:one",
+      ]);
+      const readJob = vi
+        .fn()
+        .mockRejectedValueOnce(new SqliteWorkerError("job store unavailable", "unavailable"))
+        .mockResolvedValue(undefined);
+      const capture = execNotify.captureOwedRequesterTarget;
+      using requester = vi
+        .spyOn(execNotify, "captureOwedRequesterTarget")
+        .mockImplementationOnce(capture)
+        .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError());
+      using wake = vi.spyOn(execNotify, "wakeOwedExec").mockResolvedValue();
+      using send = vi
+        .spyOn(inProcess, "dispatchGatewayRequestInProcess")
+        .mockResolvedValue(undefined);
+      await resumeMarkedSessions({
+        context: {
+          ...exec.context,
+          cron: { ...exec.context.cron, readJob },
+          agentDatabaseStartup: createAgentDatabaseStartupObservation(new Map(), signal),
+        },
+        signal,
+        log: exec.context.logGateway,
+      });
+      // Nobody writes to the chat: startup has to come back by itself.
+      await vi.waitFor(
+        () => {
+          expect(send).toHaveBeenCalledOnce();
+          expect(wake.mock.calls.map(([owed]) => owed.id)).toEqual(["exec:first", "exec:second"]);
+        },
+        { timeout: 10_000 },
+      );
+      expect(readJob).toHaveBeenCalledTimes(2);
+      expect(requester).toHaveBeenCalledTimes(3);
     }));
 
   it("resumes unread results on the next send after startup and after a retry", ({ signal }) =>
