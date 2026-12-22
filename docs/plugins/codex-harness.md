@@ -18,10 +18,10 @@ Turns without a source conversation, such as operator CLI turns, return their fi
 
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
-- Managed Codex app-server `0.160.0` or newer. The plugin ships `@openai/codex` `0.179.0` and can use a [newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex) from `PATH`.
+- The managed Codex binary. The plugin ships `@openai/codex` `0.179.0` and can use a [newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex) from `PATH`.
 - Custom, remote, and macOS desktop-owned app-servers must report version `0.149.0` or newer. Newer versions continue with a compatibility warning.
 - Node.js on the remote app-server host when `remoteWorkspaceRoot` is set and workspace attachments must be transferred.
-- Codex auth through `openclaw models auth login --provider openai`, an app-server account already in the agent's Codex home, or an explicit Codex API-key auth profile.
+- Codex auth through `openclaw models auth login --provider openai`, an OpenAI API-key auth profile, or [your native Codex login](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).
 
 For every setting, see [Codex plugin config fields](/plugins/codex-harness/config-fields).
 
@@ -53,8 +53,6 @@ Enable the `codex` plugin and select an OpenAI agent model:
 }
 ```
 
-If your config uses `plugins.allow`, add `"codex"` to that list.
-
 Plugin config changes apply automatically in the default hybrid reload mode; see [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect). In an existing chat, run `/new` or `/reset` so the next turn uses the new config.
 
 Use standard OpenAI model refs, not legacy Codex GPT refs, and put OpenAI agent auth order under `auth.order.openai`. `openclaw doctor --fix` repairs legacy Codex auth profile ids and auth order entries.
@@ -80,7 +78,7 @@ openclaw doctor --lint --only codex/managed-app-server --json
 
 ## When OpenClaw selects Codex
 
-With provider/model runtime policy unset or `auto`, the `openai/*` prefix alone never selects this harness. OpenClaw may select Codex implicitly only for an exact official HTTPS Platform Responses or ChatGPT Responses route with no authored provider request override. Model-scoped `params.fastMode` / `params.fast_mode` values do not count as an override. See [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime) and [Codex routing and deployment](/plugins/codex-harness/routing).
+With the runtime unset or `auto`, OpenClaw selects Codex only for an official HTTPS OpenAI route without a provider request override. The `openai/*` prefix alone isn't enough. `params.fastMode` / `params.fast_mode` don't count as an override. See [Codex routing and deployment](/plugins/codex-harness/routing) and [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime).
 
 When no native Codex binary is available, such as on Linux RISC-V64, automatic selection uses the built-in harness; an explicitly selected Codex runtime reports an error. To use Codex there, install a native build and set `plugins.entries.codex.config.appServer.command` or `OPENCLAW_CODEX_APP_SERVER_BIN`.
 
@@ -96,10 +94,9 @@ Native tools need a tool profile that allows all native shell and filesystem cap
 | Deferred tools                                 | Threads use exact tool names and `tool_search`, or Codex's JavaScript `exec` with the `ALL_TOOLS` and `tools` globals. See [Codex dynamic tools](/plugins/codex-harness/dynamic-tools). |
 | Native tools disabled                          | Allowed OpenClaw tools are published directly, and shell commands run through `sandbox_exec`. Denying `process` removes `sandbox_process` and background continuation.                  |
 | Runtime tool allowlists                        | Same aliases, groups, and wildcards as the OpenClaw harness, such as `cron`, `group:runtime`, and `web_*`. An explicit empty list disables tools.                                       |
-| Managed GitHub Identity selected               | Uses host-owned tools instead of native Code Mode. If the profile is unavailable, reconnect or change GitHub Identity in Settings. Paired-node exec keeps node-local authentication.    |
-| `openclaw agent exec`                          | Uses host-owned tools. `--code-mode` and `codeModeEngaged` refer to [OpenClaw Code Mode](/tools/code-mode), not Codex native Code Mode.                                                 |
+| Managed GitHub Identity selected               | Uses OpenClaw tools instead of native Code Mode. If the profile is unavailable, reconnect or change GitHub Identity in Settings. Paired-node exec keeps node-local authentication.      |
+| `openclaw agent exec`                          | Uses OpenClaw tools. `--code-mode` and `codeModeEngaged` refer to [OpenClaw Code Mode](/tools/code-mode), not Codex native Code Mode.                                                   |
 | `remote-exec` turns and attached Codex threads | Can reject a limited tool profile. Use a Gateway-managed conversation, or `coding` or `full`. See [Run Codex on another machine](/plugins/codex-harness/placement).                     |
-| Dedicated cloud worker                         | Native commands keep the prepared workspace and `HOME`. Each connection uses a temporary `CODEX_HOME`.                                                                                  |
 
 ### Gateway and node execution
 
@@ -115,13 +112,13 @@ With `tools.exec.host: "node"` or `/exec host=node`, OpenClaw hides the native s
 
 ### Background commands
 
-If a turn ends while a native shell command is still running, its tool row shows **Outcome unknown**. This is neither success nor failure. Use the native process-wait tool to get its output and exit code. Idle conversation eviction does not interrupt confirmed background commands.
+If a turn ends while a native shell command is still running, its tool row shows **Outcome unknown**. This is neither success nor failure. Use the native process-wait tool to get its output and exit code.
 
 ## Attachments and remote workspaces
 
-Pasted text saved as a `.txt` attachment is included in the turn as untrusted external content, within the file extraction limits. Images use Codex's native image input. A local, unsandboxed Codex process with file-read permission can also read saved documents in full. Remote app-servers never receive Gateway paths.
+Pasted text saved as a `.txt` attachment is included as untrusted content, within the file extraction limits. Codex receives images directly. A local, unsandboxed Codex process that may read files can also read saved documents in full.
 
-When the app-server runs on another machine, set `remoteWorkspaceRoot`. OpenClaw transfers attachments over the app-server connection, so no shared filesystem is needed. The transfer rejects symlinks and enforces size limits.
+When the app-server runs on another machine, set `appServer.remoteWorkspaceRoot`. OpenClaw then transfers attachments over the connection, so you don't need a shared filesystem. It rejects symlinks and oversized files.
 
 ## Threads and recovery
 
@@ -141,15 +138,13 @@ See [Codex thread bindings and supervision](/plugins/codex-harness/threads) and 
 
 Search the Gateway log for these records. They contain fixed reason codes, not content.
 
-| Record                                                                   | Meaning                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codex app-server context-engine binding changed; starting a new thread` | Changed tools, MCP, web search, or config needed a new thread, which starts without the previous prompt cache. `backgroundRetentionReason` is `retained`, `client-mismatch`, `engine-policy-mismatch`, `tool-mismatch`, `not-background-only`, `plugin-policy-mismatch`, or `immutable-config-mismatch`. |
-| `codex app-server retained thread release blocked`                       | The previous owner still holds the thread. Needs the `debug` [log file level](/gateway/logging).                                                                                                                                                                                                         |
-| `codex inference HTTP relay failed`                                      | Relay stage and cause.                                                                                                                                                                                                                                                                                   |
-| `codex inference transport retired after settled failure`                | The connection was retired after a local transport failure.                                                                                                                                                                                                                                              |
-| `Codex bounded app-server started`                                       | One short-lived Codex start, with its purpose and `admission`. Includes starts whose handshake then failed.                                                                                                                                                                                              |
+| Record                                                                   | Meaning                                                                                                        |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `codex app-server context-engine binding changed; starting a new thread` | Changed tools, MCP, web search, or config needed a new thread, which starts without the previous prompt cache. |
+| `codex app-server retained thread release blocked`                       | The previous owner still holds the thread. Needs the `debug` [log file level](/gateway/logging).               |
+| `codex inference HTTP relay failed`                                      | Relay stage and cause.                                                                                         |
 
-Chat shows **Retrying** when Codex reports a retry. OpenClaw also logs when Codex switches from WebSockets to HTTPS.
+Chat shows **Retrying** when Codex reports a retry.
 
 If a repair's activation is pending, run `openclaw plugins reload codex --json`, then verify a reply and a read-only tool call. Check previous tool results and delivery before retrying external work.
 
@@ -160,7 +155,7 @@ Stop interrupts the turn and waits for its native children and processes. Finish
 - The next turn waits up to ten seconds for the old process to exit. If it times out, retry in the same chat after a few seconds.
 - Independent background work, other Codex threads, and backgrounded `gateway_process` jobs keep running. Commands that detach from Codex's terminal are not stopped.
 - If terminal cleanup fails, the run reports an error. Inspect the thread's running terminals before starting more work.
-- With the sandbox exec-server, Visitor Access expiry and revocation stop the guest's processes without interrupting a later maintainer turn.
+- With the sandbox exec-server, Visitor Access expiry and revocation stop the guest's processes.
 
 <a id="intentional-yield-and-native-interruption-markers"></a>
 `sessions_yield` also interrupts the native turn, so Codex can record a `<turn_aborted>` marker that says the user interrupted it. This does not mean the user pressed Stop.
@@ -171,7 +166,6 @@ Stop interrupts the turn and waits for its native children and processes. Finish
 
 Codex native multi-agent (`spawn_agent`, `send_input`, `resume_agent`, `wait_agent`, `close_agent` and the v2 tools) is on unless your Codex config turns it off or the turn is restricted. Follow up through the parent session.
 
-- Idle, interrupted, or unloaded native threads do not prove that the task succeeded.
 - If closing a child cannot be confirmed, retry the close.
 - If `send_input` reports “Cannot verify this worker belongs to the current parent.”, check the parent's history and what the worker finished. If the outcome is unclear, don't resend the task. If the earlier work is settled, use `spawn_agent` with `fork_context: false` and pass only the confirmed results.
 - If the [Gateway logs](/cli/logs) show `Native assignment durability could not be updated`, check the parent's history and actions before repeating work. A result can reach the parent again after restart. Let pending work finish before downgrading.
@@ -188,16 +182,11 @@ Set all three Codex options: `features.multi_agent` alone is not enough. Denying
 
 ## Native session catalog
 
-The catalog lists native Codex threads for [supervision](/plugins/codex-supervision). It stores display rows in OpenClaw's database and never copies transcripts or changes native session files. Configure it in [Codex session catalog and supervision](/plugins/codex-harness/supervision).
+The catalog lists native Codex threads for [supervision](/plugins/codex-supervision). It never copies transcripts or changes native session files. Configure it in [Codex session catalog and supervision](/plugins/codex-harness/supervision).
 
-| Behavior                     | Value                                                                                                                   |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Retained rows per Codex home | 20,000. Older sessions stay reachable through paging, search, and lookup by ID.                                         |
-| Preview length               | 500 characters.                                                                                                         |
-| Large threads                | One that does not fit an 8 MiB page shows `systemError`; one over 64 MiB reports an error and retries after 15 minutes. |
-| Local response budget        | 8 seconds per host. A home still loading after 250 ms returns as pending; one-shot lists wait up to 5 seconds.          |
-| Full reconciliation          | Every 15 minutes, on the next catalog read.                                                                             |
-| Status after restart         | **Stored / activity unknown** until fresh native events arrive.                                                         |
+- Each Codex home shows up to 20,000 recent sessions. Older ones stay reachable through paging, search, and lookup by ID.
+- A thread too large to list shows `systemError`. One over 64 MiB reports an error and is retried after 15 minutes.
+- After a restart, sessions show **Stored / activity unknown** until new native activity arrives.
 
 ## Saved-account usage
 
@@ -207,7 +196,7 @@ The `codex.accountUsage` Gateway method accepts `agentId` and `profileId` and re
 
 Ordinary `gpt-5.6-luna` and Luna Reserve (`gpt-reserve`) are separate routes. Selecting ordinary Luna does not consume Reserve. Turning Fast off changes the requested service tier, not the model route.
 
-OpenClaw reports the Reserve bucket when Codex returns it but does not implement the Reserve transition. Do not force the hidden Reserve model or treat an unused counter as authorization.
+OpenClaw shows the Reserve bucket when Codex returns it, but doesn't switch to Reserve. Do not force the hidden Reserve model.
 
 After included usage is exhausted, ordinary requests may consume credits under your account settings. Check the provider's usage and spending controls before high-volume automation. `/status` and `/codex binding` do not show the charge for a completed request.
 

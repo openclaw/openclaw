@@ -237,8 +237,13 @@ function ChatComposerView(input: ChatViewInput) {
         ? { activities: listSubagents(input.props), onOpen: destinations.onOpenSubagents }
         : undefined,
       goal:
-        goal && destinations.goal
-          ? { ...destinations.goal, value: goal, pending: input.props.goalPending }
+        goal && destinations.onOpenGoal
+          ? {
+              onOpen: destinations.onOpenGoal,
+              value: goal,
+              goalRunState: input.props.selectedSession?.goalRunState,
+              pending: input.props.goalPending,
+            }
           : undefined,
       progress:
         card && destinations.onOpenProgress
