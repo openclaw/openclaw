@@ -719,12 +719,13 @@ export function settleNodeUpdateOnConnect(
   version: string | undefined,
 ): void {
   const status = readNodeUpdateStatus(nodeRegistry, nodeId);
-  if (!status || status.phase === "done") {
+  if (!status) {
     return;
   }
-  if (status.phase === "failed") {
-    // A later automatic update got there, so the old failure no longer describes this node.
-    if ((compareOpenClawVersions(version, status.targetVersion) ?? -1) >= 0) {
+  if (status.phase === "done" || status.phase === "failed") {
+    // A later automatic update moved on, so the old result no longer describes this node.
+    const order = compareOpenClawVersions(version, status.targetVersion) ?? -1;
+    if (order > 0 || (order === 0 && status.phase === "failed")) {
       setNodeUpdateStatus(nodeRegistry, nodeId, undefined);
     }
     return;

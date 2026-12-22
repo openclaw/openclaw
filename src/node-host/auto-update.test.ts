@@ -397,7 +397,7 @@ describe("requested node update", () => {
     expect(host.statuses().at(-1)).toMatchObject({
       requestId: "schema",
       phase: "failed",
-      targetVersion: "2026.9.19",
+      targetVersion: candidate.version,
       reason: "state schema 9 is not supported",
     });
     mocks.config = { nodeHost: { autoUpdate: { enabled: false } } };

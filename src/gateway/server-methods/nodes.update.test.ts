@@ -58,6 +58,10 @@ it("reports success once the node reconnects on the requested version", async ()
   const update = await startUpdate(h);
   connect(h, "new", update.targetVersion);
   expect(status(h)).toEqual({ ...update, phase: "done" });
+  connect(h, "same", update.targetVersion);
+  expect(status(h)).toEqual({ ...update, phase: "done" });
+  connect(h, "newer", "2999.1.1");
+  expect(status(h)).toBeUndefined();
 });
 
 it("replaces the version mismatch with the node's rollback reason after reconnect", async () => {

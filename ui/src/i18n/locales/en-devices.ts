@@ -104,6 +104,9 @@ const enDevices = {
       openclawIdManaged:
         "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Signed-in devices in the account menu.",
       openclawIdOpen: "Open Access",
+      versionDrift: "Version drift",
+      versionDriftTitle:
+        "Device {nodeVersion}; Gateway {gatewayVersion}. A matching release may not be available.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
       backgroundStopUnavailable: "Can’t confirm command stops",

@@ -347,6 +347,9 @@ export function startNodeHostAutoUpdate(params: {
     if (!request && !(await activationAllowed())) {
       return CHECK_INTERVAL_MS;
     }
+    if (request) {
+      request.targetVersion = targetVersion;
+    }
     params.log(`node auto-update preparing ${targetVersion}`);
     reportRequest(request, "preparing", { targetVersion });
     const { prepareNodeRuntimeUpdate } = await import("./auto-update-install.js");

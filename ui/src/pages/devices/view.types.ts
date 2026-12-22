@@ -28,6 +28,7 @@ export type DevicesProps = Omit<
   inventorySaving?: boolean;
   onReloadInventory: () => void;
   presence: PresenceEntry[];
+  gatewayVersion: string | null;
   basePath: string;
   gatewaySystemInfo?: SystemInfoResult | null;
   desktopEnvironments?: EnvironmentSummary[];

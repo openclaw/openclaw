@@ -135,6 +135,7 @@ describe("cloud target menu", () => {
     });
     expect(card.textContent).toContain(text);
     expect(button() !== null).toBe(retry);
+    expect(card.textContent?.includes("openclaw update")).toBe(phase === "failed");
   });
 
   it("offers an update on an older device that stays selectable", () => {

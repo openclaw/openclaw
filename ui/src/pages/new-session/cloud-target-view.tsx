@@ -126,10 +126,9 @@ function UnavailableReason(props: {
   reason: string;
   item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
 }) {
-  // An update that is offered, running, or finished replaces the commands.
+  // The commands are the way out when no update is offered or the last one failed.
   const needsCommands = () =>
-    !props.item.onUpdate &&
-    (!props.item.updateStatus || props.item.updateStatus.phase === "failed");
+    props.item.updateStatus ? props.item.updateStatus.phase === "failed" : !props.item.onUpdate;
   return (
     <>
       {props.item.remediation === "enable-session-hosting" ? (

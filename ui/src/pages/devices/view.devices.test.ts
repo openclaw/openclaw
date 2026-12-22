@@ -483,6 +483,7 @@ describe("devices inventory rendering", () => {
 
   it("retains warning badges and facts across fresh inventory snapshots", () => {
     const props = createDevicesViewProps({
+      gatewayVersion: "2026.10.30",
       nodes: [
         {
           nodeId: "node-one",
@@ -500,14 +501,22 @@ describe("devices inventory rendering", () => {
     const badges = Array.from(row.querySelectorAll(".device-entry__alerts > span"));
     const facts = Array.from(row.querySelectorAll(".device-entry__facts > .device-fact")).slice(
       0,
-      2,
+      3,
     );
-    expect(badges).toHaveLength(2);
-    expect(facts).toHaveLength(2);
+    expect(badges).toHaveLength(3);
+    expect(facts).toHaveLength(3);
+    const versionBadge = expectDefined(badges[0], "version warning badge");
+    const versionFact = expectDefined(facts[0], "version warning fact");
 
-    renderDevicesInto(container, { ...props, nodes: structuredClone(props.nodes) });
-    expect(Array.from(row.querySelectorAll(".device-entry__alerts > span"))).toEqual(badges);
-    expect(facts.every((fact) => fact.isConnected)).toBe(true);
+    renderDevicesInto(container, { ...props, nodes: props.nodes.map((node) => ({ ...node })) });
+    renderDevicesInto(container, { ...props, gatewayVersion: "2026.11.1" });
+    expect(row.querySelector(".device-entry__alerts > span")).toBe(versionBadge);
+    expect(versionBadge.getAttribute("title")).toContain("2026.11.1");
+    expect(versionFact.textContent).toContain("2026.11.1");
+    renderDevicesInto(container, { ...props, gatewayVersion: "2026.10.29" });
+    const remaining = Array.from(row.querySelectorAll(".device-entry__alerts > span"));
+    expect(remaining).toHaveLength(2);
+    expect(versionBadge.isConnected).toBe(false);
   });
 
   it.each([true, false])(
@@ -582,6 +591,73 @@ describe("devices inventory rendering", () => {
         ?.getAttribute("title"),
     ).toBe(missingDetail);
     expect(missing?.querySelector(".device-entry__facts")?.textContent).toContain(missingDetail);
+  });
+
+  it("shows version differences without promising a matching release", () => {
+    const container = renderDevicesContainer({
+      gatewayVersion: "2026.12.16",
+      basePath: "",
+      nodes: [
+        {
+          nodeId: "node-old",
+          displayName: "Older Mac",
+          version: "19.4",
+          coreVersion: "2026.6.11",
+          uiVersion: "19.4",
+          connected: true,
+          paired: true,
+        },
+        {
+          nodeId: "node-current",
+          displayName: "Current Mac",
+          version: "19.5",
+          coreVersion: "2026.12.16",
+          uiVersion: "19.5",
+          connected: true,
+          paired: true,
+        },
+        {
+          nodeId: "node-newer",
+          displayName: "Newer Mac",
+          version: "19.6",
+          coreVersion: "2027.1.1",
+          uiVersion: "19.6",
+          connected: true,
+          paired: true,
+        },
+        {
+          nodeId: "windows-hub",
+          displayName: "Windows Hub",
+          platform: "windows",
+          version: "2026.12.8",
+          connected: true,
+          paired: true,
+        },
+        {
+          nodeId: "legacy-linux",
+          displayName: "Legacy Linux",
+          platform: "linux",
+          version: "2026.6.10",
+          connected: true,
+          paired: true,
+        },
+      ],
+    });
+    const driftStatuses = Array.from(
+      getInventorySection(container).querySelectorAll<HTMLElement>("[title]"),
+    ).filter((element) => element.textContent?.trim() === "Version drift");
+
+    expect(driftStatuses).toHaveLength(4);
+    expect(
+      driftStatuses
+        .map((status) => status.getAttribute("title"))
+        .toSorted((left, right) => (left ?? "").localeCompare(right ?? "")),
+    ).toEqual([
+      "Device 2026.12.8; Gateway 2026.12.16. A matching release may not be available.",
+      "Device 2026.6.10; Gateway 2026.12.16. A matching release may not be available.",
+      "Device 2026.6.11; Gateway 2026.12.16. A matching release may not be available.",
+      "Device 2027.1.1; Gateway 2026.12.16. A matching release may not be available.",
+    ]);
   });
 
   it("shows node-only offline affordances while preserving mixed-role device liveness", () => {

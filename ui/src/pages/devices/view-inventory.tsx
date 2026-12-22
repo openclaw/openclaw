@@ -193,8 +193,22 @@ function isApprovedNodeEntry(entry: DeviceInventoryEntry): boolean {
   return node.approvalState === undefined || node.approvalState === "approved";
 }
 
+function resolveNodeCoreVersion(entry: DeviceInventoryEntry): string | undefined {
+  const coreVersion = normalizeOptionalString(entry.node?.coreVersion);
+  if (coreVersion) {
+    return coreVersion;
+  }
+  if (normalizeOptionalString(entry.node?.uiVersion)) {
+    return undefined;
+  }
+  const platform = normalizeOptionalString(entry.node?.platform)?.toLowerCase();
+  const legacyHeadless =
+    platform === "darwin" || platform === "linux" || platform === "win32" || platform === "windows";
+  return legacyHeadless ? normalizeOptionalString(entry.node?.version) : undefined;
+}
+
 type EntryWarning = {
-  kind: "worker" | "background-stop" | "wake" | "approval";
+  kind: "version" | "worker" | "background-stop" | "wake" | "approval";
   label: string;
   detail?: string;
   recovery?: { instructions: string; docsUrl: string };
@@ -221,9 +235,17 @@ function backgroundStopRecovery(clientId: string | undefined) {
   }
 }
 
-function entryWarnings(entry: DeviceInventoryEntry): EntryWarning[] {
+function entryWarnings(entry: DeviceInventoryEntry, gatewayVersion: string | null): EntryWarning[] {
   const warnings: EntryWarning[] = [];
   const isApprovedNode = isApprovedNodeEntry(entry);
+  const nodeVersion = resolveNodeCoreVersion(entry);
+  if (isApprovedNode && nodeVersion && gatewayVersion && nodeVersion !== gatewayVersion) {
+    warnings.push({
+      kind: "version",
+      label: t("devices.inventory.versionDrift"),
+      detail: t("devices.inventory.versionDriftTitle", { nodeVersion, gatewayVersion }),
+    });
+  }
   if (entry.node?.workerBundle?.status === "missing") {
     warnings.push({
       kind: "worker",
@@ -303,7 +325,7 @@ function InventoryEntry(props: {
   );
   const rowConnected = () => props.entry.node?.connected ?? props.entry.connected;
   const managedByOpenClawId = () => props.entry.device?.managedBy === "openclaw-id";
-  const warnings = createMemo(() => entryWarnings(props.entry));
+  const warnings = createMemo(() => entryWarnings(props.entry, props.devices.gatewayVersion));
   const tokens = createMemo(() => props.entry.device?.tokens ?? []);
   const tokenRoles = createMemo(() => new Set(tokens().map((token) => token.role)));
   const tokenScopes = createMemo(() => new Set(tokens().flatMap((token) => token.scopes ?? [])));
