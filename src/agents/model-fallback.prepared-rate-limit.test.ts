@@ -222,8 +222,18 @@ it("reuses six candidate transports across fallback runs without plugin activati
 });
 
 it("matches uncaptured and prepared transport health decisions across saturation and reload", () => {
-  const first = createFallbackRateLimitFixture("https://rate-limit-differential.invalid/v1", true);
-  const reloaded = createFallbackRateLimitFixture("https://rate-limit-reload.invalid/v1", true);
+  const first = createFallbackRateLimitFixture(
+    "https://rate-limit-differential.invalid/v1",
+    true,
+    "transport",
+    "synthetic-first/primary",
+  );
+  const reloaded = createFallbackRateLimitFixture(
+    "https://rate-limit-reload.invalid/v1",
+    true,
+    "transport",
+    "synthetic-first/primary",
+  );
   const snapshots = new Map([first, reloaded].map((fixture) => [fixture, fixture.publish()]));
   const chain = resolveModelCandidateChain({
     cfg: first.config,
@@ -231,7 +241,8 @@ it("matches uncaptured and prepared transport health decisions across saturation
     model: "primary",
     manifestPlugins: first.metadata,
   });
-  expect(chain).toHaveLength(6);
+  expect(chain).toHaveLength(7);
+  expect(chain[1]).toMatchObject({ provider: "synthetic-first", model: "synthetic-first/primary" });
   const read = (fixture: typeof first, mode: "prepared" | "retained" | "uncaptured") => {
     const config = mode === "uncaptured" ? structuredClone(fixture.config) : fixture.config;
     const resolve = () => prepareModelFallbackRateLimit(chain, { cfg: config, authStore: null });

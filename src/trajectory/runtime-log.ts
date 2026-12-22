@@ -1,0 +1,548 @@
+import { hash } from "node:crypto";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  statSync,
+  closeSync,
+  openSync,
+  readSync,
+  fstatSync,
+  rmSync,
+} from "node:fs";
+import { lstat, open, readdir } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { brotliCompress } from "node:zlib";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
+import { SqliteJsonlReadBudgetExceededError } from "../infra/sqlite-jsonl-budget-error.js";
+import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
+import { fileLogRevision, fileLogTransport } from "../logging/logger-file-transport.js";
+import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
+import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
+import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
+import {
+  readTrajectoryPayload,
+  shouldStoreCompressedTrajectory,
+  trajectoryCompressionOptions,
+  MIN_COMPRESS_BYTES,
+  MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES,
+} from "./runtime-payload.js";
+import type {
+  SerializedTrajectoryEvent,
+  SqliteTrajectoryRuntimeReadScope,
+} from "./runtime-store.contract.js";
+import type { TrajectoryEvent } from "./types.js";
+
+export const MIGRATION_SESSION_BATCH = 128;
+const compress = promisify(brotliCompress);
+export const trajectoryLogQueue = new KeyedAsyncQueue();
+
+export type LogRecord = {
+  seq: number;
+  runId: string | null;
+  at: number;
+  observed: number;
+  bytes: number;
+  marker?: "session.started" | "session.ended";
+  completedAtMs?: number;
+  cursor?: number;
+  compressed?: true | "br";
+  escaped?: boolean;
+  payload: string;
+};
+
+export type TrajectoryLog = {
+  sessionId: string;
+  importedDigest?: string;
+  records: LogRecord[];
+};
+
+export function trajectoryLogPath(database: string, sessionId: string) {
+  return path.join(database + ".trajectories", hash("sha256", sessionId) + ".log");
+}
+
+export function hasTrajectoryLog(database: string, sessionId: string) {
+  return existsSync(trajectoryLogPath(database, sessionId));
+}
+
+export function trajectoryLogFiles(database: string) {
+  return listLogFiles(database, "committed");
+}
+
+export function trajectoryFilesForDeletion(database: string) {
+  return listLogFiles(database, "deletion");
+}
+
+async function listLogFiles(database: string, purpose: "committed" | "deletion") {
+  const directory = database + ".trajectories";
+  try {
+    if (purpose === "deletion" && !(await lstat(directory)).isDirectory()) {
+      return [];
+    }
+    const pattern =
+      purpose === "deletion" ? /^[a-f0-9]{64}\.log(?:\.tmp)?$/ : /^[a-f0-9]{64}\.log$/;
+    return (await readdir(directory, { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && pattern.test(entry.name))
+      .map((entry) => path.join(directory, entry.name));
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+export function encodeLogBrotli(bytes: Uint8Array) {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    .toString("latin1")
+    .replaceAll("~", "~~")
+    .replaceAll("\n", "~n")
+    .replaceAll("\x1e", "~r");
+}
+
+export function decodeLogBrotli(record: LogRecord) {
+  if (record.compressed === true) {
+    return Buffer.from(record.payload, "base64");
+  }
+  const bytes = Buffer.from(record.payload, "latin1");
+  const escape = 0x7e;
+  let start = 0;
+  let written = 0;
+  for (let at = bytes.indexOf(escape); at >= 0; at = bytes.indexOf(escape, start)) {
+    bytes.copyWithin(written, start, at);
+    written += at - start;
+    const code = record.payload[at + 1];
+    if (code !== "~" && code !== "n" && code !== "r") {
+      throw new Error("Invalid compressed trajectory escape");
+    }
+    bytes[written++] = code === "~" ? escape : code === "n" ? 10 : 30;
+    start = at + 2;
+  }
+  bytes.copyWithin(written, start);
+  return bytes.subarray(0, written + bytes.length - start);
+}
+
+function decodeRecord(line: string): LogRecord {
+  const separator = line.indexOf("\t");
+  const meta: Omit<LogRecord, "payload"> = JSON.parse(
+    Buffer.from(line.slice(0, separator), "latin1").toString(),
+  );
+  const payload = line.slice(separator + 1);
+  return {
+    ...meta,
+    payload: meta.compressed ? payload : Buffer.from(payload, "latin1").toString(),
+  };
+}
+
+function decodeHeader(file: string, line: string) {
+  const header: Omit<TrajectoryLog, "records"> = JSON.parse(line);
+  if (path.basename(file) !== hash("sha256", header.sessionId) + ".log") {
+    throw new Error("Incomplete or mismatched trajectory log");
+  }
+  return header;
+}
+
+export type TrajectoryLogRange = {
+  sessionId: string;
+  revision: string;
+  start: number;
+  end: number;
+};
+
+export async function visitTrajectoryLog(
+  file: string,
+  visit: (sessionId: string, record: LogRecord, range: TrajectoryLogRange) => void,
+  listed?: TrajectoryLogRange,
+) {
+  try {
+    await using handle = await open(file, "r");
+    const info = await handle.stat({ bigint: true });
+    const revision = fileLogRevision(info);
+    const range = listed?.revision === revision ? listed : undefined;
+    let position = range?.start ?? 0;
+    let end = range?.end ?? Number(info.size);
+    if (!range) {
+      const tail = Buffer.allocUnsafe(Math.min(end, 64 * 1024));
+      while (end > 0) {
+        const length = Math.min(end, tail.length);
+        end -= length;
+        const { bytesRead } = await handle.read(tail, 0, length, end);
+        const newline = tail.subarray(0, bytesRead).lastIndexOf(10);
+        if (newline >= 0) {
+          end += newline + 1;
+          break;
+        }
+      }
+    }
+    if (!end) {
+      throw new Error("Incomplete trajectory log");
+    }
+    let header: Omit<TrajectoryLog, "records"> | undefined = range && {
+      sessionId: range.sessionId,
+    };
+    let carry = "";
+    for await (const chunk of handle.createReadStream({
+      start: position,
+      end: end - 1,
+      encoding: "latin1",
+    })) {
+      const lines = (carry + String(chunk)).replaceAll("\n", "\x1e").split("\x1e");
+      carry = lines.pop()!;
+      for (const line of lines) {
+        const start = position;
+        position += line.length + 1;
+        if (!header) {
+          header = decodeHeader(file, Buffer.from(line, "latin1").toString());
+        } else {
+          visit(header.sessionId, decodeRecord(line), {
+            sessionId: header.sessionId,
+            revision,
+            start,
+            end: position,
+          });
+        }
+      }
+    }
+    if (!header || carry || position !== end) {
+      throw new Error("Incomplete trajectory log");
+    }
+    return header;
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+export type TrajectoryLogPrefix = {
+  records: number;
+  bytes: number;
+  revision: string;
+};
+
+export async function readTrajectoryLog(
+  file: string,
+  onRecord?: (row: LogRecord, range: TrajectoryLogRange, index: number) => void,
+): Promise<TrajectoryLog | undefined> {
+  const records: LogRecord[] = [];
+  const header = await visitTrajectoryLog(file, (_, row, range) => {
+    onRecord?.(row, range, records.length);
+    records.push(row);
+  });
+  return header && { ...header, records };
+}
+
+export function readLogRecord(record: LogRecord) {
+  if (!record.compressed) {
+    return record.escaped ? String(JSON.parse(record.payload)) : record.payload;
+  }
+  return readTrajectoryPayload({
+    event_codec: "br",
+    event_payload: decodeLogBrotli(record),
+    event_json: "",
+    event_utf8_bytes: record.bytes - 1,
+  });
+}
+
+export async function encodeLogRecord(
+  event: SerializedTrajectoryEvent,
+  seq: number,
+  observed: number,
+): Promise<LogRecord> {
+  const rawBytes = Buffer.byteLength(event.line);
+  const at = Date.parse(event.ts);
+  const encoded =
+    rawBytes >= MIN_COMPRESS_BYTES && rawBytes <= MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES
+      ? await compress(event.line, trajectoryCompressionOptions)
+      : undefined;
+  const compressed =
+    encoded && shouldStoreCompressedTrajectory(rawBytes, encoded.byteLength) ? encoded : undefined;
+  return {
+    seq,
+    runId: event.runId ?? null,
+    at: Number.isFinite(at) ? at : observed,
+    observed,
+    marker:
+      event.type === "session.started" || event.type === "session.ended" ? event.type : undefined,
+    bytes: rawBytes + 1,
+    compressed: compressed ? "br" : undefined,
+    payload: compressed ? encodeLogBrotli(compressed) : event.line,
+  };
+}
+
+function encodeRecords(records: LogRecord[], prefix: string, suffix: string) {
+  const chunks: Buffer[] = [];
+  for (const { payload, ...meta } of records) {
+    const separator = chunks.length ? "\x1e" : prefix;
+    chunks.push(Buffer.from(separator + JSON.stringify(meta) + "\t"));
+    chunks.push(Buffer.from(payload, meta.compressed ? "latin1" : "utf8"));
+  }
+  chunks.push(Buffer.from(suffix));
+  return Buffer.concat(chunks);
+}
+
+export async function syncTrajectoryLog(file: string) {
+  await using handle = await open(file, "r+");
+  await handle.sync();
+}
+
+export async function readRollingSuffix(file: string, excess: number) {
+  await using handle = await open(file, "r").catch(ignoreMissingPath);
+  if (!handle) {
+    return undefined;
+  }
+  const { size } = await handle.stat();
+  if (size > TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES) {
+    return undefined;
+  }
+  const bytes = Buffer.allocUnsafe(size);
+  const { bytesRead } = await handle.read(bytes, 0, size, 0);
+  if (bytesRead !== size || bytes.at(-1) !== 10) {
+    return undefined;
+  }
+  function recordEnd(start: number) {
+    let end = start;
+    while (bytes[end] !== 10 && bytes[end] !== 30) {
+      end++;
+    }
+    return end;
+  }
+  const header = recordEnd(0);
+  decodeHeader(file, bytes.toString("utf8", 0, header));
+  let start = header + 1;
+  let removed = 0;
+  while (start < size) {
+    const end = recordEnd(start);
+    removed += decodeRecord(bytes.toString("latin1", start, end)).bytes;
+    start = end + 1;
+    if (removed >= excess) {
+      return { header: bytes.subarray(0, header + 1), suffix: bytes.subarray(start), removed };
+    }
+  }
+  return undefined;
+}
+
+export async function appendLogBatch(
+  file: string,
+  records: LogRecord[],
+  assertCurrent: () => void,
+) {
+  const append = encodeRecords(records, "", "\n");
+  try {
+    await fileLogTransport.writeBatch({ file, append, assertCurrent });
+  } catch (error) {
+    assertCurrent();
+    await using handle = await open(file, "r");
+    const { size } = await handle.stat();
+    if (size < append.length) {
+      throw error;
+    }
+    const tail = Buffer.allocUnsafe(append.length);
+    const { bytesRead } = await handle.read(tail, 0, tail.length, size - tail.length);
+    if (bytesRead !== tail.length || !tail.equals(append)) {
+      throw error;
+    }
+  }
+}
+
+function* encodeLog({ records, ...header }: TrajectoryLog, first = 0) {
+  const start = first === 0 ? JSON.stringify(header) : "";
+  if (!records.length) {
+    yield Buffer.from(start + "\n");
+    return;
+  }
+  const prefix = first === 0 ? start + "\x1e" : "";
+  for (let offset = first; offset < records.length; offset += 32) {
+    yield encodeRecords(
+      records.slice(offset, offset + 32),
+      offset === first ? prefix : "\x1e",
+      offset + 32 >= records.length ? "\n" : "",
+    );
+  }
+}
+
+export function publishTrajectoryLog(
+  file: string,
+  log: TrajectoryLog,
+  assertCurrent: () => void,
+  retained?: Awaited<ReturnType<typeof readRollingSuffix>> | TrajectoryLogPrefix,
+) {
+  if (!retained || "records" in retained) {
+    return fileLogTransport.writeBatch({
+      file,
+      replace: encodeLog(log),
+      assertCurrent,
+      prefix: retained && {
+        bytes: retained.bytes,
+        revision: retained.revision,
+        suffix: encodeLog(log, retained.records),
+      },
+    });
+  }
+  const { header, suffix } = retained;
+  const next = encodeRecords(log.records, "", "\n");
+  const block = new Uint8Array(new SharedArrayBuffer(header.length + suffix.length + next.length));
+  block.set(header);
+  block.set(suffix, header.length);
+  block.set(next, header.length + suffix.length);
+  return fileLogTransport.writeBatch({ file, replace: [block], assertCurrent });
+}
+
+export function deferTrajectoryLogRemoval(database: OpenClawAgentDatabase, sessionId: string) {
+  if (isPostgresSqlConnection(database.db)) {
+    return;
+  }
+  const { canonicalPath } = readOpenClawAgentDatabaseIdentity(database);
+  const file = trajectoryLogPath(canonicalPath, sessionId);
+  if (
+    statSync(file, { throwIfNoEntry: false }) ||
+    statSync(file + ".tmp", { throwIfNoEntry: false })
+  ) {
+    accessSync(path.dirname(file), constants.W_OK | constants.X_OK);
+  }
+  deferSqlitePostCommitPublication(database.db, () =>
+    removeTrajectoryLog(canonicalPath, sessionId),
+  );
+}
+
+export function removeTrajectoryLog(database: string, sessionId: string) {
+  const file = trajectoryLogPath(database, sessionId);
+  rmSync(file, { force: true });
+  rmSync(file + ".tmp", { force: true });
+}
+
+export function readTrajectoryLogSync(database: string, sessionId: string) {
+  const file = trajectoryLogPath(database, sessionId);
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const log: TrajectoryLog = { sessionId, records: [] };
+      log.records = Array.from(reverseRecords(fd, file, log)).toReversed();
+      return log;
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+export function copyTrajectoryLogForRepair(database: string, source: TrajectoryLog) {
+  const file = trajectoryLogPath(database, source.sessionId);
+  const records = source.records.map(({ cursor: _cursor, ...row }) => row);
+  fileLogTransport.installSync(file, encodeLog({ sessionId: source.sessionId, records }));
+}
+
+function* reverseRecords(fd: number, file: string, log?: TrajectoryLog) {
+  let position = fstatSync(fd).size;
+  let committed = false;
+  let carry = "";
+  const buffer = Buffer.allocUnsafe(Math.min(position, 64 * 1024));
+  while (position > 0) {
+    const length = Math.min(position, buffer.length);
+    position -= length;
+    if (readSync(fd, buffer, 0, length, position) !== length) {
+      throw new Error("Trajectory log changed while reading");
+    }
+    let data = buffer.toString("latin1", 0, length);
+    if (!committed) {
+      const last = data.lastIndexOf("\n");
+      if (last < 0) {
+        continue;
+      }
+      data = data.slice(0, last);
+      committed = true;
+    }
+    const lines = (data + carry).replaceAll("\n", "\x1e").split("\x1e");
+    for (let i = lines.length - 1; i > 0; i--) {
+      yield decodeRecord(lines[i]!);
+    }
+    carry = lines[0]!;
+  }
+  if (!committed) {
+    throw new Error("Incomplete trajectory log");
+  }
+  const header = decodeHeader(file, Buffer.from(carry, "latin1").toString());
+  if (log) {
+    log.importedDigest = header.importedDigest;
+  }
+}
+
+export function readTrajectoryLogRows(
+  database: string,
+  scope: SqliteTrajectoryRuntimeReadScope & {
+    afterSeq?: number;
+    maxEvents?: number;
+    tailEvents?: number;
+  },
+) {
+  const file = trajectoryLogPath(database, scope.sessionId);
+  let fd: number;
+  try {
+    fd = openSync(file, "r");
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  }
+  const rows: LogRecord[] = [];
+  const limit = scope.maxEvents === undefined ? Infinity : Math.max(0, Math.floor(scope.maxEvents));
+  const tail =
+    scope.tailEvents !== undefined && Number.isFinite(scope.tailEvents)
+      ? Math.min(limit, Math.max(0, Math.floor(scope.tailEvents)))
+      : undefined;
+  let bytes = -1;
+  try {
+    if (tail === 0) {
+      return [];
+    }
+    for (const row of reverseRecords(fd, file)) {
+      if (scope.afterSeq !== undefined && row.seq <= scope.afterSeq) {
+        break;
+      }
+      rows.push(row);
+      if (tail !== undefined) {
+        if (rows.length === tail) {
+          break;
+        }
+        continue;
+      }
+      if (
+        scope.maxEventCount !== undefined &&
+        scope.maxEventCount >= 0 &&
+        rows.length > scope.maxEventCount
+      ) {
+        throw new Error(
+          `Trajectory runtime store has too many events to export (${rows.length}; limit ${scope.maxEventCount})`,
+        );
+      }
+      bytes += row.bytes;
+      if (
+        scope.maxEventBytes !== undefined &&
+        scope.maxEventBytes >= 0 &&
+        bytes > scope.maxEventBytes
+      ) {
+        throw new SqliteJsonlReadBudgetExceededError(
+          `Trajectory runtime store is too large to export (${bytes} bytes; limit ${scope.maxEventBytes})`,
+        );
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return rows
+    .toReversed()
+    .slice(0, limit)
+    .map((row): { seq: number; event: TrajectoryEvent } => ({
+      seq: row.seq,
+      event: JSON.parse(readLogRecord(row)),
+    }));
+}

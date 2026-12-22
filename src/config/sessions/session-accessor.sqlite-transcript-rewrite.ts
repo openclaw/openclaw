@@ -1,4 +1,5 @@
-import { prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { engineGreatest } from "../../infra/database-engine/scalar.js";
+import { executeSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { carryTranscriptUsageAcrossRewriteInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import {
   sqliteSessionIdWriteScope,
@@ -154,6 +155,21 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         }
       }
       rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
+      if (admissionUnchanged && !options.legacyTextStorage) {
+        // Metadata edits keep the generation but can change the byte count of any earlier page.
+        executeSqliteQuerySync(
+          database.db,
+          db
+            .updateTable("transcript_rewrite_watermarks")
+            .set((eb) => ({
+              updated_at: engineGreatest(database.db, [
+                eb.val(Date.now()),
+                eb("updated_at", "+", 1),
+              ]),
+            }))
+            .where("session_id", "=", resolved.sessionId),
+        );
+      }
       const generation = admissionUnchanged
         ? undefined
         : rotateTranscriptGenerationInTransaction(database, resolved.sessionId);

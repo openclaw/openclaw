@@ -316,6 +316,7 @@ export function loadAgentRuntimePluginRegistryHandle(
 export async function loadAgentRuntimePluginRegistryHandleAsync(
   params: AgentRuntimePluginRegistryParams,
   onPrimaryRegistry?: (registry: PluginRegistry) => void,
+  retainCachedRegistry?: (registry: PluginRegistry) => void,
 ): Promise<PluginRegistry> {
   const loadOptions = resolveAgentRuntimePluginRegistryLoad(params);
   const reusable = reusableAgentRuntimeRegistry(params, loadOptions);
@@ -323,7 +324,8 @@ export async function loadAgentRuntimePluginRegistryHandleAsync(
     onPrimaryRegistry?.(reusable);
     return bindAdmittingGateway(reusable);
   }
-  const load = () => loadOpenClawPluginsAsync({ ...loadOptions, activate: false });
+  const load = () =>
+    loadOpenClawPluginsAsync({ ...loadOptions, activate: false }, retainCachedRegistry);
   const channelSource = captureRuntimeChannelSource(getActivePluginRegistry());
   const pluginRegistry = await (params.metadataSnapshot
     ? withPluginMetadataSnapshotScope(params.metadataSnapshot, load)

@@ -42,6 +42,7 @@ import {
   validateAgentToolSessionCreation,
 } from "../session-creation-provenance.js";
 import { prepareSessionDeviceFolder } from "../session-device-folder.js";
+import { notifyPublicSessionPublished } from "../session-publication-grant.js";
 import { prepareSessionRepositoryWorkspace } from "../session-repository-preparation.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
@@ -126,7 +127,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (uploadError) {
       return respond(false, undefined, uploadError);
     }
-    const p = structuredClone(params);
+    const { message: initialMessage, task, ...creationParams } = params;
+    const p = { ...structuredClone(creationParams), message: initialMessage, task };
     const requiredWorker = prepareRequiredWorkerSessionCreate(p, context.getRuntimeConfig());
     if (requiredWorker.error) {
       return respond(false, undefined, requiredWorker.error);
@@ -145,7 +147,20 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
     const parentSessionKey = normalizeOptionalString(p.parentSessionKey);
     const creation = resolveOperatorSessionCreation(client, { allowTrustedHint: true });
-    if (p.surface && creation.via !== "operator") {
+    if (
+      p.surface === "side-chat" &&
+      (creation.via !== "operator" || !parentSessionKey || !p.fork || p.spawnDepth)
+    ) {
+      return respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Side chat requires an operator-created fork of a parent session",
+        ),
+      );
+    }
+    if (p.surface === "plugin-dock" && creation.via !== "operator") {
       respond(
         false,
         undefined,
@@ -500,7 +515,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         return prepared;
       };
     }
-    let publicRead = false;
+    let committedPublicShare: ReturnType<typeof resolveSessionPublicShare>;
     let runPayload: Record<string, unknown> | undefined;
     let sessionSourceAccepted = false;
     let runError: ErrorShape | undefined;
@@ -548,7 +563,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       spawnDepth: p.spawnDepth,
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
-      applyAgentPermissionDefault: isAttendedSessionCreator(client),
+      applyAgentPermissionDefault:
+        isAttendedSessionCreator(client) ||
+        (agentCreated && preparedCreation.applyAgentPermissionDefault === true),
       recordFullAccessConsent:
         p.permissionMode === "full" &&
         client !== null &&
@@ -609,7 +626,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           committed,
           hasInitialTurn ? initialTitleSource : (!committed.entry.incognito && p.titleSource) || "",
         );
-        publicRead = Boolean(resolveSessionPublicShare(committed.entry));
+        committedPublicShare = resolveSessionPublicShare(committed.entry);
         committedChild = {
           chat: chatRef({
             agentId: committed.agentId,
@@ -653,7 +670,20 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
               : undefined,
           signal,
         });
-        await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
+        if (committedPublicShare && sessionCreation.childSessionPublication) {
+          // The reporter can expose this link to a crawler before the initial turn starts.
+          await notifyPublicSessionPublished(
+            session.agentId,
+            committedPublicShare.id,
+            session.entry,
+          );
+        }
+        await reportCreatedVisibleSpawn(
+          cfg,
+          sessionCreation,
+          session,
+          Boolean(committedPublicShare),
+        );
         if (!hasInitialTurn) {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;
@@ -746,7 +776,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       sessionId: created.entry.sessionId,
       entry: responseEntry,
       runStarted,
-      publicRead,
+      publicRead: Boolean(committedPublicShare),
       ...(freshSession && runPayload ? runPayload : {}),
       ...(freshSession && runError ? { runError } : {}),
       resolved: created.resolved,

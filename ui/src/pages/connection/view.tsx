@@ -41,7 +41,7 @@ registerEnglishCatalog(registerSettingsEnglish);
 
 type GatewayAuthMode = NonNullable<NonNullable<GatewayHelloOk["snapshot"]>["authMode"]>;
 
-export type ConnectionProps = ReturnType<ConnectionDraft["viewProps"]> & {
+type ConnectionProps = ReturnType<ConnectionDraft["viewProps"]> & {
   systemInfoReady: Accessor<boolean | null>;
 };
 

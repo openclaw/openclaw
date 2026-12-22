@@ -635,6 +635,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 .btn--sm {
   padding: 6px 10px;
   font-size: 12px;
+  word-spacing: 1px;
 }
 
 .btn--xs {
@@ -1865,7 +1866,6 @@ openclaw-tooltip:last-child > .refresh-button,
   font: inherit;
 }
 
-
 .code-block-wrapper {
   position: relative;
   width: 100%;
@@ -2496,7 +2496,6 @@ openclaw-tooltip:last-child > .refresh-button,
   font-size: 12px;
   font-weight: 600;
 }
-
 
 .exec-approval-skip {
   margin-top: 12px;
@@ -3383,7 +3382,6 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 
   .settings-status__dot,
-  .activity-pulse__running,
   .activity-feed__presence-dot {
     forced-color-adjust: none;
     background: CanvasText !important;

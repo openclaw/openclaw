@@ -55,5 +55,9 @@ export {
   uniqueStrings,
   uniqueValues,
 } from "../../packages/normalization-core/src/string-normalization.js";
-export { truncateUtf16Safe } from "../../packages/normalization-core/src/utf16-slice.js";
+export { safeParseJsonRecord } from "../../packages/normalization-core/src/json-coercion.js";
+export {
+  sliceUtf16Safe,
+  truncateUtf16Safe,
+} from "../../packages/normalization-core/src/utf16-slice.js";
 export { summarizeStringEntries } from "../shared/string-sample.js";

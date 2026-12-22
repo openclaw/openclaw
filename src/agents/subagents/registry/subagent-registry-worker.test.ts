@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { MessageChannel } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import {
@@ -33,10 +34,18 @@ import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
 } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { collectForRetentionCheck } from "../../../test-utils/retention.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+} from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
@@ -69,6 +78,7 @@ import {
 } from "./subagent-registry-worker.test-support.js";
 import * as codec from "./subagent-registry.store.codec.js";
 import type { SubagentRegistryWrite } from "./subagent-registry.store.types.js";
+import { subagentRegistryOperations } from "./subagent-registry.store.worker.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
@@ -531,6 +541,45 @@ it("serializes opposite multi-row orders without a lock-order deadlock", async (
   ]);
 });
 
+it("finishes committed Stop cleanup before reporting a failed durable wake write", async () => {
+  const child = entry("wake-write-failure", {
+    childAgentId: "main",
+    execution: { status: "running", startedAt: 1, suppressSessionEffects: true },
+  });
+  await register(child);
+  const service = createProcessSessionFixture({ id: "wake-write-failure", backgrounded: true });
+  service.agentId = child.childAgentId;
+  service.sessionKey = child.childSessionKey;
+  service.independentService = true;
+  const failure = new Error("wake write failed");
+  service.durable = {
+    observe: async () => {},
+    cancel: vi.fn(),
+    remove: vi.fn(),
+    finalize: async () => {},
+    drain: async () => {},
+    setWakeRetired: async () => {
+      throw failure;
+    },
+  };
+  addSession(service);
+  try {
+    await markProcessAwaitedByYield(service, child.runId);
+    const options = createSubagentManagerTestOptions(subagentRuns, async () => {
+      throw new Error("unexpected Gateway call");
+    });
+    const cleanup = vi.spyOn(options, "completeCleanupBookkeeping");
+    const manager = createSubagentRunManager(options);
+    await expect(manager.markSubagentRunTerminated({ runId: child.runId })).rejects.toBe(failure);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(stored(child.runId)?.suppressAnnounceReason).toBe("killed");
+    expect(service.durable.cancel).not.toHaveBeenCalled();
+  } finally {
+    markExited(service, 0, null, "completed");
+    deleteSession(service.id);
+  }
+});
+
 it("settles a plugin-origin requester cohort and killed-child cleanup during shutdown drain", async () => {
   const host = new LegacyPluginSdkResourceHost();
   const scheduler = new GatewayScheduler();
@@ -678,6 +727,60 @@ it("installs captured raw postimages and runtime custody before notifying every 
     await Promise.allSettled([pending]);
   }
 });
+
+it.each(["accepted", "revoked"] as const)(
+  "rechecks authority once after a busy registry BEGIN when the commit is %s",
+  (result) => {
+    seed(entry("pending"));
+    const database = openOpenClawStateDatabase();
+    const busy = Object.assign(new Error("writer busy"), { errcode: 5 });
+    const timeouts: (number | undefined)[] = [];
+    const stages: string[] = [];
+    vi.spyOn(operationAdmission, "requestSqliteWorkerOperationAdmission").mockImplementation(
+      ({ stage }) => {
+        stages.push(stage);
+        if (stage === "commit" && result === "revoked") {
+          throw busy;
+        }
+      },
+    );
+    const { port1, port2 } = new MessageChannel();
+    const persist = () =>
+      subagentRegistryOperations["subagents.persistChanges"](
+        { writeId: "attempt", values: [], deleteRunIds: ["pending"] },
+        {
+          open: () => database,
+          stateOptions: () => ({ env: fixture.state.env, path: database.path }),
+          writeAdmitted: () => {
+            throw new Error("Registry writes use their own admission");
+          },
+          write: (operation, options) => {
+            timeouts.push(options?.busyTimeoutMs);
+            if (timeouts.length === 1) {
+              throw busy;
+            }
+            return operationAdmission.withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+              runOpenClawStateWriteTransaction(operation, { database }, options),
+            );
+          },
+        },
+      );
+    try {
+      if (result === "revoked") {
+        expect(persist).toThrow(busy);
+        expect(stored("pending")).toBeDefined();
+      } else {
+        persist();
+        expect(stored("pending")).toBeUndefined();
+      }
+      expect(timeouts).toEqual([undefined, 250]);
+      expect(stages).toEqual(["transaction", "commit"]);
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  },
+);
 
 it.each(["transaction", "commit"] as const)(
   "revalidates live caller authority at native %s admission",

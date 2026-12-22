@@ -14,8 +14,7 @@ import {
   resolveToolApprovalReviewOutcome,
   withToolApprovalReviews,
 } from "../../lib/chat/tool-approval-reviews.ts";
-import { readLiveDiffStat } from "../../lib/chat/tool-call-diff.ts";
-import { readLiveToolOutput } from "../../lib/chat/tool-live-output.ts";
+import { readLiveDiffStat, readLiveToolOutput } from "../../lib/chat/tool-live-output.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatUnknownText, truncateText } from "../../lib/format.ts";
 import {

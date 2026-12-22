@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -219,14 +220,12 @@ describe("worker placement cancellation and reclaim authority", () => {
     const harness = await createTestHarness();
     const active = await harness.service.dispatch(REQUEST);
 
-    const entered = createDeferredCore();
-    const settled = createDeferredCore();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     let provisionSignal: AbortSignal | undefined;
     vi.mocked(harness.environments.createWithRequest).mockImplementation(async ({ signal }) => {
       provisionSignal = signal;
-      entered.resolve();
-      await settled.promise;
+      await gate.hold();
       signal?.throwIfAborted();
       throw new Error("destination unexpectedly finished");
     });
@@ -246,12 +245,12 @@ describe("worker placement cancellation and reclaim authority", () => {
         controller.signal,
       )
       .catch((error: unknown) => error);
-    await waitForEntry(entered.promise, moving);
+    await waitForEntry(gate.entered, moving);
     try {
       controller.abort(new Error("Stop Move"));
       expect(provisionSignal?.aborted).toBe(true);
     } finally {
-      settled.resolve();
+      gate.release();
       await moving;
     }
     expect(await moving).toMatchObject({ message: "Stop Move" });

@@ -405,7 +405,7 @@ internal class ConversationReplyNotifier(
       val text =
         when (outcome) {
           ConversationNotificationReplyOutcome.Admitted -> nativeString("Reply queued")
-          ConversationNotificationReplyOutcome.NotAdmitted -> nativeString("Chat failed")
+          ConversationNotificationReplyOutcome.NotAdmitted -> nativeString("Could not queue message for later delivery.")
           ConversationNotificationReplyOutcome.Unknown -> nativeString("Reply status is unknown. Open the conversation before sending again.")
         }
       val action =

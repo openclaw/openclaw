@@ -492,9 +492,25 @@ describe("session tab scope", () => {
             ? createBrowserNodeSessionTabRoute({ ...node, nodeId: "other-node" })
             : undefined,
       });
+      const input = { sent: 1, openedTab: { targetId: "child" } };
+      hostResponse(input);
+      const popupResponse = await runRequest(
+        "/operator/input",
+        {
+          target,
+          method: "POST",
+          body: { targetId: "t0", inputs: [{ kind: "clickCoords", x: 1, y: 2 }] },
+          tabScope,
+        },
+        { ok: true, payload: { result: input, route: routeResult } },
+        [node],
+      );
+      expect(reply(popupResponse.respond)).toEqual([true, input]);
+      const child = { targetId: "child", tabId: "t7" };
       const referenced = { targetId: "referenced", tabId: "t9" };
       const tabs = [
         owned,
+        child,
         referenced,
         { targetId: "other-owned" },
         { targetId: "outside-openclaw" },
@@ -531,7 +547,7 @@ describe("session tab scope", () => {
         { ok: true, payload: { result, route: routeResult } },
         [node],
       );
-      expect(reply(respond)).toEqual([true, { running: true, tabs: [owned, referenced] }]);
+      expect(reply(respond)).toEqual([true, { running: true, tabs: [owned, child, referenced] }]);
       if (target === "host") {
         const dock = await runRequest("/tabs", { target });
         expect(reply(dock.respond)).toEqual([true, result]);
@@ -545,35 +561,42 @@ describe("session tab scope", () => {
     },
   );
 
-  it("closes a newly opened tab on its resolved profile when cleanup tracking fails", async () => {
-    hostResponse({
-      targetId: "opened/target",
-      resolvedProfile: "openclaw",
-      ownership: {
-        status: "durable",
-        nativeTargetId: "opened/target",
-        profileFingerprint: "test-profile-fingerprint",
-        browserInstanceFingerprint: "test-browser-instance-fingerprint",
-      },
-    });
-    const { respond } = await runRequest("/tabs/open", {
-      target: "host",
-      method: "POST",
-      query: { profile: "requested-profile" },
-      body: { url: "https://example.com" },
-      tabScope: { sessionKey },
-    });
-    expectFailure(respond, {
-      message: expect.stringContaining("Browser state runtime not initialized"),
-    });
-    expect(m.dispatch).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        method: "DELETE",
-        path: "/tabs/opened%2Ftarget",
-        query: { profile: "openclaw", targetIdMode: "raw" },
-      }),
-    );
-  });
+  it.each(["/tabs/open", "/operator/input"])(
+    "closes a newly opened tab from %s when cleanup tracking fails",
+    async (path) => {
+      const opened = {
+        targetId: "opened/target",
+        resolvedProfile: "openclaw",
+        ownership: {
+          status: "durable",
+          nativeTargetId: "opened/target",
+          profileFingerprint: "test-profile-fingerprint",
+          browserInstanceFingerprint: "test-browser-instance-fingerprint",
+        },
+      };
+      hostResponse(path === "/tabs/open" ? opened : { sent: 1, openedTab: opened });
+      const { respond } = await runRequest(path, {
+        target: "host",
+        method: "POST",
+        query: { profile: "requested-profile" },
+        body:
+          path === "/tabs/open"
+            ? { url: "https://example.com" }
+            : { targetId: "source", inputs: [{ kind: "clickCoords", x: 1, y: 2 }] },
+        tabScope: { sessionKey },
+      });
+      expectFailure(respond, {
+        message: expect.stringContaining("Browser state runtime not initialized"),
+      });
+      expect(m.dispatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          method: "DELETE",
+          path: "/tabs/opened%2Ftarget",
+          query: { profile: "openclaw", targetIdMode: "raw" },
+        }),
+      );
+    },
+  );
 
   it.each([
     ["POST", "/tabs/open", "success", ["owned", "opened"], 1],

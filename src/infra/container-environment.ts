@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { parseTcpPort } from "./tcp-port.js";
 
 let containerEnvironmentCache: boolean | undefined;
 
@@ -30,4 +31,13 @@ function detectContainerEnvironment(): boolean {
   } catch {}
 
   return false;
+}
+
+export function resolveContainerPublishedGatewayPort(): number | undefined {
+  const raw = process.env.OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT?.trim();
+  if (!raw || !isContainerEnvironment()) {
+    return undefined;
+  }
+  const port = /^(?:(?:127\.0\.0\.1|0\.0\.0\.0):)?(\d+)$/.exec(raw)?.[1];
+  return parseTcpPort(port) ?? undefined;
 }

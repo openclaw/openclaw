@@ -335,7 +335,7 @@ export async function runCopilotExecution(context: {
       byokProxy,
       effectiveCwd,
       effectiveWorkspaceDir,
-      hookContext,
+      hookContext: { ...hookContext, sandboxed: sandbox?.enabled === true },
       modelRef,
       messages,
       poolAcquire,

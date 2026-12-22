@@ -695,22 +695,6 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     }
   }
 
-  const workerFrameBenchmark = fs.readFileSync(
-    "scripts/perf/worker-frame-receive-measure.mjs",
-    "utf8",
-  );
-  const workerFrameProtocol = workerFrameBenchmark.match(
-    /\bconst ([A-Za-z_$][\w$]*) = await import\(source\("(src\/worker\/node-supervisor-protocol\.ts)"\)\);/u,
-  );
-  if (workerFrameProtocol) {
-    const [, namespace, target] = workerFrameProtocol;
-    const calls = /\b([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\(/gu;
-    const members = [...workerFrameBenchmark.matchAll(calls)]
-      .filter((match) => match[1] === namespace)
-      .map((match) => match[2]);
-    addNamedImport([...new Set(members)], target);
-  }
-
   const publishedUpgradeScenarioPath =
     ".agents/skills/telegram-e2e-userbot/scripts/published-upgrade-scenario.mjs";
   const publishedUpgradeScenario = fs.readFileSync(publishedUpgradeScenarioPath, "utf8");

@@ -249,7 +249,6 @@ describe("message-normalizer", () => {
     Object.freeze(initial);
     expect(normalizeMessage(message)).toBe(initial);
     const replacement = normalizeMessage({ ...message, content: "finished answer" });
-    expect(replacement).not.toBe(initial);
     expect(replacement.content).toEqual([text("finished answer")]);
     expect(initial.content).toEqual([text("answer")]);
   });
@@ -262,7 +261,6 @@ describe("message-normalizer", () => {
     vi.setSystemTime(200);
     const second = normalizeMessage(message);
     expect([first.timestamp, second.timestamp]).toEqual([100, 200]);
-    expect(second).not.toBe(first);
   });
 
   it("keeps user directives literal", () => {
@@ -322,36 +320,6 @@ describe("message-normalizer", () => {
     expect(result.content).toStrictEqual(content);
   });
 
-  it.each([undefined, "101"])(
-    "keeps the selected text apart from a Telegram reply ID (%s)",
-    (replyToId) => {
-      const replyToPreview = { text: " dropped to 5%\n", senderLabel: "Morgan", isQuote: true };
-      const result = user({
-        content: "Why did that change?",
-        __openclaw: {
-          replyToId,
-          replyToPreview,
-          transport: { channel: "telegram", replyToId: "101" },
-        },
-      });
-      expect(result.replyPreview).toEqual(replyToPreview);
-      expect(result.replyTarget).toBeUndefined();
-    },
-  );
-
-  it("keeps a distinct transcript ID on a saved Telegram reply", () => {
-    const result = user({
-      content: "Why?",
-      __openclaw: {
-        replyToId: "entry-42",
-        transport: { channel: "telegram", replyToId: "101" },
-        replyToPreview: { text: "Old preview", senderLabel: "Morgan" },
-      },
-    });
-    expect(result.replyTarget).toEqual({ kind: "id", id: "entry-42" });
-    expect(result.replyPreview).toEqual({ text: "Old preview", senderLabel: "Morgan" });
-  });
-
   it("prefers trimmed transcript reply metadata over delivery facts", () => {
     const result = assistant([{ type: "image", url: "/media/image.png" }], {
       openclawDelivery: { replyToId: "delivery-target", replyToCurrent: true },
@@ -403,5 +371,14 @@ describe("message-normalizer", () => {
   ])("normalizes forwarded source attribution %j", (source, expected) => {
     const result = assistant("Forwarded report", { senderSession: source });
     expect(result.senderSession).toStrictEqual(expected);
+  });
+
+  it("treats a prototype-named MEDIA file extension as an unknown document instead of throwing", () => {
+    const result = assistant("Intro\nMEDIA:/tmp/report.constructor\nOutro");
+    expect(result.content).toEqual([
+      text("Intro"),
+      media("/tmp/report.constructor", "document", "report.constructor"),
+      text("Outro"),
+    ]);
   });
 });

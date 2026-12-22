@@ -37,8 +37,6 @@ afterAll(async () => {
 });
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
-  // Strict group cleanup can leave Darwin zombies awaiting the OS reaper. These foreign
-  // PIDs have no child handle; only the test lifetime bounds their final disappearance.
   while (isProcessAlive(pid)) {
     await delay(5, undefined, { signal }).catch((error: unknown) => {
       throw new Error(`process still alive: ${pid}`, { cause: error });
@@ -70,7 +68,6 @@ function descendantScript(childPidPath: string, atomic = false) {
     "import fs from 'node:fs';",
     "process.on('SIGTERM', () => {});",
     `const pidPath = ${JSON.stringify(childPidPath)};`,
-    // The signal test publishes atomically before its parent can observe the file.
     atomic
       ? "fs.writeFileSync(pidPath + '.tmp', String(process.pid)); fs.renameSync(pidPath + '.tmp', pidPath);"
       : "fs.writeFileSync(pidPath, String(process.pid));",
@@ -110,12 +107,11 @@ async function runningGroup(
 }
 
 beforeEach(({ onTestFinished }) => {
-  // Register first so process cleanup runs before removing files still owned by a child.
   onTestFinished(tempRoots.cleanup);
 });
 
 it("compiles packaged roots and invalidates them when exports or inherited paths change", () => {
-  const root = tempRoots.make("openclaw-boundary-canary-");
+  let root = tempRoots.make("openclaw-boundary-canary-");
   const write = (file: string, contents: string) => {
     const target = path.join(root, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -154,12 +150,12 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     "extensions/demo/openclaw.plugin.json": '{"id":"demo"}',
     "extensions/larger/package.json": '{"name":"@openclaw/larger"}',
     "extensions/demo/src/worker.ts": "export const worker = true;\n",
+    "extensions/demo/src/sorting-only.ts": "export const unused = true;\n",
     "extensions/demo/test-api.ts": 'export * from "./src/private.test-helper.js";\n',
     "extensions/demo/src/private.test-helper.ts": 'export const value: number = "invalid";\n',
   })) {
     write(file, source);
   }
-  // Observe the real checker's preparation request; compilation and receipts remain native.
   write(
     "scripts/prepare-extension-package-boundary-artifacts.mts",
     `console.log("preparation request: " + (process.argv.find(arg => arg.startsWith("--extensions=")) ?? "full"));\n`,
@@ -174,6 +170,23 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     write(`scripts/${file}`, fs.readFileSync(path.resolve("scripts", file), "utf8"));
   }
   materializeNativeCompiler(root);
+  write(
+    ".artifacts/sorting-stat-preload.cjs",
+    `const fs = require("node:fs");
+const path = require("node:path");
+const watched = path.resolve("extensions/demo/src/sorting-only.ts");
+const stat = fs.statSync;
+let calls = 0;
+fs.statSync = (file, ...args) => {
+  if (typeof file === "string" && path.resolve(file) === watched) calls++;
+  return stat(file, ...args);
+};
+require("node:module").syncBuiltinESMExports();
+process.on("exit", () => {
+  fs.mkdirSync(".artifacts", { recursive: true });
+  fs.writeFileSync(".artifacts/sorting-stats.json", JSON.stringify({ calls }));
+});\n`,
+  );
   for (const file of [
     "scripts/lib",
     "packages/normalization-core/src",
@@ -207,7 +220,12 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
   const run = (base = fullBase) =>
     spawnSync(
       process.execPath,
-      ["scripts/check-extension-package-tsc-boundary.mts", "--mode=compile"],
+      [
+        "--import",
+        pathToFileURL(path.join(root, ".artifacts/sorting-stat-preload.cjs")).href,
+        "scripts/check-extension-package-tsc-boundary.mts",
+        "--mode=compile",
+      ],
       {
         cwd: root,
         encoding: "utf8",
@@ -244,6 +262,11 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     );
   }
   expect(cold.stdout.indexOf("] larger")).toBeLessThan(cold.stdout.indexOf("] demo"));
+  const sortingStats = () =>
+    JSON.parse(fs.readFileSync(path.join(root, ".artifacts/sorting-stats.json"), "utf8")) as {
+      calls: number;
+    };
+  expect(sortingStats().calls).toBeGreaterThan(0);
   const receipt = JSON.parse(
     fs.readFileSync(
       path.join(root, ".artifacts/extension-package-boundary/compile/demo.inputs.json"),
@@ -252,9 +275,27 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
   );
   expect(receipt.inputs.some((file: string) => file.endsWith("/demo/src/worker.ts"))).toBe(true);
   expectCompile(run(), 0, "compiled plugins: 0", "skipped plugins: 2");
+  expect(sortingStats().calls).toBe(0);
+  write(
+    "extensions/larger/src/value.ts",
+    `export const value = ${JSON.stringify("y".repeat(2001))};\n`,
+  );
+  expectCompile(
+    run(),
+    0,
+    "compiled plugins: 1",
+    "skipped plugins: 1",
+    "[2/2] larger\n",
+    "[2/2] larger (",
+  );
+  expect(sortingStats().calls).toBe(0);
+  const relocatedRoot = tempRoots.make("openclaw-boundary-relocated-");
+  fs.rmdirSync(relocatedRoot);
+  fs.renameSync(root, relocatedRoot);
+  root = relocatedRoot;
+  expectCompile(run(), 0, "compiled plugins: 0", "skipped plugins: 2");
   const originalIndex = fs.readFileSync(path.join(root, "extensions/demo/index.ts"), "utf8");
   const external = tempRoots.make("openclaw-boundary-external-");
-  // Reading this file would fail diagnostics before the worker's final input admission.
   fs.writeFileSync(
     path.join(external, "outside.d.ts"),
     "export type Escaped = MissingBoundaryType;\n",
@@ -288,7 +329,6 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
       "extensions/demo/index.ts",
     );
     write("extensions/demo/index.ts", 'export type { Escaped } from "./escaped/outside.js";\n');
-    // The real worker must remove its prior success receipt and refuse publication.
     expectCompile(worker(), 1, "Declaration input escapes checkout");
     expect(fs.existsSync(inputReceipt)).toBe(false);
     write("extensions/demo/index.ts", originalIndex);
@@ -412,7 +452,6 @@ it.skipIf(process.platform === "win32").for(["timeout", "sibling abort"])(
         () => (command = runNodeStepAsync("hung-step-group", ["--eval", script], 100)),
       );
     } else {
-      // Fail only after the child-alive assertion, not on a wall-clock race.
       const failAfterTestAckScript = [
         "const fs = require('node:fs');",
         `const ackPath = ${JSON.stringify(abortAckPath)};`,
@@ -452,7 +491,6 @@ it.skipIf(process.platform === "win32")(
     const script = parentScript(descendantScript(childPidPath, true));
     const runnerScript = [
       `import { runNodeStepAsync } from ${JSON.stringify(scriptUrl)};`,
-      // Exercise cold startup beyond the former two-second readiness deadline.
       "await new Promise((resolve) => setTimeout(resolve, 3100));",
       `try { await runNodeStepAsync('parent-signal-step-group', ['--eval', ${JSON.stringify(
         script,

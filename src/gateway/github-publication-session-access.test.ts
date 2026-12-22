@@ -42,6 +42,7 @@ import {
 } from "./github-publication-requester.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -247,12 +248,14 @@ describe("local checkout publication", () => {
       handoff = true,
       idempotencyKey = "local-checkout",
       runId = "initial-publication-run",
+      pullRequestUrl?: string,
     ) => {
       const respond = vi.fn();
       const params = {
         sessionKey: SESSION_KEY,
         idempotencyKey,
         workspacePath,
+        ...(pullRequestUrl ? { pullRequestUrl } : {}),
       };
       await withGatewayToolCallerIdentity(
         {
@@ -632,33 +635,21 @@ describe("local checkout publication", () => {
         }),
       }),
     );
-    const status = vi.fn();
-    await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "parent-status",
-        method: "sessions.github.status",
-        params: { ...scope, requestId: result[1].requestId },
-      },
-      context,
-      client: requester.client,
-      isWebchatConnect: () => false,
-      respond: status,
-    });
+    const { request: statusRequest, respond: status } = startExactAuthorizationRequest(
+      "sessions.github.status",
+      { ...scope, requestId: result[1].requestId },
+      { context, client: requester.client },
+      "parent-status",
+    );
+    await statusRequest;
     expect(status.mock.calls[0]).toMatchObject([true, { result: result[1] }]);
-    const replay = vi.fn();
-    await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "parent-retry",
-        method: "sessions.github.publish",
-        params: { ...scope, idempotencyKey: "local-checkout" },
-      },
-      context,
-      client: requester.client,
-      isWebchatConnect: () => false,
-      respond: replay,
-    });
+    const { request: replayRequest, respond: replay } = startExactAuthorizationRequest(
+      "sessions.github.publish",
+      { ...scope, idempotencyKey: "local-checkout" },
+      { context, client: requester.client },
+      "parent-retry",
+    );
+    await replayRequest;
     expect(replay.mock.calls[0]).toEqual(result);
     expect(source.effects).toEqual(["push", "pull_request"]);
     expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);
@@ -729,10 +720,18 @@ describe("local checkout publication", () => {
       expect(await source.git("-C", task.entry.spawnedCwd!, "rev-parse", "HEAD")).toBe(
         acceptedHead,
       );
-      expect(await invoke(source.cwd, true, text)).toMatchObject([
-        true,
-        { status: "published", ...publicationTarget },
-      ]);
+      if (text === "follow-up\n") {
+        const effects = [...source.effects];
+        const wrongUrl = publicationTarget.url.replace(/\d+$/u, "99999");
+        expect(await invoke(source.cwd, true, "wrong-target", undefined, wrongUrl)).toMatchObject([
+          true,
+          { status: "failed", code: "github_rejected" },
+        ]);
+        expect(source.effects).toEqual(effects);
+      }
+      expect(
+        await invoke(source.cwd, true, text, undefined, publicationTarget.url + "/files"),
+      ).toMatchObject([true, { status: "published", ...publicationTarget }]);
       expect(await fs.readFile(path.join(task.entry.spawnedCwd!, "artifact.txt"), "utf8")).toBe(
         text,
       );
@@ -747,7 +746,7 @@ describe("local checkout publication", () => {
       const publishedHead = await source.git("-C", taskCheckout, "rev-parse", "HEAD");
       await fs.writeFile(path.join(taskCheckout, "artifact.txt"), text);
       await source.git("-C", taskCheckout, ...args);
-      const followUp = await invoke(taskCheckout, true, text);
+      const followUp = await invoke(taskCheckout, true, text, undefined, publicationTarget.url);
       expect(followUp, JSON.stringify(followUp)).toMatchObject([
         true,
         { status: "published", ...publicationTarget },
@@ -827,19 +826,13 @@ describe("local checkout publication", () => {
     expect(loadSessionEntryReadOnly(scope)?.spawnedCwd).toBe(root);
     expect(await readPublicationWorktreeState(source)).toEqual(before);
 
-    const deleted = vi.fn();
-    await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "delete-source-task",
-        method: "sessions.delete",
-        params: { key: task.sessionKey },
-      },
-      context,
-      client: f.maintainerSource.client,
-      isWebchatConnect: () => false,
-      respond: deleted,
-    });
+    const { request: deletedRequest, respond: deleted } = startExactAuthorizationRequest(
+      "sessions.delete",
+      { key: task.sessionKey },
+      { context, client: f.maintainerSource.client },
+      "delete-source-task",
+    );
+    await deletedRequest;
     expect(deleted.mock.calls[0]).toMatchObject([true, { deleted: true }, undefined]);
     expect(
       loadSessionEntryReadOnly({ agentId: "main", sessionKey: task.sessionKey }),
@@ -850,19 +843,14 @@ describe("local checkout publication", () => {
       undefined,
       { message: expect.stringContaining("original publication task is unavailable") },
     ]);
-    const retainedStatus = vi.fn();
-    await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "deleted-task-status",
-        method: "sessions.github.status",
-        params: { ...scope, requestId: result[1].requestId },
-      },
-      context,
-      client: requester.client,
-      isWebchatConnect: () => false,
-      respond: retainedStatus,
-    });
+    const { request: retainedStatusRequest, respond: retainedStatus } =
+      startExactAuthorizationRequest(
+        "sessions.github.status",
+        { ...scope, requestId: result[1].requestId },
+        { context, client: requester.client },
+        "deleted-task-status",
+      );
+    await retainedStatusRequest;
     expect(retainedStatus.mock.calls[0]).toMatchObject([true, { result: result[1] }]);
     expect(source.effects).toEqual(effects);
     expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);

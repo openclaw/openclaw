@@ -229,7 +229,10 @@ export function serviceFor(
   authority: LinkedClaw["authority"],
   config: GatewayOpenClawIdConfig = { enabled: true },
   stateDir = clawStateDirs.get(authority) ?? "/nonexistent/openclaw-id-test",
-  options: Pick<Parameters<typeof createOpenClawIdService>[0], "onOwnerAttention"> = {},
+  options: Pick<
+    Parameters<typeof createOpenClawIdService>[0],
+    "onOwnerAttention" | "scheduledWorkImpact"
+  > = {},
 ) {
   const effects: OpenClawIdEffects = {
     captureConnections: vi.fn((keys: readonly string[]) =>

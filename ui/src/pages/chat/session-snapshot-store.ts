@@ -17,14 +17,14 @@ import {
 import {
   getSessionCacheValue,
   MAX_CACHED_CHAT_SESSIONS,
-  setSessionCacheValue,
-} from "./session-cache.ts";
-import {
   MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
   MAX_CACHED_CHAT_WEIGHT,
-  type ChatCacheObserver,
-  type ChatMessageCache,
-  type ChatSessionSnapshot,
+  setSessionCacheValue,
+} from "./session-cache.ts";
+import type {
+  ChatCacheObserver,
+  ChatMessageCache,
+  ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import {
   accessSidebarSnapshot,

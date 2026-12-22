@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   realpathSync,
+  rmdirSync,
   truncateSync,
   unlinkSync,
   writeFileSync,
@@ -11,10 +12,12 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { verifySourceWitness, type FrozenSource } from "../../scripts/crabbox-staging-witness.mts";
+import type { RunManagedCommandOptions } from "../../scripts/lib/managed-child-process.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 const fsck = vi.hoisted(() => ({
+  duringCheck: undefined as ((options: RunManagedCommandOptions) => Promise<number>) | undefined,
   older: false,
   timeOut: false,
   budgets: [] as Array<number | undefined>,
@@ -32,16 +35,27 @@ vi.mock("node:child_process", async (importOriginal) => {
           stdout: Buffer.from(version ? "git version 2.49.0\n" : ""),
         };
       }
-      if (!args.includes("fsck")) {
-        return original.spawnSync(command, args, options);
-      }
-      fsck.budgets.push(options.timeout);
-      if (fsck.timeOut) {
-        return {
-          error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }),
-        };
-      }
       return original.spawnSync(command, args, options);
+    },
+  };
+});
+
+vi.mock("../../scripts/lib/managed-child-process.mts", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../scripts/lib/managed-child-process.mts")>();
+  return {
+    ...original,
+    runManagedCommand: (options: RunManagedCommandOptions) => {
+      if (options.args?.includes("fsck")) {
+        fsck.budgets.push(options.timeoutMs);
+        if (fsck.duringCheck) {
+          return fsck.duringCheck(options);
+        }
+        if (fsck.timeOut) {
+          throw Object.assign(new Error("Managed command timed out"), { code: "ETIMEDOUT" });
+        }
+      }
+      return original.runManagedCommand(options);
     },
   };
 });
@@ -49,6 +63,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
   vi.restoreAllMocks();
+  fsck.duringCheck = undefined;
   fsck.timeOut = false;
   fsck.older = false;
   fsck.budgets.length = 0;
@@ -87,7 +102,6 @@ function fixture(bytes = 0) {
     deleted: ["history.txt"],
   };
   if (bytes) {
-    // Sparse sizing exercises the large-store budget without allocating 4 GiB.
     const sizing = join(repository, ".git/objects/info/sizing");
     writeFileSync(sizing, "");
     truncateSync(sizing, bytes);
@@ -193,6 +207,61 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
         expect(result).toMatchObject({ ok: false });
       }
       expect(missing()).toBe(before);
+    },
+  );
+
+  it("lets Git assess an unchanged pack path in a loose object store", async () => {
+    const f = fixture();
+    const pack = join(f.params.witness.gitDir, "objects", "pack");
+    rmdirSync(pack);
+    const absent = await verifySourceWitness(f.params);
+    expect(absent.ok).toBe(true);
+    writeFileSync(pack, "unchanged");
+    if (absent.ok) {
+      expect(() => absent.revalidate()).toThrow("source witness changed");
+    }
+    await verifySourceWitness(f.params);
+    expect(fsck.budgets).toHaveLength(2);
+  });
+
+  it.each([
+    { directory: "objects/pack", unjoined: false },
+    { directory: "objects/pack", unjoined: true },
+    { directory: "objects", unjoined: false },
+    { directory: ".", unjoined: false },
+  ])(
+    "stops obsolete fsck and preserves staged files when $directory changes (unjoined=$unjoined)",
+    async ({ directory, unjoined }) => {
+      const f = fixture();
+      const draft = join(f.params.payloadRoot, "draft.txt");
+      writeFileSync(draft, "pending");
+      const caller = new AbortController();
+      const failure = Object.assign(new Error("managed command aborted"), {
+        code: "ABORT_ERR",
+        processTreeState: unjoined ? "indeterminate" : "terminated",
+      });
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        fsck.duringCheck = async ({ signal }) => {
+          vi.advanceTimersByTime(2_000);
+          expect(signal?.aborted).toBe(false);
+          mkdirSync(join(f.params.witness.gitDir, directory, "incoming"));
+          vi.advanceTimersByTime(2_000);
+          expect(signal?.aborted).toBe(true);
+          throw failure;
+        };
+        const result = await verifySourceWitness({ ...f.params, signal: caller.signal });
+        expect(result).toMatchObject(
+          unjoined
+            ? { ok: false, unjoined: true, error: failure }
+            : { ok: false, reason: expect.stringContaining("source witness changed") },
+        );
+        expect(caller.signal.aborted).toBe(false);
+        expect(existsSync(draft)).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 

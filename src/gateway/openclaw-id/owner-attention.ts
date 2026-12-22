@@ -27,7 +27,7 @@ export type OwnerAttention =
     }
   | { kind: "keys"; id: string; reason: BoundKeyRefusal | "binding_superseded" };
 
-function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerAttention[] {
+export function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerAttention[] {
   const state = record?.authority;
   if (!record || !state) {
     return [];

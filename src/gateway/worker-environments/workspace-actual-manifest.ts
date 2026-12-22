@@ -197,6 +197,7 @@ type ActualWorkspaceManifestOptions = {
   includePaths?: ReadonlySet<string>;
   buildCacheInputs?: ReadonlySet<string>;
   gitIgnore?: { paths: ReadonlySet<string>; retainedPaths: ReadonlySet<string> };
+  checkDiscoveredCount?: (count: number) => void;
   signal?: AbortSignal;
 };
 
@@ -211,7 +212,7 @@ export async function scanActualWorkspaceManifest(
     reuseFile?: (
       entryPath: string,
       stats: BigIntStats,
-    ) => Extract<WorkerWorkspaceManifestEntry, { type: "file" }> | undefined;
+    ) => Extract<WorkerWorkspaceManifestEntry, { type: "file" }> | "omit" | undefined;
   },
 ): Promise<void> {
   const startedAtMs = Date.now();
@@ -376,6 +377,13 @@ export async function scanActualWorkspaceManifest(
       addEntry({ path: relative, type: "symlink", mode: 0o777, target }, Buffer.byteLength(target));
     } else if (stats.isFile()) {
       const reusable = params.reuseFile?.(relative, stats);
+      if (reusable === "omit") {
+        if (realpathSync.native(absolute) !== absolute) {
+          throw new Error("Gateway workspace file changed while it was being read");
+        }
+        addBytes(Number(stats.size));
+        return true;
+      }
       const identity = reusable
         ? undefined
         : workspaceStatIdentity(hashContext?.owner ?? "gateway", stats);
@@ -551,12 +559,17 @@ export async function scanActualWorkspaceManifest(
       await walk("");
     });
   }
+  // Directory entries, links and memoized files are already counted. Each
+  // pending file can contribute at most one more entry to the final manifest.
+  params.checkDiscoveredCount?.(entryCount + filePaths.length);
   await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
   scanSignal.throwIfAborted();
 }
 
 export async function readActualWorkspaceManifestImpl(
-  params: ActualWorkspaceManifestOptions,
+  params: ActualWorkspaceManifestOptions & {
+    checkFileDigest?: (path: string, sha256: string) => void;
+  },
   reuseFile?: Parameters<typeof scanActualWorkspaceManifest>[0]["reuseFile"],
   observeFile?: (path: string, identity: string, reusable?: boolean) => void,
 ): Promise<{ manifest: WorkerWorkspaceManifest; manifestRef: string; rawManifest: string }> {
@@ -569,6 +582,9 @@ export async function readActualWorkspaceManifestImpl(
       if (entry.type === "directory") {
         directories.push(entry.path);
       } else {
+        if (entry.type === "file") {
+          params.checkFileDigest?.(entry.path, entry.sha256);
+        }
         entries.push(entry);
       }
       if (identity !== undefined) {

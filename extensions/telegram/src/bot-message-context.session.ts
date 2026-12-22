@@ -188,6 +188,7 @@ export async function buildTelegramInboundContextPayload(
     mentionFacts,
     groupThread,
     commandSource,
+    commandInterpretationSuppressed,
     nativeCommandBody,
     executableSource,
     stickerCacheHit,
@@ -236,18 +237,18 @@ export async function buildTelegramInboundContextPayload(
     return { ...target, forwardedFrom: resolveVisibleForwardOrigin(target.forwardedFrom) };
   };
   const visibleForwardOrigin = resolveVisibleForwardOrigin(forwardOrigin);
-  const firstTarget = resolveVisibleReplyTarget(replyTarget);
-  const firstTargetEntry = firstTarget
-    ? replyTargetToChainEntry(firstTarget, replyChain.length === 0 ? replyMedia[0] : undefined)
+  let visibleReplyTarget = resolveVisibleReplyTarget(replyTarget);
+  const firstReplyEntry = visibleReplyTarget
+    ? replyTargetToChainEntry(
+        visibleReplyTarget,
+        replyChain.length === 0 ? replyMedia[0] : undefined,
+      )
     : undefined;
   const inheritedReplyChain =
-    replyChain.length > 0 ? replyChain : firstTargetEntry ? [firstTargetEntry] : [];
+    replyChain.length > 0 ? replyChain : firstReplyEntry ? [firstReplyEntry] : [];
   const seenReplyMessageIds = new Set<string>();
-  const rawReplyChain: { entry: TelegramReplyChainEntry; target?: TelegramReplyTarget }[] = [];
-  const appendReplyChainEntry = (
-    entry: TelegramReplyChainEntry | undefined,
-    target?: TelegramReplyTarget,
-  ) => {
+  const rawReplyChain: TelegramReplyChainEntry[] = [];
+  const appendReplyChainEntry = (entry: TelegramReplyChainEntry | undefined) => {
     if (!entry || rawReplyChain.length >= TELEGRAM_REPLY_CHAIN_MAX_DEPTH) {
       return undefined;
     }
@@ -257,7 +258,7 @@ export async function buildTelegramInboundContextPayload(
       }
       seenReplyMessageIds.add(entry.messageId);
     }
-    rawReplyChain.push({ entry, target });
+    rawReplyChain.push(entry);
     return entry;
   };
   for (
@@ -270,11 +271,11 @@ export async function buildTelegramInboundContextPayload(
       continue;
     }
     const visible = resolveVisibleReplyTarget(describeReplyTarget(bufferedMessage));
-    if (!visible) {
-      continue;
+    const entry = appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    if (entry && rawReplyChain.length === 1) {
+      visibleReplyTarget = visible;
     }
-    const entry = appendReplyChainEntry(replyTargetToChainEntry(visible), visible);
-    if (entry && resolveBufferedReplyMedia) {
+    if (entry && visible && resolveBufferedReplyMedia) {
       const media = await resolveBufferedReplyMedia(bufferedMessage);
       Object.assign(entry, replyTargetToChainEntry(visible, media));
     }
@@ -283,29 +284,22 @@ export async function buildTelegramInboundContextPayload(
     if (rawReplyChain.length >= TELEGRAM_REPLY_CHAIN_MAX_DEPTH) {
       break;
     }
-    const matchesFirst =
-      entry === firstTargetEntry ||
-      (entry.messageId !== undefined && entry.messageId === firstTarget?.id);
-    appendReplyChainEntry(entry, matchesFirst ? (firstTarget ?? undefined) : undefined);
+    appendReplyChainEntry(entry);
   }
-  const admitted = rawReplyChain.flatMap(({ entry, target }) => {
-    const authenticated =
-      target?.id === undefined
-        ? undefined
-        : replyChain.find((item) => item.messageId === target.id);
-    const source = authenticated ?? entry;
-    const media = entry.mediaPath ? entry : source;
+  const visibleReplyChain = rawReplyChain.flatMap((entry) => {
+    const selectedReplyEntry =
+      entry.messageId !== undefined &&
+      entry.messageId === firstReplyEntry?.messageId &&
+      replyChain.includes(entry)
+        ? firstReplyEntry
+        : undefined;
     const visibleEntry = {
-      ...source,
       ...entry,
-      ...(target ? replyTargetToChainEntry(target) : undefined),
-      ...(media.mediaPath
-        ? { mediaPath: media.mediaPath, mediaKind: media.mediaKind, mediaType: media.mediaType }
-        : {}),
-      isQuote: target ? target.kind === "quote" || undefined : entry.isQuote,
-      sender: source.sender,
-      senderId: source.senderId,
-      senderUsername: source.senderUsername,
+      ...selectedReplyEntry,
+      ...(entry.mediaPath ? { mediaKind: entry.mediaKind, mediaType: entry.mediaType } : {}),
+      sender: entry.sender,
+      senderId: entry.senderId,
+      senderUsername: entry.senderUsername,
     };
     if (!shouldIncludeGroupSupplementalContext("quote", visibleEntry.senderId)) {
       return [];
@@ -319,12 +313,8 @@ export async function buildTelegramInboundContextPayload(
       delete visibleEntry.forwardedFromUsername;
       delete visibleEntry.forwardedDate;
     }
-    return [{ entry: visibleEntry, target }];
+    return [visibleEntry];
   });
-  const visibleReplyChain = admitted.map(({ entry }) => entry);
-  const head = admitted[0] ?? (firstTarget && { entry: firstTargetEntry, target: firstTarget });
-  const replyHead = head?.entry;
-  const visibleReplyTarget = head?.target;
   const bufferedBodySegments = shouldRenderBufferedBody
     ? bufferedMessages.flatMap((bufferedMessage) => {
         const bufferedMedia = resolveTelegramPrimaryMedia(bufferedMessage);
@@ -407,7 +397,8 @@ export async function buildTelegramInboundContextPayload(
         key: ambientTranscriptWatermarkKey,
       })
     : undefined;
-  const replaysPersistedSessionTurns = previousTimestamp !== undefined && !replyHead;
+  const replaysPersistedSessionTurns =
+    previousTimestamp !== undefined && visibleReplyChain.length === 0 && !visibleReplyTarget;
   const shouldSuppressPersistedDmChatWindowContext =
     !isGroup && (dmThreadId == null || dmThreadHasOwnSession) && replaysPersistedSessionTurns;
   const sessionTranscriptDeliveryOnly =
@@ -454,6 +445,7 @@ export async function buildTelegramInboundContextPayload(
     groupConfig,
     topicConfig,
   });
+  const replyHead = visibleReplyChain[0];
   const toInboundMedia = (media: TelegramMediaRef, index?: number) => ({
     ...(media.path ? { path: media.path, url: media.path } : {}),
     contentType: media.contentType,
@@ -470,25 +462,32 @@ export async function buildTelegramInboundContextPayload(
         }
       : undefined;
   const seenReplyMediaPaths = new Set<string>();
-  const replyTargetMedia = replyHead && toReplyChainMediaFact(replyHead);
-  const replyMediaFacts = visibleReplyChain.length
-    ? visibleReplyChain.flatMap((entry) => {
-        const media = toReplyChainMediaFact(entry);
-        if (!media || (media.path && seenReplyMediaPaths.has(media.path))) {
-          return [];
-        }
-        if (media.path) {
-          seenReplyMediaPaths.add(media.path);
-        }
-        return [media];
-      })
-    : visibleReplyTarget && replyMedia.length
-      ? replyMedia.map((media) => toInboundMedia(media))
-      : replyTargetMedia
-        ? [replyTargetMedia]
+  const replyMediaFacts =
+    visibleReplyChain.length > 0
+      ? visibleReplyChain.flatMap((entry) => {
+          const media = toReplyChainMediaFact(entry);
+          if (!media || (media.path && seenReplyMediaPaths.has(media.path))) {
+            return [];
+          }
+          if (media.path) {
+            seenReplyMediaPaths.add(media.path);
+          }
+          return [media];
+        })
+      : visibleReplyTarget
+        ? replyMedia.length > 0
+          ? replyMedia.map((media) => toInboundMedia(media))
+          : visibleReplyTarget.mediaType
+            ? [{ kind: visibleReplyTarget.mediaType }]
+            : []
         : [];
+  const replyHeadMedia = replyHead ? toReplyChainMediaFact(replyHead) : undefined;
+  const replyTargetMedia =
+    replyHeadMedia ??
+    (visibleReplyTarget?.mediaType ? { kind: visibleReplyTarget.mediaType } : undefined);
   const replyBody =
     replyHead?.body ??
+    visibleReplyTarget?.body ??
     (replyTargetMedia ? formatMediaPlaceholderText([replyTargetMedia]) : undefined);
   const telegramFrom = isGroup ? buildTelegramGroupFrom(chatId, threadSpec) : `telegram:${chatId}`;
   const locationContext = locationData ? toLocationContext(locationData) : undefined;
@@ -555,7 +554,7 @@ export async function buildTelegramInboundContextPayload(
     },
     reply: {
       to: telegramTo,
-      replyToId: replyHead?.messageId,
+      replyToId: replyHead?.messageId ?? visibleReplyTarget?.id,
       messageThreadId: threadSpec.id,
     },
     message: {
@@ -600,16 +599,18 @@ export async function buildTelegramInboundContextPayload(
         : undefined,
     media: currentMediaFacts,
     supplemental: {
-      quote: replyHead
-        ? {
-            id: replyHead.messageId,
-            body: replyBody,
-            sender: replyHead.sender,
-            senderAllowed: true,
-            isQuote: replyHead.isQuote,
-            media: replyMediaFacts,
-          }
-        : undefined,
+      quote:
+        replyHead || visibleReplyTarget
+          ? {
+              id: replyHead?.messageId ?? visibleReplyTarget?.id,
+              body: replyBody,
+              sender: replyHead?.sender ?? visibleReplyTarget?.sender,
+              senderAllowed: true,
+              isQuote:
+                replyHead?.isQuote ?? (visibleReplyTarget?.kind === "quote" ? true : undefined),
+              media: replyMediaFacts,
+            }
+          : undefined,
       forwarded: visibleForwardOrigin
         ? {
             from: visibleForwardOrigin.from,
@@ -624,6 +625,7 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,

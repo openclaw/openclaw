@@ -177,6 +177,7 @@ export class GatewayChatClient implements TuiBackend {
         : { fitScopesToApprovedGrant: narrowTuiScopesToGrant }),
       caps: [
         GATEWAY_CLIENT_CAPS.AGENT_KIND,
+        GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE,
         GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
         GATEWAY_CLIENT_CAPS.PLUGIN_APPROVALS,
         GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
@@ -320,6 +321,12 @@ export class GatewayChatClient implements TuiBackend {
 
   async loadHistory(opts: TuiHistoryRequest) {
     return await this.requests.loadHistory(opts);
+  }
+
+  async startFirstRunWelcome(sessionKey: string) {
+    return this.requests.write({ sessionKey }, (request) =>
+      request<{ started: boolean }>("openclaw.setup.welcome.start", { sessionKey }),
+    );
   }
 
   async loadImage(opts: TuiImageRequest): Promise<TuiImageData> {

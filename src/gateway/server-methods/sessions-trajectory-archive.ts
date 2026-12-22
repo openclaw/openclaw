@@ -1,9 +1,17 @@
-import { setTimeout as pause } from "node:timers/promises";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { createSessionWorkerExecutionSource } from "../../config/sessions/session-worker-execution-source.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import type { AgentDatabaseExecutionScope } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { resolveTrajectoryArchiveDatabase } from "../../trajectory/runtime-archive-scope.js";
+import {
+  maintainTrajectoryLogs,
+  oldestLoggedArchiveAge,
+  scanTrajectoryLogs,
+  scanTrajectoryLog,
+} from "../../trajectory/runtime-log-store.js";
+import { trajectoryLogPath, trajectoryLogQueue } from "../../trajectory/runtime-log.js";
 import { recordTrajectoryArchiveAcknowledgement } from "../../trajectory/runtime-retention.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -58,40 +66,63 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
       const execution = await captureOpenClawAgentDatabaseExecutionAsync(database);
       try {
         const now = Date.now();
+        const assertCurrent = () => {
+          request.signal?.throwIfAborted();
+          execution.assertCurrent();
+          authority.assertCurrent();
+        };
+        const execute = async <T>(
+          operation: (worker: AgentDatabaseExecutionScope) => Promise<T>,
+        ) => {
+          assertCurrent();
+          const result = await runOpenClawAgentWorkerWrite(database, () =>
+            execution.runExisting(source, operation),
+          );
+          if (result === undefined) {
+            throw new Error(
+              "The agent database is unavailable; use the active Gateway for this agent.",
+            );
+          }
+          return result;
+        };
+        assertCurrent();
         let result;
         if (acknowledge && typeof cursor === "number") {
-          result = await runOpenClawAgentWorkerWrite(database, () =>
-            execution.runExisting(source, async (worker) => {
-              const identity = execution.fileIdentity;
-              const status = await worker.execute({
-                type: "trajectory.archive.ack",
-                input: { cursor, now },
-              });
-              if (identity) {
-                recordTrajectoryArchiveAcknowledgement(identity, status.acknowledgedThrough);
-              }
-              return status;
-            }),
-          );
-        } else {
-          for (let batch = 0; batch < 128; batch++) {
-            if (batch > 0) {
-              await pause(20, undefined, { signal: request.signal });
-            }
-            result = await runOpenClawAgentWorkerWrite(database, () =>
-              execution.runExisting(source, (worker) =>
-                worker.execute({ type: "trajectory.archive.advance", input: { now } }),
-              ),
+          const path = resolveOpenClawAgentSqlitePath(database);
+          const runs = await scanTrajectoryLogs(path);
+          const candidate = runs.find((run) => run.cursor === cursor);
+          const ack = (logged: boolean) =>
+            execute((worker) =>
+              worker.execute({ type: "trajectory.archive.ack", input: { cursor, now, logged } }),
             );
-            if (!result?.more) {
-              break;
-            }
+          if (candidate) {
+            const file = trajectoryLogPath(path, candidate.sessionId);
+            result = await trajectoryLogQueue.enqueue(file, async () => {
+              const current = await scanTrajectoryLog(file);
+              if (!current.some((run) => run.cursor === cursor)) {
+                throw new Error("Trajectory archive cursor is not current");
+              }
+              return ack(true);
+            });
+          } else {
+            result = await ack(false);
           }
-        }
-        if (!result) {
-          throw new Error(
-            "The agent database is unavailable; use the active Gateway for this agent.",
+          result.oldestUnacknowledgedAgeMs ??= oldestLoggedArchiveAge(
+            runs,
+            result.acknowledgedThrough,
+            result.registeredThrough,
+            now,
           );
+          const identity = execution.fileIdentity;
+          if (identity) {
+            recordTrajectoryArchiveAcknowledgement(identity, result.acknowledgedThrough);
+          }
+        } else {
+          result = (
+            await maintainTrajectoryLogs(database, execute, assertCurrent, now, {
+              trajectoryArchiveGuard: true,
+            })
+          ).status;
         }
         respond(true, { agentId, ...result });
       } finally {

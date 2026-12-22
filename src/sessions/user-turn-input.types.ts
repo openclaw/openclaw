@@ -29,15 +29,12 @@ export type PersistedUserTurnMediaInput = Pick<
   workspaceDir?: string | null;
 };
 
-export type ReplyToPreview = { text: string; senderLabel?: string | null; isQuote?: true };
-
 export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> & {
   display?: false;
   excludeFromContext?: true;
   idempotencyKey?: string;
   provenance?: InputProvenance;
   __openclaw?: Record<string, unknown> & {
-    replyToPreview?: ReplyToPreview;
     humanMentions?: readonly HumanMention[];
     humanAddressed?: true;
     widgetPrompt?: true;
@@ -77,7 +74,7 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   timestamp?: number;
   idempotencyKey?: string;
   replyToId?: string;
-  replyToPreview?: ReplyToPreview | null;
+  replyToPreview?: { text: string; senderLabel?: string | null } | null;
   senderIsOwner?: boolean;
   requesterOrigin?: RequesterOrigin;
   provenance?: InputProvenance;

@@ -9,6 +9,7 @@ import type {
   ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
+import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
@@ -274,7 +275,13 @@ async function loadMediaFromRef(
         })
       : await loadWebMediaRaw(
           targetPath,
-          localRoots ? { maxBytes: options.maxBytes, localRoots } : options.maxBytes,
+          localRoots
+            ? {
+                maxBytes: options.maxBytes,
+                localRoots,
+                bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+              }
+            : { maxBytes: options.maxBytes, bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS },
         );
 
     options.signal?.throwIfAborted();

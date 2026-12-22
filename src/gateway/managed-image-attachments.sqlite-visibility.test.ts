@@ -15,8 +15,10 @@ import {
   publishEncodedSessionTranscriptArchive,
   resolveSqliteTranscriptArchivePath,
 } from "../config/sessions/session-accessor.sqlite-archive-artifact.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import {
   onInternalDiagnosticEvent,
@@ -31,6 +33,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { isStateDatabaseReadAdmissionInvalidatedError } from "../state/openclaw-state-db-async-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import {
@@ -59,6 +62,7 @@ import {
 } from "./managed-image-record-store.js";
 import * as managedSessionRead from "./managed-image-session-read.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
+import * as transcriptReaders from "./session-transcript-readers.js";
 import {
   readSessionMessageCountAsync,
   readSessionMessagesAsync,
@@ -359,6 +363,35 @@ describe("managed attachment SQLite visibility", () => {
     },
   );
 
+  it("uses only the normal source pages for scheduled incognito cleanup", async () => {
+    const agentId = "main";
+    const sessionKey = `agent:main:dashboard:incognito-${randomUUID()}`;
+    const location = {
+      agentId,
+      path: resolveIncognitoOpenClawAgentSqlitePath({ agentId, env: process.env }),
+    };
+    const owner = memorySessionActorOwners.get(location);
+    onTestFinished(() => memorySessionActorOwners.closeDatabase(location));
+    await replaceSessionEntry(
+      { agentId, sessionKey, storePath: owner.path },
+      { sessionId: randomUUID(), updatedAt: Date.now(), incognito: true },
+    );
+    const orphan = await createFixture(stateDir, { agentId, sessionKey, messageId: "absent" });
+    const read = vi.spyOn(transcriptReaders, "readSessionMessagesWithSourceAsync");
+    onTestFinished(() => read.mockRestore());
+
+    await cleanup({
+      sessionKey,
+      scheduledSweep: { intervalMs: 1, signal: new AbortController().signal },
+    });
+    expect(read.mock.calls.map(([, options]) => [options.mode, options.cursor?.kind])).toEqual([
+      ["page", undefined],
+      ["page", "off-path"],
+    ]);
+    expect(await readManagedImageRecord(orphan.attachmentId, stateDir)).toBeNull();
+    expect(fs.existsSync(orphan.originalPath)).toBe(false);
+  });
+
   it.each(["active", "off-path", "archive"] as const)(
     "preserves exactly the referenced attachments in generated %s history",
     async (source) => {
@@ -410,7 +443,18 @@ describe("managed attachment SQLite visibility", () => {
           );
         }
         expect(selected.toSorted()).toEqual(["message-a", "message-b"]);
-        await cleanup({ sessionKey: f.scope.sessionKey });
+        const read = vi.spyOn(transcriptReaders, "readSessionMessagesWithSourceAsync");
+        try {
+          await cleanup({
+            sessionKey: f.scope.sessionKey,
+            scheduledSweep: { intervalMs: 1, signal: new AbortController().signal },
+          });
+          const modes = read.mock.calls.map(([, options]) => options.mode);
+          expect(modes[0]).toBe("probe-active-ids");
+          expect(modes.includes("page")).toBe(source !== "active" || mask !== 3);
+        } finally {
+          read.mockRestore();
+        }
         const artifacts = [
           { ...f, body: Buffer.from("synthetic managed original\n") },
           { ...second, body: secondBody },

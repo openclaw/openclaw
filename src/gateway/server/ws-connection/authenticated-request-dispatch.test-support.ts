@@ -55,6 +55,7 @@ export function createDispatchTestHarness(
     extraHandlers?: GatewayWsMessageHandlerParams["extraHandlers"];
     buildRequestContext?: () => unknown;
     isClosed?: () => boolean;
+    waitForConnectWork?: (signal?: AbortSignal) => Promise<void>;
     getRequiredSharedGatewaySessionGeneration?: () => string | undefined;
     getMethodRegistry?: GatewayWsMessageHandlerParams["getMethodRegistry"];
   } = {},
@@ -99,6 +100,7 @@ export function createDispatchTestHarness(
       logGateway,
     } as unknown as GatewayWsMessageHandlerParams,
     isWebchatConnect: () => false,
+    waitForConnectWork: options.waitForConnectWork,
   });
   const awaitResponseFrame = (id: string): Promise<GatewayTestResponseFrame> => {
     const already = sentResponses.find((frame) => frame.id === id);

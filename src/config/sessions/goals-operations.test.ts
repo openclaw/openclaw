@@ -14,6 +14,7 @@ import {
   replaceSessionEntry,
   upsertSessionEntryCore,
 } from "./session-accessor.js";
+import { resolveSqliteTargetFromSessionStorePath as storeTarget } from "./session-sqlite-target.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 
@@ -151,6 +152,7 @@ describe("Goal operation persistence", () => {
     async (stage) => {
       const goal = await createGoal("finish");
       let admitted = false;
+      using lock = probe.writerLock(storeTarget(fixture.storePath()).path);
       const assertCurrent = () => {
         if (admitted) {
           throw new Error("Goal caller closed");
@@ -165,6 +167,7 @@ describe("Goal operation persistence", () => {
             : isRecord(request.facts.publication) &&
               request.facts.publication.kind === "session-entry-patch-committed")
         ) {
+          lock.observe(request.stage);
           admitted = true;
         }
         callback(request, grant);
@@ -181,6 +184,7 @@ describe("Goal operation persistence", () => {
         ),
       ).rejects.toThrow("Goal caller closed");
       expect(admitted).toBe(true);
+      expect(lock.observed).toEqual([stage === "transaction" ? "transaction:free" : "commit:held"]);
       expect(loadSessionEntry(scope())?.goal).toEqual(goal);
     },
   );

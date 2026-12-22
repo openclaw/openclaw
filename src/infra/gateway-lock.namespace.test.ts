@@ -10,6 +10,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { acquireDoctorGatewayMaintenanceOwner } from "../commands/doctor-maintenance-foreground.js";
 import { resolveStateDir } from "../config/paths.js";
 import * as processIdentity from "../shared/pid-alive.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import * as containerEnvironment from "./container-environment.js";
 import * as machineIdentity from "./current-machine-identity.js";
 import { mockLinuxNamespace } from "./gateway-lock-namespace.test-support.js";
@@ -100,10 +101,7 @@ describe("gateway lock namespaces", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it.each(["discovered", "unavailable", "inherited"] as const)(
     "observes the Darwin machine once and carries its %s fact",

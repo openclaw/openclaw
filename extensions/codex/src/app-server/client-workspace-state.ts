@@ -211,7 +211,7 @@ async function scanCodexModelContextRollout(
       scan.agentsMd = undefined;
     }
     scan.stat = opened.stat;
-    let carry = Buffer.alloc(0);
+    const fragments: Buffer[] = [];
     let position = scan.offset;
     while (position < size) {
       signal?.throwIfAborted();
@@ -222,13 +222,20 @@ async function scanCodexModelContextRollout(
       }
       position += bytesRead;
       const read = bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead);
-      const bytes = carry.length === 0 ? read : Buffer.concat([carry, read]);
       let start = 0;
-      for (let end; (end = bytes.indexOf(0x0a, start)) !== -1; start = end + 1) {
-        applyModelContextRolloutLine(scan, bytes.subarray(start, end));
-        scan.offset += end + 1 - start;
+      for (let end; (end = read.indexOf(0x0a, start)) !== -1; start = end + 1) {
+        let line = read.subarray(start, end);
+        if (fragments.length > 0) {
+          fragments.push(line);
+          line = Buffer.concat(fragments);
+          fragments.length = 0;
+        }
+        applyModelContextRolloutLine(scan, line);
+        scan.offset = position - read.length + end + 1;
       }
-      carry = bytes.subarray(start);
+      if (start < read.length) {
+        fragments.push(read.subarray(start));
+      }
     }
   } finally {
     await opened.handle.close().catch(() => undefined);

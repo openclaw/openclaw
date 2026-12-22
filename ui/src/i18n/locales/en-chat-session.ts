@@ -91,6 +91,7 @@ const enChatSession = {
       current: "Reactions on this message",
     },
     sessionHeader: {
+      sideChat: "Side chat",
       people: "People",
       mentionRejected: "Couldn’t insert the mention. Return to the message box and try again.",
       mentionsTruncated: "Some people are not included. Type @ in the composer to search.",
@@ -169,17 +170,15 @@ const enChatSession = {
       video: "YouTube video",
     },
     rail: {
-      collapse: "Collapse side chat",
       show: "Show side chat",
-      clear: "Clear side chat",
-      selectionTooLong:
-        "These comments are too long for Side chat. Use a shorter selection or comment.",
     },
     thread: {
       search: "Search loaded messages",
       searchPlaceholder: "Search loaded messages…",
       closeSearch: "Close search",
       loading: "Loading conversation…",
+      showContext: "Show context",
+      hideContext: "Hide context",
       showEarlier: "Show earlier",
       retryEarlier: "Retry earlier messages",
       earlierUnavailable: "Couldn’t load earlier messages. Try again.",
@@ -217,9 +216,7 @@ const enChatSession = {
     },
     pendingInputs: {
       sendNow: "Send now",
-      steering: "Steering…",
-      steerBlocked: "Steering — sends when the current step finishes.",
-      steerUnavailable: "Steering — sends on the next model turn.",
+      steerBlocked: "Waiting for the current step to finish",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
       },
@@ -229,6 +226,8 @@ const enChatSession = {
       earlier: "Show earlier unsent messages",
       latest: "Show latest unsent messages",
       dismiss: "Dismiss",
+      dismissStorageFailed:
+        "Dismissed on the Gateway, but a saved copy may remain in this browser. Reload, then review your saved messages.",
       dismissCancelled: "Dismiss unsent message: {preview}",
       untitledInput: "message without text",
     },

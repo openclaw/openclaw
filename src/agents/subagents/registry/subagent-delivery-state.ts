@@ -17,6 +17,7 @@ import {
   hasPendingRequesterTurnResult,
   isSubagentPausedByYield,
 } from "./subagent-requester-turn-custody.js";
+import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
 export function resetRequesterSettleWakeRetry(
   wake?: RequesterSettleWakeState,
@@ -84,7 +85,12 @@ export function projectSubagentRunForSessionList(entry: SubagentRunRecord): Suba
 }
 
 export function shouldPreserveSubagentForMaintenance(entry: SubagentRunMaintenanceRecord): boolean {
-  if (entry.killReconciliation || entry.killIntent || entry.requesterSettleWake) {
+  if (
+    entry.killReconciliation ||
+    entry.killIntent ||
+    entry.requesterSettleWake ||
+    (entry.lateExecCompletion && !entry.lateExecCompletion.settled)
+  ) {
     return true;
   }
   if (typeof entry.cleanupCompletedAt === "number") {
@@ -111,6 +117,7 @@ export function projectSubagentRunForMaintenance(
     requesterSettleWake: entry.requesterSettleWake
       ? { status: entry.requesterSettleWake.status }
       : undefined,
+    lateExecCompletion: entry.lateExecCompletion && { settled: entry.lateExecCompletion.settled },
     expectsCompletionMessage: entry.expectsCompletionMessage,
     killIntent: entry.killIntent ? { ...entry.killIntent } : entry.killIntent,
     killReconciliation: entry.killReconciliation
@@ -234,6 +241,47 @@ export function recordRequesterDelivery(
     delivery.disposition = undefined;
     delivery.lastError = undefined;
   }
+}
+
+type WatchdogWork = {
+  marker?: Promise<SubagentRunRecord | undefined>;
+  links: Set<string>;
+};
+
+const pendingWatchdogWork = new WeakMap<object, WatchdogWork>();
+
+export function watchdogWorkFor(entry: SubagentRunRecord): WatchdogWork {
+  const owner = getSubagentRunRuntimeKey(entry);
+  let work = pendingWatchdogWork.get(owner);
+  if (!work) {
+    work = { links: new Set() };
+    pendingWatchdogWork.set(owner, work);
+  }
+  return work;
+}
+
+export function pendingLateExecRunId(entry: SubagentRunRecord): string | undefined {
+  const correction = entry.lateExecCompletion;
+  if (correction) {
+    return correction.settled ? undefined : correction.runId;
+  }
+  return pendingWatchdogWork.get(getSubagentRunRuntimeKey(entry))?.links.values().next().value;
+}
+
+export function cancelLateExecCompletion(
+  entry: SubagentRunRecord,
+  owner: SubagentRunRecord,
+): boolean {
+  const runId = pendingLateExecRunId(owner);
+  if (!runId) {
+    return false;
+  }
+  if (entry.lateExecCompletion?.pendingMessage && hasConsumedRequesterInput(entry)) {
+    entry.suppressCompletionDelivery = true;
+  } else {
+    entry.lateExecCompletion = { runId, settled: true };
+  }
+  return true;
 }
 
 export function hasConsumedRequesterInput(entry: SubagentRunRecord): boolean {

@@ -2,7 +2,8 @@
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import {
@@ -47,9 +48,8 @@ it.each([
   });
   let successor: ReturnType<typeof createActiveRun> | undefined;
   rpcSourceTesting.set("run", original);
-  const entered = createDeferred();
-  const resume = createDeferred();
-  const publicationEntered = createDeferred();
+  const gate = createEnteredGate();
+  const publicationEntered = createTestCheckpoint();
   const publish = createDeferred();
   let updating: Promise<unknown> | undefined;
   let deliverPublication: (() => void) | undefined;
@@ -66,8 +66,7 @@ it.each([
     .spyOn(sessionUtils, "loadGatewaySessionEntryReadOnlyInWorker")
     .mockImplementationOnce(async (params) => {
       const snapshot = await read(params);
-      entered.resolve();
-      await resume.promise;
+      await gate.hold();
       return snapshot;
     });
   const publications: Array<{ mockRestore(): void }> = [metadata];
@@ -84,7 +83,7 @@ it.each([
     extraHandlers: sessionAbortHandlers,
   }).catch((error: unknown) => error);
   try {
-    await awaitGateBeforeSettlement(entered.promise, stopping, "Stop skipped metadata read");
+    await gate.waitForEntry(stopping, "Stop skipped metadata read");
     if (change === "metadata" || pending || changedSession) {
       if (change === "pending metadata" || change === "pending member") {
         const observe = workerAdmission.observeSqliteWorkerCommittedFacts;
@@ -194,11 +193,7 @@ it.each([
                     : { label: "Renamed" }),
               });
       if (pending) {
-        await awaitGateBeforeSettlement(
-          publicationEntered.promise,
-          updating,
-          "Write skipped native settlement",
-        );
+        await publicationEntered.waitBefore(updating, "Write skipped native settlement");
       } else {
         await updating;
       }
@@ -209,7 +204,7 @@ it.each([
         rpcSourceTesting.set("run", successor);
       }
     }
-    resume.resolve();
+    gate.release();
     const error = await stopping;
     if (change === "controller") {
       expect(error).toMatchObject({ message: "Run changed before cancellation; retry Stop." });
@@ -237,7 +232,7 @@ it.each([
     expect(original.input.abortSignal.aborted).toBe(aborts);
     expect(successor?.input.abortSignal.aborted ?? false).toBe(false);
   } finally {
-    resume.resolve();
+    gate.release();
     publish.resolve();
     settlePublication();
     try {

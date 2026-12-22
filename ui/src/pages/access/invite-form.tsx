@@ -1,6 +1,7 @@
 import { createSignal, For, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { roleText } from "./access-text.ts";
+import { CodeModeRoleNotice, type QuickjsSwitch } from "./code-mode-role-notice.tsx";
 import { RoleClassificationChangedError, type CreatedInvite } from "./invites.ts";
 import { Avatar } from "./people-avatar.tsx";
 import type { PeopleError } from "./people-error.ts";
@@ -16,6 +17,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function InviteForm(props: {
   sandboxSetup?: SandboxSetup;
+  switchToQuickjs?: QuickjsSwitch;
   motion: PeopleMotion;
   disabled: boolean;
   busy?: boolean;
@@ -248,6 +250,7 @@ export function InviteForm(props: {
         </Show>
         <Show when={!created()}>
           <SandboxRoleNotice roles={props.roles} setup={props.sandboxSetup} />
+          <CodeModeRoleNotice roles={props.roles} switchToQuickjs={props.switchToQuickjs} />
         </Show>
         <OperationError error={props.error} />
       </div>

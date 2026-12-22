@@ -52,3 +52,43 @@ it("runs CLI commands before activation and follows the selected release afterwa
   expect(after.stdout.trim(), after.stderr).toBe("selected release --version");
   expect(after.code).toBe(17);
 });
+
+it("holds the release lease while a process started from a prepared release runs the CLI", async () => {
+  const root = dirs.make("entry-release-lease-");
+  const prefix = path.join(root, "git-install");
+  const release = path.join(prefix, "releases", "r1", "openclaw");
+  fs.mkdirSync(path.dirname(release), { recursive: true });
+  fs.renameSync(createBuiltRuntime(root), release);
+  // runCli lives in dist/cli; copy it so the module resolves inside the release, as installed.
+  const cli = path.join(release, "dist", "cli");
+  fs.rmSync(cli);
+  fs.cpSync(path.resolve("dist", "cli"), cli, { recursive: true });
+  fs.symlinkSync(release, path.join(prefix, "openclaw"), "junction");
+  const leases = path.join(prefix, "releases", ".leases", "r1");
+  const seen = path.join(root, "leases-at-exit");
+  const probe = `import fs from "node:fs"; process.on("exit", () => fs.writeFileSync(${JSON.stringify(seen)}, String(fs.existsSync(${JSON.stringify(leases)}) ? fs.readdirSync(${JSON.stringify(leases)}).length : 0)));`;
+  const result = await runCliProcessChild({
+    nodeExecutable: resolveTestNodeExecPath(),
+    nodeArgs: [
+      `--import=data:text/javascript,${encodeURIComponent(probe)}`,
+      path.join(release, "dist", "index.js"),
+      "config",
+      "file",
+    ],
+    nodeArgsPolicy: "caller",
+    cwd: release,
+    env: {
+      ...process.env,
+      NODE_OPTIONS: "",
+      // The resident launcher forks with IPC, so the Gateway never re-spawns for the compile cache.
+      NODE_DISABLE_COMPILE_CACHE: "1",
+      OPENCLAW_RELEASE_LAUNCHER_FORWARDED: undefined,
+      OPENCLAW_STATE_DIR: path.join(root, "state"),
+      OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
+    },
+    timeoutMs: 15_000,
+  });
+  expect(result.code, result.stderr).toBe(0);
+  expect(fs.readFileSync(seen, "utf8")).toBe("1");
+  expect(fs.readdirSync(leases)).toEqual([]);
+});

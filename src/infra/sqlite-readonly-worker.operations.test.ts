@@ -697,7 +697,7 @@ it.each([false, true])(
   },
 );
 
-it("releases startup metadata maintenance before admitting a Gateway", async () => {
+it("declines an ownerless startup metadata read without blocking Gateway admission", async () => {
   const root = tempDirs.make("openclaw-startup-metadata-owner-");
   const stateEnv = {
     ...process.env,
@@ -727,7 +727,7 @@ it("releases startup metadata maintenance before admitting a Gateway", async () 
           },
         ),
       ),
-    ).resolves.toMatchObject({ value: { ok: true } });
+    ).resolves.toBeUndefined();
 
     expect(brokerSpawn).toHaveBeenCalledTimes(1);
     const reader = brokerSpawn.mock.results[0]?.value;

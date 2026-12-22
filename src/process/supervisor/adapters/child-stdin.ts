@@ -1,6 +1,29 @@
+import { Socket } from "node:net";
 import type { Writable } from "node:stream";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import type { ManagedRunStdin } from "../types.js";
+
+export function submitChildInput(
+  stream: Writable | null | undefined,
+  input: string,
+  onInputSubmitted: () => void,
+) {
+  if (!stream?.writable || stream.destroyed || stream.writableEnded) {
+    throw Object.assign(new Error("stdin is not writable"), { code: "EPIPE" });
+  }
+  const firstWrite = stream instanceof Socket && stream.bytesWritten === 0;
+  try {
+    stream.write(input);
+  } catch (error) {
+    onInputSubmitted();
+    throw error;
+  }
+  const failure = stream.errored;
+  if (firstWrite && failure && extractErrorCode(failure) === "EPIPE") {
+    throw failure;
+  }
+  onInputSubmitted();
+}
 
 export function createManagedChildStdin(
   stream: Writable | null | undefined,

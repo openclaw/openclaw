@@ -1,0 +1,275 @@
+import { expect, it } from "vitest";
+import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  appendTranscriptEvent,
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+  waitForSessionTranscriptProjection,
+} from "../config/sessions/session-accessor.js";
+import { readCurrentProjectionSnapshot } from "../config/sessions/session-accessor.sqlite-projection-read.js";
+import { resolveSqliteTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-read-scope.js";
+import { toDatabaseOptions } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
+import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
+import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { readArtifactSummariesFromProjection } from "./session-artifact-read.js";
+import { sessionFileAttachmentMessage } from "./session-file-attachment-message.js";
+
+function readSummariesForKey(
+  resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
+  sessionKey: string,
+  options: { messageRole?: "assistant"; includeAttachments?: boolean; runId?: string } = {},
+) {
+  let eventRows = 0;
+  const result = withOpenClawAgentDatabaseReadOnly((database) => {
+    const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+      const counter = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database.db),
+        ["events"],
+        (sql) =>
+          sql.includes('from "transcript_events"') || sql.includes('join "transcript_events"')
+            ? "events"
+            : null,
+      );
+      try {
+        return readArtifactSummariesFromProjection(
+          projection,
+          { kind: "list", sessionKey, ...options },
+          options.includeAttachments ? sessionFileAttachmentMessage : undefined,
+        );
+      } finally {
+        eventRows = counter.rowCounts.events;
+        counter.restore();
+      }
+    });
+    if (snapshot.kind !== "value") {
+      throw new Error("Expected current transcript projection");
+    }
+    return snapshot.value;
+  }, toDatabaseOptions(resolved));
+  if (!result.found) {
+    throw new Error("Expected agent database");
+  }
+  return { value: result.value, eventRows };
+}
+
+it("incrementally scans appended messages and invalidates on branch switch or reset", () =>
+  withOpenClawTestState(
+    { scenario: "minimal", label: "artifact-summary-incremental" },
+    async (state) => {
+      const scope = {
+        agentId: "main",
+        sessionId: "artifact-inc-session",
+        sessionKey: "agent:main:artifact-inc-session",
+        storePath: state.statePath("artifacts.sqlite"),
+      };
+      await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+      const seedEvents: Record<string, unknown>[] = [
+        { type: "session", version: 3, id: scope.sessionId },
+        {
+          type: "model_change",
+          id: "model-1",
+          parentId: null,
+          timestamp: new Date(1).toISOString(),
+          provider: "openai",
+          modelId: "gpt-5",
+        },
+      ];
+      let parentId: string | null = "model-1";
+      for (let i = 0; i < 40; i++) {
+        const id = `msg-${i}`;
+        seedEvents.push({
+          type: "message",
+          id,
+          parentId,
+          message:
+            i === 10
+              ? {
+                  role: "assistant",
+                  content: [{ type: "image", url: "https://example.com/first.png" }],
+                }
+              : { role: "user", content: `plain message ${i}` },
+        });
+        parentId = id;
+      }
+      await replaceTranscriptEvents(scope, seedEvents);
+      await waitForSessionTranscriptProjection(scope);
+
+      const resolved = resolveSqliteTranscriptReadScope(scope);
+      const readSummaries = () => readSummariesForKey(resolved, scope.sessionKey);
+
+      const first = readSummaries();
+      expect(first.value.artifacts.map((artifact) => artifact.title)).toEqual(["image 1"]);
+      expect(first.eventRows).toBeGreaterThanOrEqual(40);
+      const firstSnapshot = [...first.value.artifacts];
+
+      // Exact cache hit reads zero transcript_events rows.
+      const repeat = readSummaries();
+      expect(repeat.value.artifacts).toEqual(firstSnapshot);
+      expect(repeat.eventRows).toBe(0);
+
+      // Appending 2 messages only scans the newly appended suffix and preserves fallback numbering.
+      await appendTranscriptMessage(scope, {
+        eventId: "msg-40",
+        parentId: "msg-39",
+        message: { role: "user", content: "follow up" },
+      });
+      await appendTranscriptMessage(scope, {
+        eventId: "msg-41",
+        parentId: "msg-40",
+        message: {
+          role: "assistant",
+          content: [{ type: "image", url: "https://example.com/second.png" }],
+        },
+      });
+      await waitForSessionTranscriptProjection(scope);
+      const appended = readSummaries();
+      expect(appended.value.artifacts.map((artifact) => artifact.title)).toEqual([
+        "image 1",
+        "image 2",
+      ]);
+      expect(appended.eventRows).toBeLessThan(10);
+      // Extending the cache must not mutate the previously returned array.
+      expect(first.value.artifacts).toEqual(firstSnapshot);
+
+      const reconcileProjection = () => {
+        runOpenClawAgentWriteTransaction(
+          (writer) => reconcileSessionTranscriptIndexInTransaction(writer.db, scope.sessionId),
+          toDatabaseOptions(resolved),
+        );
+      };
+
+      // Branch switch off msg-5 drops the artifacts from the old branch.
+      await appendTranscriptMessage(scope, {
+        eventId: "branch-1",
+        parentId: "msg-5",
+        message: {
+          role: "assistant",
+          content: [{ type: "file", title: "branch.txt", data: "aGk=" }],
+        },
+      });
+      reconcileProjection();
+      const branched = readSummaries();
+      expect(branched.value.artifacts.map((artifact) => artifact.title)).toEqual(["branch.txt"]);
+
+      // Reset clears prior visible artifacts.
+      await appendTranscriptEvent(scope, {
+        type: "reset",
+        id: "reset-1",
+        parentId: "branch-1",
+        reason: "new",
+        timestamp: new Date(1000).toISOString(),
+      });
+      await appendTranscriptMessage(scope, {
+        eventId: "post-reset-1",
+        parentId: "reset-1",
+        message: {
+          role: "assistant",
+          content: [{ type: "file", title: "after-reset.txt", data: "b2s=" }],
+        },
+      });
+      reconcileProjection();
+      const afterReset = readSummaries();
+      expect(afterReset.value.artifacts.map((artifact) => artifact.title)).toEqual([
+        "after-reset.txt",
+      ]);
+    },
+  ));
+
+it("reuses the file list for assistant outputs without exposing attachments or renumbering", () =>
+  withOpenClawTestState({ scenario: "minimal", label: "artifact-output-roles" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "artifact-output-session",
+      sessionKey: "agent:main:outputs",
+      storePath: state.statePath("artifacts.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const resolved = resolveSqliteTranscriptReadScope(scope);
+    const files = () =>
+      readSummariesForKey(resolved, scope.sessionKey, { includeAttachments: true });
+    const outputs = () =>
+      readSummariesForKey(resolved, scope.sessionKey, { messageRole: "assistant" });
+    const image = { type: "image", url: "https://example.com/file.png" };
+    const append = (eventId: string, parentId: string | null, role: "user" | "assistant") =>
+      appendTranscriptMessage(scope, {
+        eventId,
+        parentId,
+        message: { role, content: [image, image] },
+      });
+    await append("in", null, "user");
+    await append("out", "in", "assistant");
+    await waitForSessionTranscriptProjection(scope);
+    const first = files();
+    expect(first.value.attachments?.messages.length).toBeGreaterThan(0);
+    const filtered = outputs();
+    expect(filtered.eventRows).toBe(0);
+    expect(outputs().value).toBe(filtered.value);
+    expect(filtered.value).toEqual({ kind: "list", artifacts: first.value.artifacts.slice(2) });
+    expect(filtered.value.artifacts.map((row) => row.title)).toEqual(["image 3", "image 4"]);
+    expect(
+      readSummariesForKey(resolved, scope.sessionKey, { messageRole: "assistant", runId: "other" })
+        .value.artifacts,
+    ).toEqual([]);
+    expect(
+      readSummariesForKey(resolved, "other", { messageRole: "assistant" }).eventRows,
+    ).toBeGreaterThan(0);
+
+    await append("followup", "out", "user");
+    await waitForSessionTranscriptProjection(scope);
+    files();
+    const refreshed = outputs();
+    expect(refreshed).toEqual(filtered);
+    expect(outputs().value).toBe(refreshed.value);
+    await append("answer", "followup", "assistant");
+    await waitForSessionTranscriptProjection(scope);
+    const extended = outputs();
+    expect(extended.eventRows).toBeLessThan(4);
+    expect(extended.value.artifacts.map((row) => row.title)).toEqual([
+      "image 3",
+      "image 4",
+      "image 7",
+      "image 8",
+    ]);
+    expect(filtered.value.artifacts).toHaveLength(2);
+  }));
+
+it("shares the summary byte budget across keys and skips oversized results", () =>
+  withOpenClawTestState({ scenario: "minimal", label: "artifact-summary-bytes" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "large-artifacts",
+      sessionKey: "agent:main:large-artifacts",
+      storePath: state.statePath("artifacts.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const resolved = resolveSqliteTranscriptReadScope(scope);
+    const read = (key = scope.sessionKey) => readSummariesForKey(resolved, key);
+    const title = "a".repeat(480 * 1024);
+    const message = {
+      role: "assistant",
+      content: [{ type: "file", title, data: "b2s=" }],
+    };
+    await appendTranscriptMessage(scope, { eventId: "first", parentId: null, message });
+    await waitForSessionTranscriptProjection(scope);
+    const first = read();
+    expect(first.value.artifacts[0]?.title).toBe(title);
+    expect(first.eventRows).toBeGreaterThan(0);
+    expect(read().eventRows).toBe(0);
+
+    // Eighteen keys exceed 8 MiB but fit under the entry-count limit.
+    for (let i = 1; i < 18; i++) {
+      expect(read(scope.sessionKey + i).eventRows).toBeGreaterThan(0);
+    }
+    expect(read(scope.sessionKey + 17).eventRows).toBe(0);
+    expect(read().eventRows).toBeGreaterThan(0);
+
+    await appendTranscriptMessage(scope, { eventId: "second", parentId: "first", message });
+    await waitForSessionTranscriptProjection(scope);
+    const oversized = read();
+    expect(oversized.value.artifacts).toHaveLength(2);
+    expect(read().eventRows).toBeGreaterThan(0);
+  }));

@@ -23,8 +23,9 @@ import type {
 } from "../plugins/types.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
+import { resolveRequestedLoginProviderOrThrow } from "./models/auth-context.js";
 import { tryImportProviderCredential } from "./models/auth-credential-import.js";
-import { resolveRequestedLoginProviderOrThrow, runModelsAuthLoginFlowCore } from "./models/auth.js";
+import { runModelsAuthLoginFlowCore } from "./models/auth.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
 function makeProvider(params: { id: string; label?: string; aliases?: string[] }): ProviderPlugin {

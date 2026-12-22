@@ -23,8 +23,6 @@ export function observeArchiveReads(
   connection: EngineConnection,
 ) {
   const database = requireNativeSqliteDatabase(connection);
-  // SQL allocation assertions use the same kernels locally; the worker fixture
-  // separately proves the real facade's transport and absence of parent SQL.
   vi.spyOn(store, "listReadEntries").mockImplementation(
     new Proxy(store.listReadEntries.bind(store), {
       async apply(_target, _receiver, [options]) {

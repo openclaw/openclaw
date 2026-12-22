@@ -511,8 +511,10 @@ what was recorded, not as proof of what happened:
   when the 1,024-run buffer is full. An event that observes disabled collection,
   or normal shutdown, also flushes accepted unmatched starts.
 - Writes go through a bounded asynchronous process-owned queue; queue
-  saturation, storage failure, or a bounded shutdown timeout can drop records
-  and log one operational warning.
+  saturation, storage failure, or a bounded shutdown timeout can drop records.
+  In the [Gateway logs](/cli/logs), the first queue overflow warns that metadata
+  was dropped even if another audit persistence warning was already logged.
+  Repeated overflows do not emit another warning in the same process.
   A rejected metadata record does not stop the queue from accepting later records.
 - Shutdown drops waiting metadata at its existing deadline but joins submitted
   worker operations before releasing the writer.
@@ -543,7 +545,7 @@ administrative change history. By default this is SQLite at
 `state/openclaw.sqlite` under the state directory. Check the Gateway's
 effective `state` engine (`database.families.state.engine`, or
 `database.engine` if unset). On PostgreSQL, that path is a
-[local anchor](/reference/database-engines#anchors-and-backups), not a SQLite
+[local anchor](/gateway/postgresql#what-stays-local), not a SQLite
 copy of the audit rows; the matched PostgreSQL schema stores them.
 
 The shared-state worker executes audit writes and maintenance off the Gateway

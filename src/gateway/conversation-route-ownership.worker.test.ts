@@ -91,6 +91,28 @@ function seedConversation(peerId: string) {
   return { scope, sessionKey, conversationRef };
 }
 
+it("reports unavailable for a configured route before its adapter registers", async () => {
+  installReefPlugin({
+    ...createChannelTestPluginBase({ id: "reef" }),
+    conversationBindings: { supportsCurrentConversationBinding: true, bindingStore: "adapter" },
+  });
+  await expect(
+    resolveConversationRouteEligibilitiesForAgent({
+      config,
+      agentId: "main",
+      conversations: [
+        {
+          channel: "reef",
+          accountId: "default",
+          kind: "channel",
+          peerId: "starting",
+          target: "reef:starting",
+        },
+      ],
+    }),
+  ).resolves.toEqual(["unavailable"]);
+});
+
 it("expires plugin binding inspection when async route preparation settles", async () => {
   const conversation = {
     channel: "reef",

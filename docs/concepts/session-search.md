@@ -122,7 +122,7 @@ SQLite search uses its Unicode word tokenizer with diacritic removal. PostgreSQL
 search uses the `simple` text configuration with `unaccent`, retaining literal
 word, phrase, and prefix matching. Its native ranking is engine-local, so scores
 and result order can differ from SQLite. See
-[PostgreSQL search](/reference/database-engines#search-on-postgresql) for extension
+[PostgreSQL search](/gateway/postgresql#search-on-postgresql) for extension
 requirements and supported modes.
 
 If a durable transcript search returns no word matches, Chinese, Japanese, and

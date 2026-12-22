@@ -201,11 +201,11 @@ suite.define(() => {
     await gateway.waitForRequest("chat.steerNow", { after: 1 });
     await gateway.waitForRequest("chat.history", { after: reads });
     const steering = page.locator(".chat-steer-now [role=status]");
-    await expectCount(steering, 1);
-    expect(await steering.getAttribute("aria-label")).toBe(
-      "Steering — sends when the current step finishes.",
-    );
-    expect(await steering.textContent()).toBe("Steering…");
+    await expectCount(steering, 2);
+    expect(await steering.allTextContents()).toEqual([
+      "Waiting for the current step to finish",
+      "Waiting for the current step to finish",
+    ]);
     await expectCount(links, 0);
     await expectCount(banner, 0);
     await expectCount(user, 1);
@@ -220,7 +220,7 @@ suite.define(() => {
     await gateway.setMethodResponse("chat.steerNow", { status: "interrupted", tools: [] });
     await page.reload();
     await expectCount(links, 1);
-    await expectCount(steering, 0);
+    await expectCount(steering, 1);
     await gateway.setMethodResponse("chat.history", {
       ...history,
       pendingInputs: { items: [], total: 0 },

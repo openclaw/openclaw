@@ -8,7 +8,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { setActiveNodeContexts } from "../../infra/active-node-context.js";
-import type { CliBackendExecuteContext } from "../../plugins/cli-backend.types.js";
+import type { CliBackendExecuteContextV2 } from "../../plugins/cli-backend.types.js";
 import * as globalHooks from "../../plugins/hook-runner-global.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { saveAuthProfileStore } from "../auth-profiles/store-runtime.js";
@@ -123,7 +123,7 @@ describe("CLI durable session context", () => {
         ...(pluginExecution
           ? {
               prepareExecution: () => ({
-                async *execute() {
+                async *executeV2() {
                   yield { type: "result" };
                 },
               }),
@@ -247,7 +247,7 @@ describe("CLI durable session context", () => {
         ...(transport === "plugin"
           ? {
               prepareExecution: () => ({
-                async *execute() {
+                async *executeV2() {
                   yield { type: "result", subtype: "success", result: "complete" };
                 },
               }),
@@ -368,7 +368,7 @@ describe("CLI durable session context", () => {
   });
 
   it("does not reattach historical images on a later text-only CLI turn", async () => {
-    const sent: Array<Pick<CliBackendExecuteContext, "prompt" | "promptContext">> = [];
+    const sent: Array<Pick<CliBackendExecuteContextV2, "prompt" | "promptContext">> = [];
     const backend = buildDefaultTestCliBackend();
     cliBackendsTesting.setDepsForTest({
       resolvePluginSetupCliBackend: () => undefined,
@@ -383,7 +383,7 @@ describe("CLI durable session context", () => {
             imagePathScope: "workspace",
           },
           prepareExecution: () => ({
-            async *execute(input: CliBackendExecuteContext) {
+            async *executeV2(input: CliBackendExecuteContextV2) {
               sent.push({ prompt: input.prompt, promptContext: input.promptContext });
               yield { type: "result", subtype: "success", result: "complete" };
             },
@@ -491,7 +491,7 @@ describe("CLI durable session context", () => {
   ])(
     "preserves owned reference facts for $transport, resume=$resume, account=$account, callerMemory=$callerMemory",
     async (testCase) => {
-      const sent: Array<Pick<CliBackendExecuteContext, "prompt" | "promptContext">> = [];
+      const sent: Array<Pick<CliBackendExecuteContextV2, "prompt" | "promptContext">> = [];
       cliBackendsTesting.setDepsForTest({
         resolvePluginSetupCliBackend: () => undefined,
         resolveRuntimeCliBackends: () => [
@@ -506,7 +506,7 @@ describe("CLI durable session context", () => {
             ...(testCase.transport === "plugin"
               ? {
                   prepareExecution: () => ({
-                    async *execute(input: CliBackendExecuteContext) {
+                    async *executeV2(input: CliBackendExecuteContextV2) {
                       sent.push({ prompt: input.prompt, promptContext: input.promptContext });
                       yield { type: "result", subtype: "success", result: "complete" };
                     },

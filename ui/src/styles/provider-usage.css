@@ -1,4 +1,3 @@
-
 .oc-sparkline {
   display: block;
   width: 100%;
@@ -185,10 +184,6 @@
 
   .provider-usage__row > span:empty {
     display: none;
-  }
-
-  .provider-usage__row .oc-menu-panel-usage-value {
-    overflow-wrap: anywhere;
   }
 
   .provider-usage__trend .oc-sparkline {

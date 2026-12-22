@@ -54,6 +54,7 @@ function toolGroups(
     sourceName?: string;
     serverName?: string;
     schemaChars: number | null;
+    summaryChars?: number;
   }>,
 ): ContextGroup[] {
   const groups = new Map<string, ContextGroup>();
@@ -74,7 +75,8 @@ function toolGroups(
     group.entries.push({
       key: tool.name,
       name: tool.name,
-      tokens: tool.schemaChars === null ? null : estimate(tool.schemaChars),
+      tokens:
+        tool.schemaChars === null ? null : estimate(tool.schemaChars + (tool.summaryChars ?? 0)),
     });
   }
   return Array.from(groups.values(), (group) => ({ ...group, tokens: sumTokens(group.entries) }));
@@ -117,7 +119,11 @@ export function buildContextBudgetCategories(
   const fileChars = report.injectedWorkspaceFiles.some((file) => file.injectedChars === null)
     ? null
     : report.injectedWorkspaceFiles.reduce((sum, file) => sum + (file.injectedChars ?? 0), 0);
-  const fixed = estimate(report.systemPrompt.chars + report.tools.schemaChars);
+  const summaryChars = report.tools.entries.reduce(
+    (sum, tool) => sum + (tool.summaryChars ?? 0),
+    0,
+  );
+  const fixed = estimate(report.systemPrompt.chars + report.tools.schemaChars + summaryChars);
   return [
     {
       id: "messages",
@@ -132,7 +138,7 @@ export function buildContextBudgetCategories(
     },
     {
       id: "tools",
-      tokens: estimate(report.tools.schemaChars + report.tools.listChars),
+      tokens: estimate(report.tools.schemaChars + report.tools.listChars + summaryChars),
       entries: tools.flatMap((group) => group.entries),
       groups: tools,
     },

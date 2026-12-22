@@ -22,6 +22,7 @@ import { isMeaningfulMediaFact, type MediaFact } from "../../media/media-facts.j
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
@@ -39,9 +40,11 @@ import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
+import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
 
@@ -87,6 +90,7 @@ export function resolveCliRunQueueKey(params: {
 }
 
 export async function buildCliAgentSystemPrompt(params: {
+  promptContribution?: ProviderSystemPromptContribution;
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   requesterProfileId?: string;
   prepareSessionProjectGuidance?: () => Promise<string | undefined>;
@@ -112,6 +116,7 @@ export async function buildCliAgentSystemPrompt(params: {
   docsPath?: string;
   sourcePath?: string;
   tools: AgentTool[];
+  capabilityToolNames?: string[];
   contextFiles?: EmbeddedContextFile[];
   bootstrap?: { bootstrapMode: BootstrapMode; bootstrapCompleted: boolean };
   bootstrapTruncationNotice?: string;
@@ -162,6 +167,7 @@ export async function buildCliAgentSystemPrompt(params: {
     },
   });
   return buildConfiguredAgentSystemPrompt({
+    promptContribution: params.promptContribution,
     config: params.config,
     prepareSessionProjectGuidance: params.prepareSessionProjectGuidance,
     preparedModelRuntime: params.preparedModelRuntime,
@@ -179,12 +185,14 @@ export async function buildCliAgentSystemPrompt(params: {
     sourcePath: params.sourcePath,
     acpEnabled: isAcpRuntimeSpawnAvailable({ config: params.config }),
     promptSurface: "cli_backend",
+    promptMode: isSubagentSessionKey(params.sessionKey) ? "minimal" : undefined,
     nativeCommandGuidanceLines: listRegisteredPluginAgentPromptGuidance({
       surface: "cli_backend",
     }),
     runtimeInfo,
     messageToolHints: params.messageToolHints,
     toolNames: params.tools.map((tool) => tool.name),
+    capabilityToolNames: params.capabilityToolNames,
     messageTool: params.tools.find((tool) => tool.name.trim().toLowerCase() === "message"),
     skillsPrompt: params.skillsPrompt,
     contextFiles: params.contextFiles,
@@ -212,11 +220,8 @@ export function resolveSystemPromptUsage(params: {
   const when = params.backend.systemPromptWhen ?? "first";
   if (
     !systemPrompt ||
-    when === "never" ||
     (when === "first" && !params.isNewSession) ||
-    (!params.backend.systemPromptArg?.trim() &&
-      !params.backend.systemPromptFileArg?.trim() &&
-      !params.backend.systemPromptFileConfigKey?.trim())
+    !canTransportSystemPrompt(params.backend)
   ) {
     return null;
   }

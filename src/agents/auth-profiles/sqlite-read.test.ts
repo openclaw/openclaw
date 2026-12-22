@@ -13,6 +13,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-c
 import { openTrackedStateDatabase } from "../../state/openclaw-state-db-handle.js";
 import * as rootContext from "../../state/openclaw-state-worker-context.js";
 import * as sharedWorker from "../../state/openclaw-state-worker-store.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { authProfileFileChanges } from "./file-state.js";
 import { runtimeAuthProfileRowsCache } from "./runtime-persisted-rows.js";
 import { noteRuntimeAuthProfileStorePersistedMutation } from "./runtime-snapshots.js";
@@ -185,13 +186,11 @@ describe("prepared auth profile row reads", () => {
     expect(child.read).not.toHaveBeenCalled();
   });
   it("retains revocation while cold identity admission is pending", async () => {
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const stat = fs.promises.stat;
     vi.spyOn(fs.promises, "stat").mockImplementation(async (...args) => {
       if (String(args[0]) === databasePath) {
-        entered.resolve();
-        await release.promise;
+        await enteredGate.hold();
       }
       return Reflect.apply(stat, fs.promises, args);
     });
@@ -199,19 +198,19 @@ describe("prepared auth profile row reads", () => {
     const preparing = prepare();
     try {
       await Promise.race([
-        entered.promise,
+        enteredGate.entered,
         preparing.then(() => {
           throw new Error("Cold identity admission did not enter the filesystem gate");
         }),
       ]);
       const closing = Promise.all(resources.revokeAgentDatabaseResources({ path: databasePath }));
-      release.resolve();
+      enteredGate.release();
       await closing;
       const reader = await preparing;
       await expect(reader.read()).rejects.toThrow(/closed|revoked/);
       expect(child.read).not.toHaveBeenCalled();
     } finally {
-      release.resolve();
+      enteredGate.release();
       await preparing;
     }
   });

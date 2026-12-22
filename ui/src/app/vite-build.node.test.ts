@@ -432,7 +432,7 @@ it("preloads only the selected locale's Chat catalogs after the entry graph is a
       const afterParse = Reflect.get(page.window, "afterParse");
       expect(afterParse.state).toBe("interactive");
       const hints = afterParse.hints.filter((href: string) => href.startsWith(`${base}/assets/`));
-      expect(hints).toHaveLength(expected ? 14 : 0);
+      expect(hints).toHaveLength(expected ? 15 : 0);
       for (const href of hints) {
         expect(href.startsWith(`${base}/assets/`)).toBe(true);
         const file = href.slice(base.length + 1);
@@ -441,6 +441,7 @@ it("preloads only the selected locale's Chat catalogs after the entry graph is a
           file.startsWith(`assets/${expected}-`) ||
             file.startsWith(`assets/locale-namespace-${expected}-`) ||
             file.startsWith(`assets/locale-errors-${expected}-`) ||
+            file.startsWith("assets/locale-keys-chat-") ||
             file.startsWith("assets/lazy-catalog-"),
         ).toBe(true);
       }

@@ -414,7 +414,7 @@ node node_modules/playwright-core/cli.js install --dry-run chromium-headless-she
 The second command prints the selected version, platform download, and install
 directory. Locate `chrome-headless-shell` (or `chrome-headless-shell.exe` on
 Windows) in that directory. Linux also needs the browser's system libraries and
-fonts; see [Linux troubleshooting](/tools/browser-linux-troubleshooting).
+fonts; see [Linux troubleshooting](/tools/browser/troubleshooting#linux).
 Run from the repository root, quoting paths that contain spaces:
 
 ```sh

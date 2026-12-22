@@ -57,7 +57,7 @@ async function setup(page: Page) {
       "board.get",
       "chat.metadata",
       "chat.startup",
-      "sessions.companion.state",
+      "sessions.diff",
       "terminal.open",
     ],
     terminalEnabled: true,
@@ -316,7 +316,7 @@ suite.define(() => {
       await selectChatLayoutAction(page, /^Swap /);
       await page.locator('[data-panel-slot="dashboard"][data-region="main"]').waitFor();
       await expectBesidePanel(page, await openChatDetails(page));
-      for (const side of ["Files", "Terminal", "Side chat"]) {
+      for (const side of ["Files", "Terminal", "Review"]) {
         await openChatSidePanelType(page, side);
         await expectBesidePanel(page, await openChatDetails(page));
       }

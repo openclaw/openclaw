@@ -15,6 +15,7 @@ import {
   replaceFileAtomic,
   statRegularFile,
 } from "openclaw/plugin-sdk/security-runtime";
+import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
 import { resolveWorkspaceCreationMode } from "./workspace-file-mode.js";
 
@@ -22,24 +23,20 @@ type MemoryFileCommit = Parameters<
   NonNullable<MemoryWorkspaceFiles["maintenance"]>["commitContent"]
 >[0];
 
-export function buildPromotionMarker(candidateKey: string): string {
-  return `<!-- openclaw-memory-promotion:${candidateKey} -->`;
-}
-
 export function extractPromotionKeys(content: string): string[] {
   return [...content.matchAll(/<!--\s*openclaw-memory-promotion:([^\n]*?)\s*-->/giu)]
     .map((match) => match[1]?.trim())
     .filter((key): key is string => Boolean(key));
 }
 
-export class MemoryWriteConflictError extends Error {
+class MemoryWriteConflictError extends Error {
   constructor(message = "MEMORY.md changed before the dreaming write could commit") {
     super(message);
     this.name = "MemoryWriteConflictError";
   }
 }
 
-export class MemoryAtomicPublicationError extends Error {
+class MemoryAtomicPublicationError extends Error {
   readonly code: ReturnType<typeof extractErrorCode>;
 
   constructor(
@@ -142,7 +139,7 @@ function decodeMemoryContent(bytes: Buffer, filePath: string): string {
   return bytes.toString("utf8");
 }
 
-export function isAtomicReplacePermissionError(error: unknown): boolean {
+function isAtomicReplacePermissionError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
   return code === "EACCES" || code === "EPERM" || code === "EEXIST" || code === "EROFS";
 }
@@ -216,7 +213,7 @@ export async function commitMemoryContent(
   if (files) {
     const { workspaceDir: _workspaceDir, ...request } = params;
     try {
-      return await files.commitContent(request);
+      return await files.commitContent(request, captureMemoryMutationAuthority());
     } catch (error) {
       if (error instanceof Error && error.name === "MemoryWriteConflictError") {
         throw new MemoryWriteConflictError(error.message);
@@ -258,6 +255,7 @@ export async function commitMemoryContent(
       syncParentDir: true,
       throwOnCleanupError: true,
       beforeRename: async () => {
+        captureMemoryMutationAuthority()?.();
         await assertMemoryFileEntry(params.filePath);
         if (
           params.expectedHash &&

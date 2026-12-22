@@ -4,6 +4,7 @@ import {
   findTranscriptEvent,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { persistAcpTurnTranscript, persistCliTurnTranscript } from "./transcript-persistence.js";
@@ -72,6 +73,40 @@ it.each([
   expect(messages).toHaveLength(runtime === "CLI" ? 1 : 2);
   expect(messages.at(-1)).toMatchObject(assistantMessage("Report received"));
   expect(messages.every((message) => Reflect.get(message, "display") === false)).toBe(true);
+});
+
+it.each([
+  { name: "unmeasured", fields: {}, rate: null },
+  { name: "measured miss", fields: { cacheRead: 0 }, rate: 0 },
+  {
+    name: "unavailable placeholder",
+    fields: { cacheRead: 0, cacheTelemetry: { state: "unavailable" as const } },
+    rate: null,
+  },
+  { name: "hit", fields: { cacheRead: 30 }, rate: 0.75 },
+  { name: "terminal only", fields: { cacheRead: 30 }, rate: 0.75 },
+])("retains $name cache usage in CLI fallback", async ({ name, fields, rate }) => {
+  const common = await createSession();
+  const lastCallUsage = { input: 10, output: 2, ...fields };
+  await persistCliTurnTranscript({
+    ...common,
+    result: {
+      payloads: [{ text: "done" }],
+      meta: {
+        durationMs: 2,
+        agentMeta: {
+          sessionId: common.sessionId,
+          provider: "fixture",
+          model: "fixture",
+          lastCallUsage: name === "terminal only" ? undefined : lastCallUsage,
+          diagnosticUsage: lastCallUsage,
+        },
+      },
+    },
+  });
+  const rows = SessionManager.open(common).buildSessionContext().messages;
+  expect(rows.at(-1)).toMatchObject({ usage: { input: 10, output: 2 } });
+  expect(latestRunCacheHitRate(rows)).toBe(rate);
 });
 
 it.each(["CLI", "ACP"] as const)("recovers full %s answer after a later turn", async (runtime) => {

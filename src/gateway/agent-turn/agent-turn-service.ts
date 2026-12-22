@@ -49,6 +49,7 @@ export function createAgentTurnService(
   assertGatewayLifetimeCurrent?: () => void,
 ) {
   const startTurn = async ({
+    admissionSignal,
     controllerInput,
     privateCompletion,
     replyExpectation,
@@ -136,6 +137,7 @@ export function createAgentTurnService(
     ]);
     const routing = await prepareAgentRequestRouting({
       ...preflight,
+      admissionSignal,
       context,
       respond,
       reserveDedupe: (sessionKey, agentId) => {

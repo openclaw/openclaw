@@ -7,10 +7,16 @@ import {
 } from "../config/io.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { isNixMode } from "../config/paths.js";
+import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  isCredentialNeutralConfigChange,
+  projectCredentialNeutralChange,
+} from "../secrets/runtime-source-contract.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { resolveGatewayAuth } from "./auth.js";
@@ -189,7 +195,32 @@ export async function finishGatewayStartup(params: {
       broadcastPortalChange({ broadcast }, runtime.portalService),
     );
   }
-  const requestRuntimeReady = runtime.ensureRequestRuntimeReady().then(() => {
+  const worktreeMaintenanceReady =
+    minimalTestGateway || opts.updateCanary
+      ? undefined
+      : startupTrace.measure("runtime.worktree-maintenance", async () => {
+          const { prepareGatewayWorktreeMaintenance } =
+            await import("./server-worktree-maintenance.js");
+          if (lifecycle.closePreludeStarted) {
+            return undefined;
+          }
+          const maintenance = withPluginRuntimeGatewayContextResolver(
+            resolvePluginGatewayContext,
+            () =>
+              prepareGatewayWorktreeMaintenance({
+                scheduler: runtime.scheduler,
+                getRuntimeConfig: gatewayRequestContext.getRuntimeConfig,
+                logHealth,
+              }),
+            { inheritRequestScope: false },
+          );
+          registerGatewayLifetimeSidecars({ name: "worktree-maintenance", stop: maintenance.stop });
+          return maintenance;
+        });
+  const requestRuntimeReady = Promise.all([
+    runtime.ensureRequestRuntimeReady(),
+    worktreeMaintenanceReady,
+  ]).then(([, worktreeMaintenance]) => {
     flushDiagnosticsTimeline();
     kernel.setDispatchReady(true);
     if (databaseStartupAdmission && !opts.updateCanary && !lifecycle.closePreludeStarted) {
@@ -207,10 +238,11 @@ export async function finishGatewayStartup(params: {
         log,
       });
     }
+    return worktreeMaintenance;
   });
   const earlyRuntimeReady = runtime.startEarlyRuntime();
   await Promise.allSettled([requestRuntimeReady, earlyRuntimeReady]);
-  await requestRuntimeReady;
+  const worktreeMaintenance = await requestRuntimeReady;
   const earlyRuntime = await earlyRuntimeReady;
   const sessionDeliveryRecoveryMaxEnqueuedAt = Date.now();
   let postAttachRuntimeReturned = false;
@@ -495,9 +527,18 @@ export async function finishGatewayStartup(params: {
     subscribeToWrites: (listener) =>
       registerConfigWriteListener(listener, {
         ownsRuntimeActivationFor: configSnapshot.path,
-        preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh) => {
+        preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh, baseSnapshot) => {
+          let runtimeConfig = sourceConfig;
+          if (
+            baseSnapshot?.valid &&
+            isCredentialNeutralConfigChange(baseSnapshot.sourceConfig, sourceConfig)
+          ) {
+            runtimeConfig = { ...baseSnapshot.runtimeConfig };
+            projectCredentialNeutralChange(runtimeConfig, baseSnapshot.sourceConfig, sourceConfig);
+            copyConfigResolutionFacts(baseSnapshot.runtimeConfig, runtimeConfig);
+          }
           const candidate = await prepareReloadCandidate({
-            runtimeConfig: sourceConfig,
+            runtimeConfig,
             sourceConfig,
           });
           const prepared = await activateRuntimeSecrets(candidate.runtimeConfig, {
@@ -662,6 +703,7 @@ export async function finishGatewayStartup(params: {
           return;
         }
         kernel.setMaintenanceHandles(maintenance);
+        worktreeMaintenance?.startBackground();
         maintenance.startMediaCleanup();
       },
       shouldStartCron: () => !lifecycle.closePreludeStarted && !cronStartState.handled,

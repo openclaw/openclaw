@@ -33,23 +33,6 @@ function foundPreview(result: ReturnType<ReplyPreviewLookup>) {
     : undefined;
 }
 
-function namedReply(
-  name: string,
-  id: string | undefined,
-  sender: ReplyPreview["sender"],
-  preview: ReplyPreview | undefined,
-  previous?: string,
-): ReplyLine {
-  return {
-    state: "named",
-    name,
-    openId: id,
-    text: id === previous ? undefined : preview?.text,
-    sender: { ...sender, name },
-    agentAvatar: preview?.agentAvatar,
-  };
-}
-
 function resolveSource(
   source: unknown,
   sender: SenderIdentity | undefined,
@@ -60,42 +43,64 @@ function resolveSource(
   const preview = id ? foundPreview(lookup?.(id)) : undefined;
   const author = sender ?? preview?.sender;
   const name = preview?.senderLabel || formatSenderLabel(author);
-  return name ? namedReply(name, id, author, preview, previousMessageId) : NO_REPLY_LINE;
+  return name
+    ? {
+        state: "named",
+        name,
+        text: id && id === previousMessageId ? undefined : preview?.text,
+        sender: { ...author, name },
+        agentAvatar: preview?.agentAvatar,
+        openId: id,
+      }
+    : NO_REPLY_LINE;
 }
 
 function resolveTarget(
   id: string,
-  snapshotName: string | null | undefined,
+  snapshot: NormalizedMessage["replyPreview"],
   lookup: ReplyPreviewLookup | undefined,
   context?: ReplyContext,
 ): ReplyLine {
   const result = lookup?.(id);
   const preview = foundPreview(result);
-  const shared = context?.replyShared;
-  const source = context?.replyTurnSource;
-  const reserves = !context || shared || source;
-  const known = (reserves && snapshotName) || "";
-  if (result && ("missing" in result || (reserves && !known && "oversized" in result))) {
+  const oversized = Boolean(result && "oversized" in result);
+  const reserves = !context || Boolean(context.replyShared || context.replyTurnSource);
+  const known = (reserves && snapshot?.senderLabel) || "";
+  if ((result && "missing" in result) || (reserves && !known && oversized)) {
     return reserves ? { state: "unavailable", name: known } : NO_REPLY_LINE;
   }
   const sender = preview?.sender;
-  const senderLabel = formatSenderLabel(sender);
-  const label = preview?.senderLabel || senderLabel || "";
+  const label = preview?.senderLabel || formatSenderLabel(sender) || "";
   const idOnly =
     Boolean(sender) &&
     !sender?.name?.trim() &&
     !sender?.username?.trim() &&
-    (label === senderLabel || label === resolveLocalUserName());
+    (label === formatSenderLabel(sender) || label === resolveLocalUserName());
   const name =
-    !preview || (shared && !sender) ? known : shared && idOnly ? known || senderLabel : label;
+    (!preview
+      ? known
+      : !context?.replyShared
+        ? label
+        : !sender
+          ? known
+          : idOnly
+            ? known || formatSenderLabel(sender)
+            : label) || "";
   const ownPrompt =
     context &&
-    !shared &&
-    ((source && persistedMessageEntryId(source.message) === id) ||
+    !context.replyShared &&
+    ((context.replyTurnSource && persistedMessageEntryId(context.replyTurnSource.message) === id) ||
       (context.runId && preview?.turnRunId === context.runId) ||
-      (!source && preview && !sender && !preview.turnRunId));
+      (!context.replyTurnSource && preview && !preview.sender && !preview.turnRunId));
   if (name && !ownPrompt) {
-    return namedReply(name, id, sender, preview, context?.replyPreviousMessageId);
+    return {
+      state: "named",
+      name,
+      text: id === context?.replyPreviousMessageId ? undefined : preview?.text,
+      sender: { ...sender, name },
+      agentAvatar: preview?.agentAvatar,
+      openId: id,
+    };
   }
   if (preview || name) {
     return NO_REPLY_LINE;
@@ -112,22 +117,15 @@ export function resolveMessageReplyLine(
   shared: boolean | undefined,
 ): ReplyLine {
   const target = message.replyTarget;
-  const snapshot = message.replyPreview;
-  const own = message.role === "user" ? snapshot : undefined;
   if (target?.kind !== "id") {
-    return !target && own?.text
-      ? { state: "named", name: own.senderLabel ?? undefined, text: own.text }
-      : NO_REPLY_LINE;
+    return NO_REPLY_LINE;
   }
   const line = resolveTarget(
     target.id,
-    snapshot?.senderLabel,
+    message.replyPreview,
     lookup,
     shared ? { replyShared: true } : undefined,
   );
-  if (own?.isQuote && line.state === "named") {
-    line.text = own.text;
-  }
   const identity = line.sender?.identity;
   if (identity?.type === "profile" && identity.id === userId) {
     line.name = resolveLocalUserName();
@@ -149,24 +147,16 @@ export function resolveGroupReplyLine(
   }
   const targets = group.messages.map(({ message }) => normalizeMessage(message).replyTarget);
   const explicit = targets.find((target) => target?.kind === "id");
-  if (explicit) {
-    let name: string | undefined;
-    for (const { message } of replyMessages) {
-      const { replyTarget, replyPreview } = normalizeMessage(message);
-      if (
-        replyTarget?.kind !== "id" ||
-        replyTarget.id !== explicit.id ||
-        !replyPreview?.senderLabel
-      ) {
-        continue;
-      }
-      name ??= replyPreview.senderLabel;
-      if (replyPreview.text) {
-        name = replyPreview.senderLabel;
-        break;
-      }
-    }
-    return resolveTarget(explicit.id, name, lookup, group);
+  if (explicit?.kind === "id") {
+    const previews = replyMessages
+      .map(({ message }) => normalizeMessage(message))
+      .filter(({ replyTarget }) => replyTarget?.kind === "id" && replyTarget.id === explicit.id)
+      .map(({ replyPreview }) => replyPreview);
+    const snapshot =
+      previews.find((preview) => preview?.text && preview.senderLabel) ??
+      previews.find((preview) => preview?.senderLabel) ??
+      previews.find(Boolean);
+    return resolveTarget(explicit.id, snapshot, lookup, group);
   }
   if (targets.some((target) => target?.kind === "current")) {
     const source = group.replyCurrentSource;

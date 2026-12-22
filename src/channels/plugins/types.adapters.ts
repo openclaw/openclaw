@@ -360,6 +360,7 @@ export type ChannelCommandAdapter = {
   nativeCommandsAutoEnabled?: boolean;
   nativeSkillsAutoEnabled?: boolean;
   preferSenderE164ForCommands?: boolean;
+  resolveOwnerComparisonKey?: (identity: string) => string | undefined;
   resolveNativeCommandName?: (params: {
     commandKey: string;
     defaultName: string;
@@ -428,6 +429,8 @@ export type ChannelDoctorAdapter = {
     cfg: OpenClawConfig;
   }) => string[] | Promise<string[]>;
   repairConfig?: (params: {
+    /** Collect an operator-entered value during interactive repair only. */
+    requestText?: (message: string) => Promise<string | undefined>;
     cfg: OpenClawConfig;
     doctorFixCommand: string;
     env?: NodeJS.ProcessEnv;
@@ -674,6 +677,9 @@ type ChannelSecurityDmRouteContext<ResolvedAccount> = ChannelSecurityContext<Res
 };
 
 export type ChannelSecurityAdapter<ResolvedAccount = unknown> = {
+  resolveOpenGroupAccess?: (
+    ctx: ChannelSecurityContext<ResolvedAccount>,
+  ) => { detail: string; remediation: string } | null;
   resolveDirectToolPolicy?: (
     ctx: ChannelDirectToolPolicyContext,
   ) => GroupToolPolicyConfig | undefined;

@@ -633,10 +633,8 @@ extension SettingsProTab {
 
     func title(for route: SettingsRoute) -> String {
         switch route {
-        case .deviceSettings: String(localized: "Device Settings")
-        case .voiceAndTalk: String(localized: "Voice & Talk")
-        case .permissions: String(localized: "Permissions")
-        case .accessories: String(localized: "Accessories")
+        case .deviceSettings, .voiceAndTalk, .notifications, .liveActivities, .permissions, .accessories:
+            Self.deviceTitle(for: route)
         case .chatPreferences: String(localized: "Chat")
         case .coding: String(localized: "Coding")
         case .storage: String(localized: "Storage")
@@ -653,12 +651,23 @@ extension SettingsProTab {
             }.map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")
         case .gatewayDetails: String(localized: "Connection details")
         case .appleWatch: String(localized: "Apple Watch")
-        case .liveActivities: String(localized: "Live Activities")
         case .espSetup: String(localized: "ESP device setup")
         case .approvals: String(localized: "Approvals")
         case .diagnostics: String(localized: "Diagnostics")
         case .licenses: String(localized: "Licenses")
         case .about: String(localized: "About")
+        }
+    }
+
+    /// Pages about this iPhone, split out so each title switch stays readable.
+    private static func deviceTitle(for route: SettingsRoute) -> String {
+        switch route {
+        case .voiceAndTalk: String(localized: "Voice & Talk")
+        case .notifications: String(localized: "Notifications")
+        case .liveActivities: String(localized: "Live Activities")
+        case .permissions: String(localized: "Permissions")
+        case .accessories: String(localized: "Accessories")
+        default: String(localized: "Device Settings")
         }
     }
 

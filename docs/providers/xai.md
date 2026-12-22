@@ -8,12 +8,10 @@ title: "xAI"
 
 OpenClaw ships a bundled `xai` provider plugin for Grok models. The
 recommended path is Grok OAuth with an eligible SuperGrok or X Premium
-subscription. Gateway, config, routing, and tools stay local; only Grok
-requests go to xAI's API.
+subscription. Only Grok requests go to xAI's API.
 
-OAuth does not require an xAI API key or the Grok Build app. xAI may still
-show Grok Build on the consent screen because OpenClaw uses xAI's shared
-OAuth client.
+OAuth does not require an xAI API key or the Grok Build app, though xAI's
+consent screen may show Grok Build.
 
 ## Setup
 
@@ -26,8 +24,9 @@ OAuth client.
     openclaw onboard --install-daemon
     ```
 
-    On a VPS or over SSH, select xAI OAuth directly; it uses device-code
-    verification and does not need a localhost callback:
+    On a VPS or over SSH, select xAI OAuth directly. It uses device-code
+    verification (a URL and short code you finish in any local browser), not a
+    localhost callback:
 
     ```bash
     openclaw onboard --install-daemon --auth-choice xai-oauth
@@ -35,28 +34,20 @@ OAuth client.
 
   </Step>
   <Step title="Existing install">
-    Sign in to xAI only; do not rerun full onboarding just to connect Grok:
+    Sign in to xAI without rerunning full onboarding:
 
     ```bash
     openclaw models auth login --provider xai --method oauth
     ```
 
-    With no existing primary model, OAuth setup selects the curated default,
-    `xai/grok-4.7`. Authenticated discovery updates available model rows without
-    changing that default.
-    It preserves an existing primary; opt in explicitly when needed:
-
-    ```bash
-    openclaw models set xai/grok-4.7
-    ```
-
-    Rerun full onboarding only if you intentionally want to change Gateway,
-    daemon, channel, workspace, or other setup choices.
+    With no primary model, OAuth setup selects `xai/grok-4.7`. An existing
+    primary model and fallbacks are kept; switch explicitly with
+    `openclaw models set xai/grok-4.7`.
 
   </Step>
   <Step title="API-key path">
-    API-key setup still works for xAI Console keys and for media surfaces
-    that need key-backed provider config. It uses the same Grok 4.7 setup default:
+    API-key setup works for xAI Console keys and for media surfaces that need
+    key-backed provider config. It uses the same Grok 4.7 default:
 
     ```bash
     openclaw models auth login --provider xai --method api-key
@@ -74,43 +65,29 @@ OAuth client.
 </Steps>
 
 <Note>
-OpenClaw uses the xAI Responses API as the bundled xAI transport. The same
-credential from `openclaw models auth login --provider xai --method oauth` or
-`--method api-key` also powers `web_search` (provider id `grok`), `x_search`,
-`code_execution`, speech/transcription, and xAI image/video generation. If you
-store an xAI key under `plugins.entries.xai.config.webSearch.apiKey`, the
-bundled xAI model provider reuses it as a fallback too.
+OpenClaw uses the xAI Responses API. The same OAuth or API-key credential also
+powers `web_search` (provider id `grok`), `x_search`, `code_execution`,
+speech/transcription, and xAI image/video generation. A key stored under
+`plugins.entries.xai.config.webSearch.apiKey` is also a fallback for the model
+provider.
 </Note>
 
 `openclaw status --usage`, `/status`, and the Control UI usage cards show
-SuperGrok quota when the xAI provider is signed in with OAuth. When usable
-included-usage data is available, OpenClaw shows the quota window and its reset
-time, if available. If xAI omits included-usage fields on an otherwise valid
-weekly or monthly billing period, OpenClaw instead shows "Included usage omitted",
-without a quota percentage or reset countdown. It does not invent a percentage
-or show generic "No usage data". Pay-as-you-go on-demand counters are not treated
-as SuperGrok subscription quota. API-key-only xAI setups are intentionally not
-shown as SuperGrok usage because xAI Console API credits and SuperGrok
-subscription quota are separate billing buckets.
+SuperGrok quota and reset time when xAI is signed in with OAuth. If xAI omits
+included-usage fields for a valid billing period, OpenClaw shows "Included
+usage omitted". Pay-as-you-go counters and API-key-only setups are not shown as
+SuperGrok quota, because xAI Console API credits are billed separately.
 
 ## OAuth troubleshooting
 
-- For SSH, Docker, VPS, or other remote setups, use
-  `openclaw models auth login --provider xai --method oauth`; it uses
-  device-code verification, not a localhost callback.
-- If a previous OAuth login left xAI using the API-key endpoint or catalog,
-  rerun `openclaw models auth login --provider xai --method oauth`. A successful
-  login refreshes the subscription catalog and proxy route from your account.
-  It preserves your primary model and fallbacks.
+- If xAI still uses the API-key endpoint or catalog after OAuth, or the picker
+  shows effort levels that `--thinking` rejects, rerun
+  `openclaw models auth login --provider xai --method oauth`. This refreshes
+  the subscription catalog and route and keeps your primary model and fallbacks.
 - If sign-in succeeds but Grok is not the default model, run
-  `openclaw models set xai/grok-4.7`. OAuth login preserves an existing
-  primary model unless you explicitly change it.
-- With OAuth, thinking levels follow the reasoning efforts your account's
-  model listing reports. When a listed model cannot turn reasoning off, `off`
-  is not offered. If a model shows effort levels in the picker but
-  `--thinking` rejects them, the login predates this behavior: rerun
-  `openclaw models auth login --provider xai --method oauth` to refresh the
-  saved model rows.
+  `openclaw models set xai/grok-4.7`.
+- With OAuth, thinking levels follow the reasoning efforts your account's model
+  listing reports. `off` is offered only when a model can turn reasoning off.
 - Inspect saved xAI auth profiles:
 
   ```bash
@@ -119,38 +96,23 @@ subscription quota are separate billing buckets.
   ```
 
 - xAI decides which accounts can receive OAuth API tokens. If an account is
-  not eligible, use the API-key path or check the subscription on xAI's side.
-- If the Gateway log shows `xai: OAuth profile "..." could not be resolved`,
-  credential preparation failed, for example because a refresh token expired
-  or was revoked. The warning includes the redacted cause and the resulting
-  live catalog origin, or reports that no live catalog was returned.
-  An existing API key can still supply the API catalog; OAuth-only models stay
-  unavailable. Run the warning's sign-in command on the Gateway host; it targets
-  the catalog's agent and saved profile. This describes catalog discovery, not
-  proof of an inference request or an API charge.
+  not eligible, use the API-key path or check the subscription with xAI.
+- `xai: OAuth profile "..." could not be resolved` in the Gateway log means
+  credential preparation failed, for example an expired or revoked refresh
+  token. An existing API key can still supply the API catalog, but OAuth-only
+  models stay unavailable. Run the sign-in command the warning prints, on the
+  Gateway host.
 
-Existing `xai/auto` selections on the native xAI API and Grok subscription routes are retired.
-Run `openclaw doctor --fix` to replace affected config and session selections
-with `xai/grok-4.7`. Doctor preserves account pins and fallbacks, and leaves
-custom endpoints unchanged. For a pinned session, an unavailable account or a
-disallowed successor keeps the selection unchanged, with a diagnostic explaining
-the required action. Doctor moves a shared alias only when the applicable accounts
-and routes agree on its successor. You can also choose a permitted concrete model explicitly.
+`xai/auto` is retired on the native xAI API and Grok subscription routes. Run
+`openclaw doctor --fix` to replace affected config and session selections with
+`xai/grok-4.7`, or pick a concrete model. Doctor keeps account pins, fallbacks,
+and custom endpoints, and reports pinned sessions it cannot move.
 
 For a manually managed Grok subscription token, set `models.providers.xai.auth`
 to `"token"` and `models.providers.xai.baseUrl` to
-`https://cli-chat-proxy.grok.com/v1`. Model discovery uses the subscription
-catalog and keeps token authentication; an unavailable token does not switch
-discovery to the Console API. Tokens with the default or native xAI API endpoint
-continue to use the API catalog. Prefer OAuth login for automatic token refresh.
-Resolved environment-backed tokens also work in standalone model commands without
-a running Gateway.
-
-<Tip>
-Use `xai-oauth` when signing in from SSH, Docker, or a VPS. OpenClaw prints a
-URL and short code; finish sign-in in any local browser while the remote
-process polls xAI for the completed token exchange.
-</Tip>
+`https://cli-chat-proxy.grok.com/v1`. Discovery then uses the subscription
+catalog. Tokens with the default xAI API endpoint use the API catalog. Prefer
+OAuth login for automatic token refresh.
 
 ## Built-in catalog
 
@@ -173,39 +135,27 @@ Grok 4.6, Grok 4.5, `grok-build-0.1`, Grok 4.3, and both dated
 Grok 4.20 variants remain selectable.
 </Tip>
 
-The plugin manifest owns the curated list. Ordinary API-key setup keeps that
-inventory in the plugin instead of copying it into your configuration;
-`models.mode: "replace"` still receives the curated rows. Explicit model rows
-remain unchanged. OAuth login retains its authenticated account catalog.
+Explicit model rows in config are kept, and `models.mode: "replace"` still
+receives the curated rows. OAuth login uses your account's catalog.
 
-Catalog context and token-cost metadata follows xAI's live
+Catalog context and cost metadata follow xAI's
 [model pages](https://docs.x.ai/developers/models) and
-[pricing page](https://docs.x.ai/developers/pricing). xAI applies higher rates
-when a request crosses its documented 200k-token long-context threshold:
-for Grok 4.5, Grok 4.6, and Grok 4.7, input, cached-input, and output rates double.
-OpenClaw's flat catalog cost fields record the short-context rates. The current
-[Grok Build](https://docs.x.ai/build/overview) coding agent uses Grok 4.7. The
-historical OpenClaw `grok-build-latest` compatibility alias remains pinned to
-Grok 4.5.
-
-Supported non-curated aliases retain their reasoning, input, and token-limit
-metadata without joining the published inventory. Their pricing remains unknown,
-recorded as zero until the manifest includes them. Zero is an unavailable estimate, not a claim that
-the provider charges nothing.
+[pricing page](https://docs.x.ai/developers/pricing). Above xAI's 200k-token
+long-context threshold, Grok 4.5, 4.6, and 4.7 input, cached-input, and output
+rates double; OpenClaw's catalog records the short-context rates. The
+`grok-build-latest` alias stays pinned to Grok 4.5, while xAI's current
+[Grok Build](https://docs.x.ai/build/overview) agent uses Grok 4.7. Supported
+aliases outside the curated list record pricing as zero, meaning unknown.
 
 Thinking levels follow xAI's
-[documented release rule](https://docs.x.ai/developers/model-capabilities/text/reasoning)
-rather than a fixed model list. Grok 4.5 and later accept `low`, `medium`, and
-`high`; Grok 4.6 and later add `xhigh`. The default is `high`, and reasoning cannot
-be turned off. A newer release id such as `grok-4.8`, its `-latest` alias, or a
-dated snapshot gets these levels and image input before the manifest lists it.
-Variant ids such as `-fast` keep reasoning effort off.
+[release rule](https://docs.x.ai/developers/model-capabilities/text/reasoning).
+Grok 4.5 and later accept `low`, `medium`, and `high`; Grok 4.6 and later add
+`xhigh`. The default is `high`, and reasoning cannot be turned off. Newer
+release ids such as `grok-4.8`, their `-latest` alias, or dated snapshots get
+these levels and image input automatically. Variant ids such as `-fast` keep
+reasoning effort off.
 
 ## Feature coverage
-
-The bundled plugin maps supported xAI APIs onto OpenClaw's shared provider and
-tool contracts. Capabilities that do not fit the shared contract are listed
-below or under known limits.
 
 | xAI capability             | OpenClaw surface                        | Status                                               |
 | -------------------------- | --------------------------------------- | ---------------------------------------------------- |
@@ -223,24 +173,14 @@ below or under known limits.
 | Realtime voice             | Talk `talk.realtime.provider: "xai"`    | Yes; gateway-relay for native Talk nodes             |
 | Files / batches            | Generic model API compatibility only    | Not a first-class OpenClaw tool                      |
 
-<Note>
-OpenClaw uses xAI's REST image/video/TTS/STT APIs for media generation and
-batch transcription, xAI's streaming STT WebSocket for live voice-call
-transcription, xAI's Grok Voice Agent WebSocket for Talk realtime sessions,
-and the Responses API for chat, search, and code-execution tools.
-</Note>
-
-For vision input, inline GIFs are sent to xAI as first-frame JPEG images, including
-images retained from `view_image` on later turns. Stored image bytes are unchanged.
-PNG, JPEG, and WebP inputs keep their existing formats. Encoding errors use the
-existing request failure handling.
+Inline GIF vision input is sent to xAI as a first-frame JPEG; PNG, JPEG, and
+WebP keep their formats.
 
 ### Legacy fast-mode compatibility
 
-`/fast on` or `agents.defaults.models["xai/<model>"].params.fastMode: true`
-still rewrites older xAI configurations as follows. These target ids are
-kept only for compatibility; use current selectable models for new
-configurations.
+For older xAI models, `/fast on` or
+`agents.defaults.models["xai/<model>"].params.fastMode: true` rewrites the model
+as follows. Use current models for new configurations.
 
 | Source model  | Fast-mode target   |
 | ------------- | ------------------ |
@@ -257,13 +197,9 @@ Older aliases normalize as follows:
 | ------------------------------------------------------------- | ---------------- |
 | `grok-code-fast-1`, `grok-code-fast`, `grok-code-fast-1-0825` | `grok-build-0.1` |
 
-The dated 0309 ids are the selectable catalog entries. OpenClaw sends all other
-current Grok 4.20 aliases verbatim so xAI retains control of stable, latest,
-beta, experimental, and dated alias semantics. The global `grok-latest` alias is
-also preserved verbatim.
-
-xAI retired the following exact ids. Existing configurations keep their
-normalization and transport paths; uncurated model names use unknown pricing:
+Other Grok 4.20 aliases and the global `grok-latest` alias are sent to xAI
+verbatim. xAI retired these ids; existing configurations map as follows, with
+unknown pricing:
 
 | Retired ids                                                          | Current behavior                 |
 | -------------------------------------------------------------------- | -------------------------------- |
@@ -279,9 +215,8 @@ stale context metadata on active 4.20 rows. It does not pin active 4.20
 
 ## Features
 
-Unconfigured `web_search`, `x_search`, and `code_execution` requests use Grok 4.7.
-This also applies to existing installations that omit the tool model setting.
-An explicit tool model remains selected; the Grok 4.3 examples below are overrides.
+`web_search`, `x_search`, and `code_execution` use Grok 4.7 unless a tool model
+is set; the Grok 4.3 examples below are overrides.
 
 <Warning>
   `x_search` and `code_execution` run on xAI's servers. xAI bills $5 per 1,000
@@ -337,18 +272,13 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     OpenClaw encodes those as data URLs for xAI.
     </Warning>
 
-    Video 1.5 also recognizes xAI's `grok-imagine-video-1.5-preview` and
-    `grok-imagine-video-1.5-2026-05-30` identifiers. OpenClaw forwards the
-    selected identifier unchanged and applies the same model-family validation.
-    Prompt-only Video 1.5 supports native `1080P`; see the
-    [xAI generation guide](https://docs.grok.com/developers/model-capabilities/video/generation)
-    (checked December 7, 2026).
-
-    `grok-imagine-video-1.5-lite` uses the same text-to-video and single-image
-    validation and forwards `1080P` requests as `1080p`. Its 1080p output is
-    upscaled from 720p, not native, per the
-    [xAI capability specification](https://docs.grok.com/developers/model-capabilities/video/overview#capabilities-and-specifications)
-    (checked December 8, 2026).
+    Video 1.5 also accepts the `grok-imagine-video-1.5-preview` and
+    `grok-imagine-video-1.5-2026-05-30` identifiers, forwarded unchanged.
+    Prompt-only Video 1.5 supports native `1080P`.
+    `grok-imagine-video-1.5-lite` uses the same validation; its `1080P` output
+    is upscaled from 720p. See xAI's
+    [generation guide](https://docs.grok.com/developers/model-capabilities/video/generation)
+    and [capability specification](https://docs.grok.com/developers/model-capabilities/video/overview#capabilities-and-specifications).
 
     To use xAI as the default video provider:
 
@@ -388,20 +318,16 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     - Default operation timeout: 600 seconds unless `image_generate.timeoutMs`
       or `agents.defaults.mediaModels.image.timeoutMs` is set
 
-    OpenClaw asks xAI for `b64_json` image responses so generated media can be
-    stored and delivered through the normal channel attachment path. Local
-    reference images are converted to data URLs; remote `http(s)` references
+    Local reference images are sent as data URLs; remote `http(s)` references
     pass through unchanged.
 
-    For an operator-controlled private image endpoint, set `models.providers.xai.baseUrl`
-    and `models.providers.xai.request.allowPrivateNetwork: true`. Private endpoints
-    remain blocked without that opt-in. Returned image URLs and their redirects
-    cannot use this endpoint opt-in to reach other private origins.
+    For a private image endpoint, set `models.providers.xai.baseUrl` and
+    `models.providers.xai.request.allowPrivateNetwork: true`; private endpoints
+    are blocked without that opt-in.
 
-    Select `xai/grok-imagine-image-2.0` explicitly to use Image 2.0; the default
-    remains `xai/grok-imagine-image`. Explicit provider-qualified image model IDs
-    pass through to xAI, including IDs not yet in OpenClaw's catalog. An unknown
-    bare model override fails with an error instead of selecting the default.
+    Provider-qualified image model IDs pass through to xAI, including IDs not in
+    OpenClaw's catalog. An unknown bare model override fails instead of
+    selecting the default.
 
     To use xAI as the default image provider:
 
@@ -419,11 +345,8 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     }
     ```
 
-    <Note>
-    xAI also documents `quality`, `mask`, `user`, and an `auto` aspect ratio.
-    OpenClaw forwards only the shared cross-provider image controls today;
-    these native-only knobs are not exposed through `image_generate`.
-    </Note>
+    xAI's native `quality`, `mask`, `user`, and `auto` aspect ratio are not
+    exposed through `image_generate`.
 
   </Accordion>
 
@@ -458,18 +381,11 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     ```
 
     <Note>
-    OpenClaw uses xAI's batch `/v1/tts` endpoint for buffered synthesis,
-    authenticated `/v1/tts/voices` catalog discovery, and native
-    `wss://api.x.ai/v1/tts` for streaming synthesis. Streaming is restricted to
-    the native `api.x.ai` host, so custom `baseUrl` values are rejected on this
-    path. It uses the existing language, voice, codec, and speed controls; xAI
-    defaults apply to sample rate and bit rate. Audio-file synthesis honors all
-    configured codecs. Voice-note targets use MP3 for streaming and buffered
-    fallback because xAI's raw codecs do not carry codec/rate metadata. The
-    stream sends `text.delta` then
-    `text.done`, receives `audio.delta`, `audio.done`, or `error`, and applies an
-    idle `timeoutMs` that refreshes for every audio chunk. It is separate from
-    realtime voice sessions. See xAI's [Streaming TTS API](https://docs.x.ai/developers/rest-api-reference/inference/voice) contract.
+    Buffered synthesis uses `/v1/tts`, voice discovery uses `/v1/tts/voices`,
+    and streaming uses `wss://api.x.ai/v1/tts` and only the native `api.x.ai` host, so custom `baseUrl` values are rejected
+    there. Voice-note targets use MP3. The stream applies an idle `timeoutMs`
+    that resets on every audio chunk. Streaming TTS is separate from realtime
+    voice. See xAI's [Streaming TTS API](https://docs.x.ai/developers/rest-api-reference/inference/voice).
     </Note>
 
   </Accordion>
@@ -506,13 +422,8 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     }
     ```
 
-    Language can be supplied through the shared audio media config or per-call
-    transcription request. Prompt hints are accepted by the shared OpenClaw
-    surface, but the xAI REST STT integration forwards only file and language
-    because those map to the current public xAI endpoint.
-
-    Valid empty transcripts are skipped, and OpenClaw tries any configured
-    fallback. Malformed responses and HTTP failures remain errors.
+    Only the audio file and language are forwarded; prompt hints are ignored.
+    Empty transcripts fall through to any configured fallback.
 
   </Accordion>
 
@@ -526,12 +437,7 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     - Default endpointing: `800ms`
     - Interim transcripts: enabled by default
 
-    Dictation previews retain locked chunks across short pauses. A replacement
-    connection commits those chunks as an interrupted utterance before showing
-    new speech; unconfirmed text from the old connection is discarded.
-
-    Voice Call's Twilio media stream sends G.711 mu-law audio frames, so the
-    xAI provider forwards those frames directly without transcoding:
+    Twilio's G.711 mu-law frames are forwarded without transcoding:
 
     ```json5
     {
@@ -613,23 +519,14 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     `prefixPaddingMs`, `reasoningEffort`, and `sessionResumption`.
     `reasoningEffort` accepts only `high` or `none`, matching the xAI Voice Agent API.
 
-    xAI's server VAD always creates responses and handles audio interruption.
-    Use `consultRouting: "provider-direct"`; forced transcript routing and disabling
-    input-audio interruption are not supported by the xAI Voice Agent protocol.
+    Use `consultRouting: "provider-direct"`; forced transcript routing and
+    disabling input-audio interruption are not supported. xAI OAuth or
+    `XAI_API_KEY` can authenticate. Browser-owned WebRTC is not supported; use
+    gateway-relay Talk.
 
-    <Note>
-    xAI OAuth or `XAI_API_KEY` can authenticate realtime voice. Browser-owned
-    WebRTC is not part of this provider surface yet; use gateway-relay Talk on
-    native nodes or the Control UI relay path.
-    </Note>
-
-    <Note>
-    `sessionResumption` defaults to `false`. When set to `true`, OpenClaw asks
-    xAI to retain enough session state to resume the same conversation after a
-    reconnect and then reconnects with the returned conversation id. Leave it
-    disabled when provider-side replay/retention is not acceptable; interrupted
-    sockets then stop instead of silently starting a fresh conversation.
-    </Note>
+    `sessionResumption` (default `false`) asks xAI to retain session state so a
+    reconnect resumes the same conversation. When disabled, an interrupted socket
+    stops instead of starting a fresh conversation.
 
   </Accordion>
 
@@ -707,83 +604,30 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
   </Accordion>
 
   <Accordion title="Known limits">
-    - xAI auth can use an API key, environment variable, plugin config
-      fallback, or OAuth with an eligible xAI account. OAuth uses device-code
-      verification without a localhost callback. xAI decides which accounts
-      can receive OAuth API tokens, and the consent page may show Grok Build
-      even though OpenClaw does not require the Grok Build app.
-    - OpenClaw does not currently expose the xAI multi-agent model family. xAI
-      serves these models through the Responses API, but they do not accept
-      the client-side or custom tools used by OpenClaw's shared agent loop.
-      See the
+    - OpenClaw does not expose the xAI multi-agent models, because they do not
+      accept the client-side tools OpenClaw's agent loop uses. See the
       [xAI multi-agent limitations](https://docs.x.ai/developers/model-capabilities/text/multi-agent#limitations).
-    - xAI Realtime voice currently exposes gateway-relay Talk transport only.
-      Browser-owned provider WebSocket sessions are not wired in the Control UI
-      yet.
-    - xAI image `quality`, image `mask`, and extra native-only aspect ratios are
-      not exposed until the shared `image_generate` tool has corresponding
-      cross-provider controls.
+    - Realtime voice supports gateway-relay Talk only.
+    - Image `quality`, `mask`, and extra native aspect ratios are not exposed.
+    - Files and batches are available only through generic API compatibility.
   </Accordion>
 
   <Accordion title="Advanced notes">
-    - OpenClaw applies xAI-specific tool-schema and tool-call compatibility
-      fixes automatically on the shared runner path.
-    - Native `https://api.x.ai/v1` Responses requests keep tool images attached
-      to their tool results. On compatibility routes (including Grok OAuth),
-      image-capable models receive a labeled user image message immediately
-      after each consecutive tool-result group. Parallel results stay together,
-      and later turns preserve the historical image position for prompt caching.
-      Compaction establishes a new history prefix and result numbering.
     - Native xAI requests default `tool_stream: true`. Set
       `agents.defaults.models["xai/<model>"].params.tool_stream` to `false`
       to disable it.
-    - The bundled xAI wrapper strips unsupported contains-count schema bounds
-      and unsupported reasoning *effort* payload keys before sending native
-      xAI requests. Grok 4.7 and Grok 4.6 support low, medium, high, and xhigh effort
-      (default high). Grok 4.5 supports low, medium, and high effort
-      (default high). Grok 4.3 supports none, low, medium, and high
-      effort (default low). Other reasoning-capable xAI models do not expose a
-      configurable effort control, but still request
-      `include: ["reasoning.encrypted_content"]` so prior encrypted reasoning
-      can be replayed on follow-up turns.
-      For those models, OpenClaw's `off` setting omits the effort override;
-      it does not turn off the model's native reasoning.
-    - `web_search`, `x_search`, and `code_execution` are exposed as OpenClaw
-      tools. OpenClaw attaches only the specific xAI built-in each tool needs
-      to that tool's request instead of attaching every native tool to every
-      chat turn.
+    - Reasoning effort: Grok 4.7 and 4.6 support `low`, `medium`, `high`, and
+      `xhigh` (default `high`); Grok 4.5 supports `low`, `medium`, and `high`
+      (default `high`); Grok 4.3 supports `none`, `low`, `medium`, and `high`
+      (default `low`). Other reasoning models have no effort control; for them
+      `off` omits the effort override but does not disable native reasoning.
+    - On compatibility routes (including Grok OAuth), tool-result images are
+      sent as a labeled user image message after the tool results.
     - Grok `web_search` reads `plugins.entries.xai.config.webSearch.baseUrl`.
       `x_search` reads `plugins.entries.xai.config.xSearch.baseUrl`, then
-      falls back to the Grok web-search base URL.
-    - `x_search` and `code_execution` are owned by the bundled xAI plugin
-      rather than hardcoded into the core model runtime.
-    - `code_execution` is remote xAI sandbox execution, not local
-      [`exec`](/tools/exec).
+      falls back to the web-search base URL.
   </Accordion>
 </AccordionGroup>
-
-## Live testing
-
-The xAI media paths are covered by unit tests and opt-in live suites. Export
-`XAI_API_KEY` in the process environment before running live checks.
-
-```bash
-pnpm test extensions/xai
-OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_TEST_QUIET=1 pnpm test:live -- extensions/xai/xai.live.test.ts
-OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_XAI_VIDEO=1 pnpm test:live -- extensions/xai/xai.live.test.ts -t "classic Grok Imagine"
-OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_XAI_VIDEO=1 pnpm test:live -- extensions/xai/xai.live.test.ts -t "Grok Imagine Video 1.5"
-OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_TEST_QUIET=1 pnpm test:live -- extensions/xai/x-search.live.test.ts
-OPENCLAW_LIVE_GATEWAY_MODELS="xai/grok-4.7,xai/grok-4.6,xai/grok-4.5,xai/grok-build-0.1,xai/grok-4.3,xai/grok-4.20-0309-reasoning,xai/grok-4.20-0309-non-reasoning" OPENCLAW_LIVE_GATEWAY_MAX_MODELS=0 OPENCLAW_LIVE_GATEWAY_SMOKE=0 pnpm test:live -- src/gateway/gateway-models.profiles.live.test.ts
-OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_TEST_QUIET=1 OPENCLAW_LIVE_IMAGE_GENERATION_PROVIDERS=xai pnpm test:live -- test/image-generation.runtime.live.test.ts
-```
-
-The provider-specific live file synthesizes normal TTS, telephony-friendly PCM
-TTS, transcribes audio through xAI batch STT, streams the same PCM through xAI
-realtime STT, generates text-to-image output, and edits a reference image.
-The shared image live file verifies the same xAI provider through OpenClaw's
-runtime selection, fallback, normalization, and media attachment path. The
-opt-in Video 1.5 case submits one generated first-frame image at 1080P and
-verifies the completed video download.
 
 ## Related
 

@@ -1,6 +1,5 @@
 import type { AgentDatabaseAdmissionRefusal } from "./agent-database-admission.js";
 import type { AgentInputRecoveryAdmission } from "./agent-database-preparation-context.js";
-import type { AgentDatabaseStartupVerifier } from "./agent-database-startup-integrity.js";
 import type { AgentSchemaInspection } from "./openclaw-agent-schema-inspection.js";
 import type { OpenClawDatabaseSchemaPreflight } from "./openclaw-database-preflight.types.js";
 
@@ -25,6 +24,7 @@ type AgentDatabaseStartupPreparationInput = {
 export type AgentDatabaseStartupActivation = {
   isCurrent: () => boolean;
   preparationReady: Promise<void>;
+  waitForPostReadyWork?: () => Promise<void>;
   openAgent: (input: AgentDatabaseStartupPreparationInput) => Promise<AsyncDisposable | void>;
   migrateAgent: (input: AgentDatabaseStartupPreparationInput) => Promise<void | {
     maintain?: () => Promise<void>;
@@ -34,7 +34,6 @@ export type AgentDatabaseStartupActivation = {
     input: AgentDatabaseStartupPreparationInput & { ifMissing?: boolean },
   ) => Promise<void | (() => void)>;
   captureReadAdmission?: (input: AgentDatabaseStartupPreparationInput) => () => void;
-  verifyIntegrity?: AgentDatabaseStartupVerifier;
 };
 export type AgentDatabaseStartupPreparationPhase =
   | "inspection"

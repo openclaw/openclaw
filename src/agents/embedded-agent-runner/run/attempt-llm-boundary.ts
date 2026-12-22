@@ -39,7 +39,8 @@ import {
   findActiveUserMessageIndex,
   hasNonBlankUserText,
   projectPersistedSenderMessage,
-  resolveUserTranscriptMessages,
+  readFirstUserText,
+  resolveUserTranscriptContexts,
 } from "./attempt-history.js";
 import type { LlmBoundaryOptions, UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
@@ -206,11 +207,12 @@ type UserProjectionPolicy = Pick<
 type ProjectUserMessage = (
   message: UserMessage,
   timestampOverride?: number,
-  transcriptMessage?: AgentMessage,
+  context?: UserTranscriptContext,
 ) => AgentMessage;
 
 export function createLlmBoundaryMessageNormalizer(policy: UserProjectionPolicy) {
-  const project = (message: UserMessage, timestamp: unknown, transcriptMessage?: AgentMessage) => {
+  const project = (message: UserMessage, timestamp: unknown, context?: UserTranscriptContext) => {
+    const transcriptMessage = context?.transcriptMessage;
     const recorded = transcriptMessage?.role === "user" ? transcriptMessage : message;
     const arrival = policy.timezone && readSenderArrival(recorded);
     const projected = projectUserContent(
@@ -218,9 +220,22 @@ export function createLlmBoundaryMessageNormalizer(policy: UserProjectionPolicy)
       arrival ? arrival.timestamp : timestamp,
       arrival ? { ...policy, timezone: arrival.timezone } : policy,
     );
-    return policy.projectPersistedSenderContext === false
-      ? projected
-      : projectPersistedSenderMessage(projected, transcriptMessage);
+    const result =
+      policy.projectPersistedSenderContext === false
+        ? projected
+        : projectPersistedSenderMessage(projected, transcriptMessage);
+    if (context) {
+      const original = readFirstUserText(recorded.content);
+      const shown = result.role === "user" ? readFirstUserText(result.content) : undefined;
+      context.timestampedExcerpt =
+        result === projected &&
+        original?.trim() &&
+        original === readFirstUserText(message.content) &&
+        shown !== original
+          ? shown
+          : undefined;
+    }
+    return result;
   };
   const projectStoredUser = memoizeFrozenPlainDataProjection((message: UserMessage) =>
     project(message, message.timestamp),
@@ -252,13 +267,13 @@ function normalizeBoundaryMessages(
       normalizeAssistantReplayContent(materializeSteeringRuntimeContext(messages)),
     ),
   );
-  const userTranscriptMessages = resolveUserTranscriptMessages(
+  const userTranscriptMessages = resolveUserTranscriptContexts(
     normalized,
     options?.userTranscriptContexts,
     options?.currentUserTimestampOverride,
   );
   const replay = normalized.map((message, index) => {
-    const transcript = userTranscriptMessages?.get(index);
+    const transcript = userTranscriptMessages?.get(index)?.transcriptMessage;
     return transcript
       ? annotateCrossSessionMessage(projectRecordedModelPrompt(message, transcript))
       : projectStoredReplayMessage(message);
@@ -409,6 +424,7 @@ export function installModelPromptProjection(params: {
   recorder?: UserTurnTranscriptRecorder;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   withTranscriptWrite?: <T>(write: () => Promise<T>) => Promise<T>;
+  recordPromptProjectionWait?: (startedAt: number) => void;
   assertCurrent?: SessionSourceAssertion;
 }): () => void {
   if (
@@ -564,10 +580,14 @@ export function installModelPromptProjection(params: {
           let { text } = projection;
           const captureProjection = recorder?.captureModelPromptProjection;
           if (frozen === undefined && captureProjection) {
+            const startedAt = params.recordPromptProjectionWait ? Date.now() : undefined;
             const capture = () => captureProjection(text, assertCurrent);
             const captured = await (params.withTranscriptWrite
               ? params.withTranscriptWrite(capture)
               : capture());
+            if (startedAt !== undefined) {
+              params.recordPromptProjectionWait?.(startedAt);
+            }
             assertCurrent();
             const capturedText = readModelPromptProjection(captured);
             if (capturedText === undefined) {

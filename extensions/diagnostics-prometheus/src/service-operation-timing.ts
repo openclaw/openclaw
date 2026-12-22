@@ -16,6 +16,11 @@ export function reserveMainGcHistograms(store: PrometheusMetricStore): void {
       thread: "main",
     });
   }
+  store.reserveHistogram(GC_DURATION_NAME, GC_DURATION_HELP, {
+    kind: "mark_sweep_compact",
+    reason: "all_external_memory",
+    thread: "main",
+  });
 }
 
 const RPC_DURATION_BUCKETS_SECONDS = [

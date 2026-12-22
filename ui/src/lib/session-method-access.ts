@@ -115,7 +115,9 @@ export function readSessionMethodScopeAccess(
         : undefined;
   const patchNeedsOwner =
     isRecord(patch) &&
-    (typeof patch.archived === "boolean" || Object.hasOwn(patch, "communication")) &&
+    (typeof patch.archived === "boolean" ||
+      Object.hasOwn(patch, "communication") ||
+      Object.hasOwn(patch, "sidebarParentKey")) &&
     !roleScopesAllow({ role, requestedScopes: ["operator.admin"], allowedScopes: scopes });
   const createsWithoutParent =
     (request.method === "sessions.create" &&

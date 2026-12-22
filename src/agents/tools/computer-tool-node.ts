@@ -10,6 +10,7 @@ import type {
   ScreenSnapshotParams,
 } from "../../plugins/computer-use-contract.js";
 import {
+  COMPUTER_ACT_V1_ACTION_NAMES,
   COMPUTER_CONTRACT_MISMATCH,
   COMPUTER_STALE_OBSERVATION,
   parseComputerActResult,
@@ -413,7 +414,12 @@ export class ComputerToolSession {
       this.heldButtonTarget?.screenIndex ??
       targetForHost?.screenIndex ??
       0;
-    return { target: { ...binding.host, screenIndex }, frame, capabilities };
+    // Only native screen coordinates are bound to the validated desktop frame.
+    return {
+      target: { ...binding.host, screenIndex },
+      frame: needsFrame ? frame : undefined,
+      capabilities,
+    };
   }
 
   async takeControl(
@@ -527,6 +533,12 @@ export class ComputerToolSession {
     const invokeTimeoutMs = durationMs ? durationMs + 10_000 : undefined;
     params.signal?.throwIfAborted();
     const commandParams: Record<string, unknown> = { ...params.wireParams };
+    if (COMPUTER_ACT_V1_ACTION_NAMES.includes(params.wireParams.action)) {
+      commandParams.screenIndex = params.resolved.target.screenIndex;
+      if (params.resolved.frame?.displayFrameId) {
+        commandParams.displayFrameId = params.resolved.frame.displayFrameId;
+      }
+    }
     const imageCoordinates =
       commandParams.windowRef &&
       commandParams.observationId === this.observationState?.observationId

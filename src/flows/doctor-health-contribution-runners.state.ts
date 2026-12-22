@@ -112,7 +112,7 @@ export async function runSessionTranscriptsHealth(ctx: DoctorHealthFlowContext):
     cfg: ctx.cfg,
     env: ctx.env ?? process.env,
     shouldRepair: ctx.prompter.shouldRepair,
-    integrityCheck: ctx.options.fullIntegrityCheck ? "full" : "quick",
+    integrityCheck: ctx.options.integrityCheck,
     onWarnings: (warnings) => recordDoctorHealthWarnings(ctx, [], warnings),
     onFindings: (findings) => renderStructuredHealthFindings(ctx, findings),
     ...(ctx.configResult.postSessionPluginMigration
@@ -136,7 +136,7 @@ function sessionTranscriptRepairInputs(ctx: DoctorHealthFlowContext) {
     cfg: ctx.cfg,
     env: ctx.env ?? process.env,
     shouldRepair: ctx.prompter.shouldRepair,
-    integrityCheck: ctx.options.fullIntegrityCheck ? ("full" as const) : ("quick" as const),
+    integrityCheck: ctx.options.integrityCheck,
   };
 }
 

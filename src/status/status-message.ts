@@ -115,6 +115,7 @@ type StatusArgs = StatusMessageUsageArgs & {
   resolvedElevated?: ElevatedLevel;
   modelAuth?: string;
   selectedEndpoint?: string;
+  selectedUnavailableReason?: string;
   selectedCacheKey?: string;
   activeModelAuth?: string;
   usageLine?: string;
@@ -327,8 +328,10 @@ export function buildStatusMessageParts(args: StatusArgs) {
     contextLookupModel,
     inputTokens,
     outputTokens,
+    cacheInput,
     cacheRead,
     cacheWrite,
+    cacheUnmeasuredInput,
     usageReport,
     totalTokens,
     estimatedCostUsd,
@@ -589,10 +592,12 @@ export function buildStatusMessageParts(args: StatusArgs) {
     selectedAuthLabel: rawSelectedAuthLabelValue,
     activeAuthLabel: activeAuthLabelValue,
   });
-  const selectedAuthLabelValue = preferActiveAuthLabel
-    ? activeAuthLabelValue
-    : (rawSelectedAuthLabelValue ??
-      (runtimeAliasModelEquivalent ? activeAuthLabelValue : undefined));
+  const selectedAuthLabelValue = args.selectedUnavailableReason
+    ? `${modelRefs.selected.provider} ${args.selectedUnavailableReason} · run openclaw models auth login --provider ${modelRefs.selected.provider}${args.agentId ? ` --agent ${args.agentId}` : ""}`
+    : preferActiveAuthLabel
+      ? activeAuthLabelValue
+      : (rawSelectedAuthLabelValue ??
+        (runtimeAliasModelEquivalent ? activeAuthLabelValue : undefined));
   const fallbackState = resolveActiveFallbackState({
     selectedModelRef: selectedModelLabel,
     activeModelRef: activeModelLabel,
@@ -622,7 +627,9 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const liveSwitchNote = entry?.liveModelSwitchPending ? " · ⏳ live switch pending" : "";
   const modelValue = `${selectedModelLabel}${modelNote}${overrideLabel}${liveSwitchNote}`;
 
-  const selectedEndpoint = formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
+  const selectedEndpoint = args.selectedUnavailableReason
+    ? "selected unavailable"
+    : formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
   const configuredFallbacks = (() => {
     const modelConfig = args.agent?.model;
     if (typeof modelConfig === "object" && modelConfig) {
@@ -631,16 +638,16 @@ export function buildStatusMessageParts(args: StatusArgs) {
     return undefined;
   })();
   const configuredFallbacksLine = configuredFallbacks?.length
-    ? `🔄 Fallbacks: ${configuredFallbacks.join(", ")}`
+    ? `🔄 Fallback chain: ${configuredFallbacks.join(", ")}`
     : null;
 
   const showFallbackAuth = activeAuthLabelValue && activeAuthLabelValue !== selectedAuthLabelValue;
   const fallbackValue = fallbackState.active
     ? `${activeModelLabel}${
         showFallbackAuth ? ` · 🔑 ${activeAuthLabelValue}` : ""
-      } (${fallbackState.reason ?? "selected model unavailable"})`
+      } (fallback: ${fallbackState.reason ?? "selected model unavailable"})`
     : null;
-  const fallbackLine = fallbackValue ? `↪️ Fallback: ${fallbackValue}` : null;
+  const fallbackLine = fallbackValue ? `↪️ Last reply: ${fallbackValue}` : null;
   const commit = resolveRuntimeServiceCommit();
   const versionLine = `🦞 OpenClaw ${VERSION}${commit ? ` (${commit})` : ""}`;
   const tokensValue =
@@ -648,7 +655,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
       ? "unavailable (incomplete response)"
       : formatTokensPairValue(inputTokens, outputTokens);
   const usagePair = tokensValue ? `🧮 Tokens: ${tokensValue}` : null;
-  const cacheValue = formatCacheHitValue(inputTokens, cacheRead, cacheWrite);
+  const cacheValue = formatCacheHitValue(cacheInput, cacheRead, cacheWrite, cacheUnmeasuredInput);
   const cacheLine = cacheValue ? `🗄️ Cache: ${cacheValue}` : null;
   const costLine = costLabel ? `💵 Cost: ${costLabel}` : null;
   const queueHasSignal = (args.queue?.depth ?? 0) > 0 || args.queue?.showDetails === true;
@@ -719,8 +726,8 @@ export function buildStatusMessageParts(args: StatusArgs) {
   }
   pushStatusRow("🌐 Endpoint", selectedEndpoint ?? "unknown");
   pushStatusRow("🔑 Auth", selectedAuthLabelValue);
-  pushStatusRow("🔄 Fallbacks", configuredFallbacks?.join(", "));
-  pushStatusRow("↪️ Fallback", fallbackValue);
+  pushStatusRow("🔄 Fallback chain", configuredFallbacks?.join(", "));
+  pushStatusRow("↪️ Last reply", fallbackValue);
   pushStatusRow("🧮 Tokens", tokensValue);
   pushStatusRow("💵 Cost", costLabel);
   pushStatusRow("🗄️ Cache", cacheValue);

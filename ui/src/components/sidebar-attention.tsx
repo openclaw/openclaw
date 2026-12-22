@@ -18,14 +18,14 @@ import { Icon } from "./solid/icon.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
 
-export type SidebarAttentionProps = {
+type SidebarAttentionProps = {
   cachedCount?: number;
   activeRouteId?: NavigationRouteId;
   onNavigate?: ApplicationContext["navigate"];
   watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
 };
 
-export type SidebarAttentionMethods = { dismissPanel(): boolean };
+type SidebarAttentionMethods = { dismissPanel(): boolean };
 export type SidebarAttentionElement = SolidBridgeElement<
   SidebarAttentionProps,
   SidebarAttentionMethods

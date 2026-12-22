@@ -21,8 +21,10 @@ import {
   supportsClaudeAdaptiveThinking,
 } from "../providers/anthropic-model-contract.js";
 import { redactDiagnosticText } from "../utils/credential-redaction.js";
+import { resolveAnthropicBaseUrl, resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
   isDirectAnthropicModel,
+  resolveAnthropicRequestCache,
   supportsAnthropicServerSideFallback,
 } from "./anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "./anthropic-stream-lifecycle.js";
@@ -49,16 +51,7 @@ const ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS = 400;
 const ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
 type AnthropicTransportModel = Model<"anthropic-messages">;
 
-const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
-
-function resolveAnthropicBaseUrl(baseUrl?: string): string {
-  return baseUrl?.trim() || process.env.ANTHROPIC_BASE_URL?.trim() || DEFAULT_ANTHROPIC_BASE_URL;
-}
-
-export function resolveAnthropicMessagesUrl(baseUrl?: string): string {
-  const normalized = resolveAnthropicBaseUrl(baseUrl).replace(/\/+$/, "");
-  return normalized.endsWith("/v1") ? `${normalized}/messages` : `${normalized}/v1/messages`;
-}
+export { resolveAnthropicMessagesUrl };
 
 function withEffectiveAnthropicBaseUrl(model: AnthropicTransportModel): AnthropicTransportModel {
   const baseUrl = resolveAnthropicBaseUrl(model.baseUrl);
@@ -227,8 +220,8 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
                 "anthropic-dangerous-direct-browser-access": "true",
                 ...(betaHeader ? { "anthropic-beta": betaHeader } : {}),
                 ...(transportOptions.sessionId &&
-                transportOptions.cacheRetention !== "none" &&
-                model.compat?.sendSessionAffinityHeaders === true
+                model.compat?.sendSessionAffinityHeaders === true &&
+                resolveAnthropicRequestCache(model, transportOptions, "transport").cacheControl
                   ? { "x-session-affinity": transportOptions.sessionId }
                   : {}),
               },

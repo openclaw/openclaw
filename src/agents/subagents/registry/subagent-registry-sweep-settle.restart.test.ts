@@ -297,6 +297,7 @@ it("waits for fresh requester custody and restart-resume markers before settling
         runId: entry.runId,
         entry,
         complete,
+        detachRequester: vi.fn(async () => {}),
         processStartedAt: PROCESS_STARTED_AT,
       }),
     ).toBe(false);
@@ -329,6 +330,7 @@ it("waits for fresh requester custody and restart-resume markers before settling
         runId: restored.runId,
         entry: restored,
         complete,
+        detachRequester: vi.fn(async () => {}),
         processStartedAt: PROCESS_STARTED_AT,
       }),
     ).toBe(false);
@@ -345,6 +347,7 @@ it("waits for fresh requester custody and restart-resume markers before settling
         runId: restored.runId,
         entry: restored,
         complete,
+        detachRequester: vi.fn(async () => {}),
         processStartedAt: PROCESS_STARTED_AT,
       }),
     ).toBe(true);

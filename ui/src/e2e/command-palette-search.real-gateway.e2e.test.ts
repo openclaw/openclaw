@@ -4,6 +4,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.ts";
 import {
   clearRuntimeConfigSnapshot,
@@ -456,6 +457,22 @@ suite.define(() => {
           const results = palette.locator(".cmd-palette__results");
           const emptyState = palette.locator(".cmd-palette__no-results");
           await input.waitFor();
+          await expect
+            .poll(
+              async () => {
+                const { indexing, results: hits } = await client.request<SessionsSearchResult>(
+                  "sessions.search",
+                  {
+                    query: "recorded",
+                    limit: 1,
+                    scope,
+                  },
+                );
+                return !indexing && hits.length === 1;
+              },
+              { message: "seeded transcript index is ready for palette search" },
+            )
+            .toBe(true);
           const metadataReceipts = new Map<string, { revision: string; keys: string[] }>();
           const search = async (
             query: string,

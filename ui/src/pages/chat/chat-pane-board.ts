@@ -150,6 +150,13 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       return;
     }
     const operation = { owner: this.dashboardDefaultWriteOwner };
+    const noticeKey = JSON.stringify([
+      scope.generation,
+      row.key,
+      row.sessionId,
+      agentId,
+      presentation,
+    ]);
     this.dashboardPresentation.defaultWrite = operation;
     const isCurrent = () =>
       this.ownsHeaderOutcomeScope(scope) &&
@@ -170,8 +177,9 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
         return;
       }
       if (!result) {
-        throw new Error(t("chat.sidePanel.defaultSaveFailed"));
+        throw new Error(t("chat.sidePanel.defaultSaveError"));
       }
+      scope.state.clearDashboardDefaultError(noticeKey);
       showToast({
         severity: "success",
         message: t("chat.sidePanel.defaultSaved"),
@@ -179,12 +187,12 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       });
     } catch (error) {
       if (isCurrent()) {
-        this.publishHeaderError(error, scope.headerOutcomeOwner);
-        showToast({
-          severity: "error",
-          message: t("chat.sidePanel.defaultSaveError"),
-          anchor: this.element,
-        });
+        this.publishHeaderError(
+          error ?? t("chat.sidePanel.defaultSaveError"),
+          scope.headerOutcomeOwner,
+          false,
+          noticeKey,
+        );
       }
     } finally {
       if (this.dashboardPresentation.defaultWrite === operation) {
@@ -245,6 +253,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     renderedLayout: SidebarLayout,
     columnId: string,
     size: number,
+    options?: { persist?: boolean },
   ): void {
     const state = this.state;
     if (!state) {
@@ -261,10 +270,11 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     ) {
       state.updateSidebarLayout(resizeSidebarPanel(state.sidebarLayout, columnId, fittedSize), {
         geometryOnly: true,
+        persist: options?.persist,
       });
       return;
     }
-    this.commitSidebarLayout(fittedProjection, { geometryOnly: true });
+    this.commitSidebarLayout(fittedProjection, { geometryOnly: true, persist: options?.persist });
   }
 
   protected resolveBoardConversation() {

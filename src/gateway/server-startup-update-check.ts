@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { applyRemoteModelCatalogUpdate } from "../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
@@ -8,6 +9,7 @@ import type { createGatewayUpdateCheck } from "../infra/update-startup-scheduler
 import type { PluginRegistry } from "../plugins/registry.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import {
   canReadDetailedUpdateMetadata,
   GATEWAY_EVENT_UPDATE_AVAILABLE,
@@ -35,6 +37,7 @@ export function createDeferredGatewayUpdateCheck(params: {
   isClosing?: () => boolean;
   activeWorkInspectors?: Partial<GatewayActiveWorkInspectors>;
 }): { start: () => void; stop: () => Promise<void> } {
+  const admissions = getAgentDatabaseStartupAdmission()?.pendingAdmissions;
   let stopped = false;
   let started = false;
   let runWatcher: ReturnType<typeof startUpdateRunWatcher> | undefined;
@@ -101,6 +104,7 @@ export function createDeferredGatewayUpdateCheck(params: {
     started = true;
     runWatcher = startUpdateRunWatcher({
       lifecycle,
+      isClosing: params.isClosing,
       broadcast: (event, payload) =>
         params.broadcastToConnIds(event, payload, params.getClientConnIds()),
       log: params.log,
@@ -118,10 +122,14 @@ export function createDeferredGatewayUpdateCheck(params: {
           owner = (await import("../infra/update-startup-scheduler.js")).createGatewayUpdateCheck({
             lifecycle,
             getConfig: params.getConfig,
-            applyRemoteCatalogUpdate: (signal) =>
-              withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
+            applyRemoteCatalogUpdate: async (signal) => {
+              if (admissions) {
+                await racePromiseWithAbortSignal(admissions, signal);
+              }
+              return withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
                 applyRemoteModelCatalogUpdate(params.getConfig, signal),
-              ),
+              );
+            },
             onUpdateRunCreated: wakeUpdateRunWatcher,
             log: params.log,
             isNixMode: params.isNixMode,

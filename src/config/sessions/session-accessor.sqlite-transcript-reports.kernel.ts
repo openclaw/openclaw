@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUsage } from "../../agents/usage.js";
+import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
+import { createSqliteQueryCache } from "../../infra/kysely-sync.js";
+import { LruCache } from "../../infra/lru-cache.js";
+import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import type { AssistantMessage } from "../../llm/types.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
@@ -31,14 +35,35 @@ import { applyAssistantDeliveryDirectives } from "./transcript-assistant-deliver
 import { SessionTranscriptWriterClaimReboundError } from "./transcript-write-context.js";
 import type { InternalSessionEntry } from "./types.js";
 
+const reportRunIds = createSqliteQueryCache((db) => {
+  const ids = new LruCache<string>(4096);
+  registerNodeSqliteDisposeCallback(sqlPublicationAnchor(db), () => ids.clear());
+  return ids;
+});
+
 export function prepareTranscriptReportSelection(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
   selection: TranscriptReportSelection,
+  generation?: string | null,
 ): PreparedTranscriptReport {
+  const runId = selection.kind === "custom" ? selection.customRunId : undefined;
+  const ids = generation && runId ? reportRunIds(database.db) : undefined;
   return selectTranscriptReport(
     readTranscriptReportNavigation(database, resolved.sessionId).facts(),
-    (seq) => readTranscriptReportEvent(database, resolved.sessionId, seq),
+    (seq) => {
+      const key = ids && JSON.stringify([resolved.sessionId, generation, seq]);
+      const known = key ? ids?.get(key) : undefined;
+      if (known !== undefined && known !== runId) {
+        return undefined;
+      }
+      const event = readTranscriptReportEvent(database, resolved.sessionId, seq);
+      const stored = asOptionalRecord(event?.details)?.runId;
+      if (key && key.length <= 1024 && typeof stored === "string" && stored.length <= 256) {
+        ids?.set(key, stored);
+      }
+      return event;
+    },
     selection,
   );
 }

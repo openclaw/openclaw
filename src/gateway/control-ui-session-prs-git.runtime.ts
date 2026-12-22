@@ -7,6 +7,8 @@ import { GitCommandTimeoutError, requireGitCommandOutput } from "../infra/git-ex
 import type { GitCheckoutContext, GitReadOperations } from "../infra/git-read-operations.js";
 import {
   readGitHead,
+  readGitMetadataDirectories,
+  readGitMetadataFile,
   readGitMetadataPrefix,
   readGitBranchTrackingRemotes,
   readGitRefs,
@@ -351,61 +353,127 @@ async function untrackedStats(root: string): Promise<{ additions: number; files:
   return { additions, files };
 }
 
+const PROMISOR_CONFIG_PATTERN = /\b(?:promisor|partialclone|include|includeif)\b/i;
+
+function hasPromisorRepository(root: string): boolean {
+  if (
+    !canReadGitFilesystemRefs() ||
+    process.env.GIT_CONFIG_PARAMETERS ||
+    process.env.GIT_CONFIG_COUNT ||
+    process.env.GIT_OBJECT_DIRECTORY ||
+    process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES
+  ) {
+    return true;
+  }
+  try {
+    const metadata = readGitMetadataDirectories(root);
+    if (!metadata) {
+      return true;
+    }
+    const { gitDir, commonDir: refsBase } = metadata;
+    if (fs.lstatSync(nodePath.join(gitDir, "HEAD"), { throwIfNoEntry: false })?.isSymbolicLink()) {
+      return true;
+    }
+    if (fs.existsSync(nodePath.join(refsBase, "objects/info/alternates"))) {
+      return true;
+    }
+    const packDir = nodePath.join(refsBase, "objects/pack");
+    if (
+      fs.existsSync(packDir) &&
+      fs.readdirSync(packDir).some((name) => name.endsWith(".promisor"))
+    ) {
+      return true;
+    }
+    const configPaths = [
+      nodePath.join(refsBase, "config"),
+      nodePath.join(gitDir, "config.worktree"),
+    ];
+    for (const configPath of configPaths) {
+      if (!fs.lstatSync(configPath, { throwIfNoEntry: false })) {
+        continue;
+      }
+      if (PROMISOR_CONFIG_PATTERN.test(readGitMetadataFile(configPath).toString("utf8"))) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 async function diffStatsAgainst(
   root: string,
   base: string,
   refreshIndex: boolean,
 ): Promise<{ additions: number; deletions: number; changedFiles: number } | null> {
   try {
-    const inventory = await runPullRequestGit(root, [
-      "-c",
-      "diff.autoRefreshIndex=false",
-      "diff",
-      "--raw",
-      "--no-abbrev",
-      "--no-renames",
-      "--no-ext-diff",
-      "--no-textconv",
-      "-z",
-      base,
-      "--",
-    ]);
-    const objects = new Set<string>();
-    const fields = requireGitCommandOutput("git diff --raw", inventory).split("\0");
-    for (let i = 0; i < fields.length - 1; i += 2) {
-      const [oldMode, newMode, oldObject, newObject] = fields[i]!.slice(1).split(" ");
-      for (const [mode, object] of [
-        [oldMode, oldObject],
-        [newMode, newObject],
-      ]) {
-        if (mode !== "160000" && object && !/^0+$/u.test(object)) {
-          objects.add(object);
+    if (hasPromisorRepository(root)) {
+      const inventory = await runPullRequestGit(root, [
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "diff",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-z",
+        base,
+        "--",
+      ]);
+      const raw = requireGitCommandOutput("git diff --raw", inventory);
+      if (raw.length === 0) {
+        const untracked = await untrackedStats(root);
+        return {
+          additions: untracked.additions,
+          deletions: 0,
+          changedFiles: untracked.files,
+        };
+      }
+      const objects = new Set<string>();
+      const fields = raw.split("\0");
+      for (let i = 0; i < fields.length - 1; i += 2) {
+        const [oldMode, newMode, oldObject, newObject] = fields[i]!.slice(1).split(" ");
+        for (const [mode, object] of [
+          [oldMode, oldObject],
+          [newMode, newObject],
+        ]) {
+          if (mode !== "160000" && object && !/^0+$/u.test(object)) {
+            objects.add(object);
+          }
+        }
+      }
+      if (objects.size > 0) {
+        const input = `${[...objects].join("\n")}\n`;
+        const available = await runPullRequestGit(
+          root,
+          ["cat-file", "--batch-check=%(objectname)"],
+          {
+            input,
+          },
+        );
+        if (requireGitCommandOutput("git cat-file", available) !== input) {
+          return null;
         }
       }
     }
-    if (objects.size > 0) {
-      const input = `${[...objects].join("\n")}\n`;
-      const available = await runPullRequestGit(root, ["cat-file", "--batch-check=%(objectname)"], {
-        input,
-      });
-      if (requireGitCommandOutput("git cat-file", available) !== input) {
-        return null;
-      }
-    }
-    const result = await runPullRequestGit(root, [
-      "-c",
-      `diff.autoRefreshIndex=${refreshIndex}`,
-      "diff",
-      "--shortstat",
-      "--no-ext-diff",
-      "--no-textconv",
-      base,
+    const [result, untracked] = await Promise.all([
+      runPullRequestGit(root, [
+        "-c",
+        `diff.autoRefreshIndex=${refreshIndex}`,
+        "diff",
+        "--shortstat",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+      ]),
+      untrackedStats(root),
     ]);
     if (result.code !== 0) {
       return null;
     }
     const summary = result.stdout.trim();
-    const untracked = await untrackedStats(root);
     return {
       additions: Number(SHORTSTAT_INSERTIONS.exec(summary)?.[1] ?? 0) + untracked.additions,
       deletions: Number(SHORTSTAT_DELETIONS.exec(summary)?.[1] ?? 0),

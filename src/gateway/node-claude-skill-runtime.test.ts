@@ -9,6 +9,7 @@ import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.j
 import * as execApprovalRequests from "../agents/bash-tools.exec-approval-request.js";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
 import { executeNodeClaudeRun } from "../agents/cli-runner/execute-node-claude.js";
+import { resolveCliMcpToolOwnership } from "../agents/cli-runner/prepare-mcp.js";
 import { createSkillLibraryTool } from "../agents/tools/skill-library-tool.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -175,7 +176,6 @@ async function fixture(
   });
   context.params.admittedRunContext = admitted;
   context.params.skillLibraryAuthoring = capability;
-  context.nodeSkillWorkshop = capability ? createSkillLibraryTool(capability) : undefined;
   const controller = new AbortController();
   const tasks: Promise<void>[] = [];
   let endpoint: ReturnType<typeof createNodeDuplexEndpoint> | undefined;
@@ -295,6 +295,19 @@ async function fixture(
     } as GatewayWsClient,
     { pairingIdentity: "node-1", pairingGeneration: "generation-1" },
   );
+  const { nodeWorkshopEnabled } = withPluginRuntimeGatewayContextResolver(
+    () => gateway,
+    () =>
+      resolveCliMcpToolOwnership(context.params, {
+        backend: context.backendResolved,
+        enabled: false,
+        nodePlacement: true,
+        skipPreparation: false,
+      }),
+  );
+  if (nodeWorkshopEnabled && capability) {
+    context.nodeSkillWorkshop = createSkillLibraryTool(capability);
+  }
   vi.spyOn(execApprovalRequests, "registerExecApprovalRequestForHostOrThrow").mockRejectedValue(
     new Error("unexpected approval"),
   );
@@ -430,15 +443,19 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
     }
   }));
 
-it("keeps the original request and raw progress for turns without managed skills or authoring", async () => {
-  await using f = await fixture(
-    "let s='';process.stdin.on('data',b=>s+=b);process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',result:s,args:process.argv.slice(2)})));",
-  );
-  const executed = await f.execute();
-  expect(executed.result.exitCode, executed.result.stderr).toBe(0);
-  expect(f.requests[0]).not.toHaveProperty("skillRuntime");
-  expect(JSON.parse(f.output())).toEqual({ type: "result", result: "hello", args: ["-p"] });
-});
+it.each([false, true])(
+  "keeps ordinary node requests without a skill bridge (optional authoring: %s)",
+  async (authoring) => {
+    await using f = await fixture(
+      "let s='';process.stdin.on('data',b=>s+=b);process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',result:s,args:process.argv.slice(2)})));",
+      authoring ? { authoring, capability: false } : {},
+    );
+    const executed = await f.execute();
+    expect(executed.result.exitCode, executed.result.stderr).toBe(0);
+    expect(f.requests[0]).not.toHaveProperty("skillRuntime");
+    expect(JSON.parse(f.output())).toEqual({ type: "result", result: "hello", args: ["-p"] });
+  },
+);
 
 it("requires the additive node capability before dispatching a selected bundle", async () => {
   await using f = await fixture("process.exit(99)", { managed: true, capability: false });

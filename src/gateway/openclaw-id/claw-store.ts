@@ -1,12 +1,15 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type {
-  AuthorityState,
-  SignedStatement,
+import {
+  sameGeneration,
+  type AuthorityState,
+  type SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { prepareCorePluginStateReplacement } from "../../plugin-state/plugin-state-store.js";
+import type { ClientTrust } from "./client-trust.js";
 import type { DeviceTokenBinding } from "./device-token-binding.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";
+import { generationLineageSchema } from "./tunnel-principal-schema.js";
 
 export type OpenClawIdAccount = {
   sub: string;
@@ -21,6 +24,7 @@ export type StoredClaw = {
   claw_id: string;
   hostname: string | null;
   authority: AuthorityState | null;
+  client_trust?: ClientTrust;
   owner_profile?: { sub: string; email?: string; name?: string };
   binding: SignedStatement<"ServerBinding"> | null;
   invite_reports?: Record<string, InviteReport>;
@@ -123,6 +127,7 @@ type StoredClawCore = Omit<
   StoredClaw,
   | "v"
   | "authority"
+  | "client_trust"
   | "invite_reports"
   | "token_bindings"
   | "member_approved_at"
@@ -130,11 +135,13 @@ type StoredClawCore = Omit<
   | "member_recovery_uses"
 > & {
   v: 2;
+  clientTrust?: Omit<ClientTrust, "subjects"> & { subjectCount: number };
   authority: Omit<AuthorityState, "owner_devices" | "members" | "invites"> | null;
 };
 
 type ClawRows = {
   current: StoredClawCore;
+  [key: `client-subject:${number}`]: ClientTrust["subjects"][number];
   "owner-devices": AuthorityState["owner_devices"];
   members: AuthorityState["members"];
   [key: `members:${number}`]: AuthorityState["members"];
@@ -160,6 +167,7 @@ function openStore() {
 export function clawStoreRows(record: StoredClaw): ClawRows {
   const {
     authority,
+    client_trust,
     invite_reports,
     member_approved_at,
     member_browser_requests,
@@ -167,6 +175,15 @@ export function clawStoreRows(record: StoredClaw): ClawRows {
     member_recovery_uses,
     ...core
   } = record;
+  const coreWithTrust: Pick<StoredClawCore, "clientTrust"> = {};
+  const trustRows: Pick<ClawRows, `client-subject:${number}`> = {};
+  if (client_trust) {
+    const { subjects, ...header } = client_trust;
+    coreWithTrust.clientTrust = { ...header, subjectCount: subjects.length };
+    subjects.forEach((subject, index) => {
+      trustRows[`client-subject:${index}`] = subject;
+    });
+  }
   let anchor: StoredClawCore["authority"] = null;
   if (authority) {
     const { owner_devices: _owners, members: _members, invites: _invites, ...rest } = authority;
@@ -189,7 +206,8 @@ export function clawStoreRows(record: StoredClaw): ClawRows {
     }
   }
   return {
-    current: { ...core, v: 2, authority: anchor },
+    current: { ...core, ...coreWithTrust, v: 2, authority: anchor },
+    ...trustRows,
     "owner-devices": authority?.owner_devices ?? {},
     members: Object.fromEntries(memberEntries.slice(0, 32)),
     ...memberRows,
@@ -228,8 +246,42 @@ export async function readStoredClaw(): Promise<StoredClaw | undefined> {
     // SAFETY: only clawStoreRows writes these evidence rows, atomically with admission.
     .map(([, value]) => value as MemberRecoveryUse)
     .toSorted((a, b) => a.seq - b.seq);
+  const { clientTrust, ...core } = record;
+  let client_trust: ClientTrust | undefined;
+  if (clientTrust) {
+    const { subjectCount, ...header } = clientTrust;
+    if (header.pendingReset) {
+      const { lineage, predecessor } = header.pendingReset;
+      if (
+        !generationLineageSchema.safeParse(lineage).success ||
+        lineage.clawId !== record.claw_id ||
+        lineage.clawId !== predecessor.clawId ||
+        !sameGeneration(lineage, predecessor) ||
+        sameGeneration(lineage, header.binding)
+      ) {
+        throw new Error("Invalid retiring OpenClaw ID generation; reconcile the pending reset");
+      }
+    }
+    if (
+      record.authority ||
+      record.binding ||
+      header.binding.clawId !== record.claw_id ||
+      !Number.isSafeInteger(subjectCount) ||
+      subjectCount < 1 ||
+      subjectCount > entries.size
+    ) {
+      throw new Error("Invalid OpenClaw ID client trust storage");
+    }
+    client_trust = {
+      ...header,
+      subjects: Array.from({ length: subjectCount }, (_, index) =>
+        section(`client-subject:${index}`),
+      ),
+    };
+  }
   return {
-    ...record,
+    ...core,
+    ...(client_trust ? { client_trust } : {}),
     v: 1,
     authority: record.authority
       ? {

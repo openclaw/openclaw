@@ -338,6 +338,8 @@ export function createGitHubPublishTool(
         const { handoffSessionTool } = await import("./session-tool-handoff.js");
         return handoffSessionTool({
           name,
+          cronInlineTimeoutMs:
+            method === "sessions.github.publish" ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS : undefined,
           sessionId: options.sessionId,
           runId: options.runId,
           operation,
@@ -538,10 +540,10 @@ export function createGitHubPublishTool(
       }
       if (
         input.pullRequestUrl !== undefined &&
-        !["edit", "request_review", ...publicationOperatorActions].includes(action)
+        !["publish", "edit", "request_review", ...publicationOperatorActions].includes(action)
       ) {
         throw new Error(
-          `Use inspect_pr${prepareAvailable ? " or prepare_pr" : ""}, edit, request_review, inspect, ready, merge, close or add_assignee for a pullRequestUrl.`,
+          `Use inspect_pr${prepareAvailable ? " or prepare_pr" : ""}, publish, edit, request_review, inspect, ready, merge, close or add_assignee for a pullRequestUrl.`,
         );
       }
       if (input.action === "request_review") {
@@ -702,6 +704,7 @@ export function createGitHubPublishTool(
         ...(input.title ? { title: input.title } : {}),
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.draft !== undefined ? { draft: input.draft } : {}),
+        ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
         ...(input.workspacePath !== undefined ? { workspacePath: input.workspacePath } : {}),
       };
       if (input.workspacePath !== undefined || caller.operatorAuthority?.participationCeiling) {

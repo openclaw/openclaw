@@ -14,6 +14,7 @@ import {
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as stateContext from "../state/openclaw-state-worker-context.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { warmGatewayDatabasePageCache } from "./server-database-page-cache.js";
 
 // mock-isolation: Test family routing without launching the native page-cache reader.
@@ -34,10 +35,7 @@ const complete: PageCacheProgress = {
   payloadMessages: 0,
 };
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   { state: "postgres", agent: "postgres", warmed: [] },

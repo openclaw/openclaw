@@ -39,6 +39,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import { appendSessionTranscriptNote as appendNote } from "./session-manager-write-admission.js";
 import { SessionManager } from "./session-manager.js";
@@ -227,8 +228,7 @@ it.each(["agent", "shared-state"] as const)(
       SessionManager.open(target).appendMessage(makeUserMessage("seed", 1));
       await waitForSessionTranscriptProjection(target);
       const before = await readEvents(target);
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const revoked = createDeferredCore();
       let collectEarlyResources = true;
       const watchRevoke = <R extends { path: string; revoke(): void }>(resource: R): R => {
@@ -269,8 +269,7 @@ it.each(["agent", "shared-state"] as const)(
         .mockImplementationOnce(<T>(run: () => T | Promise<T>) =>
           track(async () => {
             collectEarlyResources = false;
-            entered.resolve();
-            await release.promise;
+            await enteredGate.hold();
             return await run();
           }),
         );
@@ -278,7 +277,7 @@ it.each(["agent", "shared-state"] as const)(
       let closing: Promise<PromiseSettledResult<boolean>> | undefined;
       let closeCompleted = false;
       try {
-        await awaitGate(entered.promise, append, "Pre-import gate bypassed");
+        await awaitGate(enteredGate.entered, append, "Pre-import gate bypassed");
         const close =
           owner === "agent"
             ? closeOpenClawAgentDatabaseByPathAsync(target.storePath)
@@ -293,7 +292,7 @@ it.each(["agent", "shared-state"] as const)(
           closing.then(() => "closed" as const),
         ]);
         const closeCompletedWhileHeld = closeCompleted;
-        release.resolve();
+        enteredGate.release();
         const [appendOutcome, closeOutcome] = await Promise.all([append, closing]);
         const afterClose = await readEvents(target);
         const fresh = await appendNote(target, makeNote("fresh", 3));
@@ -312,7 +311,7 @@ it.each(["agent", "shared-state"] as const)(
         });
         expect(afterFresh.at(-1)).toHaveProperty("message", fresh.message);
       } finally {
-        release.resolve();
+        enteredGate.release();
         await Promise.allSettled(closing ? [append, closing] : [append]);
         stateSpy.mockRestore();
         agentSpy.mockRestore();
@@ -341,15 +340,13 @@ it.each(["canonical", "custom-family"] as const)(
         layout === "custom-family" ? state.path("shared.sqlite") : target.storePath;
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
       await waitForSessionTranscriptProjection(target);
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const queued = createDeferredCore();
       const prepare = transcriptScope.prepareSqliteTranscriptReadScope;
       const preparation = vi
         .spyOn(transcriptScope, "prepareSqliteTranscriptReadScope")
         .mockImplementationOnce(async (...args) => {
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
           return await prepare(...args);
         });
       let admissions = 0;
@@ -362,10 +359,10 @@ it.each(["canonical", "custom-family"] as const)(
       void first.catch(() => undefined);
       let second: ReturnType<typeof appendNote> | undefined;
       try {
-        await awaitGate(entered.promise, first, "Preparation gate bypassed");
+        await awaitGate(enteredGate.entered, first, "Preparation gate bypassed");
         second = appendNote(target, makeNote("second"));
         await Promise.race([queued.promise, second]);
-        release.resolve();
+        enteredGate.release();
         const [firstResult, secondResult] = await Promise.all([first, second]);
         const events = await readEvents(target);
         expect(events.slice(-2)).toMatchObject([
@@ -377,7 +374,7 @@ it.each(["canonical", "custom-family"] as const)(
           },
         ]);
       } finally {
-        release.resolve();
+        enteredGate.release();
         await Promise.allSettled(second ? [first, second] : [first]);
         preparation.mockRestore();
       }
@@ -436,8 +433,7 @@ it("captures static note inputs before waiting and retains FIFO custody through 
     const originalNote = structuredClone(note);
     const config = { logging: { redactPatterns: ["CAPTURED_PRIVATE"] } };
     const originalConfig = structuredClone(config);
-    const committed = createDeferredCore();
-    const release = createDeferredCore();
+    const committedGate = createEnteredGate();
     const queued = createDeferredCore();
     let commands = 0;
     let admissions = 0;
@@ -467,8 +463,7 @@ it("captures static note inputs before waiting and retains FIFO custody through 
                   const hold = selected && ++commands === 1;
                   const result = await scope.execute(command, options);
                   if (hold) {
-                    committed.resolve();
-                    await release.promise;
+                    await committedGate.hold();
                   }
                   return result;
                 },
@@ -488,7 +483,7 @@ it("captures static note inputs before waiting and retains FIFO custody through 
     let second: ReturnType<typeof appendNote> | undefined;
     let secondSettled = false;
     try {
-      await awaitGate(committed.promise, first, "Commit gate bypassed");
+      await awaitGate(committedGate.entered, first, "Commit gate bypassed");
       const secondNote: typeof originalNote = {
         ...originalNote,
         content: "Second note",
@@ -502,7 +497,7 @@ it("captures static note inputs before waiting and retains FIFO custody through 
       await awaitGate(queued.promise, second, "Admission queue bypassed");
       expect(secondSettled).toBe(false);
       expect(commands).toBe(1);
-      release.resolve();
+      committedGate.release();
       const [firstResult, secondResult] = await Promise.all([first, second]);
       const firstId = firstResult.messageId;
       const secondId = secondResult.messageId;
@@ -533,7 +528,7 @@ it("captures static note inputs before waiting and retains FIFO custody through 
       expect(await readEvents(replacement)).toEqual(replacementBefore);
       await expect(fs.stat(state.path("later-state"))).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
-      release.resolve();
+      committedGate.release();
       await Promise.allSettled(second ? [first, second] : [first]);
       admissionSpy.mockRestore();
     }

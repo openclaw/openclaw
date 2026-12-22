@@ -6,6 +6,7 @@ import { currentUpdateCheckLifecycle } from "../infra/update-check-lifecycle.js"
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -281,7 +282,7 @@ it("joins update notices before releasing the update-check shutdown owner", asyn
   }
 });
 
-it("adopts scheduled remote catalogs inside the live Gateway registry scope", async () => {
+it("adopts scheduled catalogs in the live registry after agent admission", async () => {
   const gatewayRegistry = createEmptyPluginRegistry();
   let adoptedIn: unknown;
   vi.mocked(applyRemoteModelCatalogUpdate).mockImplementation(async () => {
@@ -293,9 +294,24 @@ it("adopts scheduled remote catalogs inside the live Gateway registry scope", as
     applyRemoteCatalogUpdate = params.applyRemoteCatalogUpdate;
     return defaultUpdateCheck;
   });
-  await startUpdateCheck({ getPluginRegistry: () => gatewayRegistry });
-  await waitForGatewayTestState(() => expect(applyRemoteCatalogUpdate).toBeDefined());
-
-  await expect(applyRemoteCatalogUpdate!(new AbortController().signal)).resolves.toBe("published");
+  let adoption: Promise<unknown> | undefined;
+  await withAgentDatabaseStartupAdmission(async (admission) => {
+    admission.defer({
+      env: state.env,
+      reason: "pending inspection",
+      inspections: [
+        {
+          target: { agentId: "main", path: state.statePath("openclaw-agent.sqlite") },
+          result: Promise.resolve({ incompatible: [], indeterminate: [] }),
+        },
+      ],
+    });
+    await startUpdateCheck({ getPluginRegistry: () => gatewayRegistry });
+    await waitForGatewayTestState(() => expect(applyRemoteCatalogUpdate).toBeDefined());
+    adoption = applyRemoteCatalogUpdate!(new AbortController().signal);
+    await nextTurn();
+    expect(adoptedIn).toBeUndefined();
+  });
+  await expect(adoption).resolves.toBe("published");
   expect(adoptedIn).toBe(gatewayRegistry);
 });

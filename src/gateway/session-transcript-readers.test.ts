@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import { constants, zstdCompressSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
-import { realisticTranscriptText } from "../../test/helpers/session-archive.js";
+import {
+  realisticTranscriptText,
+  resolveSessionArchiveReadPath,
+} from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
@@ -111,6 +113,25 @@ describe("session transcript reader facade", () => {
       outputTokens: 2_000,
       trailingMessages: [],
     });
+  });
+
+  test("marks only inherited messages across history pages", async () => {
+    const sessionId = "side-context";
+    const scope = scopeFor(sessionId);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: sessionId, inheritedThrough: ["copy-1"] },
+      ...chain(3, "copy", () => "Same text"),
+    ]);
+    const older = await readPage(scope, { offset: 2, maxMessages: 1 });
+    expect(older.messages).toMatchObject([
+      { __openclaw: { id: "copy-0", transcriptPosition: { inherited: true } } },
+    ]);
+    const page = await readPage(scope, { offset: 0, maxMessages: 2 });
+    expect(page.messages[0]).toMatchObject({
+      __openclaw: { id: "copy-1", transcriptPosition: { inherited: true } },
+    });
+    expect(page.messages[1]).toMatchObject({ __openclaw: { id: "copy-2" } });
+    expect(page.messages[1]).not.toHaveProperty("__openclaw.transcriptPosition.inherited");
   });
 
   test("reads active-branch messages and message ids through a scope", async () => {

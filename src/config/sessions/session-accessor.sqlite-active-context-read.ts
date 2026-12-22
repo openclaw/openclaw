@@ -2,6 +2,7 @@ import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { jsonNativeFieldsValid, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
@@ -44,6 +45,7 @@ import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-re
 import {
   readTranscriptPayload,
   transcriptEventDependencyNavigationSql,
+  transcriptEventModelNavigationSql,
   transcriptEventResetNavigationSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
@@ -483,6 +485,41 @@ export function createSessionTranscriptActiveContextReader(
     if (timing) {
       timing.hydrationDependencyRows = dependencyCandidates.length;
     }
+    const settings: Array<{ seq: number; serialized_bytes: number }> = [];
+    if (limits) {
+      for (const type of ["model_change", "thinking_level_change"]) {
+        const rows = iterateSqliteQuerySync(
+          projection.database.db,
+          selectActiveTranscriptIdentityRows(projection.database)
+            .innerJoin("transcript_events as event", (join) =>
+              join
+                .onRef("event.session_id", "=", "identity.session_id")
+                .onRef("event.seq", "=", "identity.seq"),
+            )
+            .select([
+              "identity.seq",
+              transcriptEventReadBytesSql("event").as("serialized_bytes"),
+              transcriptEventModelNavigationSql(projection.database.db, "event").as(
+                "navigation_json",
+              ),
+            ])
+            .where("identity.session_id", "=", projection.resolved.sessionId)
+            .where("identity.event_type", "=", type)
+            .$if(fence !== undefined, (query) =>
+              query.where("identity.seq", "<", fence!.beforeRawSeq),
+            )
+            .orderBy("active.active_position", "desc"),
+        );
+        for (const row of rows) {
+          const entry = asOptionalRecord(JSON.parse(row.navigation_json));
+          if (type === "model_change" && isTranscriptArtifactProvider(entry?.provider)) {
+            continue;
+          }
+          settings.push({ seq: row.seq, serialized_bytes: row.serialized_bytes + 1 });
+          break;
+        }
+      }
+    }
     const fitted = fitBackgroundResultDependencies(
       contextSequences.map((seq) => ({
         seq,
@@ -495,6 +532,7 @@ export function createSessionTranscriptActiveContextReader(
       headerBytes,
       limits?.maxBytes,
       boundaryReserved ? boundary?.seq : undefined,
+      settings,
     );
     contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
     const serializedBytes = fitted.serializedBytes;
@@ -625,7 +663,20 @@ export function createSessionTranscriptActiveContextReader(
     if (activeLeafEntryId && previousId !== activeLeafEntryId) {
       opaqueParents.set(activeLeafEntryId, typeof previousId === "string" ? previousId : null);
     }
-    const firstKeptRanges = readBoundedRetentionRanges(projection, rows, header ? 1 : 0);
+    const firstKeptRanges = readBoundedRetentionRanges(
+      projection,
+      rows,
+      header ? 1 : 0,
+      new Set(settings.filter((row) => !selectedBySeq.has(row.seq)).map((row) => row.seq)),
+    );
+    const omittedAfterBoundary =
+      boundary &&
+      ((selection.omittedRow !== undefined &&
+        selection.omittedRow.active_position > boundary.active_position) ||
+        (fitted.truncated &&
+          selectedRows.some(
+            (row) => row.active_position > boundary.active_position && !sizes.has(row.event_seq),
+          )));
     const version = projection.version;
     consume(
       [
@@ -648,6 +699,7 @@ export function createSessionTranscriptActiveContextReader(
       totalEvents: projection.state.activeEventCount,
       transcriptMutationAt: version.updatedAt,
       truncated,
+      ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
       ...(!truncated &&
       !fence &&
       !projection.hasUnindexedPrefix &&

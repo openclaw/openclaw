@@ -251,6 +251,7 @@ function conversationClient(
   const client = {
     request,
     getInstanceId: () => clientId,
+    getCloseError: () => undefined,
     ...clientListeners(notifications),
   } as unknown as CodexAppServerClient;
   const notify = (notification: unknown) => {

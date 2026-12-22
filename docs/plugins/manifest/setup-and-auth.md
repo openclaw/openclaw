@@ -77,7 +77,7 @@ When a manifest choice is selected, setup resolves its `provider` and `method` i
 | `docsUrl`              | No       | HTTPS URL                                                             | Guide comparing the provider's connection methods, linked from the provider connection dialog.                                                             |
 | `assistantPriority`    | No       | `number`                                                              | Lower values sort earlier in assistant-driven interactive pickers.                                                                                         |
 | `assistantVisibility`  | No       | `"visible"` \| `"manual-only"` \| `"detected-only"`                   | Control picker visibility. `manual-only` permits manual selection; `detected-only` requires successful provider-owned discovery before offering the model. |
-| `deprecatedChoiceIds`  | No       | `string[]`                                                            | Legacy choice ids that should redirect users to this replacement choice.                                                                                   |
+| `deprecatedChoiceIds`  | No       | `string[]`                                                            | Retired choice IDs for which setup can suggest this `choiceId`.                                                                                            |
 | `groupId`              | No       | `string`                                                              | Optional group id for grouping related choices.                                                                                                            |
 | `groupLabel`           | No       | `string`                                                              | User-facing label for that group.                                                                                                                          |
 | `groupHint`            | No       | `string`                                                              | Short helper text for the group.                                                                                                                           |
@@ -94,6 +94,19 @@ When a manifest choice is selected, setup resolves its `provider` and `method` i
 | `credentialOnly`       | No       | `boolean`                                                             | The method supports saving credentials without starter-model discovery or activation. Omitted means setup only.                                            |
 | `channelLogin`         | No       | `{ aliases?: string[] }`                                              | A fixed-input OAuth or device-code method that private chat can run. Requires `credentialOnly`; aliases enable explicit commands such as `/login codex`.   |
 | `onboardingScopes`     | No       | `Array<"text-inference" \| "image-generation" \| "music-generation">` | Which onboarding surfaces this choice should appear in. If omitted, it defaults to `["text-inference"]`.                                                   |
+
+`deprecatedChoiceIds` gives setup a replacement to recommend. Use the current
+`choiceId` in scripts and examples. If no provider handles a retired choice
+and OpenClaw finds its replacement in the manifest or install catalog, setup
+rejects the old ID and names the new one.
+
+Two `openclaw onboard --auth-choice` inputs have special handling.
+
+- When the Anthropic manifest maps `claude-cli` to `anthropic-cli`, interactive
+  onboarding warns and switches to `anthropic-cli`. With `--non-interactive`,
+  onboarding stops before setup and asks for `--auth-choice anthropic-cli`.
+- `oauth` maps to `setup-token` without a warning. This alias works independently
+  of `deprecatedChoiceIds`.
 
 `platforms` uses Node.js platform names; unknown names are removed. The restriction
 applies before setup, login, CLI flag, and install-catalog choices are offered. It describes the host running OpenClaw,

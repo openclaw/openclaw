@@ -1,0 +1,87 @@
+import type {
+  BindingRequest,
+  BrowserDeviceKeys,
+  ClawBinding,
+  ClientRecoveryRequest,
+  DiscoveryCheckpoint,
+  DiscoveryRouteCheckpoint,
+  IrohEndpointKey,
+  ResetEvidence,
+  ResetRequest,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { GatewayCronServiceContract } from "../server-cron-contract.js";
+import type { RecoveryAuthority } from "./client-recovery.js";
+import type { GenerationLineage } from "./schedule-lineage.js";
+
+type Binding = RecoveryAuthority["binding"];
+type Registration = NonNullable<RecoveryAuthority["registration"]>;
+
+export type SetupRequest = Extract<BindingRequest, { kind: "setup" }>;
+export type DeliveryHead = {
+  checkpoint: DiscoveryCheckpoint;
+  route: DiscoveryRouteCheckpoint;
+  serverKey: IrohEndpointKey;
+};
+export type DeliveryEvidence =
+  | { publication: string; projection: string; route?: string }
+  | { route: string; publication?: never };
+export type GrantDelivery = {
+  accepted: DeliveryHead | null;
+  pending: {
+    target: DeliveryHead;
+    evidence: DeliveryEvidence;
+    receipt?: string;
+    request?: SetupRequest;
+  } | null;
+};
+
+export type ResetPublication = {
+  request: ResetRequest;
+  evidence: ResetEvidence;
+  proof: string;
+  resetDigest: string;
+};
+
+export type ResetScheduler = Pick<
+  GatewayCronServiceContract,
+  | "getLoadedJobs"
+  | "prepareStoreKey"
+  | "getStoreKey"
+  | "openClawIdResetImpact"
+  | "suspendOpenClawIdJobs"
+>;
+type Suspension = Awaited<ReturnType<NonNullable<ResetScheduler["suspendOpenClawIdJobs"]>>>;
+export type PendingReset = {
+  operationId: string;
+  predecessor: Binding;
+  predecessorRevision: number;
+  predecessorDigest: string;
+  requestId?: string;
+  lineage: GenerationLineage;
+  storeKey: string;
+  suspension?: Suspension;
+  publication?: Omit<ResetPublication, "evidence">;
+};
+
+export type Subject = {
+  registration: Registration;
+  devices: {
+    keys: BrowserDeviceKeys;
+    peerKey: ClientRecoveryRequest["peerKey"];
+    scopeDigest: string;
+    operationId: string;
+    enrolledAtMs: number;
+  }[];
+  pending: ClientRecoveryRequest | null;
+};
+
+export type ClientTrust = {
+  binding: Binding;
+  publicBinding: ClawBinding | null;
+  delivery?: GrantDelivery;
+  revision: number;
+  digest: string;
+  subjects: Subject[];
+  pendingReset?: PendingReset;
+  notices: { type: "notify_owners"; event: "kit_used"; ref: string }[];
+};

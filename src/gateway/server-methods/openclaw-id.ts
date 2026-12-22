@@ -19,6 +19,7 @@ import type { OpenClawIdAccount } from "../openclaw-id/claw-store.js";
 import { decodeInviteProfile, decodeInviteProofKey } from "../openclaw-id/invites-view.js";
 import { resolveOpenClawIdOwnerAccount } from "../openclaw-id/owner-account.js";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
+import { browserChannelGuard } from "../openclaw-id/tunnel-principal.js";
 import {
   hasCurrentPersonalGatewaySource,
   resolveAuthenticatedPersonalGatewayProfileId,
@@ -31,6 +32,7 @@ import {
   type RemoteAccessSetup,
 } from "./openclaw-id-remote-access.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
 function requireService(opts: GatewayRequestHandlerOptions) {
@@ -425,8 +427,72 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
   }
 }
 
+async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
+  const service = requireService(opts);
+  if (!service) {
+    return;
+  }
+  const channel = resolveOpenClawIdClientChannel(opts.client);
+  const principal = opts.client?.internal?.openclawIdPrincipal;
+  const enrolled =
+    channel === "tunnel" &&
+    principal?.kind === "owner" &&
+    principal.peerKey === resolveOpenClawIdClientPeerKey(opts.client)
+      ? browserChannelGuard(principal)
+      : undefined;
+  const local =
+    channel === "local_operator" && !principal && !opts.client?.internal?.remoteIngressPrincipal;
+  if (!local && !enrolled?.()) {
+    refuse(opts, {
+      code: "not_owner",
+      detail: "Use this claw’s computer or an enrolled owner device",
+    });
+    return;
+  }
+  const live =
+    isOpenClawIdEnabled(opts.context.getRuntimeConfig().gateway?.openclawId) &&
+    (await service.liveAuthority());
+  if (!live || !live.reset.available()) {
+    refuse(opts, {
+      code: "not_available",
+      detail: "Device approval requires OpenClaw ID v2 with Discovery",
+    });
+    return;
+  }
+  const authority = readGatewayRequestMutationAuthority(opts);
+  const assertCurrent = () => {
+    authority.assertCurrent();
+    if (enrolled && !enrolled()) {
+      throw new Error("Owner device disconnected");
+    }
+  };
+  assertCurrent();
+  if (opts.req.method === "openclawId.enrollment.pending") {
+    opts.respond(true, { pending: live.enrollment.pending() });
+    return;
+  }
+  const { operationId, code } = opts.params;
+  if (
+    typeof operationId !== "string" ||
+    typeof code !== "string" ||
+    Object.keys(opts.params).length !== 2
+  ) {
+    refuse(opts, { code: "malformed", detail: "Confirm the matching device code" });
+    return;
+  }
+  opts.respond(true, {
+    ok: await live.enrollment.approve(operationId, code, assertCurrent, opts.signal),
+  });
+}
+
 export const openclawIdHandlers: GatewayRequestHandlers = {
   "openclawId.account": handleDeviceAccount,
+  "openclawId.enrollment.pending": handleDeviceEnrollment,
+  "openclawId.enrollment.approve": handleDeviceEnrollment,
+  "openclawId.reset": async (opts) => {
+    const { handleOpenClawIdReset } = await import("./openclaw-id-reset.js");
+    await handleOpenClawIdReset(opts);
+  },
   "openclawId.status": async (opts) => {
     const service = requireService(opts);
     if (!service) {
@@ -483,7 +549,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       refuse(opts, { code: "not_owner", detail: "only an owner device of this claw sees people" });
       return;
     }
-    const link = await service.linkStatus({ includeSandboxReadiness: true });
+    const link = await service.linkStatus({ includeRoleReadiness: true });
     if (!ownerCheck()) {
       refuse(opts, { code: "not_owner", detail: "only an owner device of this claw sees people" });
       return;

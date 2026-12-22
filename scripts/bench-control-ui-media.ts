@@ -1,10 +1,9 @@
-// Compare already-built production UIs; all Gateway data and media are synthetic.
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { chromium, webkit, type CDPSession, type Page, type Request } from "playwright";
+import { chromium, webkit, type CDPSession, type Request } from "playwright";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../src/gateway/control-ui-contract.js";
 import { encodeImageThumbnail } from "../src/gateway/managed-image-thumbnail-cache.js";
 import { encodePngRgb } from "../src/media/png-encode.js";
@@ -18,6 +17,7 @@ import {
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
 import { createControlUiTeamScaleFixture } from "../ui/src/test-helpers/control-ui-team-scale-fixture.ts";
 import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway-server.ts";
+import { frames } from "./lib/control-ui-interaction-navigation.ts";
 import {
   classifyMediaErrors,
   type MediaConsoleError,
@@ -29,6 +29,7 @@ import {
   type GeometryReport,
   type MediaSnapshot,
 } from "./lib/control-ui-media-observer.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
   options: {
@@ -97,14 +98,6 @@ function mediaKind(url: URL) {
   }
   return url.pathname.includes("/__openclaw__/link-favicon") ? "favicon" : undefined;
 }
-async function frames(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
-}
 async function metrics(cdp: CDPSession | undefined) {
   if (!cdp) {
     return undefined;
@@ -112,16 +105,6 @@ async function metrics(cdp: CDPSession | undefined) {
   const result: { metrics: Array<{ name: string; value: number }> } =
     await cdp.send("Performance.getMetrics");
   return Object.fromEntries(result.metrics.map(({ name, value }) => [name, value]));
-}
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-  };
 }
 const browser =
   engine === "webkit"
@@ -207,7 +190,6 @@ try {
   }
   for (const profile of profiles) {
     for (let pair = 0; pair < pairs; pair++) {
-      // Alternate AB/BA order to avoid consistently charging warming/drift to one side.
       for (const variant of pair % 2 ? [...servers.keys()].toReversed() : servers.keys()) {
         const slot = servers[variant]!;
         const prefix = `${profile}-${pair + 1}-${variant}`;
@@ -328,7 +310,6 @@ try {
               },
             ],
           }));
-          // Let the mock's transcript owner serve this benchmark's media messages.
           const methodResponses = { ...fixture.scenario.methodResponses };
           delete methodResponses["chat.startup"];
           delete methodResponses["chat.history"];
@@ -367,7 +348,6 @@ try {
                   ? photograph
                   : icon;
             if (profile === "remote") {
-              // Only real HTTP requests share this 10 Mbps budget after one RTT.
               mediaTransferAt =
                 Math.max(Date.now() + 100, mediaTransferAt) + Buffer.byteLength(body) / 1250;
               await new Promise((resolve) => {
@@ -388,7 +368,6 @@ try {
             };
           });
           await installMockGateway(page, scenario);
-          // The server owns bootstrap and media; interception would disable HTTP cache.
           await page.unrouteAll();
           await cdp?.send("Performance.enable", { timeDomain: "threadTicks" });
           await page.goto(
@@ -400,7 +379,6 @@ try {
           await page.locator("[data-online-user-id]").first().waitFor();
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           await frames(page);
-          // CLS excludes shifts within 500 ms of input; finish the roster click's window.
           await page.waitForTimeout(550);
           if (pair === 0) {
             await page.screenshot({ path: path.join(artifactDir, `${prefix}-pending.png`) });
@@ -431,13 +409,11 @@ try {
             const deadline = Date.now() + 30_000;
             let settledFrames = 0;
             while (settledFrames < 2) {
-              // Allow intersection admission and fetch-to-img handoff before testing quiescence.
               await frames(page);
               const loading =
                 pendingMedia.size > 0 ||
                 (await page.evaluate(() =>
                   [...document.images].some((image) => {
-                    // Unadmitted off-screen placeholders have neither src nor loading state.
                     if (
                       image.dataset.linkFaviconState !== "loading" &&
                       (!image.src || image.complete)
@@ -524,7 +500,6 @@ try {
           }
           const beforeScroll = await metrics(cdp);
           const scrollStarted = performance.now();
-          // Descend through the transcript, then remount the starting images.
           for (const fraction of [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 0, 1]) {
             await page.locator(".chat-thread").evaluate((element, amount) => {
               element.scrollTop = (element.scrollHeight - element.clientHeight) * amount;
@@ -569,8 +544,6 @@ try {
               ),
             );
           }
-          // Retire the native app host, preserving the document for lifetime measurement.
-          // Settings intentionally parks the transcript and cannot prove disposal.
           await cdp?.send("HeapProfiler.collectGarbage");
           const beforeDisconnect = await metrics(cdp);
           await page.locator("openclaw-app").evaluate((element) => element.remove());
@@ -693,7 +666,6 @@ try {
                   ),
                 }
               : null,
-            // Server requests are wire admissions, not decoded bytes or complete downloads.
             networkDownloads: null,
           };
           results.push(result);

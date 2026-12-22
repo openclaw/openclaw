@@ -30,17 +30,8 @@ function databaseOptions() {
   return { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-approval-receipts-") } };
 }
 
-function approval(
-  id: string,
-  overrides: {
-    runId?: string;
-    createdAtMs?: number;
-    expiresAtMs?: number;
-    contextId?: string;
-    executionId?: string;
-  } = {},
-): Parameters<typeof insertOperatorApproval>[0]["approval"] {
-  const createdAtMs = overrides.createdAtMs ?? 1_000;
+function approval(id: string): Parameters<typeof insertOperatorApproval>[0]["approval"] {
+  const createdAtMs = 1_000;
   return {
     id,
     kind: "exec" as const,
@@ -60,19 +51,19 @@ function approval(
       agentId: "main",
       sessionKey: "session-secret",
       sessionId: "session-id-secret",
-      runId: overrides.runId ?? "run-receipts",
+      runId: "run-receipts",
       toolCallId: "tool-call-secret",
       toolName: "exec",
     },
     runtimeEpoch: "runtime-secret",
     createdAtMs,
-    expiresAtMs: overrides.expiresAtMs ?? createdAtMs + 10_000,
+    expiresAtMs: createdAtMs + 10_000,
     executionIdentityToken: {
       tokenVersion: 1,
       createdAt: createdAtMs,
-      runId: overrides.runId ?? "run-receipts",
-      contextId: overrides.contextId ?? "context-receipts",
-      executionId: overrides.executionId ?? "execution-receipts",
+      runId: "run-receipts",
+      contextId: "context-receipts",
+      executionId: "execution-receipts",
     },
   };
 }

@@ -45,6 +45,7 @@ async function createRealtimeServer(
 ) {
   const requests: URL[] = [];
   const authorizations: unknown[] = [];
+  const sessionUpdates: unknown[] = [];
   const sockets: WebSocket[] = [];
   const closed = createDeferred<void>();
   const errorReceived = createDeferred<void>();
@@ -60,6 +61,7 @@ async function createRealtimeServer(
     ws.on("message", (data) => {
       const message = JSON.parse(rawDataToString(data, "utf8")) as { type?: unknown };
       if (message.type === "session.update") {
+        sessionUpdates.push(message);
         for (const event of eventsByConnection[connectionIndex] ?? []) {
           ws.send(JSON.stringify(event));
         }
@@ -86,6 +88,7 @@ async function createRealtimeServer(
   return {
     requests,
     authorizations,
+    sessionUpdates,
     sockets,
     session,
     onPartial,
@@ -109,32 +112,66 @@ afterEach(async () => {
   savedKey.mockReset();
 });
 
-it("normalizes nested provider config and connects with its URL parameters", async () => {
-  const mistral = {
-    apiKey: "  sk-\r\nmistral│  ",
-    model: "fixture-model",
-    encoding: "g711_ulaw",
-    sample_rate: "8000",
-    target_streaming_delay_ms: "240",
-  };
-  const resolved = provider.resolveConfig?.({
-    cfg: {} as OpenClawConfig,
-    rawConfig: { providers: { mistral } },
-  });
+it.each([undefined, "requested-model"])(
+  "normalizes nested provider config and connects with its URL parameters (request %j)",
+  async (requestedModel) => {
+    const mistral = {
+      apiKey: "  sk-\r\nmistral│  ",
+      model: "fixture-model",
+      encoding: "g711_ulaw",
+      sample_rate: "8000",
+      target_streaming_delay_ms: "240",
+    };
+    const resolved = provider.resolveConfig?.({
+      cfg: {} as OpenClawConfig,
+      rawConfig: { providers: { mistral } },
+      requestedModel,
+    });
 
-  expect(resolved).toEqual({
-    apiKey: "sk-mistral",
-    baseUrl: undefined,
-    model: "fixture-model",
-    encoding: "pcm_mulaw",
-    sampleRate: 8000,
-    targetStreamingDelayMs: 240,
-  });
-  const { requests } = await createRealtimeServer([], resolved);
-  expect(requests).toHaveLength(1);
-  expect(requests[0]?.pathname).toBe("/v1/audio/transcriptions/realtime");
-  expect(requests[0]?.searchParams.get("model")).toBe("fixture-model");
-  expect(requests[0]?.searchParams.get("target_streaming_delay_ms")).toBe("240");
+    expect(resolved).toEqual({
+      apiKey: "sk-mistral",
+      baseUrl: undefined,
+      model: requestedModel ?? "fixture-model",
+      encoding: "pcm_mulaw",
+      sampleRate: 8000,
+      targetStreamingDelayMs: 240,
+    });
+    const { requests } = await createRealtimeServer([], resolved);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.pathname).toBe("/v1/audio/transcriptions/realtime");
+    expect(requests[0]?.searchParams.get("model")).toBe(requestedModel ?? "fixture-model");
+    expect(requests[0]?.searchParams.get("target_streaming_delay_ms")).toBe("240");
+  },
+);
+
+it.each([
+  [{}, "pcm_mulaw", 8000, "800"],
+  [{ encoding: "pcm_f32le" }, "pcm_f32le", 8000, "800"],
+  [{ sampleRate: 16000 }, "pcm_mulaw", 16000, "800"],
+  [{ delayMs: "120" }, "pcm_mulaw", 8000, "120"],
+  [{ encoding: "g711_ulaw", sample_rate: "8000" }, "pcm_mulaw", 8000, "800"],
+  [{ encoding: " LINEAR16 ", sample_rate: "24000" }, "pcm_s16le", 24000, "800"],
+  [{ encoding: "g711_alaw", target_streaming_delay_ms: "200" }, "pcm_alaw", 8000, "200"],
+  [
+    { encoding: "pcm_s32le", sampleRate: 48000, targetStreamingDelayMs: 0 },
+    "pcm_s32le",
+    48000,
+    "0",
+  ],
+  [{ encoding: " ", sampleRate: "16000Hz", delayMs: "late" }, "pcm_mulaw", 8000, "800"],
+] as const)("sends audio format and delay for %j", async (config, encoding, rate, delay) => {
+  const { sessionUpdates, requests, waitClosed } = await createRealtimeServer([[done()]], config);
+  await waitClosed();
+  expect(sessionUpdates).toEqual([
+    { type: "session.update", session: { audio_format: { encoding, sample_rate: rate } } },
+  ]);
+  expect(requests[0]?.searchParams.get("target_streaming_delay_ms")).toBe(delay);
+});
+
+it("rejects an unknown audio encoding before starting a session", () => {
+  expect(() => provider.createSession({ providerConfig: { encoding: " MP3 " } })).toThrow(
+    "Invalid Mistral realtime transcription encoding: mp3",
+  );
 });
 
 it.each([
@@ -255,4 +292,18 @@ it.each<[string, Record<string, unknown>[], number, string | number]>([
   expect(partialCalls).toBe(count);
   expect(typeof last === "number" ? lastPartial.length : lastPartial).toBe(last);
   expect(onTranscript).not.toHaveBeenCalled();
+});
+
+it("offers Realtime 3 without changing the Voxtral default", async () => {
+  const model = "voxtral-mini-transcribe-realtime-3-0";
+  expect(provider.defaultModel).toBe("voxtral-mini-transcribe-realtime-2602");
+  expect(provider.models).toContain(model);
+  const { requests, onPartial, onTranscript, waitClosed } = await createRealtimeServer(
+    [[delta("bonjour"), segment("bonjour"), done("bonjour")]],
+    { model },
+  );
+  await waitClosed();
+  expect(requests[0]?.searchParams.get("model")).toBe(model);
+  expect(texts(onPartial)).toEqual(["bonjour"]);
+  expect(texts(onTranscript)).toEqual(["bonjour"]);
 });

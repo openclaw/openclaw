@@ -1,4 +1,7 @@
-import type { UserProfile, UsersSelfResult } from "../../../packages/gateway-protocol/src/index.js";
+import type {
+  UsersSelfProfile,
+  UsersSelfResult,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { userProfileDisplayName } from "../../../src/shared/user-profile-display-name.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { userProfileAvatarUrl } from "../pages/profile/profile-avatar-url.ts";
@@ -17,9 +20,9 @@ export function createGatewaySelfProfile(options: {
   publish: (selfUser: AuthenticatedUser | null) => void;
   resourceBasePath?: string;
 }) {
-  let selfProfileRequest: Promise<UserProfile | null> | null = null;
+  let selfProfileRequest: Promise<UsersSelfProfile | null> | null = null;
   let fallbackAvatarUrl: string | undefined;
-  const loadSelfProfile = (): Promise<UserProfile | null> => {
+  const loadSelfProfile = (): Promise<UsersSelfProfile | null> => {
     const requestClient = options.getSnapshot().client;
     const hello = options.getSnapshot().hello;
     if (!requestClient || !hello || options.getSnapshot().phase !== "connected") {
@@ -40,7 +43,7 @@ export function createGatewaySelfProfile(options: {
       options.getSnapshot().hello === hello &&
       options.getSnapshot().phase === "connected" &&
       selfProfileRequest === request;
-    const request: Promise<UserProfile | null> = requestClient
+    const request: Promise<UsersSelfProfile | null> = requestClient
       .request<UsersSelfResult>("users.self", {})
       .then(({ profile }) => {
         if (!isCurrent()) {

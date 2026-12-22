@@ -12,6 +12,7 @@ import { evaluatePolicy } from "./evaluation.js";
 import { POLICY_CHECK_METADATA } from "./fix-metadata.js";
 import { registerPolicyDoctorChecks } from "./register.js";
 import {
+  expectFindingsToInclude,
   workspaceDir,
   cfgWithPolicy,
   cfgWithWorkspaceRepairs,
@@ -37,111 +38,63 @@ describe("registerPolicyDoctorChecks", () => {
 
   afterEach(teardownPolicyDoctorTest);
 
-  it("allows scoped overrides that are stricter than top-level policy", async () => {
-    const result = await runPolicyChecksFixture({
-      tools: { exec: { allowHosts: ["sandbox", "node"] } },
-      scopes: {
-        sebby: {
-          agentIds: ["sebby"],
-          tools: { exec: { allowHosts: ["sandbox"] } },
-        },
-      },
+  for (const { name, top, scoped } of [
+    {
+      name: "allows scoped overrides that are stricter than top-level policy",
+      top: { tools: { exec: { allowHosts: ["sandbox", "node"] } } },
+      scoped: { tools: { exec: { allowHosts: ["sandbox"] } } },
+    },
+    {
+      name: "allows scoped allowlists when an empty top-level allowlist is disabled",
+      top: { tools: { exec: { allowHosts: [] } } },
+      scoped: { tools: { exec: { allowHosts: ["sandbox"] } } },
+    },
+    {
+      name: "allows scoped denyTools groups that cover top-level required denies",
+      top: { tools: { denyTools: ["exec"] } },
+      scoped: { tools: { denyTools: ["group:runtime"] } },
+    },
+    {
+      name: "allows scoped sandbox container requirements that match top-level policy",
+      top: { sandbox: { containers: { denyHostNetwork: true } } },
+      scoped: { sandbox: { containers: { denyHostNetwork: true } } },
+    },
+  ]) {
+    it(name, async () => {
+      const result = await runPolicyChecksFixture({
+        ...top,
+        ...policyForAgents("sebby", ["sebby"], scoped),
+      });
+      expect(result.findings).not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ checkId: "policy/policy-jsonc-invalid" }),
+        ]),
+      );
     });
+  }
 
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ checkId: "policy/policy-jsonc-invalid" })]),
-    );
-  });
-
-  it("allows scoped allowlists when an empty top-level allowlist is disabled", async () => {
-    const result = await runPolicyChecksFixture({
-      tools: { exec: { allowHosts: [] } },
-      scopes: {
-        sebby: {
-          agentIds: ["sebby"],
-          tools: { exec: { allowHosts: ["sandbox"] } },
-        },
-      },
+  for (const { name, top, scoped, target } of [
+    {
+      name: "rejects scoped sandbox container policies weaker than top-level requirements",
+      top: { sandbox: { containers: { denyHostNetwork: true } } },
+      scoped: { sandbox: { containers: { denyHostNetwork: false } } },
+      target: "oc://policy.jsonc/scopes/sebby/sandbox/containers/denyHostNetwork",
+    },
+    {
+      name: "rejects scoped overrides that are weaker than top-level policy",
+      top: { tools: { exec: { allowHosts: ["sandbox"] } } },
+      scoped: { tools: { exec: { allowHosts: ["sandbox", "node"] } } },
+      target: "oc://policy.jsonc/scopes/sebby/tools/exec/allowHosts",
+    },
+  ]) {
+    it(name, async () => {
+      const result = await runPolicyChecksFixture({
+        ...top,
+        ...policyForAgents("sebby", ["sebby"], scoped),
+      });
+      expectFindingsToInclude(result.findings, { checkId: "policy/policy-jsonc-invalid", target });
     });
-
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ checkId: "policy/policy-jsonc-invalid" })]),
-    );
-  });
-
-  it("allows scoped denyTools groups that cover top-level required denies", async () => {
-    const result = await runPolicyChecksFixture({
-      tools: { denyTools: ["exec"] },
-      scopes: {
-        sebby: {
-          agentIds: ["sebby"],
-          tools: { denyTools: ["group:runtime"] },
-        },
-      },
-    });
-
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ checkId: "policy/policy-jsonc-invalid" })]),
-    );
-  });
-
-  it("allows scoped sandbox container requirements that match top-level policy", async () => {
-    const result = await runPolicyChecksFixture({
-      sandbox: { containers: { denyHostNetwork: true } },
-      scopes: {
-        sebby: {
-          agentIds: ["sebby"],
-          sandbox: { containers: { denyHostNetwork: true } },
-        },
-      },
-    });
-
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ checkId: "policy/policy-jsonc-invalid" })]),
-    );
-  });
-
-  it("rejects scoped sandbox container policies weaker than top-level requirements", async () => {
-    const result = await runPolicyChecksFixture({
-      sandbox: { containers: { denyHostNetwork: true } },
-      scopes: {
-        sebby: {
-          agentIds: ["sebby"],
-          sandbox: { containers: { denyHostNetwork: false } },
-        },
-      },
-    });
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/scopes/sebby/sandbox/containers/denyHostNetwork",
-        }),
-      ]),
-    );
-  });
-
-  it("rejects scoped overrides that are weaker than top-level policy", async () => {
-    const result = await runPolicyChecksFixture({
-      tools: { exec: { allowHosts: ["sandbox"] } },
-      scopes: {
-        sebby: {
-          agentIds: ["sebby"],
-          tools: { exec: { allowHosts: ["sandbox", "node"] } },
-        },
-      },
-    });
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/scopes/sebby/tools/exec/allowHosts",
-        }),
-      ]),
-    );
-  });
+  }
 
   it("allows overlapping scoped fields when later scopes are stricter", async () => {
     const result = await runPolicyChecksFixture({
@@ -176,14 +129,10 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/scopes/team/tools/exec/allowHosts",
-        }),
-      ]),
-    );
+    expectFindingsToInclude(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      target: "oc://policy.jsonc/scopes/team/tools/exec/allowHosts",
+    });
   });
 
   it("registers the complete policy health check set once per registry", () => {
@@ -757,9 +706,7 @@ describe("registerPolicyDoctorChecks", () => {
       ...cfgWithPolicy({ expectedHash: "sha256:not-the-policy", workspaceRepairs: true }),
       channels: { telegram: { enabled: true } },
     } satisfies OpenClawConfig;
-    const configPath = await writePolicyFixture(createDeniedTelegramPolicy());
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+    const result = await runPolicyChecksFixture(createDeniedTelegramPolicy(), cfg);
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -817,9 +764,7 @@ describe("registerPolicyDoctorChecks", () => {
       ...cfgWithPolicy({ expectedAttestationHash: "sha256:not-current", workspaceRepairs: true }),
       channels: { telegram: { enabled: true } },
     } satisfies OpenClawConfig;
-    const configPath = await writePolicyFixture(createDeniedTelegramPolicy());
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+    const result = await runPolicyChecksFixture(createDeniedTelegramPolicy(), cfg);
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -894,9 +839,7 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     } satisfies OpenClawConfig;
-    const configPath = await writePolicyFixture(policy);
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+    const result = await runPolicyChecksFixture(policy, cfg);
 
     expect(result.findings).toEqual([]);
     const evidence = collectChannelOnlyPolicyEvidence(cfg);
@@ -936,9 +879,7 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     } satisfies OpenClawConfig;
-    const configPath = await writePolicyFixture(policy);
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+    const result = await runPolicyChecksFixture(policy, cfg);
     const evidence = collectPolicyEvidence(cfg);
 
     expect(evidence.toolPosture).toEqual(
@@ -957,13 +898,9 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/attestation-hash-mismatch",
-        }),
-      ]),
-    );
+    expectFindingsToInclude(result.findings, {
+      checkId: "policy/attestation-hash-mismatch",
+    });
   });
 
   it("reports configured channels denied by policy", async () => {
@@ -1517,19 +1454,18 @@ describe("registerPolicyDoctorChecks", () => {
       dryRun: true,
     });
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-required-deny-missing",
-          message: "global tools config does not deny required tool 'exec'.",
-          ocPath: "oc://openclaw.config/tools/deny",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-required-deny-missing",
-          message: "global tools config does not deny required tool 'write'.",
-          ocPath: "oc://openclaw.config/tools/deny",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-required-deny-missing",
+        message: "global tools config does not deny required tool 'exec'.",
+        ocPath: "oc://openclaw.config/tools/deny",
+      },
+      {
+        checkId: "policy/tools-required-deny-missing",
+        message: "global tools config does not deny required tool 'write'.",
+        ocPath: "oc://openclaw.config/tools/deny",
+      },
     );
     expect(result.status).toBe("repaired");
     expect(result.changes).toEqual([

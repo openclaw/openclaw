@@ -11,7 +11,7 @@ import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-po
 import type { ImageContent } from "../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendExecutionMode,
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
@@ -46,7 +46,7 @@ export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
 export type CliExecutionTarget =
   | { kind: "node"; placement: NodeClaudePlacement }
-  | { kind: "plugin"; execute: CliBackendExecute }
+  | { kind: "plugin"; execute: CliBackendExecuteV2 }
   | { kind: "process" };
 
 type CliSessionRetryParams = {
@@ -74,8 +74,11 @@ export type RunCliAgentParams = Pick<
   | "toolExecutionAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
+  | "progressCardVisibleInChat"
   | "toolBindings"
 > & {
+  /** The provisional choice travels with the route until the final backend and wire model are known. */
+  preparedModelProfile?: import("../model-profile.types.js").PreparedCandidateModelProfile;
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   sessionTarget?: SessionTranscriptRuntimeTarget;
@@ -84,6 +87,7 @@ export type RunCliAgentParams = Pick<
   sessionEntry?: SessionEntry;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
+  authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;
   runtimeFactsInTurn?: true;
   imagePrompt?: string;
@@ -128,6 +132,7 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
+  beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;
     provider?: string;
@@ -146,6 +151,7 @@ export type CliSecretInput = SpawnSecretInput & {
 
 type CliPreparedBackend = Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> & {
   resetEnv?: readonly string[];
+  backendPreparedEnv?: Record<string, string>;
   closeLiveSession?: (
     reason: import("../../plugins/cli-backend.types.js").CliBackendLiveSessionCloseReason,
   ) => Promise<void>;
@@ -191,6 +197,12 @@ export type PreparedCliRunContext = {
   cwd?: string;
   backendResolved: ResolvedCliBackend;
   hostOwnedTools?: readonly string[];
+  hasNativeWorktreeCreationAuthority?: () => boolean;
+  prepareNativeWorktreeWorkspaceBinding?: () => (workspace: {
+    workspaceDir: string;
+    cwd: string;
+    isCurrent: () => boolean;
+  }) => import("../../gateway/mcp-grant-store.js").McpWorkspaceBindingOwner;
   mcpSkillReadContext?: Pick<
     import("../agent-tools.before-tool-call.types.js").HookContext,
     "skillsSnapshot" | "skillUsagePaths"
@@ -214,6 +226,8 @@ export type PreparedCliRunContext = {
   promptContext?: CliBackendPromptContext;
   beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
   promptForHooks?: string;
+  /** The switch view this run's reseed was served; its reply records it. */
+  contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;
   modelId: string;
   normalizedModel: string;
   providerThinkingLevel?: import("../../plugins/cli-backend.types.js").CliBackendThinkingLevel;

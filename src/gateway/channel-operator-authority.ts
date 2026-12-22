@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAccountEntry } from "../routing/account-lookup.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import { parseUserChannelAuthorizationReference } from "../state/user-channel-authorization-reference.js";
@@ -31,6 +32,47 @@ import {
   resolveOperatorRolePolicyForAssignment,
   resolveOperatorRoleSelection,
 } from "./operator-role-policy.js";
+
+export async function resolveLinkedRoleDmAccess(
+  cfg: OpenClawConfig,
+  identity: UserChannelIdentity,
+): Promise<boolean | undefined> {
+  if (identity.channelId !== "discord") {
+    return undefined;
+  }
+  const channel = cfg.channels?.discord;
+  const account = resolveAccountEntry(channel?.accounts, identity.accountId);
+  const roles = account?.dmAllowRoles;
+  if (!account || !roles?.length) {
+    return undefined;
+  }
+  const policy = account.dmPolicy ?? channel?.dmPolicy ?? "pairing";
+  if (
+    channel?.enabled === false ||
+    account.enabled === false ||
+    (account.dm?.enabled ?? channel?.dm?.enabled) === false ||
+    (policy !== "pairing" && policy !== "allowlist")
+  ) {
+    return false;
+  }
+  const prepared = await prepareUserChannelIdentityAuthority(identity);
+  if (!prepared) {
+    return false;
+  }
+  const { linked, isCurrent } = prepared;
+  const { effectiveRole } = resolveOperatorRoleSelection(
+    linked.profileId,
+    linked.role,
+    cfg,
+    linked.githubLogin ?? null,
+    operatorRoleSubject(linked),
+  );
+  if (!effectiveRole || !roles.includes(effectiveRole)) {
+    return false;
+  }
+  const access = captureLinkedOperatorAdmin(cfg, linked, isCurrent, false);
+  return typeof access === "object" && access.authority.isCurrent(cfg);
+}
 
 export function resolveChannelOperatorAdminAuthority(
   cfg: OpenClawConfig,
@@ -135,20 +177,17 @@ function captureLinkedOperatorAdminIdentity(
   const requiredPlugin = role?.accessPolicyPlugin;
   let current = true;
   const isCurrent = (currentCfg: OpenClawConfig) => {
-    current &&=
-      isIdentityCurrent(currentCfg) &&
+    if (!current || !isIdentityCurrent(currentCfg)) {
+      current = false;
+      return false;
+    }
+    const policy = resolveLinkedOperatorPolicy(currentCfg, linked);
+    current =
       roleScopesAllow({
         role: "operator",
         requestedScopes: scopes,
-        allowedScopes: resolveLinkedOperatorPolicy(currentCfg, linked).scopes,
-      }) &&
-      resolveOperatorRolePolicyForAssignment(
-        linked.profileId,
-        linked.role,
-        currentCfg,
-        linked.githubLogin ?? null,
-        operatorRoleSubject(linked),
-      )?.accessPolicyPlugin === requiredPlugin;
+        allowedScopes: policy.scopes,
+      }) && policy.role?.accessPolicyPlugin === requiredPlugin;
     return current;
   };
   return isCurrent(cfg) ? { profileId: linked.profileId, isCurrent } : undefined;

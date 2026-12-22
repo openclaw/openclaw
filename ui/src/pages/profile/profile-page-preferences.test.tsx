@@ -105,7 +105,6 @@ it.each([
         "users.channelIdentity",
       ].toSorted(),
     );
-    expect(page.querySelector(".identity-github-form")).toBeNull();
     if (updated === undefined) {
       return;
     }

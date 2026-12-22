@@ -1,69 +1,51 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { cleanReplyText } from "../../sessions/reply-preview.js";
 import type { TemplateContext } from "../templating.js";
 import { formatContextJson } from "./channel-prompt-context.js";
 import {
-  MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS,
   normalizePromptMetadataString,
-  sanitizeTranscriptText,
   sanitizePromptBody,
-  truncateBodyHeadTail,
+  sanitizeTranscriptText,
 } from "./inbound-meta.text.js";
 
-export function isTelegramInboundContext(ctx: TemplateContext): boolean {
+function isTelegramInboundContext(ctx: TemplateContext): boolean {
   return [ctx.OriginatingChannel, ctx.Surface, ctx.Provider].some(
     (value) => normalizePromptMetadataString(value) === "telegram",
   );
 }
 
-function boundedMetadata(value: unknown): string | undefined {
-  const text = normalizePromptMetadataString(cleanReplyText(value));
-  return text ? truncateUtf16Safe(text, MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS) : undefined;
-}
-
-export function telegramReplyPreview(ctx: TemplateContext) {
+export function formatTelegramReply(
+  ctx: TemplateContext,
+  mode: "excerpt-only" | "reply",
+): string | undefined {
   if (!isTelegramInboundContext(ctx)) {
     return undefined;
   }
-  const selection = cleanReplyText(ctx.ReplyToQuoteText);
-  const text = selection ?? cleanReplyText(ctx.ReplyToBody);
-  return text
-    ? {
-        text,
-        senderLabel: boundedMetadata(ctx.ReplyToSender),
-        ...(selection && ctx.ReplyToIsQuote === true ? { isQuote: true as const } : {}),
-      }
-    : undefined;
+  const selected = ctx.ReplyToIsQuote ? sanitizePromptBody(ctx.ReplyToQuoteText) : undefined;
+  if (selected?.trim()) {
+    return `[Quoted excerpt: ${formatContextJson(selected)}]`;
+  }
+  if (mode === "excerpt-only") {
+    return undefined;
+  }
+  const quote =
+    sanitizeTranscriptText(ctx.ReplyToQuoteText) ?? sanitizeTranscriptText(ctx.ReplyToBody, "body");
+  return quote ? `[Replying to: ${JSON.stringify(quote)}]` : undefined;
 }
 
 function formatCurrentMessageBlock(ctx: TemplateContext, stateBody: boolean): string | undefined {
-  const preview = telegramReplyPreview(ctx);
-  if (!preview) {
+  const reply = formatTelegramReply(ctx, "reply");
+  if (!reply) {
     return undefined;
   }
-  const rawId = boundedMetadata(ctx.MessageSid) ?? boundedMetadata(ctx.MessageSidFull);
-  const messageId = rawId && (/^[0-9]+$/u.test(rawId) ? rawId : formatContextJson(rawId));
+  const messageId =
+    normalizePromptMetadataString(ctx.MessageSid) ??
+    normalizePromptMetadataString(ctx.MessageSidFull);
   const currentBody = stateBody
     ? (sanitizeTranscriptText(ctx.agentText, "body") ??
       sanitizeTranscriptText(ctx.BodyForAgent, "body") ??
       sanitizeTranscriptText(ctx.Body, "body"))
     : undefined;
   const header = messageId ? `#${messageId}:${currentBody ? ` ${currentBody}` : ""}` : currentBody;
-  let attribution: string;
-  if (preview.isQuote) {
-    attribution = `[Quoted excerpt: ${formatContextJson({
-      message_id: boundedMetadata(ctx.ReplyToId) ?? boundedMetadata(ctx.ReplyToIdFull),
-      sender_label: preview.senderLabel,
-      text: truncateBodyHeadTail(sanitizePromptBody(preview.text) ?? ""),
-    })}]`;
-  } else {
-    const quote = sanitizeTranscriptText(preview.text, "body");
-    if (!quote) {
-      return undefined;
-    }
-    attribution = `[Replying to: ${JSON.stringify(quote)}]`;
-  }
-  return ["Current message:", attribution, header].filter((line) => line !== undefined).join("\n");
+  return ["Current message:", reply, header].filter((line) => line !== undefined).join("\n");
 }
 
 export function formatTelegramCurrentMessageContext(ctx: TemplateContext): string | undefined {

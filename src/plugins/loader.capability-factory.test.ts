@@ -22,7 +22,12 @@ import { isPluginRegistryLoadInFlight, resolvePluginRegistryLoadCacheKey } from 
 import { pluginFixtureConfig, writeFixtureJson } from "./loader-fixture-builders.test-support.js";
 import { createLazyPluginRuntime } from "./loader-module-runtime.js";
 import { loadOpenClawPluginsWithInternalOverrides } from "./loader-runtime-load.js";
-import { loadOpenClawPlugins, type PluginLoadOptions } from "./loader.js";
+import {
+  acquirePluginRegistryForInspection,
+  loadOpenClawPlugins,
+  loadOpenClawPluginsAsync,
+  type PluginLoadOptions,
+} from "./loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   makePluginLoaderTempDir,
@@ -36,9 +41,11 @@ import {
   retirePluginCache,
   withPluginCache,
 } from "./plugin-cache.js";
+import { PLUGIN_SOURCE_CAPTURE_PREFIX } from "./plugin-source-capture-path.js";
 import { getPluginLoaderCacheState } from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import { disposePluginRegistryInstances, setActivePluginRegistry } from "./runtime.js";
+import { withPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 import {
   getPluginRuntimeLoadContext,
   setPluginRuntimeLoadContext,
@@ -130,6 +137,75 @@ const registerFactories = `
   api.registerRealtimeVoiceProvider(createProvider);
   api.registerService({ id: "factory-lifecycle", start() {} });
 `;
+
+it("loads and reuses a reply-scoped catalog without synchronous host-link writes", async () => {
+  await withFactoryPlugin(
+    'throw new Error("catalog resolution must not load full runtime");',
+    async (options, root) => {
+      fs.writeFileSync(
+        path.join(root, "plugin", "catalog.cjs"),
+        `let resolutions = 0;
+        module.exports = () => ({ speechProviders: [{
+          id: "factory-owner", label: "Captured catalog " + ++resolutions,
+          isConfigured: () => true,
+          synthesize: async () => { throw new Error("unexpected synthesis"); },
+        }] });`,
+      );
+      const mkdir = vi.spyOn(fs, "mkdirSync");
+      const symlink = vi.spyOn(fs, "symlinkSync");
+      const unlink = vi.spyOn(fs, "unlinkSync");
+      const measureTurn = async (inspect: boolean, expectedResolution: number) => {
+        mkdir.mockClear();
+        symlink.mockClear();
+        unlink.mockClear();
+        const load = {
+          ...options,
+          cache: false,
+          capabilityCatalog: { family: "speechProviders" as const, context: createContext() },
+        };
+        await withPluginRuntimeGatewayRequestScope({ isWebchatConnect: () => false }, async () => {
+          const inspection = inspect ? await acquirePluginRegistryForInspection(load) : undefined;
+          try {
+            const registry = inspection?.registry ?? (await loadOpenClawPluginsAsync(load));
+            expect(registry.speechProviders[0]?.provider.label).toBe(
+              `Captured catalog ${expectedResolution}`,
+            );
+          } finally {
+            await inspection?.release();
+          }
+        });
+        const isHostLink = (filename: unknown) =>
+          typeof filename === "string" && filename.endsWith(path.join("node_modules", "openclaw"));
+        return [
+          mkdir.mock.calls.filter(
+            ([filename]) =>
+              typeof filename === "string" &&
+              path.basename(filename) === "node_modules" &&
+              path.basename(path.dirname(filename)).startsWith(PLUGIN_SOURCE_CAPTURE_PREFIX),
+          ).length,
+          symlink.mock.calls.filter(([, filename]) => isHostLink(filename)).length,
+          unlink.mock.calls.filter(([filename]) => isHostLink(filename)).length,
+        ];
+      };
+      const counts: number[][] = [];
+      for (let generation = 0; generation < 2; generation++) {
+        await using cache = createPluginCache();
+        for (let turn = 1; turn <= 6; turn++) {
+          counts.push(await withPluginCache(cache, () => measureTurn(false, turn)));
+        }
+      }
+      await using caller = createPluginCache();
+      for (let turn = 0; turn < 6; turn++) {
+        counts.push(await withPluginCache(caller, () => measureTurn(true, 1)));
+      }
+      expect(counts).toEqual(Array.from({ length: 18 }, () => [0, 0, 0]));
+    },
+    {
+      capabilityCatalogEntry: "./catalog.cjs",
+      contracts: { speechProviders: ["factory-owner"] },
+    },
+  );
+});
 
 afterEach(() => {
   vi.restoreAllMocks();

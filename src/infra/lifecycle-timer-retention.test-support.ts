@@ -47,6 +47,7 @@ function sweeperFixture() {
     notifyContextEngineSubagentEnded: unexpected,
     retireSupersededRun: unexpected,
     retireObligations: unexpected,
+    detachRequester: unexpected,
     getRunsForChildSession: unexpected,
     getRunsForCollectorGroup: unexpected,
     warn: unexpected,

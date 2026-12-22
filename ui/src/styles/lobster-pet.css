@@ -776,7 +776,6 @@ openclaw-lobster-pet[data-dex-complete]::after {
   animation-delay: var(--lob-blink-delay, 0s);
 }
 
-
 .lobster-pet--entering .lobster-pet__body {
   animation: lobster-pet-enter 0.45s ease-out;
 }
@@ -1489,7 +1488,6 @@ openclaw-lobster-pet[data-dex-complete]::after {
     transform: translateY(-14%) scaleY(0.92);
   }
 }
-
 
 .lobster-bottle {
   position: absolute;

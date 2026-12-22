@@ -13,8 +13,10 @@ import type {
 } from "./embedded-agent-messaging.types.js";
 import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
 import type { McpConnectAction } from "./mcp-connect-action.js";
+import type { NormalizedUsage } from "./usage.js";
 
-export type CliUsage = CliBackendJsonlUsage;
+export type CliUsage = CliBackendJsonlUsage &
+  Pick<NormalizedUsage, "cacheTelemetry" | "cacheUnmeasuredInput">;
 
 export type CliTerminalFailure =
   | {
@@ -55,7 +57,7 @@ export type CliOutput = {
   sessionId?: string;
   resumeCheckpointId?: string | null;
   usage?: CliUsage;
-  diagnosticUsage?: CliUsage;
+  diagnosticUsage?: NormalizedUsage;
   childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };
   toolSummary?: ToolSummaryTrace;
   nativeCompaction?: {
@@ -148,6 +150,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
+  onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;

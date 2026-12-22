@@ -102,7 +102,7 @@ it("keeps incognito admission and its actor with the existing memory owner", asy
       expect(databaseClaim.isCurrent()).toBe(true);
       operation.complete();
       expect(() => acquireReplyOperationSessionActor(operation)).toThrow();
-      expect(() => getReplyOperationSessionTarget(operation)).toThrow();
+      expect(getReplyOperationSessionTarget(operation)).toBeUndefined();
       expect(
         await withinTest(controllerWait.waitForReplyRunSuccessorAdmission(key, null), signal),
       ).toMatchObject({ settled: true });

@@ -1,4 +1,4 @@
-import { For, Show, onSettled } from "solid-js";
+import { createMemo, For, Show, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import "../../../components/tooltip.ts";
@@ -118,9 +118,17 @@ function BrowserAnnotationPreview(props: {
   );
 }
 
+function videoRetryTarget(attachment: ChatAttachment): string {
+  return (
+    attachment.fileName?.split(/[\\/]/u).at(-1)?.trim().replace(/\s+/gu, " ") ||
+    t("chat.attachments.attachedFile")
+  );
+}
+
 function AttachmentTile(props: {
   entry: AttachmentPreviewEntry;
   controls: ChatAttachmentControlsProps;
+  retryLabel: string;
 }) {
   const att = () => props.entry.attachment;
   const reading = () => props.entry.state === "reading";
@@ -129,6 +137,8 @@ function AttachmentTile(props: {
     Boolean(
       props.entry.preparation || (props.entry.errorMessage && att().mimeType.startsWith("video/")),
     );
+  const compressionLabel = () =>
+    t(failed() ? "chat.attachments.retryCompression" : "chat.attachments.compressToFit");
   const failureLabel = () =>
     t(props.entry.errorMessage ?? "chat.attachments.readFailed", {
       names: att().fileName ?? t("chat.attachments.attachedFile"),
@@ -175,25 +185,15 @@ function AttachmentTile(props: {
                       </span>
                     ) : (
                       <span class="chat-attachment-file__type">
-                        {failed() && (
-                          <span class="sr-only" role="status">
-                            {failureLabel()}
-                          </span>
-                        )}
                         <button
                           type="button"
                           class="chat-attachment-compress"
-                          title={failed() ? failureLabel() : t("chat.attachments.compressionHint")}
+                          aria-label={failed() ? props.retryLabel : undefined}
+                          title={failed() ? undefined : t("chat.attachments.compressionHint")}
                           disabled={props.controls.disabled}
                           onClick={() => props.entry.read.compress?.()}
                         >
-                          <span>
-                            {t(
-                              failed()
-                                ? "chat.attachments.retryCompression"
-                                : "chat.attachments.compressToFit",
-                            )}
-                          </span>
+                          <span>{compressionLabel()}</span>
                         </button>
                       </span>
                     )
@@ -210,6 +210,11 @@ function AttachmentTile(props: {
               ) : (
                 <CompactAttachmentFile attachment={att()} />
               )}
+              <Show when={preparing() && failed()}>
+                <div class="chat-attachment-error" role="status">
+                  {failureLabel()}
+                </div>
+              </Show>
               <Show when={reading() && !preparing()}>
                 <span
                   class="chat-attachment-loading"
@@ -263,6 +268,31 @@ export function AttachmentPreviewStrip(props: {
   entries: readonly AttachmentPreviewEntry[];
   controls: ChatAttachmentControlsProps;
 }) {
+  const entries = createMemo(() =>
+    props.entries.filter(({ attachment }) => !attachment.selectionAnnotation),
+  );
+  const videoTargetCounts = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { attachment } of entries()) {
+      if (attachment.mimeType.startsWith("video/")) {
+        const name = videoRetryTarget(attachment);
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+    }
+    return counts;
+  });
+  const retryLabel = (attachment: ChatAttachment, index: number) => {
+    const action = t("chat.attachments.retryCompression");
+    const name = videoRetryTarget(attachment);
+    return (videoTargetCounts().get(name) ?? 0) > 1
+      ? t("chat.attachments.retryCompressionForAttachment", {
+          action,
+          position: String(index + 1),
+          count: String(entries().length),
+          name,
+        })
+      : `${action}: ${name}`;
+  };
   return (
     <div
       class="chat-attachments-preview"
@@ -270,11 +300,8 @@ export function AttachmentPreviewStrip(props: {
       ref={useScrollState(true)}
     >
       <ChatSelectionAnnotations {...props.controls} />
-      <For
-        each={props.entries.filter(({ attachment }) => !attachment.selectionAnnotation)}
-        keyed={(entry) => entry.attachment.id}
-      >
-        {(entry) => (
+      <For each={entries()} keyed={(entry) => entry.attachment.id}>
+        {(entry, index) => (
           <Show
             when={!entry().attachment.workContext}
             fallback={
@@ -291,7 +318,11 @@ export function AttachmentPreviewStrip(props: {
               />
             }
           >
-            <AttachmentTile entry={entry()} controls={props.controls} />
+            <AttachmentTile
+              entry={entry()}
+              controls={props.controls}
+              retryLabel={retryLabel(entry().attachment, index())}
+            />
           </Show>
         )}
       </For>

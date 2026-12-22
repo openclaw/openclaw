@@ -7,7 +7,7 @@ const runtime = registerNewSessionRuntimeEnglish.catalog.newSession;
 const enNewSessionSetup = {
   newSession: {
     incognitoPermissionDenied: "You need admin access to start an Incognito session.",
-    fullAccessPermissionDenied: "You don’t have permission to turn on Full access.",
+    fullAccessPermissionDenied: "Full access requires admin access.",
     openClawWorker: "Cloud device",
     deviceFolder: "Existing folder",
     deviceFolderOn: "Existing folder on {device}",
@@ -23,7 +23,7 @@ const enNewSessionSetup = {
     deviceFolderPathRequired:
       "Enter an absolute path to an existing folder on the selected device.",
     deviceFolderAttachmentsUnsupported:
-      "OpenClaw can’t send file attachments to an existing folder on a device. Remove the file attachments or choose another workspace.",
+      "A session in an existing device folder can’t start with attachments. Remove them and start the session, then send images in the chat. Refer to other files by their path in the folder.",
     requiredWorkerHint: "Say what you’d like to work on.",
     requiredWorker: "Device",
     requiredWorkerUnavailable: runtime.requiredWorkerUnavailable,
@@ -33,6 +33,8 @@ const enNewSessionSetup = {
     cloudRuntimeUnsupported: "The {runtime} harness doesn’t support cloud devices.",
     cloudProfileRuntimeUnsupported:
       "The {runtime} runtime can’t use this cloud device. Choose a compatible cloud device or run on this computer.",
+    cloudProfileWorkerInferenceUnsupported:
+      "This cloud device runs models on the worker, which OpenClaw sessions no longer support. Ask an operator to switch it to Gateway inference, or choose another destination if one is available.",
     deviceRuntimeUnsupported: "This harness doesn’t support paired devices.",
     placementStartFailed: runtime.placementStartFailed,
     placementCreateFailed:
@@ -136,7 +138,8 @@ const enNewSessionSetup = {
     worktreeName: "Name",
     worktreeNamePlaceholder: "From session title",
     worktreeBranchNote: "Creates branch {branch} in a separate checkout.",
-    worktreeNameInvalid: "Use lowercase letters, digits, and dashes.",
+    worktreeNameInvalid:
+      "Use 1–64 characters: a–z, 0–9, or hyphens. Start with a letter or number, or leave the name blank.",
     draft: "Draft",
     draftDescription: "Keep this session to yourself until you publish it",
     draftUnavailable:
@@ -238,6 +241,7 @@ const enNewSessionSetup = {
       "No devices have session hosting enabled. Connect a device with session hosting enabled, or enable it on a paired device.",
     deviceUnavailable: "This device isn’t connected. Reconnect it and try again.",
     environmentUnavailable: "Unavailable",
+    sshCommands: "SSH · Commands only",
     sessionHostingDisabled:
       "Session hosting is disabled. On the paired device, run openclaw config set nodeHost.workerRuns.enabled true, then openclaw node install --force.",
     deviceCapacityUnavailable: "Session capacity unknown. Pick another device.",
@@ -248,7 +252,8 @@ const enNewSessionSetup = {
     connectMachineFailed: "Couldn’t create the device connection link. Try again.",
     connectMachineMissingUrl:
       "The Gateway didn’t return a connection link. Select Create new code to try again.",
-    connectMachineUnavailable: "Reconnect to create a connection link.",
+    connectMachineUnavailable:
+      "The Gateway is disconnected. Open Connect a device again once it reconnects.",
     connectMachineTeamHint:
       "Installs a background service that connects this device to your team and can run agent sessions.",
     connectMachineCommandOnly: "Command access only (no agent sessions)",

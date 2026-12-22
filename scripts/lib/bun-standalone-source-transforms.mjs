@@ -42,6 +42,7 @@ export async function classifyStandaloneSourcePlugins(config) {
         pluginFields.has(key) ||
         sourceHooks.has(key) ||
         (key === "buildStart" && startupPlugins.has(plugin.name)) ||
+        (key === "buildEnd" && plugin.name === "openclaw:worker-startup-chunks") ||
         (key === "moduleParsed" && plugin.name === "openclaw:runtime-build-inputs")
       ) {
         continue;
@@ -70,8 +71,6 @@ function handler(plugin, name) {
   if (typeof hook.handler === "function" && !hook.filter) {
     return hook.handler;
   }
-  // Evaluate the filter shapes the build plugins declare, as Rolldown does natively,
-  // including its forward-slash id normalization.
   const { id, code, ...unsupported } = hook.filter ?? {};
   if (
     typeof hook.handler === "function" &&
@@ -174,8 +173,6 @@ function applyEdits(initialContents, edits) {
   return contents;
 }
 
-// Only value references are replaced. Type annotations, strings, property names,
-// and references shadowed by a runtime binding retain their original bytes.
 function defineEdits(program, definitions) {
   const primitiveDefinitions = new Map();
   for (const [name, replacement] of definitions) {
@@ -184,9 +181,7 @@ function defineEdits(program, definitions) {
       if (value === null || ["string", "number", "boolean"].includes(typeof value)) {
         primitiveDefinitions.set(name, value);
       }
-    } catch {
-      // An arbitrary define expression still substitutes, but cannot be folded here.
-    }
+    } catch {}
   }
   const scopes = new WeakMap();
   const root = { parent: null, names: new Set(), function: true };
@@ -338,8 +333,6 @@ function defineEdits(program, definitions) {
   function visit(node, parent, key, inPattern = false) {
     const scope = scopes.get(node);
     if (node.type.startsWith("TS")) {
-      // These TypeScript nodes contain runtime expressions; declarations and
-      // type-only children must keep their source bytes.
       if (
         [
           "TSAsExpression",
@@ -372,8 +365,6 @@ function defineEdits(program, definitions) {
     if (node.type === "BinaryExpression") {
       const comparison = constant(node, scope);
       if (comparison?.defined) {
-        // Fold only comparisons made constant by this config. Otherwise the
-        // checker sees e.g. "production" === "test" as a source type error.
         edits.push({ start: node.start, end: node.end, value: String(comparison.value) });
         return;
       }
@@ -422,8 +413,6 @@ function defineEdits(program, definitions) {
       visit(child, node, childKey, pattern);
     }
     if (node.type === "BlockStatement") {
-      // Bun still loads imports that follow a constant exit. The completed build
-      // dropped them, so move those statements into a branch Bun also drops.
       const exit = node.body.findIndex(isConstantExit);
       const reachable = node.body.slice(0, exit + 1);
       const unreachable = exit < 0 ? [] : node.body.slice(exit + 1);
@@ -433,7 +422,6 @@ function defineEdits(program, definitions) {
           bindingNames(id, declared);
         }
       }
-      // Hoisted functions and types must stay visible to the code before the exit.
       if (unreachable.length && !reachable.some((statement) => mentions(statement, declared))) {
         const start = reachable.at(-1).end;
         const end = unreachable.at(-1).end;
@@ -591,7 +579,6 @@ export function createStandaloneSourceTransforms({
             runtimePath: safeRuntimePath(result?.runtimePath ?? runtimePath),
           };
         })();
-        // Hooks receive a synchronous reference; the adapter joins every emission before returning.
         emissions.set(reference, promised);
         promised.catch(() => {});
         return reference;
@@ -672,7 +659,6 @@ export function createStandaloneSourceTransforms({
       await Promise.all([...emissions].map(async ([id, pending]) => [id, await pending])),
     );
     const definitions = configDefinitions(config);
-    // import.meta is not an identifier chain; rewrite its emitted references independently.
     const ast = programOf(parse, contents, filename);
     const edits = defineEdits(ast, definitions);
     function visit(node) {

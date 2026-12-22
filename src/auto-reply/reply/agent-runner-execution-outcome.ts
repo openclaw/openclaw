@@ -1,9 +1,21 @@
-import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import {
+  hasCommittedSourceReplyDeliveryEvidence,
+  hasCompletedSourceReplyDeliveryEvidence,
+} from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import {
+  isRequiredReplyExpectation,
+  isSyntheticSourceReplyTurn,
+} from "../../agents/reply-completion.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import {
+  captureCurrentExecRequestOwners,
+  setExecRequestOwnersUnansweredUserReply,
+  withExecRequestTurn,
+} from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
@@ -13,6 +25,7 @@ import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
+import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
 
 const messageToolOutcomeLog = createSubsystemLogger("auto-reply/message-tool-outcome");
@@ -123,6 +136,58 @@ async function recordSessionEventTerminalOutcome(
   );
 }
 
+function shouldCaptureCompletedLateExecResult(outcome: AgentTurnExecutionResult["outcome"]) {
+  return (
+    outcome.kind === "settled" &&
+    outcome.status === "ok" &&
+    !outcome.result.meta?.yielded &&
+    !outcome.result.meta?.continuationPending &&
+    !outcome.result.unfinishedPlanSaved &&
+    outcome.result.meta?.terminalReply?.disposition === "visible"
+  );
+}
+
+function isInteractiveVisibleUserTurn(params: AgentTurnParams): boolean {
+  const { followupRun } = params;
+  const { run } = followupRun;
+  if (
+    run.silentExpected === true ||
+    run.scheduledAutomation !== undefined ||
+    run.internalEventExecution !== undefined ||
+    followupRun.currentInboundEventKind === "room_event" ||
+    isSyntheticSourceReplyTurn({
+      inputProvenance: run.inputProvenance,
+      scheduledAutomation: false,
+    })
+  ) {
+    return false;
+  }
+  return isRequiredReplyExpectation(
+    resolveFollowupReplyExpectation({
+      queued: followupRun,
+      config: run.config,
+      operation: params.replyOperation,
+    }),
+  );
+}
+
+function hasSettledInTurnVisibleDelivery(
+  params: AgentTurnParams,
+  result: AgentTurnExecutionResult,
+): boolean {
+  if (result.outcome.kind !== "settled") {
+    return false;
+  }
+  const { result: runResult, hasDirectlySentBlockReply } = result.outcome;
+  return (
+    hasDirectlySentBlockReply === true ||
+    params.blockReplyPipeline?.didStream() === true ||
+    hasCompletedSourceReplyDeliveryEvidence(runResult) ||
+    hasCommittedSourceReplyDeliveryEvidence(runResult) ||
+    runResult.didSendDeterministicApprovalPrompt === true
+  );
+}
+
 export async function runAgentTurnWithOutcome(
   params: AgentTurnParams,
   runId: string,
@@ -131,11 +196,29 @@ export async function runAgentTurnWithOutcome(
   const eventExecution = params.followupRun.run.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
   let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
+  let completeLateExec: (() => Promise<void>) | undefined;
   let terminalRecorded = false;
   try {
     if (eventExecution) {
       eventExecution.assertCurrent?.();
       await eventExecution.beforeStart?.();
+      if (eventExecution.execSourceRunId && params.sessionKey?.includes(":subagent:")) {
+        const { bindLateExecCompletion } =
+          await import("../../agents/subagents/registry/subagent-late-exec-completion.js");
+        const agentId = params.followupRun.run.agentId;
+        const storePath = params.storePath;
+        if (agentId && storePath) {
+          completeLateExec = await bindLateExecCompletion({
+            sourceRunId: eventExecution.execSourceRunId,
+            continuationRunId: runId,
+            child: chatRef({ agentId, storePath, sessionKey: params.sessionKey }),
+            assertCurrent: () => {
+              params.replyOperation?.abortSignal.throwIfAborted();
+              eventExecution.assertCurrent?.();
+            },
+          });
+        }
+      }
       params.replyOperation?.abortSignal.throwIfAborted();
       eventExecution.assertCurrent?.();
     }
@@ -170,15 +253,29 @@ export async function runAgentTurnWithOutcome(
         continues: Boolean(eventExecution?.execRequestOwners?.length),
         abortSignal: params.replyOperation?.abortSignal ?? params.opts?.abortSignal,
       },
-      () =>
-        withVisibleWorkSessionReporter(
+      async () => {
+        const turnResult = await withVisibleWorkSessionReporter(
           {
             requesterSessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
             report: params.opts?.onVisibleWorkSessions,
           },
           run,
-        ),
+        );
+        const owners = captureCurrentExecRequestOwners();
+        if (hasSettledInTurnVisibleDelivery(params, turnResult)) {
+          setExecRequestOwnersUnansweredUserReply(owners, false);
+        } else if (turnResult.outcome.kind !== "aborted" && isInteractiveVisibleUserTurn(params)) {
+          setExecRequestOwnersUnansweredUserReply(owners, true);
+        }
+        if (owners?.length) {
+          params.opts?.onExecRequestOwnersCaptured?.(owners);
+        }
+        return turnResult;
+      },
     );
+    if (completeLateExec && shouldCaptureCompletedLateExecResult(result.outcome)) {
+      await completeLateExec();
+    }
     const automation = params.followupRun.run.scheduledAutomation;
     const invocation = automation
       ? getAgentRunContext(runId)?.cronRunsByJobId?.get(automation.job.id)

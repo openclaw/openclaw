@@ -10,6 +10,7 @@ import type {
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -31,6 +32,7 @@ import type { SystemEvent } from "../../infra/system-events.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
@@ -46,12 +48,15 @@ export type SessionEventOutcome = {
   automationResult?: CronRunTelemetry &
     Pick<
       CronRunOutcome,
+      | "hadPotentialSideEffects"
       | "replyDisposition"
       | "diagnostics"
       | "result"
+      | "checks"
       | "errorClassification"
       | "failureNotificationDetail"
       | "rateLimitResetAt"
+      | "terminalAuthRecovery"
     >;
   terminalOutcome?: AgentRunTerminalOutcome;
   interruptedByRestart?: boolean;
@@ -84,9 +89,17 @@ export type SessionEventTarget = {
   deliveryContext?: DeliveryContext;
   chatType?: SessionEntry["chatType"];
   settings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">> | undefined;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   agentId?: string;
   sessionKey?: string;
+};
+
+type RestartProgressTarget = {
+  channel: string;
+  to: string;
+  accountId?: string;
+  threadId?: string | number;
+  isCurrent: () => boolean;
 };
 
 export type SessionEventOptions = {
@@ -107,11 +120,28 @@ export type SessionEventOptions = {
     | "cron_failure_repair";
   contextKey?: string;
   sourceTurnId?: string;
+  internalPluginId?: string;
   sourceRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
+  /** Conversation scope the producer verified, read by channel group tool policy. */
+  groupSpace?: string;
+  groupParentId?: string;
+  groupChannel?: string;
   restartReplyToId?: string;
+  restartProgress?: {
+    startTyping?: (
+      params: RestartProgressTarget & { agentId: string; runId: string },
+    ) => () => void;
+    sendNotice: (
+      params: RestartProgressTarget & {
+        replyToId?: string;
+        text: string;
+        idempotencyKey: string;
+      },
+    ) => Promise<unknown>;
+  };
   memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
@@ -158,7 +188,7 @@ export type ScheduledSessionAutomation = {
     operation?: ReplyOperationObservation,
   ) => boolean | NonNullable<CronRunOutcome["admissionDeferredReason"]>;
   waitForIdle?: (signal?: AbortSignal, operation?: ReplyOperationObservation) => Promise<void>;
-  onStarted?: () => void;
+  onStarted?: (source?: "cli") => void;
   onLaneWait?: (info: { waiting: boolean }) => void;
   onExecutionStarted?: (info: {
     runId: string;
@@ -169,10 +199,13 @@ export type ScheduledSessionAutomation = {
     isFallback?: boolean;
   }) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onPotentialSideEffects?: () => void;
   onReplyCommitted?: (result: CronJobExecutionResult) => void;
   beforeDeliver?: () => Promise<void>;
   assertDeliveryCurrent?: () => void;
   sourceDelivery?: SourceDeliveryPlan;
+  /** Creating conversation that receives the result when it is not the run session. */
+  resultConversation?: { sessionKey: string };
   finalizePromptForResolvedTools?: ResolvedToolPromptFinalizer;
 };
 
@@ -181,6 +214,8 @@ export type SessionEventExecution = {
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
+  requesterOrigin?: RequesterOrigin;
+  requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   prepareInput?: (
     recorder: UserTurnTranscriptRecorder,
@@ -193,6 +228,7 @@ export type SessionEventExecution = {
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
   beforeStart?: () => Promise<void>;
   beforeScheduledStart?: (runId: string) => Promise<void>;
+  onCliLaunch?: () => void;
   onFailed?: (error: unknown) => void;
   onSuppressed?: (
     reason: "send-policy" | "room-event" | "silent" | "message-tool-only" | "aborted",

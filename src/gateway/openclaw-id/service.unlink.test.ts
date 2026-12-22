@@ -1,12 +1,21 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   formatIrohEndpointKey,
   parseStatement,
+  PENDING_REDEMPTION_TTL_SECONDS,
   verifyClawUnlink,
   type SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createOpenClawIdAuthority } from "./authority.js";
-import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
+import { applyMailboxMessage, createMailboxSink } from "./mailbox-reader.js";
+import {
+  linkedClaw,
+  memoryStore,
+  ownerInvite,
+  redemptionMail,
+  serviceFor,
+} from "./openclaw-id.test-support.js";
+import { createOpenClawIdService } from "./service.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -69,6 +78,87 @@ function discovery(respond: () => Response | Promise<Response>) {
 
 const confirmed = () =>
   Response.json({ claw_id: "x", hostname: "studio-k7x2q.claws.example.test", unlinked_at: 1 });
+
+describe("local reset impact", () => {
+  it("refuses remote requests and does not initialize cold storage", async () => {
+    const store = memoryStore();
+    const read = vi.spyOn(store, "read");
+    const authority = createOpenClawIdAuthority(store);
+    const service = createOpenClawIdService({
+      getConfig: () => config,
+      getStateDir: () => {
+        throw new Error("unexpected state access");
+      },
+      getGatewayServer: () => undefined,
+      log: { info: vi.fn(), warn: vi.fn() },
+      createAuthority: async () => authority,
+    });
+    onTestFinished(() => service.stop());
+    for (const channel of ["mailbox", "tunnel", undefined] as const) {
+      expect(await service.resetImpact(channel)).toMatchObject({
+        ok: false,
+        code: "not_local_operator",
+      });
+    }
+    expect(await service.resetImpact("local_operator")).toMatchObject({
+      ok: false,
+      code: "not_ready",
+    });
+    expect(read).not.toHaveBeenCalled();
+    await authority.load();
+    expect(await service.resetImpact("local_operator")).toMatchObject({
+      ok: false,
+      code: "not_linked",
+    });
+  });
+
+  it("counts outstanding invites and decisions separately without sweeping or publishing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { claw, service } = await clawWithMember();
+      const email = "invitee@example.test";
+      const invite = await ownerInvite(claw, { email, expiresIn: 60 });
+      const other = await ownerInvite(claw, { email: "other@example.test", expiresIn: 60 });
+      for (const { cap, proofKey } of [invite, other]) {
+        expect(
+          await claw.authority.registerInvite({ cap, proofKey }, "local_operator"),
+        ).toMatchObject({ ok: true });
+      }
+      const impact = () => service.resetImpact("local_operator");
+      expect(await impact()).toEqual({
+        claw_id: claw.clawId,
+        hostname: "studio-k7x2q.claws.example.test",
+        ownerDevices: 1,
+        members: 1,
+        memberDevices: 2,
+        nodes: 0,
+        openInvites: 2,
+        pendingApprovals: 0,
+        scheduledWork: null,
+      });
+      const mail = await redemptionMail({
+        ...invite,
+        clawId: claw.clawId,
+        accountId: "invitee",
+        email,
+      });
+      await applyMailboxMessage(mail.message, createMailboxSink(claw.authority, claw.clawId));
+      const before = structuredClone(claw.authority.current());
+      const write = vi.spyOn(claw.store, "write");
+      const fetch = vi.spyOn(globalThis, "fetch");
+      expect(await impact()).toMatchObject({ openInvites: 1, pendingApprovals: 1 });
+      vi.setSystemTime(invite.cap.body.expires_at * 1000);
+      expect(await impact()).toMatchObject({ openInvites: 0, pendingApprovals: 1 });
+      vi.setSystemTime((mail.message.received_at + PENDING_REDEMPTION_TTL_SECONDS) * 1000);
+      expect(await impact()).toMatchObject({ openInvites: 0, pendingApprovals: 0 });
+      expect(claw.authority.current()).toEqual(before);
+      expect(write).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("unlink", () => {
   it("is refused over the tunnel, and changes nothing", async () => {

@@ -15,6 +15,7 @@ import {
   buildHistoryContextFromEntries,
   buildInboundHistoryFromEntries,
   createChannelHistoryWindow,
+  normalizeHistoryMediaEntries,
 } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
 import { buildAgentSessionKey, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
@@ -28,6 +29,7 @@ import {
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
 import { ChannelType } from "../internal/discord.js";
 import { normalizeDiscordAllowList, normalizeDiscordSlug } from "./allow-list.js";
+import type { DiscordHistoryEditWindow } from "./history-edits.js";
 import {
   buildDiscordInboundAccessContext,
   createDiscordSupplementalContextAccessChecker,
@@ -63,6 +65,7 @@ export async function buildDiscordMessageProcessContext(params: {
   ctx: DiscordMessagePreflightContext;
   text: string;
   mediaList: DiscordMediaInfo[];
+  historyEdits?: DiscordHistoryEditWindow;
 }) {
   const { ctx, text, mediaList } = params;
   const {
@@ -201,6 +204,7 @@ export async function buildDiscordMessageProcessContext(params: {
   const isHistoryCurrent = () => !abortSignal?.aborted && ctx.isPolicyCurrent?.() !== false;
   const channelHistory = createChannelHistoryWindow({ historyMap: guildHistories });
   let visibleChannelHistory: DiscordHistoryEntry[] | undefined;
+  let capturedHistory: ReturnType<typeof channelHistory.capture> = [];
   const unavailableMediaCount = mediaList.filter((media) => !media.path).length;
   const appendMediaUnavailableNotice = (body: string | undefined) =>
     unavailableMediaCount > 0
@@ -228,22 +232,29 @@ export async function buildDiscordMessageProcessContext(params: {
     removeDiscordReplayHistoryEntry(guildHistories, messageChannelId, message.id);
     if (historyLimit > 0) {
       if (isGuildMessage) {
-        visibleChannelHistory =
+        const recoveredHistory =
           historySession?.updatedAt === 0
-            ? []
+            ? { entries: [], capturedEntries: [] }
             : await recoverDiscordChannelHistory({
                 ctx,
                 sessionStartedAt: historySession?.sessionStartedAt,
                 isCurrent: isHistoryCurrent,
                 mode: contextVisibilityMode,
                 isSenderAllowed: isSupplementalContextSenderAllowed,
+                historyEdits: params.historyEdits,
               });
+        visibleChannelHistory = recoveredHistory.entries;
+        capturedHistory = recoveredHistory.capturedEntries;
       } else {
         visibleChannelHistory = filterDiscordHistoryEntriesForContext({
           entries: guildHistories.get(messageChannelId) ?? [],
           mode: contextVisibilityMode,
           isSenderAllowed: isSupplementalContextSenderAllowed,
         }).slice(-historyLimit);
+        const selectedHistory = new Set(visibleChannelHistory);
+        capturedHistory = channelHistory
+          .capture({ historyKey: messageChannelId, limit: historyLimit })
+          .filter((recording) => selectedHistory.has(recording.entry));
       }
       if (!isHistoryCurrent()) {
         return null;
@@ -569,31 +580,35 @@ export async function buildDiscordMessageProcessContext(params: {
   const persistedSessionKey = ctxPayload.SessionKey ?? route.sessionKey;
   if (ctx.inboundEventKind === "room_event" && shouldIncludeChannelHistory) {
     const historyText = formatDiscordMessageHistoryText(message, text);
-    await channelHistory.recordWithMedia({
+    const roomEventEntry: DiscordHistoryEntry = {
+      sender: senderName,
+      body: historyText,
+      timestamp: parseDateStringTimestampMs(message.timestamp),
+      messageId: message.id,
+      mediaIds: resolveDiscordHistoryMediaIds(message),
+      senderProvenance: createDiscordHistorySenderProvenance({ sender, memberRoleIds }),
+      media: normalizeHistoryMediaEntries({
+        media: toHistoryMediaEntries(
+          mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
+          { messageId: message.id },
+        ),
+        messageId: message.id,
+      }),
+    };
+    channelHistory.record({
       historyKey: messageChannelId,
       limit: historyLimit,
-      entry: {
-        sender: senderName,
-        body: historyText,
-        timestamp: parseDateStringTimestampMs(message.timestamp),
-        messageId: message.id,
-        mediaIds: resolveDiscordHistoryMediaIds(message),
-        senderProvenance: createDiscordHistorySenderProvenance({
-          sender,
-          memberRoleIds,
-        }),
-      },
-      media: toHistoryMediaEntries(
-        mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
-        { messageId: message.id },
-      ),
-      messageId: message.id,
+      entry: roomEventEntry,
     });
+    capturedHistory.push(
+      ...channelHistory.capture({ historyKey: messageChannelId, limit: historyLimit }).slice(-1),
+    );
   }
 
   return {
     ctxPayload,
     persistedSessionKey,
+    capturedHistory,
     record: {
       updateLastRoute: {
         sessionKey: persistedSessionKey,

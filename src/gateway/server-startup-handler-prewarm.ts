@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
@@ -170,7 +171,9 @@ export function scheduleGatewayPrewarm(
     isMemoryPressureHigh() || getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0;
   const templatePrewarmError = "post-ready sandbox dependency prewarm failed";
   return [
-    ...(isMemoryPressureHigh() ? [] : [scheduleGatewayHandlerPrewarm(params)]),
+    ...(getResourceProfile() === "lean" || isMemoryPressureHigh()
+      ? []
+      : [scheduleGatewayHandlerPrewarm(params)]),
     scheduleGatewayIdleTask({
       id: "startup:dependency-template-prewarm",
       scheduler: params.scheduler,

@@ -7,6 +7,7 @@ import { GatewayClientRequestError } from "../../packages/gateway-client/src/req
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { getChannelAgentToolMeta } from "../agents/channel-tool-metadata.js";
 import { readEmbeddedMessageDeliveryFact } from "../agents/embedded-agent-message-delivery.js";
@@ -35,6 +36,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
 import { isTestDefaultMemorySlotDisabled } from "../plugins/config-state.js";
+import {
+  markPluginToolRefusedBeforeEntry,
+  PluginInstanceUnavailableError,
+  readPluginToolRefusedBeforeEntry,
+} from "../plugins/plugin-instance-error.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -497,6 +503,8 @@ async function invokeGatewayToolWithSignal(
         sessionPermissionPolicy,
         preparedSessionWorkspaceDir: sessionWorkspace,
         agentId: selectedAgentId,
+        modelProvider: sessionModel?.provider,
+        modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         messageProvider: params.messageChannel,
         accountId: params.accountId,
@@ -522,6 +530,11 @@ async function invokeGatewayToolWithSignal(
       owner: { disposals: params.disposals, sessionChecks },
       signal: params.signal,
     },
+  }).catch((error: unknown) => {
+    // No tool call has started while tools resolve, so a plugin swap here is safe to retry.
+    throw error instanceof PluginInstanceUnavailableError
+      ? markPluginToolRefusedBeforeEntry(error, toolName)
+      : error;
   });
   const { agentId, tools, workspaceDir } = resolved;
   const requestedAgentId = normalizeOptionalString(params.input.agentId);
@@ -559,7 +572,7 @@ async function invokeGatewayToolWithSignal(
         : args;
     assertInvocationCurrent();
     if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
-      const result = await tool.execute?.(toolCallId, toolArgs, params.signal);
+      const result = await executeAgentToolGate(tool, toolCallId, toolArgs, params.signal);
       return failure(
         403,
         "tool_call_blocked",
@@ -642,6 +655,10 @@ async function invokeGatewayToolWithSignal(
       result,
     };
   } catch (err) {
+    // Only the requested tool's own pre-entry refusal is safe to retry; a nested tool's is not.
+    if (readPluginToolRefusedBeforeEntry(err) === toolName) {
+      throw err;
+    }
     const inputStatus = resolveToolInputErrorStatus(err);
     if (inputStatus !== null) {
       return failure(

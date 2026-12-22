@@ -23,7 +23,11 @@ import {
   type AgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
 import { cliUsageItemId } from "../cli-runner/assistant-identity.js";
-import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import {
+  buildCliTranscriptCounters,
+  resolveCliTranscriptUsage,
+  type CliTranscriptUsage,
+} from "../cli-transcript-usage.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
@@ -78,20 +82,11 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
   if (!usage) {
     return ACP_TRANSCRIPT_USAGE;
   }
-  const resolved = buildUsageWithNoCost({
-    input: usage.input,
-    output: usage.output,
-    cacheRead: usage.cacheRead,
-    cacheWrite: usage.cacheWrite,
-    totalTokens: usage.total,
-  });
+  const resolved = buildCliTranscriptCounters(usage);
   if (usage.cost) {
     Object.assign(resolved.cost, usage.cost);
   }
-  if (usage.cacheWrite1h) {
-    resolved.cacheWrite1h = usage.cacheWrite1h;
-  }
-  return usage.contextUsage ? { ...resolved, contextUsage: usage.contextUsage } : resolved;
+  return resolved;
 }
 
 async function persistTextTurnTranscript(

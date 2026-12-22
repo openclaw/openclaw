@@ -1,6 +1,8 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
 import { repositoryChatDispatchCredentialReader } from "../repository-dispatch.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
+import { workerInferencePlacement } from "./inference-placement.js";
 import type { WorkerDevicePlacementRequirementResolver } from "./placement-dispatch-startup.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
@@ -8,6 +10,7 @@ import type {
   WorkerPlacementDispatchContract,
   WorkerPlacementRedispatch,
 } from "./service-contract.js";
+import { snapshotWorkerAllocationProfile } from "./service-validation.js";
 import { canRedispatchFailedWorkerPlacement } from "./session-placement-lifecycle.js";
 
 export function createWorkerPlacementRedispatch(params: {
@@ -45,7 +48,8 @@ export function createWorkerPlacementRedispatch(params: {
     ) {
       throw new Error(`Worker recovery is not ready: ${placement.recoveryError}`);
     }
-    const { profileId, providerId, profileSnapshot, nodeDeviceId } = previousEnvironment;
+    const { profileId, providerId, nodeDeviceId } = previousEnvironment;
+    let { profileSnapshot } = previousEnvironment;
     const { sessionId, sessionKey, agentId, executionMode } = placement;
     const identity = { sessionId, sessionKey, agentId, executionMode };
     let devicePlacement: Awaited<ReturnType<WorkerDevicePlacementRequirementResolver>> | undefined;
@@ -54,6 +58,32 @@ export function createWorkerPlacementRedispatch(params: {
         throw new Error("Node-backed redispatch has no authoritative runtime requirement");
       }
       devicePlacement = await params.resolveDevicePlacementRequirement(identity);
+      if (
+        devicePlacement.sandboxExec &&
+        workerInferencePlacement(previousEnvironment) === "worker"
+      ) {
+        const configured = getRuntimeConfig().cloudWorkers?.profiles?.[profileId];
+        const configuredDevice = configured?.settings?.device;
+        const repaired =
+          configured &&
+          normalizeCapabilityProviderId(configured.provider) === providerId &&
+          typeof configuredDevice === "string" &&
+          configuredDevice.trim() === nodeDeviceId
+            ? structuredClone(snapshotWorkerAllocationProfile(configured))
+            : undefined;
+        if (
+          repaired &&
+          workerInferencePlacement({ providerId, profileSnapshot: repaired }) !== "worker"
+        ) {
+          profileSnapshot = repaired;
+        } else {
+          throw new Error(
+            getRuntimeConfig().cloudWorkers?.requiredProfile === profileId
+              ? `This session was placed with worker-local inference, which OpenClaw sessions no longer support. Ask an operator to switch required profile "${profileId}" to Gateway inference, then retry.`
+              : `This session was placed with worker-local inference, which OpenClaw sessions no longer support. Dispatch it to another cloud device or run it on the Gateway; an operator can switch profile "${profileId}" to Gateway inference.`,
+          );
+        }
+      }
     }
     signal?.throwIfAborted();
     assertCurrent();

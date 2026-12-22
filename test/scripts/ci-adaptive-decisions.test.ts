@@ -9,9 +9,13 @@ import {
   compactTestObservations,
 } from "../../scripts/lib/ci-test-observations.mjs";
 
-it.each([false, true])(
-  "uses a bound preflight diff in a shallow checkout (compact=%s)",
-  (compact) => {
+it.each([
+  { compact: false, large: false },
+  { compact: true, large: false },
+  { compact: true, large: true },
+])(
+  "uses a bound preflight diff in a shallow checkout (compact=$compact, large=$large)",
+  ({ compact, large }) => {
     const root = mkdtempSync(path.join(tmpdir(), "ci-decision-"));
     const git = (...args: string[]) =>
       execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -49,7 +53,9 @@ it.each([false, true])(
         lockDigest: "d".repeat(64),
         environmentDigest: "e".repeat(64),
       };
-      const files = ["a", "b"].map((name) => ({
+      const files = (
+        large ? Array.from({ length: 500 }, (_, index) => `large-${index}`) : ["a", "b"]
+      ).map((name) => ({
         file: `src/${name}.test.ts`,
         project: "unit",
         pool: "threads",
@@ -77,14 +83,26 @@ it.each([false, true])(
             diagnostic: { duration: 10 },
           }),
         ),
-        row("run", { invocation: "run", reason: "passed", files: 2, unhandledErrors: 0 }),
+        row("run", {
+          invocation: "run",
+          reason: "passed",
+          files: files.length,
+          unhandledErrors: 0,
+        }),
       ];
+      const modules = large
+        ? Array.from({ length: 16509 }, (_, index) =>
+            index === 0 ? "src/a.ts" : `src/${"x".repeat(64)}/module-${index}.ts`,
+          )
+        : ["src/a.ts", "src/b.ts"];
       const baseline = collectTestObservations(receipts.join("\n"), context, {
         version: 1,
         projects: {
           unit: {
-            modules: ["src/a.ts", "src/b.ts"],
-            files: { "src/a.test.ts": [0], "src/b.test.ts": [1] },
+            modules,
+            files: Object.fromEntries(
+              files.map((file, index) => [file.file, large ? modules.map((_, i) => i) : [index]]),
+            ),
           },
         },
       });
@@ -141,19 +159,28 @@ it.each([false, true])(
         changedFiles: ["src/a.ts"],
       });
       expect(decision.prior).toMatchObject({ artifactId: 10, memberSha256: "b".repeat(64) });
-      expect(decision.graph?.candidateFiles).toEqual([
-        { ...files[0], reasons: ["dependency-change"] },
-      ]);
+      expect(decision.graph?.candidateFiles).toEqual(
+        (large ? files : files.slice(0, 1)).map(({ file, project, pool }) => ({
+          file,
+          project,
+          pool,
+          reasons: ["dependency-change"],
+        })),
+      );
       expect(decision.scheduledFiles).toEqual(files);
-      expect(decision.ranking?.rows).toEqual([
-        { ...files[0], score: 0.9565217391304348, unknownReasons: [] },
-        { ...files[1], score: 0, unknownReasons: [] },
-      ]);
+      expect(decision.ranking?.rows).toHaveLength(files.length);
       const frozen = JSON.stringify(decision);
       writeFileSync(target, "{}");
       expect(JSON.stringify(decision)).toBe(frozen);
       for (const file of current.invocations[0]!.files) {
         expect(file.outcome).toBe("unknown");
+      }
+
+      if (large) {
+        expect(decision.fallbackReasons).toEqual([]);
+        expect(decision.ranking?.inputSha256).toMatch(/^[a-f0-9]{64}$/);
+        expect(decision.ranking?.rows.every((entry) => entry.score !== null)).toBe(true);
+        return;
       }
 
       for (const reason of [

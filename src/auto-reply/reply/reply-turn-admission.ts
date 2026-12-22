@@ -5,7 +5,7 @@ import { SessionWorkStartChangedError } from "../../config/sessions/lifecycle.js
 import type { SessionAdmissionDatabaseClaim } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
-import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
+import { sessionStoreWriterIdentities } from "../../config/sessions/store-entry.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -233,11 +233,7 @@ export async function admitReplyTurn(
               getAbortReason: () => operation?.abortSignal.reason,
               resolveGatewayContext,
               identities: [params.sessionKey],
-              storeWriterIdentities:
-                parseAgentSessionKey(params.sessionKey) &&
-                normalizeStoreSessionKey(params.sessionKey) === params.sessionKey
-                  ? [params.sessionKey]
-                  : undefined,
+              storeWriterIdentities: sessionStoreWriterIdentities(params.sessionKey),
               signal: params.upstreamAbortSignal,
               onInterrupt: (reason) => {
                 interruptedBeforeOperation = true;

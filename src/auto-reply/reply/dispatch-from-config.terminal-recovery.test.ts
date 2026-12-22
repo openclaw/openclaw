@@ -515,10 +515,11 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     async (continued, notice, answered = false, steered = false) => {
       const resolverStarted = createDeferred();
       const continueStalledTurn = vi.fn(() => continued === true);
+      let replyRunState: ReturnType<typeof resolveReplyOperationRunState>;
       const dispatchParams = createVisibleDispatchParams(async (_ctx, options) => {
-        const runState = resolveReplyOperationRunState(options);
-        if (runState && continued !== undefined) {
-          runState.continueStalledTurn = continueStalledTurn;
+        replyRunState = resolveReplyOperationRunState(options);
+        if (replyRunState && continued !== undefined) {
+          replyRunState.continueStalledTurn = continueStalledTurn;
         }
         const operation = getSessionControllerOperation(sessionKey);
         if (!operation) {
@@ -549,6 +550,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       expect(continueStalledTurn).toHaveBeenCalledTimes(
         continued !== undefined && (!answered || steered) ? 1 : 0,
       );
+      expect(replyRunState?.continueStalledTurn).toBeUndefined();
       if (notice) {
         expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledWith({
           text: "⚠️ This turn was interrupted because it stopped making progress. Please try again.",

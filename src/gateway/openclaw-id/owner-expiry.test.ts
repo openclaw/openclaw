@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   formatEd25519PublicKey,
   formatIrohEndpointKey,
@@ -193,9 +193,9 @@ describe("owner certificate expiry at the Gateway", () => {
         },
       );
       expect(await service.submitStatement("tunnel", d2.change)).toMatchObject({ ok: true });
-      const principal = (await claw.authority.resolvePeer(nodePeerKey))!;
-      const listing = { peerKey: nodePeerKey, authority: principal.authority! };
-      expect(principal.kind).toBe("node");
+      const principal = await claw.authority.resolvePeer(nodePeerKey);
+      assert(principal?.kind === "node" && principal.authority);
+      const listing = { peerKey: nodePeerKey, authority: principal.authority };
       expect(claw.authority.isCurrentNodeListing(listing)).toBe(true);
       await claw.authority.bindToken("laptop-node", "node", nodePeerKey);
       expect(runtime.push).toHaveBeenLastCalledWith(

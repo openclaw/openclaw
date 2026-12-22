@@ -170,6 +170,7 @@ describe("completed subagent payload residency", () => {
     ["unfinished cleanup", { cleanupCompletedAt: undefined }],
     ["spawning parent turn", { requesterTurnRunId: "parent-turn" }],
     ["requester wake", { requesterSettleWake: { status: "pending", attemptCount: 0 } }],
+    ["late command correction", { lateExecCompletion: { runId: "command-continuation" } }],
     ["yielded child", { pauseReason: "sessions_yield" }],
     ["kill intent", { killIntent: { requestedAt: 2, reason: "cancel" } }],
     ["kill reconciliation", { killReconciliation: { killedAt: 2 } }],

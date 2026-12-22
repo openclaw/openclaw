@@ -3,20 +3,17 @@
 import { createComponent } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
-import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { AgentRunFrame } from "./chat-agent-run-frame.tsx";
 import { MessageGroup as NativeMessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
-import { resolveMessageReplyLine } from "./chat-reply-attribution.ts";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
 const alice = { id: "alice", name: "Alice" };
-const prompt = {
-  role: "user",
-  content: "Original question",
-  __openclaw: { id: "prompt", senderId: "alice", senderName: "Alice" },
-};
+function userPrompt(id: string, content: string, senderId: string, senderName: string) {
+  return { role: "user", content, __openclaw: { id, senderId, senderName } };
+}
+const prompt = userPrompt("prompt", "Original question", "alice", "Alice");
 const turnSource = { replyTurnSource: { key: "prompt-render-key", message: prompt } };
 let container: HTMLDivElement;
 afterEach(() => {
@@ -428,16 +425,8 @@ it.each([
 ])(
   "attributes a frame only through the final answer's target ($finalTarget)",
   ({ finalTarget, recipient }) => {
-    const currentPrompt = {
-      role: "user",
-      content: "Bob's current question",
-      __openclaw: { id: "current-prompt", senderId: "bob", senderName: "Bob" },
-    };
-    const older = {
-      role: "user",
-      content: "Earlier question",
-      __openclaw: { id: "older", senderId: "jordan", senderName: "Jordan" },
-    };
+    const currentPrompt = userPrompt("current-prompt", "Bob's current question", "bob", "Bob");
+    const older = userPrompt("older", "Earlier question", "jordan", "Jordan");
     const current = {
       role: "assistant",
       content: "Answer",
@@ -509,6 +498,28 @@ it.each([
   },
 );
 
+function followUpGroup(
+  key: string,
+  target: { replyToId: string; replyToPreview?: Snapshot },
+): MessageGroup {
+  return {
+    kind: "group",
+    key,
+    role: "user",
+    timestamp: 1,
+    isStreaming: false,
+    visibleContent: "text",
+    sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
+    messages: [
+      {
+        key,
+        hasVisibleContent: true,
+        message: { role: "user", content: "Follow up", __openclaw: { id: key, ...target } },
+      },
+    ],
+  };
+}
+
 it.each([
   {
     role: "assistant",
@@ -540,26 +551,7 @@ it.each([
     );
     const onOpenReply = vi.fn();
     createMessageGroupHarness(container).render(
-      {
-        kind: "group",
-        key: "inline-user",
-        role: "user",
-        timestamp: 1,
-        isStreaming: false,
-        visibleContent: "text",
-        sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
-        messages: [
-          {
-            key: "inline-user",
-            hasVisibleContent: true,
-            message: {
-              role: "user",
-              content: "Follow up",
-              __openclaw: { id: "inline-user", replyToId: "inline-source" },
-            },
-          },
-        ],
-      },
+      followUpGroup("inline-user", { replyToId: "inline-source" }),
       {
         showReasoning: false,
         showToolCalls: false,
@@ -600,29 +592,11 @@ function drawOwnReply(
   });
   createMessageGroupHarness(container).render(
     {
-      kind: "group",
-      key: "own-reply",
-      role: "user",
-      timestamp: 1,
-      isStreaming: false,
-      visibleContent: "text",
-      sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
+      ...followUpGroup("own-reply", {
+        replyToId: "older",
+        ...(snapshot ? { replyToPreview: snapshot } : {}),
+      }),
       ...(shared ? { replyShared: true } : {}),
-      messages: [
-        {
-          key: "own-reply",
-          hasVisibleContent: true,
-          message: {
-            role: "user",
-            content: "Follow up",
-            __openclaw: {
-              id: "own-reply",
-              replyToId: "older",
-              ...(snapshot ? { replyToPreview: snapshot } : {}),
-            },
-          },
-        },
-      ],
     },
     { showReasoning: false, showToolCalls: false, userId: "alice", resolveReplyPreview },
   );
@@ -676,27 +650,5 @@ it.each(ownReplyCases)(
     );
     expect(strip?.querySelector(".chat-reply-attribution__name")?.textContent).toBe(name);
     expect(container.querySelector(".chat-reply-attribution--pending")).toBeNull();
-  },
-);
-
-it.each([undefined, "transcript-target"])(
-  "resolves selected text without losing a real jump target (%s)",
-  (replyToId) => {
-    const message = normalizeMessage({
-      role: "user",
-      content: "Why?",
-      __openclaw: { replyToId, replyToPreview: { text: "dropped to 5%", isQuote: true } },
-    });
-    const lookup = vi.fn(() => ({
-      messageId: "transcript-target",
-      sourceMessageId: "transcript-target",
-      senderLabel: "Morgan",
-      text: "Clicks from search dropped to 5%",
-    }));
-    const line = resolveMessageReplyLine(message, lookup, undefined, false);
-    expect(line.state).toBe("named");
-    expect(line.text).toBe("dropped to 5%");
-    expect(line.openId).toBe(replyToId);
-    expect(lookup).toHaveBeenCalledTimes(replyToId ? 1 : 0);
   },
 );

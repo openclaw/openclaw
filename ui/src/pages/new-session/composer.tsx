@@ -79,12 +79,20 @@ registerNewSessionSetupEnglish();
 function submitNewSession(
   options: NewSessionComposerOptions,
   textarea: NewSessionComposerTextarea,
+  background = false,
 ) {
+  if (textarea.slashMenu.state.pendingSkillPick) {
+    return;
+  }
   textarea.emojiMenu.close();
   textarea.mentionMenu.close();
   textarea.skillMenu.reset();
   textarea.slashMenu.reset();
-  options.onSubmit();
+  if (background) {
+    options.onBackgroundSubmit?.();
+  } else {
+    options.onSubmit();
+  }
 }
 
 function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessionComposerTextarea) {
@@ -153,14 +161,7 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     }
     if (options.canSubmit || options.submitDisabledReason !== undefined) {
       event.preventDefault();
-      if (background) {
-        textarea.skillMenu.reset();
-        textarea.slashMenu.reset();
-        textarea.mentionMenu.close();
-        options.onBackgroundSubmit?.();
-      } else {
-        submitNewSession(options, textarea);
-      }
+      submitNewSession(options, textarea, background);
     }
   };
   const updateEmojiMenu = (
@@ -540,7 +541,10 @@ export function NewSessionComposer(props: {
             "agent-chat__input--dictating": options().dictationActive,
           },
         ]}
-        onOpenclaw-composer-dismiss-invocations={() => {
+        onOpenclaw-composer-dismiss-invocations={(event) => {
+          if (textarea.slashMenu.state.pendingSkillPick) {
+            textarea.slashMenu.dismiss(event.detail);
+          }
           textarea.mentionMenu.close();
           textarea.emojiMenu.dismiss(textarea.getTextarea());
           options().onChange();
@@ -700,7 +704,11 @@ export function NewSessionComposer(props: {
                   when={options().onStartTalk}
                   fallback={
                     <StartControl
-                      options={options()}
+                      options={{
+                        ...options(),
+                        canSubmit:
+                          options().canSubmit && !textarea.slashMenu.state.pendingSkillPick,
+                      }}
                       onSubmit={() => submitNewSession(options(), textarea)}
                     />
                   }

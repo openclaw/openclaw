@@ -84,6 +84,7 @@ describe("plugin forked turns through the real Gateway", () => {
             {
               ok: true,
               runId,
+              readOnly: false,
               text: "FORK_DONE",
               source: { sessionId, lifecycleRevision: expect.anything() },
               error: undefined,

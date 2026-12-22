@@ -9,7 +9,8 @@ import { createConnectionBootstrapCoordinator } from "../app/connection-bootstra
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import type { SidebarAttentionStore } from "../app/sidebar-attention-store.ts";
-import { outboxStorageScope } from "../lib/chat/outbox-payload-store.runtime.ts";
+import { listStoredChatOutboxes } from "../lib/chat/outbox-store-projection.ts";
+import { outboxStorageScope } from "../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../lib/chat/outbox-store.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
@@ -26,6 +27,7 @@ import {
   loadDismissals,
   resolveSidebarAttentionKey,
 } from "./sidebar-attention-dismissals.ts";
+import { sidebarInboxTabCounts } from "./sidebar-attention-entries.ts";
 import {
   createStore,
   cronPage,
@@ -280,6 +282,178 @@ describe("sidebar attention source publication", () => {
     expectCalls(request, 5);
   });
 
+  it("keeps a dismissed personal failure across default switches until that account recovers", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const reconnect = { provider: "openai", displayName: "OpenAI", type: "oauth" as const };
+    const failed = { profileId: "first", reconnect };
+    const status: ModelAuthStatusResult = { ...emptyAuth(), personalAccounts: [failed] };
+    const harness = gateway(
+      inventoryRequest(
+        () => cronPage(),
+        () => status,
+      ),
+      true,
+    );
+    const attention = activate(harness);
+    const select = async (
+      account: NonNullable<ModelAuthStatusResult["personalAccounts"]>[number],
+    ) => {
+      status.personalAccounts = [account];
+      invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
+      harness.emitEvent("chat.metadata.changed", { authChanged: true });
+      await settleRefresh();
+    };
+    await waitLabels("OpenAI");
+    attention.dismiss(attention.entries[0]!.dismissal!);
+    await select({ profileId: "second" });
+    await select(failed);
+    expectLabels();
+    await select({ profileId: "first", reconnectUnavailable: true });
+    await select(failed);
+    expectLabels();
+    await select({ profileId: "second", reconnect });
+    expectLabels("OpenAI");
+    await select({ profileId: "first" });
+    await select(failed);
+    expectLabels("OpenAI");
+  });
+
+  it("dismisses only the broken account until it recovers", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    let accounts = ["work", "studio"];
+    let lastUsedAt = 1;
+    let workStatus: "failed" | "local" | "healthy" = "failed";
+    const deadline = Date.now() + 3_600_000;
+    const auth = (): ModelAuthStatusResult => ({
+      ts: Date.now(),
+      providers: [
+        {
+          provider: "openai",
+          displayName: "OpenAI",
+          status: accounts.includes("work") && workStatus === "failed" ? "expired" : "ok",
+          profiles: accounts.map((name) => ({
+            profileId: `openai:${name}`,
+            email: `${name}@example.test`,
+            type: name === "work" ? "oauth" : "api_key",
+            status: name === "work" ? (workStatus === "failed" ? "expired" : "ok") : "static",
+            shared: name === "work" && workStatus !== "local" ? true : undefined,
+            refreshExpiresAt: name === "work" && workStatus === "failed" ? deadline : undefined,
+            reconnectRequired: name === "studio" ? true : undefined,
+            logoutSupported: true,
+            lastUsedAt,
+          })),
+        },
+      ],
+    });
+    const harness = gateway(
+      inventoryRequest(() => cronPage(), auth),
+      true,
+    );
+    const key = resolveSidebarAttentionKey(harness.gateway);
+    const legacy = { kind: "modelAuthExpired", signature: "agent:main\nopenai" } as const;
+    dismissSidebarAttention(key, legacy);
+    store = activate(harness);
+    await waitLabels("OpenAI", "OpenAI");
+    await vi.dynamicImportSettled();
+    const work = store.entries[0]?.dismissal;
+    if (!work) {
+      throw new Error("Expected an account notice");
+    }
+    store.dismiss(work);
+    const refresh = () => {
+      invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
+      harness.emitEvent("chat.metadata.changed", { authChanged: true });
+    };
+    refresh();
+    await settleRefresh();
+    expect(store.entries).toMatchObject([
+      {
+        meta: { status: "API key needs attention", context: "studio@example.test" },
+        inlineAction: { label: "Update API key" },
+        action: {
+          kind: "navigate",
+          routeId: "model-providers",
+          search: "?provider=openai&connect=1&connectProfile=openai%3Astudio&connectAgent=main",
+        },
+      },
+    ]);
+    workStatus = "local";
+    refresh();
+    await settleRefresh();
+    workStatus = "failed";
+    refresh();
+    await settleRefresh();
+    expectLabels("OpenAI");
+    lastUsedAt += 1;
+    refresh();
+    await waitLabels("OpenAI", "OpenAI");
+    store.dismiss(store.entries[0]!.dismissal!);
+    accounts = ["studio"];
+    refresh();
+    await settleRefresh();
+    expect(dismissalState(harness).modelAuthExpired).toHaveLength(1);
+    accounts.push("work");
+    workStatus = "healthy";
+    refresh();
+    await waitForFast(() => expect(dismissalState(harness).modelAuthExpired).toBeUndefined());
+    workStatus = "failed";
+    refresh();
+    await waitLabels("OpenAI", "OpenAI");
+  });
+
+  it("keeps a provider dismissal on its agent and shows a different expired account", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const status: ModelAuthStatusResult = {
+      ...emptyAuth(),
+      providers: [
+        {
+          provider: "openai",
+          displayName: "OpenAI",
+          status: "expired",
+          profileOrder: ["openai:work"],
+          profiles: ["work", "studio"].map((name) => ({
+            profileId: `openai:${name}`,
+            email: `${name}@example.test`,
+            type: "oauth",
+            status: name === "work" ? "expired" : "ok",
+            reasonCode: name === "work" ? "refresh_failed" : undefined,
+            shared: true,
+          })),
+        },
+      ],
+    };
+    const harness = gateway(
+      inventoryRequest(
+        () => cronPage(),
+        () => status,
+      ),
+      true,
+    );
+    const key = resolveSidebarAttentionKey(harness.gateway);
+    const legacy = { kind: "modelAuthExpired", signature: "agent:main\nopenai" } as const;
+    dismissSidebarAttention(key, legacy);
+    store = activate(harness);
+    await waitForFast(() =>
+      expect(loadDismissals(key).modelAuthExpired).toEqual([
+        expect.stringContaining(legacy.signature + "\n"),
+      ]),
+    );
+    expectLabels();
+    store.dispose();
+
+    const provider = status.providers[0]!;
+    provider.profiles[0]!.status = "ok";
+    provider.profiles[0]!.reasonCode = undefined;
+    provider.profiles[1]!.status = "expired";
+    provider.profiles[1]!.reasonCode = "refresh_failed";
+    provider.profileOrder = ["openai:studio"];
+    invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
+    store = activate(harness);
+    await waitLabels("OpenAI");
+    expect(store.entries[0]).toMatchObject({ meta: { context: "studio@example.test" } });
+    expect(loadDismissals(key).modelAuthExpired).toBeUndefined();
+  });
+
   it.each(["account", "reconnect", "tenant"] as const)(
     "keeps snoozes isolated across %s switches and reloads",
     async (boundary) => {
@@ -363,6 +537,7 @@ describe("sidebar attention source publication", () => {
     );
     localStorage.setItem(deferredKey, "23");
     store = activate(harness);
+    await vi.dynamicImportSettled();
 
     await waitForFast(() => {
       expect(request).toHaveBeenCalledWith("cron.acknowledgeFailure", {
@@ -414,6 +589,7 @@ describe("sidebar attention source publication", () => {
     localStorage.setItem(key, JSON.stringify({ cronFailed: ["deleted-legacy", "retry"] }));
     localStorage.setItem(deferredKey, "17");
     store = activate(harness);
+    await vi.dynamicImportSettled();
 
     await waitForFast(() => expect(localStorage.getItem(deferredKey)).toBeNull());
     expect(loadDismissals(key).cronFailed).toEqual(["retry"]);
@@ -447,6 +623,7 @@ describe("sidebar attention source publication", () => {
     localStorage.setItem(key, JSON.stringify({ cronFailed: [id] }));
     localStorage.setItem(deferredKey, "17");
     store = activate(harness);
+    await vi.dynamicImportSettled();
 
     await waitForFast(() =>
       expect(request).toHaveBeenCalledWith("cron.acknowledgeFailure", { id, failedAtMs: 17 }),
@@ -836,11 +1013,16 @@ describe("sidebar attention source publication", () => {
     },
   );
 
-  it("shows one Inbox row per automation that can run as a script until it is dismissed or switched", async () => {
+  it("shows one Inbox row per automation review offer until it is dismissed or applied", async () => {
     vi.useFakeTimers();
+    const script = { kind: "script" as const, script: "return {};", reason: "Same steps." };
     const request = inventoryRequest(() => {
       const page = cronPage("disk", "ok");
-      page.jobs[0]!.scriptOffer = { tokensPerRun: 15_900 };
+      page.jobs[0]!.review = {
+        reviewedAtMs: 1,
+        configRevision: "r1",
+        offer: { ...script, tokensPerRun: 15_900 },
+      };
       return page;
     });
     const harness = startAuthenticatedStore(request);
@@ -858,14 +1040,25 @@ describe("sidebar attention source publication", () => {
     const job = eventJob({ id: "disk", name: "disk", state: { lastRunStatus: "ok" } });
     harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
     expect(offers()).toEqual([]);
-    harness.emitEvent("cron", {
-      action: "finished",
-      jobId: job.id,
-      job: { ...job, state: { ...job.state, scriptOffer: {} } },
+    const reviewed = (reviewedAtMs: number) => ({
+      ...job,
+      state: {
+        ...job.state,
+        review: {
+          reviewedAtMs,
+          configRevision: "r2",
+          offer: { kind: "prompt" as const, message: "Check disk.", reason: "Less noise." },
+        },
+      },
     });
-    expect(offers()).toHaveLength(1);
-    attention.dismiss({ kind: "automationScriptOffer", signature: "disk" });
+    harness.emitEvent("cron", { action: "updated", jobId: job.id, job: reviewed(2) });
+    expect(offers()).toMatchObject([
+      { label: "disk", detail: "Has suggested instructions from its daily review" },
+    ]);
+    attention.dismiss({ kind: "automationOffer", signature: "disk:2" });
     expect(offers()).toEqual([]);
+    harness.emitEvent("cron", { action: "updated", jobId: job.id, job: reviewed(3) });
+    expect(offers()).toHaveLength(1);
   });
 
   it("keeps the indicator while a replacement inventory is only partially loaded", async () => {
@@ -1014,6 +1207,56 @@ describe("sidebar attention source publication", () => {
     },
   );
 
+  it("reads each pending ID once per Inbox build and skips them without mentions", () => {
+    store = createStore(gateway(respond({})).gateway);
+    const mentions = store.activate(SidebarAttentionStoreOwner);
+    const items = Array.from({ length: 100 }, (_, index) => inboxMention(`mention-${index}`));
+    const ids = items.map((item) => item.id);
+    let reads = 0;
+    const dismissing = new Proxy(ids, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) {
+          reads++;
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const snapshot = { ...mentions.snapshot, phase: "ready" as const, items, dismissing };
+    const current = vi.spyOn(mentions, "snapshot", "get").mockReturnValue(snapshot);
+    expect(sidebarInboxTabCounts(store.entries).mentions).toBe(0);
+    expect(reads).toBe(ids.length);
+
+    reads = 0;
+    current.mockReturnValue({ ...snapshot, items: [] });
+    expect(sidebarInboxTabCounts(store.entries).mentions).toBe(0);
+    expect(reads).toBe(0);
+  });
+
+  it("preserves mention order and restores visibility on rollback or profile replacement", () => {
+    store = createStore(gateway(respond({})).gateway);
+    const mentions = store.activate(SidebarAttentionStoreOwner);
+    const items = Object.freeze([inboxMention("c"), inboxMention("a"), inboxMention("b")]);
+    const snapshot = { ...mentions.snapshot, phase: "ready" as const, items };
+    const current = vi.spyOn(mentions, "snapshot", "get");
+    current.mockReturnValue({ ...snapshot, dismissing: ["b"] });
+    const visible = store.entries;
+    expect(sidebarInboxTabCounts(visible).mentions).toBe(2);
+    expect(visible.filter((entry) => entry.type === "mention")).toMatchObject([
+      { mention: { id: "a" } },
+      { mention: { id: "c" } },
+    ]);
+
+    current.mockReturnValue({ ...snapshot, dismissing: [], error: "Dismiss failed" });
+    expect(sidebarInboxTabCounts(store.entries).mentions).toBe(3);
+    current.mockReturnValue({ ...snapshot, dismissing: ["b"] });
+    expect(sidebarInboxTabCounts(store.entries).mentions).toBe(2);
+    const replacement = { ...inboxMention("b"), excerpt: "Another profile" };
+    current.mockReturnValue({ ...snapshot, items: [replacement], dismissing: [] });
+    expect(store.entries.filter((entry) => entry.type === "mention")).toMatchObject([
+      { mention: replacement },
+    ]);
+  });
+
   it.each(["operator.read", "operator.sessions.read", "operator.sessions.write"])(
     "creates and retains one mention owner without broadening inventory access (%s)",
     async (scope) => {
@@ -1063,7 +1306,6 @@ describe("sidebar attention source publication", () => {
   );
 
   it("clears reviewed local incidents offline without deleting their drafts", async () => {
-    const { sidebarInboxTabCounts } = await import("./sidebar-attention-entries.ts");
     vi.stubGlobal("sessionStorage", createStorageMock());
     const request = respond({
       "cron.list": () => cronPage("failed-job"),
@@ -1096,6 +1338,14 @@ describe("sidebar attention source publication", () => {
         row,
       ),
     ).toBe("admitted");
+    const storedOutboxes = listStoredChatOutboxes(host);
+    const storedRow = storedOutboxes[0]?.queue[0];
+    expect(storedRow).toMatchObject({
+      id: row.id,
+      text: row.text,
+      sessionKey: host.sessionKey,
+      agentId: "main",
+    });
     store = activate(harness);
     await import("../lib/chat/outbox-attention.ts");
     await waitForFast(() =>
@@ -1117,9 +1367,12 @@ describe("sidebar attention source publication", () => {
     expect(request.mock.calls).toHaveLength(calls);
     harness.update({ phase: "connected", hello });
     expect(store.entries.some((entry) => entry.type === "outbox")).toBe(false);
+    expect(listStoredChatOutboxes(host)).toEqual(storedOutboxes);
     expect(
-      updateStoredChatComposerQueueItems(host, host.sessionKey, [{ expected: row, next: null }]),
-    ).toBe(true);
+      updateStoredChatComposerQueueItems(host, host.sessionKey, [
+        { expected: storedRow!, next: null },
+      ]),
+    ).toBe("committed");
     expect(store.entries.map((entry) => entry.type)).toEqual(["attention"]);
   });
 });

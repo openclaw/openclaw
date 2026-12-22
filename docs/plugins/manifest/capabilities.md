@@ -255,6 +255,13 @@ For a [grouped feature tool](/plugins/feature-plugins#define-operations-once), `
 - `sideEffecting`: marks execution as potentially changing durable or external state.
 - `loading`: `"always"` keeps the tool's schema loaded when [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded) or Code Mode defers the rest, so the model can call it without searching first. Omit it, or use `"deferred"`, for the default. Mark only the few tools the model uses most; each plugin that marks tools gets an equal share of one size budget, and its marked tools take that share in their `contracts.tools` order. `openclaw plugins build` keeps that order.
 
+For tools from the plugin's `mcpServers`, use the exact tool name the server
+advertises as the `toolMetadata` key. In Tool Search, MCP tools share the
+plugin's loading budget and need no entry in `contracts.tools`.
+`openclaw plugins build` preserves these loading hints when generating the
+native tool list. In Code Mode, MCP tools stay in the guest catalog regardless
+of the hint.
+
 These fields supplement the shared `configSignals` and `authSignals` fields above.
 
 If a tool has no `toolMetadata`, OpenClaw preserves the existing behavior and loads the owning plugin when the tool contract matches policy. For hot-path tools whose factory depends on auth/config, plugin authors should declare `toolMetadata` instead of making core import runtime to ask.

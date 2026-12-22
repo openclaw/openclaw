@@ -12,8 +12,8 @@ import { createSessionDeletionHarness as createDeletionHarness } from "./session
 import * as sessionKeys from "./session-key.ts";
 import { sessionChanged } from "./session-rpc.test-support.ts";
 
-function createSessionDeletionHarness(...args: Parameters<typeof createDeletionHarness>) {
-  const h = createDeletionHarness(...args);
+function createSessionDeletionHarness() {
+  const h = createDeletionHarness();
   onTestFinished(() => {
     h.responses.forEach((response) => response.resolve({ deleted: false }));
     h.sessions.dispose();

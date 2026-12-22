@@ -513,6 +513,23 @@ describe("subagent registry state", () => {
       },
     );
 
+    it("reuses the read admission for compact selection without initialization", async () => {
+      save(runs("persisted"));
+      const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+      const select = () => prepareSelected(new Map(), ["missing"]);
+      const cold = await select();
+      expect(cold.consume((rows) => rows.size)).toEqual({ ready: true, value: 0 });
+      const context = reads.mock.calls[0]?.[2]?.context;
+      expect(context).toBeDefined();
+      expect(context?.initializationEnvironment === undefined).toBe(true);
+
+      const admissions = vi.spyOn(databaseCache, "captureOpenClawStateDatabaseReadAdmission");
+      const warm = await select();
+      expect(admissions).toHaveBeenCalledTimes(1);
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(warm.consume((rows) => rows.size)).toEqual({ ready: true, value: 0 });
+    });
+
     it("does not install private snapshot bytes into canonical compact facts", async () => {
       save(runs("snapshot"));
       await stateReads.withOpenClawStateDatabaseReadSnapshot(async () => {

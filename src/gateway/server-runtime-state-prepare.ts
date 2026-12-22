@@ -14,12 +14,15 @@ import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { runtimeForLogger } from "../logging/subsystem.js";
 import type { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { isGatewayDraining } from "../process/command-queue.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  getActiveGatewayRootWorkCount,
+  getGatewayRestartDrainSignal,
+} from "../process/gateway-work-admission.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
-  canIsolateAgentDatabase,
+  failsAgentDatabaseReadiness,
   listAgentDatabaseAdmissionRefusals,
 } from "../state/agent-database-admission.js";
 import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
@@ -28,7 +31,10 @@ import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import { resolveGatewayAuth } from "./auth.js";
 import { createDesktopSessionRegistry } from "./desktop/session-registry.js";
 import { publishHooksTokenEnvKey } from "./hooks.js";
-import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
+import {
+  isGatewayMethodAvailable,
+  STARTUP_UNAVAILABLE_GATEWAY_METHODS,
+} from "./methods/core-method-policy.js";
 import { isLoopbackHost } from "./net.js";
 import { createNodeReapprovalCoordinator } from "./node-reapproval-coordinator.js";
 import { openclawIdAttentionIntent } from "./notification-intent.js";
@@ -61,6 +67,18 @@ type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
 type ChannelRuntime = ReturnType<
   (typeof import("../plugins/runtime/runtime-channel.js"))["createRuntimeChannel"]
 >;
+
+const runDefaultSetupWizard: GatewayRequestContext["wizardRunner"] = async (...args) => {
+  const { runSetupWizard } = await import("../wizard/setup.js");
+  return runSetupWizard(...args);
+};
+
+const runDefaultChannelSetupWizard: GatewayRequestContext["channelWizardRunner"] = async (
+  ...args
+) => {
+  const { runChannelsSetupWizard } = await import("../commands/channels/add-wizard.js");
+  return runChannelsSetupWizard(...args);
+};
 
 export async function prepareGatewayKernelState(params: {
   bootstrap: GatewayBootstrap;
@@ -295,17 +313,18 @@ export async function prepareGatewayKernelState(params: {
     }
     return methods;
   };
-  const listActiveGatewayMethods = (nextBaseGatewayMethods: string[]) =>
-    uniqueStrings([...nextBaseGatewayMethods, ...listStartupChannelGatewayMethods()]).filter(
-      (method) =>
-        (workerPlacementControlAvailable || method !== "sessions.dispatch") &&
-        (workerPlacementControlAvailable ||
-          (method !== "sessions.reclaim" && method !== "sessions.move")) &&
-        (workerEnvironmentService ||
-          (method !== "desktop.launch" &&
-            method !== "worker.desktop.observe" &&
-            method !== "worker.desktop.launch")),
-    );
+  const methodServices = {
+    workerEnvironmentService: Boolean(workerEnvironmentService),
+    workerPlacementDispatchService: Boolean(workerPlacementControlAvailable),
+  };
+  const listActiveGatewayMethods = (
+    nextBaseGatewayMethods: string[],
+    registry = pluginRuntime.registry,
+  ) =>
+    uniqueStrings([
+      ...nextBaseGatewayMethods,
+      ...listStartupChannelGatewayMethods(registry),
+    ]).filter((method) => isGatewayMethodAvailable(method, methodServices));
   const runtimeConfig = await startupTrace.measure("runtime.config", async () => {
     const { resolveGatewayRuntimeConfig } = await import("./server-runtime-config.js");
     return resolveGatewayRuntimeConfig({
@@ -405,12 +424,6 @@ export async function prepareGatewayKernelState(params: {
   );
   const terminalLaunchPolicy = createTerminalLaunchPolicy(cfgAtStart);
 
-  const { runDefaultChannelSetupWizard, runDefaultSetupWizard } = await startupTrace.measure(
-    "gateway.wizard-imports",
-    () => import("./server-methods/wizard.js"),
-  );
-  const wizardRunner = opts.wizardRunner ?? runDefaultSetupWizard;
-  const channelWizardRunner = opts.channelWizardRunner ?? runDefaultChannelSetupWizard;
   const { wizardSessions, findRunningWizard, purgeWizardSession } = createWizardSessionTracker();
   const systemAgentSessions: GatewayRequestContext["systemAgentSessions"] = new Map();
 
@@ -458,7 +471,8 @@ export async function prepareGatewayKernelState(params: {
     ...(opts.tryRecoverChannelAutostartSuppression
       ? { tryRecoverAutostartSuppression: opts.tryRecoverChannelAutostartSuppression }
       : {}),
-    isClosing: () => lifecycle.closePreludeStarted,
+    // Active-work drain precedes closePrelude; no channel may recreate its daemon then.
+    isClosing: () => lifecycle.closePreludeStarted || getGatewayRestartDrainSignal().aborted,
   });
   channelManager.setAutostartSuppression(opts.channelAutostartSuppression ?? null);
   const sidecarStartup = opts.sidecarStartup ?? "start";
@@ -485,9 +499,8 @@ export async function prepareGatewayKernelState(params: {
       openClawStateDatabaseCache.getOpenClawStateDatabaseRecordedFailure(resolveDatabasePath()),
     getAgentDatabaseAdmissionRefusals: () => {
       const cfg = getRuntimeConfig();
-      return listAgentDatabaseAdmissionRefusals().filter(
-        (refusal) =>
-          refusal.code === "agent-deletion" || !canIsolateAgentDatabase(cfg, refusal.agentId),
+      return listAgentDatabaseAdmissionRefusals().filter((refusal) =>
+        failsAgentDatabaseReadiness(cfg, refusal),
       );
     },
     getPluginReloadStatus: params.getPluginReloadStatus,
@@ -509,7 +522,11 @@ export async function prepareGatewayKernelState(params: {
   );
   const transportBridge = createGatewayTransportBridge();
   const openclawIdService = createOpenClawIdService({
+    v2: opts.openClawIdAuthority,
     memberRolePresets: bootstrap.memberRolePresets,
+    resetScheduler: () => resolvePluginGatewayContext()?.cron,
+    scheduledWorkImpact: (lineage) =>
+      resolvePluginGatewayContext()?.cron.openClawIdResetImpact?.(lineage) ?? null,
     getConfig: () => getRuntimeConfig().gateway?.openclawId,
     getStateDir: () => resolveStateDir(),
     getGatewayServer: () => transportBridge.current()?.httpServer,
@@ -616,7 +633,7 @@ export async function prepareGatewayKernelState(params: {
     gatewayComputerService,
     channelLogs,
     channelRuntimeEnvs,
-    listStartupChannelGatewayMethods,
+    methodServices,
     listActiveGatewayMethods,
     bindHost,
     controlUiRootLifecycle,
@@ -634,8 +651,8 @@ export async function prepareGatewayKernelState(params: {
     browserAuthRateLimiter,
     nodeReapprovalCoordinator,
     terminalLaunchPolicy,
-    wizardRunner,
-    channelWizardRunner,
+    wizardRunner: opts.wizardRunner ?? runDefaultSetupWizard,
+    channelWizardRunner: opts.channelWizardRunner ?? runDefaultChannelSetupWizard,
     wizardSessions,
     findRunningWizard,
     purgeWizardSession,

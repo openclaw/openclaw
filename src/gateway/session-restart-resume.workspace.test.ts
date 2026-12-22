@@ -4,11 +4,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -35,8 +32,7 @@ it(
     const state = await createProductState("restart-workspace");
     const sessionKey = "agent:main:dashboard:restart-workspace";
     const target = { agentId: "main", sessionKey };
-    const checkoutEntered = createDeferred();
-    const releaseCheckout = createDeferred();
+    const checkoutGate = createEnteredGate();
     const recoveryEntered = createDeferred<{
       params: Parameters<typeof restartResume.resumeMarkedSessions>[0];
       work: Promise<void>;
@@ -74,8 +70,7 @@ it(
       .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
       .mockImplementation(async function (this: ManagedWorktreeService, params) {
         if (params.ownerId === sessionKey) {
-          checkoutEntered.resolve();
-          await releaseCheckout.promise;
+          await checkoutGate.hold();
         }
         return create.call(this, params);
       });
@@ -140,19 +135,16 @@ it(
           { ok: true },
         ]);
       });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          checkoutEntered.promise,
-          admitted,
-          "Restart recovery terminated before preparing its pending workspace",
-        ),
+      await checkoutGate.waitForEntry(
+        admitted,
+        "Restart recovery terminated before preparing its pending workspace",
         signal,
       );
       expect(providerInputs).toEqual([]);
       const preparing = await readSessionEntryReadOnlyInWorker(target);
       expect(preparing?.pendingWorktree).toBeDefined();
       expect(preparing?.resumeAfterRestart).toBeDefined();
-      releaseCheckout.resolve();
+      checkoutGate.release();
       await withinTest(admitted, signal);
       await expect(withinTest(receipts[0]!.settled, signal)).resolves.toMatchObject({
         status: "completed",
@@ -174,7 +166,7 @@ it(
       expect(JSON.stringify(history.messages)).toContain("RESUMED_AFTER_WORKSPACE_READY");
       expect(providerErrors).toEqual([]);
     } finally {
-      releaseCheckout.resolve();
+      checkoutGate.release();
       await closeProvider(provider);
       if (gateway) {
         await disconnectGatewayClient(gateway.client);

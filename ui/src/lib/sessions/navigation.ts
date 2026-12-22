@@ -6,6 +6,7 @@ import {
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import {
   isCronSessionDisplayKey,
+  isSubagentSessionRow,
   isSystemCreatedSessionRow,
 } from "../../../../src/shared/session-list-visibility.ts";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
@@ -24,9 +25,19 @@ import {
   resolveUiKnownSelectedGlobalAgentId,
   resolveUiSelectedGlobalAgentId,
   uiConversationMatches,
+  storedUiConversationMatches,
   uiSessionRowMatchesSelectedChat,
+  type UiSessionDefaultsHost,
 } from "./session-key.ts";
 export type SessionArchivedFilter = "active" | "snoozed" | "archived" | "all";
+
+export function rosterReply(row: GatewaySessionRow) {
+  return row.lastAssistantMessage &&
+    !isSubagentSessionRow(row.key, row) &&
+    !isSystemCreatedSessionRow(row)
+    ? row.lastAssistantMessage
+    : undefined;
+}
 
 type SessionNavigationInput = {
   result: SessionsListResult | null;
@@ -59,6 +70,8 @@ export type SessionScopeHost = {
 export type SessionScopeHostWithKey = SessionScopeHost & {
   sessionKey: string;
 };
+
+export type SessionSelectionHost = UiSessionDefaultsHost & { sessionKey: string };
 
 export type SessionRefreshTarget = { sessionKey: string; agentId?: string };
 
@@ -128,11 +141,36 @@ export function scopedAgentListParamsForRefreshTarget(
 }
 
 export function visibleSessionMatches(
-  host: SessionScopeHostWithKey,
+  host: SessionSelectionHost,
   sessionKey: string,
   agentId: string | undefined,
 ): boolean {
   return uiConversationMatches(host, host.sessionKey, sessionKey, agentId);
+}
+
+export function visibleStoredSessionMatches(
+  host: SessionSelectionHost,
+  sessionKey: string,
+  agentId: string | undefined,
+): boolean {
+  return storedUiConversationMatches(host, host.sessionKey, sessionKey, agentId);
+}
+
+// A legacy stored address may match several live routes; a captured UI hint
+// fences presentation only and never supplies a new wire destination.
+export function visibleDeliverySessionMatches(
+  host: SessionSelectionHost,
+  scope: SessionRefreshTarget,
+  routingSessionKey?: string,
+  requestingSessionKey?: string,
+): boolean {
+  const matches =
+    routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+  return (
+    matches(host, routingSessionKey ?? scope.sessionKey, scope.agentId) &&
+    (requestingSessionKey === undefined ||
+      visibleSessionMatches(host, requestingSessionKey, scope.agentId))
+  );
 }
 
 export function filterSessionRows(

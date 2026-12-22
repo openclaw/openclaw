@@ -24,7 +24,9 @@ import { findModelByNativeAlias, findModelInCatalog } from "../../agents/model-c
 import { assertParticipationRuntime } from "../../agents/participation-ceiling.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import {
@@ -275,6 +277,7 @@ export async function runCliFallbackCandidate(
           lifecycleGeneration: params.lifecycleGeneration,
           startedAt: cliLifecycleStartedAt,
           onAgentRunStart: params.notifyAgentRunStart,
+          onCliLaunch: turn.followupRun.run.internalEventExecution?.onCliLaunch,
           deferLifecycleStartUntilExecution: turn.followupRun.run.scheduledAutomation
             ? true
             : undefined,
@@ -413,9 +416,11 @@ export async function runCliFallbackCandidate(
               turn.followupRun.run.runtimePolicySessionKey ?? turn.runtimePolicySessionKey,
             agentId: turn.followupRun.run.agentId,
             jobId: turn.followupRun.run.scheduledAutomation?.job.id,
+            assertCurrent: turn.followupRun.run.scheduledAutomation?.assertCurrent,
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
+            beforePrompt: scheduledNoticePrompt(params.runId),
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:
@@ -427,7 +432,7 @@ export async function runCliFallbackCandidate(
                 fallbackActive: isFallbackAttempt(params),
                 inputProvenance: turn.followupRun.run.inputProvenance,
                 disableTools: turn.opts?.disableTools,
-                toolsAllow: turn.opts?.toolsAllow,
+                toolsAllow: readToolGrant(turn.opts),
               }),
             ),
             modelProvider: params.provider,

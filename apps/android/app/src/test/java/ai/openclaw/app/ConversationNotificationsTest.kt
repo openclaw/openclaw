@@ -448,12 +448,9 @@ class ConversationNotificationsTest {
     assertEquals(1, notification.actions.size)
     assertEquals("Reply", action.title.toString())
     assertEquals(1, action.remoteInputs.size)
-    assertTrue(
-      notification.extras
-        .getCharSequence(Notification.EXTRA_BIG_TEXT)
-        .toString()
-        .contains("Retry this reply"),
-    )
+    val notice = "Could not queue message for later delivery."
+    assertEquals(notice, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertEquals("$notice\n\nRetry this reply", notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
   }
 
   private fun postAssistantReply(

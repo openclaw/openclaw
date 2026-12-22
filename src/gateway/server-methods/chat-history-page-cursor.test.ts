@@ -194,6 +194,47 @@ it.each(["anchor", "tail", "offset"] as const)(
   },
 );
 
+it("distinguishes silent and delivered activity across history pages", async () => {
+  await withHistoryState(async () => {
+    const run = { __openclaw: { runId: "background" } };
+    const other = { __openclaw: { runId: "other" } };
+    const replied = { __openclaw: { runId: "reply" } };
+    const intervening = [
+      ...Array.from({ length: 99 }, () =>
+        makeMessage("Checking another feed.", { ...other, stopReason: "toolUse" }),
+      ),
+      makeMessage("NO_REPLY", { ...other, stopReason: "stop" }),
+    ];
+    const { read } = await seedHistory([
+      makeMessage("Checking the reader.", { ...run, stopReason: "toolUse" }),
+      makeMessage("New reply", { ...replied, provider: "openclaw", model: "delivery-mirror" }),
+      makeMessage("Opening the feed.", { ...replied, stopReason: "toolUse" }),
+      makeMessage("Checking another feed.", { ...replied, stopReason: "toolUse" }),
+      makeMessage("NO_REPLY", { ...replied, stopReason: "stop" }),
+      ...intervening,
+      makeMessage("NO_REPLY", { ...run, stopReason: "stop" }),
+      makeMessage("New post", { ...other, provider: "openclaw", model: "delivery-mirror" }),
+    ]);
+    for (const selector of [{ offset: intervening.length + 5 }, { messageId: "message-0" }]) {
+      const page = await read({ ...selector, limit: 2 });
+      expect(page.messages).toMatchObject([
+        { __openclaw: { id: "message-0", silentTurnActivity: true } },
+        { content: "New reply" },
+      ]);
+    }
+    for (const params of [
+      { offset: 2, limit: 2 },
+      { messageId: "message-5", limit: 1 },
+      { offset: intervening.length + 3, limit: 1 },
+      { messageId: "message-3", limit: 1 },
+    ]) {
+      const page = await read(params);
+      expect(page.messages).toHaveProperty("0.content", "Checking another feed.");
+      expect(page.messages).not.toHaveProperty("0.__openclaw.silentTurnActivity");
+    }
+  });
+});
+
 it.each([undefined, 0])("pages across a dense silent gap from offset %s", async (offset) => {
   await withHistoryState(async () => {
     const { read } = await seedHistory([

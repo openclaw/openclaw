@@ -15,6 +15,7 @@ import {
   toAcpRuntimeError,
 } from "../../acp/runtime/errors.js";
 import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
+import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
@@ -31,18 +32,23 @@ import {
   QuestionAnswerUnconfirmedError,
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
-import { projectRuntimeContextFragments } from "../../agents/internal-runtime-context.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
-import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
+import {
+  readChannelContextAdmissionEvidence,
+  readChannelContextGatewayContextResolver,
+} from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { logVerbose } from "../../globals.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureUuid } from "../../infra/secure-random.js";
-import { labelRuntimeContextText } from "../../llm/types.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
+import {
+  bindGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
@@ -51,6 +57,7 @@ import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-c
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type {
   ReplyDispatchRun,
   ReplyDispatchAssistantTranscript,
@@ -59,6 +66,7 @@ import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "./acp-elicitation-handler-lazy.js";
 import { createAcpReplyProjector } from "./acp-projector.js";
+import { isChatBoundToTargetSession } from "./acp-same-chat-authority.js";
 import { resolveAcpProjectionSettings } from "./acp-stream-settings.js";
 import {
   collectDescribedImageAttachmentIndexes,
@@ -76,7 +84,7 @@ import { finalizeAcpTurnOutput } from "./dispatch-acp-finalize.js";
 import { resolveAcpTurnText } from "./dispatch-acp-prompt.js";
 import { appendRecentHistoryImageContext } from "./history-media.js";
 import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
-import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
+import { formatTelegramReply } from "./inbound-meta.current-message.js";
 import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
@@ -403,7 +411,6 @@ export async function tryDispatchAcpReplyCore(
       agentId: acpAgentId,
       expectedSessionId: transcriptSessionId,
       promptText: transcriptPromptText,
-      ctx: params.ctx,
       finalText,
       terminalOutcome,
       meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,
@@ -412,6 +419,30 @@ export async function tryDispatchAcpReplyCore(
       prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
       assistantIdempotencyKey: existingRunId,
     });
+  };
+  const finishAbortedAttempt = async (): Promise<AcpDispatchAttemptResult> => {
+    queuedFinal = (await deliverDeferredTextFallback()) || queuedFinal;
+    if (turnDispatched) {
+      await persistTranscript(await delivery.resolveAccumulatedDeliveredTranscriptText());
+    }
+    queuedFinal =
+      delivery.hasPendingAnswerDelivery() ||
+      delivery.hasPendingFinalTtsMedia() ||
+      delivery.hasDeliveredFinalReply() ||
+      queuedFinal;
+    const counts = delivery.applyRoutedCounts(params.dispatcher.getQueuedCounts());
+    params.recordProcessed("completed", { reason: "acp_aborted" });
+    params.markIdle("message_aborted");
+    emitAuditTerminal();
+    return { queuedFinal, counts };
+  };
+  const isTurnAdoptionCurrent = (): boolean => {
+    try {
+      params.turnAdoption?.assertCurrent();
+      return true;
+    } catch {
+      return false;
+    }
   };
   let admittedRunContext: AdmittedRunContext | undefined;
   let nativeActionEvidenceRecorded = false;
@@ -570,6 +601,20 @@ export async function tryDispatchAcpReplyCore(
       boundary: "auto-reply.acp",
       evidence: readChannelContextAdmissionEvidence(params.ctx),
       gatewayLocalUserIngress: getGatewayLocalUserIngress(params.ctx),
+      operatorAuthority:
+        !resolveCommandTurnTargetSessionKey(params.ctx) &&
+        isChatBoundToTargetSession(
+          params.ctx,
+          (bound) => bound === sessionKey || bound === canonicalSessionKey,
+        )
+          ? params.chatOperatorAuthority
+          : undefined,
+      onAdmitted: (context) =>
+        bindGatewayContextResolver(
+          context,
+          readChannelContextGatewayContextResolver(params.ctx) ??
+            getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+        ),
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
@@ -603,6 +648,31 @@ export async function tryDispatchAcpReplyCore(
       },
       isActive: isTurnActive,
     });
+    const toolLoopback = createAcpTurnToolLoopback({
+      admittedRunContext: turnAdmission,
+      runId: requestId,
+      config: params.cfg,
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      sessionId: transcriptSessionId,
+      sessionEntry: acpResolution.kind === "ready" ? acpResolution.entry : undefined,
+      storePath: participantTarget.storePath,
+      workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
+      toolsAllow: params.toolsAllow,
+      inputProvenance: params.ctx.InputProvenance,
+      userTurnTranscriptRecorder: inputRecorder,
+      requester: {
+        channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
+        accountId: effectiveDispatchAccountId,
+        to: params.ctx.OriginatingTo ?? params.ctx.To,
+        threadId: params.ctx.MessageThreadId,
+        senderId: params.ctx.SenderId,
+        senderName: params.ctx.SenderName,
+        senderUsername: params.ctx.SenderUsername,
+        senderE164: params.ctx.SenderE164,
+      },
+      isActive: isTurnActive,
+    });
     await persistInput?.();
     emitAuditStart();
     try {
@@ -611,7 +681,6 @@ export async function tryDispatchAcpReplyCore(
       logVerbose(`dispatch-acp: start reply lifecycle failed: ${formatErrorMessage(error)}`);
     }
     await assertPreparedConversationBindingRouteCurrent(params.ctx);
-    const replyContext = formatTelegramCurrentMessageContext(params.ctx);
     const turnInput: Parameters<typeof acpManager.runTurn>[0] = {
       admittedRunContext,
       cfg: params.cfg,
@@ -622,16 +691,8 @@ export async function tryDispatchAcpReplyCore(
         sessionEffects: params.ctx.InboundEventKind === "room_event" ? "internal" : "visible",
       }).actorType,
       text: resolveAcpTurnText({
-        promptText: replyContext
-          ? [
-              labelRuntimeContextText(
-                projectRuntimeContextFragments([{ kind: "conversation-data", text: replyContext }]),
-              ),
-              turnPromptText,
-            ]
-              .filter(Boolean)
-              .join("\n\n")
-          : turnPromptText,
+        quotedExcerpt: formatTelegramReply(params.ctx, "excerpt-only"),
+        promptText: turnPromptText,
         sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
       }),
       attachments: attachments.length > 0 ? attachments : undefined,
@@ -650,6 +711,7 @@ export async function tryDispatchAcpReplyCore(
       },
       onElicitation,
       approvals,
+      toolLoopback,
       onLifecycle: recordUnsupportedNativeActionEvidence,
       onEvent: async (event) => {
         auditRuntime.emitAcpRuntimeEvent({
@@ -693,18 +755,7 @@ export async function tryDispatchAcpReplyCore(
         })) || queuedFinal;
     }
     if (auditResultStatus === "cancelled" || params.abortSignal?.aborted) {
-      queuedFinal = (await deliverDeferredTextFallback()) || queuedFinal;
-      await persistTranscript(await delivery.resolveAccumulatedDeliveredTranscriptText());
-      queuedFinal =
-        delivery.hasPendingAnswerDelivery() ||
-        delivery.hasPendingFinalTtsMedia() ||
-        delivery.hasDeliveredFinalReply() ||
-        queuedFinal;
-      const counts = delivery.applyRoutedCounts(params.dispatcher.getQueuedCounts());
-      params.recordProcessed("completed", { reason: "acp_aborted" });
-      params.markIdle("message_aborted");
-      emitAuditTerminal();
-      return { queuedFinal, counts };
+      return await finishAbortedAttempt();
     }
 
     await persistTranscript(delivery.getAccumulatedTranscriptText());
@@ -713,6 +764,9 @@ export async function tryDispatchAcpReplyCore(
     emitAuditTerminal();
     return result;
   } catch (err) {
+    if (params.abortSignal?.aborted && !isTurnAdoptionCurrent()) {
+      return await finishAbortedAttempt();
+    }
     params.turnAdoption?.assertCurrent();
     const acpError = toAcpRuntimeError({
       error: err,

@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Real WebSocket framing shared by runtime fixtures; domain responses remain with each test. */
 internal class GatewayWireTestServer(
   private val onConnection: (Int) -> Unit = {},
+  private val httpResponse: (RecordedRequest) -> MockResponse = { MockResponse().setResponseCode(404) },
   private val prepareResponse: (GatewayWireRequest) -> suspend () -> Unit,
 ) {
   private val json = Json { ignoreUnknownKeys = true }
@@ -47,7 +48,7 @@ internal class GatewayWireTestServer(
     server.dispatcher =
       object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
-          if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) return MockResponse().setResponseCode(404)
+          if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) return httpResponse(request)
           val number = sequence.incrementAndGet()
           onConnection(number)
           return MockResponse().withWebSocketUpgrade(listener(number))

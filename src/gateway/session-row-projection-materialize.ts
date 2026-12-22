@@ -527,7 +527,8 @@ export function createSessionRowLookup(owner: {
           sessionKey: row.key,
           agentId: row.agentId,
           title,
-          derivedTitle: deriveSessionTitle(entry, undefined, title),
+          derivedTitle:
+            deriveSessionTitle(entry, undefined, title) ?? row.fallbackTitle ?? undefined,
           kind: resolveGatewaySessionKind(row.key, entry),
           channel:
             projectSessionDeliveryFields(entry.delivery).channel ?? parseGroupKey(row.key)?.channel,

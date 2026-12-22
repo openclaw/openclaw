@@ -12,6 +12,7 @@ import {
   matchesSessionTranscriptAddress,
   sameSessionTranscriptStorePath,
 } from "../config/sessions/transcript-store-identity.js";
+import { requestActiveCronJobCancellation } from "../cron/active-jobs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   matchesOperatorStartedWork,
@@ -53,14 +54,44 @@ type AccessLossStopReason = "access-removed" | "access-reduced";
 
 type StoppedConversation = { chat: ChatRef; pin: TranscriptPin & { sessionId: string } };
 
-export async function stopWorkStartedBy(
+type ScheduledWorkSelector = {
+  stateIdentityKey: string;
+  storeKey: string;
+  scheduledJobs: readonly { id: string }[];
+  reason: string;
+};
+
+type OperatorStopParams = OperatorStartedWorkSelector & {
+  session?: ChatRef & { sessionId: string };
+  stopReason: AccessLossStopReason;
+  lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
+  lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
+};
+
+export function stopWorkStartedBy(selector: ScheduledWorkSelector): { stopRequested: number };
+export function stopWorkStartedBy(
   context: GatewayRequestContext,
-  params: OperatorStartedWorkSelector & {
-    session?: ChatRef & { sessionId: string };
-    stopReason: AccessLossStopReason;
-    lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
-    lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
-  },
+  params: OperatorStopParams,
+): Promise<GatewayAccessGrantTerminationResult>;
+export function stopWorkStartedBy(
+  ...args: [ScheduledWorkSelector] | [GatewayRequestContext, OperatorStopParams]
+) {
+  if (args.length === 1) {
+    const [selector] = args;
+    let stopRequested = 0;
+    for (const { id } of selector.scheduledJobs) {
+      if (requestActiveCronJobCancellation(id, selector.reason, selector)) {
+        stopRequested++;
+      }
+    }
+    return { stopRequested };
+  }
+  return stopOperatorWork(...args);
+}
+
+async function stopOperatorWork(
+  context: GatewayRequestContext,
+  params: OperatorStopParams,
 ): Promise<GatewayAccessGrantTerminationResult> {
   const { session: selectedSession } = params;
   const startedBy = (

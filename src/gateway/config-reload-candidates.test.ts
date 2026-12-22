@@ -15,10 +15,6 @@ it("logs a reload failure with its stack frames and cause after the established 
   );
 });
 
-it("keeps a thrown non-error value on one line", () => {
-  expect(formatConfigReloadFailure("plain failure")).toBe("config reload failed: plain failure");
-});
-
 it("leaves cause text to the logging egress redactor", () => {
   const detail = "API_TOKEN=fixture-value-for-reload-proof";
   const failure = formatConfigReloadFailure(

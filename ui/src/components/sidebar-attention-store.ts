@@ -1,14 +1,16 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/types.ts";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { createMentionsCapability, type MentionsCapability } from "../app/mentions.ts";
-import { hasOperatorReadAccess } from "../app/operator-access.ts";
+import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
 import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
 import { t } from "../i18n/index.ts";
+import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import type { listChatOutboxAttention } from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
@@ -18,7 +20,11 @@ import { readCompactCronInventory } from "../lib/cron/inventory.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
-import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
+import {
+  loadModelAuthStatus,
+  needsAccountReconnect,
+  nextModelAuthStatusRefreshAt,
+} from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import {
   automationResultSignature,
@@ -39,22 +45,26 @@ import {
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
 import type { SidebarHealthAttention } from "./sidebar-attention-health.ts";
-import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
+import type { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import {
   resolveSidebarHistoricalUpdateAttention,
   resolveSidebarUpdateAttention,
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
 
+registerSidebarAttentionEnglish();
+
 type SidebarAttentionOwner = {
   connectionRevision: number;
   dismissalKey: string | null;
 };
 
+type CronJobReview = NonNullable<CronJob["state"]["review"]>;
+
 type SidebarCronJob = Pick<CronCompactJob, "id" | "name" | "enabled"> & {
   state: Pick<
     CronJob["state"],
-    "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult" | "scriptOffer"
+    "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult" | "review"
   >;
 };
 
@@ -69,9 +79,9 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
   ) {
     return false;
   }
-  const { lastRunStatus, lastStatus, autoDisabled, lastMeaningfulResult, scriptOffer } = job.state;
+  const { lastRunStatus, lastStatus, autoDisabled, lastMeaningfulResult, review } = job.state;
   return (
-    (scriptOffer === undefined || isRecord(scriptOffer)) &&
+    (review === undefined || isRecord(review)) &&
     [lastRunStatus, lastStatus].every(
       (value) => value === undefined || value === "ok" || value === "error" || value === "skipped",
     ) &&
@@ -100,7 +110,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
-  readonly #scriptOffers = new Map<string, { name: string; tokensPerRun?: number }>();
+  readonly #automationOffers = new Map<string, { name: string; review: CronJobReview }>();
+  #buildAccountEntries?: typeof buildSidebarAttentionEntries;
   #modelAuthStatus: ModelAuthStatusResult | null = null;
   #modelAuthAgentId: string | null = null;
   #modelAuthRefreshAt?: number;
@@ -221,7 +232,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #clearCronJobs(): void {
     this.#healthyCronJobIds.clear();
     this.#failedCronJobIds.clear();
-    this.#scriptOffers.clear();
+    this.#automationOffers.clear();
   }
 
   #clearHealth(): void {
@@ -303,40 +314,56 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const overlay = this.sources.overlays.snapshot;
     const update = resolveSidebarUpdateAttention(this.sources);
     const historicalUpdate = resolveSidebarHistoricalUpdateAttention(this.sources);
-    const attention = buildSidebarAttentionEntries({
-      modelAuthStatus: this.#modelAuthStatus,
-      modelAuthAgentId: this.#modelAuthAgentId,
-      now,
-    });
-    const scriptOffers = [...this.#scriptOffers].map(([id, offer]): SidebarAttentionItem => ({
-      type: "attention",
-      category: "system",
-      kind: "automationScriptOffer",
-      dismissal: { kind: "automationScriptOffer", signature: id },
-      requiresAction: true,
-      severity: "warning",
-      icon: "zap",
-      label: offer.name,
-      detail: offer.tokensPerRun
-        ? t("attention.scriptOfferSavings", {
-            count: formatCompactTokenCount(offer.tokensPerRun),
-          })
-        : t("attention.scriptOffer"),
-      action: { kind: "navigate", routeId: "cron", search: `?job=${encodeURIComponent(id)}` },
-      signature: id,
-    }));
+    const attention =
+      this.#buildAccountEntries?.({
+        modelAuthStatus: this.#modelAuthStatus,
+        canManageProviders: hasOperatorAdminAccess(gateway.hello?.auth ?? null),
+        modelAuthAgentId: this.#modelAuthAgentId,
+        now,
+      }) ?? [];
+    const automationOffers = [...this.#automationOffers].flatMap(
+      ([id, { name, review }]): SidebarAttentionItem[] => {
+        const offer = review.offer;
+        if (!offer) {
+          return [];
+        }
+        const signature = `${id}:${review.reviewedAtMs}`;
+        return [
+          {
+            type: "attention",
+            category: "system",
+            kind: "automationOffer",
+            dismissal: { kind: "automationOffer", signature },
+            requiresAction: true,
+            severity: "warning",
+            icon: "zap",
+            label: name,
+            detail:
+              offer.kind === "prompt"
+                ? t("attention.promptOffer")
+                : offer.tokensPerRun
+                  ? t("attention.scriptOfferSavings", {
+                      count: formatCompactTokenCount(offer.tokensPerRun),
+                    })
+                  : t("attention.scriptOffer"),
+            action: { kind: "navigate", routeId: "cron", search: `?job=${encodeURIComponent(id)}` },
+            signature,
+          },
+        ];
+      },
+    );
+    const { items: mentions, dismissing } = this.mentions.snapshot;
+    const pending = mentions.length && dismissing.length ? new Set(dismissing) : null;
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
       attention: [
         ...attention,
-        ...scriptOffers,
+        ...automationOffers,
         ...(historicalUpdate ? [historicalUpdate] : []),
         ...(this.#healthAttention?.items(now) ?? []),
       ],
       outbox,
-      mentions: this.mentions.snapshot.items.filter(
-        (item) => !this.mentions.snapshot.dismissing.includes(item.id),
-      ),
+      mentions: pending ? mentions.filter((item) => !pending.has(item.id)) : mentions,
       update,
     });
   }
@@ -348,7 +375,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.#dismissed = reconcileSidebarAttentionDismissals({
       active: this.#buildEntries().flatMap(retainedDismissals),
       key: this.#dismissalKey,
-      scope: { modelAuthAgentId },
+      scope: { modelAuthAgentId, modelAuthStatus: this.#modelAuthStatus },
     });
   }
 
@@ -360,7 +387,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       document.visibilityState === "hidden" ||
       !isRecord(payload) ||
       typeof payload.action !== "string" ||
-      !["removed", "started", "finished", "scheduled"].includes(payload.action) ||
+      !["removed", "started", "finished", "scheduled", "updated"].includes(payload.action) ||
       !isSidebarCronJob(payload.job) ||
       payload.jobId !== payload.job.id
     ) {
@@ -370,9 +397,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (!this.#failedCronJobIds.delete(job.id) && !this.#healthyCronJobIds.delete(job.id)) {
       return;
     }
-    this.#scriptOffers.delete(job.id);
-    if (job.state.scriptOffer && payload.action !== "removed") {
-      this.#scriptOffers.set(job.id, { name: job.name, ...job.state.scriptOffer });
+    this.#automationOffers.delete(job.id);
+    if (job.state.review?.offer && payload.action !== "removed") {
+      this.#automationOffers.set(job.id, { name: job.name, review: job.state.review });
     }
     if (payload.action !== "removed") {
       (resolveCronJobAttention(job) ? this.#failedCronJobIds : this.#healthyCronJobIds).add(job.id);
@@ -433,14 +460,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               if (inventory && !this.#cronRefreshNeeded) {
                 this.#clearCronJobs();
                 for (const job of inventory.jobs) {
-                  const {
-                    id,
-                    scriptOffer,
-                    enabled,
-                    lastRunStatus,
-                    autoDisabled,
-                    lastMeaningfulResult,
-                  } = job;
+                  const { id, review, enabled, lastRunStatus, autoDisabled, lastMeaningfulResult } =
+                    job;
                   const failed = resolveCronJobAttention({
                     enabled,
                     state: {
@@ -450,8 +471,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                     },
                   });
                   (failed ? this.#failedCronJobIds : this.#healthyCronJobIds).add(id);
-                  if (scriptOffer) {
-                    this.#scriptOffers.set(id, { name: job.name, ...scriptOffer });
+                  if (review?.offer) {
+                    this.#automationOffers.set(id, { name: job.name, review });
                   }
                 }
               }
@@ -487,10 +508,35 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         this.#modelAuthRefresh = refresh;
         void (async () => {
           try {
+            const reply = pendingReconnectReply(client);
+            if (reply && !(await reply)) {
+              return;
+            }
             while (refresh.requested && currentAuth()) {
               refresh.requested = false;
               const status = await loadModelAuthStatus(client, { agentId }).catch(() => null);
               if (currentAuth() && status && !status.unavailable) {
+                if (
+                  !this.#buildAccountEntries &&
+                  (status.personalAccounts?.some((account) => account.reconnect) ||
+                    status.providers.some(
+                      (provider) =>
+                        provider.status === "missing" ||
+                        provider.status === "expired" ||
+                        provider.profiles.some(needsAccountReconnect),
+                    ))
+                ) {
+                  try {
+                    const { buildSidebarAttentionEntries } =
+                      await import("./sidebar-attention-items.ts");
+                    this.#buildAccountEntries = buildSidebarAttentionEntries;
+                  } catch {
+                    continue;
+                  }
+                  if (!currentAuth()) {
+                    return;
+                  }
+                }
                 this.#modelAuthStatus = status;
                 this.#modelAuthAgentId = agentId;
                 this.#modelAuthRefreshAt = nextModelAuthStatusRefreshAt(status);

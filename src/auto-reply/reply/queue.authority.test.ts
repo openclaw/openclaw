@@ -255,9 +255,10 @@ describe("followup queue authority", () => {
         conversationPolicy: params.conversationToolPolicy,
       });
       expect(queued.run.senderId).toBe("sender-1");
+      // Reply admission grants the queued run's root.
+      expect(queued.run.sessionRoot).toBe("/tmp/requester-task");
       expect(params).toMatchObject({
         senderIsOwner: false,
-        sessionRoot: "/tmp/requester-task",
         workspaceDir: "/tmp/requester-task",
       });
       expect([

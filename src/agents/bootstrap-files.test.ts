@@ -29,7 +29,11 @@ import {
   resolveBootstrapFilesForRun,
   resolveContextInjectionMode,
 } from "./bootstrap-files.js";
-import { buildBootstrapContextFiles } from "./embedded-agent-helpers/bootstrap.js";
+import {
+  buildBootstrapContextFiles,
+  prepareBootstrapProfileBudget,
+} from "./embedded-agent-helpers/bootstrap.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { createRemoteShellSandboxFsBridge } from "./sandbox/remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
@@ -38,18 +42,10 @@ import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 import { resetLegacyWorkspaceStateCheckForTest } from "./workspace-legacy-state.test-support.js";
 import { mergeWorkspaceSetupState } from "./workspace-state-store.js";
 import {
-  DEFAULT_MEMORY_FILENAME,
   DEFAULT_USER_FILENAME,
   loadExtraBootstrapFilesWithDiagnostics,
   type WorkspaceBootstrapFile,
 } from "./workspace.js";
-
-const memoryRuntimeMocks = vi.hoisted(() => ({ classifyWorkspacePaths: vi.fn() }));
-
-vi.mock("../plugins/memory-runtime.js", () => ({
-  classifyActiveMemoryWorkspacePaths: (...args: unknown[]) =>
-    memoryRuntimeMocks.classifyWorkspacePaths(...args),
-}));
 
 let testState: OpenClawTestState | undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -169,87 +165,12 @@ describe("resolveBootstrapFilesForRun", () => {
   beforeEach(async () => {
     clearInternalHooks();
     resetLegacyWorkspaceStateCheckForTest();
-    memoryRuntimeMocks.classifyWorkspacePaths
-      .mockReset()
-      .mockResolvedValue({ status: "unavailable" });
     testState = await createOpenClawTestState({
       layout: "state-only",
       prefix: "openclaw-bootstrap-state-",
     });
   });
 
-  it.each([
-    ["untrusted", "owner", false, true],
-    ["agent", undefined, true, false],
-    ["unsupported", undefined, false, false],
-  ] as const)("filters root provenance %s/%s", async (memoryOrigin, userOrigin, memory, user) => {
-    const workspaceDir = await workspace({
-      "MEMORY.md": "tainted memory",
-      "USER.md": "trusted user",
-    });
-    if (memoryOrigin === "untrusted") {
-      registerNamedBootstrapFileHook(DEFAULT_MEMORY_FILENAME);
-    }
-    memoryRuntimeMocks.classifyWorkspacePaths.mockResolvedValue(
-      memoryOrigin === "unsupported"
-        ? { status: "unsupported" }
-        : {
-            status: "classified",
-            classifications: [
-              { relativePath: DEFAULT_MEMORY_FILENAME, originClass: memoryOrigin },
-              ...(userOrigin
-                ? [{ relativePath: DEFAULT_USER_FILENAME, originClass: userOrigin }]
-                : []),
-            ],
-          },
-    );
-    const warnings: string[] = [];
-    const files = await resolveBootstrapFilesForRun({
-      workspaceDir,
-      config: {},
-      agentId: "main",
-      warn: (message) => warnings.push(message),
-    });
-    const names = new Set(files.map((file) => file.name));
-    expect(names.has(DEFAULT_MEMORY_FILENAME)).toBe(memory);
-    expect(names.has(DEFAULT_USER_FILENAME)).toBe(user);
-    if (memoryOrigin === "unsupported") {
-      expect(warnings).toContain(
-        "excluding automatic memory context: selected memory runtime does not support provenance classification",
-      );
-    }
-  });
-
-  it("reports a provenance exclusion once per file across runs", async () => {
-    const workspaceDir = await workspace({
-      "MEMORY.md": "quarantined memory",
-      "USER.md": "trusted user",
-    });
-    memoryRuntimeMocks.classifyWorkspacePaths.mockResolvedValue({
-      status: "classified",
-      classifications: [
-        { relativePath: DEFAULT_MEMORY_FILENAME, originClass: "untrusted" },
-        { relativePath: DEFAULT_USER_FILENAME, originClass: "agent" },
-      ],
-    });
-    const warnings: string[] = [];
-    for (const sessionLabel of ["agent:main:first", "agent:main:second"]) {
-      const files = await resolveBootstrapFilesForRun({
-        workspaceDir,
-        config: {},
-        agentId: "main",
-        warn: makeBootstrapWarn({
-          sessionLabel,
-          workspaceDir,
-          warn: (message) => warnings.push(message),
-        }),
-      });
-      expect(files.map((file) => file.name)).not.toContain(DEFAULT_MEMORY_FILENAME);
-    }
-    expect(warnings).toEqual([
-      "excluding MEMORY.md from automatic memory context: memory provenance is untrusted; run `openclaw doctor` for the last recorded write (sessionKey=agent:main:first)",
-    ]);
-  });
   afterEach(async () => {
     clearInternalHooks();
     closeOpenClawStateDatabaseForTest();
@@ -299,6 +220,36 @@ describe("resolveBootstrapFilesForRun", () => {
     const context = await resolveBootstrapContextForRun({ workspaceDir });
     const agentsContextFiles = context.contextFiles.filter((file) => file.path === agentsPath);
     expect(agentsContextFiles.map((file) => file.content)).toEqual(["workspace rules"]);
+  });
+
+  it("budgets execution instructions once when an extra-files hook included them", async () => {
+    const workspaceDir = await fs.realpath(
+      await workspace({
+        "AGENTS.md": "root instructions",
+        "packages/core/AGENTS.md": "project instructions",
+      }),
+    );
+    const executionWorkspaceDir = path.join(workspaceDir, "packages/core");
+    const project = path.join(executionWorkspaceDir, "AGENTS.md");
+    registerLoadedBootstrapFilesHook(["packages/*/AGENTS.md"]);
+
+    const { bootstrapFiles, contextFiles } = await resolveBootstrapContextForRun({
+      workspaceDir,
+      executionWorkspaceDir,
+    });
+
+    expect(bootstrapFiles.filter((file) => file.path === project)).toMatchObject([
+      { origin: { kind: "execution-project", rootPath: executionWorkspaceDir } },
+    ]);
+    expect(
+      contextFiles.filter((file) => file.path === project).map((file) => file.content),
+    ).toEqual(["project instructions"]);
+    expect(contextFiles).toContainEqual(
+      expect.objectContaining({
+        path: path.join(workspaceDir, "AGENTS.md"),
+        content: "root instructions",
+      }),
+    );
   });
 
   it("refreshes USER.md on every turn for long-lived sessions", async () => {
@@ -419,6 +370,43 @@ describe("resolveBootstrapFilesForRun", () => {
 describe("resolveBootstrapContextForRun", () => {
   beforeEach(() => clearInternalHooks());
   afterEach(() => clearInternalHooks());
+
+  it.each(["full", "lightweight"] as const)(
+    "counts a managed file once through a bootstrap hook in %s mode",
+    async (contextMode) => {
+      const workspaceDir = await workspace({
+        "SOUL.md": "s".repeat(5000),
+        "nested/SOUL.md": "n".repeat(3000),
+      });
+      await createDirectoryAlias(workspaceDir, workspaceDir, "alias");
+      registerLoadedBootstrapFilesHook(["alias/SOUL.md", "./SOUL.md", "nested/SOUL.md"]);
+      const { modelProfile } = prepareCandidateModelProfile({
+        provider: "local",
+        modelId: "fixture",
+        runtime: "openclaw",
+        selectedModel: { parameterCount: 3_000_000_000 },
+      });
+      const load = (explicit: boolean) =>
+        resolveBootstrapContextForRun({
+          workspaceDir,
+          contextMode,
+          runKind: "cron",
+          sessionKey: "agent:main:cron:daily:run:run-1",
+          profileBudget: prepareBootstrapProfileBudget(modelProfile.workspaceContext?.defaults),
+          config: explicit ? { agents: { defaults: { bootstrapMaxChars: 20_000 } } } : undefined,
+        });
+      const { contextFiles } = await load(false);
+      const managed = contextFiles.filter((file) => file.content.startsWith("ss"));
+      expect(managed).toHaveLength(1);
+      expect(managed[0]?.path).toBe(path.join(workspaceDir, "SOUL.md"));
+      expect(managed[0]?.content.length).toBeLessThanOrEqual(2000);
+      expect(contextFiles).toContainEqual(expect.objectContaining({ content: "n".repeat(3000) }));
+      const configured = await load(true);
+      expect(
+        configured.contextFiles.filter((file) => file.content === "s".repeat(5000)),
+      ).toHaveLength(2);
+    },
+  );
 
   it("keeps bootstrap context empty in lightweight scheduled mode", async () => {
     const workspaceDir = await workspace({ "SOUL.md": "persona" });

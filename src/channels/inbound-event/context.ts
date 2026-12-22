@@ -51,7 +51,7 @@ type ChannelInboundSupplementalFacts = Omit<SupplementalContextFacts, "quote"> &
 };
 /**
  * @deprecated Prefer passing `resolveSupplementalMedia: true` directly to
- * `buildChannelInboundEventContext` without naming this compatibility type.
+ * `runtime.channel.inbound.buildContext` without naming this compatibility type.
  */
 export type ChannelInboundSupplementalResolutionOptions = {
   resolveSupplementalMedia: true;
@@ -134,7 +134,7 @@ type FinalizeInboundContextFn = (
 
 /**
  * @deprecated Used by deprecated `finalizeChannelInboundContext`; new channel
- * code should pass facts to `buildChannelInboundEventContext`.
+ * code should pass facts to `runtime.channel.inbound.buildContext`.
  */
 export type FinalizeChannelInboundContextParams<T extends Record<string, unknown>> = {
   context: T;
@@ -226,7 +226,7 @@ export function filterChannelInboundQuoteContext(
 
 /**
  * @deprecated Public compatibility for callers that already prepared legacy
- * prompt fields. New channel code should use `buildChannelInboundEventContext`.
+ * prompt fields. New channel code should use `runtime.channel.inbound.buildContext`.
  */
 export function finalizeChannelInboundContext<T extends Record<string, unknown>>(
   params: FinalizeChannelInboundContextAsyncParams<T>,
@@ -460,6 +460,7 @@ function buildChannelInboundEventContextValue(
     GroupSpace: params.conversation.spaceId,
     SenderName: params.sender.name ?? params.sender.displayLabel,
     SenderId: params.sender.id,
+    SenderAliases: params.sender.aliases,
     SenderUsername: params.sender.username,
     SenderTag: params.sender.tag,
     SenderIsBot: params.sender.isBot,

@@ -379,11 +379,18 @@ export async function captureCronCreatorSession(
     readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
   const directControlUi =
     directGatewayRequester && caller.client?.internal?.authenticatedControlUi === true;
+  const admittedToolCaller = Boolean(
+    !callerScope &&
+    !caller.client?.internal?.agentRuntimeIdentity &&
+    inheritedAuthority &&
+    caller.client?.internal?.agentToolCaller,
+  );
   const independent =
     !caller.retainExecutionSource &&
     Boolean(
       directGatewayRequester ||
       caller.captureIndependentOperatorSource ||
+      (admittedToolCaller && job.payload.kind === "agentTurn") ||
       inheritedAuthority?.openclawIdPrincipal ||
       caller.client?.internal?.openclawIdPrincipal ||
       job.operatorSource?.source.kind === "gateway" ||
@@ -441,14 +448,13 @@ export async function captureCronCreatorSession(
         { sessionTarget: job.sessionTarget, sourceConversation },
         loaded.canonicalKey,
       );
-    const legacyParent = parentLinked && caller.client?.internal?.agentRuntimeIdentity;
     const operatorSource =
       !caller.retainExecutionSource &&
       operatorAuthority &&
       operatorScopeSatisfied("operator.cron", operatorAuthority.scopes) &&
       (independent ||
         operatorAuthority.participationCeiling ||
-        (legacyParent && job.payload.kind === "agentTurn"))
+        (parentLinked && job.payload.kind === "agentTurn"))
         ? captureScheduledOperatorSource({
             authority: operatorAuthority,
             entry: creatorSession,
@@ -501,7 +507,9 @@ export async function captureCronCreatorSession(
       );
     }
     return {
-      ...(operatorSource ? { operatorSource } : {}),
+      ...(operatorSource
+        ? { operatorSource, directGatewayCapture: directGatewayRequester && !inheritedAuthority }
+        : {}),
       ...(processSource
         ? {
             streamOperatorSource:

@@ -404,6 +404,25 @@ it("uses effective terminal availability instead of raw restart-pending config",
   expect(parseBootstrapPayload(bootstrap.end).terminalEnabled).toBe(true);
 });
 
+it("offers Control UI browser telemetry only when the OTel trace exporter opts in", async () => {
+  const tmp = await createControlUiRoot();
+  const readTelemetry = async (otel: NonNullable<OpenClawConfig["diagnostics"]>["otel"]) =>
+    parseBootstrapPayload(
+      (
+        await runControlUiRequest(tmp, CONTROL_UI_BOOTSTRAP_CONFIG_PATH, {
+          config: { diagnostics: { otel } },
+        })
+      ).end,
+    ).browserTelemetry;
+
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25 })).toBeUndefined();
+  expect(await readTelemetry({ enabled: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, traces: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25, controlUi: true })).toEqual({
+    sampleRate: 0.25,
+  });
+});
+
 it.each([
   ["gif", ANIMATED_GIF_BYTES, "image/gif"],
   ["png", APNG_BYTES, "image/png"],

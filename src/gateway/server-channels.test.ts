@@ -2404,6 +2404,35 @@ describe("server-channels auto restart", () => {
     expect(resolveAccountAsync).not.toHaveBeenCalled();
   });
 
+  it.each(["channel", "account"] as const)(
+    "honors %s disablement when an adapter resolves an unlisted account",
+    async (scope) => {
+      let enabled = false;
+      const startAccount = vi.fn(stayRunning);
+      const manager = setupChannel(
+        { listAccountIds: () => [], startAccount },
+        {
+          getRuntimeConfig: () => ({
+            channels: {
+              discord: scope === "channel" ? { enabled } : { accounts: { work: { enabled } } },
+            },
+          }),
+        },
+      );
+
+      await expect(manager.startChannel("discord", "work", { manual: true })).resolves.toEqual(
+        new Map([["work", { status: "skipped", reason: "disabled" }]]),
+      );
+      expect(startAccount).not.toHaveBeenCalled();
+
+      enabled = true;
+      await expect(manager.startChannel("discord", "work", { manual: true })).resolves.toEqual(
+        new Map([["work", { status: "handed-off" }]]),
+      );
+      expect(startAccount).toHaveBeenCalledOnce();
+    },
+  );
+
   it("keeps an explicitly admitted account visible when plugin enumeration omits it", async () => {
     const admitted = new Map<string, ChannelGatewayContext<TestAccount>>();
     const listAccountIds = vi.fn<() => string[]>(() => []);

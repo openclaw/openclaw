@@ -96,7 +96,7 @@ function expectTokens(value: SessionSystemPromptReport, expected: Array<number |
 }
 
 it("subtracts embedded prompt sections once, and leaves unmeasured and inconsistent sizes unknown", () => {
-  expectTokens(report, [37000, 4000, 3000, 2000, 4000]);
+  expectTokens(report, [36900, 4000, 3100, 2000, 4000]);
   expect(buildContextBudgetCategories(report, 1000)[0]?.tokens).toBeNull();
   const native = structuredClone(report);
   Object.assign(native.injectedWorkspaceFiles[0]!, {
@@ -105,7 +105,7 @@ it("subtracts embedded prompt sections once, and leaves unmeasured and inconsist
     injectedChars: null,
     truncated: null,
   });
-  expectTokens(native, [null, null, 3000, 2000, null]);
+  expectTokens(native, [null, null, 3100, 2000, null]);
 });
 
 it("keeps total usage when session replacement rejects a report from another incarnation", async () => {
@@ -263,8 +263,8 @@ it("groups duplicate filenames by producer origin and keeps deferred schemas out
     ["execution-project", 1000, "/project/AGENTS.md"],
   ]);
   expect(groups("tools")?.map((group) => [group.kind, group.name, group.tokens])).toEqual([
-    ["openclaw", undefined, 2000],
-    ["mcp", "Docs", 1000],
+    ["openclaw", undefined, 2100],
+    ["mcp", "Docs", 1100],
   ]);
   expect(categories.reduce((sum, category) => sum + (category.tokens ?? 0), 0)).toBe(50000);
   expect(buildDeferredContextGroups(grouped).map((group) => [group.kind, group.tokens])).toEqual([

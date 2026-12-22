@@ -1,5 +1,6 @@
 import { readChatWorkContext } from "../../../../src/chat/work-context.js";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
+import type { StoredAttachment } from "../../lib/chat/attachment-storage.ts";
 import type { ChatAttachment, DurableComposerDraftAttachment } from "../../lib/chat/chat-types.ts";
 import type {
   DurableComposerDraft,
@@ -7,7 +8,7 @@ import type {
   writeDurableComposerDraft,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
-import { generateAttachmentId, getChatAttachmentBlob } from "./attachment-payload-store.ts";
+import { generateAttachmentId, getChatAttachmentStorageData } from "./attachment-payload-store.ts";
 
 export type DurableChatComposerSnapshot = Omit<
   DurableComposerDraft,
@@ -15,7 +16,7 @@ export type DurableChatComposerSnapshot = Omit<
 > &
   Parameters<typeof writeDurableComposerDraft>[2] & {
     scope: DurableComposerDraftScope;
-    storedAttachments: DurableComposerDraftAttachment[] | null;
+    storedAttachments: StoredAttachment[] | null;
   };
 
 type RestoreBaseline = {
@@ -57,10 +58,10 @@ export function reportDurableComposerStorageError(
 
 export function captureDurableChatAttachments(
   attachments: readonly ChatAttachment[],
-): DurableComposerDraftAttachment[] | null {
-  const stored: DurableComposerDraftAttachment[] = [];
+): StoredAttachment[] | null {
+  const stored: StoredAttachment[] = [];
   for (const attachment of attachments) {
-    const blob = getChatAttachmentBlob(attachment);
+    const blob = getChatAttachmentStorageData(attachment);
     if (!blob) {
       return null;
     }

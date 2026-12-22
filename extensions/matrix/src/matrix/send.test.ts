@@ -242,13 +242,15 @@ describe("Matrix formatted chunk boundaries", () => {
     const markdown = `||<u><ins>nested</ins> ${"nested ".repeat(8).trim()}</u>||`;
     const chunks = chunksFor(markdown, 24);
 
-    expect(chunks.every((chunk) => chunk.length <= 24)).toBe(true);
-    expect(
-      chunks.every((chunk) => {
-        const html = markdownToMatrixHtml(chunk);
-        return html.includes("<span data-mx-spoiler>") && html.includes("<u>");
-      }),
-    ).toBe(true);
+    expect(chunks.length).toBeGreaterThan(1);
+    const text = chunks.map((chunk) => {
+      expect(chunk.length).toBeLessThanOrEqual(24);
+      const html = markdownToMatrixHtml(chunk);
+      const match = html.match(/^<p><span data-mx-spoiler><u>([^<]+)<\/u><\/span><\/p>$/u);
+      expect(match).not.toBeNull();
+      return match?.[1];
+    });
+    expect(text.join("")).toBe("nested ".repeat(9).trim());
   });
 
   it("preserves indentation after a native table segment", () => {

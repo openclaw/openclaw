@@ -297,6 +297,122 @@ describe("session branch diff stats", () => {
     expect(childStarts.join("\n")).not.toContain('"child_class":"transport/');
   });
 
+  it("skips promisor raw-diff preflight on standard repos and shortstat on clean promisor trees", async () => {
+    await initializeFeatureWork({ trackFeature: true });
+    await writeFile("untracked.txt", "u1\nu2\n");
+    const origRun = worktreeGit.runGitBytes;
+    const reads = vi.spyOn(worktreeGit, "runGitBytes");
+    const standard = await runGitReadOperation(
+      {
+        type: "pull-request.branch-facts",
+        input: {
+          root,
+          branch: "feature",
+          defaultBranch: "main",
+          mergedHeads: [],
+          refreshIndex: false,
+        },
+      },
+      { refresh: true },
+    );
+    expect(standard?.stats).toEqual({ additions: 3, deletions: 0, changedFiles: 2 });
+    expect(reads.mock.calls.some(([, args]) => args.includes("--raw"))).toBe(false);
+    expect(reads.mock.calls.some(([, args]) => args[0] === "cat-file")).toBe(false);
+    expect(reads.mock.calls.filter(([, args]) => args.includes("--shortstat"))).toHaveLength(1);
+
+    // On a promisor repo whose tracked tree matches the comparison base, raw-diff
+    // proves zero tracked changes so shortstat is skipped while untracked stats remain.
+    const mergedHead = await resolveRevision("HEAD");
+    await git("config", "remote.origin.promisor", "true");
+    reads.mockClear();
+    const cleanPromisor = await runGitReadOperation(
+      {
+        type: "pull-request.branch-facts",
+        input: {
+          root,
+          branch: "feature",
+          defaultBranch: "main",
+          mergedHeads: [{ sha: mergedHead, baseRef: "main" }],
+          refreshIndex: false,
+        },
+      },
+      { refresh: true },
+    );
+    expect(cleanPromisor?.stats).toEqual({ additions: 2, deletions: 0, changedFiles: 1 });
+    expect(reads.mock.calls.filter(([, args]) => args.includes("--raw"))).toHaveLength(1);
+    expect(reads.mock.calls.some(([, args]) => args.includes("--shortstat"))).toBe(false);
+
+    // Primary-checkout config.worktree promisor must still trigger the raw-diff + cat-file
+    // availability preflight and return null stats if a comparison blob is missing.
+    await git("config", "--unset", "remote.origin.promisor");
+    await git("config", "core.repositoryFormatVersion", "1");
+    await git("config", "extensions.worktreeConfig", "true");
+    await git("config", "--worktree", "remote.origin.promisor", "true");
+    reads.mockClear();
+    reads.mockImplementation(async (cwd, args, options) => {
+      if (args[0] === "cat-file") {
+        return {
+          stdout: Buffer.from("0000000000000000000000000000000000000000 missing\n"),
+          stderr: Buffer.alloc(0),
+          code: 0,
+          signal: null,
+          killed: false,
+          termination: "exit",
+          timeoutMs: 120_000,
+          windowsEncoding: null,
+        };
+      }
+      return origRun(cwd, args, options);
+    });
+    const missingBlob = await runGitReadOperation(
+      {
+        type: "pull-request.branch-facts",
+        input: {
+          root,
+          branch: "feature",
+          defaultBranch: "main",
+          mergedHeads: [],
+          refreshIndex: false,
+        },
+      },
+      { refresh: true },
+    );
+    expect(missingBlob?.stats).toBeNull();
+    expect(reads.mock.calls.filter(([, args]) => args.includes("--raw"))).toHaveLength(1);
+    expect(reads.mock.calls.filter(([, args]) => args[0] === "cat-file")).toHaveLength(1);
+    expect(reads.mock.calls.some(([, args]) => args.includes("--shortstat"))).toBe(false);
+
+    if (process.platform !== "win32") {
+      // An inactive nonregular config.worktree (e.g. a FIFO) must not block the Git worker;
+      // fall back to the raw-diff preflight and still compute branch stats.
+      const worktreeConfigPath = path.join(root, ".git", "config.worktree");
+      await fs.rm(worktreeConfigPath, { force: true });
+      await git("config", "--unset", "extensions.worktreeConfig");
+      await execFileAsync("mkfifo", [worktreeConfigPath]);
+      reads.mockRestore();
+      const fifoReads = vi.spyOn(worktreeGit, "runGitBytes");
+      try {
+        const fifoResult = await runGitReadOperation(
+          {
+            type: "pull-request.branch-facts",
+            input: {
+              root,
+              branch: "feature",
+              defaultBranch: "main",
+              mergedHeads: [],
+              refreshIndex: false,
+            },
+          },
+          { refresh: true },
+        );
+        expect(fifoResult?.stats).toEqual({ additions: 3, deletions: 0, changedFiles: 2 });
+        expect(fifoReads.mock.calls.filter(([, args]) => args.includes("--raw"))).toHaveLength(1);
+      } finally {
+        await fs.rm(worktreeConfigPath, { force: true });
+      }
+    }
+  });
+
   it("suppresses the Create PR row when the merged PR falls outside the display cap", async () => {
     await initializeFeatureWork({ trackFeature: true });
     const mergedHead = await resolveRevision("HEAD");

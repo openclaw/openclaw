@@ -112,8 +112,6 @@ function seedInstallState() {
     ],
     diagnostics: [],
   };
-  // Package installation may already initialize current state. Unversioned
-  // fixtures retain the pre-v13 bootstrap path for frozen older candidates.
   writePluginInstallIndexForE2E(index, { storageMode: "existing-schema" });
 }
 

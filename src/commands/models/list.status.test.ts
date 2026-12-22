@@ -1,4 +1,6 @@
+import chalk from "chalk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as terminalTable from "../../../packages/terminal-core/src/table.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   createApiKeyCredential,
@@ -115,7 +117,10 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/config.js")>()),
   createConfigIO: mocks.createConfigIO,
 }));
-vi.mock("./list.probe.js", () => ({ runAuthProbes: mocks.runAuthProbes }));
+vi.mock("./list.probe.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./list.probe.js")>()),
+  runAuthProbes: mocks.runAuthProbes,
+}));
 vi.mock("./load-config.js", () => ({
   loadModelsConfig: async () => mocks.loadConfig(),
 }));
@@ -216,6 +221,37 @@ function expectText(text: string, ...parts: string[]) {
     expect(text).toContain(part);
   }
 }
+
+it.each([false, true])("keeps exact configured aliases (reverse=%s)", async (reverse) => {
+  const flat = "custom/model";
+  const nested = "custom/custom/model";
+  const ids = reverse ? ["custom/model", "model"] : ["model", "custom/model"];
+  const models = Object.fromEntries(
+    ids.map((id) => [`custom/${id}`, { alias: id === "model" ? "flat" : "nested" }]),
+  );
+  const cfg: OpenClawConfig = {
+    ...statusConfig(nested, [flat], false, {
+      models,
+      utilityModel: "nested",
+      modelPolicy: { allow: [flat, nested] },
+    }),
+    models: {
+      providers: {
+        custom: {
+          api: "openai-completions",
+          baseUrl: "https://custom.example/v1",
+          models: ids.map((id) => createModel(id)),
+        },
+      },
+    },
+  };
+  mocks.loadConfig.mockReturnValue(cfg);
+  const { payload } = await jsonStatus();
+  expect.soft(payload.resolvedDefault).toBe(nested);
+  expect.soft(payload.aliases).toEqual({ flat, nested });
+  expect.soft(payload.allowed).toEqual([nested, flat]);
+  expect.soft(payload.utilityModel.ref).toBe(nested);
+});
 
 it("keeps configured model controls out of text status while preserving JSON", async () => {
   const primary = "anthropic/claude-sonnet-4-6";
@@ -990,4 +1026,102 @@ describe("modelsStatusCommand auth overview", () => {
     expect(localRuntime.log).not.toHaveBeenCalled();
     expect(localRuntime.exit).toHaveBeenCalledWith(1);
   });
+});
+
+describe("models status output snapshots", () => {
+  it.each(["configured", "missing", "native", "probe"] as const)(
+    "preserves %s JSON, plain and terminal output",
+    async (scenario) =>
+      withEnvAsync({ TERM: "xterm" }, async () => {
+        const colorLevel = chalk.level;
+        chalk.level = 0;
+        try {
+          vi.spyOn(terminalTable, "getTerminalTableWidth").mockReturnValue(120);
+          vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+          configureStatus({
+            primary: "anthropic/status-primary",
+            fallbacks: ["anthropic/status-fallback"],
+            utilityModel: "",
+            profiles: {},
+          });
+          if (scenario === "configured") {
+            mocks.loadConfig.mockReturnValue(
+              statusConfig("status", ["anthropic/status-fallback"], false, {
+                models: { "anthropic/status-primary": { alias: "status" } },
+                imageModel: {
+                  primary: "google/status-image",
+                  fallbacks: ["google/status-image-fallback"],
+                },
+                utilityModel: {
+                  primary: "anthropic/status-utility",
+                  fallbacks: ["anthropic/status-secondary"],
+                },
+              }),
+            );
+            mocks.store.profiles = {
+              "anthropic:work": createApiKeyCredential("anthropic", "synthetic-status-key"),
+              "google:work": createApiKeyCredential("google", "synthetic-image-key"),
+            };
+          }
+          if (scenario === "native") {
+            configureStatus({
+              primary: "openai/gpt-5.5",
+              profiles: {
+                "openai:work": createOAuthRefreshCredential({ expires: Date.now() + 86_400_000 }),
+              },
+            });
+            mocks.resolveRuntimeSyntheticAuthProviderRefs.mockReturnValue(["codex"]);
+            mocks.resolveProviderSyntheticAuthWithPlugin.mockResolvedValue({
+              apiKey: "synthetic-native-status",
+              source: "native fixture",
+              mode: "token",
+              expiresAt: Date.now() + 86_400_000,
+            });
+          }
+          if (scenario === "probe") {
+            mocks.runAuthProbes.mockImplementation(async ({ options }) => ({
+              startedAt: 0,
+              finishedAt: 0,
+              durationMs: 0,
+              totalTargets: 1,
+              options,
+              results: [
+                {
+                  provider: "anthropic",
+                  model: "anthropic/status-primary",
+                  profileId: "anthropic:work",
+                  label: "work",
+                  source: "profile",
+                  mode: "api_key",
+                  status: "ok",
+                  latencyMs: 12,
+                },
+              ],
+            }));
+          }
+          const captured = [];
+          for (const mode of ["json", "plain", "text"] as const) {
+            const runtime = createTestRuntime();
+            await modelsStatusCommand(
+              {
+                check: true,
+                json: mode === "json",
+                plain: mode === "plain",
+                ...(scenario === "probe" && mode !== "plain" ? { probe: true } : {}),
+              },
+              runtime,
+            );
+            captured.push({
+              mode,
+              stdout: runtime.log.mock.calls,
+              stderr: runtime.error.mock.calls,
+              exit: runtime.exit.mock.calls,
+            });
+          }
+          expect(captured).toMatchSnapshot();
+        } finally {
+          chalk.level = colorLevel;
+        }
+      }),
+  );
 });

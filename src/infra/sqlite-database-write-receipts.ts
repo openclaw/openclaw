@@ -312,6 +312,10 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     let epoch = 0;
     let released = false;
     return {
+      retired: () =>
+        released ||
+        isRetired(record, generation) ||
+        revisions.some((revision) => Atomics.load(revision.state, 1) !== 0),
       read(): number | undefined {
         if (released || isRetired(record, generation)) {
           return undefined;

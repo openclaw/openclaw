@@ -26,7 +26,7 @@ import type {
 } from "../../../plugins/control-ui-actions.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
 import "../../../styles/chat/composer-context-strip.css";
-import { hasVisibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
+import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
 import { createChatAttachmentInputHandle } from "./chat-attachment-inputs.ts";
 import { ChatAttachmentInputs } from "./chat-attachment-inputs.tsx";
 import { AttachmentPreview, AttachmentReadStatus } from "./chat-attachments.tsx";
@@ -442,15 +442,7 @@ export function renderChatComposerView(
             }}
           </Show>
         </div>
-        <Show
-          when={
-            props.mobileComposer &&
-            props.mobileActivityPills &&
-            hasVisibleChatActivityPills(props.mobileActivityPills)
-              ? props.mobileActivityPills
-              : undefined
-          }
-        >
+        <Show when={visibleChatActivityPills(props.mobileActivityPills)}>
           {(activities) => (
             <ChatLazyBoundary>
               <ChatActivityPills {...activities()} onLayout={props.onActivityPillsLayout} />
@@ -477,8 +469,8 @@ export function renderChatComposerView(
             aria-busy={props.disabledReasonBusy ? "true" : "false"}
             data-composer-layout={mobileResting() ? "single-line" : undefined}
             data-incognito={props.incognito ? "true" : undefined}
-            onOpenclaw-composer-dismiss-invocations={() => {
-              context().state.slashMenu.reset();
+            onOpenclaw-composer-dismiss-invocations={(event) => {
+              context().state.slashMenu.dismiss(event.detail);
               context().state.skillMenu.reset();
               context().state.mentionMenu.close();
               context().state.emojiMenu.dismiss(context().state.composerTextarea);
@@ -539,6 +531,7 @@ export function renderChatComposerView(
                     surface="thread"
                     sessionKey={props.sessionKey}
                     agentId={props.currentAgentId}
+                    open={capabilityOpen()}
                     bindResourceCatalog={(catalog) => {
                       if (!shell?.closest(".mcp-app-workspace")) {
                         setThreadCatalog(catalog);
@@ -705,7 +698,9 @@ export function renderChatComposerView(
                     toolOverrides: props.toolOverrides,
                     onOpenChange: (open) => {
                       setCapabilityOpen(open);
-                      if (!open) {
+                      if (open) {
+                        threadCatalog()?.refreshDeferred();
+                      } else {
                         setCapabilityView("root");
                       }
                     },

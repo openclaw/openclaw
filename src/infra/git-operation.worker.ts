@@ -131,7 +131,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             }
             case "workspace.manifest.tree-input":
             case "workspace.reconcile.patch":
-            case "workspace.reconcile.diff":
             case "workspace.manifest.remote-capture":
               return control.runNativeSection(async () => {
                 const { executeWorkspaceManifestComputation } =
@@ -208,6 +207,7 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
           throw new Error("Unsupported Git worker operation");
         },
         command.filesystemRefs,
+        command.workspaceGitBroker,
       );
       return { ok: true, value, revisionUnavailableReason: diffTiming?.revisionUnavailableReason };
     } catch (error) {
@@ -227,9 +227,11 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
       }
       if (value && typeof value === "object" && "patch" in value) {
         return [
-          value.patch.buffer,
-          value.basePack.buffer,
-          ...(value.publicationPack ? [value.publicationPack.buffer] : []),
+          ...new Set([
+            value.patch.buffer,
+            value.basePack.buffer,
+            ...(value.publicationPack ? [value.publicationPack.buffer] : []),
+          ]),
         ];
       }
       return [];

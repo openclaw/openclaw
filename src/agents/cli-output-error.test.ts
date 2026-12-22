@@ -255,7 +255,12 @@ describe("createCliJsonlStreamingParser errors", () => {
       [{ kind: "result", text, errorText: "provider failed" }],
       [{ kind: "result", text: "must not replace the provider error", ...metadata }],
     ],
-    expected: { text, errorText: "provider failed", ...metadata },
+    expected: {
+      text,
+      errorText: "provider failed",
+      ...metadata,
+      diagnosticUsage: { ...usage, usageReport: { state: "available" } },
+    },
     usageEvents: [{ usage, isTerminal: true }],
   });
   it.each<ProjectionCase>([
@@ -280,7 +285,11 @@ describe("createCliJsonlStreamingParser errors", () => {
     {
       name: "result text before a metadata-only summary",
       batches: [[{ kind: "result", text: "completed answer" }], [{ kind: "result", ...metadata }]],
-      expected: { text: "completed answer", ...metadata },
+      expected: {
+        text: "completed answer",
+        ...metadata,
+        diagnosticUsage: { ...usage, usageReport: { state: "available" } },
+      },
     },
   ])("preserves plugin $name", ({ batches, expected, usageEvents, sessionIds }) => {
     const observedUsage: NonNullable<ProjectionCase["usageEvents"]> = [];

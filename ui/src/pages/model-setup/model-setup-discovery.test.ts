@@ -317,7 +317,6 @@ describe("Model Setup explicit discovery", () => {
     page.discoveryOpen = true;
     await page.updateComplete;
     expect(request).not.toHaveBeenCalled();
-    expect(page.querySelector(".model-setup__native-discovery")).toBeNull();
     expect(page.querySelector("[data-selected]")).toBeNull();
     await enterManualKey(page, "provider-key", "test-only-key");
     await waitForFast(() => expect(request).toHaveBeenCalledOnce());

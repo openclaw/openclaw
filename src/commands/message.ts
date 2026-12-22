@@ -45,7 +45,7 @@ import { resolveUserPath } from "../utils.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
 
 export type MessageSendOwner =
-  | { config: OpenClawConfig; requestOwner: OwnerRequest }
+  | { config: OpenClawConfig; requestOwner: OwnerRequest; allowedChannels?: readonly string[] }
   | { assertCurrent: () => void; signal: AbortSignal; localGatewayAbsent?: true };
 
 function resolveMessageCommandAgentId(cfg: OpenClawConfig) {
@@ -84,6 +84,11 @@ async function runOwnedGatewaySend(
     (requestedChannel
       ? (normalizeMessageChannel(requestedChannel) ?? requestedChannel)
       : scopedChannel) ?? (await resolveGatewaySendChannel(requestOwner));
+  if (owner.allowedChannels && !owner.allowedChannels.includes(channel)) {
+    throw new Error(
+      "Channel is required. The Gateway selected a different channel. Pass --channel <channel> to choose one.",
+    );
+  }
   const to = normalizeOptionalString(opts.target) ?? "";
   const mediaUrls = Array.isArray(opts.mediaUrls)
     ? opts.mediaUrls.map((source: unknown) =>

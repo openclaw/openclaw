@@ -32,7 +32,7 @@ For families already using PostgreSQL, Doctor records an intentional non-outcome
 for these SQLite-only migrations and leaves the engine anchor alone. Legacy
 memory sidecars remain unchanged; normal reindexing uses the authoritative
 memory sources to rebuild the PostgreSQL index and may re-embed them. See
-[Database engines](/reference/database-engines#legacy-data-and-postgresql).
+[PostgreSQL operator guide](/gateway/postgresql#prepare-and-port-to-postgresql).
 
 ## Checks 3-7b
 
@@ -72,6 +72,8 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
     Legacy session-file import and repair belong to Doctor. Gateway startup checks readiness without importing those files; runtime session access uses the configured database engine. An unreadable legacy session index and its transcripts remain at their original paths, and repeated startups refuse readiness with the Doctor command for the active profile. Stop the Gateway, back up its state, repair the named source, and run `openclaw doctor --fix` before restarting it. The [targeted migration sequence](/cli/doctor#session-sqlite-migration) provides inspection and validation evidence. Current SQLite maintenance does not require legacy files to remain on disk.
 
     Older releases could lowercase the event ID in a Matrix DM thread’s session key. Doctor uses the thread ID saved with the Matrix delivery metadata to restore the original key and updates the matching idle local placement so replies can continue in that thread. It does not move active turns or remote workers.
+
+    OpenClaw device and SSH sessions now run every turn through the Gateway. `openclaw doctor --fix` moves stored worker session placements that still record the retired worker-turn execution mode, or no execution mode, to Gateway-owned turns (`remote-exec`). This covers every placement state, including failed and reclaimed history. A placement with a turn in progress keeps its mode; a later Doctor run moves it after the turn ends. Doctor reports how many placements it moved, and repeating the repair makes no further changes. Gateway startup never runs it.
 
     Session routing repair preserves an explicit user-selected model and runtime when the installed, enabled runtime supports that model, even if the default route uses a different runtime. This also applies to archived sessions and the Doctor pass during `openclaw update`. Doctor removes the runtime selection if its plugin is unavailable or the selection is invalid. It still clears legacy CLI runtime residue that live routing ignored after the old backend and model were removed; changing defaults alone does not invalidate a current explicit session choice.
 

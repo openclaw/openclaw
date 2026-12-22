@@ -67,6 +67,7 @@ export type MenuItem = {
   trigger?: JSX.Element;
   closeOnSelect?: boolean;
   onBeforeShow?(event: Event): void;
+  onOpenChange?(open: boolean): void;
   render?: (attributes: MenuItemBindings) => JSX.Element;
 };
 export type MenuEntry =
@@ -271,7 +272,6 @@ export function Menu(props: BranchProps): JSX.Element {
       menuRoot.request(false, "return");
     }
   };
-  onSettled(() => overlay.bindSurface(surface));
   const binding = useMenuMachine(overlay, direction, activate, initialIdentity.binding, {
     ids: { trigger: initialIdentity.triggerId },
     pointerFocus: () => props.pointerFocus ?? "menu",
@@ -283,13 +283,6 @@ export function Menu(props: BranchProps): JSX.Element {
         node.hasAttribute("data-search") &&
         node.closest('[role="menu"]') === overlay.surface,
     );
-  onSettled(() =>
-    registerMenuShortcuts(
-      overlay.surface,
-      () => binding.items().map((element) => ({ element, key: element.dataset.shortcut })),
-      searchInput,
-    ),
-  );
   const searchKeydown = nativeListener(
     "keydown",
     (event) => {
@@ -393,6 +386,12 @@ export function Menu(props: BranchProps): JSX.Element {
     }
   };
   onSettled(() => {
+    overlay.bindSurface(surface);
+    const disconnectShortcuts = registerMenuShortcuts(
+      surface,
+      () => binding.items().map((element) => ({ element, key: element.dataset.shortcut })),
+      searchInput,
+    );
     const disconnectAnchor = anchor.connect();
     let disconnectSpacing: (() => void) | undefined;
     const disconnectControl = control.connect(
@@ -411,6 +410,7 @@ export function Menu(props: BranchProps): JSX.Element {
       },
     );
     return () => {
+      disconnectShortcuts();
       disconnectControl();
       disconnectSpacing?.();
       disconnectAnchor();
@@ -548,6 +548,9 @@ export function Menu(props: BranchProps): JSX.Element {
               return (
                 <Show when={item().children} fallback={<Leaf />}>
                   {(children) => {
+                    // Overlay teardown unsubscribes before closing; consumers still
+                    // need to release the presentation owned by this submenu.
+                    onSettled(() => () => item().onOpenChange?.(false));
                     const childEntries = createMemo(
                       () => {
                         const value = children();
@@ -582,6 +585,7 @@ export function Menu(props: BranchProps): JSX.Element {
                         onSelect={props.onSelect}
                         onNavigate={props.onNavigate}
                         onBeforeShow={(event) => item().onBeforeShow?.(event)}
+                        onOpenChange={(open) => item().onOpenChange?.(open)}
                         onEscape={(event) => props.onEscape?.(event) ?? false}
                       >
                         {item().content}

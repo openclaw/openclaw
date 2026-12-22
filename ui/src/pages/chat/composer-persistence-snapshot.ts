@@ -1,7 +1,7 @@
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
 import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
@@ -33,7 +33,7 @@ export function captureChatComposerDraftSnapshot(
       previous.owner,
     );
   const durableScope = replaced ? (previous.durable?.scope ?? null) : candidateDurableScope;
-  const scope = resolveUiConversationIdentity(state, state.sessionKey);
+  const scope = resolveStoredUiConversationIdentity(state, state.sessionKey);
   const draft = chatDraftForPersistence(state);
   const text = normalizeChatComposerDraft(draft.chatMessage);
   const input = {

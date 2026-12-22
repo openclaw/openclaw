@@ -17,6 +17,7 @@ import {
   applyScriptRunResult,
   applyTriggerNoFireResult,
 } from "./timer-outcomes.js";
+import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 import { applyTriggerRunResult } from "./timer-trigger.js";
 
 function resolveOneShotReplacementAtMs(job: CronJob, runningAtMs: number): number | undefined {
@@ -44,11 +45,11 @@ export function markInterruptedStartupRun(params: {
     job.enabled && isRecurringTimeSchedule(job.schedule) && job.state.runningScheduleChangeId
       ? asDateTimestampMs(job.state.nextRunAtMs)
       : undefined;
-  const replacementAtMs =
+  const preservedAtMs =
     editedSlotAtMs ??
     (job.enabled ? params.preservedOccurrenceAtMs : undefined) ??
-    resolveOneShotReplacementAtMs(job, runningAtMs) ??
-    params.restartRetryAtMs;
+    resolveOneShotReplacementAtMs(job, runningAtMs);
+  const replacementAtMs = preservedAtMs ?? params.restartRetryAtMs;
   params.state.deps.log.warn(
     { jobId: job.id, runningAtMs },
     "cron: marking interrupted running job failed on startup",
@@ -63,6 +64,10 @@ export function markInterruptedStartupRun(params: {
   job.state.lastRunStatus = "error";
   job.state.lastStatus = "error";
   job.state.lastError = STARTUP_INTERRUPTED_ERROR;
+  delete job.state.unreadNoticeThroughMs;
+  if (job.schedule.kind === "at" && canReceiveDeferredSessionEvents(job)) {
+    job.state.exposedNoticeThroughMs = runningAtMs;
+  }
   job.state.lastErrorReason = undefined;
   job.state.lastDurationMs = Math.max(0, nowMs - runningAtMs);
   job.state.lastDelivered = params.primaryDelivery?.delivered ?? false;
@@ -75,8 +80,14 @@ export function markInterruptedStartupRun(params: {
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
   job.state.nextRunAtMs = replacementAtMs;
-  job.state.startupCatchupAtMs =
-    params.restartRetryAtMs === replacementAtMs ? replacementAtMs : undefined;
+  if (preservedAtMs === undefined) {
+    job.state.startupCatchupAtMs = params.restartRetryAtMs;
+    if (params.restartRetryAtMs !== undefined) {
+      job.state.restartRetryConsumed = true;
+    } else {
+      delete job.state.restartRetryConsumed;
+    }
+  }
   job.updatedAtMs = nowMs;
 
   if (job.schedule.kind === "at" && replacementAtMs === undefined) {

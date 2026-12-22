@@ -9,26 +9,31 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { pickFreshestObserverDigest } from "../../lib/observer-digest.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
-  resolveUiConversationIdentity,
+  uiConversationMatches,
+  resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
-import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
+import {
+  handleChatGatewayEvent,
+  readInjectedChatMessageId,
+  type ChatEventPayload,
+} from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   pullRequestLinksIn,
   refreshPullRequestsForFinalReply,
   refreshPullRequestsForStreamedLinks,
 } from "./chat-pull-request-refresh.ts";
-import { clearPendingQueueItemsForRun, readDeliveredQueuedChatSendForRun } from "./chat-queue.ts";
+import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import {
-  requiresChatInputConsumption,
   retireDeliveredQueuedUserTurn,
+  reportChatQueueStorageFailure,
+  chatQueueVerificationError,
 } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshChatModelAuthStatus } from "./chat-state-refresh.ts";
@@ -45,6 +50,7 @@ import { handleSessionOperationEvent } from "./tool-stream-status.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
 type ChatPanePresentation = () => boolean;
+type ChatFailureFeedback = Pick<ChatEventPayload, "errorKind" | "errorDetail" | "stopReason">;
 const MAX_REMEMBERED_TERMINAL_RECOVERY_CLAIMS = 64;
 function refreshChatEventHistory(
   state: ChatPageHost,
@@ -96,7 +102,7 @@ function finalAssistantReplyHasPullRequestLink(
 ): boolean {
   if (
     payload?.state !== "final" ||
-    !visibleSessionMatches(state, payload.sessionKey, payload.agentId)
+    !uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId)
   ) {
     return false;
   }
@@ -163,11 +169,12 @@ function applyPageGatewayEvent(
       (payload.state === "final" || payload.state === "aborted" || payload.state === "error")
         ? payload
         : undefined;
-    const apply = () =>
+    const apply = (resumeOutbox = true) =>
       chatRunPresentation(state).batch(
         () => {
           const sessionMatches = Boolean(
-            payload && visibleSessionMatches(state, payload.sessionKey, payload.agentId),
+            payload &&
+            uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId),
           );
           const recoveryRunId =
             (payload?.state === "error" || payload?.state === "final") &&
@@ -208,18 +215,18 @@ function applyPageGatewayEvent(
           }
           let shouldRecoverMissingTerminal = false;
           if (recoveryRunId && recoveryScope) {
+            const run = getChatSessionProjection(state, recoveryScope).runs[recoveryRunId];
             if (payload?.state === "error") {
-              shouldRecoverMissingTerminal = state.chatRunError?.runId === recoveryRunId;
-            } else {
-              const run = getChatSessionProjection(state, recoveryScope).runs[recoveryRunId];
-              if (run?.status === "completed") {
-                const message = asNullableRecord(payload?.message);
-                const display = message && projectAssistantDisplayContent(message);
-                const accepted =
-                  display === run.message && run.acceptedFinalMessageIdentities?.length;
-                shouldRecoverMissingTerminal =
-                  !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
-              }
+              shouldRecoverMissingTerminal =
+                !payload.suppressErrorNotice &&
+                (run?.status === "error" || run?.status === "timeout");
+            } else if (run?.status === "completed") {
+              const message = asNullableRecord(payload?.message);
+              const display = message && projectAssistantDisplayContent(message);
+              const accepted =
+                display === run.message && run.acceptedFinalMessageIdentities?.length;
+              shouldRecoverMissingTerminal =
+                !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
             }
           }
           if (
@@ -233,7 +240,9 @@ function applyPageGatewayEvent(
             replayPendingSessionMessageReload(state, payload, isPresented);
           }
           if (terminalPayload) {
-            void resumeStoredChatOutboxes(state, event);
+            if (resumeOutbox) {
+              void resumeStoredChatOutboxes(state, event);
+            }
             if (sessionMatches) {
               if (isPresented()) {
                 refreshSessionWorkspace(
@@ -254,11 +263,15 @@ function applyPageGatewayEvent(
         },
         payload?.state === "delta" ? "animation-frame" : "immediate",
       );
+    if (readInjectedChatMessageId(terminalPayload)) {
+      apply(false);
+      return;
+    }
     if (!terminalPayload) {
       apply();
       return;
     }
-    const scope = resolveUiConversationIdentity(
+    const scope = resolveStoredUiConversationIdentity(
       state,
       terminalPayload.sessionKey,
       isUiGlobalSessionKey(terminalPayload.sessionKey)
@@ -266,14 +279,24 @@ function applyPageGatewayEvent(
         : terminalPayload.agentId,
     );
     const connectionEpoch = state.connectionEpoch;
-    const queued = readDeliveredQueuedChatSendForRun(state, terminalPayload.runId, scope);
     const ownerIsCurrent = captureOutboxPayloadOwner(state);
     const retirement = retireDeliveredQueuedUserTurn(state, terminalPayload.runId, scope, {
-      retainUntilConsumed: Boolean(queued && requiresChatInputConsumption(queued)),
+      retainUntilConsumed: true,
+      routingSessionKey: terminalPayload.sessionKey,
     });
     const finish = (outcome: Awaited<typeof retirement>) => {
       if (outcome !== "stale" && state.connectionEpoch === connectionEpoch && ownerIsCurrent()) {
-        apply();
+        // Terminal rendering survives a failed retirement, but that failure cannot wake siblings.
+        apply(outcome !== "storage-failed");
+        if (outcome === "storage-failed") {
+          reportChatQueueStorageFailure(
+            state,
+            scope.sessionKey,
+            scope.agentId,
+            chatQueueVerificationError(),
+            { routingSessionKey: terminalPayload.sessionKey },
+          );
+        }
       }
     };
     if (retirement instanceof Promise) {
@@ -288,7 +311,7 @@ function applyPageGatewayEvent(
     const payload = event.payload as SessionObserverDigest | undefined;
     if (
       !payload ||
-      !visibleSessionMatches(state, payload.sessionKey, payload.agentId) ||
+      !uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId) ||
       !observerDigestMatchesAuthoritativeRun(state, payload)
     ) {
       return;
@@ -307,6 +330,27 @@ function applyPageGatewayEvent(
   if (event.event === "agent" || event.event === "session.tool") {
     // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
     const payload = event.payload as AgentEventPayload | undefined;
+    if (
+      payload?.stream === "notice" &&
+      payload.data.phase === "chat_error" &&
+      typeof payload.data.message === "string" &&
+      typeof payload.sessionKey === "string"
+    ) {
+      handleChatGatewayEvent(
+        state,
+        {
+          // SAFETY: server-chat.ts builds this notice from typed canonical public error fields.
+          ...(payload.data.error as ChatFailureFeedback),
+          ...payload,
+          sessionKey: payload.sessionKey,
+          state: "error",
+          errorMessage: payload.data.message,
+        },
+        event.seq,
+      );
+      chatRunPresentation(state).publish();
+      return;
+    }
     const knownToolActivity =
       (payload?.stream === "tool" || payload?.stream === "item") &&
       state.knownAgentRunIds?.has(payload.runId);

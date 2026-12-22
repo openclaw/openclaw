@@ -2285,6 +2285,10 @@ span.new-session-page__select {
   padding: 0;
 }
 
+.new-session-page__worktree-name-error {
+  grid-column: 2;
+}
+
 .new-session-page__skeletons {
   display: flex;
   flex-direction: column;

@@ -63,6 +63,7 @@ import type { SignalSseEvent } from "../client-types.js";
 import {
   formatSignalPairingIdLine,
   formatSignalSenderDisplay,
+  formatSignalSenderAliasIds,
   formatSignalSenderId,
   normalizeSignalAllowRecipient,
   resolveSignalPeerId,
@@ -196,6 +197,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         : `signal:${entry.senderRecipient}`,
       sender: {
         id: entry.senderDisplay,
+        aliases: formatSignalSenderAliasIds(entry.sender),
         name: entry.senderName,
       },
       conversation: {
@@ -467,6 +469,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             isGroup: entry.isGroup,
             historyKey,
             historyMap: deps.groupHistories,
+            capturedEntries: history?.capturedHistory ?? [],
             limit: deps.historyLimit,
           },
           afterRecord: () => {
@@ -626,6 +629,12 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     channel: "signal",
     resolveDebounceMs: (entry) => resolveInboundDebounceMs({ cfg: entry.cfg, channel: "signal" }),
     buildKey: (entry) => resolveSignalInboundDebounceKey(deps.accountId, entry),
+    // Messages with different sender id sets never share a batch, so each keeps its own tool policy.
+    // Every accepted append shares one id set, so the first entry stands for the batch.
+    canAppend: (entry, [first]) =>
+      !first ||
+      formatSignalSenderAliasIds(first.sender)?.join(",") ===
+        formatSignalSenderAliasIds(entry.sender)?.join(","),
     shouldDebounce: (entry) =>
       shouldDebounceTextInbound({
         text: entry.commandBody,

@@ -45,6 +45,7 @@ export type ManagedGatewayRuntimeObservation = ManagedGatewayServiceObservation 
   running: boolean;
   serviceDefinitionEnv?: NodeJS.ProcessEnv;
   serviceNodeRunner?: string;
+  serviceMutationAllowed?: boolean;
 };
 
 export type PreManagedServiceStop = ManagedGatewayRuntimeObservation & {
@@ -57,7 +58,6 @@ export type PreManagedServiceStop = ManagedGatewayRuntimeObservation & {
   serviceControlGroup?: string;
   serviceMembershipSourceAbsent?: boolean;
   offline?: boolean;
-  serviceMutationAllowed?: boolean;
   serviceMutationSkipMessage?: string;
   blockMessage?: string;
   blockFailureFacts?: UpdateFailureFact[];

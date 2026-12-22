@@ -240,6 +240,42 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     ]);
   }
 
+  it("saves a guarded ref download within a short timeout while browser-level interception never starts", async () => {
+    const rootDir = tempDirs.make("openclaw-download-hung-start-");
+    const payload = Buffer.from("hung start download proof\n");
+    const server = createServer((request, response) => {
+      if (request.url === "/proof.txt") {
+        sendDownload(response, payload, "proof.txt");
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end('<a href="/proof.txt" download>Download proof</a>');
+    });
+    const port = await listen(server);
+    cleanup.push(async () => await closeServer(server));
+    const { cdpUrl, targetId } = await createDownloadPage(rootDir, `http://localhost:${port}/`);
+    const controlled = await getPageForTargetId({ cdpUrl, targetId, cdpPolicy: {} });
+    const browser = controlled.context().browser();
+    if (!browser) {
+      throw new Error("expected a browser connection");
+    }
+    Object.assign(browser, { newBrowserCDPSession: () => new Promise<never>(() => {}) });
+    const snapshot = await snapshotRoleViaPlaywright({ cdpUrl, targetId, cdpPolicy: {} });
+    const ref = Object.entries(snapshot.refs).find(([, entry]) => entry.name === "Download proof");
+    if (!ref) {
+      throw new Error("Missing download ref");
+    }
+    const outputPath = path.join(rootDir, "hung-start.txt");
+    await downloadViaPlaywright({
+      ...captureOptions({ cdpUrl, targetId }, rootDir, outputPath),
+      timeoutMs: 500,
+      path: outputPath,
+      ref: ref[0],
+      ssrfPolicy: { dangerouslyAllowPrivateNetwork: false, allowedHostnames: ["localhost"] },
+    });
+    await expect(fs.readFile(outputPath)).resolves.toEqual(payload);
+  });
+
   it("cancels one page's click while another page's pending click completes", async () => {
     const html = "<button onclick=\"this.textContent='Clicked'\">Target</button>";
     const { pages } = await createActionPages([html, html]);

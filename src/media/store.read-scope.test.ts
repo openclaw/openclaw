@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import crypto, { randomUUID } from "node:crypto";
+import fsSync from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +11,7 @@ import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { afterEach, aroundEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import * as workerMutationAuthority from "../infra/worker-mutation-authority.js";
 import { withChannelReadAuthority } from "../shared/channel-read-authority.js";
 import {
   withOpenClawTestState,
@@ -89,22 +91,70 @@ describe("read-owned media publication", () => {
       await runTest();
     }),
   );
-  it("publishes guarded inbound bytes without moving files on the caller thread", async () => {
-    __setFsSafeTestHooksForTest({
-      beforeRootFallbackMutation(operation) {
-        if (operation === "move") {
-          throw new Error("Unexpected media move on the caller thread");
-        }
-      },
-    });
-    const admission = new AsyncLocalStorage<string>();
-    const saved = await admission.run("upload", () =>
-      saveMediaBuffer(bytes, ...inboundPdfArgs, {
-        assertCommitAllowed: () => expect(admission.getStore()).toBe("upload"),
-      }),
-    );
-    expect(await fs.readFile(saved.path)).toEqual(bytes);
-  });
+  it.each([false, true])(
+    "guards worker publication after writing (revoked: %s)",
+    async (revoked) => {
+      __setFsSafeTestHooksForTest({
+        beforeRootFallbackMutation(operation) {
+          if (operation === "move") {
+            throw new Error("Unexpected media move on the caller thread");
+          }
+        },
+      });
+      const f = await mediaFixture(state, "inbound", true);
+      const uuid = "00000000-0000-4000-8000-000000000001";
+      vi.spyOn(crypto, "randomUUID").mockReturnValueOnce(uuid);
+      const client = revocableRead("media write cancelled before publication");
+      let completeTemporaryBytes: Buffer | undefined;
+      let unpublishedWhenRevoked = false;
+      if (revoked) {
+        const create = workerMutationAuthority.createWorkerMutationAuthority;
+        vi.spyOn(workerMutationAuthority, "createWorkerMutationAuthority").mockImplementation(
+          (...args) => {
+            const authority = create(...args);
+            return {
+              ...authority,
+              onNotification: () => {
+                if (!completeTemporaryBytes) {
+                  for (const entry of fsSync.readdirSync(f.dir, { withFileTypes: true })) {
+                    if (!entry.isFile()) {
+                      continue;
+                    }
+                    const written = fsSync.readFileSync(path.join(f.dir, entry.name));
+                    if (written.equals(bytes)) {
+                      unpublishedWhenRevoked = !fsSync.existsSync(path.join(f.dir, `${uuid}.pdf`));
+                      completeTemporaryBytes = written;
+                      client.revoke();
+                      break;
+                    }
+                  }
+                }
+                return authority.onNotification();
+              },
+            };
+          },
+        );
+      }
+      const admission = new AsyncLocalStorage<string>();
+      const saving = admission.run("upload", () =>
+        saveMediaBuffer(bytes, ...inboundPdfArgs, {
+          assertCommitAllowed: () => {
+            expect(admission.getStore()).toBe("upload");
+            client.assertCurrent();
+          },
+        }),
+      );
+      if (revoked) {
+        await expect(saving).rejects.toBe(client.revoked);
+        expect(completeTemporaryBytes).toEqual(bytes);
+        expect(unpublishedWhenRevoked).toBe(true);
+        expect(await f.entries()).toEqual([]);
+      } else {
+        const saved = await saving;
+        expect(await fs.readFile(saved.path)).toEqual(bytes);
+      }
+    },
+  );
 
   it("preserves explicitly admitted saves larger than the filesystem worker queue budget", async () => {
     const large = Buffer.alloc(DEFAULT_WORKER_PENDING_BYTES + 1);

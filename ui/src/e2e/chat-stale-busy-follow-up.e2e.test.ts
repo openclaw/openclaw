@@ -108,6 +108,13 @@ suite.define(() => {
           }
         }
         expect(await historyReads()).toHaveLength(baseline + 1);
+        if (scene === "status unavailable") {
+          await gateway.rejectDeferred(
+            "sessions.describe",
+            { code: "UNAVAILABLE", message: "Status unavailable" },
+            { match: { key: sessionKey } },
+          );
+        }
         expect(await result.count()).toBe(0);
         await tick();
         expect(await historyReads()).toHaveLength(baseline + 1);

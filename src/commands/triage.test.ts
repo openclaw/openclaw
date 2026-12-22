@@ -14,6 +14,7 @@ import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import * as logTailModule from "../logging/log-tail.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { writeTriageUpdateFailure } from "./triage-update.js";
 import { triageCommand } from "./triage.js";
 import {
@@ -124,11 +125,7 @@ describe("triageCommand", () => {
     });
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersMocksAndEnvs);
 
   it("keeps the updater's failure exit code when automatic triage is declined", async () => {
     mocks.confirm.mockResolvedValue(false);

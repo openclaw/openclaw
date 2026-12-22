@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -111,12 +112,10 @@ test.for([false, true])("sessions.reset settlement (replacement=%s)", async (rep
   }
   const active = await holdControllerTurn(sessionId);
   await active.started;
-  const retirement = createDeferredCore();
-  const retirementStarted = createDeferredCore();
+  const retirementGate = createEnteredGate();
   if (replace) {
     bundleMcpRuntimeMocks.retireSessionMcpRuntime.mockImplementation(async () => {
-      retirementStarted.resolve();
-      await retirement.promise;
+      await retirementGate.hold();
       return true;
     });
   }
@@ -133,12 +132,12 @@ test.for([false, true])("sessions.reset settlement (replacement=%s)", async (rep
 
   let replacement: Awaited<ReturnType<typeof holdControllerTurn>> | undefined;
   if (replace) {
-    await retirementStarted.promise;
+    await retirementGate.entered;
     replacement = await holdControllerTurn(sessionId, active.target);
     await Promise.resolve();
     expect(replacement.isRunning()).toBe(false);
     expect(cleanupSessionResources).not.toHaveBeenCalled();
-    retirement.resolve();
+    retirementGate.release();
   }
   expect((await reset).ok).toBe(true);
   expect(cleanupSessionResources).toHaveBeenCalledWith(sessionId);

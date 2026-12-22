@@ -18,6 +18,8 @@ struct StatusMenuDescriptor {
         var gateways: [DashboardGatewayMenuItem] = []
         var removal: MacOpenClawIDRemoval?
         var openClawIDAvailable = false
+        /// This Mac's OpenClaw ID claw needs a new sign-in before it can reconnect.
+        var openClawIDSignInEnded = false
         var now = Date()
     }
 
@@ -80,6 +82,7 @@ struct StatusMenuDescriptor {
     enum Action: String {
         case dashboard
         case openClawIDSignIn
+        case openClawIDSignInAgain
         case quickChat
         case talkMode
         case allSessions
@@ -188,6 +191,9 @@ struct StatusMenuDescriptor {
         var entries: [Entry] = []
         if snapshot.connection == .unconfigured, snapshot.openClawIDAvailable {
             entries.append(Entry(.action(.openClawIDSignIn)))
+        }
+        if snapshot.connection != .unconfigured, snapshot.openClawIDSignInEnded {
+            entries.append(Entry(.action(.openClawIDSignInAgain)))
         }
         entries.append(Entry(.action(.dashboard)))
         if snapshot.quickChatEnabled {

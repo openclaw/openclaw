@@ -42,6 +42,27 @@ values within the 128-character field limit silently fall back to a fresh
 request trace; longer values make the request frame invalid. `tracestate` and
 `baggage` are not accepted by the Gateway WebSocket protocol.
 
+## Control UI browser telemetry
+
+With [`diagnostics.otel.controlUi`](/gateway/opentelemetry/configuration#trace-the-control-ui)
+enabled, the browser sends spans, JS errors, web vitals and session events.
+It never sends console output, input values, message or tool content, or
+element text. Before export, the Gateway:
+
+- drops URL query strings and fragments, where the Control UI keeps tokens;
+- keeps only the first two URL path segments when they are plain route words
+  (`/chat/main`, `/api/sessions`) and replaces every other segment (session
+  names and keys, IDs, hashed asset names) with `:id`;
+- applies the same attribute redaction as Gateway spans and logs, including
+  dropping session-key attributes;
+- ignores the browser's resource attributes and sets its own service name.
+
+JS error messages can quote user input, so they follow the same opt-in as
+Gateway log bodies: without `diagnostics.otel.captureContent` a browser error
+record keeps its type and stack frames and drops the message. With it, the
+message is exported after secret redaction, which removes credentials, not
+arbitrary text.
+
 ## Privacy and content capture
 
 Raw model/tool content is **not** exported by default. Spans carry bounded

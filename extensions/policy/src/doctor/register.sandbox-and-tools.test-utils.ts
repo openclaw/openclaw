@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectPolicyEvidence } from "../policy-state.js";
 import {
+  expectFindingsToInclude,
   cfgWithPolicy,
   createCustomBindInput,
   createBackendContainerPolicy,
@@ -165,24 +166,23 @@ describe("registerPolicyDoctorChecks", () => {
         expect.objectContaining({ kind: "containerSecurityProfile" }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-posture-unobservable",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
-          requirement: "oc://policy.jsonc/sandbox/containers/denyHostNetwork",
-        }),
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-posture-unobservable",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
-          requirement: "oc://policy.jsonc/sandbox/containers/denyContainerRuntimeSocketMounts",
-        }),
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-posture-unobservable",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
-          requirement: "oc://policy.jsonc/sandbox/containers/denyUnconfinedProfiles",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/sandbox-container-posture-unobservable",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
+        requirement: "oc://policy.jsonc/sandbox/containers/denyHostNetwork",
+      },
+      {
+        checkId: "policy/sandbox-container-posture-unobservable",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
+        requirement: "oc://policy.jsonc/sandbox/containers/denyContainerRuntimeSocketMounts",
+      },
+      {
+        checkId: "policy/sandbox-container-posture-unobservable",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
+        requirement: "oc://policy.jsonc/sandbox/containers/denyUnconfinedProfiles",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -227,17 +227,16 @@ describe("registerPolicyDoctorChecks", () => {
         source: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
       }),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-mount-mode-required",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
-        }),
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-runtime-socket-mount",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/sandbox-container-mount-mode-required",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
+      },
+      {
+        checkId: "policy/sandbox-container-runtime-socket-mount",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
+      },
     );
   });
 
@@ -266,12 +265,11 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/sandbox-container-host-network-denied" }),
-        expect.objectContaining({ checkId: "policy/sandbox-container-runtime-socket-mount" }),
-        expect.objectContaining({ checkId: "policy/sandbox-container-unconfined-profile" }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      { checkId: "policy/sandbox-container-host-network-denied" },
+      { checkId: "policy/sandbox-container-runtime-socket-mount" },
+      { checkId: "policy/sandbox-container-unconfined-profile" },
     );
   });
 
@@ -287,12 +285,11 @@ describe("registerPolicyDoctorChecks", () => {
     });
     const result = await runPolicyChecksFixture(createBackendContainerPolicy(["podman"]), cfg);
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/sandbox-container-host-network-denied" }),
-        expect.objectContaining({ checkId: "policy/sandbox-container-runtime-socket-mount" }),
-        expect.objectContaining({ checkId: "policy/sandbox-container-unconfined-profile" }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      { checkId: "policy/sandbox-container-host-network-denied" },
+      { checkId: "policy/sandbox-container-runtime-socket-mount" },
+      { checkId: "policy/sandbox-container-unconfined-profile" },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -397,19 +394,18 @@ describe("registerPolicyDoctorChecks", () => {
       cfg,
     );
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/sandbox-mode-unapproved",
-          ocPath: "oc://openclaw.config/agents/entries/sebby/sandbox/mode",
-          requirement: "oc://policy.jsonc/sandbox/requireMode",
-        }),
-        expect.objectContaining({
-          checkId: "policy/sandbox-backend-unapproved",
-          ocPath: "oc://openclaw.config/agents/entries/sebby/sandbox/backend",
-          requirement: "oc://policy.jsonc/scopes/sebby/sandbox/allowBackends",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/sandbox-mode-unapproved",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/sandbox/mode",
+        requirement: "oc://policy.jsonc/sandbox/requireMode",
+      },
+      {
+        checkId: "policy/sandbox-backend-unapproved",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/sandbox/backend",
+        requirement: "oc://policy.jsonc/scopes/sebby/sandbox/allowBackends",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -602,45 +598,44 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-profile-unapproved",
-          severity: "error",
-          ocPath: "oc://openclaw.config/tools/profile",
-          requirement: "oc://policy.jsonc/tools/profiles/allow",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-fs-workspace-only-required",
-          ocPath: "oc://openclaw.config/tools/fs/workspaceOnly",
-          requirement: "oc://policy.jsonc/tools/fs/requireWorkspaceOnly",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-security-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/security",
-          requirement: "oc://policy.jsonc/tools/exec/allowSecurity",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-ask-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/ask",
-          requirement: "oc://policy.jsonc/tools/exec/requireAsk",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-host-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/host",
-          requirement: "oc://policy.jsonc/tools/exec/allowHosts",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-elevated-enabled",
-          ocPath: "oc://openclaw.config/tools/elevated/enabled",
-          requirement: "oc://policy.jsonc/tools/elevated/allow",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-required-deny-missing",
-          ocPath: "oc://openclaw.config/tools/deny",
-          requirement: "oc://policy.jsonc/tools/denyTools",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-profile-unapproved",
+        severity: "error",
+        ocPath: "oc://openclaw.config/tools/profile",
+        requirement: "oc://policy.jsonc/tools/profiles/allow",
+      },
+      {
+        checkId: "policy/tools-fs-workspace-only-required",
+        ocPath: "oc://openclaw.config/tools/fs/workspaceOnly",
+        requirement: "oc://policy.jsonc/tools/fs/requireWorkspaceOnly",
+      },
+      {
+        checkId: "policy/tools-exec-security-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/security",
+        requirement: "oc://policy.jsonc/tools/exec/allowSecurity",
+      },
+      {
+        checkId: "policy/tools-exec-ask-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/ask",
+        requirement: "oc://policy.jsonc/tools/exec/requireAsk",
+      },
+      {
+        checkId: "policy/tools-exec-host-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/host",
+        requirement: "oc://policy.jsonc/tools/exec/allowHosts",
+      },
+      {
+        checkId: "policy/tools-elevated-enabled",
+        ocPath: "oc://openclaw.config/tools/elevated/enabled",
+        requirement: "oc://policy.jsonc/tools/elevated/allow",
+      },
+      {
+        checkId: "policy/tools-required-deny-missing",
+        ocPath: "oc://openclaw.config/tools/deny",
+        requirement: "oc://policy.jsonc/tools/denyTools",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -710,19 +705,18 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-exec-host-unapproved",
-          ocPath: "oc://openclaw.config/agents/entries/sebby/tools/exec/host",
-          requirement: "oc://policy.jsonc/tools/exec/allowHosts",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-host-unapproved",
-          ocPath: "oc://openclaw.config/agents/entries/sebby/tools/exec/host",
-          requirement: "oc://policy.jsonc/scopes/sebby/tools/exec/allowHosts",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-exec-host-unapproved",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/tools/exec/host",
+        requirement: "oc://policy.jsonc/tools/exec/allowHosts",
+      },
+      {
+        checkId: "policy/tools-exec-host-unapproved",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/tools/exec/host",
+        requirement: "oc://policy.jsonc/scopes/sebby/tools/exec/allowHosts",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -774,29 +768,28 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-also-allow-missing",
-          ocPath: "oc://openclaw.config/tools/alsoAllow",
-          requirement: "oc://policy.jsonc/tools/alsoAllow/expected",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-also-allow-unexpected",
-          ocPath: "oc://openclaw.config/tools/alsoAllow",
-          requirement: "oc://policy.jsonc/tools/alsoAllow/expected",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-also-allow-missing",
-          ocPath: "oc://openclaw.config/agents/entries/sebby/tools/alsoAllow",
-          requirement: "oc://policy.jsonc/scopes/sebby/tools/alsoAllow/expected",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-also-allow-unexpected",
-          ocPath: "oc://openclaw.config/agents/entries/sebby/tools/alsoAllow",
-          requirement: "oc://policy.jsonc/scopes/sebby/tools/alsoAllow/expected",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-also-allow-missing",
+        ocPath: "oc://openclaw.config/tools/alsoAllow",
+        requirement: "oc://policy.jsonc/tools/alsoAllow/expected",
+      },
+      {
+        checkId: "policy/tools-also-allow-unexpected",
+        ocPath: "oc://openclaw.config/tools/alsoAllow",
+        requirement: "oc://policy.jsonc/tools/alsoAllow/expected",
+      },
+      {
+        checkId: "policy/tools-also-allow-missing",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/tools/alsoAllow",
+        requirement: "oc://policy.jsonc/scopes/sebby/tools/alsoAllow/expected",
+      },
+      {
+        checkId: "policy/tools-also-allow-unexpected",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/tools/alsoAllow",
+        requirement: "oc://policy.jsonc/scopes/sebby/tools/alsoAllow/expected",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -844,17 +837,16 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-exec-security-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/security",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-ask-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/ask",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-exec-security-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/security",
+      },
+      {
+        checkId: "policy/tools-exec-ask-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/ask",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -1105,57 +1097,56 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/gateway-non-loopback-bind",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/bind",
-          requirement: "oc://policy.jsonc/gateway/exposure/allowNonLoopbackBind",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-auth-disabled",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/auth/mode",
-          requirement: "oc://policy.jsonc/gateway/auth/requireAuth",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-rate-limit-missing",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/auth/rateLimit",
-          requirement: "oc://policy.jsonc/gateway/auth/requireExplicitRateLimit",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-tailscale-funnel",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/tailscale/mode",
-          requirement: "oc://policy.jsonc/gateway/exposure/allowTailscaleFunnel",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-remote-enabled",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/mode",
-          requirement: "oc://policy.jsonc/gateway/remote/allow",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-http-endpoint-enabled",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/enabled",
-          requirement: "oc://policy.jsonc/gateway/http/denyEndpoints",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/images/allowUrl",
-          requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-node-command-denied",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/nodes/commands/deny",
-          requirement: "oc://policy.jsonc/gateway/nodes/denyCommands",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/gateway-non-loopback-bind",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/bind",
+        requirement: "oc://policy.jsonc/gateway/exposure/allowNonLoopbackBind",
+      },
+      {
+        checkId: "policy/gateway-auth-disabled",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/auth/mode",
+        requirement: "oc://policy.jsonc/gateway/auth/requireAuth",
+      },
+      {
+        checkId: "policy/gateway-rate-limit-missing",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/auth/rateLimit",
+        requirement: "oc://policy.jsonc/gateway/auth/requireExplicitRateLimit",
+      },
+      {
+        checkId: "policy/gateway-tailscale-funnel",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/tailscale/mode",
+        requirement: "oc://policy.jsonc/gateway/exposure/allowTailscaleFunnel",
+      },
+      {
+        checkId: "policy/gateway-remote-enabled",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/mode",
+        requirement: "oc://policy.jsonc/gateway/remote/allow",
+      },
+      {
+        checkId: "policy/gateway-http-endpoint-enabled",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/enabled",
+        requirement: "oc://policy.jsonc/gateway/http/denyEndpoints",
+      },
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/images/allowUrl",
+        requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
+      },
+      {
+        checkId: "policy/gateway-node-command-denied",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/nodes/commands/deny",
+        requirement: "oc://policy.jsonc/gateway/nodes/denyCommands",
+      },
     );
     expect(result.findings).toHaveLength(11);
   });
@@ -1393,21 +1384,20 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/files/allowUrl",
-          requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/images/allowUrl",
-          requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/files/allowUrl",
+        requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
+      },
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/images/allowUrl",
+        requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
+      },
     );
     expect(result.findings).toHaveLength(2);
   });
@@ -1434,17 +1424,16 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/files/allowUrl",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/images/allowUrl",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/files/allowUrl",
+      },
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/images/allowUrl",
+      },
     );
     expect(result.findings).toHaveLength(2);
   });

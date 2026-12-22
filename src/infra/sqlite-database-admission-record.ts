@@ -3,7 +3,6 @@ import type { BigIntStats } from "node:fs";
 import path from "node:path";
 import { setEnvironmentData, threadId } from "node:worker_threads";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { SqliteCleanCloseSealRefusal } from "./sqlite-clean-close-seal.js";
 import {
   changedAdmissionEntries,
   changedAdmissionWriteScopes as changedWriteScopes,
@@ -138,7 +137,6 @@ export type Admission = {
   generationId: string;
   generation: SharedArrayBuffer;
   writerDiagnostic: Int32Array<SharedArrayBuffer>;
-  cleanCloseRefusal?: SqliteCleanCloseSealRefusal;
   hostRevision?: number;
   writeScopes: Map<string, ScopedWriteRevision>;
   writeScopeRevision: number;
@@ -635,7 +633,6 @@ export class SqliteDatabaseAdmissionRegistry {
         prior.references === current.references &&
         prior.hostRevision === hostRevision &&
         prior.writeScopeRevision === current.writeScopeRevision &&
-        prior.cleanCloseRefusal === current.cleanCloseRefusal &&
         previous?.writeScopes === writeScopes
       ) {
         continue;
@@ -766,10 +763,6 @@ export class SqliteDatabaseAdmissionRegistry {
         changed = true;
       } else if (record.generationId !== incoming.generationId) {
         continue;
-      }
-      if (!record.cleanCloseRefusal && incoming.cleanCloseRefusal) {
-        record.cleanCloseRefusal = incoming.cleanCloseRefusal;
-        changed = true;
       }
       let facts: Map<string, AdmissionFact> | undefined;
       for (const [key, fact] of incoming.facts) {

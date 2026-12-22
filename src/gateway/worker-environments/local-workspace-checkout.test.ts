@@ -7,17 +7,14 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import * as checkoutConfig from "../../agents/worktrees/checkout-git-config.js";
 import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import * as worktreeGit from "../../agents/worktrees/git.js";
-import * as commandStdinFile from "../../process/command-stdin-file.js";
 import * as execution from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { prepareLocalWorkspaceCheckout } from "./local-workspace-checkout.js";
 import * as packOwner from "./workspace-git-base.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("refreshes independent checkouts without replacing unchanged files or dependencies", async ({
   signal,
@@ -50,7 +47,33 @@ it("refreshes independent checkouts without replacing unchanged files or depende
     signal,
     assertCurrent: () => signal.throwIfAborted(),
   };
+  const preparePack = packOwner.prepareWorkerWorkspaceGitPack;
+  const packDirectory = path.join(destination, ".git", "objects", "pack");
+  let freshPackInode: number | undefined;
+  vi.spyOn(packOwner, "prepareWorkerWorkspaceGitPack").mockImplementationOnce(async (params) => {
+    const pack = await preparePack(params);
+    if (process.platform !== "win32") {
+      expect(path.dirname(pack)).toBe(packDirectory);
+    }
+    freshPackInode = (await fs.stat(pack)).ino;
+    return pack;
+  });
   await prepareLocalWorkspaceCheckout(checkout);
+  const packFiles = await fs.readdir(packDirectory);
+  const installedPack = packFiles.find((name) => name.endsWith(".pack"));
+  assert(installedPack);
+  assert(freshPackInode !== undefined);
+  const stem = path.basename(installedPack, ".pack");
+  expect(packFiles).toContain(`${stem}.idx`);
+  expect(packFiles.every((name) => name.startsWith(stem))).toBe(true);
+  if (process.platform !== "win32") {
+    expect((await fs.stat(path.join(packDirectory, installedPack))).ino).toBe(freshPackInode);
+    for (const file of packFiles) {
+      expect((await fs.stat(path.join(packDirectory, file))).mode & 0o777).toBe(
+        0o444 & ~process.umask(),
+      );
+    }
+  }
   const unchanged = await fs.stat(path.join(destination, "unchanged"));
   await fs.mkdir(path.join(destination, "node_modules"));
   await fs.writeFile(path.join(destination, "node_modules", "dependency"), "installed\n");
@@ -97,7 +120,7 @@ it.each([
   async (platform, nullPath) => {
     const root = dirs.make("local-checkout-env-");
     const destination = path.join(root, "workspace");
-    await fs.mkdir(path.join(destination, ".git"), { recursive: true });
+    const packDirectory = path.join(destination, ".git", "objects", "pack");
     vi.stubEnv("PATH", "synthetic-git-path");
     for (const key of [
       "HOME",
@@ -116,10 +139,21 @@ it.each([
       vi.stubEnv(key, "synthetic-host-only");
     }
     vi.spyOn(nativeWorktreeFilesystem, "remove").mockResolvedValue();
-    const pack = path.join(root, "fixture.pack");
-    await fs.writeFile(pack, "fixture");
-    vi.spyOn(checkoutConfig, "withWorktreeGitConfig").mockResolvedValue(pack);
-    const git = vi.spyOn(worktreeGit, "requireGit").mockResolvedValue("");
+    const withGitConfig = checkoutConfig.withWorktreeGitConfig;
+    vi.spyOn(checkoutConfig, "withWorktreeGitConfig").mockImplementation((cwd, _, guard, run) =>
+      withGitConfig(cwd, false, guard, run),
+    );
+    vi.spyOn(packOwner, "prepareWorkerWorkspaceGitPack").mockImplementation(async (params) => {
+      const output = params.outputPackPath ?? path.join(params.temporaryRoot, "fixture.pack");
+      await fs.writeFile(output, "fixture");
+      return output;
+    });
+    const git = vi.spyOn(worktreeGit, "requireGit").mockImplementation(async (_, args) => {
+      if (args[0] === "init") {
+        await fs.mkdir(packDirectory, { recursive: true });
+      }
+      return "";
+    });
     const origin = vi.spyOn(worktreeGit, "runGit").mockResolvedValue({
       code: 0,
       stdout: "https://github.com/example/projection.git",
@@ -129,13 +163,20 @@ it.each([
       killed: false,
       timeoutMs: 30_000,
     });
-    const stream = vi.spyOn(execution, "runCommandWithTimeout").mockResolvedValue({
-      stdout: "",
-      stderr: "",
-      code: 0,
-      signal: null,
-      killed: false,
-      termination: "exit",
+    const stream = vi.spyOn(execution, "runCommandWithTimeout").mockImplementation(async (argv) => {
+      const lastArg = argv.at(-1);
+      assert(lastArg);
+      if (lastArg.endsWith(".pack")) {
+        await fs.writeFile(lastArg.replace(/\.pack$/u, ".idx"), "fixture");
+      }
+      return {
+        stdout: "a".repeat(40),
+        stderr: "",
+        code: 0,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      };
     });
     mockProcessPlatform(platform);
     await prepareLocalWorkspaceCheckout({
@@ -303,22 +344,21 @@ it.for(["mkdir", "index-pack"] as const)(
       await fs.unlink(alias);
       await fs.symlink(replacement, alias, "dir");
     };
-    let pack: string | undefined;
-    const preparePack = packOwner.prepareWorkerWorkspaceGitPack;
-    vi.spyOn(packOwner, "prepareWorkerWorkspaceGitPack").mockImplementation(async (params) => {
-      pack = await preparePack(params);
+    const mkdtemp = fs.mkdtemp;
+    vi.spyOn(fs, "mkdtemp").mockImplementation(async (prefix) => {
+      const directory = await mkdtemp(prefix);
       if (phase === "mkdir") {
         await retarget();
       }
-      return pack;
+      return directory;
     });
-    const open = commandStdinFile.openCommandStdinFile;
-    vi.spyOn(commandStdinFile, "openCommandStdinFile").mockImplementation(async (filename) => {
-      const input = await open(filename);
-      if (phase === "index-pack" && filename === pack) {
+    const preparePack = packOwner.prepareWorkerWorkspaceGitPack;
+    vi.spyOn(packOwner, "prepareWorkerWorkspaceGitPack").mockImplementation(async (params) => {
+      const pack = await preparePack(params);
+      if (phase === "index-pack") {
         await retarget();
       }
-      return input;
+      return pack;
     });
     await expect(
       prepareLocalWorkspaceCheckout({
@@ -338,6 +378,7 @@ it.for(["mkdir", "index-pack"] as const)(
       expect((await worktreeGit.runGit(destination, ["cat-file", "-e", baseCommit])).code).not.toBe(
         0,
       );
+      expect(await fs.readdir(path.join(destination, ".git", "objects", "pack"))).toEqual([]);
     }
   },
 );

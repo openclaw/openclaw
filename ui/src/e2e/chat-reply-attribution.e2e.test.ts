@@ -2,7 +2,6 @@ import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { subagentCompletionMessage } from "../../../src/shared/subagent-completion.js";
-import legacyReply from "../../../test/fixtures/legacy-telegram-reply.json" with { type: "json" };
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   chatThreadDistanceFromBottom,
@@ -78,77 +77,6 @@ const replyButton = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
 
 suite.define(() => {
-  it.each([true, false])(
-    "reopens a saved transcript entry after reload (Telegram transport: %s)",
-    async (withTransport) => {
-      const { replyToId, replyToPreview, transport } = legacyReply.message["__openclaw"];
-      const messages = sequence([
-        message("entry-42", "assistant", "Earlier report"),
-        ...[true, false].map((hasPreview) =>
-          message(
-            hasPreview ? "with-preview" : "without-preview",
-            "user",
-            legacyReply.message.content,
-            {
-              replyToId,
-              ...(withTransport ? { transport } : {}),
-              ...(hasPreview ? { replyToPreview } : {}),
-            },
-          ),
-        ),
-      ]);
-      await suite.withPage(
-        { viewport: { width: 1100, height: 750 }, reducedMotion: "reduce" },
-        async ({ page }) => {
-          await preparePage(page, sessionKey, messages, "light");
-          await page.locator('[data-entry-id="with-preview"]').first().waitFor();
-          await page.reload();
-          const thread = page.locator(".chat-thread").first();
-          for (const id of ["with-preview", "without-preview"]) {
-            const bubble = thread.locator(`[data-entry-id="${id}"]`);
-            const target = bubble.locator("button.chat-reply-attribution__target");
-            await target.waitFor();
-            expect(await bubble.locator(".chat-reply-attribution__excerpt").textContent()).toBe(
-              "Earlier report",
-            );
-            await target.click();
-            await thread.locator('[data-entry-id="entry-42"].chat-bubble--reply-target').waitFor();
-          }
-        },
-      );
-    },
-  );
-  it("shows a Telegram quote without treating the transport ID as a transcript link", async () => {
-    const messages = sequence([
-      message("original", "assistant", "Clicks from search dropped to 5%"),
-      message("follow-up", "user", "Why did that change?", {
-        transport: { channel: "telegram", messageId: "102", replyToId: "101" },
-        replyToPreview: { senderLabel: "Morgan", text: "dropped to 5%", isQuote: true },
-      }),
-    ]);
-    await suite.withPage(
-      { viewport: { width: 1100, height: 750 }, locale: "en-US" },
-      async ({ page }) => {
-        await preparePage(page, sessionKey, messages, "light");
-        const thread = page.locator(".chat-thread").first();
-        const bubble = thread.locator('[data-entry-id="follow-up"]');
-        const row = bubble.locator(".chat-reply-attribution");
-        await row.waitFor({ state: "visible" });
-        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
-          await thread.screenshot({
-            path: path.join(suite.artifactDir, "telegram-quote.png"),
-            animations: "disabled",
-          });
-        }
-        expect(await row.locator(".chat-reply-attribution__excerpt").allTextContents()).toEqual([
-          "dropped to 5%",
-        ]);
-        expect(await row.textContent()).toContain("Morgan");
-        expect(await row.locator("button").count()).toBe(0);
-      },
-    );
-  });
-
   it("reclaims avatar space only in the Home sidebar transcript", async () => {
     await suite.withPage(
       { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },

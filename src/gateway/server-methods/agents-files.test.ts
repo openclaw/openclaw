@@ -89,11 +89,21 @@ function registerFileTests(storage: "local" | "remote") {
     fs.writeFileSync(path.join(storageDir, name), content);
   }
 
-  it.each(["x", "é"])("bounds UTF-8 bytes (%s)", async (character) => {
-    const name = "AGENTS.md";
-    const accepted = character.repeat((2 * 1024 * 1024) / Buffer.byteLength(character));
+  it.each([
+    ["x", "AGENTS.md", 2],
+    ["é", "AGENTS.md", 2],
+    ["x", "IDENTITY.md", 4],
+  ] as const)("bounds UTF-8 bytes (%s, %s, %s MiB)", async (character, name, mebibytes) => {
+    const accepted = character.repeat((mebibytes * 1024 * 1024) / Buffer.byteLength(character));
     expect(await setFile(accepted, {}, name)).toMatchObject({ ok: true });
     expect(readFile(name)).toBe(accepted);
+    expect(await invokeFiles("agents.files.get", { agentId: "main", name })).toMatchObject({
+      ok: true,
+      payload: { file: { size: Buffer.byteLength(accepted) } },
+    });
+    expect(await setFile(accepted, { expectedHash: hashContent(accepted) }, name)).toMatchObject({
+      ok: true,
+    });
 
     await expect(setFile(`${accepted}x`, {}, name)).rejects.toThrow(
       "Workspace document exceeds its write bound",

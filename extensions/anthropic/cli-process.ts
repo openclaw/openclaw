@@ -1,22 +1,22 @@
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 import { attachErrorDiagnostic } from "openclaw/plugin-sdk/error-runtime";
 import { redactSensitiveFieldValue, redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
 import {
   createOwnedStdioProcess,
   type OwnedStdioProcess,
 } from "openclaw/plugin-sdk/process-runtime";
-import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 
 type ClaudeCliSpawnOptions = Pick<
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   "command" | "argv0" | "args" | "cwd" | "env"
 > & {
   signal?: AbortSignal;
 };
 
 export type ClaudeCliProcessContext = Pick<
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   "command" | "argv0" | "args" | "cwd" | "env" | "abortSignal" | "assertCurrent"
 > & { prepareCredentialUse?: () => Promise<void> };
 

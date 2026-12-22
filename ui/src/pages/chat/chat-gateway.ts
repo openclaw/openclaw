@@ -12,8 +12,11 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
+import {
+  isUiGlobalSessionKey,
+  resolveUiDefaultAgentId,
+  uiConversationMatches,
+} from "../../lib/sessions/session-key.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -27,6 +30,7 @@ import {
   setChatRunOwner,
   publishChatSessionProjection,
   reduceChatSessionProjection,
+  setActiveChatRun,
 } from "./history-merge.ts";
 import {
   adoptStartedChatRun,
@@ -46,6 +50,14 @@ import {
 } from "./terminal-message-identity.ts";
 
 export type { ChatEventPayload } from "./chat-history.ts";
+
+export function readInjectedChatMessageId(payload?: ChatEventPayload): string | null {
+  // chat.inject emits a persisted assistant message with sequence zero. It has
+  // no outgoing user input to retire, even when browser storage is unavailable.
+  return payload?.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
+    ? payload.runId.slice("inject-".length)
+    : null;
+}
 
 function isPendingLocalChatRun(state: ChatState, runId: string): boolean {
   return state.chatQueue.some((item) => item.sendRunId === runId && item.sendState === "sending");
@@ -131,11 +143,13 @@ export function handleChatGatewayEvent(
       errorKind,
       recoveryProvider,
     );
-  const injectedMessageId =
-    payload.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
-      ? payload.runId.slice("inject-".length)
-      : null;
-  const sessionMatches = visibleSessionMatches(state, payload.sessionKey, payload.agentId);
+  const injectedMessageId = readInjectedChatMessageId(payload);
+  const sessionMatches = uiConversationMatches(
+    state,
+    state.sessionKey,
+    payload.sessionKey,
+    payload.agentId,
+  );
   const incomingFinalMessage =
     payload.state === "final"
       ? sessionMatches && (!state.chatRunId || payload.runId === state.chatRunId)
@@ -363,7 +377,7 @@ export function handleChatGatewayEvent(
     if (payload.state === "status") {
       adoptStartedChatRun(state, payload.runId, Date.now());
     } else {
-      state.chatRunId = payload.runId;
+      setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
       state.chatStreamStartedAt ??= Date.now();
@@ -470,12 +484,13 @@ export function handleChatGatewayEvent(
       }
     }
   } else if (payload.state === "final") {
-    const finalMessage = normalizedFinalMessage;
-    if (authoritativeTerminalMatches && !hasPrivateDisplay) {
-    } else if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-      publishTerminalStream(finalMessage, materializeVisibleStream());
-    } else {
-      publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
+    if (!authoritativeTerminalMatches || hasPrivateDisplay) {
+      const finalMessage = normalizedFinalMessage;
+      if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
+        publishTerminalStream(finalMessage, materializeVisibleStream());
+      } else {
+        publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
+      }
     }
     reconcileOwnedTerminalRun();
   } else if (payload.state === "aborted") {

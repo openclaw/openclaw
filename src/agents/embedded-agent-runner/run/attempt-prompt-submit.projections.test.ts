@@ -876,13 +876,16 @@ describe("tool-result projection persistence at dispatch", () => {
     activeSession.agent.streamFn = (model, context) => {
       const persisted = createToolResultPromptProjectionState();
       restoreCacheTtlToolResultProjections(persisted, manager.getBranch());
-      expect(serializeCacheTtlToolResultProjections(persisted)).toEqual(
-        serializeCacheTtlToolResultProjections(projectionState),
+      expect(JSON.stringify(serializeCacheTtlToolResultProjections(persisted))).toBe(
+        JSON.stringify(serializeCacheTtlToolResultProjections(projectionState)),
       );
       for (const message of context.messages) {
         if (message.role === "toolResult") {
           const key = `tool:${message.toolCallId}:${message.timestamp}`;
-          expect(persisted.replacements.get(key)?.content).toEqual(message.content);
+          const projection = persisted.replacements.get(key);
+          expect(projection && !projection.cacheTtl ? projection.texts : undefined).toEqual(
+            message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])),
+          );
         }
       }
       requests.push(structuredClone(context.messages));
@@ -900,7 +903,6 @@ describe("tool-result projection persistence at dispatch", () => {
       toolResultMaxChars: 4_000,
       toolResultPromptProjectionState: projectionState,
       trajectoryRecorder: null,
-      transcriptLeafId: null,
       transcriptPrompt: "read files",
       activeSession,
       persistToolResultProjections: async () => {
@@ -916,7 +918,10 @@ describe("tool-result projection persistence at dispatch", () => {
             role: "toolResult",
             toolCallId: `batch-${index}`,
             toolName: "read",
-            content: [{ type: "text", text: "x".repeat(6_000) }],
+            content: [
+              { type: "text", text: "x".repeat(3_000) },
+              { type: "text", text: "🦞".repeat(1_500) + "\ud800" },
+            ],
             isError: false,
             timestamp: index,
           });

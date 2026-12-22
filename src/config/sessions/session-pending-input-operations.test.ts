@@ -15,7 +15,7 @@ import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { fold, owe } from "../../sessions/owed.js";
+import { fold, owe, withhold } from "../../sessions/owed.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -231,6 +231,31 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
       originFacts,
     });
   }));
+
+it.each(["first", "last"])("refuses a shared exec turn after its %s result is stopped", (stopped) =>
+  withFixture(async ({ rows }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const to = chatRef({ ...scope, storePath });
+    const result = (id: string) => ({ id, to, kind: "exec" as const, text: id });
+    const first = result("exec:first");
+    const other = result("exec:other");
+    const last = result("exec:last");
+    for (const item of [first, other, last]) {
+      await owe(item);
+    }
+    await withhold(stopped === "first" ? first : last, "user-stop");
+    const snapshot = () =>
+      rows(
+        "session_pending_inputs ORDER BY seq",
+        "idempotency_key, state, end_cause, message_json",
+      );
+    const before = snapshot();
+    await expect(
+      fold({ ...first, text: [first.text, other.text, last.text].join("\n") }, [other, last]),
+    ).rejects.toBeInstanceOf(SessionPendingInputCustodyError);
+    expect(snapshot()).toEqual(before);
+  }),
+);
 
 it("reads current membership at staging admission and rejects a replaced session", () =>
   withFixture(async ({ database }) => {

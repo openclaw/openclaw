@@ -1,7 +1,6 @@
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
-  normalizeOptionalStringifiedId,
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import type { CronFailureDestinationConfig } from "../config/types.cron.js";
@@ -13,6 +12,7 @@ import {
   resolveCronDeliveryMode,
   type CronDeliveryDefaultsScope,
 } from "./delivery-defaults.js";
+import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
 import { hasCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronJob, CronMessageChannel } from "./types.js";
 
@@ -221,53 +221,28 @@ export function resolveFailureDestination(
     return null;
   }
 
-  const resolvedMode = mode ?? "announce";
-  if (resolvedMode === "webhook" && !to) {
+  if (mode === "webhook") {
+    if (!to || (delivery?.mode === "webhook" && normalizeOptionalString(delivery.to) === to)) {
+      return null;
+    }
+    return { mode, channel: undefined, to, accountId };
+  }
+
+  // When both routes use defaults, inherit the full primary route, including its topic.
+  if (
+    delivery?.mode === "announce" &&
+    !hasExplicitCronDeliveryTarget({ channel, to, accountId, threadId }) &&
+    cronDeliveryUsesDefaultDestination(job, delivery.mode)
+  ) {
     return null;
   }
 
-  const result: CronFailureDeliveryPlan = {
-    mode: resolvedMode,
-    channel: resolvedMode === "announce" ? resolveAnnounceChannel({ channel, to }) : undefined,
-    ...(resolvedMode === "announce" && threadId !== undefined ? { threadId } : {}),
+  // resolveFailureAlert compares chats after inheriting the primary account and thread.
+  return {
+    mode: "announce",
+    channel: resolveAnnounceChannel({ channel, to }),
+    ...(threadId !== undefined ? { threadId } : {}),
     to,
     accountId,
   };
-
-  if (delivery && isSameDeliveryTarget(delivery, result)) {
-    return null;
-  }
-
-  return result;
-}
-
-function isSameDeliveryTarget(
-  delivery: CronDelivery,
-  failurePlan: CronFailureDeliveryPlan,
-): boolean {
-  const primaryMode = delivery.mode;
-  if (!hasCanonicalCronDeliveryMode(delivery) || primaryMode === "none") {
-    return false;
-  }
-
-  const primaryTo = normalizeOptionalString(delivery.to);
-  const primaryAccountId = normalizeOptionalString(delivery.accountId);
-  const primaryThreadId = normalizeOptionalStringifiedId(delivery.threadId);
-
-  if (failurePlan.mode === "webhook") {
-    return primaryMode === "webhook" && primaryTo === failurePlan.to;
-  }
-
-  const primaryChannelNormalized = resolveAnnounceChannel({
-    channel: normalizeMessageChannel(delivery.channel),
-    to: primaryTo,
-  });
-  const failureChannelNormalized = failurePlan.channel ?? "last";
-
-  return (
-    failureChannelNormalized === primaryChannelNormalized &&
-    failurePlan.to === primaryTo &&
-    failurePlan.accountId === primaryAccountId &&
-    normalizeOptionalStringifiedId(failurePlan.threadId) === primaryThreadId
-  );
 }

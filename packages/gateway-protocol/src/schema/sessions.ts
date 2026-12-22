@@ -141,10 +141,6 @@ export const SessionsCompanionAskParamsSchema = closedObject({
   ),
   attachments: Type.Optional(ChatAttachmentsSchema),
   model: Type.Optional(NonEmptyString),
-  thinkingLevel: Type.Optional(NonEmptyString),
-  fastMode: Type.Optional(
-    Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
-  ),
 });
 
 export const SessionsCompanionAskResultSchema = closedObject({
@@ -555,7 +551,7 @@ export const SessionsUsageParamsSchema = closedObject({
   ),
   timeZone: Type.Optional(NonEmptyString),
   limit: Type.Optional(Type.Integer({ minimum: 1 })),
-  projection: Type.Optional(Type.Literal("overview")),
+  projection: Type.Optional(stringLiteralUnion(["overview", "activity"])),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
   query: Type.Optional(Type.String()),
   selectedDays: Type.Optional(Type.Array(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))),

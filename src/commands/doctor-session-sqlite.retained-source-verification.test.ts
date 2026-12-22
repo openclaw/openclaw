@@ -352,7 +352,12 @@ it.each(["none", "archived", "conflicting-archives", "live", "missing-index"] as
           );
         };
         await expect(editConfig()).rejects.toThrow("Cannot edit retained config");
-        await noteSessionTranscriptHealth({ cfg, env: state.env, shouldRepair: true });
+        await noteSessionTranscriptHealth({
+          cfg,
+          env: state.env,
+          shouldRepair: true,
+          integrityCheck: "quick",
+        });
         expect(readDeferredPluginMigrations({ env: state.env })).toEqual([]);
         const row = stateRows(
           state.env,
@@ -549,6 +554,7 @@ function sessionDoctor(cfg: OpenClawConfig, env: NodeJS.ProcessEnv, store?: stri
       cfg,
       env,
       mode,
+      integrityCheck: "quick",
       ...(mode === "import" ? { allAgents: true } : { store }),
     });
 }

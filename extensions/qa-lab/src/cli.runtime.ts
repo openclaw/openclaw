@@ -37,6 +37,7 @@ import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
 import { runQaMultipass } from "./multipass.runtime.js";
 import { resolveQaChannelDriverSelection } from "./profile-channel-selection.runtime.js";
 import { qaProfileEvidencePlan } from "./profile-evidence-plan.js";
+import { matchesQaProfileEvidenceShard } from "./profile-evidence-sharding.js";
 import {
   resolveQaRunProfileExecutionSelection,
   resolveQaRunProfileMembership,
@@ -711,9 +712,18 @@ async function setQaSuiteCommandExitCode(
   opts: Pick<QaSuiteCommandOptions, "allowFailures" | "explicitScenarioSelection">,
 ) {
   const allowFailures = opts.allowFailures === true;
+  // Actions partitions implicit profile membership with repeated --scenario flags.
+  // Only an exact planned shard inherits the profile's report-only skip policy.
+  const { QA_PROFILE: profile, QA_SHARD_ID: shardId } = process.env;
+  const plannedShard =
+    process.env.GITHUB_ACTIONS === "true" &&
+    profile &&
+    profile === process.env.OPENCLAW_QA_PROFILE &&
+    shardId &&
+    matchesQaProfileEvidenceShard(profile, shardId, scenarioIds);
   const blockingScenarioCount = await readQaSuiteFailedOrSkippedScenarioCountFromFile(summaryPath, {
     optionalScenarioNames:
-      (opts.explicitScenarioSelection ?? scenarioIds.length > 0)
+      (opts.explicitScenarioSelection ?? scenarioIds.length > 0) && !plannedShard
         ? undefined
         : resolveQaReportOnlyOptionalScenarioNames(readQaScenarioPack().scenarios),
     requireExecutedScenario: allowFailures,

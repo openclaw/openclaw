@@ -7,6 +7,7 @@ import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import type { UsageSummary } from "../infra/provider-usage.types.js";
 import { createCompatibilityNotice } from "../plugins/status.test-fixtures.js";
 import { defaultRuntime } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { createUnreachableGatewayProbe } from "./gateway-status/test-support.js";
 import { statusJsonCommand } from "./status-json.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
@@ -230,10 +231,7 @@ describe("status commands", () => {
     mocks.nodeService.mockReturnValue(runningService("node"));
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each(["text", "commander-json", "fast-json"])(
     "shares the command deadline across remote usage and deep probes (%s)",
@@ -425,6 +423,22 @@ describe("status commands", () => {
       }
     },
   );
+
+  it("excludes unmeasured prompts from both cache percentages in verbose status", async () => {
+    const recent = currentScan.summary.sessions.recent.map((row) => ({
+      ...row,
+      inputTokens: 1100,
+      cacheRead: 900,
+      cacheWrite: 0,
+      cacheUnmeasuredInput: 1000,
+    }));
+    setScan({
+      summary: { ...currentScan.summary, sessions: { ...currentScan.summary.sessions, recent } },
+    });
+    const text = await runStatusOutput({ verbose: true });
+    expect(text).toContain("90% cached");
+    expect(text).toContain("90% hit");
+  });
 
   it("prints verbose session cache details and compatibility warnings", async () => {
     const recent = currentScan.summary.sessions.recent.map((row) => ({

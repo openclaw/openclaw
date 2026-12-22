@@ -595,6 +595,9 @@ async function runPreparedSqliteSessionReclamation(
                 storePath: owner.nativeLocation,
                 databaseIdentity: identity,
                 removedSessionKeys: new Set(removedSessionKeys),
+                transcriptInventoryUnchanged:
+                  completed.kind === "lifecycle-projection-commit" &&
+                  completed.value.transcriptInventoryUnchanged,
               },
               collectReclamationChangedSessionKeys(plan, completed),
               () => {

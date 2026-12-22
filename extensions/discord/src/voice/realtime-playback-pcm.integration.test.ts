@@ -23,18 +23,10 @@ it.each([10, 20, 100])(
       fixture.playback.enqueueExactSpeechMessage("next answer");
       fixture.callbacks.onAudio(pcmTone(audioMs, 32));
       fixture.callbacks.onMark?.("heard", () => fixture.acknowledgeMark("heard"));
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Playing,
-        4_000,
-      );
+      await fixture.waitForPlaying(4_000);
       await vi.waitFor(() => expect(fixture.acknowledgeMark).toHaveBeenCalledWith("heard"));
       expect(fixture.sendUserMessage.mock.calls).toEqual([["first answer"]]);
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        4_000,
-      );
+      await fixture.waitForIdle(4_000);
       expect(fixture.sendUserMessage.mock.calls).toEqual([["first answer"], ["next answer"]]);
       expect(fixture.playback.isOutputAudioActive()).toBe(false);
       expect(fixture.onTerminalError).not.toHaveBeenCalled();
@@ -47,28 +39,44 @@ it.each([10, 20, 100])(
 it("resumes continuous output after the provider clears unplayed PCM", async () => {
   const fixture = createRealtimePlaybackFixture(undefined, { outputAudioMode: "continuous" });
   const heard = createDeferred<void>();
-  try {
-    fixture.callbacks.onAudio(pcmTone(500));
-    fixture.callbacks.onMark?.("discarded", () => fixture.acknowledgeMark("discarded"));
-    fixture.callbacks.onClearAudio();
-    expect(fixture.player.state.status).toBe(fixture.voiceSdk.AudioPlayerStatus.Idle);
-
-    fixture.callbacks.onAudio(pcmTone(500));
-    fixture.callbacks.onMark?.("heard", () => {
-      fixture.acknowledgeMark("heard");
-      heard.resolve();
-    });
-    expect(fixture.player.state.status).not.toBe(fixture.voiceSdk.AudioPlayerStatus.Idle);
-    await vi.waitFor(() => heard.promise, { timeout: 1_000 });
-    expect(fixture.acknowledgeMark.mock.calls).toEqual([["heard"]]);
-    expect(fixture.onTerminalError).not.toHaveBeenCalled();
-  } finally {
+  onTestFinished(() => {
+    fixture.player.off("error", heard.reject);
     fixture.close();
-  }
+  });
+  fixture.player.once("error", heard.reject);
+  fixture.onTerminalError.mockImplementation(heard.reject);
+  fixture.callbacks.onAudio(pcmTone(500));
+  fixture.callbacks.onMark?.("discarded", () => fixture.acknowledgeMark("discarded"));
+  fixture.callbacks.onClearAudio();
+  expect(fixture.player.state.status).toBe(fixture.voiceSdk.AudioPlayerStatus.Idle);
+
+  fixture.callbacks.onAudio(pcmTone(500));
+  fixture.callbacks.onMark?.("heard", () => {
+    fixture.acknowledgeMark("heard");
+    heard.resolve();
+  });
+  expect(fixture.player.state.status).not.toBe(fixture.voiceSdk.AudioPlayerStatus.Idle);
+  await heard.promise;
+  expect(fixture.acknowledgeMark.mock.calls).toEqual([["heard"]]);
+  expect(fixture.onTerminalError).not.toHaveBeenCalled();
 });
 
 it("plays continuous audio arriving during the player's starvation retirement", async () => {
-  const fixture = createRealtimePlaybackFixture(undefined, { outputAudioMode: "continuous" });
+  const retired = createDeferred<void>();
+  const fixture = createRealtimePlaybackFixture(
+    (event) => {
+      if (event.type === "output.audio.done") {
+        retired.resolve();
+      }
+    },
+    { outputAudioMode: "continuous" },
+  );
+  onTestFinished(() => {
+    fixture.player.off("error", retired.reject);
+    fixture.close();
+  });
+  fixture.player.once("error", retired.reject);
+  fixture.onTerminalError.mockImplementation(retired.reject);
   const resources = new Set<AudioResource>();
   fixture.player.on("stateChange", (_previous, state) => {
     if (state.status !== fixture.voiceSdk.AudioPlayerStatus.Idle) {
@@ -85,24 +93,14 @@ it("plays continuous audio arriving during the player's starvation retirement", 
     }
     return stopped;
   });
-  try {
-    fixture.callbacks.onAudio(pcmTone(120));
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Playing,
-      4_000,
-    );
-    await vi.waitFor(() => expect(fixture.playback.isOutputAudioActive()).toBe(false), {
-      timeout: 6_000,
-    });
-    expect(resumed).toBe(true);
-    expect(fixture.onTerminalError).not.toHaveBeenCalled();
-    expect(
-      Array.from(resources).reduce((total, resource) => total + resource.playbackDuration, 0),
-    ).toBe(220);
-  } finally {
-    fixture.close();
-  }
+  fixture.callbacks.onAudio(pcmTone(120));
+  await Promise.all([fixture.waitForPlaying(4_000), retired.promise]);
+  expect(fixture.playback.isOutputAudioActive()).toBe(false);
+  expect(resumed).toBe(true);
+  expect(fixture.onTerminalError).not.toHaveBeenCalled();
+  expect(
+    Array.from(resources).reduce((total, resource) => total + resource.playbackDuration, 0),
+  ).toBe(220);
 });
 
 it.each([
@@ -207,10 +205,7 @@ it.each(["queued", "backlogged"] as const)(
     }
     const consumed: Array<{ opusMs: number; pcmMs: number | undefined }> = [];
     const recordProgress = () => {
-      const state = fixture.player.state;
-      if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-        throw new Error("expected continuous speech playback");
-      }
+      const state = fixture.requireActiveState("expected continuous speech playback");
       consumed.push({
         opusMs: state.resource.playbackDuration,
         pcmMs: lane.callbacks.getPlaybackState?.()[0]?.audioEndMs,
@@ -241,10 +236,7 @@ it("keeps PCM marks truthful across repeated partial-frame underflows", async ()
   const fixture = createRealtimePlaybackFixture();
   try {
     fixture.callbacks.onAudio(Buffer.alloc(24_480), { itemId: "resumed" });
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected response resource");
-    }
+    const state = fixture.requireActiveState("expected response resource");
     const consumed: Array<{ opusMs: number; pcmMs: number | undefined }> = [];
     const recordProgress = () => {
       consumed.push({
@@ -260,11 +252,7 @@ it("keeps PCM marks truthful across repeated partial-frame underflows", async ()
         fixture.callbacks.onResponseDone?.({ status: "completed" });
       });
     });
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      4_000,
-    );
+    await fixture.waitForIdle(4_000);
     expect(fixture.onTerminalError).not.toHaveBeenCalled();
     expect(consumed).toEqual([
       { opusMs: 520, pcmMs: 510 },

@@ -76,6 +76,7 @@ export type CommandRisk = { span: SourceSpan } & (
   | { kind: "alias" }
   | { kind: "function-definition"; name: string }
   | { kind: "line-continuation" }
+  | { kind: "ambiguous-token-separator" }
   | { kind: "heredoc" }
   | { kind: "here-string" }
   | { kind: "redirect" }

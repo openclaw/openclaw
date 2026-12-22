@@ -1,4 +1,3 @@
-// Lazy-load this boundary to avoid store -> fetch -> store; saveRemoteMedia owns ingestion.
 import { getFileExtension } from "@openclaw/media-core/mime";
 import {
   fetchWithRuntimeDispatcherOrMockedGlobal,
@@ -37,8 +36,6 @@ export async function saveRemoteMediaForStore(params: {
     fetchImpl: fetchWithoutIgnoredBody,
     requestInit: { headers: params.headers, signal: params.abortSignal },
     filePathHint: params.source,
-    // The store discards this synthetic underscore stem but keeps its extension,
-    // preserving the URL-suffix fallback without embedding the remote basename.
     originalFilename: `_${getFileExtension(params.source) ?? ""}`,
     maxBytes: params.maxBytes,
     maxRedirects: 5,

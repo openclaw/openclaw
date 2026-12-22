@@ -151,7 +151,9 @@ it("keeps a steer through a long tool and delivers it at the next model boundary
     customTools: [
       {
         ...createStubTool("hold"),
-        execute: async () => {
+        interruptible: true,
+        execute: async (_id, _params, signal) => {
+          signal?.addEventListener("abort", () => release.resolve(), { once: true });
           started.resolve();
           await release.promise;
           return { content: [{ type: "text", text: "Tool complete" }], details: {} };
@@ -165,6 +167,7 @@ it("keeps a steer through a long tool and delivers it at the next model boundary
   const accepted = vi.fn();
   const waiting = observe(
     steerActiveSessionWithOptionalDeliveryWait(session, "Pending correction", {
+      steeringTiming: "after-tool",
       waitForTranscriptCommit: true,
       onQueueAccepted: accepted,
     }),

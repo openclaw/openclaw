@@ -3,12 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
+import { MAX_CACHED_CHAT_SNAPSHOT_WEIGHT } from "./session-cache.ts";
 import {
   appendChatMessageToCache,
   cacheChatSessionSnapshot,
   clearChatMessagesFromCache,
   createChatWidgetLayout,
-  MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
   observeChatCache,
   readChatMessagesFromCache,
   readChatSessionSnapshot,
@@ -459,6 +459,18 @@ describe("session message cache", () => {
   });
 
   it.each([
+    {
+      name: "Matrix direct-message thread IDs",
+      sessionKey: " Agent:Ops:Matrix:Direct:peer:Thread:$Ab ",
+      canonicalKey: "agent:ops:matrix:direct:peer:thread:$Ab",
+      distinctKey: "agent:ops:matrix:direct:peer:thread:$ab",
+    },
+    {
+      name: "Matrix main-session thread IDs",
+      sessionKey: "Agent:Ops:Main:Thread:$Ab",
+      canonicalKey: "agent:ops:main:thread:$Ab",
+      distinctKey: "agent:ops:main:thread:$ab",
+    },
     {
       name: "Matrix room and thread IDs",
       sessionKey: "Agent:Ops:Matrix:Channel:!Room:Example.Org:Thread:$Event",

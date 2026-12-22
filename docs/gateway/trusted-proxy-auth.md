@@ -237,6 +237,19 @@ proxy. This works with authenticated profiles that have no verified GitHub accou
 It preserves the principal from `userHeader`; credit fields never grant access,
 create sign-in aliases, or establish GitHub account ownership.
 
+For an OpenClaw Enterprise Agent, set `nameHeader` to `x-occ-git-coauthor-name`,
+`emailHeader` to `x-occ-git-coauthor-email`, and `emailVerifiedHeader` to
+`x-occ-git-coauthor-email-verified` in the Agent's `gitCoauthor` configuration.
+The Gateway imports organization credit for a delegated connection only when this
+reserved mapping is active and Enterprise supplies a valid signed claim for that
+user and Agent revision. Users can sign in with their existing profiles even if the
+claim is missing or invalid. The verified full name becomes the default on new
+profiles and replaces generated names on existing profiles. Settings → Profile
+shows the address from the current sign-in as a read-only SSO email, separate
+from linked email identities, even if the account has no usable name for Git
+credit. The first verified pair requires fresh consent before the Gateway adds it
+to commits. This choice is independent of what the user sees on their own profile.
+
 ```json5
 {
   gateway: {

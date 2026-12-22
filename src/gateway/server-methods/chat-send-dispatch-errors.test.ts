@@ -27,6 +27,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import {
   beginSessionEffect,
+  SessionMutationPreemptTimeoutError,
   getTerminalSessionWorkAdmissionRelease,
 } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
@@ -184,6 +185,9 @@ describe("createChatSendDispatchErrorLifecycle", () => {
   it.each([
     { missingProfile: false, policyFailure: false, sessionChanged: false },
     { unstarted: true },
+    { unstarted: true, rolloverTimeout: true },
+    { unstarted: true, providerTimeout: true },
+    { unstarted: true, rolloverTimeout: true, flattenedStartup: true },
     { unstarted: true, stateContention: true, flattenedStartup: true },
     { stateContention: true },
     { restartFailure: true },
@@ -192,7 +196,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { missingProfile: false, policyFailure: false, sessionChanged: true },
     { injectionAuthorityFailure: true },
   ])(
-    "records the rejected input and bounded error (missing profile: $missingProfile, policy refusal: $policyFailure, session changed: $sessionChanged, unstarted: $unstarted)",
+    "records the rejected input and bounded error in case %#",
     async ({
       injectionAuthorityFailure,
       missingProfile,
@@ -201,6 +205,8 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       stateContention,
       restartFailure,
       unstarted,
+      rolloverTimeout,
+      providerTimeout,
       flattenedStartup,
     }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -241,6 +247,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           isCurrent: () => true,
         });
         const previewGroup = chatRunState.runs.get(runId)?.liveTextGroup;
+        const dedupe = new Map();
         const lifecycle = createChatSendDispatchErrorLifecycle({
           admission: {
             activeRunAbort: registerRpcSourceForTest({
@@ -256,7 +263,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             broadcast,
             broadcastToConnIds: vi.fn(),
             chatRunState,
-            dedupe: new Map(),
+            dedupe,
             getRuntimeConfig: () => ({}),
             getSessionEventSubscriberConnIds: () => new Set<string>(),
             logGateway: { warn },
@@ -299,7 +306,35 @@ describe("createChatSendDispatchErrorLifecycle", () => {
                   ? new AgentHarnessPreflightError("private-policy-diagnostic", {
                       userMessage: policyMessage,
                     })
-                  : new Error("Cloud worker unavailable");
+                  : rolloverTimeout
+                    ? new Error(
+                        `timed out draining work before reply session rollover: ${target.sessionKey}`,
+                        {
+                          cause: new SessionMutationPreemptTimeoutError(target.sessionKey, "reset"),
+                        },
+                      )
+                    : new Error(
+                        providerTimeout ? "provider request timed out" : "Cloud worker unavailable",
+                      );
+        const resetSummary =
+          "This conversation couldn't reset because earlier work didn't finish in time. Check for completed work before trying again.";
+        if (rolloverTimeout && flattenedStartup) {
+          expect(() => lifecycle.captureUnstartedFailure(failure)).toThrow(failure);
+          const diagnostic = "Wrapped startup failure";
+          await lifecycle.recordUnstartedFailure({ error: diagnostic, notice: diagnostic });
+          await lifecycle.finalize();
+          const notices = (await loadTranscriptEvents(target)).filter(
+            (entry) => isRecord(entry) && entry.type === "custom_message",
+          );
+          expect(notices).toMatchObject([
+            {
+              content: resetSummary,
+              details: { error: diagnostic, summaryAsTitle: true },
+            },
+          ]);
+          expect(loadSessionEntry(target)?.lastRunError).toBe(resetSummary);
+          return;
+        }
         if (restartFailure) {
           markGatewayRestartDraining();
         }
@@ -376,6 +411,36 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             details: { runId },
           },
         ]);
+        if (rolloverTimeout) {
+          expect(loadSessionEntry(target)?.lastRunError).toBe(resetSummary);
+          expect(broadcast.mock.calls.at(-1)?.[1]).toMatchObject({ errorMessage: resetSummary });
+          expect(dedupe.get(`chat:${runId}`)).toMatchObject({
+            ok: false,
+            payload: { summary: resetSummary },
+            error: { message: resetSummary },
+          });
+          const notice = messages[1];
+          expect(notice).toMatchObject({
+            content: resetSummary,
+            details: {
+              error: String(failure),
+              desktopNotice:
+                "This conversation couldn't reset because earlier work didn't finish in time.",
+              summaryAsTitle: true,
+            },
+          });
+          if (!isRecord(notice)) {
+            throw new Error("Missing reset failure notice");
+          }
+          const [restored] = projectChatDisplayMessages([{ role: "custom", ...notice }]);
+          expect(restored).toMatchObject({
+            content: resetSummary,
+            openclawRunError: { summary: resetSummary, presentation: { title: resetSummary } },
+          });
+        }
+        if (providerTimeout) {
+          expect(loadSessionEntry(target)?.lastRunError).toBe("LLM request timed out.");
+        }
         if (stateContention) {
           const summary =
             "Your request was interrupted while the server was busy. Check its status before trying again.";
@@ -394,6 +459,15 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           const restored = projectChatDisplayMessages([{ role: "custom", ...notice }]);
           expect(restored[0]).toMatchObject({
             content: summary,
+            openclawRunError: {
+              summary,
+              presentation: {
+                title: "Your request was interrupted while the server was busy.",
+                description: "Check its status before trying again.",
+                recoveries: ["refresh"],
+                details: terminal.errorMessage.split("\n\n")[1],
+              },
+            },
             details: {
               errorKind: "state_contention",
               diagnostic: terminal.errorMessage.split("\n\n")[1],

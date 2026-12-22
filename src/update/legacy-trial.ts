@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { sendUpdateResultTelemetry } from "../infra/update-result-telemetry.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
@@ -19,19 +19,16 @@ import {
 import { resolvePrefix } from "./store.js";
 
 async function readLegacyTrial(prefix: string) {
+  const text = await fs
+    .readFile(path.join(prefix, "releases", ".trial"), "utf8")
+    .catch(ignoreMissingPath);
+  if (text === undefined) {
+    return null;
+  }
   try {
-    const raw: unknown = JSON.parse(
-      await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8"),
-    );
-    return legacyTrialSchema.safeParse(raw).data;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    if (error instanceof SyntaxError) {
-      return undefined;
-    }
-    throw error;
+    return legacyTrialSchema.safeParse(JSON.parse(text)).data;
+  } catch {
+    return undefined; // Malformed JSON: JSON.parse throws only SyntaxError.
   }
 }
 
@@ -51,7 +48,6 @@ async function matchesSelectedRelease(root: string, target: string, prefix: stri
   );
 }
 
-/** Called only inside the candidate daemon command's already-admitted executor grant. */
 export async function prepareLegacyTrialRun(
   runId: string,
   root: string,
@@ -107,14 +103,12 @@ export async function captureLegacyTrial(
   return trial;
 }
 
-/** Core readiness ends only the legacy trial this Gateway actually runs, without opening history. */
 export async function disarmLegacyTrial(
   root: string | null,
   buildId: string | null,
-  captured?: LegacyTrial,
+  trial: LegacyTrial,
 ): Promise<LegacyTrialReceipt | undefined> {
-  const trial = captured ?? (await captureLegacyTrial(root, buildId));
-  if (!root || !trial || trial.buildId !== buildId) {
+  if (!root || trial.buildId !== buildId) {
     return undefined;
   }
   const prefix = resolvePrefix();

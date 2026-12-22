@@ -242,7 +242,7 @@ export function assertExternalSourceScheduleSupport(
     const message = `cron ${job.schedule.kind} schedules are disabled because the operator set cron.triggers.enabled: false; remove it or set it to true`;
     throw job.schedule.kind === "stream"
       ? new CronStreamPolicyDeniedError(message)
-      : new Error(message);
+      : new TypeError(message);
   }
   if (job.schedule.kind === "event") {
     if (!isCronEventSchedule(job.schedule) || job.payload.kind !== "agentTurn") {

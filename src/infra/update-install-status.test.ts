@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import * as backoff from "./backoff.js";
 import { ownImmutableFixture } from "./package-update-activation-fixtures.test-support.js";
 import {
   prepareStartupUpdateInstall,
@@ -12,10 +13,12 @@ import {
 
 const mocks = vi.hoisted(() => ({
   root: vi.fn(),
+  receipt: vi.fn(async () => null),
   git: vi.fn<typeof import("./git-exec.js").executeGitCommand>(),
 }));
 vi.mock("./openclaw-root.js", () => ({ resolveOpenClawPackageRoot: mocks.root }));
-vi.mock("./restart-sentinel.js", () => ({ readVerifiedGitUpdateReceipt: async () => null }));
+// mock-isolation: Count receipt reads across Git retries without starting the SQLite worker.
+vi.mock("./restart-sentinel.js", () => ({ readVerifiedGitUpdateReceipt: mocks.receipt }));
 vi.mock("./git-exec.js", async (original) => ({
   ...(await original<typeof import("./git-exec.js")>()),
   executeGitCommand: mocks.git,
@@ -62,7 +65,7 @@ it.each(["root", "current", "release"] as const)(
   },
 );
 
-it.each(["recover", "exhaust", "abort"] as const)(
+it.each(["recover", "retry-identity", "exhaust", "abort"] as const)(
   "settles a startup Git probe after a timeout (%s)",
   async (outcome) => {
     const root = dirs.make("openclaw-update-init-");
@@ -75,17 +78,19 @@ it.each(["recover", "exhaust", "abort"] as const)(
     const firstProbe = createDeferredCore();
     let attempts = 0;
     mocks.git.mockImplementation(async (_root, args, options) => {
-      const ownership = args.includes("--show-toplevel");
-      if (ownership) {
+      const probe = args.includes(
+        outcome === "retry-identity" ? "--abbrev-ref" : "--show-toplevel",
+      );
+      if (probe) {
         attempts++;
       }
-      const timeout = ownership && (attempts === 1 || outcome === "exhaust");
+      const timeout = probe && (attempts === 1 || outcome === "exhaust");
       if (timeout) {
         firstProbe.resolve();
       }
       return {
         code: timeout ? null : 0,
-        stdout: ownership ? root : "",
+        stdout: args.includes("--show-toplevel") ? root : "",
         stderr: "",
         signal: timeout ? "SIGTERM" : null,
         killed: timeout,
@@ -94,11 +99,12 @@ it.each(["recover", "exhaust", "abort"] as const)(
       };
     });
     vi.useFakeTimers();
+    const sleep = vi.spyOn(backoff, "sleepWithAbort");
     const controller = new AbortController();
     const pending = resolveStartupInstallStatus(false, controller.signal);
     const settled = pending.catch((error: unknown) => error);
     await firstProbe.promise;
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(sleep).toHaveBeenCalledOnce());
     expect(attempts).toBe(1);
     if (outcome === "abort") {
       controller.abort();
@@ -108,7 +114,7 @@ it.each(["recover", "exhaust", "abort"] as const)(
       await vi.advanceTimersByTimeAsync(1_000);
       const { status } = await pending;
       expect(attempts).toBe(2);
-      if (outcome === "recover") {
+      if (outcome === "recover" || outcome === "retry-identity") {
         expect(status.installKind).toBe("git");
         expect(status.error).toBeUndefined();
       } else {
@@ -119,5 +125,8 @@ it.each(["recover", "exhaust", "abort"] as const)(
       }
     }
     await settled;
+    expect(mocks.receipt).toHaveBeenCalledTimes(
+      outcome === "recover" || outcome === "retry-identity" ? 1 : 0,
+    );
   },
 );

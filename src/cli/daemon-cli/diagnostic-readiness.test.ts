@@ -347,10 +347,36 @@ it.each(
 );
 
 it.each(missingServiceCases)(
+  "does not wait for a local agent that holds state with %s",
+  async (_name, platformAbsent, serviceMode, _readyAtMs, timeoutMs) => {
+    missingService(platformAbsent);
+    readActiveGatewayLockIdentity.mockImplementation(
+      async (options?: { includeEmbedded?: boolean }) =>
+        options?.includeEmbedded
+          ? { pid: 8000, role: "agent-embedded", createdAt: "2026-12-18T00:00:00.000Z" }
+          : undefined,
+    );
+    const onProgress = vi.fn();
+    await expect(waitForReadiness({ serviceMode, timeoutMs, onProgress })).resolves.toBeUndefined();
+    expect(monotonicClock.nowMs).toBe(0);
+    expect(onProgress).not.toHaveBeenCalled();
+  },
+);
+
+it.each(missingServiceCases)(
   "waits for startup migration to hand off to a foreground Gateway with %s",
   async (_name, platformAbsent, serviceMode, readyAtMs, timeoutMs) => {
     missingService(platformAbsent);
-    readActiveGatewayLockIdentity.mockImplementation(async () => legacyOwner(8000));
+    readActiveGatewayLockIdentity.mockImplementation(
+      async (options?: { includeEmbedded?: boolean; includeMaintenance?: boolean }) =>
+        options?.includeEmbedded
+          ? {
+              pid: 8000,
+              role: options.includeMaintenance ? "sqlite-maintenance" : "agent-embedded",
+              createdAt: "2026-12-18T00:00:00.000Z",
+            }
+          : undefined,
+    );
     readGatewayOwnerLease.mockImplementation(() =>
       monotonicClock.nowMs < readyAtMs ? undefined : foregroundOwner("migrated-owner"),
     );

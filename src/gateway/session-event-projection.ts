@@ -393,6 +393,10 @@ export function prepareSessionEventProjection(
               : {}),
           },
         };
+        if (Object.hasOwn(envelope.payload, "sidebarParentKey")) {
+          envelope.payload.sidebarParentKey = row.sidebarParentKey ?? null;
+          envelope.payload.sidebarRoot = row.sidebarRoot ?? false;
+        }
         if (Object.hasOwn(envelope.payload, "childSessions")) {
           envelope.payload.childSessions = row.childSessions;
         }

@@ -281,7 +281,7 @@ it.each<{
     gatewayTimeout: 195_000,
     nodeTimeout: 190_000,
     params: { path: "/tabs/open", timeoutMs: 65_000 },
-    exactBody: { url: "https://example.com/slow", timeoutMs: 60_000 },
+    exactBody: { url: "https://example.com/slow", muted: true, timeoutMs: 60_000 },
   },
   {
     name: "default open navigation",
@@ -290,7 +290,7 @@ it.each<{
     gatewayTimeout: 190_000,
     nodeTimeout: 185_000,
     params: { path: "/tabs/open", timeoutMs: 60_000 },
-    exactBody: { url: "https://example.com/slow" },
+    exactBody: { url: "https://example.com/slow", muted: true },
   },
   {
     name: "requested download wait",
@@ -619,7 +619,7 @@ it.each(["host fallback", "failed rollback"] as const)(
         });
         expect(runtime.fetchBrowserJson).toHaveBeenLastCalledWith("/tabs/open?profile=work", {
           method: "POST",
-          body: JSON.stringify({ url: opened.url }),
+          body: JSON.stringify({ url: opened.url, muted: true }),
           timeoutMs: 60_000,
           signal: controller.signal,
         });

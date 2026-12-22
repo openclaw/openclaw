@@ -40,8 +40,6 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      recallUnavailable:
-        "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
@@ -49,7 +47,6 @@ const catalog = {
       runDone: "Done",
       runInterrupted: "Interrupted",
       localCancellationCaveat: "Cancellation requested; the local model may still be finishing.",
-      fallbackActive: "Fallback active: {model}",
       modelFallbackEvent: "Model fallback: {from} → {to}",
       modelRestoredEvent: "Returned to selected model: {from} → {to}",
       fallbackCleared: "Fallback cleared: {model}",
@@ -148,7 +145,7 @@ const catalog = {
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
       microphoneInsecureContext:
         "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
-      microphoneListUnsupported: "This browser cannot list microphone inputs.",
+      microphoneListUnsupported: "This browser can’t list microphones.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",
@@ -190,6 +187,10 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      cleanupFailed:
+        "The Gateway accepted this message, but browser cleanup could not be confirmed. Reload, then review your saved messages.",
+      verificationFailed:
+        "Couldn’t check saved messages in this browser. Reload and review them before sending again.",
       removeFailed:
         "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
       discardFailed:
@@ -211,6 +212,8 @@ const catalog = {
       memoryOnlyUnavailable:
         "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
+      destinationMismatch:
+        "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:
@@ -226,7 +229,8 @@ const catalog = {
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
       resume: "Resume",
-      clearPaused: "Clear",
+      resumePaused: "Resume paused",
+      clearPaused: "Clear paused",
       clearPausedQueue: "Clear paused messages",
       removeQueuedMessage: "Remove queued message",
       reorderQueuedMessage: "Reorder queued message with the arrow keys",
@@ -240,6 +244,8 @@ const catalog = {
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",
+        somePausedByStop: "{count} paused",
+        paused: "Paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
         sending: "Sending…",
@@ -263,7 +269,7 @@ const catalog = {
         "You don’t have access to search for people here. Sign in or ask an admin for help.",
       profileUnavailable:
         "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
-      rejected: "Mention search rejected. Check access or use another session.",
+      rejected: "People search rejected. Remove the @.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
       invite:
@@ -278,14 +284,13 @@ const catalog = {
     voice: {
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
-      replyTimedOut:
-        "Talk stopped waiting. The agent’s reply will appear in Chat when it finishes.",
+      replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",
       preparing: "Preparing voice session…",
       connecting: "Connecting voice input…",
       listening: "Listening…",
       selectionFailed: "Couldn’t change the voice. Restart the call.",
       selectionTimedOut: "Voice change timed out. Restart the call.",
-      selectionConfirmationFailed: "Voice change unconfirmed.",
+      selectionConfirmationFailed: "OpenClaw couldn’t confirm the voice change. Restart the call.",
     },
     sendErrors: {
       disconnected: "Reconnect to continue.",
@@ -303,32 +308,13 @@ const catalog = {
         "Browser attachment storage is unavailable. Allow browser storage and close older OpenClaw tabs before reconnecting and retrying. No new message was sent.",
       outboxPayloadMissing:
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
-      activeLeafChanged: "The session switched branches — review and resend.",
+      activeLeafChanged: "The conversation changed. Check the current branch and try again.",
     },
-    outboxRecoveryReviewTitle: "Review in this session?",
-    outboxRecoveryConfirm: "Add this saved copy to “{chat}” for review? Nothing will be sent.",
-    outboxRecoveryRestore: "Restore",
-    outboxRecoveryConflict:
-      "Keep or clear the draft and pending messages in this session first, or open another non-Incognito session. Your saved copy is unchanged.",
     outboxRecoveryStorageFailed:
       "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
-    outboxRecoveryFull:
-      "There are more saved messages than we can show. Review or delete the copies below to make room. The remaining messages are still saved in this browser.",
-    outboxRecoveryDraft: "Draft",
-    outboxRecoveryQueued: "Unsent",
-    outboxRecoverySource: "from {chat}",
-    outboxRecoveryUpdated: "Last updated {time}",
-    outboxRecoveryGoal: "Includes an unsent goal change",
-    outboxRecoveryReply: "Reply to: {text}",
-    outboxRecoveryAttachments: "Attachments: {files}",
+    outboxRecoveryFull: "Some messages are still saved but aren’t shown.",
     outboxRecoveryAttachmentMissing:
       "An attachment could not be loaded. Review the message and reattach the file before sending.",
-    outboxRecoveryDelete: "Delete",
-    outboxRecoveryDeleteTitle: "Delete this saved copy?",
-    outboxRecoveryDeleteConfirm:
-      "This removes the draft and any saved messages or attachments shown with it from this browser. It cannot be undone. Messages already sent to a session won’t be deleted.",
-    outboxRecoveryDeleteConflict:
-      "This saved copy changed while you were reviewing it. Nothing was deleted. Reload and review it again.",
     attachments: {
       allowImage: "Allow image",
       attachedFile: "Attached file",
@@ -353,26 +339,28 @@ const catalog = {
       compressingVideo: "Compressing video…",
       compressToFit: "Compress to fit",
       retryCompression: "Retry compression",
+      retryCompressionForAttachment: "{action} for attachment {position} of {count}: {name}",
       compressionHint: "Compress a smaller copy on this device. The original is unchanged.",
       compressing: "Compressing · {progress}%",
-      compressionUnsupported: "This browser cannot compress this video.",
+      compressionUnsupported:
+        "This browser can’t compress this video. Attach a smaller video instead.",
       compressionTooLarge: "Video is still too large. Try a smaller file.",
-      compressionFailed: "Could not compress video. Try again.",
+      compressionFailed: "Couldn’t compress this video. Try again.",
       showInTextField: "Show in text field",
       pastedText: "Pasted text",
       outsideAllowedFolders: "Outside allowed folders",
       unavailable: "Unavailable",
       retryFor: "{action} {name}",
-      failureDeliveryFailed: "Delivery failed. Try sending this file again.",
-      failureFileTooLarge: "Too large to attach. Look for this file in Files.",
+      failureDeliveryFailed: "OpenClaw couldn’t deliver this file. Ask the agent to send it again.",
+      failureFileTooLarge: "This file is too large to attach.",
       findInFiles: "Find in Files",
       findInFilesFor: "Find {name} in Files",
       showInChatFor: "Show {name} in chat",
       failureInvalidReference:
-        "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
+        "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
       failureFileNotFound: "File not found. Check the path and try again.",
       failureUnsupportedFormat:
-        "This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file.",
+        "OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
       history: "History",
       image: "Image",
       notSent: "Not sent",

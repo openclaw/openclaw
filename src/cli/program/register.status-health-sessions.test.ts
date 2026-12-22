@@ -101,6 +101,20 @@ it("dispatches bulk trajectory exports with their own bounded controls", async (
   });
 });
 
+it("passes the archive listing range without selecting an output directory", async () => {
+  await run(
+    "sessions export-trajectories --agent main --list --raw --after 13 --limit-runs 2 --json",
+  );
+  expectOptions(mocks.exportTrajectories, {
+    agent: "main",
+    list: true,
+    raw: true,
+    after: "13",
+    limitRuns: "2",
+    json: true,
+  });
+});
+
 it("rejects a parent store override before sending a bulk acknowledgement", async () => {
   await expect(
     run("sessions --store /other export-trajectories --agent main --ack cursor"),

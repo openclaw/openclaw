@@ -24,8 +24,8 @@ extension OpenClawChatViewModel {
             let id = self.beginAttachmentPreparation(
                 fileName: url.lastPathComponent,
                 mimeType: Self.mimeType(for: url) ?? "application/octet-stream")
-            self.setAttachmentPreparationReload(id) {
-                await self.loadAttachments(urls: [url], expectedSession: session, preparations: [id])
+            self.setAttachmentPreparationReload(id) { model in
+                await model.loadAttachments(urls: [url], expectedSession: session, preparations: [id])
             }
             return id
         }
@@ -92,13 +92,16 @@ extension OpenClawChatViewModel {
     }
 
     /// What the tile's retry runs: the same read again, under the same id and staging pin.
-    func setAttachmentPreparationReload(_ id: UUID?, _ work: @escaping @MainActor () async -> Void) {
+    func setAttachmentPreparationReload(
+        _ id: UUID?,
+        _ work: @escaping @MainActor (OpenClawChatViewModel) async -> Void)
+    {
         guard let id, let index = self.preparingAttachments.firstIndex(where: { $0.id == id }) else { return }
         self.preparingAttachments[index].reload = { [weak self] in
             guard let self, let index = self.preparingAttachments.firstIndex(where: { $0.id == id }) else { return }
             self.preparingAttachments[index].failure = nil
             self.preparingAttachments[index].failureIsTransient = false
-            self.runAttachmentPreparation([id], work)
+            self.runAttachmentPreparation([id]) { await work(self) }
         }
     }
 
@@ -240,13 +243,19 @@ extension OpenClawChatViewModel {
         applyDeferredExternalStateIfReady()
     }
 
-    func restoreEditorAttachments(_ editorAttachments: [OpenClawChatEditorAttachment]?) {
+    func restoreEditorAttachments(
+        _ editorAttachments: [OpenClawChatEditorAttachment]?,
+        incomplete: Bool = false)
+    {
         self.attachments = (editorAttachments ?? []).enumerated().compactMap { index, attachment in
-            guard let data = Data(base64Encoded: attachment.data),
-                  data.count <= Self.maxAttachmentBytes,
-                  let contentType = UTType(mimeType: attachment.mimeType)
-            else { return nil }
+            guard let contentType = UTType(mimeType: attachment.mimeType) else { return nil }
             let isImage = contentType.conforms(to: .image)
+            let isDocument = attachment.mimeType.hasPrefix("application/") || attachment.mimeType.hasPrefix("text/")
+            let limit = isDocument ? GatewayAttachmentLimits.legacyClientFallback.maxBytes : Self.maxAttachmentBytes
+            guard attachment.data.utf8.count <= ((limit + 2) / 3) * 4,
+                  let data = Data(base64Encoded: attachment.data),
+                  data.count <= limit
+            else { return nil }
             let fileExtension = contentType.preferredFilenameExtension ?? (isImage ? "img" : "bin")
             return OpenClawPendingAttachment(
                 url: nil,
@@ -254,6 +263,10 @@ extension OpenClawChatViewModel {
                 fileName: attachment.fileName ?? "\(isImage ? "image" : "attachment")-\(index + 1).\(fileExtension)",
                 mimeType: attachment.mimeType,
                 preview: isImage ? OpenClawPlatformImage(data: data) : nil)
+        }
+        if incomplete || self.attachments.count < (editorAttachments?.count ?? 0) {
+            self.composerNoticesBySession[self.visibleComposerKey] = String(
+                localized: "An attachment could not be loaded. Review the message and reattach the file before sending.")
         }
     }
 
@@ -280,10 +293,19 @@ extension OpenClawChatViewModel {
     /// True while replacing this model could move an attachment across chats.
     /// An attachment saved in its session's durable draft belongs to that draft instead.
     public var isAttachmentOwnerPinned: Bool {
+        self.hasUnsettledAttachments ||
+            (!self.attachments.isEmpty && self.composerDraftStorage.key != self.composerDraftKey)
+    }
+
+    private var hasUnsettledAttachments: Bool {
         attachmentOwnerIsActive() ||
             isSendingAttachmentDraft ||
             attachmentStagingCount > 0 ||
-            attachments.contains { composerDraftAttachmentPositions[$0.id] == nil }
+            attachments.contains { composerDraftStorage.positions[$0.id] == nil }
+    }
+
+    public var canCarryNewChatDraft: Bool {
+        self.isNewChatDraft && !self.hasUnsettledAttachments
     }
 
     func canCreateSessionForImmediateSwitch() -> Bool {

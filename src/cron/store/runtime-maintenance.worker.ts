@@ -178,6 +178,20 @@ export function recordCronFailureAlertOutcomeInWorker(
           jobIds: repairJobIds,
         });
       }
+      if ("rejectedRepairId" in input.outcome) {
+        const { rejectedRepairId } = input.outcome;
+        const rejected = job?.state.checkFailures?.filter(
+          (check) => check.repairId === rejectedRepairId,
+        );
+        if (!job || !rejected?.length) {
+          return { outcome: {} };
+        }
+        for (const check of rejected) {
+          delete check.repairId;
+        }
+        updateCronRuntimeRow(db, input.storeKey, job);
+        return { outcome: { job } };
+      }
       const ownsCycle =
         job !== undefined &&
         job.state.lastRunAtMs === input.runAtMs &&

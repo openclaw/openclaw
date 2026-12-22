@@ -453,23 +453,120 @@ describe("CommandPalette pending searches", () => {
 });
 
 describe("CommandPalette session search", () => {
-  it("waits for transcripts after metadata settles and merges both sources", async () => {
+  it("keeps the selected message when an edit is undone before debounce", async () => {
+    const live = createSessionResult("agent:main:title", "Needle");
+    const message = transcriptResult(createSessionResult("agent:main:body", "Notes"), "needle");
+    const refresh = createDeferred<SessionsSearchResult>();
+    const search = vi.fn(() => refresh.promise).mockResolvedValueOnce(message);
+    const { palette, query } = await mountSearch(
+      {
+        methods: ["sessions.search"],
+        request: (method) => (method === "sessions.search" ? search() : { models: [] }),
+      },
+      async () => live,
+    );
+    await searchPalette(palette, "needle");
+    const input = paletteInput(palette);
+    pressKey(input, "ArrowDown");
+    await palette.updateComplete;
+    const row = findPaletteOption(palette, "Notes")!;
+    expect(query('[role="option"][aria-selected="true"]')).toBe(row);
+
+    setInputValue(input, "needlex");
+    await settlePalette(palette, 50);
+    setInputValue(input, "needle");
+    await settlePalette(palette);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(query('[role="option"][aria-selected="true"]')).toBe(row);
+    expect(input.getAttribute("aria-activedescendant")).toBe(row.id);
+
+    refresh.resolve({ sessions: [], results: [] });
+    await settlePalette(palette, 0);
+    expect(findPaletteOption(palette, "Notes")).toBeUndefined();
+  });
+
+  it.each(["click", "Enter", "merge", "full"])(
+    "opens the chosen title once across message search: %s",
+    async (action) => {
+      const live = createSessionResult("agent:main:first", "Needle one");
+      const sessions = Array.from({ length: action === "full" ? 10 : 2 }, (_, index) => ({
+        ...live.sessions[0]!,
+        key: `agent:main:chat-${index}`,
+        displayName: `Needle chat ${index}`,
+      }));
+      const transcript = createDeferred<SessionsSearchResult>();
+      const { palette, query } = await mountSearch(
+        {
+          methods: ["sessions.search"],
+          request: (method) => (method === "sessions.search" ? transcript.promise : { models: [] }),
+        },
+        async () => ({ ...live, count: sessions.length, sessions }),
+      );
+      await searchPalette(palette, "needle");
+      const input = paletteInput(palette);
+      const last = sessions.at(-1)!;
+      const row = findPaletteOption(palette, last.displayName)!;
+      expect(row.getAttribute("href")).toBeTruthy();
+      expect(palette.textContent).toContain("Searching sessions");
+      const finish = async () => {
+        transcript.resolve(
+          transcriptResult(createSessionResult("agent:main:exact", "Needle"), "needle"),
+        );
+        await settlePalette(palette, 0);
+      };
+      if (action === "click") {
+        row.click();
+      } else {
+        for (let i = 1; i < sessions.length; i++) {
+          pressKey(input, "ArrowDown");
+          await palette.updateComplete;
+        }
+        if (action !== "Enter") {
+          expect(query('[role="option"][aria-selected="true"]')).toBe(row);
+          await finish();
+          const options = palette.querySelectorAll('[role="option"]');
+          expect(options).toHaveLength(action === "full" ? 10 : 3);
+          expect(options[0]?.getAttribute("href")).toContain("exact");
+          expect(options[options.length - 1]).toBe(row);
+        }
+        expect(query('[role="option"][aria-selected="true"]')).toBe(row);
+        expect(input.getAttribute("aria-activedescendant")).toBe(row.id);
+        pressKey(input, "Enter");
+      }
+      expect(palette.isOpen).toBe(false);
+      if (action === "click" || action === "Enter") {
+        await finish();
+      }
+      expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith(last.key);
+    },
+  );
+
+  it("offers titles while searching messages and merges without rescoring commands", async () => {
     const metadata = createSessionResult("agent:main:metadata", "needle");
     const contextOnly = createSessionResult("agent:main:context", "Unrelated title");
-    const roster = {
-      ...metadata,
-      count: 2,
-      totalCount: 2,
-      sessions: [...metadata.sessions, ...contextOnly.sessions],
-    };
-    const list = vi.fn(async () => roster);
+    const live = createDeferred<SessionsListResult>();
+    const list = vi.fn(() => live.promise);
     const transcript = createDeferred<SessionsSearchResult>();
+    const normalize = vi.spyOn(String.prototype, "normalize");
     const request = vi.fn((method: string) =>
-      method === "models.list" ? { models: [] } : transcript.promise,
+      method === "models.list"
+        ? { models: [{ id: "unused", provider: "fixture", name: "Unmatched fixture" }] }
+        : transcript.promise,
     );
     const { palette } = await mountSearch({ methods: ["sessions.search"], request }, list);
     await searchPalette(palette, "needle");
     expect(list).toHaveBeenCalledOnce();
+    expect(normalize.mock.contexts).toContain("unmatched fixture");
+    normalize.mockClear();
+    live.resolve({
+      ...metadata,
+      count: 2,
+      totalCount: 2,
+      sessions: [...metadata.sessions, ...contextOnly.sessions],
+    });
+    await settlePalette(palette, 0);
+    expect(findPaletteOption(palette, "needle")).toBeDefined();
+    expect(findPaletteOption(palette, "Unrelated title")).toBeUndefined();
     expect(
       palette.querySelector('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy"),
     ).toBe("true");
@@ -485,11 +582,13 @@ describe("CommandPalette session search", () => {
     expect(items).toHaveLength(2);
     expect(items[0]?.textContent).toContain("needle");
     expect(items[1]?.textContent).toContain("Unrelated title");
+    expect(items[1]?.getAttribute("href")).toContain("?message=message&transcript=context");
     expect(items[1]?.textContent).toContain("needle appears only in the conversation body");
     expect(palette.textContent).not.toMatch(
       /Search notices|may be incomplete|OpenClaw couldn’t finish the search/,
     );
+    expect(normalize.mock.contexts).not.toContain("unmatched fixture");
     findPaletteOption(palette, "needle")!.click();
-    expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:metadata");
+    expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith("agent:main:metadata");
   });
 });

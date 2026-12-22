@@ -26,6 +26,7 @@ export type AgentCredentialMap = Record<string, AgentCredential>;
 
 type ResolveAgentCredentialMapOptions = {
   includeSecretRefPlaceholders?: boolean;
+  selectedProfileIds?: Map<string, string>;
   config?: OpenClawConfig;
 };
 
@@ -145,6 +146,9 @@ export function resolveAgentCredentialMapFromStore(
       const converted = convertAuthProfileCredentialToAgent(profile, options);
       if (converted) {
         credentials[provider] = converted;
+        // Catalog augmentation may reuse only the selected profile's observations.
+        // Keep identity separate from the credential serialized by AuthStorage.
+        options?.selectedProfileIds?.set(provider, profileId);
         break;
       }
     }

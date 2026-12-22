@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   ErrorCodes,
   errorShape,
+  GatewayErrorDetailCodes,
   missingScopeErrorShape,
   type SessionsPatchManyParams,
   type SessionsPatchParams,
@@ -35,6 +36,8 @@ import { loadSessionLifecycleRuntime } from "../session-lifecycle-runtime-loader
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import { usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
+import { prepareSessionRowSharing, withReadySessionRows } from "../session-row-prepared-read.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import {
   authorizeIncognitoSessionTarget,
@@ -59,8 +62,28 @@ import { projectSessionPatchManyResult } from "./sessions-patch-response.js";
 import { getDeferredSelfSnoozeChat } from "./sessions-patch-self-snooze.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import { sharingExpectedEntry } from "./sessions-sharing-authority.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+function filterSidebarParent(
+  entry: { $sidebarParentKey?: string },
+  agentId: string,
+  { context, client }: Pick<GatewayRequestHandlerOptions, "context" | "client">,
+) {
+  const parentKey = entry.$sidebarParentKey;
+  if (parentKey) {
+    const projection = getSessionRowProjection(context);
+    const parent = projection?.sharingTargetState({ key: parentKey, agentId });
+    const readable =
+      projection &&
+      parent?.status === "ready" &&
+      parent.target.canonicalKey === parentKey &&
+      prepareSessionRowSharing(projection.getPolicyConfig(), client).canReadTarget(parent.target);
+    if (!readable) {
+      delete entry.$sidebarParentKey;
+    }
+  }
+}
 
 function createSessionPatchHandler(
   method: "sessions.patch" | "sessions.patchMany",
@@ -203,6 +226,46 @@ function createSessionPatchHandler(
       }
       const outcome = executed.outcomes[0]!;
       if (!outcome.ok) {
+        const conflict = outcome.archivedLabelConflict;
+        const projection = conflict && getSessionRowProjection(context);
+        if (conflict && projection) {
+          const { targetAgentId: agentId, storePath } = executed.preparedByIndex[0]!;
+          const queries = conflict.keys.map((key) => ({ key, agentId, storePath }));
+          const ready = await withReadySessionRows(
+            projection,
+            () => queries,
+            () => true,
+            { metadataOnly: true },
+          ).catch(() => false);
+          if (
+            ready &&
+            !signal?.aborted &&
+            !client?.invalidated &&
+            !client?.connectionSignal?.aborted &&
+            getSessionRowProjection(context) === projection
+          ) {
+            const sharing = prepareSessionRowSharing(projection.getPolicyConfig(), client);
+            if (
+              queries.some((query) => {
+                const current = projection.sharingTargetState(query);
+                return (
+                  current.status === "ready" &&
+                  current.target.canonicalKey === query.key &&
+                  !current.target.entry.incognito &&
+                  current.target.entry.archivedAt !== undefined &&
+                  current.target.entry.label === conflict.label &&
+                  sharing.canReadTarget(current.target)
+                );
+              })
+            ) {
+              respond(false, undefined, {
+                ...outcome.error,
+                details: { code: GatewayErrorDetailCodes.ARCHIVED_SESSION_LABEL_IN_USE },
+              });
+              return;
+            }
+          }
+        }
         respond(false, undefined, outcome.error);
         return;
       }
@@ -227,6 +290,7 @@ function createSessionPatchHandler(
         modelCatalog: catalog?.entries,
         modelCatalogRouteVariants: catalog?.routeVariants,
       });
+      filterSidebarParent(result.entry, agentId, { context, client });
       if (!usesLegacySessionPins(client)) {
         delete result.entry.pinnedAt;
       }
@@ -668,6 +732,9 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         return;
       }
       const deleted = "incognitoDeleted" in result;
+      if (!deleted) {
+        filterSidebarParent(result.entry, result.agentId, { context, client });
+      }
       respond(
         true,
         {

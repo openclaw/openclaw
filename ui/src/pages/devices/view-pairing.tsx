@@ -1,5 +1,5 @@
 import "../../styles/device-pair-setup.css";
-import { action, createOptimistic, For, Show, until } from "solid-js";
+import { action, createSignal, createOptimistic, For, Show, until } from "solid-js";
 import { isDevicePairGatewayLoopbackOnlyError } from "../../../../packages/gateway-protocol/src/device-pair-error-details.ts";
 import "../../components/modal-dialog.tsx";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
@@ -8,8 +8,10 @@ import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Radio } from "../../components/solid/radio.tsx";
+import { SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import { registerDevicePairSecureAccessEnglish } from "../../i18n/locales/en-device-pair-secure-access.ts";
 import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
+import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import type {
   DevicePairSetupAccess,
   DevicePairSetupLifecycle,
@@ -17,8 +19,11 @@ import type {
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatCountdown } from "../../lib/format.ts";
+import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
+import { savedDeviceConfig } from "./devices-policy-reads.ts";
+import { SshMachineForm, SSH_HELP } from "./ssh-machines.tsx";
 
 registerEnglishCatalog(registerDevicesEnglish);
 registerEnglishCatalog(registerDevicePairSecureAccessEnglish);
@@ -38,6 +43,8 @@ const PAIRING_ACCESS_OPTIONS = [
 
 export type DevicePairSetupProps = {
   open: boolean;
+  disconnected?: boolean;
+  sshConfig?: RuntimeConfigCapability;
   lifecycle: DevicePairSetupLifecycle;
   nowMs: number;
   pendingCount: number;
@@ -142,6 +149,10 @@ function PairingOutcome(props: { lifecycle: PairingOutcomeLifecycle; description
 }
 
 export function DevicePairSetup(props: DevicePairSetupProps) {
+  const [sshSelected, setSsh] = createSignal(false);
+  const [verifying, setVerifying] = createSignal(false);
+  const canChooseSsh = () => props.sshConfig !== undefined && props.lifecycle.phase === "selection";
+  const ssh = () => canChooseSsh() && sshSelected();
   const [refreshing, setRefreshing] = createOptimistic(false);
   const presentRefresh = action(function* (
     operation: Promise<void>,
@@ -185,15 +196,17 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
   };
   const error = () => (props.lifecycle.phase === "error" ? props.lifecycle : undefined);
   const description = () =>
-    t(
-      props.lifecycle.phase === "success"
-        ? "devices.pairing.pairedTitle"
-        : props.lifecycle.phase === "delivery-uncertain"
-          ? "devices.pairing.deliveryUncertainTitle"
-          : props.lifecycle.phase === "expired"
-            ? "devices.pairing.expiredTitle"
-            : "devices.pairing.subtitle",
-    );
+    ssh()
+      ? t("devices.ssh.description")
+      : t(
+          props.lifecycle.phase === "success"
+            ? "devices.pairing.pairedTitle"
+            : props.lifecycle.phase === "delivery-uncertain"
+              ? "devices.pairing.deliveryUncertainTitle"
+              : props.lifecycle.phase === "expired"
+                ? "devices.pairing.expiredTitle"
+                : "devices.pairing.subtitle",
+        );
   const isNodeSetup = () => props.lifecycle.access === "node";
   const needsSecureAccess = () => {
     const current = error();
@@ -213,7 +226,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
   };
   const showAccessChoices = () =>
     props.lifecycle.phase === "selection" || error()?.source === "create";
-  const canSelectAccess = () => !refreshing() && showAccessChoices();
+  const canSelectAccess = () => !props.disconnected && !refreshing() && showAccessChoices();
   const copyLabel = () => t("devices.pairing.copySetupCode");
   return (
     <Show when={props.open}>
@@ -229,7 +242,9 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               {}
               <a
                 class="oc-icon-button oc-icon-button--28 oc-dialog__icon-button device-pair-setup__help"
-                href={isNodeSetup() ? NODE_PAIRING_DOCS_URL : MOBILE_PAIRING_DOCS_URL}
+                href={
+                  ssh() ? SSH_HELP : isNodeSetup() ? NODE_PAIRING_DOCS_URL : MOBILE_PAIRING_DOCS_URL
+                }
                 target={EXTERNAL_LINK_TARGET}
                 rel={buildExternalLinkRel()}
                 aria-label={t("devices.pairing.helpNewTab")}
@@ -246,13 +261,59 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               />
             </div>
             {}
+            <Show when={canChooseSsh()}>
+              <SettingsSegmented
+                class="device-connection-method"
+                disabled={verifying()}
+                ariaLabel={t("devices.pairing.title")}
+                value={ssh() ? "ssh" : "pair"}
+                options={[
+                  {
+                    value: "pair",
+                    label: (
+                      <>
+                        <Icon name="monitorSmartphone" /> {t("devices.ssh.pair")}
+                      </>
+                    ),
+                  },
+                  {
+                    value: "ssh",
+                    label: (
+                      <>
+                        <Icon name="terminal" /> {t("devices.ssh.use")}
+                      </>
+                    ),
+                  },
+                ]}
+                onChange={(value) => {
+                  setSsh(value === "ssh");
+                }}
+              />
+            </Show>
             <Show when={!outcome()}>
               <div class="oc-dialog__description">
                 <p>{description()}</p>
               </div>
             </Show>
           </header>
-          <div class="oc-dialog__body device-pair-setup__body">
+          <Show when={canChooseSsh() && props.sshConfig} keyed>
+            {(config) => {
+              const settings = projectRuntimeConfig(config);
+              const canSave = () => {
+                const { canPatch, state } = settings.read();
+                return !props.disconnected && canPatch && savedDeviceConfig(state);
+              };
+              return (
+                <SshMachineForm
+                  hidden={!ssh()}
+                  onBusyChange={setVerifying}
+                  config={ssh() && canSave() ? config : undefined}
+                  close={() => props.onClose()}
+                />
+              );
+            }}
+          </Show>
+          <div hidden={ssh()} class="oc-dialog__body device-pair-setup__body">
             <Show when={showAccessChoices()}>
               <fieldset class="device-pair-setup__access" disabled={!canSelectAccess()}>
                 <legend>{t("devices.pairing.accessTitle")}</legend>
@@ -449,7 +510,10 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               )}
             </Show>
           </div>
-          <openclaw-modal-actions class="oc-dialog__footer device-pair-setup__footer device-pair-setup__actions">
+          <openclaw-modal-actions
+            hidden={ssh()}
+            class="oc-dialog__footer device-pair-setup__footer device-pair-setup__actions"
+          >
             {}
             <Show when={!setup() || props.pendingCount === 0}>
               <button class="btn btn--ghost" type="button" onClick={() => props.onManageDevices()}>
@@ -460,7 +524,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               <button
                 class="btn primary"
                 type="button"
-                disabled={refreshing()}
+                disabled={!canSelectAccess()}
                 onClick={() => void refresh()}
               >
                 {t("devices.pairing.generateCode")}

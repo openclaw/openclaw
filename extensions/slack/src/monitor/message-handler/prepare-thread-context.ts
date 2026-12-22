@@ -283,14 +283,13 @@ export async function resolveSlackThreadContextData(params: {
     }
 
     const enrichedStarter = threadStarterBody && threadStarterBody !== starter?.text;
-    const includeChannelStarter =
+    const includeRoomStarter =
       params.historyLimit !== undefined &&
-      !params.isGroupDm &&
       threadStarterBody &&
       threadHistory.length > 0 &&
       !params.excludedMessageIds?.has(currentBotRootTs);
     const rootContext =
-      starter && (includeBotStarterAsRootContext || enrichedStarter || includeChannelStarter)
+      starter && (includeBotStarterAsRootContext || enrichedStarter || includeRoomStarter)
         ? { ...starter, ts: currentBotRootTs }
         : null;
     const threadHistoryWithRoot =

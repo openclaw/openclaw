@@ -11,7 +11,7 @@ import {
   validateCronRunsParams as runs,
   validateCronUpdateParams as isUpdate,
 } from "./index.js";
-import { CronAddResultSchema, CronJobSchema } from "./schema/cron.js";
+import { CronAddParamsSchema, CronAddResultSchema, CronJobSchema } from "./schema/cron.js";
 
 const minimalAddParams = {
   name: "daily-summary",
@@ -231,6 +231,16 @@ describe("cron protocol validators", () => {
     [{ failureAlert: { channel: "last", to: "\n\t" } }, false],
   ] as const)("patch %j accepted=%s", (patch, accepted) => {
     checkUpdate(patch).toBe(accepted);
+  });
+
+  it("marks the stored wake mode as deprecated and still accepts both values", () => {
+    expect(CronJobSchema.properties.wakeMode).toMatchObject({ deprecated: true });
+    expect(CronAddParamsSchema.properties.wakeMode).toMatchObject({ deprecated: true });
+    for (const wakeMode of ["now", "next-heartbeat"]) {
+      checkAdd({ wakeMode }).toBe(true);
+      checkUpdate({ wakeMode }).toBe(true);
+    }
+    checkAdd({ wakeMode: "later" }).toBe(false);
   });
 
   it("requires scheduling fields on add", () => {

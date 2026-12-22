@@ -148,6 +148,7 @@ vi.mock("../gateway/config-reload-plan.js", () => ({
       reloadPlugins: false,
       restartChannels: new Set(),
       disposeMcpRuntimes: false,
+      reconcileTailscaleSandbox: false,
       noopPaths: [],
     };
   },
@@ -577,6 +578,32 @@ describe("config cli", () => {
   });
 
   describe("config validate", () => {
+    it("lists and counts unknown settings without splitting a grouped issue", async () => {
+      const gateway = { port: 18789, "a,b": true, 'say"hi': false, "old.mode": 1 };
+      const config = { gateway, oldSetting: 1 };
+      setSnapshot(config);
+      await expect(runConfigCommand(["config", "validate"])).rejects.toThrow(ExitError);
+      expectErrorIncludes(
+        '  openclaw.json:1 — gateway: 3 unknown settings\n    "a,b"\n    "say\\"hi"\n    "old.mode"',
+      );
+      expectErrorIncludes('  Top level: 1 unknown setting\n    "oldSetting"');
+
+      expect(await runValidateJsonAndGetPayload()).toMatchObject({
+        valid: false,
+        issues: [
+          {
+            path: "gateway",
+            message: expect.stringContaining("Unrecognized keys"),
+            code: "unrecognized_keys",
+            keys: ["a,b", 'say"hi', "old.mode"],
+            file: "/tmp/openclaw.json",
+            line: 1,
+          },
+          { path: "<root>", code: "unrecognized_keys", keys: ["oldSetting"] },
+        ],
+      });
+    });
+
     it("prints warnings while still reporting a valid config", async () => {
       setSnapshotOnce({
         ...buildSnapshot({ resolved: {}, config: {} }),

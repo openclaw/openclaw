@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { Model } from "../llm/types.js";
@@ -26,10 +27,9 @@ import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model.js";
-import { modelKey } from "./model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
-import { applyModelServingContextLimit } from "./model-serving-context.js";
+import { applyModelObservations } from "./model-serving-context.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import {
   copyPreparedModelFullCatalogAuth,
@@ -58,7 +58,10 @@ const fullModelCatalogSnapshots = new WeakSet<ModelCatalogSnapshot>();
 
 export async function prepareFullCatalogFacts(
   agentFacts: Parameters<typeof completeConfiguredRuntimeModels>[0] &
-    Pick<PreparedModelRuntimeAgentFacts, "templateAuthStorage" | "credentials">,
+    Pick<
+      PreparedModelRuntimeAgentFacts,
+      "templateAuthStorage" | "credentials" | "selectedProfileIds"
+    >,
   pluginGeneration: Pick<
     PreparedModelRuntimePluginGeneration,
     | "pluginMetadataSnapshot"
@@ -95,11 +98,11 @@ export async function prepareFullCatalogFacts(
         ),
       ),
     });
-    if (catalogSource.servingLimits?.size) {
+    if (catalogSource.modelObservations?.size) {
       const published = new Map<string, Model[]>();
       for (const model of templateModelRegistry.getAll()) {
         const models = published.get(model.provider) ?? [];
-        models.push(applyModelServingContextLimit(model, catalogSource.servingLimits));
+        models.push(applyModelObservations(model, catalogSource.modelObservations));
         published.set(model.provider, models);
       }
       templateModelRegistry = templateModelRegistry.fork(templateAuthStorage, published);
@@ -108,6 +111,7 @@ export async function prepareFullCatalogFacts(
     const snapshot = await buildPreparedModelCatalogSnapshot({
       agentDir: input.agentDir,
       authCredentials: agentFacts.credentials,
+      selectedProfileIds: agentFacts.selectedProfileIds,
       config: input.config,
       models: catalogModels,
       metadataSnapshot: pluginMetadataSnapshot,
@@ -359,7 +363,7 @@ export function createPreparedModelRuntimeSnapshot(
         ...resolveDefaultModelForAgent({ ...selection, allowPluginNormalization: false }),
       });
       for (const { provider, model: modelId } of candidates.length > 1 ? candidates : []) {
-        const key = modelKey(provider, modelId);
+        const key = buildModelCatalogRef(provider, modelId);
         if (!models.has(key)) {
           try {
             models.set(

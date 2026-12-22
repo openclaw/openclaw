@@ -1,6 +1,7 @@
 import { merge } from "solid-js";
+import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
-import { i18n, t } from "../../../i18n/index.ts";
+import { i18n } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
@@ -131,6 +132,7 @@ export function projectChatTranscript(
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
+    liveContextHandoff: props.contextHandoff,
     streamSegments: props.streamSegments,
     get stream() {
       return props.stream ?? null;
@@ -338,12 +340,21 @@ export function projectChatTranscript(
       toggleExpansionState(expandedUserMessages, messageId);
     },
   };
+  const saved = readModelFallbackNotice(transcriptChain.fallback?.source);
+  const fallbackModel = props.runWorking && props.runId ? props.fallbackModel : undefined;
+  const recorded = fallbackModel && transcriptChain.recordedBackups?.has(fallbackModel);
+  const attempting =
+    fallbackModel && !recorded && props.startupLabel
+      ? `${props.startupLabel}: ${fallbackModel}`
+      : undefined;
+  const startupLabel =
+    recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
     bubbleActivityActive: bubbleActivityGroupKey !== undefined,
     assistant: assistantIdentity,
-    startupLabel: props.startupLabel,
+    startupLabel,
     retryAt: props.retryAt,
     waitingApproval: props.waitingApproval,
     waitingSubagents: subagents.wait
@@ -358,7 +369,7 @@ export function projectChatTranscript(
     questionPrompts,
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
-  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs);
+  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
   const renderGroupOptions = (item: MessageGroup) => {
     const continuation = continuations.get(item.key);
     return {
@@ -464,7 +475,7 @@ export function projectChatTranscript(
     activityGroupKey,
     Boolean(props.runWorking),
     Boolean(props.runFinalizing),
-    props.startupLabel,
+    startupLabel,
     props.retryAt,
     Boolean(props.waitingApproval),
     props.questionPrompts,
@@ -542,11 +553,11 @@ export function projectChatTranscript(
   if (yieldWaitReasons?.includes("background-command")) {
     appendContent("waiting-background-process", {
       kind: "status",
-      label: t("sessionsView.waitingForBackgroundProcess"),
+      reason: "background-command",
     });
   }
   if (yieldWaitReasons?.includes("message")) {
-    appendContent("waiting-message", { kind: "status", label: t("chat.waitingForMessage") });
+    appendContent("waiting-message", { kind: "status", reason: "message" });
   }
   if (props.typingActors?.length) {
     appendContent("presence:typing", {
@@ -557,18 +568,6 @@ export function projectChatTranscript(
     });
   }
   const transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
-  const contextDependencies = {
-    onRetryRun: props.onRetryRun,
-    retryTimer: props.retryTimer,
-    onStartNewSession: props.onStartNewSession,
-    failureActionsRunId: props.failureActionsRunId,
-    modelCatalog: props.modelCatalog,
-    displayFacts: props.displayFacts,
-    replyMessageAccess: props.replyMessageAccess,
-    sessionKey: props.sessionKey,
-    currentAgentId: props.currentAgentId,
-    fullMessageAgentId: props.fullMessageAgentId,
-  };
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {
@@ -583,7 +582,7 @@ export function projectChatTranscript(
       return [
         liveStatusSignature(item),
         item.kind === "stream" || item.key === liveItem?.key ? resolveLiveStream : undefined,
-        ...transcriptContextDependencies(item, loadedReplySources, contextDependencies, presented),
+        ...transcriptContextDependencies(item, loadedReplySources, props, presented),
         ...(pendingSteerForMessage
           ? groups.flatMap((group) =>
               group.messages.map(({ message }) => pendingSteerForMessage(message)),
@@ -673,6 +672,7 @@ export function projectChatTranscript(
         presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
+        allowTextRecovery: presented && !searchFiltering,
       };
     }
     return undefined;
@@ -738,8 +738,21 @@ export function projectChatTranscript(
       return transcript.render(
         transcriptRows,
         renderRow,
-        latestTranscriptAnnouncement(collapsedItems, liveItem),
-        props.announceTranscript !== false && !search.open && !props.loading,
+        {
+          reply: latestTranscriptAnnouncement(
+            collapsedItems,
+            liveItem,
+            activeSession?.createdSurface === "side-chat",
+          ),
+          fallback: transcriptChain.fallback,
+          attempt:
+            attempting && fallbackModel && props.runId
+              ? { runId: props.runId, model: fallbackModel, text: attempting }
+              : undefined,
+          saved,
+          messages: props.messages,
+        },
+        props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
         header,
         props.transcriptVisible ?? true,
         props.applicationContext,

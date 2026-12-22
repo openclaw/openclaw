@@ -240,6 +240,14 @@ it("inventories retained usage by transcript recency and logical agent after wri
   await expect(run(prepared, { kind: "inventory", minMtimeMs: 2000 })).resolves.toMatchObject(
     inventory(["old", 4000], ["first", 2000], ["second", 2000]),
   );
+
+  appendUsage("unseen", 2500);
+  appendUsage("first", 5000);
+  await expect(run(prepared, { kind: "refresh", maxFiles: 1 })).resolves.toMatchObject({
+    kind: "refresh",
+    changed: true,
+    remainingFiles: [{ sessionFile: expect.stringContaining(":first:") }],
+  });
 });
 
 it("commits full-refresh repairs before expanding the next batch of transcripts", async ({

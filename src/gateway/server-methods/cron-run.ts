@@ -32,7 +32,7 @@ export const cronRunHandler = scopedCronJobHandler(
       assertCronModelJobAllowed(client, cfg, job);
       const commitGuard = resolveCronMutationCommitGuard(
         options,
-        { callerScope, jobId },
+        { callerScope, jobId, allowPersonalRun: true },
         {
           modelJobPolicy: { config: cfg, jobId },
         },
@@ -70,13 +70,17 @@ export const cronRunHandler = scopedCronJobHandler(
     }
     if (finished && "enqueued" in result) {
       try {
-        await cronRunsHandler({
-          ...options,
-          params: { id: jobId, runId: result.runId, limit: 1 },
-          respond: (ok, page) => {
-            run = ok && isRecord(page) && Array.isArray(page.entries) ? page.entries[0] : undefined;
+        await cronRunsHandler(
+          {
+            ...options,
+            params: { id: jobId, runId: result.runId, limit: 1 },
+            respond: (ok, page) => {
+              run =
+                ok && isRecord(page) && Array.isArray(page.entries) ? page.entries[0] : undefined;
+            },
           },
-        });
+          callerScope?.personalProfileId ? callerScope : undefined,
+        );
         assertCronReadCurrent(options);
         const identity = client?.internal?.agentRuntimeIdentity;
         if (identity) {

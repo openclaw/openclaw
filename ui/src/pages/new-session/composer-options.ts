@@ -28,6 +28,7 @@ export type NewSessionComposerOptions = {
   requiresModifier: boolean;
   onChange: () => void;
   submitDisabledReason?: string;
+  hideStartTooltip?: boolean;
   onBlockedSubmit?: () => void;
   dictationActive?: boolean;
   dictationPreview?: string;

@@ -537,6 +537,8 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
 export function describeFailoverError(err: unknown): {
   message: string;
   rawError?: string;
+  timeout?: FailoverError["timeout"];
+  cliTimeout?: CliTimeoutContext;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
@@ -561,6 +563,8 @@ export function describeFailoverError(err: unknown): {
     return {
       message: err.message,
       rawError: err.rawError,
+      timeout: err.timeout,
+      cliTimeout: err.cliTimeout,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
       rateLimitResetAt: err.rateLimitResetAt,
       rateLimitAccounts: err.rateLimitAccounts,

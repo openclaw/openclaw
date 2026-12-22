@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// What sign-in-first enrollment needs from the app, injectable for tests.
 @MainActor
 struct OnboardingOpenClawIDSignInEnvironment {
-    var signIn: (_ freshLogin: Bool) async throws -> String
+    var signIn: (_ freshLogin: Bool) async throws -> OpenClawIDIssuerTokens
     var cancelSignIn: () -> Void = {}
     var discovery: (MacOpenClawIDConfiguration) -> any OpenClawIDNodeEnrollmentHTTP = { _ in
         OpenClawIDNodeEnrollmentURLSession()
@@ -220,13 +220,14 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
 
     private func signIn() async throws -> OnboardingOpenClawIDStep {
         guard let configuration else { throw CocoaError(.featureUnsupported) }
-        let idToken: String
-        do { idToken = try await self.environment.signIn(self.freshLogin) } catch MacOpenClawIDSignInError.cancelled {
+        let tokens: OpenClawIDIssuerTokens
+        do { tokens = try await self.environment.signIn(self.freshLogin) } catch MacOpenClawIDSignInError.cancelled {
             return .signIn
         } catch {
             return .problem(.signInFailed)
         }
-        let session = try await self.discovery(configuration).createSession(idToken: idToken)
+        let session = try await self.discovery(configuration)
+            .createSession(idToken: tokens.idToken, refreshToken: tokens.refreshToken)
         self.session = session
         if let step = await self.resumeJoin(session: session) {
             self.environment.saveSession(session)

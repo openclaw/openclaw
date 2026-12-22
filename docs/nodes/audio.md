@@ -15,21 +15,16 @@ When audio understanding is enabled (or auto-detected), OpenClaw:
 
 1. Locates the first audio attachment (local path or URL) and downloads it if needed.
 2. Enforces `maxBytes` before sending to each model entry.
-3. Runs the first eligible model entry in order (provider or CLI); if an entry fails or skips (size/timeout), the next entry is tried. A provider that returns an empty transcript for audio without detected speech is skipped, not failed; a batch response missing a required transcript field in any channel is still a failure. A Deepgram Flux stream that closes cleanly after flushing audio without any turns also represents silence.
+3. Runs the first eligible model entry in order (provider or CLI); if an entry fails or skips (size/timeout), the next entry is tried. An empty transcript for audio without detected speech counts as silence, not a failure.
 4. On success, replaces `Body` with an `[Audio]` block and sets `{{Transcript}}`.
 
 When transcription succeeds, `CommandBody`/`RawBody` are also set to the transcript so slash commands still work. With `--verbose`, logs show when transcription runs and when it replaces the body.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`,
-keyed by attachment index. `"completed"` means a CLI or provider completed input
-processing, including successful empty output; `"omitted"` means none completed.
-Standalone transcription artifacts such as `context:`, `###`, and `Transcribe the audio.`
-are treated as completed audio without speech before they reach meeting storage or
-agent input. Substantive text containing these words is preserved.
-This fact is separate from usable transcript text and attachment display markers.
-An absent field in an older SDK result means processing is unknown. For Discord
-batch voice, known omitted input prevents a partial utterance from becoming a
-conversation command or active-run control; valid captured notes remain saved.
+keyed by attachment index: `"completed"` (a CLI or provider completed processing,
+including empty output) or `"omitted"` (none completed). Standalone transcription
+artifacts such as `context:`, `###`, and `Transcribe the audio.` are treated as
+audio without speech.
 
 ## Auto-detection (default)
 
@@ -46,11 +41,7 @@ If you have not configured models and `tools.media.audio.enabled` is not `false`
    - `parakeet-mlx` on Apple Silicon (MLX-capable; device use remains unobserved)
    - `whisper` (Python CLI; downloads models automatically)
 
-Install/link provenance is capability evidence, not execution evidence. It never moves a candidate ahead of CPU sherpa by itself. OpenClaw does not load a model during setup or status checks just to check a backend.
-Auto-detected whisper.cpp keeps its normal model-run logs enabled so OpenClaw can record the upstream `using … backend` line. Explicit CLI entries keep their configured output flags.
-
-Gemini CLI and Antigravity are not auto-detected for media understanding. Audio
-does not use a CLI fallback beyond the local binaries above.
+Gemini CLI and Antigravity are not auto-detected for media understanding.
 
 To disable auto-detection, set `tools.media.audio.enabled: false`. To customize, add capability-tagged entries to `tools.media.models`.
 
@@ -89,19 +80,15 @@ openclaw capability audio providers
 openclaw doctor --lint --only core/doctor/local-audio-acceleration --severity-min info
 ```
 
-The provider inventory reports the local fallback winner separately from global provider selection, plus capable, requested, and observed backend fields. After transcription runs, `/status` reports the requested or observed backend in the media line. Explicit audio-capable `tools.media.models` CLI entries still bypass auto-selection; use their backend-specific flags such as sherpa `--provider=cuda` or whisper.cpp `--no-gpu`/`--device`.
+The inventory shows the local fallback winner and its capable, requested, and observed backends. After transcription runs, `/status` reports the backend in the media line. Explicit CLI entries in `tools.media.models` bypass auto-selection; use backend flags such as sherpa `--provider=cuda` or whisper.cpp `--no-gpu`/`--device`.
 
 ## OpenAI transcription alongside ChatGPT/Codex OAuth
 
-OpenAI transcription models use the standard `/v1/audio/transcriptions` endpoint with the
-selected API-key or ChatGPT/Codex OAuth profile. An OAuth login can transcribe
-when the account permits it; access, quota, and billing remain account-specific.
-The default model is `gpt-transcribe`; configured models, prompts, and language
-hints are sent through the same multipart request for either credential class.
-Custom endpoints and request overrides require an API-key profile.
-OpenClaw explicitly requests JSON for `gpt-transcribe`, including namespaced
-model IDs such as `openai/openai/gpt-transcribe`, so proxies such as LiteLLM
-do not default to the unsupported `verbose_json` format.
+OpenAI transcription uses `/v1/audio/transcriptions` with the selected API-key
+or ChatGPT/Codex OAuth profile. An OAuth login can transcribe when the account
+permits it; quota and billing are account-specific. The default model is
+`gpt-transcribe`. Custom endpoints and request overrides require an API-key
+profile.
 
 To ask GPT-6.3 Astra for a transcript, explicitly choose `openai/gpt-6.3-astra`
 with an OpenAI Platform API key, for example:
@@ -113,23 +100,18 @@ openclaw infer audio transcribe --file ./memo.ogg --model openai/gpt-6.3-astra
 OpenClaw sends the recording inline to `/v1/responses` with `store: false`.
 Use WAV, MP3, M4A, OGG, or audio WebM clips of at most 20 minutes. The encoded
 data URL must fit in 50 MiB, and your configured audio limits still apply.
-This uses model inference, not file transcription. Choosing Astra as the chat
-model alone does not change transcription or forward voice notes to chat.
+Choosing Astra as the chat model alone does not change transcription.
 
-Automatic selection can try another provider or local backend when the OpenAI
-plugin rejects authentication or configuration before uploading audio. The
-rejection remains visible in the attempt results; missing credentials simply
-leave that candidate unavailable. Once a provider attempts transcription,
-upload or HTTP failures are reported without automatically sending the recording
-to another provider or switching credential classes. Explicit model lists retain
-their configured fallback order.
+Automatic selection tries the next provider when OpenAI rejects authentication
+or configuration before uploading audio. Once a provider has uploaded audio,
+upload or HTTP failures are reported without sending the recording to another
+provider.
 
 Unless a profile or OAuth auth mode is explicitly selected, an authored OpenAI
 provider key takes precedence over ambient OAuth for audio.
-To keep audio billing explicitly separate while keeping OAuth first for normal
-text and reasoning, create a dedicated API-key profile and select it only on the
-audio model entry. This is optional; an API key is not required merely to choose
-a transcription model.
+To bill audio to an API key while keeping OAuth first for text, create a
+dedicated API-key profile and select it only on the audio model entry. This is
+optional.
 
 Repeat these steps for every agent that can receive audio. For a single-agent
 installation, run them once for that agent.
@@ -192,12 +174,10 @@ installation, run them once for that agent.
    If you chose a different custom profile name, use that exact profile ID in
    `profile`. You can also substitute `gpt-4o-mini-transcribe` for the model.
 
-The `profile` field is not required when OpenClaw can unambiguously select a
-compatible API-key profile, but it is strongly recommended. Explicit selection
-keeps audio routing fixed if another OpenAI API-key profile exists now or
-is added later. If the pinned key is rate-limited, that model entry reports the
-rate limit instead of retrying with an environment key. The auth order still
-keeps the OAuth profile first for ordinary provider resolution.
+`profile` is optional when OpenClaw can select a single compatible API-key
+profile, but recommended: it keeps audio routing fixed if another OpenAI API-key
+profile is added later. A rate-limited pinned key reports the rate limit instead
+of retrying with an environment key.
 
 <Warning>
 Do not set `models.providers.openai.apiKey` merely to enable transcription on an
@@ -298,26 +278,24 @@ provider-wide rather than scoped to the audio model entry.
 - Mistral setup details: [Mistral](/providers/mistral).
 - SenseAudio picks up `SENSEAUDIO_API_KEY` when `provider: "senseaudio"` is used. Setup details: [SenseAudio](/providers/senseaudio).
 - Audio providers can use defaults under `tools.media.audio` or override `baseUrl`, `headers`, `providerOptions`, and limits on their `tools.media.models[]` entry.
-- Leave `tools.media.audio.language` unset for language autodetection. Auto-detected whisper.cpp transcribes as English unless a language is set; set `language: "auto"` to have it detect the spoken language (English-only `*.en` models stay English). Deepgram batch models default to English; set `providerOptions.deepgram.detect_language: true` to autodetect. Provider transcription requests omit the implicit “Transcribe the audio.” prompt, including when English is selected; explicit custom prompts and language hints are preserved. Use transcription prompts for context or spelling in the audio's language, not instructions to the downstream agent.
+- Leave `tools.media.audio.language` unset for language autodetection. Auto-detected whisper.cpp transcribes as English unless a language is set; set `language: "auto"` to detect the spoken language (English-only `*.en` models stay English). Deepgram batch models default to English; set `providerOptions.deepgram.detect_language: true` to autodetect. Use transcription prompts for context or spelling in the audio's language, not instructions to the agent.
 - The built-in audio size cap is 20MB. An entry-level `maxBytes` override can change it; oversize audio is skipped for that model and the next entry is tried.
 - Audio files below 1024 bytes are skipped before provider/CLI transcription.
 - Default `maxChars` for audio is **unset** (full transcript). Set `tools.media.audio.maxChars` or per-entry `maxChars` to trim output.
 - OpenAI auto-detect default is `gpt-transcribe`; set `model: "gpt-4o-mini-transcribe"` for a cheaper/faster option.
 - Transcript is available to templates as `{{Transcript}}`.
 - `tools.media.audio.echoTranscript` is off by default; `echoFormat` accepts a `{transcript}` placeholder.
-- Telegram echoes with an account, chat, and source message ID use the durable outbound queue to suppress same-source replays. Completed receipts are retained for 24 hours, capped at 2,000 receipts across Telegram transcript echoes; replay after pruning can echo again. If durable admission fails, the keyed echo is skipped while transcription and agent replies continue.
-- For deliverable channels (Telegram, Discord, WhatsApp, …) the echo is sent as an outbound message before agent processing. WebChat/Control UI and the mobile apps are internal clients, not deliverable channels: there the formatted transcript is persisted as part of the user's own turn text in the session transcript, so it stays visible in `chat.history` after reload. WebChat never becomes an outbound channel for the echo. Internal clients use the configured audio attachment selection for this transcription and reuse that selection during later media processing. An empty `echoFormat` or one without `{transcript}` leaves speech processing to the normal media pipeline and adds no transcript text to history.
+- Telegram suppresses duplicate echoes for the same source message for 24 hours.
+- For deliverable channels (Telegram, Discord, WhatsApp, …) the echo is sent as an outbound message before agent processing. In WebChat/Control UI and the mobile apps, the formatted transcript is saved as part of the user's own turn, so it stays visible in `chat.history` after reload. An empty `echoFormat` or one without `{transcript}` adds no transcript text.
 - CLI stdout is capped at 5MB; keep CLI output concise.
 - CLI `args` should use `{{AttachmentPath}}` for the local audio file path. Run `openclaw doctor --fix` to migrate deprecated `{input}` placeholders from older `audio.transcription.command` configs (retired key: `audio.transcription`, replaced by `tools.media.models`). `{{MediaPath}}` remains a deprecated compatibility alias.
 - `tools.media.concurrency` bounds media tasks; it is not a GPU scheduler.
 
-### Resident local STT
-
-Auto-detected local STT remains process-per-request. OpenClaw does not manage a resident whisper.cpp server because the standard Homebrew `whisper-cpp` package disables that server, while the upstream example has no configured bounded admission queue. A plugin-owned resident lifecycle needs a maintained packaged worker with health/startup, model residency, bounded queueing, cancellation/timeout, loopback-only no-auth operation, and no cloud fallback before it can be enabled safely.
+Local STT runs one process per request; OpenClaw does not manage a resident whisper.cpp server.
 
 ### Proxy environment support
 
-Provider-based audio transcription honors standard outbound proxy env vars, matching undici's `EnvHttpProxyAgent` semantics:
+Provider-based audio transcription honors standard outbound proxy env vars:
 
 - `HTTPS_PROXY` / `https_proxy`
 - `HTTP_PROXY` / `http_proxy`
@@ -352,8 +330,7 @@ On channels that support audio preflight, OpenClaw transcribes audio **before** 
 - Known file-output modes are authoritative: an empty or missing inferred transcript file produces no transcript instead of falling back to CLI progress output.
 - For `parakeet-mlx`, use `--output-format txt` (or `all`) with `--output-dir` and the default `{filename}` output template. The upstream `PARAKEET_OUTPUT_FORMAT` and `PARAKEET_OUTPUT_TEMPLATE` environment variables are also honored. OpenClaw reads `<output-dir>/<media-basename>.txt`; the default `srt` format, other formats, and custom output templates continue to use stdout.
 - Keep timeouts reasonable (`timeoutSeconds`, default 60s) to avoid blocking the reply queue.
-- Preflight transcription only processes the **first** untranscribed audio attachment for mention detection, even when the main phase prefers the last attachment or processes all attachments. Additional audio attachments follow the configured policy during the main media-understanding phase; an empty preflight result does not mark an attachment as transcribed.
-- The preflight transcript stays in the model-facing message when later media or link processing adds context. A separate channel envelope does not replace that prepared text.
+- Preflight transcription only processes the **first** untranscribed audio attachment for mention detection. Other audio attachments follow the configured `attachments` policy in the main media-understanding phase.
 
 ## Related
 

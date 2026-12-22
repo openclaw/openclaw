@@ -9,11 +9,24 @@ import {
   getOutboundHttpBodyMetrics,
   type OutboundHttpFamily,
 } from "./net/outbound-http-body-metrics.js";
+import { getReceivedWorkerMessageCount } from "./worker-message-metrics.js";
 
 const STALL_MS = 250;
 const UNATTRIBUTED_STALL_MS = 1_000;
 const HEARTBEAT_MS = 20;
 const MAX_PENDING_STALLS = 8;
+const MAX_TRACKED_ORIGINS = 32;
+const MAX_REPORTED_ORIGINS = 4;
+const MAX_ORIGIN_LABEL_LENGTH = 64;
+
+type OriginWork = { syncMs: number; calls: number; promiseContinuations: number };
+type StallComposition = {
+  workerMessages: number;
+  taskCalls: number;
+  scopedSyncMs: number;
+  origins: (OriginWork & { task: string })[];
+  originsCapped?: true;
+};
 
 type TaskObserver = {
   run<T>(name: string, run: () => T, phase?: string | null): T;
@@ -45,6 +58,7 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
     startedAt: number;
     endedAt: number;
     promiseContinuations?: number;
+    composition?: StallComposition;
     outboundHttp?: Partial<Record<OutboundHttpFamily, { bytes: number; chunks: number }>>;
   }[] = [];
   let heartbeat: NodeJS.Timeout | undefined;
@@ -65,6 +79,53 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
   let resumedPromise: Promise<unknown> | undefined;
   let stopContinuations: (() => void) | undefined;
   let promiseContinuations = 0;
+  let previousWorkerMessages = 0;
+  const origins = new Map<string, OriginWork>();
+  const overflowOrigin: OriginWork = { syncMs: 0, calls: 0, promiseContinuations: 0 };
+  const originWork = (name: string) => {
+    let work = origins.get(name);
+    if (work === undefined) {
+      if (origins.size >= MAX_TRACKED_ORIGINS) {
+        return overflowOrigin;
+      }
+      work = { syncMs: 0, calls: 0, promiseContinuations: 0 };
+      origins.set(name, work);
+    }
+    return work;
+  };
+  const clearOrigins = () => {
+    origins.clear();
+    overflowOrigin.syncMs = 0;
+    overflowOrigin.calls = 0;
+    overflowOrigin.promiseContinuations = 0;
+  };
+  const readComposition = (workerMessages: number): StallComposition => {
+    let taskCalls = overflowOrigin.calls;
+    let scopedSyncMs = overflowOrigin.syncMs;
+    for (const work of origins.values()) {
+      taskCalls += work.calls;
+      scopedSyncMs += work.syncMs;
+    }
+    return {
+      workerMessages,
+      taskCalls,
+      scopedSyncMs: Math.round(scopedSyncMs),
+      origins: [...origins]
+        .filter(([name]) => name.length <= MAX_ORIGIN_LABEL_LENGTH && /^[\w.:-]+$/u.test(name))
+        .toSorted((left, right) => right[1].syncMs - left[1].syncMs)
+        .slice(0, MAX_REPORTED_ORIGINS)
+        .map(([name, work]) => ({
+          task: name,
+          syncMs: Math.round(work.syncMs),
+          calls: work.calls,
+          promiseContinuations: work.promiseContinuations,
+        })),
+      ...(overflowOrigin.calls + overflowOrigin.promiseContinuations + overflowOrigin.syncMs >
+        0 && {
+        originsCapped: true,
+      }),
+    };
+  };
   const httpTotals = getOutboundHttpBodyMetrics();
   const previousBodyCounts = httpTotals.map(({ bytes, chunks }) => ({ bytes, chunks }));
   const readOutboundHttp = (include: boolean) => {
@@ -85,6 +146,9 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
   };
   const observeLoop = () => {
     const at = now();
+    const workerMessages = getReceivedWorkerMessageCount();
+    const received = workerMessages - previousWorkerMessages;
+    previousWorkerMessages = workerMessages;
     const from = timing[heartbeatAt]!;
     timing[heartbeatAt] = at;
     const elapsedMs = at - from;
@@ -97,9 +161,13 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
     const continuations = promiseContinuations;
     promiseContinuations = 0;
     if (!delayed) {
+      clearOrigins();
       return;
     }
     if (pending.length < MAX_PENDING_STALLS) {
+      if (active && task !== "unattributed") {
+        originWork(task).syncMs += at - Math.max(from, timing[segmentAt]!);
+      }
       pending.push({
         elapsedMs,
         task: "unattributed",
@@ -107,14 +175,25 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
         startedAt: from,
         endedAt: at,
         ...(stopContinuations && { promiseContinuations: continuations }),
+        composition: readComposition(received),
         ...(outboundHttp && { outboundHttp }),
       });
     } else {
       unattributedDropped++;
     }
+    clearOrigins();
   };
-  const segment = (at: number) => {
+  const segment = (at: number, completed?: "call" | "promise") => {
     const elapsed = at - timing[segmentAt]!;
+    if (heartbeat && task !== "unattributed") {
+      const work = originWork(task);
+      work.syncMs += at - Math.max(timing[heartbeatAt]!, timing[segmentAt]!);
+      if (completed === "call") {
+        work.calls++;
+      } else if (completed === "promise") {
+        work.promiseContinuations++;
+      }
+    }
     if (elapsed > timing[longestMs]!) {
       longestTask = task;
       longestPhase = phase;
@@ -154,13 +233,15 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       if (!active && name !== undefined) {
         resumedPromise = promise;
         begin(name, now());
+      } else if (name !== undefined) {
+        originWork(name).promiseContinuations++;
       }
     },
     after(promise: Promise<unknown>) {
       if (resumedPromise === promise) {
         resumedPromise = undefined;
         const at = now();
-        segment(at);
+        segment(at, "promise");
         finish(at);
       }
     },
@@ -173,6 +254,7 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       stopContinuations?.();
       stopContinuations = undefined;
       resumedPromise = undefined;
+      clearOrigins();
       if (taskState.observer === observer) {
         delete taskState.observer;
         taskState.context.disable();
@@ -198,7 +280,7 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
         return taskPhase === undefined ? runWithAsyncStore(taskState.context, name, run) : run();
       } finally {
         const at = now();
-        segment(at);
+        segment(at, "call");
         task = previous;
         phase = previousPhase;
         if (ownsTurn) {
@@ -216,6 +298,8 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       clearInterval(heartbeat);
       timing[heartbeatAt] = now();
       promiseContinuations = 0;
+      previousWorkerMessages = getReceivedWorkerMessageCount();
+      clearOrigins();
       readOutboundHttp(false);
       heartbeat = enabled
         ? runInDetachedAsyncContext(() => setInterval(observeLoop, HEARTBEAT_MS).unref())
@@ -253,6 +337,8 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
     reset() {
       timing[heartbeatAt] = now();
       promiseContinuations = 0;
+      previousWorkerMessages = getReceivedWorkerMessageCount();
+      clearOrigins();
       readOutboundHttp(false);
       pending.length = 0;
       dropped = 0;

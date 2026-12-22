@@ -1,7 +1,7 @@
 import type { readPairingConnectErrorDetails } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type {
   ModelCatalogTarget,
-  UserProfile,
+  UsersSelfProfile,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySuspension } from "../../../packages/gateway-protocol/src/schema/gateway-suspend.js";
 import type { PluginsUiDescriptorsResult } from "../../../packages/gateway-protocol/src/schema/plugins.js";
@@ -107,7 +107,7 @@ export type ApplicationGateway = {
     listener: GatewayEventListener,
     options?: { includeMessageBodies?: boolean },
   ) => () => void;
-  loadSelfProfile: () => Promise<UserProfile | null>;
+  loadSelfProfile: () => Promise<UsersSelfProfile | null>;
   updateSelfUser?: (patch: Partial<Omit<AuthenticatedUser, "id">>) => void;
   hasStoredDeviceToken?: () => boolean;
   forgetDeviceToken?: () => boolean;

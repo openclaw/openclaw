@@ -16,12 +16,17 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
+import { generateVideo as generateVideoRuntime } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { testVideoGenerationDeadlines } from "../test-support/video-generation-deadline.test-support.js";
 import plugin from "./index.js";
 
-const { postJsonRequestMock, fetchWithTimeoutMock, resolveProviderHttpRequestConfigMock } =
-  getProviderHttpMocks();
+const {
+  postJsonRequestMock,
+  fetchWithTimeoutMock,
+  pollProviderOperationJsonMock,
+  resolveProviderHttpRequestConfigMock,
+} = getProviderHttpMocks();
 const prompt = "a tiny lobster DJ under neon lights";
 const defaults = { provider: "runway", model: "gen4.5", prompt };
 const outputUrl = "https://example.com/out.mp4";
@@ -84,6 +89,39 @@ it("lists text and image for Gen-4.5, image only for Turbo, and video only for A
   expect(catalog?.aleph2).toEqual({
     modes: ["videoToVideo"],
     capabilities: { videoToVideo: expect.objectContaining({ enabled: true, maxInputVideos: 1 }) },
+  });
+});
+
+it.each([
+  ["gen4.5", "generate", 10],
+  ["gen4.5", "imageToVideo", 10],
+  ["gen4_turbo", "imageToVideo", 10],
+  ["veo3.1", "generate", 8],
+  ["veo3.1", "imageToVideo", 8],
+  ["veo3.1_fast", "generate", 8],
+  ["veo3.1_fast", "imageToVideo", 8],
+  ["veo3", "generate", 8],
+  ["veo3", "imageToVideo", 8],
+] as const)("submits %s %s at its advertised maximum", async (model, mode, expectedDuration) => {
+  const durationSeconds =
+    provider.catalogByModel?.[model]?.capabilities?.[mode]?.maxDurationSeconds;
+  assert(durationSeconds);
+  mockSuccessfulTask();
+  await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: `runway/${model}`,
+      durationSeconds,
+      ...(mode === "imageToVideo"
+        ? { inputImages: [{ url: "https://example.com/frame.png" }] }
+        : {}),
+    },
+    { getProvider: () => provider, listProviders: () => [provider], getProviderEnvVars: () => [] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    model,
+    duration: expectedDuration,
   });
 });
 
@@ -284,6 +322,20 @@ it("keeps the resolved proxy and private-network route while polling", async () 
       policy: expect.objectContaining({ allowPrivateNetwork: true }),
     }),
   );
+});
+
+it.each([
+  ["non-object", [], "failed: malformed JSON response"],
+  ["numeric ID", { id: 42 }, "response missing task id"],
+  ["blank ID", { id: " " }, "response missing task id"],
+] as const)("rejects a submit response with %s before polling", async (_name, payload, error) => {
+  const release = mockSubmission(Response.json(payload));
+
+  await expect(generateVideo()).rejects.toMatchObject({
+    message: `Runway video generation ${error}`,
+  });
+  expect(release).toHaveBeenCalledOnce();
+  expect(pollProviderOperationJsonMock).not.toHaveBeenCalled();
 });
 
 type FailureSetup = () => ReturnType<typeof mockSubmission>;

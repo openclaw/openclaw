@@ -62,7 +62,7 @@ export function dismissSidebarTransientMenus(host: HTMLElement): boolean {
   return sidebarOwners.get(host)?.dismissTransientMenus() ?? false;
 }
 
-export function promoteSidebarCreatedSession(host: HTMLElement, sessionKey: string): void {
+function promoteSidebarCreatedSession(host: HTMLElement, sessionKey: string): void {
   sidebarOwners.get(host)?.promoteCreatedSession(sessionKey);
 }
 
@@ -145,6 +145,7 @@ function AppSidebarContent(
     owner.attentionQuestions,
     host,
     () => props.navigationVisible,
+    () => owner.sessionData.sidebarContinuation?.synchronize(true),
   );
   const scroll = (owner.scroll = createSidebarScroll(owner));
   const contextual = createMemo(() => {

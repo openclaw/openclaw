@@ -53,6 +53,7 @@ describe("Access page", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const onCreate = vi.fn(async () => ({
+      inviteId: "invite-friend",
       email: "friend@example.test",
       url: "https://example.test/#synthetic-invite",
       expiresAt: 1_800_600_000,

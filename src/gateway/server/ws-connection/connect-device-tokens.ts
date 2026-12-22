@@ -6,6 +6,7 @@ import { getPairedDevice } from "../../../infra/device-pairing.js";
 import type { DeviceAuthToken, PairedDevice } from "../../../infra/device-pairing.types.js";
 import { resolveBootstrapProfileScopesForRole } from "../../../shared/device-bootstrap-profile.js";
 import { captureGatewayCredentialAuthPolicy } from "../../auth-policy.js";
+import { CONTROL_UI_ROLE_REFRESH_CAP } from "../../control-ui-bootstrap-contract.js";
 import { retireSupersededDeviceTokenClients } from "../../device-token-client-lifecycle.js";
 import {
   openclawIdPeerKeyOf,
@@ -49,6 +50,7 @@ type DeviceTokenContext = Pick<
   GatewayConnectPhaseContext,
   "configSnapshot" | "hasBrowserOriginHeader" | "recordAttachTiming"
 > & {
+  connectParams?: Pick<GatewayConnectPhaseContext["connectParams"], "caps">;
   handler: {
     ingressAttribution: Parameters<typeof openclawIdPeerKeyOf>[0];
     clients: Iterable<GatewayWsClient>;
@@ -218,7 +220,13 @@ export function createGatewayConnectDeviceTokenPreparation(
             authPolicy:
               authResult.deviceTokenPerson?.authPolicy ??
               captureGatewayCredentialAuthPolicy(state.authPolicy),
-            deviceScopes: authResult.deviceTokenPerson?.deviceScopes ?? scopes,
+            deviceScopes:
+              authResult.deviceTokenPerson?.deviceScopes ??
+              (previousIdentity &&
+              previousToken?.person?.profileId === subject.profileId &&
+              context.connectParams?.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP)
+                ? previousToken.person.deviceScopes
+                : scopes),
           }
         : undefined;
     const { deviceToken, bootstrapDeviceTokens } =

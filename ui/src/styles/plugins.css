@@ -1,13 +1,8 @@
 @import "../pages/plugins/skill-preview.css";
 
-
 .plugins-hub-header .page-title {
   margin: 0;
   font-size: 26px;
-}
-
-.plugins-hub-header .hub-tabs--sub .hub-tab {
-  padding-block: var(--space-2);
 }
 
 .plugins-hub-header__secondary {

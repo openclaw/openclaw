@@ -90,10 +90,9 @@ function withStateDatabase<T>(
   using state = openNodeSqliteDatabase(resolveOpenClawStateSqlitePath(), { readOnly });
   return run(state);
 }
-const readMetadata = (sqlitePath: string) =>
+const readMetadata = (_sqlitePath: string) =>
   withStateDatabase(true, (state) => ({
     registry: state.prepare("SELECT * FROM agent_databases ORDER BY agent_id, path").all(),
-    seal: fs.existsSync(`${sqlitePath}.seal`) ? fs.readFileSync(`${sqlitePath}.seal`) : undefined,
   }));
 
 it.each([
@@ -112,7 +111,7 @@ it.each([
     revokeSqliteDatabaseAdmissionsForPath(sqlitePath);
     withStateDatabase(false, (state) => state.exec("UPDATE agent_databases SET last_seen_at = 1"));
     const metadata = readMetadata(sqlitePath);
-    expect(metadata).toMatchObject({ registry: [expect.any(Object)], seal: undefined });
+    expect(metadata).toMatchObject({ registry: [expect.any(Object)] });
     const databaseBytes = fs.readFileSync(sqlitePath);
     maintenance.maxDiskBytes = diskBudget ? 1 : null;
     maintenance.highWaterBytes = diskBudget ? 1 : null;

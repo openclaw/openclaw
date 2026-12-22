@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Compile } from "typebox/compile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { WizardNextResultSchema } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
@@ -176,6 +177,19 @@ function harness(config: OpenClawConfig = {}) {
 }
 
 describe("models.authLogin ownership", () => {
+  it.each([false, true])(
+    "opts into account naming only when advertised (%s)",
+    async (supported) => {
+      const h = harness();
+      if (supported) {
+        h.client.connect.caps = [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME];
+      }
+      await h.start();
+      expect(await h.next()).toMatchObject({ done: true, status: "done" });
+      expect(hooks.login).toHaveBeenLastCalledWith(expect.anything(), supported);
+    },
+  );
+
   beforeEach(() => {
     hooks.choice.mockReturnValue(choice);
     hooks.login.mockResolvedValue(result);

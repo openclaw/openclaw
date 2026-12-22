@@ -4,6 +4,7 @@ import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { loadPreparedModelCatalogSnapshot } from "../agents/prepared-model-catalog.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
+import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
 import { assignSessionOwner, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../config/sessions/types.js";
@@ -394,6 +395,54 @@ describe("sessionsCommand", () => {
     expect(shared).not.toHaveProperty("sharingRole");
   });
 
+  it("borrows list entries but isolates nested JSON output", async () => {
+    const sessionKey = "agent:main:shared";
+    const store = await writeStore({
+      [sessionKey]: makeSession("shown", {
+        createdActor: { type: "agent", id: "author" },
+        usageReport: { state: "available" },
+      }),
+      "agent:main:older": makeSession("hidden", { updatedAt: Date.now() - 120_000 }),
+    });
+    const identity = { type: "profile", id: "profile-ada" } as const;
+    const scope = { agentId: "main", sessionKey, storePath: store };
+    assignSessionOwner(scope, {
+      owner: { type: "human", id: "owner" },
+      assignedBy: { type: "human", id: "admin" },
+      assignedAt: Date.now(),
+    });
+    recordSessionParticipant(scope, { identity });
+    const list = vi.spyOn(
+      await import("../config/sessions/session-accessor.js"),
+      "listSessionEntriesReadOnly",
+    );
+    const writeJson = vi.fn<(payload: SessionsJsonPayload) => void>();
+    const output = { ...makeRuntime().runtime, writeJson, writeStdout: vi.fn() };
+
+    await sessionsCommand({ store, json: true, limit: 1 }, output);
+
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ projection: "list", clone: false }),
+    );
+    const payload = writeJson.mock.calls[0]?.[0];
+    expect(payload).toMatchObject({ count: 1, totalCount: 2, hasMore: true });
+    const row = payload?.sessions?.[0];
+    if (!row?.owner || !row.createdActor || !row.usageReport || !row.participants) {
+      throw new Error("expected session metadata");
+    }
+    row.owner.actor.id = "changed";
+    row.createdActor.id = "changed";
+    row.usageReport.state = "unavailable";
+    row.participants.pop();
+    const reread = await readSessionsJson(store, { limit: 1 });
+    expect(reread.sessions?.[0]).toMatchObject({
+      owner: { actor: { id: "owner" } },
+      createdActor: { id: "author" },
+      usageReport: { state: "available" },
+      participants: [{ identity }],
+    });
+  });
+
   it("reports an existing empty SQLite store as an empty successful list", async () => {
     const store = await writeStore({}, "sessions-empty");
     const { runtime, logs, errors } = makeRuntime();
@@ -491,6 +540,102 @@ describe("sessionsCommand", () => {
       modelProvider: "custom",
       runtimePolicySessionKey: "agent:ops:telegram:default:direct:42",
     });
+  });
+
+  it("indexes unrelated runtime choices once while preserving each model's capacity", async () => {
+    const small = { provider: "llama-cpp", id: "small", name: "Small" };
+    const large = { provider: "llama-cpp", id: "large", name: "Large" };
+    let unrelatedReads = 0;
+    catalogState.catalog = {
+      entries: [small, large],
+      routeVariants: [
+        {
+          get provider() {
+            unrelatedReads++;
+            return "llama-cpp";
+          },
+          id: "unused",
+          name: "Unused",
+        },
+        { ...large, contextTokens: 65_536 },
+        { ...small, contextTokens: 32_768 },
+      ],
+    };
+    const store = await writeStore(
+      Object.fromEntries(
+        ["small", "large", "small", "large"].map((model, index) => [
+          `agent:main:task-${index}`,
+          makeSession(`task-${index}`, {
+            updatedAt: Date.now() - index,
+            modelProvider: "llama-cpp",
+            model,
+          }),
+        ]),
+      ),
+    );
+
+    const payload = await readSessionsJson(store, { limit: "all" });
+    expect(payload.sessions?.map((row) => row.contextTokens)).toEqual([
+      32_768, 65_536, 32_768, 65_536,
+    ]);
+    expect(unrelatedReads).toBeLessThanOrEqual(1);
+  });
+
+  it("shares saved catalogs and prepares one workspace at a time in a full listing", async () => {
+    const dirs = ["alpha", "beta", "alpha", "gamma"];
+    const store = await writeStore(
+      Object.fromEntries(
+        dirs.map((dir, index) => [
+          `agent:main:task-${index}`,
+          makeSession(`task-${index}`, {
+            updatedAt: Date.now() - index,
+            modelProvider: "llama-cpp",
+            model: "local-llama",
+            spawnedWorkspaceDir: `/workspace/${dir}`,
+          }),
+        ]),
+      ),
+      "sessions-workspace-catalogs",
+    );
+    let active = 0;
+    let peak = 0;
+    const requests: Array<string | undefined> = [];
+    const configs = new Set<OpenClawConfig | undefined>();
+    await vi.mocked(loadPreparedModelCatalogSnapshot).withImplementation(
+      async (options) => {
+        requests.push(options?.workspaceDir);
+        configs.add(options?.config);
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        if (options?.workspaceDir === "/workspace/beta") {
+          throw new Error("Saved catalog unavailable");
+        }
+        const model = {
+          provider: "llama-cpp",
+          id: "local-llama",
+          name: "Local",
+          contextTokens: options?.workspaceDir === "/workspace/alpha" ? 32_768 : 65_536,
+        };
+        return { entries: [model], routeVariants: [model] };
+      },
+      async () => {
+        const payload = await readSessionsJson(store, { limit: "all" });
+        expect(payload.sessions?.map((row) => row.key)).toEqual(
+          dirs.map((_, index) => `agent:main:task-${index}`),
+        );
+        expect(payload.sessions?.map((row) => row.contextTokens)).toEqual([
+          32_768,
+          null,
+          32_768,
+          65_536,
+        ]);
+      },
+    );
+    expect(peak).toBe(1);
+    expect(requests).toEqual(["/workspace/alpha", "/workspace/beta", "/workspace/gamma"]);
+    expect(configs.size).toBe(1);
+    expect(getRuntimeConfigCapture([...configs][0])).toBeDefined();
   });
 
   it("allows full JSON output with --limit all", async () => {

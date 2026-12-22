@@ -250,14 +250,12 @@ it("commits nothing when the owning plugin is revoked during filesystem preparat
     record,
     registry: { ...createEmptyPluginRegistry(), plugins: [record] },
   });
-  // Redacted trace: phase names only, never paths or content.
   const trace: string[] = [];
   const realMkdir = fs.mkdir.bind(fs);
   let disposal: Promise<unknown> | undefined;
   const mkdir = vi.spyOn(fs, "mkdir").mockImplementation(async (target, options) => {
     const made = await realMkdir(target, options);
     if (String(target).endsWith(path.join("proof-skills", "deploy")) && !disposal) {
-      // Authority was captured when the call began; revoke it before the final write.
       trace.push("prepare:skill-dir");
       disposal = instance.dispose();
       await vi.waitFor(() => expect(instance.owner?.revoked).toBe(true));

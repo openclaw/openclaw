@@ -31,7 +31,7 @@ import {
 import { errorShapeFromError } from "./error-shape.js";
 import { createExpectedProfileBinding } from "./expected-profile.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
-import type { GatewayMethodRegistryView } from "./methods/descriptor.js";
+import type { GatewayMethodRegistryView, GatewayMethodServices } from "./methods/descriptor.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodDescriptorsFromHandlers,
@@ -85,6 +85,7 @@ export { coreGatewayHandlers };
 
 export function createRequestGatewayMethodRegistry(
   extraHandlers?: GatewayRequestHandlers,
+  methodServices?: GatewayMethodServices,
 ): GatewayMethodRegistry {
   const gatewayPluginRegistry = getActivePluginRegistry();
   const gatewayPluginHandlers = gatewayPluginRegistry?.gatewayHandlers ?? {};
@@ -112,6 +113,7 @@ export function createRequestGatewayMethodRegistry(
       }),
     ],
     gatewayPluginRegistry ?? undefined,
+    methodServices,
   );
 }
 
@@ -135,6 +137,16 @@ export async function runWithGatewayRequestEnvelope<T>(
 ): Promise<T> {
   const rejectRateLimitedControlPlaneWrite = (): ReturnType<typeof errorShape> | undefined => {
     if (!options.methodRegistry.isControlPlaneWrite(method)) {
+      return undefined;
+    }
+    const params = options.requestParams;
+    if (
+      method === "openclawId.reset" &&
+      params &&
+      typeof params === "object" &&
+      "action" in params &&
+      (params.action === "status" || params.action === "preview")
+    ) {
       return undefined;
     }
     const budget = consumeControlPlaneWriteBudget({ client, method });
@@ -272,6 +284,7 @@ export async function handleGatewayRequest(
     extraHandlers?: GatewayRequestHandlers;
     admission?: "continuation";
     requestEntry?: GatewayRequestEntry;
+    preparationSignal?: AbortSignal;
     onHandlerStart?: () => void;
   },
   diagnostics?: GatewayRpcDiagnostics,
@@ -301,7 +314,11 @@ export async function handleGatewayRequest(
   const methodRegistry =
     opts.methodRegistry?.getHandler(req.method) !== undefined
       ? opts.methodRegistry
-      : createRequestGatewayMethodRegistry(opts.extraHandlers);
+      : createRequestGatewayMethodRegistry(
+          opts.extraHandlers,
+          opts.methodRegistry?.methodServices ??
+            context.getGatewayMethodRegistry?.()?.methodServices,
+        );
   using diffTiming =
     req.method === "sessions.diff"
       ? startDiffReadTiming("sessions.diff", diagnostics?.startedAt)
@@ -363,6 +380,7 @@ export async function handleGatewayRequest(
         client,
         context,
         signal,
+        preparationSignal: opts.preparationSignal,
       };
       const authorization = await authorizeGatewayRequestPreDispatch({
         ...requestFacts,

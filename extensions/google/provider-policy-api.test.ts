@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
 import {
   normalizeConfig,
   resolveFastModeSupport,
@@ -95,6 +96,28 @@ describe("google provider policy public artifact", () => {
     });
   });
 
+  it("offers each thinking level a catalog row maps, minimal and xhigh included", () => {
+    const row = buildGoogleStaticCatalogProvider().models.find(
+      (model) => model.id === "gemini-helium",
+    );
+    expect(
+      resolveThinkingProfile({
+        provider: "google",
+        modelId: "gemini-helium",
+        reasoning: true,
+        thinkingLevelMap: row?.thinkingLevelMap,
+      })?.levels.map(({ id }) => id),
+    ).toEqual(["off", "minimal", "low", "medium", "adaptive", "high", "xhigh"]);
+    expect(
+      resolveThinkingProfile({
+        provider: "google",
+        modelId: "gemini-4-carbon",
+        reasoning: true,
+        thinkingLevelMap: { minimal: null, xhigh: null },
+      })?.levels.map(({ id }) => id),
+    ).not.toContain("xhigh");
+  });
+
   it("preserves Gemini 3 thinking levels when catalog reasoning metadata is stale", () => {
     expect(
       resolveThinkingProfile({
@@ -135,10 +158,43 @@ describe("google provider policy public artifact", () => {
     });
   });
 
-  it.each(["gemini-4-argon", "google/gemini-4-argon"])(
-    "keeps the Gemini 4 thinking profile for %s despite stale catalog reasoning",
+  it.each([
+    "gemini-4-argon",
+    "google/gemini-4-argon",
+    "gemini-helium",
+    "google/gemini-helium",
+    "gemini-4-helium",
+    "google/gemini-4-helium",
+  ])(
+    "keeps the mapped Gemini thinking profile for %s despite stale catalog reasoning",
     (modelId) => {
       expect(thinking(modelId)?.preserveWhenCatalogReasoningFalse).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      modelId: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      offered: true,
+    },
+    {
+      modelId: "gemini-4-carbon",
+      thinkingLevelMap: { minimal: null, xhigh: null },
+      offered: false,
+    },
+    { modelId: "gemini-4-argon", thinkingLevelMap: { minimal: null }, offered: false },
+    { modelId: "gemini-4-argon", thinkingLevelMap: undefined, offered: false },
+  ] as const)(
+    "$modelId offers xhigh only when thinkingLevelMap.xhigh maps to xhigh ($offered)",
+    ({ modelId, thinkingLevelMap, offered }) => {
+      const levels = resolveThinkingProfile({
+        provider: "google-vertex",
+        modelId,
+        reasoning: true,
+        thinkingLevelMap,
+      })?.levels.map(({ id }) => id);
+      expect(levels?.includes("xhigh")).toBe(offered);
     },
   );
 
@@ -193,6 +249,7 @@ describe("Google AI Ultra plan routes", () => {
   };
 
   it.each([
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-4-neon",
     "gemini-4-carbon",

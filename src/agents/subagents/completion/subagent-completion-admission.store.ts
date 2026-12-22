@@ -227,6 +227,7 @@ async function appendChildStatusToRequester(
     appendSessionTranscriptReport(target, {
       kind: "custom",
       customTypes: [CHILD_STATUS_CUSTOM_TYPE],
+      customRunId: runId,
       selectReport: (latest) =>
         matchesChildStatus(latest, runId, content)
           ? undefined
@@ -271,6 +272,7 @@ async function appendChildStatusNotice(
     appendSessionTranscriptReport(target, {
       kind: "custom",
       customTypes: [CHILD_STATUS_NOTICE_CUSTOM_TYPE],
+      customRunId: runId,
       selectReport: (latest) =>
         matchesChildStatus(latest, runId, waiting ? notice : delivery)
           ? undefined

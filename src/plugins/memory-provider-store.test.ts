@@ -129,3 +129,43 @@ it("registers a file-shaped runtime as a legacy backend instead of dropping it",
   ]);
   expect(fixture.registry.memoryCapabilities).toEqual([]);
 });
+
+it("passes structured store provenance fields and validates capabilities.storeFields", async () => {
+  const store = vi.fn(async (request: MemoryStoreRequest) => ({
+    status: "stored" as const,
+    reference: { providerId: "notes", id: `${request.kind}:${request.text}` },
+  }));
+  const handle = writable(store);
+  handle.capabilities.storeFields = [
+    { field: "excerpt", required: true, description: "Verbatim quote." },
+    { field: "kind", required: true, values: ["fact", "decision"] },
+  ];
+  const { provider } = await settle(handle);
+  expect(provider!.capabilities.storeFields).toEqual(handle.capabilities.storeFields);
+  await expect(
+    provider!.store!({
+      text: "Prefer short replies",
+      excerpt: "I prefer short replies.",
+      kind: "fact",
+      subject: "VAC",
+      attribution: "user",
+    }),
+  ).resolves.toEqual({
+    status: "stored",
+    reference: { providerId: "notes", id: "fact:Prefer short replies" },
+  });
+  await expect(provider!.store!({ text: "x", excerpt: "e".repeat(16 * 1024 + 1) })).rejects.toThrow(
+    "excerpt exceeds",
+  );
+  await expect(provider!.store!({ text: "x", kind: "k".repeat(1001) })).rejects.toThrow(
+    "kind exceeds",
+  );
+
+  const badNoStore = writable(undefined, false);
+  badNoStore.capabilities.storeFields = [{ field: "excerpt", required: true }];
+  await expect(settle(badNoStore)).rejects.toThrow("valid capabilities");
+
+  const dupFields = writable(store);
+  dupFields.capabilities.storeFields = [{ field: "kind" }, { field: "kind" }];
+  await expect(settle(dupFields)).rejects.toThrow("valid capabilities");
+});

@@ -21,6 +21,12 @@ import { createDetail } from "./templates-catalog.test-helpers.ts";
 beforeEach(setupAgentsHomePageTest);
 afterEach(cleanupAgentsHomePageTest);
 
+function waitForTemplateCount(page: ParentNode, count: number) {
+  return waitForSolid(() =>
+    expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(count),
+  );
+}
+
 function stubImageDecode(decode: () => Promise<void>) {
   const stub = vi.fn(decode);
   HTMLImageElement.prototype.decode = stub;
@@ -178,7 +184,6 @@ describe("Templates discovery", () => {
     );
     expect(page.querySelector(".settings-page [data-templates-search]")).not.toBeNull();
     expect(page.querySelector(".settings-page .hub-page-header")).toBeNull();
-    expect(page.querySelector(".agents-home__card")).toBeNull();
     expect(page.textContent).not.toContain("Manage agents");
     expect(request.mock.calls.some(([method]) => method === "sessions.list")).toBe(false);
 
@@ -248,9 +253,7 @@ describe("Templates discovery", () => {
     async (selection) => {
       stubImageDecode(async () => {});
       const { page, request, setPhase } = openCertifiedShelf();
-      await waitForSolid(() =>
-        expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(4),
-      );
+      await waitForTemplateCount(page, 4);
       const viewAll = page.querySelector<HTMLButtonElement>(".plugin-catalog-section__view-all")!;
       const clickChip = (label: string) =>
         [...page.querySelectorAll<HTMLButtonElement>(".plugin-catalog-chip")]
@@ -580,9 +583,7 @@ describe("Templates discovery", () => {
 
   it("falls back to legacy shelves only for an unsupported overview and retires pending probes", async () => {
     const { page, request, setPhase } = createPage({ templatesEnabled: true });
-    await waitForSolid(() =>
-      expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
-    );
+    await waitForTemplateCount(page, 1);
     const original = request.getMockImplementation()!;
     const retired = createDeferredCore<unknown>();
     let overviewReads = 0;
@@ -606,9 +607,7 @@ describe("Templates discovery", () => {
         limit: 4,
       }),
     );
-    await waitForSolid(() =>
-      expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
-    );
+    await waitForTemplateCount(page, 1);
     setPhase("reconnecting");
     flush();
     setPhase("connected");
@@ -627,9 +626,7 @@ describe("Templates discovery", () => {
 
   it("cancels superseded Explore debounce and ignores an older search result", async () => {
     const { page, request } = createPage({ templatesEnabled: true });
-    await waitForSolid(() =>
-      expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
-    );
+    await waitForTemplateCount(page, 1);
     const original = request.getMockImplementation()!;
     const stale = createDeferredCore<{ entries: (typeof workflowOperator)[] }>();
     request.mockImplementation((method, params, options) => {
@@ -685,9 +682,7 @@ describe("Templates discovery", () => {
 
   it("retries the current Explore query after a failed search", async () => {
     const { page, request } = createPage({ templatesEnabled: true });
-    await waitForSolid(() =>
-      expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
-    );
+    await waitForTemplateCount(page, 1);
     const original = request.getMockImplementation()!;
     let attempts = 0;
     request.mockImplementation((method, params, options) => {

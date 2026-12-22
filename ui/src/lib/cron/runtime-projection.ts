@@ -19,7 +19,7 @@ export function applyFullCronRuntime(previous: CronJob, event: Omit<Runtime, "re
       admissionDeferred: event.job.state.admissionDeferred,
       lastDurationMs: event.job.state.lastDurationMs,
       lastMeaningfulResult: event.job.state.lastMeaningfulResult,
-      scriptOffer: event.job.state.scriptOffer,
+      review: event.job.state.review,
       lastTriggerEvalAtMs: event.job.state.lastTriggerEvalAtMs,
       ...event.lastDelivery,
       ...(event.action === "finished"
@@ -48,7 +48,7 @@ export function applyCompactCronRuntime(
     admissionDeferred: runtime.admissionDeferred,
     lastDurationMs: runtime.lastDurationMs,
     lastMeaningfulResult: runtime.lastMeaningfulResult,
-    scriptOffer: runtime.scriptOffer,
+    review: runtime.review,
     lastTriggerEvalAtMs: runtime.lastTriggerEvalAtMs,
     ...event.lastDelivery,
     ...(event.action === "finished"
