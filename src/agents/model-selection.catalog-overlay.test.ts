@@ -11,6 +11,10 @@ import { prepareModelCatalogThinkingPolicies } from "../plugins/provider-thinkin
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { isSmallModel } from "../shared/model-param-b.js";
 import { makeModel } from "./embedded-agent-runner/model.test-harness.js";
+import {
+  prepareModelRunCapabilities,
+  resolvePreparedModelThinkingCompat,
+} from "./model-catalog-lookup.js";
 import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
 import {
   projectModelCatalogEntryForRoute,
@@ -79,6 +83,47 @@ function expectFields<T>(entry: T, expected: Partial<T>) {
   }
   expect(actual).toEqual(expected);
 }
+
+it("prepares embedded thinking only from the configured transport", () => {
+  const provider = "route-fixture";
+  const id = "selected";
+  const observed = { thinkingFormat: "openai" as const, supportedReasoningEfforts: ["high"] };
+  const entry = { provider, id, name: id, ...capturedRoute, compat: observed };
+  const limited = { supportedReasoningEfforts: ["low"] };
+  const refreshed = { supportedReasoningEfforts: ["medium"] };
+  const normalized = { ...capturedRoute, baseUrl: `${capturedRoute.baseUrl}/` };
+  const changed = { ...capturedRoute, baseUrl: configuredEndpoint };
+  for (const [route, compat, expected] of [
+    [changed, undefined, undefined],
+    [changed, limited, limited],
+    [{ ...capturedRoute, api: "openai-completions" }, undefined, undefined],
+    [normalized, undefined, observed],
+    [normalized, limited, { ...observed, ...limited }],
+  ] as const) {
+    const cfg = modelConfig([{ ...makeModel(id), reasoning: true, compat }], route);
+    const configured = buildConfiguredModelCatalog({ cfg, manifestPlugins: [] });
+    const { catalog } = createModelVisibilityPolicyWithFallbacks({
+      cfg,
+      defaultProvider: provider,
+      fallbackModels: [],
+      manifestPlugins: [],
+      catalog: [entry],
+    });
+    expect(catalog[0]).toMatchObject(capturedRoute);
+    expect(configured[0]).toMatchObject(route);
+    const { modelThinkingCapability } = prepareModelRunCapabilities(
+      [catalog, configured],
+      [provider, id, "openclaw"],
+    );
+    expect(
+      resolvePreparedModelThinkingCompat({
+        capability: modelThinkingCapability,
+        model: { provider, id, ...route, compat: refreshed },
+        agentRuntime: "openclaw",
+      }),
+    ).toEqual(expected);
+  }
+});
 
 it.each([undefined, 4_000_000_000])(
   "keeps discovered parameter counts with their configured physical route (override %s)",
