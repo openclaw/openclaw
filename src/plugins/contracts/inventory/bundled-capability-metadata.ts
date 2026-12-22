@@ -28,6 +28,7 @@ export type BundledPluginContractSnapshot = {
   realtimeVoiceProviderIds: string[];
   mediaUnderstandingProviderIds: string[];
   transcriptSourceProviderIds: string[];
+  liveVisualProviderIds: string[];
   documentExtractorIds: string[];
   imageGenerationProviderIds: string[];
   videoGenerationProviderIds: string[];
@@ -137,6 +138,7 @@ export function buildBundledPluginContractSnapshot(
     realtimeVoiceProviderIds: ids(contracts?.realtimeVoiceProviders),
     mediaUnderstandingProviderIds: ids(contracts?.mediaUnderstandingProviders),
     transcriptSourceProviderIds: ids(contracts?.transcriptSourceProviders),
+    liveVisualProviderIds: ids(contracts?.liveVisualProviders),
     documentExtractorIds: ids(contracts?.documentExtractors),
     imageGenerationProviderIds: ids(contracts?.imageGenerationProviders),
     videoGenerationProviderIds: ids(contracts?.videoGenerationProviders),

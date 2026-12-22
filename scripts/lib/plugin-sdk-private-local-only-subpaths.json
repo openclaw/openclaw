@@ -222,6 +222,7 @@
   "time-runtime",
   "tool-payload",
   "transcripts",
+  "live-visual",
   "transport-ready-runtime",
   "tts-runtime",
   "types",

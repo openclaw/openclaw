@@ -12,6 +12,7 @@ export const PLUGIN_MANIFEST_CONTRACT_KEYS = [
   "realtimeVoiceProviders",
   "mediaUnderstandingProviders",
   "transcriptSourceProviders",
+  "liveVisualProviders",
   "documentExtractors",
   "imageGenerationProviders",
   "videoGenerationProviders",

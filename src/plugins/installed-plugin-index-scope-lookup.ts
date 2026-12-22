@@ -18,6 +18,7 @@ const PROVIDER_CONTRIBUTION_CONTRACTS = [
   "realtimeVoiceProviders",
   "mediaUnderstandingProviders",
   "transcriptSourceProviders",
+  "liveVisualProviders",
   "meetingNotesSourceProviders",
   "imageGenerationProviders",
   "videoGenerationProviders",

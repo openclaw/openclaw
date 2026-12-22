@@ -3,6 +3,7 @@ import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_POLICIES,
   type RealtimeVoiceAgentConsultToolPolicy,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { isSecretRef, type SecretInput } from "openclaw/plugin-sdk/secret-input-runtime";
 import {
   asBoolean,
   asRecord,
@@ -12,6 +13,7 @@ import {
 
 type ProducedFaceTimeConfig = ReturnType<typeof resolveFaceTimeConfig>;
 type OptionalRealtimeFields = "provider" | "model" | "voice" | "instructions";
+export type FaceTimeVideoConfig = ProducedFaceTimeConfig["video"];
 export type FaceTimeConfig = Omit<ProducedFaceTimeConfig, "realtime"> & {
   realtime: Omit<ProducedFaceTimeConfig["realtime"], OptionalRealtimeFields> &
     Partial<Pick<ProducedFaceTimeConfig["realtime"], OptionalRealtimeFields>>;
@@ -21,6 +23,72 @@ const DEFAULT_INSTRUCTIONS = [
   "You are the realtime voice surface for the configured OpenClaw agent during a private 1:1 FaceTime call.",
   "Keep replies concise, natural, and useful for a hands-free voice conversation.",
 ].join(" ");
+
+function resolveInteger(
+  value: unknown,
+  fallback: number,
+  bounds: { min: number; max: number },
+  path: string,
+): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < bounds.min ||
+    value > bounds.max
+  ) {
+    throw new Error(`${path} must be an integer from ${bounds.min} through ${bounds.max}`);
+  }
+  return value;
+}
+
+function resolveObsUrl(value: unknown): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(normalizeOptionalString(value) ?? "ws://127.0.0.1:4455");
+  } catch {
+    throw new Error("video.obs.url must be a valid WebSocket URL");
+  }
+  if (parsed.protocol !== "ws:" || !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) {
+    throw new Error("video.obs.url must use ws:// on loopback");
+  }
+  return parsed.toString();
+}
+
+function resolveObsPassword(value: unknown): SecretInput | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const literal = normalizeOptionalString(value);
+  if (literal) {
+    return literal;
+  }
+  if (isSecretRef(value)) {
+    return value;
+  }
+  throw new Error("video.obs.password must be a string or SecretRef");
+}
+
+function resolveVideoConfig(value: unknown) {
+  const raw = asRecord(value);
+  const obs = asRecord(raw.obs);
+  return {
+    enabled: asBoolean(raw.enabled) ?? false,
+    provider: normalizeOptionalString(raw.provider) ?? "lobster",
+    width: resolveInteger(raw.width, 1_280, { min: 320, max: 3_840 }, "video.width"),
+    height: resolveInteger(raw.height, 720, { min: 240, max: 2_160 }, "video.height"),
+    frameRate: resolveInteger(raw.frameRate, 30, { min: 1, max: 60 }, "video.frameRate"),
+    obs: {
+      url: resolveObsUrl(obs.url),
+      password: resolveObsPassword(obs.password),
+      sceneName: normalizeOptionalString(obs.sceneName) ?? "OpenClaw FaceTime Video",
+      sourceName: normalizeOptionalString(obs.sourceName) ?? "OpenClaw Live Visual",
+      autoStartVirtualCamera: asBoolean(obs.autoStartVirtualCamera) ?? true,
+    },
+  };
+}
 
 function resolveRealtimeVoiceAgentConsultToolPolicy(
   value: unknown,
@@ -58,6 +126,7 @@ export function resolveFaceTimeConfig(input: unknown) {
   return {
     enabled: asBoolean(raw.enabled) ?? true,
     allowedCallers: normalizeTrimmedStringList(raw.allowedCallers),
+    video: resolveVideoConfig(raw.video),
     realtime: {
       provider: normalizeOptionalString(realtime.provider),
       model: normalizeOptionalString(realtime.model),
