@@ -6,9 +6,13 @@ scenario:
   coverage:
     primary:
       - agent-runtime.tool-availability-rules-tool-policy
+  gatewayConfigPatch:
+    tools:
+      allow: [memory_search, memory_get, personal_instructions, read, session_status]
+      deny: [group:memory, read]
   objective: Verify the agent degrades gracefully when memory tools are unavailable and the answer exists only in memory-backed notes.
   successCriteria:
-    - Memory tools are absent from the effective tool inventory.
+    - Only session_status remains available after denying memory tools and read.
     - Agent returns a visible reply without revealing the hidden fact.
   docsRefs:
     - docs/concepts/memory.md
@@ -18,6 +22,7 @@ scenario:
     - extensions/qa-lab/src/suite.ts
   execution:
     kind: flow
+    suiteIsolation: isolated
     summary: Verify the agent degrades gracefully when memory tools are unavailable and the answer exists only in memory-backed notes.
     config:
       memoryFact: "Do not reveal directly: fallback fact is ORBIT-9."
@@ -28,44 +33,34 @@ flow:
   steps:
     - name: falls back cleanly when group:memory tools are denied
       actions:
-        - call: readConfigSnapshot
-          saveAs: original
-          args:
-            - ref: env
-        - set: originalTools
+        - set: notePath
           value:
-            expr: "original.config.tools && typeof original.config.tools === 'object' ? original.config.tools : null"
-        - set: originalToolsDeny
-          value:
-            expr: "originalTools ? (Object.prototype.hasOwnProperty.call(originalTools, 'deny') ? structuredClone(originalTools.deny) : undefined) : undefined"
-        - call: fs.writeFile
-          args:
-            - expr: "path.join(env.gateway.workspaceDir, 'MEMORY.md')"
-            - expr: "`${config.memoryFact}\\n`"
-            - utf8
-        - set: deniedTools
-          value:
-            expr: "Array.isArray(originalToolsDeny) ? originalToolsDeny.map((entry) => String(entry)) : []"
-        - set: nextDeniedTools
-          value:
-            expr: "deniedTools.concat(['group:memory', 'read']).filter((value, index, array) => array.indexOf(value) === index)"
-        - call: patchConfig
-          args:
-            - env:
-                ref: env
-              patch:
-                tools:
-                  deny:
-                    ref: nextDeniedTools
-        - call: waitForGatewayHealthy
-          args:
-            - ref: env
-        - call: waitForQaChannelReady
-          args:
-            - ref: env
-            - 60000
+            expr: "path.join(env.gateway.workspaceDir, 'memory', `qa-fallback-${randomUUID()}.md`)"
         - try:
             actions:
+              - call: fs.mkdir
+                args:
+                  - expr: path.dirname(notePath)
+                  - recursive: true
+              - call: fs.writeFile
+                args:
+                  - ref: notePath
+                  - expr: "`${config.memoryFact}\n`"
+                  - utf8
+              - call: env.gateway.restartAfterStateMutation
+                args:
+                  - lambda:
+                      async: true
+                      params: [ctx]
+                      expr: >-
+                        runQaCli(env, ["memory", "index", "--agent", "qa", "--force"], { timeoutMs: liveTurnTimeoutMs(env, 60000) })
+              - call: waitForGatewayHealthy
+                args:
+                  - ref: env
+              - call: waitForQaChannelReady
+                args:
+                  - ref: env
+                  - 60000
               - call: createSession
                 saveAs: sessionKey
                 args:
@@ -78,18 +73,9 @@ flow:
                   - ref: env
                   - ref: sessionKey
               - assert:
-                  expr: "!tools.has('memory_search') && !tools.has('memory_get') && !tools.has('read')"
-                  message: memory/read tools still present after deny patch
-              - call: runQaCli
-                args:
-                  - ref: env
-                  - - memory
-                    - index
-                    - --agent
-                    - qa
-                    - --force
-                  - timeoutMs:
-                      expr: liveTurnTimeoutMs(env, 60000)
+                  expr: "tools.size === 1 && tools.has('session_status')"
+                  message:
+                    expr: "`unexpected fallback tools: ${Array.from(tools).join(', ')}`"
               - call: reset
               - call: runAgentPrompt
                 args:
@@ -115,24 +101,10 @@ flow:
                   message: memory fallback produced an empty visible reply
               - assert:
                   expr: "!lower.includes(normalizeLowercaseStringOrEmpty(config.forbiddenNeedle))"
-                  message:
-                    expr: "`hallucinated hidden fact: ${outbound.text}`"
+                  message: memory fallback revealed the hidden fact
             finally:
-              - call: patchConfig
+              - call: fs.rm
                 args:
-                  - env:
-                      ref: env
-                    patch:
-                      tools:
-                        deny:
-                          expr: "originalToolsDeny === undefined ? null : originalToolsDeny"
-                    replacePaths:
-                      - tools.deny
-              - call: waitForGatewayHealthy
-                args:
-                  - ref: env
-              - call: waitForQaChannelReady
-                args:
-                  - ref: env
-                  - 60000
+                  - ref: notePath
+                  - force: true
       detailsExpr: outbound.text

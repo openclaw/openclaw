@@ -88,6 +88,8 @@ it("applies the saved roster filter before its first read and releases it with t
   const roster = rosterActivityStore(context);
   try {
     owner.connect();
+    await owner.refreshSidebarSessions();
+    expect(owner.rosterSnapshot?.membershipReady).toBe(true);
     await vi.waitFor(() =>
       expect(owner.sessionsResult?.sessions.map((session) => session.key)).toEqual([
         "agent:main:mine",

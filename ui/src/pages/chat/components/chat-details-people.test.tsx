@@ -52,7 +52,7 @@ it("keeps same-name identities distinct, marks only the owner and retains focuse
   expect(view.container.querySelector("[data-viewer-id]")).toBeNull();
 });
 
-it("shows the collapsed total only when people exceed the three preview slots", () => {
+it("shows just the overlapping avatars and overflow without a second visible total", () => {
   const people: SessionParticipant[] = Array.from({ length: 8 }, (_, index) => ({
     identity: { type: "profile", id: `person-${index}` },
     label: `Person ${index}`,
@@ -63,7 +63,7 @@ it("shows the collapsed total only when people exceed the three preview slots", 
     <ChatDetailsPeopleSummary people={available()} expanded={expanded()} />
   ));
   expect(view.getByText("People: 8.")).toBeDefined();
-  expect(view.getByText("8")).toBeDefined();
+  expect(view.queryByText("8")).toBeNull();
   expect(view.getByText("+6")).toBeDefined();
   expect(view.container.querySelectorAll(".chat-details-people__preview-avatar")).toHaveLength(2);
   expect(view.container.querySelector("a, button")).toBeNull();
@@ -77,7 +77,7 @@ it("shows the collapsed total only when people exceed the three preview slots", 
   setExpanded(false);
   flush();
   expect(view.container.querySelector(".chat-details-people__overflow")).toBeNull();
-  expect(view.container.querySelector(".chat-details-people__count")).toBeNull();
+
   expect(view.container.querySelectorAll(".chat-details-people__preview-avatar")).toHaveLength(3);
 });
 
@@ -91,10 +91,10 @@ it("omits count metadata for a partial People list", () => {
     <ChatDetailsPeopleSummary people={people} expanded={false} partial={partial()} />
   ));
   expect(view.queryByText("People: 4.")).toBeNull();
-  expect(view.container.querySelector(".chat-details-people__count")).toBeNull();
+
   setPartial(false);
   flush();
-  expect(view.getByText("4")).toBeDefined();
+  expect(view.queryByText("4")).toBeNull();
   expect(view.getByText("People: 4.")).toBeDefined();
 });
 
@@ -145,7 +145,12 @@ it("shows no grant section or Revoke action without grants or a revoke owner", (
     <ChatDetailsPeople
       people={[carol]}
       toolGrants={
-        new Map([["carol", [{ tool: "write", grantedBy: "Alex", grantedAt: 1, revocable: true }]]])
+        new Map([
+          [
+            "carol",
+            [{ tool: "write", grantedBy: "Alex", grantedAt: 1, revocable: true, permanent: true }],
+          ],
+        ])
       }
     />
   ));
@@ -154,4 +159,39 @@ it("shows no grant section or Revoke action without grants or a revoke owner", (
   cleanupSolid();
   const empty = mountSolid(() => <ChatDetailsPeople people={[carol]} toolGrants={new Map()} />);
   expect(empty.queryByText("Allowed for this session")).toBeNull();
+});
+
+it("offers making a participant's grants permanent only for grants that allow it", () => {
+  const carol: SessionParticipant = { identity: { type: "profile", id: "carol" }, label: "Carol" };
+  const result = (actions: ("revoke" | "makePermanent")[]) =>
+    projectChatSessionToolGrants({
+      sessionKey: "agent:main:shared",
+      members: [{ identityId: "carol", addedAt: 1, access: "send" }],
+      identities: [{ type: "human", id: "carol", label: "Carol" }],
+      role: "owner",
+      allowedVisibilities: ["shared"],
+      toolGrants: [
+        { identityId: "carol", tool: "write", grantedBy: "alex", grantedAt: 2, actions },
+        { identityId: "carol", tool: "exec", grantedBy: "alex", grantedAt: 3, actions },
+      ],
+    });
+  const clear = vi.fn(async () => true);
+  const [grants, setGrants] = createSignal(result(["revoke"]));
+  const [canClear, setCanClear] = createSignal(true);
+  const view = mountSolid(() => (
+    <ChatDetailsPeople
+      people={[carol]}
+      toolGrants={grants()}
+      onClearToolGrants={canClear() ? clear : undefined}
+    />
+  ));
+  const label = "Make Carol’s session tools permanent with a role";
+  expect(view.queryByRole("button", { name: label })).toBeNull();
+  setGrants(result(["revoke", "makePermanent"]));
+  flush();
+  expect(view.getByRole("button", { name: label })).toBeDefined();
+  setCanClear(false);
+  flush();
+  expect(view.queryByRole("button", { name: label })).toBeNull();
+  expect(clear).not.toHaveBeenCalled();
 });

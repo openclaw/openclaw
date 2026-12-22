@@ -341,6 +341,18 @@ for (const scenario of [
             }
             return current;
           });
+        // Production keeps a busy requester's child owed; the registry sweeper retries only
+        // this settlement once the requester run ends. Model that retry here.
+        let deferredSettlement: (() => Promise<void>) | undefined;
+        const settleDeferred = async () => {
+          await vi.waitFor(
+            async () => {
+              await deferredSettlement?.();
+              expect(deferredSettlement).toBeUndefined();
+            },
+            { timeout: 30_000, interval: 50 },
+          );
+        };
         const wakeSavedBatch = (entry: SubagentRunRecord) =>
           maybeWakeRequesterAfterAllChildrenSettled({
             signal,
@@ -364,27 +376,35 @@ for (const scenario of [
               expect(result.publication).toBe("published");
             },
             completeBatch: async (batch, rearmGeneration, outcome, onCommitted) => {
-              const result = await mutateRequesterCompletionBatch({
-                entries: batch,
-                operation: outcome ? { kind: "settle", outcome } : { kind: "complete" },
-                assertCurrent: () => {
-                  if (
-                    !batch.every((member) => {
-                      const current = subagentRuns.get(member.runId);
-                      return (
-                        isSameSubagentRun(current, member) &&
-                        current?.requesterSettleWake?.rearmGeneration === rearmGeneration
+              const settle = async (): Promise<void> => {
+                const result = await mutateRequesterCompletionBatch({
+                  entries: batch,
+                  operation: outcome ? { kind: "settle", outcome } : { kind: "complete" },
+                  assertCurrent: () => {
+                    if (
+                      !batch.every((member) => {
+                        const current = subagentRuns.get(member.runId);
+                        return (
+                          isSameSubagentRun(current, member) &&
+                          current?.requesterSettleWake?.rearmGeneration === rearmGeneration
+                        );
+                      })
+                    ) {
+                      throw new SubagentCompletionSourceChangedError(
+                        "Subagent completion owner changed before settlement",
                       );
-                    })
-                  ) {
-                    throw new SubagentCompletionSourceChangedError(
-                      "Subagent completion owner changed before settlement",
-                    );
-                  }
-                },
-              });
-              expect(result.publication).toBe("published");
-              await onCommitted?.();
+                    }
+                  },
+                });
+                if (result.publication === "requesterBusy") {
+                  deferredSettlement = settle;
+                  return;
+                }
+                deferredSettlement = undefined;
+                expect(result.publication).toBe("published");
+                await onCommitted?.();
+              };
+              await settle();
             },
           });
 
@@ -462,6 +482,7 @@ for (const scenario of [
           expect(await wake).toBe(false);
           expect(transcriptText()).not.toContain("Requester synthesis ");
           expect(childTranscript()).toBe(completedChildTranscript);
+          await settleDeferred();
           expectDelivery();
           await expectNoRetry(1);
           return;
@@ -498,6 +519,7 @@ for (const scenario of [
         expect(delivered).toBe(false);
         expect(transcriptText()).toContain(concurrentText + 1);
         expect(transcriptText()).not.toContain("Requester synthesis ");
+        await settleDeferred();
         expectDelivery();
         if (scenario === "effect" || scenario === "send") {
           expect(effectCalls).toBe(1);

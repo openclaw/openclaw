@@ -194,7 +194,7 @@ onboarding.
     **Best for:** code-focused tasks via the Kimi Coding endpoint.
 
     <Note>
-    Kimi Coding uses a different API key and provider prefix (`kimi/...`) than Moonshot (`moonshot/...`). Current refs are `kimi/k3.1-pro` and `kimi/k3.1-pro-highspeed`, `kimi/k3` for up to 1M context (tier-gated), `kimi/k3-256k` for 256K context with lower quota use, `kimi/kimi-for-coding`, and `kimi/kimi-for-coding-highspeed`. Legacy refs `kimi/kimi-code` and `kimi/k2p5` normalize to `kimi/kimi-for-coding`; legacy `kimi/k3[1m]` normalizes to `kimi/k3`.
+    Kimi Coding uses a different API key and provider prefix (`kimi/...`) than Moonshot (`moonshot/...`). Current refs are `kimi/k3.2-flash`, `kimi/k3.1-pro` and `kimi/k3.1-pro-highspeed`, `kimi/k3` for up to 1M context (tier-gated), `kimi/k3-256k` for 256K context with lower quota use, `kimi/kimi-for-coding`, and `kimi/kimi-for-coding-highspeed`. Legacy refs `kimi/kimi-code` and `kimi/k2p5` normalize to `kimi/kimi-for-coding`; legacy `kimi/k3[1m]` normalizes to `kimi/k3`.
     </Note>
 
     The coding service accepts both OpenAI-compatible
@@ -206,14 +206,22 @@ onboarding.
 
     | Model ref | Name | Reasoning | Input | Context | Max output |
     | --- | --- | --- | --- | --- | --- |
+    | `kimi/k3.2-flash` | Kimi K3.2 Flash | always on; low / high / max effort | text, image | 1,048,576 | 131,072 |
     | `kimi/k3.1-pro` | Kimi K3.1 Pro | always on; low / high / max effort | text, image | 1,048,576 | 131,072 |
     | `kimi/k3.1-pro-highspeed` | Kimi K3.1 Pro Highspeed | always on; low / high / max effort | text, image | 1,048,576 | 131,072 |
     | `kimi/k3` | Kimi K3 | adaptive; low / high / max effort | text, image | 1,048,576 | 131,072 |
     | `kimi/k3-256k` | Kimi K3 (256k) | adaptive; low / high / max effort | text, image | 262,144 | 131,072 |
+    | `kimi/kimi-for-coding` | Kimi K2.8 Preview | always on; low / high / max effort | text, image | 1,048,576 | 32,768 |
+    | `kimi/kimi-for-coding-highspeed` | Kimi K2.7 Code HighSpeed | always on | text, image | 262,144 | 32,768 |
 
     The K3 catalog estimates $3/MTok input, $15/MTok output, $0.30/MTok
     cache reads, and $0/MTok cache writes. The catalog reports K3's maximum
     context; your Kimi membership may enforce a lower live limit.
+
+    K3.2 Flash is available through Kimi Coding only; Moonshot has not opened it
+    on the Moonshot API yet. Its catalog estimate uses Moonshot's
+    [published rates](https://platform.kimi.ai/docs/pricing/chat): $0.30/MTok input,
+    $1.20/MTok output, $0.006/MTok cache reads, and $0.30/MTok cache writes.
 
     <Steps>
       <Step title="Install the plugin">
@@ -247,14 +255,15 @@ onboarding.
       </Step>
     </Steps>
 
-    Kimi Coding's default model, `kimi/kimi-for-coding`, and its
-    `kimi/kimi-for-coding-highspeed` variant expose only `/think on` (level `low`)
-    and default to it. Their K2 backend can put raw reasoning into visible replies
-    when thinking is disabled. OpenClaw keeps thinking enabled with a 1024-token
-    budget; stored `off` preferences resolve to `on` without failing the turn.
-    These models do not expose K3's effort levels. Explicit model
-    `params.thinking` overrides are still honored, including disabling thinking,
-    but disabling it can expose raw reasoning in replies.
+    Kimi Coding's default model, `kimi/kimi-for-coding`, serves Kimi K2.8 Preview.
+    It uses the same effort levels as K3 and defaults to high.
+    `kimi/kimi-for-coding-highspeed` serves K2.7 Code, which has no effort levels:
+    it exposes only `/think on` (level `low`) with a 1024-token budget.
+
+    Neither model offers `off`, because disabling thinking can put raw reasoning
+    into visible replies. Stored `off` preferences resolve to an enabled level
+    without failing the turn. An explicit `params.thinking: "off"` is still
+    honored for these two models.
 
     Kimi Coding K3 always uses adaptive thinking when reasoning is enabled and
     defaults to high effort. `/think minimal|low` maps to low effort,
@@ -352,9 +361,11 @@ at $0.30 per million tokens. See
     Its Anthropic-compatible endpoint receives `thinking.type: "disabled"` for
     off. Every enabled level uses adaptive thinking; minimal/low maps to low
     effort, medium/high/adaptive maps to high effort, and xhigh/max maps to max
-    effort. This applies to `kimi/k3`, `kimi/k3-256k`, `kimi/k3.1-pro` and
-    `kimi/k3.1-pro-highspeed`. Kimi Code rejects disabled thinking for K3.1 Pro,
-    so the K3.1 refs do not offer `off` and default to `high`. Legacy
+    effort. This applies to `kimi/k3`, `kimi/k3-256k`, `kimi/k3.1-pro`,
+    `kimi/k3.1-pro-highspeed`, `kimi/k3.2-flash` and `kimi/kimi-for-coding`,
+    except that only K3 offers `off`. Kimi Code rejects disabled
+    thinking for K3.1 Pro and K3.2 Flash, so those refs do not offer `off`,
+    default to `high`, and ignore `params.thinking: "off"`. Legacy
     `kimi/k3[1m]` normalizes to `kimi/k3`.
 
     Self-hosted K3 registrations under `kimi` with model ID `kimi-k3` or

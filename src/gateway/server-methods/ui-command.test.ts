@@ -23,6 +23,7 @@ import {
 import type { GatewayBroadcastToConnIdsFn } from "../server-broadcast-types.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayClient } from "./types.js";
 import { uiCommandHandlers } from "./ui-command.js";
 
@@ -63,14 +64,10 @@ function captureScreenRequests(recipients: GatewayClient[]) {
 type CommandResult = Awaited<ReturnType<typeof call>>;
 
 function expectRejected(result: CommandResult, message?: string, code = "INVALID_REQUEST") {
-  expect(result.respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code,
-      ...(message ? { message: expect.stringContaining(message) } : {}),
-    }),
-  );
+  expectRpcError(result.respond, {
+    code,
+    ...(message ? { message: expect.stringContaining(message) } : {}),
+  });
   expect(result.broadcastToConnIds).not.toHaveBeenCalled();
 }
 
@@ -469,3 +466,36 @@ describe("portal presentation feedback", () => {
     },
   );
 });
+
+it.each([GATEWAY_CLIENT_IDS.IOS_APP, GATEWAY_CLIENT_IDS.ANDROID_APP])(
+  "routes only desktop commands to the exact desktop-capable %s connection",
+  async (id) => {
+    const requester = client("phone", id, [GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS], "alice");
+    const recipients = [
+      requester,
+      client("other-phone", id, [GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS], "alice"),
+      client("browser"),
+    ];
+    const params = {
+      command: { kind: "panel", panel: "desktop", open: true, environmentId: "node:mac-1" },
+      sessionKey: "agent:main:main",
+    };
+    const result = await call(params, recipients, requester);
+    expect(result.respond).toHaveBeenCalledWith(true, { ok: true });
+    expect(result.broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "ui.command",
+      expect.objectContaining(params),
+      new Set(["phone"]),
+    );
+    expectRejected(
+      await call(
+        { command: { kind: "panel", panel: "terminal", open: true } },
+        recipients,
+        requester,
+      ),
+      undefined,
+      "UNAVAILABLE",
+    );
+    expectRejected(await call(params, recipients.slice(1), requester), undefined, "UNAVAILABLE");
+  },
+);

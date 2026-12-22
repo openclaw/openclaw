@@ -118,3 +118,81 @@ it("joins native receipts to exact roots in one pass per overlay", async () => {
     await retirePluginCache(cache);
   }
 });
+
+it("skips namespace sorting and containment scans for non-native misses while preserving longest-alias match", async () => {
+  await withOpenClawTestState({ label: "native-namespace-scan" }, async (state) => {
+    const root = state.path("plugin");
+    const nested = path.join(root, "sub");
+    const sibling = state.path("plugin-extra");
+    const capture = state.path("capture");
+    fs.mkdirSync(nested, { recursive: true });
+    fs.mkdirSync(sibling, { recursive: true });
+    fs.mkdirSync(capture, { recursive: true });
+    const rootAddon = path.join(root, "root.so");
+    const nestedAddon = path.join(nested, "nested.so");
+    const nestedUnlisted = path.join(nested, "later.txt");
+    const siblingFile = path.join(sibling, "plain.js");
+    const unrelatedFile = state.path("other.js");
+    for (const file of [rootAddon, nestedAddon, siblingFile, unrelatedFile]) {
+      fs.writeFileSync(file, "fixture");
+    }
+    const cache = createPluginCache();
+    try {
+      const admission = withPluginCache(cache, () => {
+        const value = createPluginNativeAdmission(root, capture);
+        value.materialize(
+          nestedAddon,
+          nested,
+          path.join(capture, "sub-nested.so"),
+          fs.statSync(nestedAddon, { bigint: true }),
+          nestedAddon,
+        );
+        value.materialize(
+          rootAddon,
+          root,
+          path.join(capture, "root.so"),
+          fs.statSync(rootAddon, { bigint: true }),
+          rootAddon,
+        );
+        return value;
+      });
+      const namespaces = withPluginCache(cache, () => [
+        ...nativeAdmissionStateFor().namespaces.values(),
+      ]);
+      const rootNs = namespaces.find((ns) => Object.keys(ns.members).includes("root.so"))!;
+      const nestedNs = namespaces.find((ns) => Object.keys(ns.members).includes("nested.so"))!;
+      expect(nestedNs).not.toBe(rootNs);
+
+      const sortSpy = vi.spyOn(Array.prototype, "toSorted");
+      const relSpy = vi.spyOn(path, "relative");
+      try {
+        expect(admission.resolvePreparedSource(unrelatedFile)).toBeUndefined();
+        expect(sortSpy).not.toHaveBeenCalled();
+        if (process.platform !== "win32") {
+          expect(relSpy.mock.calls.length).toBeLessThanOrEqual(namespaces.length);
+        }
+        relSpy.mockClear();
+        expect(
+          admission.materialize(
+            unrelatedFile,
+            path.dirname(unrelatedFile),
+            path.join(capture, "other.js"),
+            fs.statSync(unrelatedFile, { bigint: true }),
+            unrelatedFile,
+          ),
+        ).toBeUndefined();
+        expect(relSpy).not.toHaveBeenCalled();
+        expect(admission.resolvePreparedSource(siblingFile)).toBeUndefined();
+        expect(admission.resolvePreparedSource(nestedUnlisted)?.path).toBe(
+          path.join(nestedNs.capturedRoot, "content", "later.txt"),
+        );
+        expect(sortSpy).not.toHaveBeenCalled();
+      } finally {
+        sortSpy.mockRestore();
+        relSpy.mockRestore();
+      }
+    } finally {
+      await retirePluginCache(cache);
+    }
+  });
+});

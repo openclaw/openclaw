@@ -1,76 +1,67 @@
 ---
-summary: "Acknowledgement reactions, live streaming previews, and slash commands"
+summary: "Slack acknowledgements, streaming previews, slash commands, threads and sessions, media, native charts and tables, approvals, and events"
 read_when:
   - Changing how OpenClaw acknowledges an inbound Slack message
   - Configuring live progress cards or draft previews
   - Choosing between one slash command and native commands
+  - Working out which OpenClaw session a Slack message lands on
+  - Configuring reply threading, reply tags, or Agent View DMs
+  - Sending voice clips or files to OpenClaw in Slack, or debugging a skipped attachment
+  - Rendering charts or tables natively in Slack, or approving exec and plugin requests from Slack
+  - Working out which Slack events become system events, or enabling presence wakes
 title: "Slack message behavior"
 sidebarTitle: "Message behavior"
 ---
 
-What a Slack conversation looks like while OpenClaw works, and how commands reach it.
+How Slack messages reach OpenClaw sessions, and how replies, media, and interactive surfaces are delivered. Reply threading, history, chunking, streaming, reaction, and unfurl settings apply to the next message without reconnecting Slack.
 
 ## Ack reactions
 
-`ackReaction` sends an acknowledgement emoji while OpenClaw is processing an inbound message. `ackReactionScope` decides _when_ that emoji is actually sent.
-
-The acknowledgement stays static during work. With `messages.statusReactions.enabled: true`, actual failures briefly show an error reaction before restoring the acknowledgement. Tool calls, thinking, compaction, and long-running tools do not cycle or accumulate reactions, and successful completion does not flash a separate success emoji.
+OpenClaw can add an emoji to an inbound message while it processes it. With `messages.statusReactions.enabled: true`, a failure briefly shows an error reaction.
 
 ### Emoji (`ackReaction`)
 
-Resolution order:
-
-- `channels.slack.accounts.<accountId>.ackReaction`
-- `channels.slack.ackReaction`
-- `messages.ackReaction`
-- agent identity emoji fallback (`agents.entries.*.identity.emoji`, else `"eyes"` / 👀)
-
-Notes:
-
-- Slack expects shortcodes (for example `"eyes"`).
-- Use `""` to disable the reaction for the Slack account or globally.
+The first value set wins: `channels.slack.accounts.<accountId>.ackReaction`, `channels.slack.ackReaction`, `messages.ackReaction`, then the agent identity emoji (`agents.entries.*.identity.emoji`, else `"eyes"`). Use Slack shortcodes. `""` disables the reaction.
 
 ### Scope (`messages.ackReactionScope`)
 
-The Slack provider reads scope from `messages.ackReactionScope` (default `"group-mentions"`). There is no Slack-account or Slack-channel-level override; the value is global to the gateway.
+There is no Slack account or channel override.
 
-Values:
-
-- `"all"`: react in DMs and groups, including ambient room events.
-- `"direct"`: react in DMs only.
-- `"group-all"`: react on every group message except ambient room events (no DMs).
-- `"group-mentions"` (default): react in groups, but only when the bot is mentioned (or in group mentionables that opted in). **DMs are excluded.**
-- `"off"` / `"none"`: never react.
-
-<Note>
-The default scope (`"group-mentions"`) does not fire ack reactions in direct messages or ambient room events. To see the configured `ackReaction` (for example `"eyes"`) on inbound Slack DMs and quiet room events, set `messages.ackReactionScope` to `"all"`. Scope changes apply to the next message without reconnecting Slack.
-</Note>
-
-```json5
-{
-  messages: {
-    ackReaction: "eyes",
-    ackReactionScope: "all", // react in DMs and groups
-  },
-}
-```
-
-Reply threading, history limits, text chunk limits, streaming, typing reactions, and
-unfurl settings apply to the next admitted message without reconnecting Slack. An active
-reply retains the settings it started with. The same behavior applies to account overrides.
+| Value                      | Reacts on                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------- |
+| `"all"`                    | DMs and groups, including ambient room events                                   |
+| `"direct"`                 | DMs only                                                                        |
+| `"group-all"`              | every group message except ambient room events (no DMs)                         |
+| `"group-mentions"` default | group messages that mention the bot, or opted-in group mentionables; **no DMs** |
+| `"off"` / `"none"`         | never                                                                           |
 
 ## Text streaming
 
-`channels.slack.streaming` controls live preview behavior:
+`channels.slack.streaming.mode` controls live previews:
 
-- `off`: disable live preview streaming.
-- `partial`: replace preview text with the latest partial output. Set this to restore the pre-2026.8.1 default instead of `progress`.
-- `block`: append chunked preview updates.
-- `progress` (default): show structured progress in a reply thread using a native task card when Slack supports it, with a Block Kit session-card fallback. Outside reply threads, leave only the final answer by default.
-- `streaming.progress.toolProgress`: `progress` mode is quiet by default (`false`). Set `true` to add one task row per tool call on the native card, or tool activity, the plan checklist, and tool/file/time totals on the Block Kit card. Finished Block Kit cards retain only file diff totals. `streaming.preview.toolProgress` controls tool previews in `partial` and `block` modes (default: `true`).
-- `streaming.preview.commandText` / `streaming.progress.commandText`: `status` keeps compact tool-progress lines while hiding raw command/exec text (default); set `raw` to opt into command text.
+| Mode                 | Behavior                                                                                                                                                       |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`                | No live preview.                                                                                                                                               |
+| `partial`            | Replace the preview text with the latest partial output.                                                                                                       |
+| `block`              | Append chunked preview updates.                                                                                                                                |
+| `progress` (default) | Structured progress in a reply thread: a native task card when Slack supports it, else a Block Kit session card. Outside reply threads, only the final answer. |
 
-Show the tool log while hiding raw command/exec text:
+Keys under `channels.slack`:
+
+| Key                                  | Default    | Description                                                                                                                            |
+| ------------------------------------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `streaming.nativeTransport`          | `true`     | Use Slack native text streaming in `partial` mode. `false` uses a draft preview.                                                       |
+| `streaming.chunkMode`                | unset      | `"newline"` splits outbound text paragraph-first.                                                                                      |
+| `streaming.progress.toolProgress`    | `false`    | Add per-tool rows to the native card, or tool activity, plan checklist, and totals to the Block Kit card.                              |
+| `streaming.preview.toolProgress`     | `true`     | Tool previews in `partial` and `block` modes.                                                                                          |
+| `streaming.progress.commandText`     | `"status"` | `"status"` hides raw command/exec text. `"raw"` shows it. Also `streaming.preview.commandText`.                                        |
+| `streaming.progress.commentary`      | unset      | Unset: native cards show model commentary as rows. `false` shows the latest commentary as the card title.                              |
+| `streaming.progress.nativeTaskCards` | `true`     | `false` uses the Block Kit session card for threaded turns.                                                                            |
+| `streaming.progress.style`           | unset      | `"compact"` posts one plain-text progress draft. `"card"` keeps a card. Unset uses a card unless `toolProgress` is explicitly `false`. |
+| `streaming.progress.label`           | unset      | Card title string, or `false`.                                                                                                         |
+| `streaming.progress.maxLines`        | unset (50) | Task rows per native message (2-50). Overflow continues in another message.                                                            |
+
+Show the tool log while hiding raw command text:
 
 ```json
 {
@@ -88,23 +79,25 @@ Show the tool log while hiding raw command/exec text:
 }
 ```
 
-`channels.slack.streaming.nativeTransport` controls Slack native text streaming when `channels.slack.streaming.mode` is `partial` (default: `true`).
+Legacy keys `channels.slack.streamMode`, boolean `channels.slack.streaming`, `channels.slack.chunkMode`, and `channels.slack.nativeStreaming` are not read at runtime. Run `openclaw doctor --fix` to rewrite them.
 
-In `progress` mode, turns without a reply-thread target post no preview or progress message unless you explicitly select a presentation. This includes channel replies with effective `replyToMode: "off"` and plain top-level DMs. These turns use a temporary typing reaction and deliver the final answer once; failures still use normal error delivery. Any explicit `streaming.progress` setting opts top-level turns into a preview, including `commentary: true` or a custom `label`. The sole exception is `nativeTaskCards: true`, which only affects threads. An empty `streaming.progress` object or setting only `streaming.mode: "progress"` keeps the quiet top-level default. This rule applies to the effective settings after merging root and account overrides. Modes `off`, `partial`, and `block` retain their existing behavior.
+### Top-level turns
 
-For threaded turns, including Agent View, Assistant View, and Slack-managed threads, Slack's native agent card remains the default: the whole turn is one streamed message with a live plan/task card that finishes with the assistant's answer in that same message. By default the card's rows are the model's commentary: each short note the model writes between tool calls (such as "Checking the build first.") becomes a row, the newest one in progress and earlier ones complete. Commentary appears only on the card, not again as message text. Tool calls do not get rows, and intermediate tool failures and nonzero command exits are hidden, so successful answers do not accumulate failure or `Recovered: …` rows. Authored plan steps and approval requests get their own rows. Set `progress.commentary: false` to show the latest commentary as the card title instead. With `progress.toolProgress: true`, the card shows per-tool task rows instead, including tool failures, and commentary streams as message text. Routine updates coalesce at one-second intervals; approvals, visible failures, and completion bypass that delay. The card appears only once a turn does real work — tool or plan activity still running after a short delay — so a plain question is answered without one.
+In `progress` mode, a turn without a reply thread (a top-level DM, or a channel with `replyToMode: "off"`) shows only a temporary typing reaction, then the final answer. Any explicit `streaming.progress` setting except `nativeTaskCards: true`, such as `commentary: true`, opts these turns into a preview.
 
-While the turn runs, the card is titled **Working**. Once the current activity has run for 30 seconds, the newest commentary row adds its elapsed time, such as `Running the full test suite. · 2m 15s`, refreshed about every 15 seconds. Before the model's first commentary, one work-summary row names the current activity instead: the latest running tool (with its command when `progress.commandText` is `raw`), otherwise `Thinking`, with the same elapsed time. A card shows **Waiting for results** when the agent pauses for a follow-up, or **No final reply** if the turn ends without a visible reply or a pending follow-up. Otherwise, without an explicit `progress.label`, the finished card is titled **Completed**, **Failed** or **Stopped**. Each message holds up to 50 rows (or `progress.maxLines` when set); a longer turn continues in a new message in the same thread. If Slack has already closed the stream when a failed turn ends, OpenClaw posts a separate **Failed** card in the thread.
+### Native task cards
 
-Set `channels.slack.streaming.progress.nativeTaskCards` to `false` to fall back to the Block Kit session card. By default, this separate message shows commentary and text, including italic narration and reasoning, plus actionable approval requests. Only an explicitly configured progress `label` appears as a plain title. Finished cards keep the **Open in OpenClaw** or **Open work session** link when available. The card adds no emoji, bold text, or status headings in either mode, except a plain Failed line when the turn fails. A card is posted only once it has something to show, so a turn with only tool activity and no commentary shows no card by default. A working or successful card whose last visible row goes away, such as a resolved approval, is deleted instead of keeping stale rows. Failed turns keep their card marked Failed, even without an error reply; failed turns with no reply post a plain Failed card even if none appeared while working.
+For threaded turns, one streamed message holds a live card and ends with the answer.
 
-Set `progress.toolProgress: true` for the detailed Block Kit card: it adds recent tool activity, a plan checklist with a completed-step count, intermediate error and recovery rows, and tool/file/time totals while working. Finished detailed cards retain only file diff totals in their footer.
+- By default, rows are the model's commentary, plan steps, and approval requests. Tool calls and intermediate tool failures appear only with `progress.toolProgress: true`.
+- The card appears only when activity lasts beyond a short delay, so a plain question gets none.
+- A finished card is titled **Completed**, **Failed**, or **Stopped** unless `progress.label` is set. **Waiting for results** means the agent paused for a follow-up. **No final reply** means the turn ended without a visible reply.
 
-Set `channels.slack.streaming.progress.style` to `"compact"` for one plain-text progress draft instead of either card surface. Explicitly setting `progress.toolProgress: false` also selects compact style when `style` is unset. Set `style: "card"` to keep a card with `toolProgress: false`, or to select a Block Kit card for top-level turns. Commentary appears as italic text, and authored reasoning and approval requests remain visible. Terminal task errors still use normal error delivery. The final response is posted as a new message, then the temporary preview is deleted after Slack confirms delivery. Older previews displaced by human replies are cleaned up with it; durable messages and videos stay in the conversation.
+### Block Kit and compact progress
 
-With replies set to `off` in a channel, replying under a live Block Kit card or compact progress message keeps your clarification in the original session. The progress message stays readable as the thread parent, and the original final answer still appears in the channel. With `partial` or `block` streaming, a reply under a live answer preview uses normal thread routing. The preview stays as the thread parent when the final answer is delivered separately, including as a file.
+The Block Kit card shows commentary, narration, reasoning, and approval requests, plus tool activity, a plan checklist, and totals with `progress.toolProgress: true`. Failed turns keep a card marked Failed.
 
-For streamed preambles, Slack waits for the first complete preamble before creating the message, so its notification contains the full thought rather than a single token. Once that message exists, later preambles can stream as edits without another notification.
+Compact style posts one plain-text draft. The final answer is a new message, and the draft is deleted once Slack confirms delivery:
 
 ```json5
 {
@@ -124,148 +117,322 @@ For streamed preambles, Slack waits for the first complete preamble before creat
 }
 ```
 
-Compact progress always uses normal final delivery, including for media and errors. Other draft modes use normal delivery when the reply cannot safely replace the draft, including oversized text, split block payloads, custom outbound identity, or an edit failure.
+### Session links
 
-Both surfaces link the session with **Open in OpenClaw**, but only when that link can work: `gateway.publicOrigin` must be set (the externally reachable Gateway origin) and the Control UI must not be disabled via `gateway.controlUi.enabled: false`. Installations that leave `publicOrigin` unset — where there is no way to reach OpenClaw from Slack — get no link rather than a dead one. If the Control UI is served below a path prefix, also set `gateway.controlUi.basePath`.
+Cards show **Open in OpenClaw** when `gateway.publicOrigin` is set and `gateway.controlUi.enabled` is not `false`. Also set `gateway.controlUi.basePath` if the Control UI is served below a path prefix. Finished cards link up to five visible spawned sessions with **Open work session**.
 
-When a turn spawns a visible work session, the finished card instead links to that child with **Open work session**. For multiple visible work sessions, it shows up to five links in acceptance order, using their labels or numbered **Open work session** links; hidden subagents do not replace the conversation link.
+### Delivery rules
 
-- A reply thread must be available for native text streaming and Slack session status to appear. Thread selection still follows `replyToMode`.
-- If someone replies in the thread while a native progress card is visible, the next update or final answer appears in a new message below their reply. This also applies when the original mention was in the channel.
-- Channel, group-chat, and top-level DM roots use draft previews when explicitly selected. Default `progress` turns without a reply thread use only the temporary typing reaction.
-- Top-level Slack DMs stay off-thread by default; Agent View and Assistant View retain their thread-based native progress.
-- Custom outbound username/icon settings keep portable previews enabled. OpenClaw keeps the preview or session card app-authored and delivers the customized final separately. Slack does not allow impersonated messages to be deleted.
-- Media and non-text payloads fall back to normal delivery.
-- Outside compact progress, media/error finals cancel pending preview edits; eligible text/block finals flush only when they can edit the preview in place.
-- Native streamed replies wait for Slack's acknowledgement before delivery is marked successful. Each complete reply block flushes separately, including short blocks; routine progress updates still coalesce. A later progress-card finalization failure does not discard an already acknowledged reply.
-- If native progress streaming expires or is rejected mid-turn, later progress uses a temporary draft with ordinary message posts and edits. The final reply uses normal delivery, and the draft is deleted after delivery succeeds. User Stop requests still suppress later output.
-- Explicit HTTP 429 rate-limit rejections are retried up to twice by default, after Slack's `Retry-After` delay. This also applies to ordinary messages and upload completion; lost responses and server errors are not replayed.
-- Definite recipient or scope rejections fall back to normal delivery for buffered text. So does a reply Slack rejects because the streamed message is full (`msg_too_long`); the stream is then stopped so it does not stay in its streaming state. Ambiguous streaming failures (such as a lost response) report failure without replaying the unacknowledged text, because Slack may already have accepted it. Later payloads use normal delivery.
-
-Use draft preview instead of Slack native text streaming:
-
-```json5
-{
-  channels: {
-    slack: {
-      streaming: {
-        mode: "partial",
-        nativeTransport: false,
-      },
-    },
-  },
-}
-```
-
-Keep Slack native progress task cards enabled for threaded turns:
-
-```json5
-{
-  channels: {
-    slack: {
-      streaming: {
-        mode: "progress",
-        progress: {
-          nativeTaskCards: true,
-        },
-      },
-    },
-  },
-}
-```
-
-Legacy keys:
-
-- `channels.slack.streamMode` (`replace | status_final | append`) is a legacy alias for `channels.slack.streaming.mode`.
-- boolean `channels.slack.streaming` is a legacy alias for `channels.slack.streaming.mode` and `channels.slack.streaming.nativeTransport`.
-- top-level `channels.slack.chunkMode` and `channels.slack.nativeStreaming` are legacy aliases for `channels.slack.streaming.chunkMode` and `channels.slack.streaming.nativeTransport`.
-- Legacy aliases are not read at runtime; run `openclaw doctor --fix` to rewrite persisted Slack streaming config to the current keys.
+- Native text streaming and Slack session status need a reply thread.
+- If someone replies while a native card is visible, the next update or final answer appears in a new message below their reply.
+- With a custom username or icon, the preview stays app-authored and the customized final is sent separately.
+- Media, oversized text, and failed edits or streams use normal delivery. If OpenClaw cannot tell whether Slack accepted streamed text, it reports a failure instead of resending.
+- Slack HTTP 429 rejections are retried up to twice after `Retry-After`.
 
 ### Reasoning cards
 
-With `agents.defaults.reasoningDefault: "stream"` (or a per-agent `reasoningDefault`), native Slack progress cards show reasoning as short 🧠 task rows instead of truncated narration. Completed rows stay available when you expand the card; the newest row remains in progress until the reasoning phase ends.
-
-- Detailed cards (`progress.toolProgress: true`) interleave reasoning and tool rows. Thinking after a tool call starts below that tool's row.
-- Quiet cards (`progress.toolProgress: false`) show reasoning below their summary row, without tool rows. With reasoning off, quiet cards are unchanged.
-- Finished detailed cards use `Thought for <n>s, <k> tool calls` unless `progress.label` sets an explicit title. Commentary still streams as text.
-
-Set `progress.maxLines` to cap the task rows in each native message, including reasoning, tool, plan, summary and attention rows. The cap is clamped to 2–50; overflow continues in another message rather than dropping older rows. When unset, native messages hold up to Slack's [50-row limit](https://docs.slack.dev/reference/block-kit/blocks/plan-block/), not the draft card's default window of eight lines.
+With `agents.defaults.reasoningDefault: "stream"` (or a per-agent `reasoningDefault`), native cards show reasoning as short task rows. These count toward `progress.maxLines`, which cannot exceed Slack's [50-row limit](https://docs.slack.dev/reference/block-kit/blocks/plan-block/).
 
 #### Continuation messages
 
-Native progress turns, with or without reasoning, continue in a new message in the same thread when they approach Slack's size or row limits, or once the stream is eight minutes old, even while a tool runs silently. Slack closes native streams after about ten minutes, even when updates are still arriving. If Slack ends a stream earlier, the card continues in a new message in the same thread.
+Long turns continue in a new message in the same thread, titled `Thinking, continued`, when a card nears Slack's size, row, or time limits (about eight minutes).
 
-The old card closes as `Thinking, continued below` and the next opens as `Thinking, continued`. In-progress rows on the closed card are marked complete; this does not finish any tools still running. Their work continues on later messages, and plan steps are shown again when their status or title changes.
+## Typing reaction fallback
 
-The answer appears under the last card when it fits, otherwise in its own message. If Slack still rejects an update as too large, OpenClaw retries on a new message. An answer rejected again falls back to normal reply delivery. Short turns that fit stay in one message, with reasoning using the row presentation described above.
+`typingReaction` adds a temporary reaction while OpenClaw processes a reply. Thread replies use Slack's `processing` session status instead. `channels.slack.accounts.<accountId>.typingReaction` wins over `channels.slack.typingReaction`. The default is `"hourglass_flowing_sand"` for quiet [top-level turns](#top-level-turns) and none otherwise. `""` disables it.
 
-Slack may display new continuation cards in bursts. A thread's working status can also hide streamed cards until that status clears.
+<a id="question-buttons" />
 
-With streamed reasoning enabled, use native progress mode:
+## Commands and slash behavior
+
+Use one configured command (`/openclaw /help`) or multiple native commands (`/help`). `channels.slack.slashCommand` defaults:
+
+| Key             | Default         |
+| --------------- | --------------- |
+| `enabled`       | `false`         |
+| `name`          | `"openclaw"`    |
+| `sessionPrefix` | `"slack:slash"` |
+| `ephemeral`     | `true`          |
+
+Native commands need [additional manifest settings](/channels/slack/manifest-and-scopes#additional-manifest-settings) and `channels.slack.commands.native: true` (or `commands.native: true` globally). `commands.native: "auto"` does not enable them for Slack.
+
+Slash sessions use isolated keys like `agent:<agentId>:slack:slash:<userId>`, but commands act on the target conversation's session.
+
+## Threading, sessions, and reply tags
+
+Route bindings accept raw peer IDs and forms such as `channel:C12345678`, `user:U12345678`, and `<@U12345678>`. DMs route as `direct`, channels as `channel`, and group DMs as `group`.
+
+| Message                                                                  | Session                                                               |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| DM, including ordinary DM reply threads (default `session.dmScope=main`) | Agent main session; thread replies still load their thread as context |
+| Top-level channel message                                                | `agent:<agentId>:slack:channel:<channelId>`                           |
+| Channel, group DM, Agent View, or Assistant View thread reply            | The base session plus `:thread:<threadTs>`                            |
+| Top-level channel message expected to start a visible thread             | `agent:<agentId>:slack:channel:<channelId>:thread:<rootTs>`           |
+
+The last row applies to app mentions, bot or mention-pattern matches, and `requireMention: false` channels with `replyToMode` not `off`. While a task is running, replies under the original request stay with that task, even with `replyToMode: "off"`.
+
+Keys under `channels.slack`:
+
+| Key                                    | Default  | Description                                                                                                                                                          |
+| -------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `replyToMode`                          | `off`    | Outbound reply threading: `off`, `first`, `all`, or `batched`.                                                                                                       |
+| `replyToModeByChatType`                | unset    | Per `direct`, `group`, or `channel` override.                                                                                                                        |
+| `channels.<id>.replyToMode`            | unset    | Per-channel override.                                                                                                                                                |
+| `dm.replyToMode`                       | unset    | Legacy fallback for direct chats.                                                                                                                                    |
+| `thread.historyScope`                  | `thread` | History source for thread sessions: `thread` or `channel`.                                                                                                           |
+| `thread.inheritParent`                 | `false`  | Inherit the parent session in new thread sessions.                                                                                                                   |
+| `thread.initialHistoryLimit`           | `20`     | Existing messages fetched when a thread session starts. `0` disables. Bounded by `historyLimit` in rooms.                                                            |
+| `implicitMentions.replyToBot`          | `true`   | A reply to the bot's own message bypasses mention gating.                                                                                                            |
+| `implicitMentions.threadParticipation` | `true`   | A follow-up bypasses mention gating when the bot replied in the thread or is handling an addressed turn. Doctor migrates the former `thread.requireExplicitMention`. |
+| `requireMentionInBotThreads`           | unset    | Root, account, or channel override for [bot-created threads](/channels/slack/access-control#bot-created-threads).                                                    |
+
+Implicit mention overrides live at `channels.slack.accounts.<id>.implicitMentions`; shared defaults at `channels.defaults.implicitMentions`.
+
+Manual reply tags are `[[reply_to_current]]` and `[[reply_to:<id>]]`.
+
+<Note>
+`replyToMode="off"` also disables explicit `[[reply_to_*]]` tags. Agent View and Assistant View replies stay on the visible root regardless. Inbound thread sessions are unchanged.
+</Note>
+
+`message` tool behavior:
+
+- `replyBroadcast: true` with `action: "send"` and `threadId` or `replyTo` also posts the thread reply to the parent channel. It does not work for media uploads.
+- A call inside a thread that targets the same channel inherits the thread according to `replyToMode`. Set `topLevel: true` (or `threadId: null`) on `send` or `upload-file` to post a new channel message.
+
+Results from `sessions_send` and visible `sessions_spawn` return to the request's thread or channel.
+
+### Agent View DMs
+
+With Slack Agent View (`features.agent_view`), each top-level message in the app's **Messages** tab starts its own thread. OpenClaw treats each one as a separate conversation:
+
+- Each root adds `:thread:<rootTs>` to the base session that `session.dmScope` selects, such as `agent:main:main:thread:1777244748.777299`.
+- Replies stay on the visible root regardless of `replyToMode`.
+- Slack's active-view entities (`app_context`) reach the agent as untrusted context.
+
+OpenClaw detects Agent View from Slack events. Until it sees one, plain DMs follow ordinary routing. Detection survives restarts in Socket Mode, and in HTTP mode after the first signed event; relay mode must detect it again. Apps on `features.assistant_view` keep Assistant View threads; see [Additional manifest settings](/channels/slack/manifest-and-scopes#additional-manifest-settings).
+
+### Recent room history
+
+Channel and group turns fetch a recent window from Slack, subject to Slack deletions, retention, and token scopes.
+
+| Key                                        | Default | Maximum | Description                                                                                                 |
+| ------------------------------------------ | ------- | ------- | ----------------------------------------------------------------------------------------------------------- |
+| `channels.slack.historyLimit`              | `50`    | 200     | Room window. Falls back to `messages.groupChat.historyLimit`. `0` disables, including initial room threads. |
+| `channels.slack.dmHistoryLimit`            | `0`     | 200     | Observed DM context. `0` disables.                                                                          |
+| `channels.slack.dms.<userId>.historyLimit` | `0`     | 200     | Per-DM override.                                                                                            |
+
+These keys also limit embedded session transcripts, where `0` means no trimming. Account overrides apply.
+
+- With `requireMention: true`, messages that fail the mention gate start no turn or history read.
+- Thread follow-ups always include the thread's root text, even with `historyLimit: 0`.
+- Recent-window recovery includes at most four images.
+- A failed read omits history but keeps the message.
+
+Use `message(action="read")` to page through older messages.
+
+## Voice input
+
+Send a [Slack audio clip](https://slack.com/help/articles/4406235165587-Record-audio-and-video-clips-in-Slack) to the OpenClaw app in a DM, channel, or thread. OpenClaw sends it through the [audio transcription pipeline](/nodes/audio). It needs `files:read`, included in the recommended manifest. OpenClaw cannot receive [Slackbot voice dictation](https://slack.com/help/articles/202026038-How-to-use-Slackbot).
+
+With `requireMention: true`, a captionless clip passes the gate when its transcript matches a configured mention pattern (`agents.entries.*.groupChat.mentionPatterns`, falling back to `messages.groupChat.mentionPatterns`). Otherwise the clip and transcript are discarded. Speech cannot carry a native `@bot` mention.
+
+## Media, chunking, and delivery
+
+### Inbound attachments
+
+Files are downloaded with the bot token into the media store. If a download fails, the message is still processed with a file placeholder.
+
+The per-file cap is the first value set of `channels.slack.accounts.<id>.mediaMaxMb`, `channels.slack.mediaMaxMb`, `agents.defaults.mediaMaxMb`, then Slack's 1 GB file limit.
+
+SSH sandboxes copy files up to the largest of 50 MiB, `agents.defaults.mediaMaxMb`, and the Slack `mediaMaxMb`. Remote workspaces copy up to 50 MiB, or `agents.defaults.mediaMaxMb` when higher. For larger files, the agent gets a note with the name, size, and limit.
+
+### Outbound text and files
+
+- Text chunks use `channels.slack.textChunkLimit` (default `8000`, capped at Slack's message-length limit).
+- Long captions use the first chunk as the upload comment and send the rest as follow-up messages.
+- The outbound media cap is `channels.slack.mediaMaxMb` when set; otherwise defaults depend on the media type.
+
+### Delivery targets
+
+Use `user:<id>` for DMs and `channel:<id>` for channels. A custom name or icon, a file upload, or a threaded send to a user needs a DM conversation, so the app must be able to open one. If the scope is missing, a simple text send can still arrive without the custom name or icon.
+
+## Attachment media reference
+
+### Downloading an attachment by file ID
+
+The `message` tool's `download-file` action takes a Slack `fileId` from a message or file placeholder. It uses the current channel unless you give `channelId`; with `threadId`, the file must be shared in that thread. Images up to 20 MB return as image content; other files return a saved path. Channel access policy and `channels.slack.mediaMaxMb` apply.
+
+### Supported media types
+
+| Media type                     | Behavior                                                                                |
+| ------------------------------ | --------------------------------------------------------------------------------------- |
+| Slack audio clips              | Transcribed. Requires `files:read` and a working `tools.media.audio` model or CLI       |
+| JPEG / PNG / GIF / WebP images | Attached for vision-capable models                                                      |
+| PDF files                      | File context for tools such as `download-file` or `pdf`; not converted into image input |
+| Other files                    | File context when downloadable                                                          |
+| Forwarded/shared attachments   | Best-effort; re-share directly if one is missing                                        |
+
+<a id="inbound-pipeline" />
+
+### Thread-root attachment inheritance
+
+When a thread session starts and the reply has no attachments of its own, the root message's files are added as context. Later replies do not add them again.
+
+### Multi-attachment handling
+
+Up to eight files per message are downloaded, in Slack's order. Files beyond that carry an `omitted: 8-file limit` reason. A failed file stays listed with its reason and does not block the others.
+
+<a id="size-download-and-model-limits" />
+<a id="size,-download,-and-model-limits" />
+
+### Known limits
+
+| Scenario                                      | Behavior                                      | Workaround                                                                    |
+| --------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------- |
+| Expired Slack file URL                        | File skipped; no error shown                  | Re-upload the file in Slack                                                   |
+| Audio transcription unavailable               | Clip stays attached without a transcript      | Configure `tools.media.audio` or install a supported local transcription CLI  |
+| Audio over the transcription cap              | No transcript                                 | Raise `maxBytes` on the `tools.media.models[]` entry                          |
+| Captionless clip does not pass a mention gate | Dropped                                       | Configure a spoken-name mention pattern, add a typed bot mention, or use a DM |
+| Vision model not configured                   | Images are stored but not analyzed            | Configure `agents.defaults.imageModel` or use a vision-capable reply model    |
+| Files over a configured `mediaMaxMb`          | Skipped; the reason names the cap and the key | Increase `channels.slack.mediaMaxMb` (no restart needed)                      |
+
+<a id="related-documentation" />See also [Media understanding](/nodes/media-understanding), [Audio and voice notes](/nodes/audio), and the [PDF tool](/tools/pdf).
+
+## Native charts
+
+A portable `presentation` `chart` block renders as Slack's [`data_visualization` block](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block/). Charts and tables need only `chat:write`.
+
+```json
+{
+  "blocks": [
+    {
+      "type": "chart",
+      "chartType": "bar",
+      "title": "Quarterly revenue",
+      "categories": ["Q1", "Q2"],
+      "series": [{ "name": "Revenue", "values": [120, 145] }],
+      "xLabel": "Quarter"
+    }
+  ]
+}
+```
+
+Limits:
+
+- title and axis labels: 50 characters
+- pie: 1-12 positive segments
+- line/bar/area: 1-12 uniquely named series and 1-20 shared categories, with one finite value per category
+- segment, category, and series labels: 20 characters
+- two charts per message; more continue in follow-up messages
+
+## Native tables
+
+A `presentation` `table` block renders as Slack's [`data_table` block](https://docs.slack.dev/reference/block-kit/blocks/data-table-block/). Markdown pipe tables stay as text.
+
+```json
+{
+  "blocks": [
+    {
+      "type": "table",
+      "caption": "Open pipeline",
+      "headers": ["Account", "Stage", "ARR"],
+      "rows": [
+        ["Acme", "Won", 125000],
+        ["Globex", "Review", 82000]
+      ],
+      "rowHeaderColumnIndex": 0
+    }
+  ]
+}
+```
+
+Numeric cells stay sortable. `rowHeaderColumnIndex` marks that zero-based column as row headers. Limits: 1-20 columns, 1-100 data rows plus the header, equal cells in every row, and 10,000 characters across all tables in one message.
+
+Charts and tables always carry a text version, which is sent when Slack cannot render them natively. Table edits that do not fit fail with a size error instead of dropping rows. Slack-native producers can pass raw blocks through `channelData.slack.blocks`.
+
+Pasted spreadsheet content reaches the agent as TSV.
+
+## Plugin-owned modal submissions
+
+Slack plugins with an interactive handler can receive modal `view_submission` and `view_closed` events. Route a modal with one of these:
+
+- Set `callback_id` to `openclaw:<namespace>:<payload>`.
+- Or put `pluginInteractiveData: "<namespace>:<payload>"` in the modal `private_metadata`.
+
+The handler receives `ctx.interaction.kind`, normalized `inputs`, and the raw `stateValues` object. Include the user and session routing fields in `private_metadata` if the modal should also send the agent a redacted `Slack interaction: ...` system event. That event includes any `systemEvent.summary`, `systemEvent.reference`, or `systemEvent.data` the handler returns.
+
+## Native approvals in Slack
+
+With `interactivity` enabled in the Slack app, approval prompts render as buttons. Same-chat `/approve` also works where commands are supported.
+
+| Key                                                         | Default | Description                                                                         |
+| ----------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------- |
+| `channels.slack.execApprovals.enabled`                      | unset   | `true` or `"auto"` enables native exec approvals. Unset or `false` disables them.   |
+| `channels.slack.execApprovals.approvers`                    | unset   | Exec approvers. Falls back to `commands.ownerAllowFrom`. At least one must resolve. |
+| `channels.slack.execApprovals.target`                       | `dm`    | `dm`, `channel`, or `both`.                                                         |
+| `channels.slack.execApprovals.agentFilter`, `sessionFilter` | unset   | Limit which requests Slack handles.                                                 |
+| `approvals.plugin.slack.approvers`                          | unset   | Default Slack plugin reviewers. An explicit empty list denies Slack decisions.      |
+| `approvals.plugin.slack.plugins`                            | unset   | Reviewer overrides for a native tool plugin and individual tools.                   |
 
 ```json5
 {
   channels: {
     slack: {
-      streaming: {
-        mode: "progress",
-        progress: { toolProgress: true },
+      execApprovals: {
+        enabled: true,
+        approvers: ["U12345678"],
+        target: "both",
       },
     },
   },
 }
 ```
 
-## Typing reaction fallback
+- Exec approvers cannot approve plugin requests. Without `approvals.plugin.slack` reviewers, plugin approvals use `channels.slack.allowFrom`, the named account's `allowFrom`, or the account default route.
+- Disabling Slack exec approvals does not disable plugin approvals enabled through `approvals.plugin`.
+- Reviewer IDs are raw `U…`/`W…` IDs or `team:<workspace-id>:user:<user-id>`. See [Plugin permission requests](/plugins/plugin-permission-requests#route-approval-prompts).
+- Enterprise Grid org installs deliver prompts only when the originating event identifies its workspace.
+- If Slack may have received a card but its response is lost, OpenClaw does not send a second prompt.
 
-`typingReaction` adds a temporary reaction to the inbound Slack message while OpenClaw is processing a reply, then removes it when the run finishes. This is most useful outside of thread replies, which use Slack's `processing` session status.
+To route prompts to other chats, use the shared `approvals.exec` and `approvals.plugin` forwarding. See [Exec approvals](/tools/exec-approvals).
 
-Resolution order:
+## Events and operational behavior
 
-- `channels.slack.accounts.<accountId>.typingReaction`
-- `channels.slack.typingReaction`
-- `"hourglass_flowing_sand"` for default `progress` turns without a reply thread or an explicitly selected progress presentation; otherwise no typing reaction.
+- Message edits and deletes, reactions, member joins and leaves, channel creation and renames, pins, shortcuts, block actions, and modals become system events. Thread broadcasts are processed as normal messages.
+- Reaction, pin, member, edit/delete, and interaction events are dropped when OpenClaw cannot learn the conversation type. Grant `channels:read`, `groups:read`, and `mpim:read` to avoid this.
+- When the bot joins an allowed channel, it posts one introduction. Disable it with `channels.slack.joinIntro: false` or `channels.slack.accounts.<accountId>.joinIntro`. See [group join introductions](/channels#group-join-introductions).
+- `channel_id_changed` can migrate channel config keys when `configWrites` is enabled.
+- Channel topic and purpose are untrusted context. Thread history is filtered by sender allowlists.
 
-Notes:
+Define global or message shortcuts in your Slack app with any non-empty callback ID. The usual DM and channel sender policy applies. A channel `users` list also governs shortcuts, buttons, and modals there; only `commands.ownerAllowFrom` owners are exempt. Approval controls keep their own authorization.
 
-- Slack expects shortcodes (for example `"hourglass_flowing_sand"`).
-- Use `""` to disable the typing reaction, including the default for quiet top-level turns.
-- The reaction is best-effort and cleanup is attempted automatically after the reply or failure path completes.
+### Presence events
 
-## Question buttons
+OpenClaw can poll [`users.getPresence`](https://docs.slack.dev/reference/methods/users.getPresence/) for people it already talks to and wake the agent when one returns from `away` to `active`. The agent then decides whether to send one short greeting. The bot token needs `users:read`, included in the recommended manifest.
 
-When an `ask_user` question is answered, canceled, or expires, OpenClaw updates the delivered question card with its outcome. Only that question's answer buttons are removed; other buttons and links on the card remain available.
-
-## Commands and slash behavior
-
-Slash commands appear in Slack as either a single configured command or multiple native commands. Configure `channels.slack.slashCommand` to change command defaults:
-
-- `enabled: false`
-- `name: "openclaw"`
-- `sessionPrefix: "slack:slash"`
-- `ephemeral: true`
-
-```txt
-/openclaw /help
+```json5
+{
+  channels: {
+    slack: {
+      presenceEvents: {
+        mode: "auto",
+        prompt: "Do not send a greeting. Stay silent.",
+      },
+      channels: {
+        C0123456789: { presenceEvents: { mode: "on" } },
+        C0987654321: { presenceEvents: { mode: "off" } },
+      },
+    },
+  },
+}
 ```
 
-Native commands require [additional manifest settings](/channels/slack/manifest-and-scopes#additional-manifest-settings) in your Slack app and are enabled with `channels.slack.commands.native: true` or `commands.native: true` in global configurations instead.
+| Mode            | Behavior                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `off` (default) | No polling.                                                                                                                          |
+| `auto`          | DMs, MPIMs, and Slack threads active in the last 24 hours with at most 8 observed human participants. No top-level channel sessions. |
+| `on`            | The same conversations without the participant cap, plus top-level channel sessions.                                                 |
 
-- Native command auto-mode is **off** for Slack so `commands.native: "auto"` does not enable Slack native commands.
+OpenClaw polls at most 45 workspace-user pairs per minute per account, with an 8-hour cooldown per account, workspace, and user. The event goes to that person's most recently active eligible conversation.
 
-```txt
-/help
-```
-
-Native argument menus render as one of the following, in priority order:
-
-- 3-5 short-enough options: an overflow ("...") menu
-- more than 100 options, with async option filtering available: external select
-- 1-2 options, or any option whose encoded value is too long for a select: button blocks
-- otherwise (6-100 options, or more than 100 without async filtering): static select menu, chunked at 100 options per menu
-
-```txt
-/think
-```
-
-Slash sessions use isolated keys like `agent:<agentId>:slack:slash:<userId>` and still route command executions to the target conversation session using `CommandTargetSessionKey`.
+`presenceEvents.prompt` (up to 20,000 characters) replaces the default greeting guidance, and `channels.<channel-id>.presenceEvents.prompt` overrides it per channel. An empty string leaves the decision to workspace instructions such as `AGENTS.md`. The event includes `observed_away_at_ms`, `observed_active_at_ms`, and `observed_away_duration_ms`, which are sampled values, not exact times.

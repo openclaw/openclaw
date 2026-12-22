@@ -12,6 +12,7 @@ import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authori
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { expectCollected, expectLiveObjects } from "../test-utils/retention.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
@@ -25,6 +26,7 @@ import {
   holdSessionControllerSourceWithdrawal,
   abortSessionControllerInput,
   getExistingSessionControllerMailbox,
+  hasQueuedSessionControllerTurn,
   captureSessionControllerSourceSettlement,
   beginSessionControllerSourceInjection,
   claimSessionControllerTask,
@@ -36,6 +38,7 @@ import {
   getSessionControllerEntryForOperation,
 } from "./session-controller.state.js";
 import { captureSessionTarget } from "./session-controller.target.js";
+import { onSessionLifecycleEvent } from "./session-lifecycle-events.js";
 const key = "agent:mailbox:test";
 const ownedInjections: ReturnType<typeof beginSessionControllerSourceInjection>[] = [];
 const ownedInputs: ReturnType<typeof reserveSessionControllerSource>[] = [];
@@ -135,6 +138,38 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it("publishes runnable turns through settlement, not unbound injections", async () => {
+    const run = source("steer");
+    const target = captureSessionTarget({
+      storeScope: "store",
+      sessionKey: key,
+      incarnation: run.run.sessionId,
+    });
+    const queued = () => hasQueuedSessionControllerTurn(key, target);
+    const states: boolean[] = [];
+    const stop = onSessionLifecycleEvent((event) => {
+      if (event.sessionKey === key && event.reason === "mailbox") {
+        states.push(queued());
+      }
+    });
+    try {
+      const input = reserveSource({ target });
+      bindSessionControllerSource(input, run);
+      const steer = inject(input);
+      expect.soft(queued()).toBe(false);
+      steer.finish(false);
+      await settleInputs(input);
+      expect(states).toEqual([]);
+      const direct = reserveSource({ target });
+      const claim = await claimSessionControllerTask(direct, () => {});
+      expect(queued()).toBe(true);
+      await releaseClaim(claim);
+      expect(states).toEqual([true, false]);
+    } finally {
+      stop();
+    }
+  });
+
   it("does not pass a yielding turn's transcript writer to its queued follow-up", async () => {
     const active = activeOperation("publishing");
     const released = createDeferredCore();
@@ -736,6 +771,18 @@ describe("early source injection custody", () => {
 });
 
 describe("committed source withdrawal", () => {
+  it("releases a held input after its owner explicitly cancels it", async () => {
+    const cancel = vi.fn();
+    const input = earlySource({ cancel });
+    const hold = holdSessionControllerSourceWithdrawal(input);
+    const reason = new Error("input producer completed");
+    expect(abortSessionControllerInput(input, reason, () => {}, true)).toBe(true);
+    await captureSessionControllerSourceSettlement(input);
+    expect(input.withdrawalHolds).toBe(0);
+    expect(hold.commit(reason)).toBe(false);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(reason);
+  });
+
   it("commits after revocation and retirement without touching a same-ID successor", async () => {
     const authority = new AbortController();
     const cancel = vi.fn();
@@ -791,6 +838,44 @@ describe("committed source withdrawal", () => {
     expect(hold.commit("late callback")).toBe(false);
     expect(selected).toHaveBeenCalledOnce();
   });
+});
+
+it("releases a settled mailbox claim and tool authority while the reply operation is still referenced", async () => {
+  const ownerWork = createDeferredCore();
+  const {
+    operation: completedOperation,
+    settledClaim,
+    settledAuthority,
+  } = await (async () => {
+    const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+    const claim = await claimSessionControllerTask(input, () => {});
+    const operation = activeOperation("settled-claim", { mailboxClaim: claim });
+    const authority = {
+      requesterPrincipalKey: "requester",
+      fingerprint: () => "fingerprint",
+      fingerprintAsync: async () => "fingerprint",
+      project: () => "fingerprint",
+    };
+    await operation.bindToolAuthoritySnapshotAsync(authority);
+    operation.completeWithAfterClearBarrier(ownerWork.promise);
+    await releaseClaim(claim);
+    await input.settlement.promise;
+    return {
+      operation,
+      settledClaim: new WeakRef(claim),
+      settledAuthority: new WeakRef(authority),
+    };
+  })();
+
+  try {
+    expect(completedOperation.result?.kind).toBe("completed");
+    await expectLiveObjects([settledAuthority], 1);
+  } finally {
+    ownerWork.resolve();
+  }
+  await completedOperation.ownerSettlement;
+  await expectCollected(settledClaim, settledAuthority);
+  expect(completedOperation.requesterPrincipalKey).toBe("requester");
 });
 
 describe("exact source cancellation authority", () => {

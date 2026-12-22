@@ -1,9 +1,5 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ChannelOutboundContext } from "../../channels/plugins/outbound.types.js";
 import type { ChannelPollContext } from "../../channels/plugins/types.core.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -24,6 +20,7 @@ import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/g
 import * as channelFixtures from "../../test-utils/channel-plugins.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { createEmbeddedMessageInvocationPolicy } from "../scheduled-message-invocation.js";
 import * as gatewayCallerContext from "./gateway-caller-context.js";
 import { createMessageTool, createMessageToolAsync } from "./message-tool-execution.js";
@@ -88,7 +85,7 @@ it.for([
     const registry = pluginRuntime.captureActivePluginRegistrySnapshot();
     const state = await createOpenClawTestState();
     const source = new AbortController();
-    const boundaryEntered = createDeferred();
+    const boundaryEntered = createTestCheckpoint();
     const releaseBoundary = createDeferred();
     const pauseAtBoundary = async (when: boolean) => {
       if (when) {
@@ -338,12 +335,9 @@ it.for([
         ? execute("existing-job-message", sameHostConnection)
         : execute("accepted-before-revocation");
       void pending.catch(() => undefined);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          boundaryEntered.promise,
-          pending,
-          "Scheduled message action completed before its provider boundary",
-        ),
+      await boundaryEntered.waitBefore(
+        pending,
+        "Scheduled message action completed before its provider boundary",
         signal,
       );
       if (revokeAt === "config") {

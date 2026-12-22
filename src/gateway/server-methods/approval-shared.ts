@@ -328,6 +328,7 @@ async function handleApprovalWaitDecision<TPayload>(params: {
     {
       id,
       decision,
+      ...(decision && terminalSnapshot.decisionNote ? { note: terminalSnapshot.decisionNote } : {}),
       createdAtMs: terminalSnapshot.createdAtMs,
       expiresAtMs: terminalSnapshot.expiresAtMs,
       terminalReason: terminalReason ?? terminalSnapshot.terminalReason,
@@ -384,6 +385,9 @@ export async function handlePendingApprovalRequest<
       {
         id: params.record.id,
         decision: projectedDecision,
+        ...(projectedDecision && params.record.decisionNote
+          ? { note: params.record.decisionNote }
+          : {}),
         createdAtMs: params.record.createdAtMs,
         expiresAtMs: params.record.expiresAtMs,
       },

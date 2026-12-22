@@ -65,6 +65,15 @@ const goal: SessionGoal = {
   continuationTurns: 0,
 };
 
+it("keeps the mobile run label live only for active goals", () => {
+  const view = createGoalView({ goalRunState: "waiting" });
+  expect(view.getByRole("status").textContent).toBe("Waiting");
+  view.update({ goalRunState: "idle" });
+  expect(view.getByRole("status").textContent).toBe("Paused until next reply");
+  view.update({ goal: { ...goal, status: "paused" } });
+  expect(view.queryByRole("status")).toBeNull();
+});
+
 it("reports failed edit-dialog preparation and permits a fresh attempt", async () => {
   const prepare = vi
     .spyOn(modalHosts, "withPromiseModalHost")

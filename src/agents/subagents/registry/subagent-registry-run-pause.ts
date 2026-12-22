@@ -2,31 +2,66 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
   matchesSubagentChildSessionOwner,
+  resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
 import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
 import {
   clearDeliveryState,
   ensureCompletionState,
+  isTerminalDiscardedSubagentRun,
   resetRequesterSettleWakeRetry,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { mutateSubagentRuns, SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
-import { isSameSubagentRunOwner, latestSubagentRun } from "./subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  isSameSubagentRunOwner,
+  latestSubagentRun,
+} from "./subagent-run-generation.js";
 import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 const COLLECTOR_YIELD_ERROR =
   "Collector yielded under a build that predates the admission gate, so it has no recorded collectorCompletion and nothing can continue it. Rerun the collector and have it end its turn normally instead of calling sessions_yield.";
 
-type YieldedRunContinuation = { state: "continuable" } | { state: "unreachable"; error: string };
+type YieldedRunContinuation =
+  | { state: "continuable" }
+  | { state: "answered" }
+  | { state: "unreachable"; error: string };
+
+export function hasRequesterFollowupForMessageWait(
+  entry: SubagentRunRecord,
+  childSessionRuns: Iterable<SubagentRunRecord>,
+): boolean {
+  if (!entry.waitForMessage || !isSubagentPausedByYield(entry)) {
+    return false;
+  }
+  const childAgentId = resolveSubagentChildAgentId(entry);
+  for (const candidate of childSessionRuns) {
+    if (
+      matchesSubagentChildSessionOwner(candidate, entry.childSessionKey, childAgentId) &&
+      candidate.expectsCompletionMessage === true &&
+      candidate.requesterSessionKey === entry.requesterSessionKey &&
+      candidate.requesterAgentId === entry.requesterAgentId &&
+      compareSubagentRunGeneration(candidate, entry) > 0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function resolveYieldedRunContinuation(
   entry: SubagentRunRecord,
   requesterEnded = false,
+  answeredByRequesterFollowup = false,
 ): YieldedRunContinuation {
+  if (entry.waitForMessage && answeredByRequesterFollowup) {
+    return { state: "answered" };
+  }
   if (entry.waitForMessage && requesterEnded) {
     return {
       state: "unreachable",
@@ -167,6 +202,7 @@ export function markSubagentRunPausedAfterYield(params: {
     (shouldSuppressSubagentSessionEffects(entry) &&
       (resolveSubagentChildAuthority(entry).status !== "legacy-unverified" ||
         (entry.execution.status === "terminal" && !isSubagentPausedByYield(entry)))) ||
+    isTerminalDiscardedSubagentRun(entry) ||
     entry.endedReason === SUBAGENT_ENDED_REASON_KILLED ||
     entry.suppressAnnounceReason === "killed" ||
     (entry.cleanup === "delete" && Number.isFinite(entry.deleteCleanupDispatchedAt))

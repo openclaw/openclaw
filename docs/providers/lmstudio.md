@@ -82,6 +82,12 @@ configured rows and their authored metadata, including names and context limits.
 An empty configured `models` array also supports discovery on an unauthenticated
 server. `models.mode: "replace"` keeps only explicitly configured models.
 
+OpenClaw reads the total parameter count from the LM Studio [model list](https://lmstudio.ai/docs/developer/rest/list)
+during discovery. LM Studio can round this value. For example, `26B-A4B` means
+26 billion total parameters, with 4 billion active. If the count is missing or
+unrecognized, OpenClaw leaves the size unknown. Setup does not save the estimate
+in your configuration.
+
 ## Non-interactive onboarding
 
 Load your model before running either command:
@@ -216,7 +222,9 @@ Wait for loading to finish in LM Studio and retry, or lower the model's `context
 With preload enabled, embedding requests also check that their model is loaded and route to the
 instance prepared for the configured context length. This avoids truncating input through a smaller
 loaded instance and lets memory embeddings recover after model eviction even when LM Studio JIT
-loading is disabled. Embedding model and cache identity keep the configured model key.
+loading is disabled. If you select a loaded instance by its identifier, OpenClaw uses the
+owning model's key for the embedding index and cache. An existing index built under that
+instance name needs fresh vectors. The first search can take longer while OpenClaw rebuilds it.
 If a native preload fails and the subsequent embedding request also fails, the error includes
 the context length OpenClaw attempted alongside the inference error.
 
@@ -241,6 +249,15 @@ disable OpenClaw's preload step:
   },
 }
 ```
+
+With preload disabled, OpenClaw checks the LM Studio [model list](https://lmstudio.ai/docs/developer/rest/list)
+once when the embedding provider starts. OpenClaw sends embedding requests to the owning model
+and leaves loading to LM Studio. A literal model key takes priority over an instance with the
+same name.
+
+If the model list is unavailable, OpenClaw uses the requested identifier. An explicit
+`memory.search.remote.baseUrl` skips this lookup for names without `@`. Use a stable model
+key in these cases so reassigning an instance name cannot mix embeddings from different models.
 
 ### LAN or tailnet host
 

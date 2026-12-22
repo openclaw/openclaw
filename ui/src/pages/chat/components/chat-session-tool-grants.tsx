@@ -1,17 +1,27 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, lazy, Show } from "solid-js";
 import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import type { ChatSessionToolGrantRow } from "./chat-session-tool-grants-data.ts";
 import "./chat-session-tool-grants.css";
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
 
+const RoleMakePermanentModal = lazy(() => import("../../roles/role-make-permanent-modal.tsx"), {
+  export: "RoleMakePermanentModal",
+});
+
 export function ChatSessionToolGrants(props: {
+  person: string;
   name: string;
   grants: readonly ChatSessionToolGrantRow[];
   disabledReason?: string;
   onRevoke?: (tool: string) => void;
+  onClearGrants?: (tools: readonly string[]) => Promise<boolean>;
 }) {
+  const permanentTools = () =>
+    props.grants.filter((grant) => grant.permanent).map((grant) => grant.tool);
+  const [permanent, setPermanent] = createSignal<readonly string[] | null>(null);
   return (
     <div class="chat-session-tool-grants">
       <span class="chat-session-tool-grants__heading">
@@ -46,6 +56,30 @@ export function ChatSessionToolGrants(props: {
           )}
         </For>
       </ul>
+      <Show when={props.onClearGrants && permanentTools().length}>
+        <button
+          type="button"
+          class="btn btn--sm chat-session-tool-grants__permanent"
+          aria-label={t("chat.sessionSharing.makeToolGrantsPermanentLabel", {
+            name: props.name,
+          })}
+          onClick={() => setPermanent(permanentTools())}
+        >
+          {t("chat.sessionSharing.makeToolGrantsPermanent")}
+        </button>
+      </Show>
+      <Show when={props.onClearGrants && permanent()}>
+        {(tools) => (
+          <ChatLazyBoundary onClose={() => setPermanent(null)}>
+            <RoleMakePermanentModal
+              person={props.person}
+              tools={tools()}
+              clear={(cleared) => props.onClearGrants?.(cleared) ?? Promise.resolve(false)}
+              onClose={() => setPermanent(null)}
+            />
+          </ChatLazyBoundary>
+        )}
+      </Show>
     </div>
   );
 }

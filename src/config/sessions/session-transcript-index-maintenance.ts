@@ -7,6 +7,20 @@ export type TranscriptIndexProgress = {
   traversal?: { schemaVersion: number; completedTraversals: number };
 };
 
+export type TranscriptIndexBacklogRequest = { previous: TranscriptIndexProgress["traversal"] };
+
+export function didTranscriptIndexTraversalAdvance(
+  previous: TranscriptIndexProgress["traversal"],
+  current: TranscriptIndexProgress["traversal"],
+): boolean {
+  return (
+    previous !== undefined &&
+    current !== undefined &&
+    current.schemaVersion === previous.schemaVersion &&
+    current.completedTraversals > previous.completedTraversals
+  );
+}
+
 export async function drainTranscriptIndexStatus<Status extends TranscriptIndexProgress>(
   maintain: () => Promise<Status>,
   previousTraversal?: TranscriptIndexProgress["traversal"],
@@ -14,11 +28,7 @@ export async function drainTranscriptIndexStatus<Status extends TranscriptIndexP
   let traversal = previousTraversal;
   for (let batch = 0; ; batch++) {
     const result = await maintain();
-    const completedElsewhere =
-      result.traversal &&
-      traversal &&
-      result.traversal.schemaVersion === traversal.schemaVersion &&
-      result.traversal.completedTraversals > traversal.completedTraversals;
+    const completedElsewhere = didTranscriptIndexTraversalAdvance(traversal, result.traversal);
     traversal = result.traversal;
     if (completedElsewhere) {
       return { ...result, traversalComplete: true };

@@ -20,15 +20,15 @@ import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-res
 import { readActiveGatewayLockIdentity } from "../src/infra/gateway-lock.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
 import {
-  readSqliteCleanCloseSeal,
-  type SqliteCleanCloseSealRefusal,
-} from "../src/infra/sqlite-clean-close-seal.js";
-import { closeOpenClawAgentDatabasesAsync } from "../src/state/openclaw-agent-db.js";
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../src/state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../src/state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../src/state/openclaw-state-db.paths.js";
 import { setUserProfileRole } from "../src/state/user-profile-writes.worker.js";
 import { reserveTestPortListener } from "../src/test-utils/port-claims.js";
+import { cleanupSessionStateForTest } from "../src/test-utils/session-state-cleanup.js";
 import { restartResumeConfig } from "./gateway-restart-resume.test-support.js";
 import {
   connectProxiedRestartOperator,
@@ -1178,8 +1178,12 @@ it.skipIf(process.platform === "win32")(
 
 it
   .skipIf(process.platform === "win32")
-  .for(["marked run", "Memory import interrupted twice"] as const)(
-  "records a visible outcome when a %s loses requester authority before restart",
+  .for([
+    "marked run",
+    "crashed task and dashboard runs",
+    "Memory import interrupted twice",
+  ] as const)(
+  "rechecks requester access after restart (%s)",
   { timeout: 180_000 },
   async (scenario, { signal, onTestFailed }) => {
     const provider = await providerFixture(signal);
@@ -1237,7 +1241,7 @@ it
     const connectAs = (user: string, requested = scopes) =>
       connectProxiedRestartOperator(instance, { user, origin, scopes: requested, signal });
     let client: Awaited<ReturnType<typeof connectAs>> | undefined;
-    let deniedRunId: string | undefined;
+    const runIds = new Map<number, string>();
     let deniedProfileId: string | undefined;
     onTestFailed(() => {
       process.stderr.write(`${instance.logs()}\n`);
@@ -1297,91 +1301,157 @@ it
           expect(provider.calls.filter((call) => call.resumeInput)).toHaveLength(1);
           return;
         }
-        for (const cycle of [0, 1]) {
+        const crash = scenario === "crashed task and dashboard runs";
+        const cycles = crash ? [0, 1, 2] : [0, 1];
+        const sessionKeyFor = (cycle: number) =>
+          crash
+            ? `agent:other:${cycle === 2 ? "dashboard" : "task"}:restart-${cycle}`
+            : key(cycle, "stream");
+        for (const cycle of cycles) {
           client = await connectAs(cycle === 0 ? deniedUser : healthyUser);
           if (cycle === 0) {
             const self = await client.call<{ profile: { id: string } }>("users.self", {});
             deniedProfileId = self.profile.id;
           }
-          const accepted = await client.call<{ runId: string }>("chat.send", {
-            sessionKey: key(cycle, "stream"),
-            message: marker(cycle, "stream"),
-            idempotencyKey: randomUUID(),
-          });
-          if (cycle === 0) {
-            deniedRunId = accepted.runId;
+          const sessionKey = sessionKeyFor(cycle);
+          const queuedFollowup = crash && cycle === 0 ? "ADOPTED_TASK_FOLLOWUP" : undefined;
+          const predecessor = queuedFollowup
+            ? await client.call<{ runId: string }>("chat.send", {
+                sessionKey,
+                message: marker(cycle, "stream"),
+                idempotencyKey: randomUUID(),
+              })
+            : undefined;
+          if (predecessor) {
+            await provider.wait(`ready:${cycle}:stream`);
           }
-          await provider.wait(`ready:${cycle}:stream`);
-          if (cycle === 0) {
-            await client.close();
-            client = undefined;
+          const accepted =
+            cycle === 2
+              ? await client.call<{ runId: string }>("sessions.create", {
+                  key: sessionKey,
+                  agentId: "other",
+                  task: marker(cycle, "stream"),
+                })
+              : await client.call<{ runId: string }>("chat.send", {
+                  sessionKey,
+                  message: queuedFollowup ?? marker(cycle, "stream"),
+                  idempotencyKey: randomUUID(),
+                  ...(queuedFollowup ? { queueMode: "followup" } : {}),
+                });
+          runIds.set(cycle, accepted.runId);
+          if (predecessor && queuedFollowup) {
+            await vi.waitFor(
+              async () => {
+                const history = await client!.call<{
+                  pendingInputs?: { items: Array<{ state: string; message: unknown }> };
+                }>("chat.history", { sessionKey });
+                expect(history.pendingInputs?.items).toEqual(
+                  expect.arrayContaining([
+                    expect.objectContaining({ state: "queued", runId: accepted.runId }),
+                  ]),
+                );
+              },
+              { timeout: 10_000 },
+            );
+            await client.call("chat.abort", { sessionKey, runId: predecessor.runId });
+            await vi.waitFor(
+              () =>
+                expect(provider.calls.some((call) => call.current.includes(queuedFollowup))).toBe(
+                  true,
+                ),
+              { timeout: 10_000 },
+            );
+          } else {
+            await provider.wait(`ready:${cycle}:stream`);
           }
+          await client.close();
+          client = undefined;
         }
         const child = instance.child;
         assert(child?.pid, "Owned Gateway process unavailable");
-        const closed = once(child, "close");
-        provider.restart();
-        expect(process.kill(child.pid, "SIGTERM")).toBe(true);
-        expect(await withinTest(closed, signal), instance.logs()).toEqual([0, null]);
-        assert(client, "Healthy sibling client unavailable after marking");
-        await client.close();
-        client = undefined;
-        await instance.stopGateway();
+        if (crash) {
+          await instance.crashGateway();
+        } else {
+          const closed = once(child, "close");
+          expect(process.kill(child.pid, "SIGTERM")).toBe(true);
+          expect(await withinTest(closed, signal), instance.logs()).toEqual([0, null]);
+          await instance.stopGateway();
+        }
         const scope = {
           agentId: "other",
           env: instance.env,
           storePath: resolveOpenClawAgentSqlitePath({ agentId: "other", env: instance.env }),
         };
         const rows = await readSessionEntrySummariesInWorker(scope);
-        for (const cycle of [0, 1]) {
-          expect(rows.find((row) => row.sessionKey === key(cycle, "stream"))?.entry).toHaveProperty(
-            "resumeAfterRestart",
-          );
-        }
-        const denied = rows.find((row) => row.sessionKey === key(0, "stream"))?.entry;
-        assert(denied);
-        expect(denied).toHaveProperty(
-          "resumeAfterRestart.operatorSource.snapshot.profileId",
+        const saved = (cycle: number) =>
+          crash
+            ? readRestartSession(instance.state.agentDir("other"), sessionKeyFor(cycle))
+            : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry;
+        expect(saved(0)).toHaveProperty(
+          `resumeAfterRestart.${crash ? "admittedSource" : "operatorSource"}.snapshot.profileId`,
           deniedProfileId,
         );
+        for (const cycle of cycles) {
+          if (crash) {
+            const savedMarker = asRecord(saved(cycle)?.resumeAfterRestart);
+            expect(savedMarker).toMatchObject({
+              sourceRunId: runIds.get(cycle),
+              admittedSource: { kind: "gateway" },
+            });
+            expect(savedMarker?.operatorSource).toBeUndefined();
+          } else {
+            expect(saved(cycle)?.resumeAfterRestart).toBeDefined();
+          }
+        }
         assert(deniedProfileId);
         setUserProfileRole(deniedProfileId, "reader", { env: instance.env });
         await closeOpenClawAgentDatabasesAsync();
         await closeOpenClawStateDatabaseAsync();
         const started = performance.now();
+        provider.restart();
         await instance.startGateway();
         client = await connectAs(admin, ["operator.admin"]);
-        await provider.wait("resume:1:stream");
-        provider.release(1);
+        await vi.waitFor(
+          () =>
+            expect(
+              provider.calls
+                .filter((call) => call.resumeInput)
+                .map((call) => call.cycle)
+                .toSorted((a, b) => a - b),
+              instance.logs(),
+            ).toEqual(cycles.slice(1)),
+          { timeout: 15_000 },
+        );
+        for (const cycle of cycles.slice(1)) {
+          provider.release(cycle);
+        }
         await vi.waitFor(
           async () => {
-            for (const cycle of [0, 1]) {
+            for (const cycle of cycles) {
               const history = await client!.call<{
                 messages: unknown[];
                 sessionInfo: { hasActiveRun: boolean };
-              }>("chat.history", { sessionKey: key(cycle, "stream") });
+              }>("chat.history", { sessionKey: sessionKeyFor(cycle) });
               expect(JSON.stringify(history.messages)).toContain(
                 cycle === 0
                   ? "OpenClaw did not resume this run after the Gateway restarted."
-                  : "RESUMED_1_stream",
+                  : `RESUMED_${cycle}_stream`,
               );
               expect(history.sessionInfo.hasActiveRun).toBe(false);
             }
           },
           { timeout: 15_000 },
         );
-        expect(provider.calls.filter((call) => call.resumeInput).map((call) => call.cycle)).toEqual(
-          [1],
-        );
-        expect(instance.logs()).toContain(key(0, "stream"));
+        expect(instance.logs()).toContain(sessionKeyFor(0));
         expect(instance.logs()).toContain(
           "OpenClaw did not run your queued request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
         );
+        const deniedRunId = runIds.get(0);
         assert(deniedRunId);
         expect(instance.logs()).toContain(deniedRunId);
         expect(instance.logs()).toContain('"admissionStage":"principal"');
         process.stdout.write(
-          `[restart-admission-proof] marked=2 resumed=1 visibleFailure=1 recoveryMs=${performance.now() - started}\n`,
+          `[restart-admission-proof] interrupted=${cycles.length} resumed=${cycles.length - 1} visibleFailure=1 recoveryMs=${performance.now() - started}\n`,
         );
       },
       () => client?.close(),
@@ -1431,13 +1501,33 @@ it.skipIf(process.platform === "win32")(
       connectProxiedRestartOperator(instance, { user, origin, scopes: requested, signal });
     const sessionKey = key(2, "stream");
     let client: Awaited<ReturnType<typeof connectAs>> | undefined;
+    const started = performance.now();
+    const stages: { stage: string; elapsedMs: number; childPid?: number }[] = [];
+    const mark = (stage: string) => {
+      stages.push({
+        stage,
+        elapsedMs: Math.round(performance.now() - started),
+        childPid: instance.child?.pid,
+      });
+    };
+    let observedLock: { pid: number; port?: number } | undefined;
     onTestFailed(() => {
-      process.stderr.write(`${instance.logs()}\n`);
+      process.stderr.write(
+        `[signed-in-restart] ${JSON.stringify({ elapsedMs: Math.round(performance.now() - started), port: instance.port, observedLock, stages })}\n${instance.logs()}\n`,
+      );
     });
     await runQaGatewayFixture(
       async () => {
+        openOpenClawAgentDatabase({ agentId: "other", env: instance.env });
+        await cleanupSessionStateForTest({
+          stateDir: instance.stateDir,
+          rootPath: instance.state.root,
+        });
+        mark("launch");
         await instance.startGateway();
+        mark("connect");
         client = await connectAs(email, scopes);
+        mark("start-turn");
         const self = await client.call<{ profile: { id: string } }>("users.self", {});
         expect(self.profile.id).not.toBe("gateway-owner");
         await client.call("chat.send", {
@@ -1446,6 +1536,7 @@ it.skipIf(process.platform === "win32")(
           idempotencyKey: randomUUID(),
         });
         await provider.wait("ready:2:stream");
+        mark("queue-input");
         const sender = await connectAs(admin, ["operator.admin"]);
         try {
           await sender.call("chat.send", {
@@ -1456,6 +1547,7 @@ it.skipIf(process.platform === "win32")(
         } finally {
           await sender.close();
         }
+        mark("stop");
         const child = instance.child;
         assert(child?.pid, "Owned Gateway process unavailable");
         const closed = once(child, "close");
@@ -1465,6 +1557,7 @@ it.skipIf(process.platform === "win32")(
         await client.close();
         client = undefined;
         await instance.stopGateway();
+        mark("verify-persisted-queue");
         const marked = (
           await readSessionEntrySummariesInWorker({
             agentId: "other",
@@ -1487,13 +1580,20 @@ it.skipIf(process.platform === "win32")(
         expect(marked?.operatorSources?.[self.profile.id]?.scopes).toEqual(scopes);
         await closeOpenClawAgentDatabasesAsync();
         await closeOpenClawStateDatabaseAsync();
+        mark("relaunch");
         await instance.startGateway();
+        mark("reconnect");
         client = await connectAs(email, scopes);
-        expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+        mark("check-custody");
+        const lock = await readActiveGatewayLockIdentity({ env: instance.env });
+        observedLock = lock && { pid: lock.pid, port: lock.port };
+        expect(lock).toMatchObject({
           pid: instance.child?.pid,
           port: instance.port,
         });
+        mark("resume");
         await provider.wait("resume:2:stream");
+        mark("replay-queue");
         provider.release(2);
         await vi.waitFor(
           async () => {
@@ -1508,6 +1608,7 @@ it.skipIf(process.platform === "win32")(
           },
           { timeout: 15_000 },
         );
+        mark("system-turn");
         const operator = await connectAs(admin, ["operator.admin"]);
         try {
           await operator.call("system-event", {
@@ -1527,6 +1628,7 @@ it.skipIf(process.platform === "win32")(
           },
           { timeout: 15_000 },
         );
+        mark("verify-logs");
         expect(instance.logs()).not.toContain("no current run authority");
       },
       () => client?.close(),
@@ -2174,18 +2276,14 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           expect(markerSummary, shutdownLogs).toBeGreaterThan(-1);
           expect(closingDatabases, shutdownLogs).toBeGreaterThan(markerSummary);
           expect(allDatabasesClosed, shutdownLogs).toBeGreaterThan(closingDatabases);
-          let sealRefusal: SqliteCleanCloseSealRefusal | undefined;
-          const cleanCloseSeal = readSqliteCleanCloseSeal(
-            sessionStore,
-            await stat(sessionStore, { bigint: true }),
-            (reason) => {
-              sealRefusal = reason;
-            },
+          const walBytes = await stat(`${sessionStore}-wal`).then(
+            (wal) => wal.size,
+            () => 0,
           );
           expect(
-            cleanCloseSeal,
-            `Expected a valid clean-close seal for ${sessionStore}; mode=${mode}; cycle=${cycle}; refusal=${sealRefusal ?? "none"}\n${shutdownLogs}`,
-          ).toBeDefined();
+            walBytes,
+            `Expected an empty WAL after close for ${sessionStore}; mode=${mode}; cycle=${cycle}\n${shutdownLogs}`,
+          ).toBe(0);
           expect(shutdownLogs).not.toMatch(
             /shutdown failed in|agent-databases resources remain after grace/,
           );
@@ -2349,7 +2447,12 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
             ].map((match) => JSON.parse(match[1]!));
             expect(outcomes).toEqual(
               expect.arrayContaining([
-                { agentId: "other", sessionKey: key(cycle, "tool"), outcome: "resumed" },
+                {
+                  agentId: "other",
+                  sessionKey: key(cycle, "tool"),
+                  outcome: "resumed",
+                  pendingShellCalls: 1,
+                },
                 {
                   agentId: "main",
                   sessionKey: key(cycle, "parent"),
@@ -2358,7 +2461,15 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
                 },
               ]),
             );
-            expect(logs).toMatch(/startup restart resume: .*"parked":[1-9]/u);
+            const summaries = [...logs.matchAll(/startup restart resume: (\[[^\n]*\])/gu)].flatMap(
+              (match) => JSON.parse(match[1]!),
+            );
+            expect(summaries).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ agentId: "main", parked: 1 }),
+                expect.objectContaining({ agentId: "other", pendingShellCalls: 1 }),
+              ]),
+            );
           }
           if (cycle === 1) {
             const summary = provider.summaries.find(

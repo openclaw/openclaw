@@ -64,6 +64,7 @@ import type { FeishuMessageEvent } from "./event-types.js";
 import type { FeishuIngressLifecycle } from "./feishu-ingress.js";
 import { isFeishuBroadcastMention, normalizeMentions } from "./mention.js";
 import {
+  isFeishuSenderAuthoredContent,
   normalizeFeishuCommandProbeBody,
   normalizeFeishuCommandProbeSource,
   parseFeishuMessageEvent,
@@ -156,6 +157,7 @@ export async function handleFeishuMessage(params: {
     ? getFeishuSyntheticDirectPreDispatchTarget(event)
     : undefined;
   const senderUserId = normalizeOptionalString(event.sender.sender_id.user_id);
+  const senderOpenId = event.sender.sender_id.open_id?.trim() ?? "";
   const localBotOpenId = botOpenId?.trim();
 
   if (ctx.senderType === "bot") {
@@ -404,7 +406,7 @@ export async function handleFeishuMessage(params: {
       accountId: account.accountId,
       chatId: ctx.chatId,
       allowFrom: effectiveGroupSenderAllowFrom,
-      senderOpenId: ctx.senderOpenId,
+      senderOpenId,
       senderUserId,
       requireMention,
       mentionedBot: ctx.mentionedBot,
@@ -467,7 +469,8 @@ export async function handleFeishuMessage(params: {
       ctx.commandSource?.text === ctx.content
         ? ctx.commandSource
         : createChannelCommandSource(ctx.content);
-    const commandProbeBody = projectFeishuCommandSource(commandSource);
+    const senderAuthored = isFeishuSenderAuthoredContent(ctx);
+    const commandProbeBody = senderAuthored ? projectFeishuCommandSource(commandSource) : "";
     const shouldComputeCommandAuthorized = core.channel.commands.shouldComputeCommandAuthorized(
       commandProbeBody,
       cfg,
@@ -498,7 +501,7 @@ export async function handleFeishuMessage(params: {
         dmPolicy: candidateDmPolicy,
         allowFrom: candidateConfigAllowFrom,
         readAllowFromStore: pairing.readAllowFromStore,
-        senderOpenId: ctx.senderOpenId,
+        senderOpenId,
         senderUserId,
         conversationId: ctx.senderOpenId,
         mayPair,
@@ -846,7 +849,7 @@ export async function handleFeishuMessage(params: {
                 accountId: account.accountId,
                 chatId: ctx.chatId,
                 allowFrom: commandAllowFrom,
-                senderOpenId: ctx.senderOpenId,
+                senderOpenId,
                 senderUserId,
                 requireMention: false,
                 mentionedBot: true,
@@ -860,7 +863,7 @@ export async function handleFeishuMessage(params: {
                 dmPolicy: effectiveDmPolicy,
                 allowFrom: effectiveConfigAllowFrom,
                 readAllowFromStore: pairing.readAllowFromStore,
-                senderOpenId: ctx.senderOpenId,
+                senderOpenId,
                 senderUserId,
                 conversationId: ctx.senderOpenId,
                 mayPair: false,
@@ -1086,7 +1089,7 @@ export async function handleFeishuMessage(params: {
             accountId: account.accountId,
             chatId: ctx.chatId,
             allowFrom: effectiveGroupSenderAllowFrom,
-            senderOpenId: ctx.senderOpenId,
+            senderOpenId,
             senderUserId,
             requireMention,
             mentionedBot: ctx.mentionedBot,
@@ -1100,7 +1103,7 @@ export async function handleFeishuMessage(params: {
             dmPolicy: effectiveDmPolicy,
             allowFrom: effectiveConfigAllowFrom,
             readAllowFromStore: pairing.readAllowFromStore,
-            senderOpenId: ctx.senderOpenId,
+            senderOpenId,
             senderUserId,
             conversationId: ctx.chatId,
             mayPair: false,
@@ -1163,7 +1166,7 @@ export async function handleFeishuMessage(params: {
           body: combinedBody,
           bodyForAgent: messageBody,
           inboundHistory,
-          rawBody: commandFacingContent,
+          rawBody: audioTranscript === undefined ? ctx.content : "",
           commandBody: effectiveCommandProbeBody,
         },
         channelContext: {
@@ -1184,6 +1187,7 @@ export async function handleFeishuMessage(params: {
           },
         },
         extra: {
+          CommandInterpretationSuppressed: senderAuthored ? undefined : true,
           RootMessageId: ctx.rootId,
           Transcript: audioTranscript,
           GroupSubject: isGroup ? groupName || ctx.chatId : undefined,

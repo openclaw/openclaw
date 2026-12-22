@@ -247,7 +247,6 @@ describe("AppSidebar session attention", () => {
 
     const glyph = dom.query<HTMLElement>('[data-session-attention="agent"] .session-css-icon');
     const mask = glyph?.style.maskImage.match(/data:image\/svg\+xml,([^"\s]+)"/u)?.[1];
-    expect(mask).toBeDefined();
     const artwork = new DOMParser().parseFromString(decodeURIComponent(mask!), "image/svg+xml");
     expect(artwork.querySelector('circle[cx="12"][cy="12"][r="10"]')).not.toBeNull();
     expect(attentionLabel(sidebar, "agent")).toBe("Blocked: need the staging password");

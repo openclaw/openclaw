@@ -8,6 +8,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validateAgentIdInput } from "../../agents/agent-create.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
+import { resolveAgentIdForDeletion } from "../../agents/agent-delete-safety.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   createAgentIdentityConfig,
@@ -33,7 +34,7 @@ import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runWithGatewayDetachedWorkContinuation,
 } from "../../process/gateway-work-admission.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../server-reload-agent-databases.js";
@@ -312,7 +313,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       }
     };
     const cfg = context.getRuntimeConfig();
-    const normalized = normalizeAgentIdStrict(params.agentId);
+    const normalized = normalizeAgentIdSelectorStrict(params.agentId);
     if (!normalized.ok) {
       respondAgentNotFound(respond, params.agentId);
       return;
@@ -446,12 +447,11 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const normalized = normalizeAgentIdStrict(params.agentId);
-    if (!normalized.ok) {
+    const agentId = resolveAgentIdForDeletion(params.agentId);
+    if (!agentId) {
       respondAgentNotFound(respond, params.agentId);
       return;
     }
-    const agentId = normalized.value;
 
     const requestedDeleteFiles = params.deleteFiles ?? true;
     const application = createAgentConfigApplication(respond);

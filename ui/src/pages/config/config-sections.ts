@@ -75,6 +75,7 @@ export function configSelectionFromSearch(pageId: ConfigPageId, search: string):
 const FORM_OMITTED_PATHS: readonly string[] = [
   "ui.prefs.locale",
   "agents.entries.*.subagents.delegateToolsWithoutOwnAllowlist",
+  "agents.entries.*.tools.exec.allowMachines",
 ];
 
 function omitLeafPath(schema: JsonSchema, segments: readonly string[]): JsonSchema {

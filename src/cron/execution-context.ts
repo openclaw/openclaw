@@ -10,6 +10,7 @@ import {
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import type { CronRuntimeAuthority } from "./runtime-authority.js";
 import {
@@ -68,7 +69,7 @@ type ScheduledAutomationsScope =
   | Readonly<{ scope: "none" }>;
 
 type ScheduledToolPolicy = Readonly<{
-  allow?: readonly string[];
+  allow?: ToolGrant<readonly string[]>;
   policy?: CronScheduledToolPolicy;
   callerOrigin: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;
@@ -139,7 +140,7 @@ export type ScheduledAdmissionFacts = Readonly<{
   agentMainSessionKey: string;
   agentSandboxMode: "off" | "non-main" | "all";
   creatorRoleSandbox?: "required";
-  resolvedToolsAllow?: readonly string[];
+  resolvedToolsAllow?: ToolGrant<readonly string[]>;
   parentRow?: ScheduledParentRowFacts;
   requesterCheck?: Readonly<{ owner: boolean }>;
   operatorGrant?: Pick<TurnGrant, "owner">;
@@ -322,7 +323,7 @@ function resolveAutomationsScope(
   job: BuilderJob,
   principal: ScheduledPrincipal,
   authority: ScheduledAuthority,
-  allow: readonly string[] | undefined,
+  allow: ToolGrant<readonly string[]> | undefined,
 ): ScheduledAutomationsScope {
   if (!isRuntimeToolAllowed(AUTOMATIONS_TOOL_NAME, allow)) {
     return { scope: "none" };

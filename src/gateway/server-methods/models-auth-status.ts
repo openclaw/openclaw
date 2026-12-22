@@ -85,15 +85,22 @@ import { assertValidParams } from "./validation.js";
 
 const log = createSubsystemLogger("models-auth-status");
 const PROFILE_PLAN_LABELS = new Map([
-  ["free", "Free"],
-  ["plus", "Plus"],
-  ["pro", "Pro"],
+  ["prolite", "Pro Lite"],
+  ["promax", "Pro Max"],
   ["team", "Business"],
-  ["business", "Business"],
-  ["enterprise", "Enterprise"],
-  ["edu", "Edu"],
   ["google-ai-ultra", "Google AI Ultra plan"],
 ]);
+
+function formatProfilePlanLabel(plan: string | undefined): string | undefined {
+  const normalized = plan?.trim().toLowerCase();
+  if (!normalized) {
+    return undefined;
+  }
+  return (
+    PROFILE_PLAN_LABELS.get(normalized) ??
+    normalized.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+  );
+}
 
 const PROVIDER_REVOKE_TIMEOUT_MS = 30_000;
 
@@ -733,8 +740,8 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
               const planLabel =
                 credential?.type === "oauth"
-                  ? (PROFILE_PLAN_LABELS.get(credential.chatgptPlanType?.toLowerCase() ?? "") ??
-                    PROFILE_PLAN_LABELS.get(credential.subscriptionType?.toLowerCase() ?? ""))
+                  ? (formatProfilePlanLabel(credential.chatgptPlanType) ??
+                    formatProfilePlanLabel(credential.subscriptionType))
                   : undefined;
               const renameTarget = resolveAuthProfileDisplayNameTarget({
                 cfg,

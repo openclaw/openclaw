@@ -132,6 +132,10 @@ export function verifyQualificationAdmission(params: {
   downloadArchive?: (args: string[]) => Uint8Array;
 }): QualificationAdmission;
 
+export function verifyQualificationAdmissionWithCapabilities(
+  params: Parameters<typeof verifyQualificationAdmission>[0],
+): { receipt: QualificationAdmission; packageOnlySupported: boolean };
+
 export function qualificationAdmissionSupportingEvidence(
   params: Parameters<typeof verifyQualificationAdmission>[0],
 ): NonNullable<QualificationCoverage["exemptions"]>[number]["supportingEvidence"][];

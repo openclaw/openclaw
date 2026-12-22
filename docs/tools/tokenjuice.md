@@ -15,8 +15,8 @@ not rewrite shell input, rerun commands, or change exit codes.
 
 Today this applies to OpenClaw embedded runs and OpenClaw dynamic tools in the Codex
 app-server harness. Native codex-rs shell (`bash`/`exec`) results returned to the
-model are not compacted. Native `PostToolUse` events can run the middleware for
-observers, but Codex does not accept a replacement tool response.
+model are not compacted. Native `PostToolUse` events run the middleware only
+when a matching `after_tool_call` hook can observe the compacted result.
 
 ## Enable the plugin
 
@@ -58,6 +58,7 @@ If you prefer editing config directly:
 - Keeps the original command execution untouched.
 - Applies a safe-inventory policy: exact file-content reads stay raw, standalone repository-inventory commands can compact, and unsafe mixed command sequences stay raw.
 - Keeps timeout and spilled-output results unchanged so OpenClaw's retry guidance and full-output links remain available.
+- Keeps oversized output and whitespace-heavy output unchanged, including runs of whitespace separated only by terminal escape sequences.
 - Keeps the original result if Tokenjuice fails to compact it, for example because a local rule file is malformed.
 - Stays opt-in: disable the plugin if you want verbatim output everywhere.
 

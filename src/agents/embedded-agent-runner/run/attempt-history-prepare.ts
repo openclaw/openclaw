@@ -17,15 +17,15 @@ import {
 import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-json.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcript-byte-limit.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
-import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
   type ContextHandoffRecord,
-  handoffMaxBytes,
   mayUseSwitchView,
+  resolveHandoffMaxBytes,
   selectSwitchView,
 } from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
@@ -112,7 +112,12 @@ export async function prepareEmbeddedAttemptHistory(
 ) {
   const { attempt, activeContextEngine, isRawModelRun } = input;
   const {
-    agentSession: { activeSession, settingsManager, setActiveSessionSystemPrompt },
+    agentSession: {
+      activeSession,
+      compactionEnabled,
+      settingsManager,
+      setActiveSessionSystemPrompt,
+    },
     boundary: { orphanRepair },
     cacheTrace,
     isOpenAIResponsesApi,
@@ -186,11 +191,19 @@ export async function prepareEmbeddedAttemptHistory(
         ? sessionManager[sessionManagerInheritedMessages]?.()
         : undefined;
     explicitChatFork = inherited !== undefined;
+    let copiedHistory = inherited;
+    if (attempt.sessionForkRequest?.recentHistory) {
+      const messages = activeSession.messages;
+      const lastUser = messages.findLastIndex(
+        (message) => message.role === "user" && !message.operatorMessage,
+      );
+      copiedHistory = new WeakSet(messages.slice(0, Math.max(0, lastUser)));
+    }
     const replaySource =
       isSettledTurnFinalization && attempt.settledTurnFinalizationMessages
         ? boundSettledFinalizationMessages(attempt)
-        : inherited
-          ? projectCopiedForkMessages(activeSession.messages, inherited)
+        : copiedHistory
+          ? projectCopiedForkMessages(activeSession.messages, copiedHistory)
           : activeSession.messages;
     const replayBound = bindToolResultPromptProjectionKeys(
       replaySource,
@@ -208,6 +221,7 @@ export async function prepareEmbeddedAttemptHistory(
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
       messages: replayBound,
+      currentTurn: input.prepared.sessionRuntime.preparedUserTurnMessage,
       allowedToolNames: replayAllowedToolNames,
       sessionManager,
     });
@@ -238,12 +252,12 @@ export async function prepareEmbeddedAttemptHistory(
         const entries = await readSessionEntrySummariesInWorker({
           agentId: sessionAgentId,
           storePath,
-          spawnedBy: sessionEntry.sessionId,
+          spawnedBy: attempt.sessionKey,
           fields: ["spawnedBy", "subagentRole"],
         });
         assertActive();
         const subagents = entries.flatMap(({ entry }) =>
-          entry.spawnedBy === sessionEntry.sessionId
+          entry.spawnedBy === attempt.sessionKey
             ? [{ sessionId: entry.sessionId, role: entry.subagentRole, lastStatus: entry.status }]
             : [],
         );
@@ -307,9 +321,11 @@ export async function prepareEmbeddedAttemptHistory(
 
     // After a model switch (explicit or fallback), a large history becomes a bounded,
     // deterministic view; the transcript is unchanged. Context engines own their assembly.
-    // A prewarm rebuilds the same view under its source session, so it sends the prefix the
-    // session's own turns cached. Other forks, including an idle summary, read the history whole.
-    const cacheReadFork = attempt.sessionForkRequest?.cachePrewarm === true;
+    // A prewarm or an idle summary rebuilds the same view under its source session, so it sends
+    // the prefix the session's own turns and pings cached. Other forks read the history whole.
+    const cacheReadFork =
+      attempt.sessionForkRequest?.cachePrewarm === true ||
+      attempt.sessionForkRequest?.cachedReply === true;
     const viewSessionKey = cacheReadFork ? attempt.sandboxSessionKey : attempt.sessionKey;
     // A copied chat fork's own turns bypass the view, so its prewarm does too.
     const sourceEntry =
@@ -324,7 +340,16 @@ export async function prepareEmbeddedAttemptHistory(
       sourceEntry?.forkSource !== undefined &&
       sourceEntry.forkSource.entryId === undefined &&
       isExplicitChatFork(viewSessionKey, sourceEntry.createdVia, sourceEntry.spawnDepth);
+    const historyGuardRequiresCompaction =
+      !cacheReadFork &&
+      !isSettledTurnFinalization &&
+      compactionEnabled &&
+      attempt.trigger !== "memory" &&
+      !activeContextEngine?.info.ownsCompaction &&
+      sessionManager.getHistoryGuardPressure?.(resolveEmbeddedSessionContextLimits(attempt))
+        ?.shouldCompact;
     const switchViewEligible =
+      !historyGuardRequiresCompaction &&
       !isSettledTurnFinalization &&
       viewSessionKey !== undefined &&
       (cacheReadFork || attempt.sessionPersistence !== "detached") &&
@@ -444,10 +469,11 @@ export async function prepareEmbeddedAttemptHistory(
             retention: transport.effectivePromptCacheRetention,
             promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
           }),
-        maxBytes: handoffMaxBytes(
-          attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
-          transcriptMaxBytes,
-        ),
+        maxBytes: resolveHandoffMaxBytes({
+          contextTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
+          config: attempt.config,
+          maxActiveTranscriptBytes: transcriptMaxBytes,
+        }),
         transcriptMaxBytes,
         recorded: replaySource,
         pointer: () => {
@@ -507,6 +533,7 @@ export async function prepareEmbeddedAttemptHistory(
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
     registerSystemPromptTransform: input.prepared.systemPrompt.registerSystemPromptTransform,
     ...attempt,
+    beforePrompt: scheduledNoticePrompt(attempt.runId),
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
     messages: activeSession.messages,

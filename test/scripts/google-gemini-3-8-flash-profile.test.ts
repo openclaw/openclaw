@@ -19,11 +19,19 @@ const flashes = [
     modelId: "gemini-3.8-flash",
     profileId: "openclaw/google-gemini-3-8-flash",
     alias: "gemini-flash",
+    offLevel: "low",
   },
   {
     modelId: "gemini-3.7-flash",
     profileId: "openclaw/google-gemini-3-7-flash",
     alias: undefined,
+    offLevel: "low",
+  },
+  {
+    modelId: "gemini-3.6-flash",
+    profileId: "openclaw/google-gemini-3-6-flash",
+    alias: undefined,
+    offLevel: "minimal",
   },
 ] as const;
 const studio = "https://generativelanguage.googleapis.com/v1beta";
@@ -46,7 +54,7 @@ beforeAll(async () => {
   googleCatalog = await loadGoogle();
 });
 
-function prepareFlash({ modelId, alias }: (typeof flashes)[number]) {
+function prepareFlash({ modelId, alias, offLevel }: (typeof flashes)[number]) {
   const { google, models, api, baseUrl } = googleCatalog;
   const key = `google/${modelId}`;
   const cfg = applyModelDefaults({
@@ -63,7 +71,8 @@ function prepareFlash({ modelId, alias }: (typeof flashes)[number]) {
   const { provider } = selected.ref;
   assert(provider === "google" && selected.ref.model === modelId);
   const row = models.find(({ id }) => id === modelId);
-  assert(row?.reasoning && row.thinkingLevelMap?.minimal === null);
+  assert(row?.reasoning);
+  expect(row.thinkingLevelMap?.minimal).toBe(offLevel === "minimal" ? undefined : null);
   const model = {
     ...row,
     provider,
@@ -98,7 +107,7 @@ it.each(flashes)("selects the exact embedded Google $modelId leaf", (flash) => {
   });
   for (const other of [
     { ...candidate, modelId: `${modelId}-preview` },
-    { ...candidate, modelId: "gemini-3.6-flash", wireModelId: "gemini-3.6-flash" },
+    { ...candidate, modelId: "gemini-3.6-flash-001", wireModelId: "gemini-3.6-flash-001" },
     { ...candidate, provider: "google-vertex" },
     { ...candidate, provider: "google-gemini-cli" },
     { ...candidate, runtime: "google-gemini-cli" },
@@ -125,7 +134,7 @@ it.each(flashes)("declines stale or unsupported defaults and honors $modelId pol
     [{ params: { canonicalModelId: "other" } }, "medium"],
     [{ reasoning: false }, "off"],
     [{ reasoning: undefined }, "off"],
-    [{ thinkingLevelMap: { medium: null } }, "adaptive"],
+    [{ thinkingLevelMap: { medium: null } }, "low"],
     [{ compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low"] } }, "low"],
   ] as const) {
     const catalogResolver = () => ({ ...model, ...change });
@@ -226,7 +235,7 @@ it.each(requests)("sends $entry.modelId via $baseUrl with $api", async (params) 
       expect(body).toHaveProperty("model", modelId);
       expect(body).toHaveProperty("generation_config", {
         max_output_tokens: 64,
-        thinking_level: expected === "off" ? "low" : expected,
+        thinking_level: expected === "off" ? entry.offLevel : expected,
         thinking_summaries: expected === "off" ? "none" : "auto",
       });
     } else {
@@ -237,7 +246,7 @@ it.each(requests)("sends $entry.modelId via $baseUrl with $api", async (params) 
         maxOutputTokens: 64,
         thinkingConfig:
           expected === "off"
-            ? { thinkingLevel: "LOW" }
+            ? { thinkingLevel: entry.offLevel.toUpperCase() }
             : { includeThoughts: true, thinkingLevel: expected.toUpperCase() },
       });
     }

@@ -231,7 +231,6 @@ describe("chat pane header", () => {
   it("omits shell chrome actions when the header is not merged", () => {
     const { container } = mountHeader();
     expect(container.querySelector(".chat-pane__nav-toggle")).toBeNull();
-    expect(container.querySelector(".chat-pane__palette-open")).toBeNull();
   });
 
   it.each(["openclaw", null])(

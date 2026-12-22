@@ -55,12 +55,20 @@ export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
               <Show when={grants()?.length ? grants() : undefined}>
                 {(rows) => (
                   <ChatSessionToolGrants
+                    person={person().identity.id}
                     name={name()}
                     grants={rows()}
                     disabledReason={props.revokeToolGrantDisabledReason}
                     onRevoke={
                       props.onRevokeToolGrant
                         ? (tool) => props.onRevokeToolGrant?.(person().identity.id, tool)
+                        : undefined
+                    }
+                    onClearGrants={
+                      props.onClearToolGrants
+                        ? (tools) =>
+                            props.onClearToolGrants?.(person().identity.id, tools) ??
+                            Promise.resolve(false)
                         : undefined
                     }
                   />

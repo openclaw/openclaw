@@ -3,12 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   applyHookMappings,
   commitHookTransformMappingReload,
@@ -30,13 +27,13 @@ const baseUrl = new URL("http://127.0.0.1:18789/hooks/gmail");
 type Mapping = NonNullable<
   NonNullable<Parameters<typeof resolveHookMappings>[0]>["mappings"]
 >[number];
-const agentMapping = (overrides: Partial<Mapping> = {}): Mapping => ({
+const agentMapping = (overrides: Partial<Mapping>): Mapping => ({
   match: { path: "gmail" },
   action: "agent",
   messageTemplate: "Subject: {{messages[0].subject}}",
   ...overrides,
 });
-const mappingContext = (hookPath = "gmail", payload: Record<string, unknown> = {}) => ({
+const mappingContext = (hookPath: string, payload: Record<string, unknown> = {}) => ({
   path: hookPath,
   payload,
   headers: {},
@@ -385,7 +382,7 @@ describe("hooks mapping", () => {
     const { configDir, transformsRoot } = makeTransforms("openclaw-hooks-overlap-");
     const modPath = path.join(transformsRoot, "reloadable.mjs");
     const oldStartedEvent = path.join(configDir, "old-started");
-    const oldStarted = createDeferred();
+    const oldStarted = createTestCheckpoint();
     const releaseOld = createDeferred();
     const onOldStarted = (release: () => void) => {
       oldStarted.resolve();
@@ -404,14 +401,7 @@ describe("hooks mapping", () => {
     process.once(oldStartedEvent, onOldStarted);
     const oldImport = applyReloadableMappings(acceptedMappings);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          oldStarted.promise,
-          oldImport,
-          `timed out waiting for ${oldStartedEvent}`,
-        ),
-        signal,
-      );
+      await oldStarted.waitBefore(oldImport, `timed out waiting for ${oldStartedEvent}`, signal);
 
       fs.writeFileSync(modPath, 'export default () => ({ kind: "wake", text: "new" });');
       const nextTime = new Date(Date.now() + 5_000);

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { queryObjects } from "node:v8";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { runWithWorkerStartObserver } from "../infra/worker-request-diagnostics.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
@@ -238,6 +239,15 @@ await runWithWorkerStartObserver(
       assert.equal(lateWriterImport, undefined, "Worker logging must not load the writer pool");
       if (!workerData.interruptAppend) {
         await proveInFlightRescue();
+        const { mock } = await import("node:test");
+        const sync = mock.method(fs, "fsyncSync");
+        const file = path.join(directory, "buffered.log");
+        const batch = { file, assertCurrent() {} };
+        await fileLogTransport.writeBatch({ ...batch, replace: [Buffer.from("first")] });
+        await fileLogTransport.writeBatch({ ...batch, append: Buffer.from("second") });
+        assert.equal(fs.readFileSync(file, "utf8"), "firstsecond");
+        assert.equal(sync.mock.callCount(), 0, "Log saves must not force a disk sync");
+        sync.mock.restore();
       }
       assert.deepEqual(starts, [], "Worker logging must not start another logging worker");
       await drainGlobalSingletonLifecycleState();
@@ -298,6 +308,29 @@ await runWithWorkerStartObserver(
     const recovered = fs.readFileSync(failed, "utf8");
     assert.match(recovered, /recovered target/);
     assert.doesNotMatch(recovered, /rejected target/);
+    const privateFile = path.join(directory, "private", "records.log");
+    const destination = { file: privateFile, assertCurrent() {} };
+    const bytes = Buffer.from([0, 10, 30, 126, 255]);
+    const enqueueReplacement = () => {
+      const batch = { ...destination, replace: [bytes, bytes] };
+      return { first: fileLogTransport.writeBatch(batch), reference: new WeakRef(batch) };
+    };
+    await withoutSyncFs(async () => {
+      const { first, reference } = enqueueReplacement();
+      getLogger().info("interleaved");
+      const last = fileLogTransport.writeBatch({
+        file: privateFile,
+        append: bytes,
+        assertCurrent() {
+          queryObjects(WeakRef);
+          assert.equal(reference.deref(), undefined, "The queue retained a completed batch");
+        },
+      });
+      await fileLogTransport.flush();
+      await Promise.all([first, last]);
+    });
+    assert.deepEqual(fs.readFileSync(privateFile), Buffer.concat([bytes, bytes, bytes]));
+    assert.match(fs.readFileSync(failed, "utf8"), /interleaved/);
     assert.equal(starts.length, 1, "One serial logger worker owns all file targets");
 
     const { readConfiguredLogTailInWorker } = await import("./log-tail-worker.js");
