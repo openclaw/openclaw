@@ -90,7 +90,8 @@ export type SessionExactEntriesWorkerSelection =
         | "list"
         | "lifecycle"
         | "exact"
-        | "worktree";
+        | "worktree"
+        | "worktree-terminal";
     }
   | {
       sessionKeys?: never;

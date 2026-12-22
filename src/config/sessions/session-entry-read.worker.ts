@@ -98,6 +98,7 @@ export async function readExactSessionEntriesWithLifecycleAsync(
         request.projection !== "exact" &&
         request.projection !== "list" &&
         request.projection !== "worktree" &&
+        request.projection !== "worktree-terminal" &&
         request.projection !== undefined)
     ) {
       throw new Error("Session authority inspection requires its admitted physical source");
@@ -261,37 +262,37 @@ export function readExactSessionEntriesWithLifecycle(
     }
     return { kind: "session-exact-entries", entries: [], lifecycleTimestamps: {} };
   }
-  if (
-    (request.projection === "exact" || request.projection === "worktree") &&
-    !request.transcript
-  ) {
-    // Logical accessors validate only their candidates; unrelated rows are not listing admission.
+  const worktree = request.projection === "worktree" || request.projection === "worktree-terminal";
+  if ((request.projection === "exact" || worktree) && !request.transcript) {
     let source: SessionExactEntriesWorkerResult["source"];
     const read = readDatabase(
       (database) => {
         source = captureSessionEntryReadSource(database, request.expectedIdentity);
-        if (request.projection === "worktree" && !request.manualCompact) {
-          return {
-            entries: readSessionWorktreeOwnerFactsInDatabase(database, request.sessionKeys),
-          };
+        const readOwners = () =>
+          readSessionWorktreeOwnerFactsInDatabase(
+            database,
+            request.sessionKeys,
+            request.projection === "worktree-terminal",
+          );
+        if (worktree && !request.manualCompact) {
+          return { entries: readOwners() };
         }
         using sourceGuard = prepareSessionColdSourceGuard(
           { ...request.database, env: request.env },
           request.manualCompact?.sources,
         );
         return snapshot(database, () => {
-          const entries =
-            request.projection === "worktree"
-              ? readSessionWorktreeOwnerFactsInDatabase(database, request.sessionKeys)
-              : request.sessionKeys.flatMap((sessionKey) => {
-                  const entry = readExactSessionEntryRow(
-                    database,
-                    sessionKey,
-                    request.snapshotFields ?? "full",
-                    "canonical",
-                  )?.entry;
-                  return entry ? [{ sessionKey, entry }] : [];
-                });
+          const entries = worktree
+            ? readOwners()
+            : request.sessionKeys.flatMap((sessionKey) => {
+                const entry = readExactSessionEntryRow(
+                  database,
+                  sessionKey,
+                  request.snapshotFields ?? "full",
+                  "canonical",
+                )?.entry;
+                return entry ? [{ sessionKey, entry }] : [];
+              });
           return {
             entries,
             ...(request.manualCompact

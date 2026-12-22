@@ -58,7 +58,7 @@ export async function readResolvedSessionEntriesInWorker(
 
 export async function readResolvedSessionStoreTargetsInWorker(
   input: Omit<LogicalSessionAccessScope, "sessionKey"> & { sessionKeys: readonly string[] },
-  projection: "exact" | "worktree" | "list" = "exact",
+  projection: "exact" | "worktree" | "worktree-terminal" | "list" = "exact",
 ): Promise<Map<string, ResolvedSessionEntryStoreTarget>> {
   const scope = { ...input, env: cloneEnvWithPlatformSemantics(input.env ?? process.env) };
   const actorEnv = input.env === undefined ? undefined : scope.env;

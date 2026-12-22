@@ -89,13 +89,20 @@ export type GitWorktreeOperations = {
   "worktree.cleanup-inspection": {
     input:
       | { kind: "nested-repository"; checkoutPath: string }
+      | { kind: "custody"; checkoutPath: string }
       | {
           kind: "lossless" | "provisioned";
           checkoutPath: string;
           provisionedPaths: readonly string[] | undefined;
         };
     output: {
-      retainedReason: "dirty" | "unpushed" | "provisioned-drift" | "nested-repository" | undefined;
+      retainedReason:
+        | "dirty"
+        | "unpushed"
+        | "provisioned-drift"
+        | "nested-repository"
+        | "ignored-files"
+        | undefined;
     };
   };
 };

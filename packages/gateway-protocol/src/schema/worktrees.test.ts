@@ -23,6 +23,15 @@ describe("managed worktree protocol schemas", () => {
   it("accepts the additive worktree method payloads", () => {
     expect(createWorktree({ repoRoot: "/repo", name: "task-one", baseRef: "main" })).toBe(true);
     expect(remove({ id: "id", force: true })).toBe(true);
+    const lossless = { id: "id", ifLossless: true };
+    expect(remove(lossless)).toBe(true);
+    expect(remove({ ...lossless, ownerCleanup: { terminalBefore: 1 } })).toBe(true);
+    expect(remove({ ...lossless, ownerCleanup: {} })).toBe(false);
+    expect(remove({ ...lossless, ownerCleanup: { terminalBefore: -1 } })).toBe(false);
+    accepts(RemoveResult, {
+      removed: false,
+      cleanup: { outcome: "retained-busy", at: 3, reason: "owner active" },
+    });
     expect(gc({})).toBe(true);
     expect(createSession({ agentId: "main", worktree: true })).toBe(true);
     expect(createSession({ agentId: "main", catalogId: "claude" })).toBe(true);

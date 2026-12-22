@@ -36,6 +36,7 @@ export type SessionWorkerPlacementContext = {
         | "listForReconcile"
         | "listAsync"
         | "prepareMaintenancePlacements"
+        | "usesMaintenanceDatabase"
         | "prepareSessionPlacement"
         | "retireSessionPlacementAsync"
         | "prepareRuntimeRefresh"

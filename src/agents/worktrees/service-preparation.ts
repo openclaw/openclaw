@@ -499,6 +499,7 @@ export async function rebindLiveWorktreeRepository(
   record: ManagedWorktreeRecord,
   guard: Pick<CreateManagedWorktreeParams, "signal" | "commitGuard"> & {
     workerAuthority?: WorktreeWorkerAuthority;
+    admitRepositoryBinding?: (record: ManagedWorktreeRecord) => Promise<void>;
   } = {},
 ): Promise<ManagedWorktreeRecord> {
   return withWorktreeRunEnd(env, async () => {
@@ -513,6 +514,15 @@ export async function rebindLiveWorktreeRepository(
     }
     guard.signal?.throwIfAborted();
     guard.commitGuard?.();
+    if (guard.admitRepositoryBinding) {
+      await guard.admitRepositoryBinding({
+        ...record,
+        repoRoot: repository.repoRoot,
+        repoFingerprint: repository.fingerprint,
+      });
+      guard.signal?.throwIfAborted();
+      guard.commitGuard?.();
+    }
     const authority = {
       ...guard.workerAuthority,
       assertCurrent: guard.workerAuthority?.assertCurrent ?? guard.commitGuard,

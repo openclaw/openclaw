@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { lstatIfExists } from "../../infra/path-existence.js";
+import { isPathInside } from "../../infra/path-guards.js";
 import {
   estimateCheckoutObjectBytes,
   estimateCheckoutTransitionBytes,
@@ -13,7 +15,12 @@ import {
   readWorktreeSourceDependencies,
 } from "./eviction.runtime.js";
 import { readWorktreeCleanupFingerprint } from "./gc-fingerprint.runtime.js";
-import { splitNullBuffer } from "./git-path-inventory.js";
+import {
+  checkoutPathFromGitBytes,
+  gitPathKey,
+  rawPathStat,
+  splitNullBuffer,
+} from "./git-path-inventory.js";
 import type {
   GitWorktreeOperation,
   GitWorktreeOperationResult,
@@ -74,6 +81,24 @@ async function inspectProvisioning(
   return { paths, estimatedBytes };
 }
 
+async function checkoutHasLinuxMount(checkoutPath: string): Promise<boolean> {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  const checkout = await fs.realpath(checkoutPath);
+  const mountInfo = await fs.readFile("/proc/self/mountinfo", "utf8");
+  return mountInfo
+    .trimEnd()
+    .split("\n")
+    .some((line) => {
+      const mountPath = line.split(" ")[4];
+      if (!mountPath?.startsWith("/") || !line.includes(" - ")) {
+        throw new Error("Cannot verify worktree mount boundaries: invalid mountinfo");
+      }
+      return isPathInside(checkout, decodeMountInfoPath(mountPath));
+    });
+}
+
 async function inspectCleanup(
   input: GitWorktreeOperations["worktree.cleanup-inspection"]["input"],
 ): Promise<GitWorktreeOperations["worktree.cleanup-inspection"]["output"]> {
@@ -82,6 +107,44 @@ async function inspectCleanup(
     return {
       retainedReason: (await inspectNestedRepository(input.checkoutPath))
         ? "nested-repository"
+        : undefined,
+    };
+  }
+  if (input.kind === "custody") {
+    for (const ignored of [true, false]) {
+      const paths = await requireGitBuffer(input.checkoutPath, [
+        "ls-files",
+        "--others",
+        ...(ignored ? ["--ignored"] : []),
+        "--exclude-standard",
+        "--directory",
+        "-z",
+      ]);
+      if (paths.length > 0) {
+        return { retainedReason: "ignored-files" };
+      }
+    }
+    const root = await fs.stat(input.checkoutPath);
+    const btrfs =
+      process.platform === "linux" && (await fs.statfs(input.checkoutPath)).type === 0x9123683e;
+    const directories = new Map<string, Buffer>();
+    for (const file of splitNullBuffer(
+      await requireGitBuffer(input.checkoutPath, ["ls-files", "-z"]),
+    )) {
+      for (let end = file.indexOf(47); end !== -1; end = file.indexOf(47, end + 1)) {
+        const directory = file.subarray(0, end);
+        directories.set(gitPathKey(directory), directory);
+      }
+    }
+    for (const directory of directories.values()) {
+      const stat = await rawPathStat(checkoutPathFromGitBytes(input.checkoutPath, directory));
+      if (stat?.isDirectory() && (stat.dev !== root.dev || (btrfs && stat.ino === 256))) {
+        return { retainedReason: "ignored-files" };
+      }
+    }
+    return {
+      retainedReason: (await checkoutHasLinuxMount(input.checkoutPath))
+        ? "ignored-files"
         : undefined,
     };
   }

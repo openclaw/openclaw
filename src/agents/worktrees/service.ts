@@ -19,8 +19,8 @@ import { WorktreeGcProgress } from "./gc-progress.js";
 import { autoRemovalProtectionReason, type WorktreeCleanupDeferrals } from "./gc-protection.js";
 import {
   createWorktreeGcRemoval,
-  removeWorktreeIfLossless,
   type ManagedWorktreeGcParams,
+  type WorktreeLosslessRemovalOptions,
 } from "./gc-removal.js";
 import { createWorktreeGcPrefilter, lockState, unlockWorktree } from "./git-lock.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
@@ -74,6 +74,7 @@ import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import { reapWorktreeRunLeases } from "./run-lease-store.js";
 import { abortWorktreeRemoval } from "./run-lease.js";
 import { reconcileListedWorktrees } from "./service-list.js";
+import { removeLosslessWithOwner } from "./service-lossless.js";
 import {
   removeFailedWorktree,
   createWithWorktreeAllocation,
@@ -862,31 +863,12 @@ export class ManagedWorktreeService {
     });
   }
 
-  async removeIfLossless(id: string, guard: WorktreeMutationGuard = {}): Promise<boolean> {
-    return withWorktreeRunEnd(this.env, async () => {
-      guard.signal?.throwIfAborted();
-      guard.commitGuard?.();
-      return await removeWorktreeIfLossless({
-        ...guard,
-        record: requireActiveWorktreeRecord(
-          id,
-          await readRegistryWorktreeForMutation({ ...guard, env: this.env, id }),
-        ),
-        env: this.env,
-        getConfig: this.getConfig ?? getRuntimeConfig,
-        prepareRecord: (record) => rebindLiveWorktreeRepository(this.env, record, guard),
-        remove: async (params) => {
-          await this.release(id, guard);
-          return await this.remove({
-            ...guard,
-            ...params,
-            reason: "run-end",
-            requireLossless: true,
-            runEndCleanup: { outcome: "removed-lossless", at: Date.now() },
-          });
-        },
-      });
-    });
+  async removeIfLossless(
+    id: string,
+    guard: WorktreeLosslessRemovalOptions &
+      Pick<RemoveWorktreeParams, "admitRepositoryBinding"> = {},
+  ): Promise<boolean> {
+    return removeLosslessWithOwner(this, this.env, this.getConfig ?? getRuntimeConfig, id, guard);
   }
 
   async removeIfLosslessByPath(
