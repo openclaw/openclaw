@@ -7,6 +7,7 @@ import { createPluginBackgroundRunner, createResumeSignal } from "./plugin-insta
 import { createPluginInstanceBindings } from "./plugin-instance-bindings.js";
 import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { pluginInstanceInvocation as invocation } from "./plugin-instance-invocation.js";
+import { enterPluginRegistry } from "./plugin-instance-registry.js";
 import {
   pluginInstanceState,
   canRunRetainedToolCall,
@@ -41,7 +42,6 @@ import { mapPluginReturnPromise, resolvePluginReturnPromise } from "./plugin-ret
 import { releasePluginInstanceRegistry } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
-import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-scope.js";
 
 const { values: valueInstances } = pluginInstanceState;
 export type {
@@ -469,20 +469,20 @@ export class PluginInstance {
       // Deferred setup imports use the same SDK resolver facts as their initial load.
       return this.setupCache ? withPluginCache(this.setupCache, enter) : enter();
     }
-    const { record } = this.owner;
-    const generation = getPluginRuntimeGenerationRegistry();
-    // Prepared calls keep their registry; detached calls follow the adopted owner.
-    const registry =
-      this.consumers.get(token)?.registry ??
-      this.calls.get(token)?.registry ??
-      (generation?.plugins.includes(record) ? generation : this.owner.registry);
-    if (!registry) {
-      throw new PluginInstanceUnavailableError(record.id);
-    }
-    if (held) {
-      held.registry = registry;
-    }
-    return withPluginRuntimePluginScope(this.runtimeScope, run, registry, call);
+    const lease = this.calls.get(token);
+    const descendant = lease !== undefined && this.activeCall(current) !== undefined;
+    const fresh =
+      call !== current && !descendant && !this.consumers.has(token) && lease?.cleanup !== true;
+    return enterPluginRegistry(
+      this.owner,
+      lease,
+      this.consumers.get(token),
+      fresh,
+      held,
+      this.runtimeScope,
+      run,
+      call,
+    );
   }
 
   private lease(
