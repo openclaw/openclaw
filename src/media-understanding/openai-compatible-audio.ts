@@ -49,6 +49,11 @@ export async function transcribeOpenAiCompatibleAudio(
       model,
       [params.languageField ?? "language"]: params.language,
       prompt: params.prompt,
+      // LiteLLM can default to verbose_json, which GPT Transcribe rejects.
+      response_format:
+        params.provider === "openai" && /(?:^|\/)gpt-transcribe(?:-[^/]*)?$/.test(model)
+          ? "json"
+          : undefined,
     },
   });
 

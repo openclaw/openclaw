@@ -215,6 +215,42 @@ describe("provider-owned audio transcription", () => {
     },
   );
 
+  it.each(["gpt-transcribe", "openai/openai/gpt-transcribe", "gpt-transcribe-2026-11-18"])(
+    "transcribes %s through a proxy that otherwise requests verbose JSON",
+    async (model) => {
+      const baseUrl = "https://proxy.example.com/v1";
+      useAuth("fixture-proxy-key", "api-key", "models.json");
+      const fetchFn = vi.fn<typeof fetch>(async (url, init) => {
+        const request = new Request(url, init);
+        expect(request.url).toBe(`${baseUrl}/audio/transcriptions`);
+        const form = await request.formData();
+        expect(form.get("model")).toBe(model);
+        expect(form.get("file")).toMatchObject({ name: "voice.wav" });
+        if (form.get("response_format") !== "json") {
+          return Response.json(
+            {
+              error: {
+                message: "response_format 'verbose_json' is not compatible with gpt-transcribe",
+              },
+            },
+            { status: 400 },
+          );
+        }
+        return Response.json({ text: "Hello from the proxy" });
+      });
+
+      await expect(
+        transcribeWithContext({
+          cfg: makeConfig("fixture-proxy-key", baseUrl, []),
+          baseUrl,
+          model,
+          fetchFn,
+        }),
+      ).resolves.toEqual({ ok: true, value: { model, text: "Hello from the proxy" } });
+      expect(fetchFn).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([
     [undefined, undefined],
     ["https://api.openai.com", "gpt-4o-mini-transcribe"],
@@ -390,7 +426,11 @@ describe("provider-owned audio transcription", () => {
       );
       const { url, init } = getRequest();
       expect(url).toBe(expectedUrl);
-      expectForm(init, { model: "gpt-4o-mini-transcribe", prompt: "Names: Ada" });
+      expectForm(init, {
+        model: "gpt-4o-mini-transcribe",
+        prompt: "Names: Ada",
+        response_format: null,
+      });
     },
   );
 
