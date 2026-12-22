@@ -156,7 +156,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       ? "code-mode"
       : toolBase.toolSearchControlsEnabledForRun
         ? toolSearchConfig.mode
-        : "direct";
+        : toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls
+          ? // Older versions saved every tool under "direct" for these runs.
+            "exact-grant"
+          : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
