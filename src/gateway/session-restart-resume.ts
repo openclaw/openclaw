@@ -14,6 +14,7 @@ import { captureSessionQueuedInputsForRestart } from "../config/sessions/session
 import { interruptOrphanedSessionPendingInputs } from "../config/sessions/session-pending-input-withdrawal.js";
 import {
   completedRestartMarker,
+  hasCompletedRestartDelivery,
   prepareLiveRestartResumeMarker,
 } from "../config/sessions/session-restart-recovery.js";
 import {
@@ -481,17 +482,7 @@ async function resumeRestartStore(
                 ],
               };
             }
-            const source = orphanedRun
-              ? selected.lifecycleRunId
-              : selected.resumeAfterRestart?.sourceRunId;
-            const final = selected.pendingFinalDelivery;
-            const completed = Boolean(
-              source &&
-              source === (selected.lifecycleRunId ?? selected.lastRunId) &&
-              final?.sourceRunId === source &&
-              final.deliveries?.length &&
-              final.deliveries.every((d) => d.state !== "prepared" && d.state !== "suppressed"),
-            );
+            const completed = hasCompletedRestartDelivery(selected, Boolean(orphanedRun));
             const marker: InternalSessionEntry["resumeAfterRestart"] = completed
               ? saved?.queuedInputIds.length
                 ? { ...saved, resumeTurn: false }

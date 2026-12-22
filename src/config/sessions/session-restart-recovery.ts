@@ -61,3 +61,21 @@ export function completedRestartMarker(
     ? marker
     : undefined;
 }
+
+/** Delivery evidence must cover the recovery source and the current lifecycle, not a previous reply. */
+export function hasCompletedRestartDelivery(
+  entry: InternalSessionEntry,
+  orphanedRun: boolean,
+): boolean {
+  const source = orphanedRun ? entry.lifecycleRunId : entry.resumeAfterRestart?.sourceRunId;
+  const final = entry.pendingFinalDelivery;
+  return Boolean(
+    source &&
+    source === (entry.lifecycleRunId ?? entry.lastRunId) &&
+    final?.sourceRunId === source &&
+    final.deliveries?.length &&
+    final.deliveries.every(
+      (delivery) => delivery.state !== "prepared" && delivery.state !== "suppressed",
+    ),
+  );
+}
