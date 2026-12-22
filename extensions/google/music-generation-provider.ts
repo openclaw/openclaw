@@ -17,6 +17,7 @@ import {
   DEFAULT_GOOGLE_MUSIC_MODEL,
   GOOGLE_MAX_INPUT_IMAGES,
   GOOGLE_PRO_MUSIC_MODEL,
+  LYRIA_4,
 } from "./generation-provider-metadata.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
 import { resolveGoogleGenerativeAiSdkHttpOptions } from "./src/google-api-base-url.js";
@@ -40,6 +41,10 @@ function resolveTerminalNoAudioReason(payload: GoogleGenerateContentResponse): s
 export const googleMusicGenerationProvider: MusicGenerationProvider = {
   ...createGoogleMusicGenerationProviderMetadata(),
   async generateMusic(req) {
+    const model = normalizeOptionalString(req.model) || DEFAULT_GOOGLE_MUSIC_MODEL;
+    if (model === LYRIA_4 && req.inputImages?.length) {
+      throw new Error("Lyria 4 does not accept reference images. Choose a Lyria 3 model.");
+    }
     if ((req.inputImages?.length ?? 0) > GOOGLE_MAX_INPUT_IMAGES) {
       throw new Error(
         `Google music generation supports at most ${GOOGLE_MAX_INPUT_IMAGES} reference images.`,
@@ -47,7 +52,6 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
     }
     const apiKey = await resolveGoogleGenerationApiKey(req, "music-generation");
 
-    const model = normalizeOptionalString(req.model) || DEFAULT_GOOGLE_MUSIC_MODEL;
     if (req.format) {
       const supportedFormats = model === GOOGLE_PRO_MUSIC_MODEL ? ["mp3", "wav"] : ["mp3"];
       if (!supportedFormats.includes(req.format)) {
@@ -59,7 +63,7 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
 
     const configured = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
     const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configured);
-    const operationTimeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const operationTimeoutMs = req.timeoutMs ?? (model === LYRIA_4 ? 300_000 : DEFAULT_TIMEOUT_MS);
     const deadline = createProviderOperationDeadline({
       timeoutMs: operationTimeoutMs,
       label: "Google music generation",

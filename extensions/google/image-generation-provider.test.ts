@@ -80,39 +80,43 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("generates image buffers from the Gemini generateContent API", async () => {
-  const imageBytes = Buffer.from([0xfb, 0xff, 0x50, 0x4e, 0x47]);
-  const data = imageBytes.toString("base64url");
-  vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider").mockResolvedValue({
-    apiKey: JSON.stringify({ token: "oauth-token" }),
-    source: "profile",
-    mode: "token",
-  });
-  const fetchMock = installGoogleFetchMock(
-    googleImagePayload([
-      { text: "generated" },
-      inlineImage(data),
-      { inline_data: { mime_type: "image/jpeg", data: imageBytes.toString("base64") } },
-    ]),
-  );
+it.each([undefined, "gemini-nano-banana-3"])(
+  "generates image buffers with model %s",
+  async (model) => {
+    const expectedModel = model ?? "gemini-3.1-flash-image";
+    const imageBytes = Buffer.from([0xfb, 0xff, 0x50, 0x4e, 0x47]);
+    const data = imageBytes.toString("base64url");
+    vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider").mockResolvedValue({
+      apiKey: JSON.stringify({ token: "oauth-token" }),
+      source: "profile",
+      mode: "token",
+    });
+    const fetchMock = installGoogleFetchMock(
+      googleImagePayload([
+        { text: "generated" },
+        inlineImage(data),
+        { inline_data: { mime_type: "image/jpeg", data: imageBytes.toString("base64") } },
+      ]),
+    );
 
-  const result = await generateImage({ size: "1536x1024" });
+    const result = await generateImage({ model, size: "1536x1024" });
 
-  expectGenerationRequest(fetchMock, "gemini-3.1-flash-image", [{ text: "draw a cat" }], {
-    aspectRatio: "3:2",
-    imageSize: "2K",
-  });
-  expect(new Headers(fetchRequest(fetchMock).headers).get("authorization")).toBe(
-    "Bearer oauth-token",
-  );
-  expect(result).toEqual({
-    images: [
-      { buffer: imageBytes, mimeType: "image/png", fileName: "image-1.png" },
-      { buffer: imageBytes, mimeType: "image/jpeg", fileName: "image-2.jpg" },
-    ],
-    model: "gemini-3.1-flash-image",
-  });
-});
+    expectGenerationRequest(fetchMock, expectedModel, [{ text: "draw a cat" }], {
+      aspectRatio: "3:2",
+      imageSize: "2K",
+    });
+    expect(new Headers(fetchRequest(fetchMock).headers).get("authorization")).toBe(
+      "Bearer oauth-token",
+    );
+    expect(result).toEqual({
+      images: [
+        { buffer: imageBytes, mimeType: "image/png", fileName: "image-1.png" },
+        { buffer: imageBytes, mimeType: "image/jpeg", fileName: "image-2.jpg" },
+      ],
+      model: expectedModel,
+    });
+  },
+);
 
 it.each([
   [

@@ -33,11 +33,32 @@ function registerImageProvider() {
 it("registers independent image metadata without loading the runtime and delegates generation", async () => {
   const provider = registerImageProvider();
   const { generateImage: _generateImage, ...metadata } = provider;
+  const nanoBananaRatios = [
+    "1:1",
+    "1:4",
+    "1:8",
+    "2:3",
+    "3:2",
+    "3:4",
+    "4:1",
+    "4:3",
+    "4:5",
+    "5:4",
+    "8:1",
+    "9:16",
+    "16:9",
+    "21:9",
+  ];
   const expectedMetadata = {
     id: "google",
     label: "Google",
     defaultModel: "gemini-3.1-flash-image",
-    models: ["gemini-3.1-flash-image", "gemini-nano-banana-2.1", "gemini-3-pro-image"],
+    models: [
+      "gemini-3.1-flash-image",
+      "gemini-nano-banana-2.1",
+      "gemini-nano-banana-3",
+      "gemini-3-pro-image",
+    ],
     capabilities: {
       generate: {
         maxCount: 4,
@@ -51,6 +72,7 @@ it("registers independent image metadata without loading the runtime and delegat
         maxInputImages: 5,
         maxInputImagesByModel: {
           "gemini-nano-banana-2.1": 14,
+          "gemini-nano-banana-3": 14,
         },
         supportsSize: true,
         supportsAspectRatio: true,
@@ -60,22 +82,8 @@ it("registers independent image metadata without loading the runtime and delegat
         sizes: ["1024x1024", "1024x1536", "1536x1024", "1024x1792", "1792x1024"],
         aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
         aspectRatiosByModel: {
-          "gemini-nano-banana-2.1": [
-            "1:1",
-            "1:4",
-            "1:8",
-            "2:3",
-            "3:2",
-            "3:4",
-            "4:1",
-            "4:3",
-            "4:5",
-            "5:4",
-            "8:1",
-            "9:16",
-            "16:9",
-            "21:9",
-          ],
+          "gemini-nano-banana-2.1": nanoBananaRatios,
+          "gemini-nano-banana-3": [...nanoBananaRatios],
         },
         resolutions: ["1K", "2K", "4K"],
       },

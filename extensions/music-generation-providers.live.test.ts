@@ -261,7 +261,10 @@ describeLive("music generation provider live", () => {
           continue;
         }
 
-        if (!provider.capabilities.edit?.enabled) {
+        if (
+          !provider.capabilities.edit?.enabled ||
+          (testCase.providerId === "google" && providerModel === "lyria-4")
+        ) {
           continue;
         }
 

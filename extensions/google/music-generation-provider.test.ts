@@ -79,6 +79,20 @@ afterAll(() => {
   vi.resetModules();
 });
 
+it("generates Lyria 4 audio and rejects cover images before dispatch", async () => {
+  generateContentMock.mockResolvedValue(googleMusicAudioResponse());
+  const result = await generateMusic({ model: "lyria-4", format: "mp3" });
+  expect(result.tracks[0]?.mimeType).toBe("audio/mpeg");
+  expect(generateContentMock).toHaveBeenCalledWith(expect.objectContaining({ model: "lyria-4" }));
+  await expect(
+    generateMusic({
+      model: "lyria-4",
+      inputImages: [{ buffer: Buffer.from("image"), mimeType: "image/png" }],
+    }),
+  ).rejects.toThrow("does not accept reference images");
+  expect(generateContentMock).toHaveBeenCalledTimes(1);
+});
+
 it("advertises Gemini music generation with a config-only Google API key", async () => {
   expect(
     await googleMusicGenerationProvider.isConfiguredAsync?.({

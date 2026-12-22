@@ -346,6 +346,8 @@ remain omitted.
 
 ## Image generation
 
+`google/gemini-nano-banana-3` supports the same aspect ratios and up to 14 reference images as Nano Banana 2.1.
+
 The bundled `google` image-generation provider defaults to
 `google/gemini-3.1-flash-image`.
 
@@ -410,6 +412,8 @@ To make Omni the primary video model, use this configuration.
 See [Video generation](/tools/video-generation).
 
 ## Music generation
+
+Use `google/lyria-4` for MP3 generation from text and optional lyrics. For reference images, choose Lyria 3.
 
 The bundled `google` plugin also registers music generation through the shared
 `music_generate` tool.
