@@ -19,7 +19,11 @@ it("selects context sizes in numeric order and follows updated selection", () =>
     onSelect,
   });
   const view = mountSolid(() => (
-    <ChatContextWindowControl contextWindow={props()} sessionKey="agent:main:synthetic" />
+    <ChatContextWindowControl
+      contextWindow={props()}
+      label={props().selected.toUpperCase()}
+      sessionKey="agent:main:synthetic"
+    />
   ));
   const trigger = () => view.getByRole("button", { name: /^Context window:/ });
   const choices = () => [
