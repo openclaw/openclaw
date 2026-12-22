@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 #if os(iOS)
+import OpenClawProtocol
 import SwiftUI
 import UIKit
 #endif
@@ -76,6 +77,108 @@ struct ChatAssistantListCellTests {
         host.rootView = transcript(waiting: false)
         host.view.layoutIfNeeded()
         #expect(reading.isTurnRealized(original))
+    }
+
+    struct HistoryTransport: OpenClawChatTransport {
+        let messages: [AnyCodable]
+
+        func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+            OpenClawChatHistoryPayload(
+                sessionKey: sessionKey, sessionId: "reading", messages: self.messages, thinkingLevel: "off")
+        }
+
+        func sendMessage(
+            sessionKey _: String,
+            message _: String,
+            thinking _: String,
+            idempotencyKey _: String,
+            attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+        {
+            throw CancellationError()
+        }
+
+        func requestHealth(timeoutMs _: Int) async throws -> Bool {
+            true
+        }
+
+        func events() -> AsyncStream<OpenClawChatTransportEvent> {
+            AsyncStream { $0.finish() }
+        }
+    }
+
+    @MainActor
+    @Test func `a question arriving mid transcript keeps the reader's place`() async throws {
+        let messages = (0..<100).map { index in
+            AnyCodable([
+                "role": index.isMultiple(of: 2) ? "user" : "assistant",
+                "content": [["type": "text", "text": "Message \(index)"]],
+                "timestamp": Double(index + 1),
+            ] as [String: Any])
+        }
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: HistoryTransport(messages: messages))
+        defer { model.detachTransport() }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: OpenClawChatView(viewModel: model, loadsOnAppear: false))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func collections() -> [UICollectionView] {
+            var views: [UIView] = [host.view], found: [UICollectionView] = []
+            while let view = views.popLast() {
+                if let list = view as? UICollectionView { found.append(list) }
+                views += view.subviews
+            }
+            return found
+        }
+        func transcript() -> UICollectionView? {
+            collections().first { $0.accessibilityIdentifier == "chat-native-transcript" }
+        }
+        model.load()
+        try await #require(model.bootstrapTask).value
+        #expect(model.messages.count == messages.count)
+        let deadline = ContinuousClock.now + .seconds(15)
+        repeat {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+        } while transcript().map({ $0.numberOfItems(inSection: 0) < messages.count }) ?? true &&
+            ContinuousClock.now < deadline
+        #expect(collections().map { $0.accessibilityIdentifier ?? "none" } == ["chat-native-transcript"])
+        let list = try #require(transcript())
+        let items = list.numberOfItems(inSection: 0)
+        let middle = IndexPath(item: items / 2, section: 0)
+        list.delegate?.scrollViewWillBeginDragging?(list)
+        list.scrollToItem(at: middle, at: .top, animated: false)
+        list.delegate?.scrollViewDidEndDragging?(list, willDecelerate: false)
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        host.view.layoutIfNeeded()
+        let offset = list.contentOffset.y
+        #expect(list.indexPathsForVisibleItems.contains(middle))
+
+        model.upsertQuestion(QuestionRecord(
+            id: "ask",
+            questions: [Question(
+                questionid: "choice",
+                header: "Choice",
+                question: "Choose",
+                options: [QuestionOption(label: "One"), QuestionOption(label: "Two")])],
+            agentid: "main",
+            sessionkey: "main",
+            createdatms: 1,
+            expiresatms: 4_000_000_000_000,
+            status: .pending,
+            answers: nil))
+        #expect(model.visibleQuestionCards.count == 1)
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        host.view.layoutIfNeeded()
+
+        #expect(transcript() === list)
+        #expect(list.window != nil)
+        #expect(list.numberOfItems(inSection: 0) == items + 1)
+        #expect(abs(list.contentOffset.y - offset) < 1)
+        #expect(list.indexPathsForVisibleItems.contains(middle))
     }
 
     @MainActor

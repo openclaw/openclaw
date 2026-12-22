@@ -556,13 +556,20 @@ extension OpenClawChatView {
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         let queue = ChatUserSendPresentation.queuedContinuations(in: cells, viewModel: self.viewModel)
         let showWait = self.showsComposer && self.viewModel.transcriptSubagentWait != nil
+        let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
+        let trailing = questions[nil] ?? []
         return GeometryReader { proxy in
             ChatTranscriptCollection(
                 history: self.listHistory,
                 boundary: self.viewModel.canLoadOlderHistory ?
                     ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory) : nil,
-                status: showWait ? ChatSubagentWaitRow(viewModel: self.viewModel) {
-                    self.activitySheet = .subagents
+                status: showWait || !trailing.isEmpty ? VStack(spacing: 0) {
+                    OpenClawQuestionCards(viewModel: self.viewModel, cards: trailing)
+                    if showWait {
+                        ChatSubagentWaitRow(viewModel: self.viewModel) {
+                            self.activitySheet = .subagents
+                        }
+                    }
                 }.chatColumn(self.columnLayout) : nil,
                 cells: cells,
                 topInset: proxy.safeAreaInsets.top,
@@ -581,10 +588,16 @@ extension OpenClawChatView {
                     }
                 },
                 row: { cell in
-                    self.transcriptListCell(cell, spacing: spacing, transcript: transcript, inputs: inputs)
-                        .environment(\.openClawQueueContinues, queue.contains(cell.id))
-                        .environment(\.openClawToolRepeats, transcript.repeats)
-                        .chatColumn(self.columnLayout)
+                    VStack(alignment: .leading, spacing: 0) {
+                        self.transcriptListCell(cell, spacing: spacing, transcript: transcript, inputs: inputs)
+                            .environment(\.openClawQueueContinues, queue.contains(cell.id))
+                        if let answers = questions[cell.position] {
+                            OpenClawQuestionCards(viewModel: self.viewModel, cards: answers)
+                                .padding(.vertical, Layout.messageSpacing / 2)
+                        }
+                    }
+                    .environment(\.openClawToolRepeats, transcript.repeats)
+                    .chatColumn(self.columnLayout)
                 })
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -600,7 +613,7 @@ extension OpenClawChatView {
 
     private var canShowNativeHistory: Bool {
         !self.isSearchPresented && !self.hasSideContext && !self.usesInlineProgressCard &&
-            self.visibleEmptyAssistantIntro == nil && self.viewModel.visibleQuestionCards.isEmpty
+            self.visibleEmptyAssistantIntro == nil
     }
     #endif
 
