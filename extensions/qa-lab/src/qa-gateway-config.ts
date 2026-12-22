@@ -12,11 +12,7 @@ import {
   type QaProviderMode,
 } from "./model-selection.js";
 import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
-import {
-  getQaProvider,
-  DEFAULT_QA_PROVIDER_MODE,
-  QA_DEFAULT_IMAGE_MODEL,
-} from "./providers/index.js";
+import { getQaProvider, DEFAULT_QA_PROVIDER_MODE, defaultQaImageModel } from "./providers/index.js";
 import { QA_FRONTIER_PROVIDER_IDS } from "./providers/live-frontier/catalog.js";
 import {
   QA_SESSION_OBSERVER_HEADER,
@@ -94,7 +90,7 @@ export function buildQaGatewayConfig(params: {
     params.imageGenerationModel !== undefined
       ? params.imageGenerationModel
       : modelProviderIds.includes("openai")
-        ? QA_DEFAULT_IMAGE_MODEL
+        ? defaultQaImageModel(provider.kind)
         : null;
   const selectedProviderIds =
     provider.kind === "live" || usesCodexMockAppServer
