@@ -48,3 +48,16 @@ export async function hasSessionRestartResume(
     marker?.sourceRunId === runId
   );
 }
+
+/** Only a settled marker for this run can relinquish turn replay; queued inputs remain owned. */
+export function completedRestartMarker(
+  entry: InternalSessionEntry,
+): RestartResumeMarker | undefined {
+  const marker = entry.resumeAfterRestart;
+  return !entry.pendingFinalDelivery &&
+    entry.status === "done" &&
+    marker?.sourceRunId !== undefined &&
+    marker.sourceRunId === entry.lastRunId
+    ? marker
+    : undefined;
+}

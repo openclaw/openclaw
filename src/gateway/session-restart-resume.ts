@@ -12,7 +12,10 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import { interruptOrphanedSessionPendingInputs } from "../config/sessions/session-pending-input-withdrawal.js";
-import { prepareLiveRestartResumeMarker } from "../config/sessions/session-restart-recovery.js";
+import {
+  completedRestartMarker,
+  prepareLiveRestartResumeMarker,
+} from "../config/sessions/session-restart-recovery.js";
 import {
   derivePersistedSessionLifecyclePatch,
   restartResumeSkipReason,
@@ -462,13 +465,8 @@ async function resumeRestartStore(
             // A completion published after shutdown captured this exact run supersedes
             // its replay, not any independently accepted inputs behind it.
             const saved = selected.resumeAfterRestart;
-            const completedRun =
-              !parked &&
-              !selected.pendingFinalDelivery &&
-              selected.status === "done" &&
-              saved?.sourceRunId !== undefined &&
-              saved.sourceRunId === selected.lastRunId;
-            if (completedRun && !saved.queuedInputIds?.length) {
+            const completedMarker = !parked ? completedRestartMarker(selected) : undefined;
+            if (completedMarker && !completedMarker.queuedInputIds?.length) {
               return {
                 result: undefined,
                 replacements: [
@@ -498,7 +496,7 @@ async function resumeRestartStore(
               ? saved?.queuedInputIds.length
                 ? { ...saved, resumeTurn: false }
                 : undefined
-              : ((completedRun ? { ...saved, resumeTurn: false as const } : saved) ??
+              : ((completedMarker ? { ...completedMarker, resumeTurn: false as const } : saved) ??
                 (parked ||
                 (orphanedRun &&
                   windows?.some(
