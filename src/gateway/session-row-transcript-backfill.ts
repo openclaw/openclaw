@@ -94,7 +94,6 @@ export async function backfillSessionRowTranscriptFields(
       },
       undefined,
       signal,
-      "background",
     );
     return fields ? presentSessionRowTranscriptFields(params, fields) : undefined;
   } finally {

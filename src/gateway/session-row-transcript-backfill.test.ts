@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import {
   observeHostDataSql,
   observeSqliteReadSql,
@@ -26,6 +27,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
 import { backfillSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
@@ -69,6 +71,14 @@ async function withColdStore(params: BackfillParams, read: () => Promise<void>) 
     await waitForSessionTranscriptIndexReconcile(options);
     await closeOpenClawAgentDatabaseByPathAsync(options.path, options.agentId);
   }
+}
+
+function clearPreview(params: BackfillParams) {
+  runOpenClawAgentWriteTransaction(({ db }) => {
+    db.prepare(
+      "UPDATE session_windows SET row_transcript_json = NULL, row_transcript_updated_at = NULL WHERE session_id = ?",
+    ).run(params.sessionId);
+  }, sessionDatabaseOptions(params));
 }
 
 function backfillInDatabase(params: BackfillParams) {
@@ -116,6 +126,46 @@ async function withSession(
 }
 
 describe("session row transcript backfill", () => {
+  it("keeps turn-end backfill ahead of later writes", async () => {
+    await withSession(
+      async (params) => {
+        const options = sessionDatabaseOptions(params);
+        clearPreview(params);
+        const entered = createDeferred();
+        const release = createDeferred();
+        const held = runOpenClawAgentWorkerWrite(options, async () => {
+          entered.resolve();
+          await release.promise;
+        });
+        await entered.promise;
+        const activity = backfillSessionRowTranscriptFields(params);
+        const later = runOpenClawAgentWorkerWrite(options, async () =>
+          withOpenClawAgentDatabaseReadOnly(
+            ({ db }) =>
+              db
+                .prepare(
+                  "SELECT row_transcript_json IS NOT NULL AS saved FROM session_windows WHERE session_id = ?",
+                )
+                .get(params.sessionId),
+            options,
+          ),
+        );
+        try {
+          release.resolve();
+          await held;
+          await expect(later).resolves.toEqual({ found: true, value: { saved: 1 } });
+          await expect(activity).resolves.toMatchObject({
+            lastAssistantMessage: { text: "Finished", timestamp: 100 },
+          });
+        } finally {
+          release.resolve();
+          await Promise.allSettled([held, activity, later]);
+        }
+      },
+      [{ ...terminalAssistantMessage("Finished", "fixture"), timestamp: 100 }],
+    );
+  });
+
   it("rebuilds cached heartbeat acknowledgements and retains the conversational assistant reply", async () => {
     await withSession(
       async (params) => {
