@@ -362,6 +362,30 @@ describe("server-owned pending input display", () => {
     expectReceiptQuery(host, ["source-50"]);
   });
 
+  it("refreshes the wait reason of a retained off-page question when the owner changes", () => {
+    const host = createTestPageState(makeChatHost(pendingScope));
+    const older = {
+      ...input,
+      id: "older",
+      runId: "older",
+      queued: true,
+      state: "queued",
+      waitingFor: "automation",
+    } as const;
+    const newer = { ...input, id: "newer", runId: "newer", queued: true, state: "queued" } as const;
+    applyChatPendingInputs(host, { items: [older], total: 1, queuedCount: 1 });
+    applyChatPendingInputs(
+      host,
+      { items: [newer], total: 2, queuedCount: 2, nextBefore: 2 },
+      { receipts: [{ runId: "older", state: "pending", queued: true }], queriedRunIds: ["older"] },
+    );
+    const retained = getChatPendingInputs(host)?.queuedInputs.find(
+      (item) => item.runId === "older",
+    );
+    expect(retained?.queued).toBe(true);
+    expect(retained?.waitingFor).toBeUndefined();
+  });
+
   it("keeps an off-page live queue in a full receipt request", async () => {
     const host = makeChatHost({
       ...pendingScope,

@@ -380,6 +380,9 @@ export async function runActiveReplySteer(
         : getAgentRunContext(injectionTarget.runId)?.sessionEventDelivery === false &&
           isDeliverableMessageChannel(inputChannel))
     ) {
+      if (inputChannel === INTERNAL_MESSAGE_CHANNEL && followupRun.controllerInput?.steer) {
+        followupRun.controllerInput.steer.requestedAtSequence = undefined;
+      }
       return await fallback("input_visibility_mismatch", injectionTarget.runId);
     }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;

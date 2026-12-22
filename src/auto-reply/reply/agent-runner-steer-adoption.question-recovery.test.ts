@@ -115,7 +115,19 @@ describe("question response custody through reply adoption", () => {
           { ...first, prompt: "second input", messageId: `${mode}-second` },
         ]) {
           const state: ReplyOperationRunState = {};
-          await startSteer(key, run, operation, followup, state);
+          const adoption = startSteer(key, run, operation, followup, state);
+          if (mode === "checking" && run !== first) {
+            const input = run.controllerInput;
+            if (!input) {
+              throw new Error("Missing parked control input");
+            }
+            input.steer = {
+              timing: "after-tool",
+              requestedAtSequence: input.sequence,
+              retry: async () => undefined,
+            };
+          }
+          await adoption;
           expect(state.admission).toEqual({
             status: "accepted",
             mode: "followup",

@@ -49,7 +49,18 @@ export function reconcileQueuedInputs(
   const completePage = page.nextBefore === undefined && page.items.length === page.total;
   const observed = new Map(receipts?.map((receipt) => [receipt.runId, receipt]));
   const queried = new Set(receipts === undefined ? [] : queriedRunIds);
-  const current = new Map((completePage ? [] : queued).map((input) => [input.id, input]));
+  const owner = page.items.find((input) => input.queued);
+  const current = new Map<string, ChatPendingInputsPage["items"][number]>();
+  if (!completePage) {
+    for (const input of queued) {
+      current.set(
+        input.id,
+        owner && input.waitingFor !== owner.waitingFor
+          ? { ...input, waitingFor: owner.waitingFor }
+          : input,
+      );
+    }
+  }
   for (const input of page.items) {
     if (input.queued) {
       current.set(input.id, input);
