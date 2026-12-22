@@ -269,6 +269,26 @@ describe("cli session history", () => {
     );
   });
 
+  it("matches an oversized native image without retaining its prompt or image bytes", async () => {
+    const id = "large-upload";
+    const marker = formatCliImageTurnContext(hashCliImageTurnEntryId(id));
+    const image = {
+      ...nativeImage,
+      source: { ...nativeImage.source, data: "A".repeat(1_228_800) },
+    };
+    const entry = claudeUser([{ type: "text", text: `Large image\n\n${marker}` }, image], {
+      uuid: "native-large",
+    });
+    const { messages } = await readImportedHistory([entry]);
+    expect(messages).toMatchObject([
+      { content: "[Claude CLI history record omitted from context because it exceeded 1 MiB.]" },
+    ]);
+    const original = imageTurn(id, "Large image", 1, "large");
+    expect(merge([original], messages)).toMatchObject([
+      { ...original, __openclaw: { ...original["__openclaw"], externalId: "native-large" } },
+    ]);
+  });
+
   it("merges a path-referenced image turn whose local row has no media facts", () => {
     const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
     const localEntryId = "local-image-path";
