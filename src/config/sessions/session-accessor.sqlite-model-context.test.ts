@@ -35,6 +35,42 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
   return scope;
 }
 
+it.each(["delivery-mirror", "automation-result"])(
+  "keeps the inference source when %s displaces the reply from a warm page",
+  (model) =>
+    withOpenClawTestState({ label: "mirror-model-source" }, async (state) => {
+      const scope = await seedScope(state, "page-model");
+      await SessionManager.openAsync(scope);
+      const read = () =>
+        readSessionTranscriptModelContext(scope, undefined, { maxEvents: 2, maxBytes: 4096 });
+      await appendTranscriptMessage(scope, {
+        message: makeAgentAssistantMessage({
+          provider: "openai",
+          model: "model-a",
+          content: [{ type: "text", text: "Reply" }],
+        }),
+      });
+      await waitForSessionTranscriptProjection(scope);
+      read();
+      await appendTranscriptMessage(scope, {
+        message: makeAgentAssistantMessage({
+          provider: "openclaw",
+          model,
+          content: [{ type: "text", text: "Reply" }],
+        }),
+      });
+      await appendTranscriptMessage(scope, {
+        message: { role: "user", content: "Next", timestamp: 3 },
+      });
+      await waitForSessionTranscriptProjection(scope);
+      const appended = read();
+      expect(appended.events).toContainEqual(
+        expect.objectContaining({ type: "model_change", provider: "openai", modelId: "model-a" }),
+      );
+      expect(read()).toEqual(appended);
+    }),
+);
+
 it("streams long full-fidelity contexts with bounded statement counts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
     const scope = await seedScope(state, "cursors");
