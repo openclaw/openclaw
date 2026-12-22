@@ -323,7 +323,8 @@ it("pairs quarter rows with their partitions through refresh, rollback writes, a
     await refreshUsage({ config: {}, agentId, sessionFiles: [first] });
     expect(coverage()).toEqual({ partitions: 2, quarters: 2, paired: 2 });
     await fs.unlink(second);
-    await refreshUsage({ config: {}, agentId });
+    const status = await refreshUsage({ config: {}, agentId, waitForRefresh: true });
+    expect(status).toBe("refreshed");
     expect(coverage()).toEqual({ partitions: 1, quarters: 1, paired: 1 });
   });
 });
