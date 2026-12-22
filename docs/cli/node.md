@@ -233,8 +233,8 @@ openclaw config set nodeHost.autoUpdate.enabled false
 
 `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also turn it off. The Gateway's
 `update.auto.enabled` is a separate setting. Source checkouts, native app nodes, private workers, and
-the `dev` and `extended-stable` channels do not update automatically. A release that needs a database migration waits for a normal
-update. See
+the `dev` and `extended-stable` channels do not update automatically. A release that migrates the shared state database
+waits for a normal update. See
 [Headless node updates](/install/updating/automatic-updates#headless-node-updates).
 
 ## Pairing

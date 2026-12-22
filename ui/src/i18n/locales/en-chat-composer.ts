@@ -40,7 +40,6 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
       working: "{name} is working",
@@ -231,7 +230,6 @@ const catalog = {
         "Discard this local copy. This does not cancel a message already received by the Gateway.",
       steer: "Steer",
       states: {
-        applyingSettings: "Applying session settings",
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
