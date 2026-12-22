@@ -1,3 +1,4 @@
+import type { SpawnOptions } from "node:child_process";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -73,6 +74,18 @@ function stubLauncher(error?: Error & { code?: string }) {
   };
 }
 
+function stubSignalAwareLauncher() {
+  const launch = stubLauncher();
+  return (command: string, args: string[], options: SpawnOptions) => {
+    const child = launch(command, args);
+    // Model Node's lifetime signal listener; the adapter owns the shorter startup scope.
+    const cancel = () => child.emit("error", new Error("spawn aborted"));
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    child.once("close", () => options.signal?.removeEventListener("abort", cancel));
+    return child;
+  };
+}
+
 function finishRoot() {
   stub.emitExit(0);
   stub.emitClose(0);
@@ -133,6 +146,48 @@ beforeEach(async () => {
 afterEach(() => {
   Object.defineProperty(process, "platform", platform);
   vi.restoreAllMocks();
+});
+
+it("detaches construction cancellation once the Windows process is ready", async () => {
+  const abort = new AbortController();
+  native.spawn.mockImplementationOnce(stubSignalAwareLauncher());
+  const child = await createOwnedStdioProcess({ ...fixture, abortSignal: abort.signal });
+  try {
+    abort.abort();
+    expect(native.terminate).not.toHaveBeenCalled();
+    expect(native.close).not.toHaveBeenCalled();
+    expect(child.pid).toBe(5678);
+  } finally {
+    await closeOwnedStdioProcess(child, { force: true });
+  }
+  expect(native.terminate).toHaveBeenCalledOnce();
+});
+
+it("still cancels construction while Windows input preparation is pending", async () => {
+  const { createChildAdapter } = await import("./supervisor/adapters/child.js");
+  const abort = new AbortController();
+  const preparing = createDeferred();
+  const release = createDeferred();
+  native.spawn.mockImplementationOnce(stubSignalAwareLauncher());
+  const { ready } = await createChildAdapter({
+    ...fixture,
+    abortSignal: abort.signal,
+    input: "startup\n",
+    prepareInput: async () => {
+      preparing.resolve();
+      await release.promise;
+    },
+  });
+  const rejected = expect(ready).rejects.toThrow("child construction aborted");
+  try {
+    await preparing.promise;
+    abort.abort();
+    expect(native.terminate).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    await rejected;
+  }
+  expect(native.spawn).toHaveBeenCalledOnce();
 });
 
 it("joins the Job after root exit with descendants holding stdio", async () => {
