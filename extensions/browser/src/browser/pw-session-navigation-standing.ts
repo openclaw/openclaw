@@ -7,7 +7,7 @@ import {
 
 const log = createSubsystemLogger("browser").child("navigation");
 
-type FrameTree = { frame: { id: string; url: string }; childFrames?: FrameTree[] };
+export type FrameTree = { frame: { id: string; url: string }; childFrames?: FrameTree[] };
 type StandingDocument = {
   url: string;
   headers: Record<string, string>;
