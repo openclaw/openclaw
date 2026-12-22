@@ -60,6 +60,13 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
       runtime.exit(1);
       return;
     }
+    if (!process.stdin.isTTY) {
+      runtime.error(
+        `Uninstall needs an interactive terminal to choose components. For automation, pass --non-interactive --yes with --all or explicit scopes, for example ${formatCliCommand("openclaw uninstall --non-interactive --yes --all")}.`,
+      );
+      runtime.exit(1);
+      return;
+    }
     const selection = await multiselect<UninstallScope>(
       styleSelectParams({
         message: "Uninstall which components?",
@@ -96,6 +103,13 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
   }
 
   if (interactive && !opts.yes && !opts.dryRun) {
+    if (!process.stdin.isTTY) {
+      runtime.error(
+        `Uninstall needs an interactive terminal to confirm removal. For automation, pass ${formatCliCommand("openclaw uninstall --non-interactive --yes --all")} (or explicit scopes), or preview with ${formatCliCommand("openclaw uninstall --dry-run --all")}.`,
+      );
+      runtime.exit(1);
+      return;
+    }
     const ok = await confirm({
       message: stylePromptMessage("Proceed with uninstall?"),
     });

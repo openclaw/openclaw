@@ -23,6 +23,20 @@ vi.mock("@clack/prompts", () => clackMocks);
 
 const { uninstallCommand } = await import("./uninstall.js");
 
+function overrideStdinIsTTY(isTTY: boolean): Disposable {
+  const previous = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { configurable: true, get: () => isTTY });
+  return {
+    [Symbol.dispose]() {
+      if (previous) {
+        Object.defineProperty(process.stdin, "isTTY", previous);
+      } else {
+        Reflect.deleteProperty(process.stdin, "isTTY");
+      }
+    },
+  };
+}
+
 describe("uninstallCommand", () => {
   const runtime = createCleanupCommandRuntime();
 
@@ -46,6 +60,7 @@ describe("uninstallCommand", () => {
   });
 
   it("defaults bare interactive uninstall to gateway service only", async () => {
+    using _ = overrideStdinIsTTY(true);
     await uninstallCommand(runtime, { dryRun: true });
     expect(clackMocks.multiselect).toHaveBeenCalledWith(
       expect.objectContaining({ initialValues: ["service"] }),
@@ -53,6 +68,44 @@ describe("uninstallCommand", () => {
     expect(clackMocks.confirm).not.toHaveBeenCalled();
     expect(cleanupCommandLogMessages(runtime)).toContain("[dry-run] remove gateway service");
     expectDataPreserved();
+  });
+
+  it("refuses the scope picker instead of crashing when stdin is not a TTY", async () => {
+    using _ = overrideStdinIsTTY(false);
+    await expect(uninstallCommand(runtime, { dryRun: true })).rejects.toMatchObject({
+      name: "ExitError",
+      code: 1,
+    });
+    expect(clackMocks.multiselect).not.toHaveBeenCalled();
+    expect(cleanupCommandErrorMessages(runtime).join("\n")).toContain(
+      "Uninstall needs an interactive terminal to choose components",
+    );
+    expectDataPreserved();
+  });
+
+  it("refuses the removal confirmation instead of crashing when stdin is not a TTY", async () => {
+    using _ = overrideStdinIsTTY(false);
+    await expect(uninstallCommand(runtime, { all: true })).rejects.toMatchObject({
+      name: "ExitError",
+      code: 1,
+    });
+    expect(clackMocks.confirm).not.toHaveBeenCalled();
+    expect(cleanupCommandErrorMessages(runtime).join("\n")).toContain(
+      "Uninstall needs an interactive terminal to confirm removal",
+    );
+    expectDataPreserved();
+  });
+
+  it("keeps the non-TTY dry-run preview free of prompts", async () => {
+    using _ = overrideStdinIsTTY(false);
+    await uninstallCommand(runtime, { all: true, dryRun: true });
+    expect(clackMocks.confirm).not.toHaveBeenCalled();
+    expect(cleanupCommandLogMessages(runtime)).toContain("[dry-run] remove gateway service");
+    expect(removeStateAndLinkedPaths).toHaveBeenCalledWith(
+      expect.any(Object),
+      runtime,
+      expect.objectContaining({ dryRun: true }),
+    );
   });
 
   it.each([
