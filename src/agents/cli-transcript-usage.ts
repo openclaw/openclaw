@@ -1,10 +1,46 @@
-/** Projects CLI run usage onto the persisted assistant transcript record. */
+import type { Usage } from "../llm/types.js";
+import { buildUsageWithNoCost } from "./stream-message-shared.js";
 import type { NormalizedUsage } from "./usage.js";
 
 export type CliTranscriptUsage = Pick<
   NormalizedUsage,
-  "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "total" | "contextUsage"
+  | "input"
+  | "output"
+  | "cacheRead"
+  | "cacheWrite"
+  | "cacheWrite1h"
+  | "cacheTelemetry"
+  | "cacheUnmeasuredInput"
+  | "total"
+  | "contextUsage"
 >;
+
+export function buildCliTranscriptCounters(usage: CliTranscriptUsage | undefined): Usage {
+  const counters = buildUsageWithNoCost({
+    input: usage?.input,
+    output: usage?.output,
+    cacheRead: usage?.cacheRead,
+    cacheWrite: usage?.cacheWrite,
+    totalTokens: usage?.total,
+  });
+  // Stored usage requires a number. A synthetic zero must not turn an
+  // unmeasured prompt into a cache miss when the transcript is replayed.
+  if (usage?.cacheTelemetry) {
+    counters.cacheTelemetry = usage.cacheTelemetry;
+    if (usage.cacheUnmeasuredInput !== undefined) {
+      counters.cacheUnmeasuredInput = usage.cacheUnmeasuredInput;
+    }
+  } else if (usage?.cacheRead === undefined && (counters.input > 0 || counters.cacheWrite > 0)) {
+    counters.cacheTelemetry = { state: "unavailable" };
+  }
+  if (usage?.cacheWrite1h) {
+    counters.cacheWrite1h = usage.cacheWrite1h;
+  }
+  if (usage?.contextUsage) {
+    counters.contextUsage = usage.contextUsage;
+  }
+  return counters;
+}
 
 const CLI_TRANSCRIPT_UNAVAILABLE_USAGE = {
   input: 0,
@@ -15,16 +51,16 @@ const CLI_TRANSCRIPT_UNAVAILABLE_USAGE = {
   contextUsage: { state: "unavailable" },
 } as const;
 
-/**
- * Transcript counters account for the whole turn; `contextUsage` stays the latest call's
- * prompt size so context readers never size the window from a multi-call aggregate.
- */
 export function resolveCliTranscriptUsage(
   lastCallUsage: CliTranscriptUsage | undefined,
-  turnUsage: CliTranscriptUsage | undefined,
+  turnUsage: (CliTranscriptUsage & Pick<NormalizedUsage, "usageReport">) | undefined,
 ): CliTranscriptUsage {
   if (!lastCallUsage) {
-    return CLI_TRANSCRIPT_UNAVAILABLE_USAGE;
+    // A terminal total prices the turn even when there was no per-call
+    // sample. The aggregate must never stand in for the prompt window.
+    return turnUsage && turnUsage.usageReport?.state !== "unavailable"
+      ? { ...turnUsage, contextUsage: { state: "unavailable" } }
+      : CLI_TRANSCRIPT_UNAVAILABLE_USAGE;
   }
   const counters = turnUsage ?? lastCallUsage;
   if (lastCallUsage.contextUsage) {

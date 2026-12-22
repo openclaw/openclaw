@@ -32,7 +32,7 @@ final class GatewayConnectionStateUITests: XCTestCase {
         let nodeFailed = try await self.control(fixtureURL, path: "await?node=2")
         XCTAssertTrue(nodeFailed.connectedRoles.contains("operator"))
         let reconnecting = app.descendants(matching: .any).matching(identifier: "chat-status-strip-text")
-            .matching(NSPredicate(format: "label BEGINSWITH %@", "Reconnecting to ")).firstMatch
+            .matching(NSPredicate(format: "label == %@", "Reconnecting…")).firstMatch
         XCTAssertFalse(reconnecting.exists, "connection-state:healthy-operator:no-chat-reconnect-status")
         XCTAssertFalse(app.staticTexts["Connection timed out"].exists)
         XCTAssertTrue(input.isEnabled, "connection-state:healthy-operator:composer-enabled")
@@ -110,27 +110,13 @@ final class GatewayConnectionStateUITests: XCTestCase {
     }
 
     private func launchConnectionApp(_ app: XCUIApplication, setupCode: String) {
-        addUIInterruptionMonitor(withDescription: "Local network access") { alert in
-            guard alert.buttons["Allow"].exists else { return false }
-            alert.buttons["Allow"].tap()
-            return true
-        }
         app.launchArguments = [
             "--openclaw-reset-onboarding", "--openclaw-initial-tab", "chat",
             "--openclaw-initial-destination", "chat", "-AppleLanguages", "(en)",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setupField = app.textFields["Enter setup code"]
-        XCTAssertTrue(setupField.waitForExistence(timeout: 5))
-        setupField.tap()
-        setupField.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
+        XCTAssertTrue(app.buttons["RootTabs.Sidebar.Show"].wait(for: \.isHittable, toEqual: true, timeout: 60))
     }
 
     private func control(_ baseURL: URL, path: String, method: String = "GET") async throws -> ConnectionState {

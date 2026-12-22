@@ -4,7 +4,6 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
   SqliteWorkerError,
   hasSqliteWorkerOutcomeUnknown,
@@ -29,6 +28,7 @@ import {
 import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { loadPersistedAuthProfileStore as readPersistedStore } from "./persisted.js";
 import { mergeLocalAuthProfileStoreWithInheritedStore } from "./runtime-snapshot-owner.js";
@@ -383,7 +383,7 @@ it.for(["local", "legacy-shared"] as const)(
       const reservation = reserveAuthProfileUsagePreparation([
         resolveOpenClawStateSqlitePath(state.env),
       ]);
-      const captured = createDeferred();
+      const captured = createTestCheckpoint();
       const capture = executions.captureOpenClawAgentDatabaseExecutionAsync;
       vi.spyOn(executions, "captureOpenClawAgentDatabaseExecutionAsync").mockImplementation(
         async (...args) => {
@@ -400,11 +400,7 @@ it.for(["local", "legacy-shared"] as const)(
       });
       void updating.catch(() => {});
       try {
-        await awaitGateBeforeSettlement(
-          captured.promise,
-          updating,
-          "Auth update settled before physical capture",
-        );
+        await captured.waitBefore(updating, "Auth update settled before physical capture");
         const original = `${databasePath}.original`;
         renameSync(databasePath, original);
         copyFileSync(original, databasePath);
@@ -449,7 +445,6 @@ it.each(["stale", "newer-write", "rebound-owner"])(
           if (!execution) {
             throw new Error("Missing real auth execution");
           }
-          // Release revokes the real borrow synchronously; its pending operation must settle first.
           void execution.release().catch(() => {});
           throw new SqliteWorkerError("Synthetic lost commit acknowledgment", "outcome-unknown");
         },

@@ -4,6 +4,7 @@ import { isConversationConfigChange } from "../../../../src/config/read-dependen
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentIdentityResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
@@ -72,7 +73,6 @@ export function fetchAgentIdentity(
           return identity;
         },
         (error: unknown) => {
-          // Renders share the rejected request until the retry window opens.
           entry.refreshAt = Date.now() + resolveGatewayReadRetryDelayMs(error, entry.failures++);
           throw error;
         },
@@ -131,14 +131,24 @@ export function createAgentIdentityCapability(
     if (identityChanged || accessLost) {
       identities.clear();
     } else if (connected && hadIdentities) {
-      void capability.ensure([...identities.keys()]);
+      const generation = connectionGeneration;
+      const refresh = () => capability.ensure([...identities.keys()]);
+      const reply = cachedClient && pendingReconnectReply(cachedClient);
+      if (reply) {
+        void reply.then((resume) => {
+          if (resume && generation === connectionGeneration) {
+            void refresh();
+          }
+        });
+      } else {
+        void refresh();
+      }
     }
     if ((identityChanged || accessLost) && hadIdentities) {
       publish();
     }
   };
 
-  // This Gateway-lifetime owner retires identity caches across connection, access, and roster changes.
   gateway.subscribe(resetForGateway);
 
   const invalidate = (agentIds: readonly (string | null | undefined)[]) => {
@@ -147,7 +157,6 @@ export function createAgentIdentityCapability(
     for (const agentId of ids) {
       identities.delete(agentId);
     }
-    // Chat can hold a shared request without a capability snapshot.
     if (ids.length > 0) {
       publish();
     }
@@ -191,7 +200,6 @@ export function createAgentIdentityCapability(
         return;
       }
       const generation = connectionGeneration;
-      // Request-cache eviction does not retire this owner's settled identity.
       const missing = normalizeUniqueTrimmedStringList(agentIds).filter(
         (agentId) => identities.get(agentId)?.generation !== generation,
       );
@@ -204,15 +212,11 @@ export function createAgentIdentityCapability(
             [agentId, await fetchAgentIdentity(client, agentId).catch(() => null)] as const,
         ),
       );
-      // The synchronous Gateway subscription retires this generation on client,
-      // connection, presentation-scope, or access changes.
       if (connectionGeneration !== generation) {
         return;
       }
       let changed = false;
       for (const [agentId, identity] of results) {
-        // Overlapping ensure calls share the request, so only its first
-        // publication changes the snapshot observed by subscribers.
         if (identity) {
           changed ||= identities.get(agentId)?.identity !== identity;
           identities.set(agentId, { identity, generation });

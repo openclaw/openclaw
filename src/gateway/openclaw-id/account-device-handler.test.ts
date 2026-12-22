@@ -1,6 +1,3 @@
-// openclawId.account releases a device sign-in's ID token only to the live personal connection
-// and profile that started it: the Gateway holds the device code, and authority is checked
-// again after the issuer answers, right before the token leaves the Gateway.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 
@@ -8,7 +5,6 @@ const ISSUER = "https://issuer.example.test/api/auth";
 const config = {
   gateway: { openclawId: { enabled: true, issuerUrl: ISSUER, clientId: "control-ui" } },
 };
-// Runs while the Gateway waits for the issuer's token response.
 let duringRedemption = () => {};
 
 function idToken(claims: Record<string, unknown>) {
@@ -54,7 +50,6 @@ beforeAll(async () => {
           user_code: "WDJB-MJHT",
           verification_uri: "https://issuer.example.test/device",
           expires_in: 600,
-          // A one-millisecond polling interval keeps the test on real time.
           interval: 0.001,
         });
       }
@@ -69,7 +64,6 @@ beforeAll(async () => {
       });
     }),
   );
-  // The sign-in flow captures fetch when the handler module loads.
   ({ openclawIdHandlers: handlers } = await import("../server-methods/openclaw-id.js"));
 });
 

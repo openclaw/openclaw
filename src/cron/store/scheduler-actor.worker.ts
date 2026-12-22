@@ -12,6 +12,7 @@ import {
   hasActiveCronRun,
   hasScheduledNextRunAtMs,
   isJobEnabled,
+  isRecurringTimeSchedule,
   isTimeScheduledJob,
   needsCronTimerMaintenance,
   recomputeJobNextRunAtMs,
@@ -96,17 +97,24 @@ function readJobs(database: OpenClawStateDatabase, storeKey: string): CronJob[] 
   ).store.jobs;
 }
 
+function startupCatchupWakeAtMs(job: CronJob): number | undefined {
+  return (
+    job.state.admissionDeferred?.retryAtMs ??
+    (job.state.nextRunAtMs === job.state.startupCatchupAtMs
+      ? job.state.startupCatchupAtMs
+      : undefined)
+  );
+}
+
 function waitsForStartupBatch(actor: SchedulerActor, job: CronJob): boolean {
   const pending = actor.startupBatch?.overflow.get(job.id);
   return (
     pending !== undefined &&
-    job.state.nextRunAtMs === pending.catchupAtMs &&
-    job.state.startupCatchupAtMs === pending.catchupAtMs &&
+    startupCatchupWakeAtMs(job) === pending.catchupAtMs &&
     job.state.lastRunAtMs === pending.lastRunAtMs
   );
 }
 
-/** Overflow starts after the immediate batch settles, including completion in another service. */
 export function settleCronStartupBatchInWorker(
   database: OpenClawStateDatabase,
   storeKey: string,
@@ -134,25 +142,27 @@ export function settleCronStartupBatchInWorker(
       ).store.jobs;
       for (const job of jobs) {
         const pending = batch.overflow.get(job.id);
-        if (
-          !pending ||
-          job.state.nextRunAtMs !== pending.catchupAtMs ||
-          job.state.startupCatchupAtMs !== pending.catchupAtMs
-        ) {
+        if (!pending || startupCatchupWakeAtMs(job) !== pending.catchupAtMs) {
           continue;
         }
         const previousEnabled = job.enabled ?? true;
         if (job.state.lastRunAtMs !== pending.lastRunAtMs) {
-          // A manual run consumed this catch-up while preserving its own cadence.
           job.state.startupCatchupAtMs = undefined;
+          delete job.state.admissionDeferred;
         } else {
-          job.state.nextRunAtMs = resolveNextRunAtMsOrDisable({
+          const wakeAtMs = resolveNextRunAtMsOrDisable({
             state,
             job,
             candidate: nowMs + pending.delayMs,
             deferredNotifications: result.notifications,
           });
-          job.state.startupCatchupAtMs = job.state.nextRunAtMs;
+          if (job.state.admissionDeferred && wakeAtMs !== undefined) {
+            job.state.admissionDeferred.retryAtMs = wakeAtMs;
+          } else {
+            delete job.state.admissionDeferred;
+            job.state.nextRunAtMs = wakeAtMs;
+            job.state.startupCatchupAtMs = wakeAtMs;
+          }
         }
         updateCronRuntimeRow(db, storeKey, job, previousEnabled);
         result.jobs.push(job);
@@ -204,8 +214,6 @@ function scheduleWake(
       const notify = channel.postMessage.bind(channel);
       notify(wake);
     }
-    // Admission can be temporarily closed. Retry the notification without retaining
-    // a database handle or performing work under the previous command's admission.
     scheduleWake(storeKey, actor, MAX_CRON_TIMER_DELAY_MS);
   }, delayMs);
   actor.timer.unref();
@@ -217,6 +225,7 @@ function armActor(
   snapshot: CronSchedulerSnapshot,
   jobs: CronJob[],
   nowMs: number,
+  refreshOnly: boolean,
 ): number | undefined {
   clearTimeout(actor.timer);
   actor.timer = undefined;
@@ -235,13 +244,20 @@ function armActor(
       continue;
     }
     enabled = true;
+    const retryAtMs = job.state.admissionDeferred?.retryAtMs;
     if (
+      job.state.queuedAtMs !== undefined &&
+      job.state.restartResume?.phase === "pending" &&
+      retryAtMs !== undefined &&
+      (refreshOnly || retryAtMs > nowMs)
+    ) {
+      nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, Math.max(nowMs, retryAtMs));
+    } else if (
       !hasActiveCronRun(job, false) &&
       !waitsForStartupBatch(actor, job) &&
       hasScheduledNextRunAtMs(job.state.nextRunAtMs)
     ) {
-      const dueAtMs = Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0);
-      // Compare actual wake times so a guarded refire cannot postpone another job.
+      const dueAtMs = Math.max(job.state.nextRunAtMs, retryAtMs ?? 0);
       nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, cronTimerWakeAtMs(dueAtMs, nowMs));
     }
   }
@@ -250,8 +266,6 @@ function armActor(
   }
   const wakeAtMs = nextWakeAtMs ?? nowMs + MAX_CRON_TIMER_DELAY_MS;
   actor.wakeAtMs = wakeAtMs;
-  // Observe wall-clock changes without reloading SQL every minute. Native timers
-  // alone cannot notice a clock step or suspend on every supported platform.
   scheduleWake(storeKey, actor, Math.min(wakeAtMs - nowMs, MAX_CRON_TIMER_DELAY_MS), wakeAtMs);
   return wakeAtMs;
 }
@@ -301,7 +315,6 @@ function boundedCatchup(
       for (const job of jobs.values()) {
         if (
           !isJobEnabled(job) ||
-          // Pending admission already owns its slot and retry deadline across restarts.
           job.state.admissionDeferred !== undefined ||
           skipped.has(job.id) ||
           waitsForStartupBatch(actor, job) ||
@@ -337,9 +350,7 @@ function boundedCatchup(
         }
         if (
           config.cronConfig?.skipMissedJobs &&
-          (job.schedule.kind === "cron" || job.schedule.kind === "every") &&
-          // A wake that is only late, with no restart or clock jump, still runs the slot
-          // that came due while this Gateway was up.
+          isRecurringTimeSchedule(job.schedule) &&
           !(lateWake && job.state.nextRunAtMs !== undefined && job.state.nextRunAtMs <= nowMs)
         ) {
           if (
@@ -352,11 +363,6 @@ function boundedCatchup(
         }
       }
       missed.sort((left, right) => (left.state.nextRunAtMs ?? 0) - (right.state.nextRunAtMs ?? 0));
-      // Startup defers agent work missed during downtime. A due slot that came due
-      // after this Gateway went live, such as a job added before the scheduler
-      // finished starting, is only late; deferring it would push its first run out.
-      // A future nextRunAtMs means the miss was found from persisted lastRun state,
-      // which is downtime.
       const isLateLiveSlot = (job: CronJob) => {
         const dueAtMs = job.state.nextRunAtMs;
         return (
@@ -377,16 +383,30 @@ function boundedCatchup(
       const overflow = new Map<string, StartupOverflow>();
       for (const [index, { job, delayMs }] of deferred.entries()) {
         const candidate = nowMs + (delayMs ?? staggerMs) + index * staggerMs;
-        job.state.nextRunAtMs = resolveNextRunAtMsOrDisable({
+        const wakeAtMs = resolveNextRunAtMsOrDisable({
           state,
           job,
           candidate,
           deferredNotifications: notifications,
         });
-        job.state.startupCatchupAtMs = job.state.nextRunAtMs;
-        if (delayMs === undefined && job.state.nextRunAtMs !== undefined) {
+        if (
+          wakeAtMs !== undefined &&
+          (job.state.restartRetryConsumed || job.schedule.kind === "at")
+        ) {
+          job.state.admissionDeferred = {
+            reason: "Waiting after restart",
+            sinceMs: nowMs,
+            attempts: 1,
+            retryAtMs: wakeAtMs,
+          };
+          job.state.startupCatchupAtMs = undefined;
+        } else {
+          job.state.nextRunAtMs = wakeAtMs;
+          job.state.startupCatchupAtMs = wakeAtMs;
+        }
+        if (delayMs === undefined && wakeAtMs !== undefined) {
           overflow.set(job.id, {
-            catchupAtMs: job.state.nextRunAtMs,
+            catchupAtMs: wakeAtMs,
             delayMs: (index + 1) * staggerMs,
             lastRunAtMs: job.state.lastRunAtMs,
           });
@@ -433,25 +453,30 @@ export function runCronSchedulerInWorker(
   const key = JSON.stringify([database.path, input.storeKey]);
   let actor = actors.get(key);
   const starting = !actor && command.type === "cron.schedulerStart";
-  if (!actor && command.type !== "cron.schedulerStart") {
+  const channelName =
+    command.type === "cron.schedulerStart" ||
+    (command.type === "cron.schedulerRefresh" && command.input.subscribe && input.snapshot)
+      ? input.channelName
+      : undefined;
+  if (!actor && !channelName) {
     return emptyResult();
   }
   if (!actor) {
     actor = { storeKey: input.storeKey, databasePath: database.path, channels: new Map() };
     actors.set(key, actor);
   }
-  if (command.type === "cron.schedulerStart" && !actor.channels.has(command.input.channelName)) {
-    const channel = new BroadcastChannel(command.input.channelName);
+  if (channelName && !actor.channels.has(channelName)) {
+    const channel = new BroadcastChannel(channelName);
     channel.unref();
-    actor.channels.set(command.input.channelName, {
-      channel,
-      paused: command.input.paused ?? false,
-    });
-  }
-  if (command.type !== "cron.schedulerStart" && command.input.channelName) {
-    const subscriber = actor.channels.get(command.input.channelName);
-    if (subscriber && command.input.paused !== undefined) {
-      subscriber.paused = command.input.paused;
+    actor.channels.set(channelName, { channel, paused: input.paused ?? false });
+  } else if (
+    command.type !== "cron.schedulerStart" &&
+    input.channelName &&
+    input.paused !== undefined
+  ) {
+    const subscriber = actor.channels.get(input.channelName);
+    if (subscriber) {
+      subscriber.paused = input.paused;
     }
   }
   const snapshot = input.snapshot
@@ -465,18 +490,15 @@ export function runCronSchedulerInWorker(
     (command.type === "cron.schedulerRefresh" ? command.input.options?.nowMs : undefined) ??
     Date.now();
   const monotonicMs = input.monotonicMs ?? performance.now();
-  const elapsedWallMs = actor.lastWallMs === undefined ? 0 : nowMs - actor.lastWallMs;
+  const wallDeltaMs = actor.lastWallMs === undefined ? 0 : nowMs - actor.lastWallMs;
   const elapsedMonotonicMs =
     actor.lastMonotonicMs === undefined ? 0 : monotonicMs - actor.lastMonotonicMs;
-  const clockJumped = elapsedWallMs - elapsedMonotonicMs > MIN_REFIRE_GAP_MS;
-  // Refreshes keep the last tick's baselines, so a later tick still sees this jump.
+  const clockJumped = wallDeltaMs - elapsedMonotonicMs > MIN_REFIRE_GAP_MS;
   actor.catchupNeeded ||=
     clockJumped || (actor.wakeAtMs !== undefined && nowMs > actor.wakeAtMs + MIN_REFIRE_GAP_MS);
   const forwardJump = actor.catchupNeeded;
   const result = emptyResult();
   collectChanges(result, settleCronStartupBatchInWorker(database, input.storeKey, nowMs));
-  // This synchronous worker command owns all intervening writes. Fold their
-  // postimages into the loaded rows before selecting maintenance and the next wake.
   const jobs = new Map(readJobs(database, input.storeKey).map((job) => [job.id, job]));
   const currentJobs = () => {
     for (const job of result.jobs) {
@@ -489,6 +511,25 @@ export function runCronSchedulerInWorker(
     (command.type === "cron.schedulerRefresh" ||
       [...actor.channels.values()].some(({ paused }) => !paused))
   ) {
+    const userTimezone = snapshot.config.userTimezone ?? null;
+    if (userTimezone !== actor.activeHoursUserTimezone) {
+      const options = {
+        activeHoursUserTimezone: userTimezone,
+        previousActiveHoursUserTimezone: actor.activeHoursUserTimezone,
+      };
+      if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
+        collectChanges(
+          result,
+          scheduleUnownedCronJobsInWorker(database, {
+            storeKey: input.storeKey,
+            options,
+            snapshot: { nowMs },
+          }).outcome,
+        );
+      }
+      currentJobs();
+      actor.activeHoursUserTimezone = userTimezone;
+    }
     let candidates: CronJob[] = [];
     let overflow = new Map<string, StartupOverflow>();
     if (starting || (command.type === "cron.schedulerTick" && forwardJump)) {
@@ -557,7 +598,6 @@ export function runCronSchedulerInWorker(
       currentJobs();
       for (const job of owned) {
         if (job.state.nextRunAtMs !== undefined && job.state.nextRunAtMs > nowMs) {
-          // Recovery must not consume the future occurrence's receipt identity.
           job.state.nextRunAtMs = computeJobPreviousRunAtOrBeforeMs(job, nowMs);
         }
       }
@@ -609,14 +649,9 @@ export function runCronSchedulerInWorker(
         actor.startupBatch.overflow.set(id, pending);
       }
     }
-    // Due work is selected before maintenance; backward clock movement never
-    // recomputes a valid future deadline or rewinds an already-consumed slot.
-    const userTimezone = snapshot.config.userTimezone ?? null;
     const options = {
-      activeHoursUserTimezone:
-        userTimezone !== actor.activeHoursUserTimezone ? userTimezone : undefined,
       recomputeExpired: command.type !== "cron.schedulerRefresh",
-      repairFutureCronNextRunAtMs: command.type !== "cron.schedulerRefresh" && elapsedWallMs >= 0,
+      repairFutureCronNextRunAtMs: command.type !== "cron.schedulerRefresh" && wallDeltaMs >= 0,
       ...(command.type === "cron.schedulerRefresh" ? command.input.options : undefined),
     };
     if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
@@ -629,10 +664,25 @@ export function runCronSchedulerInWorker(
         }).outcome,
       );
     }
-    actor.activeHoursUserTimezone = userTimezone;
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];
-  result.nextWakeAtMs = armActor(input.storeKey, actor, snapshot, currentJobs(), nowMs);
+  result.nextWakeAtMs = armActor(
+    input.storeKey,
+    actor,
+    snapshot,
+    currentJobs(),
+    nowMs,
+    command.type === "cron.schedulerRefresh",
+  );
+  if (
+    jobs.size === 0 &&
+    !actor.startupBatch &&
+    !input.requests?.length &&
+    ![...actor.channels.values()].some(({ paused }) => paused) &&
+    listActiveCronRunReceiptJobIdsInDatabase(database.db, input.storeKey).size === 0
+  ) {
+    result.canReleaseLease = true;
+  }
   if (command.type !== "cron.schedulerRefresh") {
     actor.catchupNeeded = false;
     actor.lastWallMs = nowMs;

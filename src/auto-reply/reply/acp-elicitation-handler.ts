@@ -15,7 +15,6 @@ import {
   type StructuredInputRecord,
   type StructuredInputValue,
 } from "../../agents/harness/structured-input.js";
-import type { ReplyPayload } from "../types.js";
 
 const MAX_CORRELATION_TEXT = 128;
 
@@ -26,7 +25,6 @@ type ParsedAcpElicitationRequest = {
     | { requestId: string | number | null };
 };
 
-/** Adapts ACP wire scope and codex-acp metadata into the shared structured-input compiler. */
 function parseAcpElicitationRequest(request: AcpElicitationRequest): ParsedAcpElicitationRequest {
   const snapshot = snapshotStructuredInput(request);
   if (!isStructuredInputRecord(snapshot)) {
@@ -142,15 +140,12 @@ const DEFAULT_ELICITATION_TIMEOUT_MS = 15 * 60_000;
 const MAX_REQUEST_ID_TEXT = 128;
 
 export type AcpElicitationHandlerParams = {
-  channelAnswerScope?: string;
   sourceSessionKey: string;
   targetSessionKey: string;
   outerRequestId: string;
   agentId: string;
   runId: string;
-  delivery: {
-    deliver: (kind: "block", payload: ReplyPayload) => Promise<boolean>;
-  };
+  delivery: Parameters<typeof runStructuredInput>[0]["delivery"];
   isActive: () => boolean;
 };
 
@@ -178,16 +173,9 @@ function isContextRequestIdValid(value: AcpJsonRpcId): boolean {
   );
 }
 
-/** Creates the turn-owned ACP form/URL bridge used by channel delivery. */
 export function createAcpElicitationHandler(
   params: AcpElicitationHandlerParams,
 ): AcpElicitationHandler {
-  const delivery = {
-    channelAnswerScope: params.channelAnswerScope,
-    onBlockReply: async (payload: ReplyPayload) => {
-      await params.delivery.deliver("block", payload);
-    },
-  };
   return async (request, context) => {
     if (
       !isContextRequestIdValid(context.requestId) ||
@@ -203,7 +191,7 @@ export function createAcpElicitationHandler(
       agentId: params.agentId,
       runId: params.runId,
       timeoutMs: DEFAULT_ELICITATION_TIMEOUT_MS,
-      delivery,
+      delivery: params.delivery,
       signal: context.signal,
       isActive: params.isActive,
       questionId: (batch) =>

@@ -14,6 +14,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   resolveOpenAIProviderConfigRecord,
   resolveOpenAIRealtimeRequestHeaders,
@@ -21,7 +22,7 @@ import {
 
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 
-type OpenAiTtsVoice = (typeof OPENAI_TTS_VOICES)[number];
+const MINI_TTS_ONLY_VOICES = new Set(["ballad", "cedar", "marin", "verse"]);
 
 function normalizeOpenAITtsBaseUrl(baseUrl?: string): string {
   const trimmed = baseUrl?.trim();
@@ -38,18 +39,16 @@ function isCustomOpenAITtsBaseUrl(baseUrl?: string): boolean {
   );
 }
 
-function isValidOpenAIModel(model: string, baseUrl?: string): boolean {
-  if (isCustomOpenAITtsBaseUrl(baseUrl)) {
-    return true;
-  }
-  return OPENAI_TTS_MODELS.some((candidate) => candidate === model);
-}
-
-function isValidOpenAIVoice(voice: string, baseUrl?: string): voice is OpenAiTtsVoice {
-  if (isCustomOpenAITtsBaseUrl(baseUrl)) {
-    return true;
-  }
-  return OPENAI_TTS_VOICES.some((candidate) => candidate === voice);
+function claimsOpenAIDirectiveValue(
+  value: string,
+  examples: readonly string[],
+  ctx: { selectedProvider?: string; providerConfig?: Record<string, unknown> },
+): boolean {
+  return (
+    ctx.selectedProvider === "openai" ||
+    isCustomOpenAITtsBaseUrl(normalizeOptionalString(ctx.providerConfig?.baseUrl)) ||
+    examples.includes(value)
+  );
 }
 
 const OPENAI_SPEECH_RESPONSE_FORMATS = ["mp3", "opus", "wav"] as const;
@@ -122,7 +121,7 @@ function normalizeOpenAIProviderConfig(
         : normalizeOptionalString(raw.apiKey),
     baseUrl,
     model: normalizeOptionalString(raw.model) ?? "gpt-4o-mini-tts",
-    voice: normalizeOptionalString(raw.voice) ?? "coral",
+    voice: normalizeOptionalString(raw.voice) ?? OPENAI_SPEECH_DEFAULTS.voice,
     speed: normalizeOpenAISpeechSpeed(raw.speed, baseUrl),
     instructions: normalizeOptionalString(raw.instructions),
     responseFormat: normalizeOpenAISpeechResponseFormat(raw.responseFormat),
@@ -136,7 +135,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
     ["voice", "openai_voice", "openaivoice"],
     {
       parse: (ctx) =>
-        isValidOpenAIVoice(ctx.value, normalizeOptionalString(ctx.providerConfig?.baseUrl))
+        claimsOpenAIDirectiveValue(ctx.value, OPENAI_TTS_VOICES, ctx)
           ? { handled: true, overrides: { voice: ctx.value } }
           : { handled: true, warnings: [`invalid OpenAI voice "${ctx.value}"`] },
     },
@@ -146,7 +145,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
     ["model", "openai_model", "openaimodel"],
     {
       parse: (ctx) =>
-        isValidOpenAIModel(ctx.value, normalizeOptionalString(ctx.providerConfig?.baseUrl))
+        claimsOpenAIDirectiveValue(ctx.value, OPENAI_TTS_MODELS, ctx)
           ? { handled: true, overrides: { model: ctx.value } }
           : { handled: false },
     },
@@ -186,10 +185,13 @@ async function requestOpenAISpeech(
   if (!apiKey) {
     throw new Error("OpenAI API key missing");
   }
-  const responseFormat =
-    (mode === "telephony" ? "pcm" : undefined) ??
+  const responseFormat: OpenAiSpeechResponseFormat =
     config.responseFormat ??
-    (isGroqSpeechBaseUrl(config.baseUrl) ? "wav" : req.target === "voice-note" ? "opus" : "mp3");
+    (isGroqSpeechBaseUrl(config.baseUrl)
+      ? "wav"
+      : req.target === "voice-note"
+        ? "opus"
+        : OPENAI_SPEECH_DEFAULTS.outputFormat);
   const { resolveGeneratedMediaMaxBytes } =
     await import("openclaw/plugin-sdk/media-generation-runtime");
   const { text, timeoutMs } = req;
@@ -202,13 +204,6 @@ async function requestOpenAISpeech(
       : model.includes("gpt-4o-mini-tts")
         ? nextInstructions
         : undefined;
-
-  if (!isValidOpenAIModel(model, config.baseUrl)) {
-    throw new Error(`Invalid model: ${model}`);
-  }
-  if (!isValidOpenAIVoice(voice, config.baseUrl)) {
-    throw new Error(`Invalid voice: ${voice}`);
-  }
   const { assertOkOrThrowProviderError, resolveProviderRequestHeaders } =
     await import("openclaw/plugin-sdk/provider-http");
   const proxyCaptureSdk = await import("openclaw/plugin-sdk/proxy-capture");
@@ -223,17 +218,19 @@ async function requestOpenAISpeech(
       "Content-Type": "application/json",
     },
   );
-  const requestBody = JSON.stringify(
-    buildOpenAiSpeechRequestBody({
-      model,
-      text,
-      voice,
-      responseFormat,
-      speed,
-      instructions: effectiveInstructions,
-      extraBody: config.extraBody,
-    }),
-  );
+  const payload = buildOpenAiSpeechRequestBody({
+    model,
+    text,
+    voice,
+    responseFormat,
+    speed,
+    instructions: effectiveInstructions,
+    extraBody: config.extraBody,
+  });
+  if (mode === "telephony") {
+    payload.response_format = "pcm";
+  }
+  const requestBody = JSON.stringify(payload);
   const requestUrl = `${config.baseUrl}/audio/speech`;
   const debugProxyFetchPatchInstalled = proxyCaptureSdk.isDebugProxyGlobalFetchPatchInstalled();
   const { response, release } = await fetchWithSsrFGuard({
@@ -244,15 +241,14 @@ async function requestOpenAISpeech(
       body: requestBody,
     },
     timeoutMs,
+    signal: req.signal,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
     capture: false,
     pinDns: debugProxyFetchPatchInstalled ? false : undefined,
     auditContext: "openai-tts",
   });
   try {
-    // Do not clone a live audio body for capture; an independent reader can spool it.
     if (mode !== "stream" && !debugProxyFetchPatchInstalled) {
-      // Finalization retains capture failures; observe the Promise returned by the SDK view.
       void proxyCaptureSdk
         .captureHttpExchangeAsync({
           url: requestUrl,
@@ -271,7 +267,9 @@ async function requestOpenAISpeech(
 
     await assertOkOrThrowProviderError(response, "OpenAI TTS API error");
 
-    return { response, release, responseFormat, maxBytes };
+    const format = normalizeOptionalLowercaseString(payload.response_format);
+    const outputFormat = format && /^[a-z0-9][a-z0-9_-]*$/.test(format) ? format : "audio";
+    return { response, release, responseFormat: outputFormat, maxBytes };
   } catch (error) {
     await release();
     throw error;
@@ -369,6 +367,22 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         responseFormat: responseFormat ?? base.responseFormat,
       };
     },
+    prepareSynthesis: ({ isTalk, providerConfig, providerOverrides }) => {
+      if (!isTalk) {
+        return undefined;
+      }
+      const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
+      const model = normalizeOptionalString(providerOverrides?.model) ?? config.model;
+      const voice = normalizeOptionalString(providerOverrides?.voice) ?? config.voice;
+      if (
+        !isCustomOpenAITtsBaseUrl(config.baseUrl) &&
+        (model === "tts-1" || model === "tts-1-hd") &&
+        MINI_TTS_ONLY_VOICES.has(voice)
+      ) {
+        return { providerOverrides: { model: "gpt-4o-mini-tts" } };
+      }
+      return undefined;
+    },
     resolveTalkOverrides: ({ params }) => {
       const voice = normalizeOptionalString(params.voiceId);
       const model = normalizeOptionalString(params.modelId);
@@ -379,8 +393,19 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         ...(speed == null ? {} : { speed }),
       };
     },
-    listVoices: async () => OPENAI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
-    // Retained for synchronous SDK consumers through 2026-12-31.
+    listVoices: async ({ baseUrl, providerConfig }) => {
+      const custom = isCustomOpenAITtsBaseUrl(
+        baseUrl ?? normalizeOptionalString(providerConfig?.baseUrl),
+      );
+      return OPENAI_TTS_VOICES.filter((voice) => custom || voice !== "juniper").map((voice) => ({
+        id: voice,
+        name: voice,
+        description:
+          !custom && MINI_TTS_ONLY_VOICES.has(voice)
+            ? "Talk uses gpt-4o-mini-tts for this voice on tts-1 and tts-1-hd."
+            : undefined,
+      }));
+    },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

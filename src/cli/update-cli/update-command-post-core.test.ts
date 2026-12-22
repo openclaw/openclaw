@@ -9,6 +9,7 @@ import {
 } from "../../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { killPidIfAlive, readPidFile, waitForPidToExit } from "../../test-utils/process-tree.js";
 import { createPostCorePluginUpdateResult } from "./update-command-plugins-internals.js";
 import {
@@ -25,10 +26,7 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const pluginUpdate = createPostCorePluginUpdateResult({ status: "ok", changed: true });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const withTempDir = () => tempDirs.make("openclaw-post-core-records-");
 
 describe("continuePostCoreUpdateInFreshProcess", () => {
@@ -105,7 +103,6 @@ await fs.writeFile(process.env.OPENCLAW_UPDATE_POST_CORE_RESULT_PATH, ${JSON.str
         settledAtReturn = await fs.readFile(settledPath, "utf8").catch(() => undefined);
         aliveAtReturn = isPidAlive(await readPidFile(pidPath));
       } finally {
-        // Join the real fixture even on the unsafe baseline before temp cleanup.
         const pid = await readPidFile(pidPath);
         if (cooperative) {
           await expect

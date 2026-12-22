@@ -20,7 +20,7 @@ scenario:
     - Process poll observes the child exit successfully and completed logs remain readable.
   docsRefs:
     - docs/gateway/background-process.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/bash-tools.exec-run.ts
     - src/agents/bash-tools.process.ts

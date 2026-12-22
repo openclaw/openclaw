@@ -1,15 +1,15 @@
-/** Validates persisted cron job records before loading them from disk/state. */
 import {
   asSafeIntegerInRange,
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
-import { Value } from "typebox/value";
-import { AutomationLastMeaningfulResultSchema } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
-import { CyberAccessProgramSchema } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
+import {
+  isAutomationLastMeaningfulResult,
+  isCronCyberAccessProgram,
+} from "./persisted-validators.generated.js";
 import { decodePluginCommandSchedule } from "./plugin-command-schedule.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "./plugin-command-schedule.types.js";
 import { isCronEventSchedule } from "./source-schedule.js";
@@ -23,6 +23,8 @@ const CRON_STATE_TIMESTAMP_FIELDS = [
   "startupCatchupAtMs",
   "pacedNextRunAtMs",
   "forcePreservedNextRunAtMs",
+  "unreadNoticeThroughMs",
+  "exposedNoticeThroughMs",
   "queuedAtMs",
   "runningAtMs",
   "lastRunAtMs",
@@ -49,7 +51,6 @@ function getInvalidCronJobStateTimestampField(state: unknown): string | undefine
   return atMs !== undefined && !isValidStateTimestamp(atMs) ? "autoDisabled.atMs" : undefined;
 }
 
-/** Rejects caller-authored state timestamps that cannot round-trip through Date and SQLite. */
 export function assertCronJobStateTimestamps(state: Partial<CronJobState>): void {
   if (Object.hasOwn(state, "pluginCommandRuns")) {
     throw new Error(
@@ -69,7 +70,6 @@ export function assertCronJobStateTimestamps(state: Partial<CronJobState>): void
   }
 }
 
-/** Structural rejection code for persisted cron jobs that cannot be loaded safely. */
 type InvalidPersistedCronJobReason =
   | "missing-id"
   | "missing-schedule"
@@ -82,7 +82,6 @@ type InvalidPersistedCronJobReason =
   | "missing-payload"
   | "invalid-payload";
 
-/** Returns the first structural reason a persisted cron job cannot be loaded safely. */
 export function getInvalidPersistedCronJobReason(
   candidate: Record<string, unknown>,
 ): InvalidPersistedCronJobReason | null {
@@ -93,7 +92,7 @@ export function getInvalidPersistedCronJobReason(
   const lastMeaningfulResult = asRecord(candidate.state).lastMeaningfulResult;
   if (
     lastMeaningfulResult !== undefined &&
-    !Value.Check(AutomationLastMeaningfulResultSchema, lastMeaningfulResult)
+    !isAutomationLastMeaningfulResult(lastMeaningfulResult)
   ) {
     return "invalid-state";
   }
@@ -109,7 +108,7 @@ export function getInvalidPersistedCronJobReason(
   }
   if (
     candidate.cyberAccessProgram !== undefined &&
-    (!Value.Check(CyberAccessProgramSchema, candidate.cyberAccessProgram) ||
+    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) ||
       (asRecord(candidate.payload).kind !== "agentTurn" &&
         asRecord(candidate.payload).kind !== "accessAgentTurn"))
   ) {
@@ -141,8 +140,6 @@ export function getInvalidPersistedCronJobReason(
   if (!legacySchedule && typeof schedule !== "object") {
     return "missing-schedule";
   }
-  // String schedules are a shipped legacy shape. Doctor canonicalizes them;
-  // runtime validation must still check their trigger and payload fields.
   const scheduleRecord = asRecord(schedule);
   const scheduleKind = scheduleRecord.kind;
   if (
@@ -215,10 +212,6 @@ export function getInvalidPersistedCronJobReason(
   if (scheduleKind === "stream" || scheduleKind === "sandbox-stream") {
     const command = scheduleRecord.command;
     const mode = scheduleRecord.mode ?? "line";
-    // Batching fields are optional but, when present, must be safe integers:
-    // cronStreamScheduleKey -> resolveCronStreamBatching throws otherwise, and
-    // one such throw would abort the single-pass stream reconcile and block
-    // every valid stream job. Quarantine the row here instead.
     const batchFieldValid = (value: unknown) =>
       value === undefined || asSafeIntegerInRange(value, {}) !== undefined;
     if (
@@ -270,7 +263,6 @@ export function getInvalidPersistedCronJobReason(
         ? "script"
         : payloadRecord.kind;
   if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
-    // Stored form `pluginCommand`; the decoded runtime form is the reserved agentTurn sentinel.
     const stored =
       payloadKind === "pluginCommand" &&
       Object.keys(payloadRecord).every((key) => key === "kind" || key === "toolsAllow");

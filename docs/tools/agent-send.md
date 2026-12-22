@@ -120,7 +120,8 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
 - Output: plain text by default, or `--json` for structured payload + metadata.
 - When the agent yields to subagents (`sessions_yield`), the command returns
   after the session resumes and the follow-up settles, in both output modes.
-  See [agent notes](/cli/agent#notes).
+  With `--json`, `followUpPayloads` carries the follow-up's final payloads. See
+  [JSON follow-up payloads](/cli/agent#json-follow-up-payloads).
 - With `--json --deliver`, the JSON includes delivery status for sent,
   suppressed, partial, and failed sends. See
   [JSON delivery status](/cli/agent#json-delivery-status).

@@ -13,14 +13,14 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
 
 ## Operator helper methods
 
-- `commands.list` (`operator.read`) fetches the runtime command inventory for
-  an agent.
-  - `agentId` is optional; omit it to read the default agent workspace.
-  - `projectId` is optional and only valid without `sessionKey`. It previews
-    the skills of a registered project selected before a session exists. The
-    Gateway reads that project's `skills/` and `.agents/skills/` only when the
-    client could create a session there for the agent, including sandbox
-    containment; otherwise the agent catalog is returned unchanged.
+- `commands.list` (`operator.read`) lists an agent's commands.
+  - Omit `agentId` for the default agent's workspace.
+  - An existing `sessionKey` uses pinned skills. Otherwise the menu previews
+    the authenticated caller's enabled personal and shared Library defaults.
+  - Use `projectId` only without `sessionKey`. It previews a registered
+    project's `skills/` and `.agents/skills/` only if the client can create
+    a session there for this agent under sandbox rules. Otherwise the agent
+    catalog stays unchanged.
   - `scope` controls which surface the primary `name` targets: `text` returns
     the primary text command token without the leading `/`; `native` and the
     default `both` path return provider-aware native names when available.
@@ -150,6 +150,12 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
     to replace such a skill anyway.
   - Config mode patches `skills.entries.<skillKey>` values such as `enabled`,
     `apiKey`, and `env`.
+- `models.authStatus` (`operator.read`) returns provider sign-in and usage
+  status. `refresh: true` re-reads sign-ins and refetches usage;
+  `refreshUsage: true` waits for due usage.
+- `models.authLogout` (`operator.admin`) removes required `provider` sign-ins,
+  narrowed by `profileIds`. `revoke: true` needs one listed OAuth profile and
+  provider support; failed revocation keeps it.
 
 ### `models.list` views
 
@@ -210,6 +216,9 @@ catalog consumers, retaining cancellation and any explicit request deadline.
 - Rows include `contextWindow` (the model's maximum) and the effective
   `contextTokens` budget when those values are known, so pickers can show the
   active budget without session metadata.
+- Rows omit `available` when model readiness is unknown, in every view. Provider
+  discovery success does not establish model readiness; `available: false`
+  reports known unavailability.
 - `includeDetails: true` also includes available input modalities and a `local`
   endpoint classification. It does not expose endpoint URLs, headers,
   credentials, costs or runtime request parameters.
@@ -266,8 +275,11 @@ remains empty.
 The Gateway advertises `session-scoped-model-catalog` for this contract.
 Before the first prepared metadata publication, `chat.metadata` and passive
 `models.list` reads return `UNAVAILABLE` with `retryable: true` and a starting
-message. Retry after startup progresses. Publication failures and retired metadata
-owners remain errors; conversation startup still omits unavailable optional metadata.
+message. Retry after startup progresses. If command discovery in `chat.metadata`
+overlaps a model credential change, the read can use the newly published owner
+instead of returning retired data. Publication failures, retirement without a
+replacement, and loss of access still return errors. Conversation startup still
+omits unavailable optional metadata.
 `chat.metadata` remains available to legacy clients. Clients that read models
 directly can pass `includeModels: false` to skip the duplicate catalog, account
 selection, and runtime-selection projection. Commands and swarm availability

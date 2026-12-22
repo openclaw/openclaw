@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import XCTest
 @testable import OpenClaw
 
 struct NativeUsageReportTests {
@@ -171,5 +172,16 @@ struct NativeUsageReportTests {
         #expect(names.model("opus", provider: nil) == "Claude Opus")
         #expect(names.model("plain", provider: "x") == "plain")
         #expect(names.model("blank", provider: nil) == "blank")
+    }
+}
+
+final class NativeUsageCatalogResolutionTests: XCTestCase {
+    func testEmptyCatalogIsNotAnUnresolvedCatalog() throws {
+        let unresolved = NativeUsageNames()
+        let empty = try JSONDecoder().decode(NativeUsageModelCatalog.self, from: Data(#"{"models":[]}"#.utf8))
+        let resolved = NativeUsageNames(models: empty.names)
+        XCTAssertNil(unresolved.models)
+        XCTAssertEqual(resolved.models, [:])
+        XCTAssertEqual(resolved.model("unknown", provider: nil), "unknown")
     }
 }

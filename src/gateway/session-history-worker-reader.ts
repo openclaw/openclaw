@@ -10,7 +10,6 @@ import type { PreparedSessionHistoryReadTarget } from "./session-history-read.ty
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
 import type { GatewaySessionStoreReadSources } from "./session-utils-store.types.js";
 
-/** Dispatch only inside the history worker's admitted database lifetime. */
 export async function readSessionHistoryRequest(
   request: SessionHistoryWorkerRequest,
   readTarget: PreparedSessionHistoryReadTarget,
@@ -136,7 +135,7 @@ export async function readSessionHistoryRequest(
   if (request.kind === "transcript-binding") {
     return {
       kind: "transcript-binding",
-      binding: options.readers.readTranscriptBinding(),
+      binding: options.readers.readTranscriptBinding(request.params.ancestorOfSessionId),
     };
   }
   if (request.kind === "message-by-id") {
@@ -221,7 +220,6 @@ export async function readSessionHistoryRequest(
     const { encodeChatHistoryResponsePage } = await import("./chat-history-response-page.js");
     let cli: Awaited<ReturnType<typeof prepareCliSessionHistoryReader>>;
     try {
-      // One PostgreSQL snapshot serves the CLI import check and every transcript read of this page.
       const page = await runInScopedOpenClawAgentReadSnapshot(async () => {
         cli = getCliSessionBinding(request.params.entry, "claude-cli")?.sessionId
           ? await (

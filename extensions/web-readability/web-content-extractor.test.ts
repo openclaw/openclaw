@@ -104,4 +104,19 @@ describe("web readability extractor", () => {
     });
     expect(result).toBeNull();
   });
+
+  it("stops a slow extraction when its request is canceled", async () => {
+    const controller = new AbortController();
+    const slowPage = `<!doctype html><html><body><p>${"word, ".repeat(200)}</p>${"<div>".repeat(2_500)}x</body></html>`;
+    const pending = createReadabilityWebContentExtractor().extract({
+      html: slowPage,
+      url: "https://example.com/slow",
+      extractMode: "text",
+      signal: controller.signal,
+    });
+    const reason = new Error("fetch canceled");
+    setTimeout(() => controller.abort(reason), 1_000);
+    await expect(pending).rejects.toBe(reason);
+    expect((await extractArticle(SAMPLE_HTML)).text).toContain("Main content starts here");
+  });
 });

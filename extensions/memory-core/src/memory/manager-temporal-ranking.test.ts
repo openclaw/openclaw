@@ -131,7 +131,6 @@ describe("memory source temporal ranking", () => {
       });
       if (ftsUnavailable) {
         await manager.close();
-        // Matching row counts must not make a non-FTS view look like an available index.
         replaceFtsWithView();
         manager = await fixture.getFreshManager(cfg, "cli");
         expect(manager.status().fts).toMatchObject({
@@ -184,7 +183,6 @@ describe("memory source temporal ranking", () => {
         expectSourceRecency((result.details as { results: MemorySearchResult[] }).results);
       }
 
-      // A decoy is deliberately outside the canonical source; it must not become its timestamp owner.
       const decoyPath = path.join(fixture.paths.workspace, "sessions", "main", stale.fileName);
       await fs.mkdir(path.dirname(decoyPath), { recursive: true });
       await fs.writeFile(decoyPath, "not the indexed transcript");

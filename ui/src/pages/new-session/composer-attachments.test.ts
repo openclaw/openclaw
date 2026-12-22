@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import * as toast from "../../lib/toast.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { NewSessionAttachmentDraft } from "./attachment-draft.ts";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
@@ -10,10 +11,7 @@ import { createNewSessionComposerTextarea } from "./composer-textarea.ts";
 import { mountNewSessionComposer } from "./composer.test-support.ts";
 import { NewSessionModelControl } from "./model-control.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 function createDragEvent(type: string, files: File[]): Event {
   const event = new Event(type, { bubbles: true, cancelable: true });
@@ -97,7 +95,6 @@ it.each(["owner", "tile"] as const)(
     expect(
       tiles[1]?.querySelector(".chat-attachment-loading")?.getAttribute("data-indeterminate"),
     ).toBe("true");
-    // Complete the later batch first. Its tile and payload must keep admission order.
     load(2, "c2Vjb25k");
     await waitForFast(() => expect(fileNames()).toEqual(["second.txt"]));
     expectStableTiles();
@@ -110,7 +107,7 @@ it.each(["owner", "tile"] as const)(
     expect([...container.querySelectorAll(".chat-attachment-thumb")]).toEqual([tiles[0], tiles[2]]);
     expect(container.querySelector(".chat-attachment-error")).toBeNull();
     expect(notify).toHaveBeenCalledExactlyOnceWith({
-      message: "Could not attach file. Try again.",
+      message: "Couldn’t attach this file. Try adding it again.",
       placement: "top-center",
       severity: "error",
     });

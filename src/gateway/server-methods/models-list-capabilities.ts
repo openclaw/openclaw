@@ -9,11 +9,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { listAvailableManifestContractPlugins } from "../../plugins/manifest-contract-eligibility.js";
 import type { DecisionProviderCapabilities } from "../../plugins/manifest-types.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import type { PluginRegistry } from "../../plugins/registry-types.js";
 
 export class UnknownModelCatalogProviderError extends Error {}
 
-// The public selector is a bounded V1 view of the canonical route capabilities.
-// Legacy manifests are normalized into modelCatalog by the manifest owner.
 function selectorCapabilities(
   decision: ModelDecisionCapabilities,
 ): DecisionProviderCapabilities | undefined {
@@ -74,7 +73,6 @@ export function listDecisionModels({
       config,
       contract: "decisionProviders",
     })) {
-      // Metadata identifies an installed adapter; advertised facts never register one.
       for (const provider of plugin.contracts?.decisionProviders ?? []) {
         const canonical = normalizeProvider(provider);
         const models = new Map<string, Pick<ModelCatalogModel, "id" | "name" | "inference">>();
@@ -83,8 +81,6 @@ export function listDecisionModels({
             models.set(row.id, row);
           }
         }
-        // Installed adapters retain their existing selector advertisement, including custom
-        // routes and replace mode. This projection never restores prepared execution facts.
         for (const row of plugin.modelCatalog?.providers?.[provider]?.models ?? []) {
           if (!models.get(row.id)?.inference?.decision) {
             models.set(row.id, row);
@@ -116,6 +112,7 @@ export function createModelsListProviderFilter(params: {
   config: OpenClawConfig;
   metadataSnapshot: PluginMetadataSnapshot;
   catalog: readonly { provider: string }[];
+  pluginRegistry?: Pick<PluginRegistry, "agentHarnesses"> | null;
   provider?: string;
 }) {
   const { config, metadataSnapshot, catalog } = params;
@@ -136,7 +133,15 @@ export function createModelsListProviderFilter(params: {
         ...catalog.map((entry) => entry.provider),
       ].map(normalizeProvider),
     );
-    if (!knownProviders.has(providerFilter)) {
+    if (
+      !knownProviders.has(providerFilter) &&
+      !(
+        config.plugins?.enabled !== false &&
+        params.pluginRegistry?.agentHarnesses.some(({ harness }) =>
+          harness.modelCatalogProviderIds?.some((id) => normalizeProvider(id) === providerFilter),
+        )
+      )
+    ) {
       throw new UnknownModelCatalogProviderError(
         `Unknown model catalog provider ${JSON.stringify(params.provider)}. Run openclaw models list --all to list models and their provider IDs.`,
       );

@@ -70,7 +70,7 @@ export function useSessionMenuEntries(
     options.controls?.ref,
   );
   const details = useSessionMenuDetails(actions, readState, disabled, options.controls);
-  const multipleOwners = actions.ownerMenu.multipleOwners;
+  const ownerStatus = actions.ownerMenu.snapshot;
   const involvementAvailable = createMemo(() => actions.involvementAvailable);
   const appearanceContent = createMemo(() => appearance.render(), { lazy: true });
   const snoozeEntries = createMemo(() => useSessionSnoozeEntries(actions, readState), {
@@ -192,7 +192,6 @@ export function useSessionMenuEntries(
       shortcut: "d",
     });
   const [groupQuery, setGroupQuery] = createSignal("");
-  // Each opening starts from the full list.
   function prepareView(view: CompactSessionMenuView) {
     if (view === "group") {
       setGroupQuery("");
@@ -263,7 +262,6 @@ export function useSessionMenuEntries(
       };
     };
     return [
-      // Short lists stay plain; search appears once the list can scroll.
       ...(state.groups.length > GROUP_SEARCH_MIN_COUNT ? [groupSearchEntry] : []),
       ...(groups.length || !state.groups.length
         ? choices.map(row)
@@ -346,7 +344,7 @@ export function useSessionMenuEntries(
       case "group":
         return groupOptions();
       case "assign-owner":
-        return details.ownerOptions();
+        return ownerStatus().owners.length > 1 ? details.ownerOptions() : details.ownerStatus();
       case "root":
         break;
     }
@@ -428,19 +426,19 @@ export function useSessionMenuEntries(
     ...(batch() ? [archive()] : []),
   ];
   function organization(): MenuEntry[] {
+    const owners = ownerStatus();
+    const canAssign = owners.owners.length > 1;
     return [
-      ...(!batch()
-        ? multipleOwners()
-          ? [
-              submenu({
-                view: "assign-owner",
-                label: t("sessionsView.assignTo"),
-                icon: "users",
-                disabled: actions.actionDisabled("assign-owner"),
-                title: state.actionDisabledReasons["assign-owner"],
-              }),
-            ]
-          : details.ownerStatus()
+      ...(!batch() && actions.ownerMenu.showAssignmentRow()
+        ? [
+            submenu({
+              view: "assign-owner",
+              label: t(!canAssign && owners.loading ? "common.loading" : "sessionsView.assignTo"),
+              icon: "users",
+              disabled: canAssign ? actions.actionDisabled("assign-owner") : !owners.error,
+              title: state.actionDisabledReasons["assign-owner"],
+            }),
+          ]
         : []),
       submenu({
         view: "group",

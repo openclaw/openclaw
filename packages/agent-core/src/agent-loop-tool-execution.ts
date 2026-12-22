@@ -102,8 +102,8 @@ export async function prepareToolCallExecution(
     ...executionContext,
     pendingInput: pendingInput
       ? {
-          hasPending: () =>
-            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending() === true,
+          hasPending: (kind) =>
+            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending(kind) === true,
           subscribe: (listener) => {
             if (!acceptingUpdates || signal?.aborted || !pendingInput) {
               return () => {};
@@ -127,8 +127,6 @@ export async function prepareToolCallExecution(
     interruption?.dispose();
     acceptingUpdates = false;
     scopedExecutionContext.pendingInput = undefined;
-    // The run-context loader holds the run's history; a settled call must not keep it alive.
-    scopedExecutionContext.loadTool = undefined;
     pendingInput = undefined;
     for (const release of inputSubscriptions) {
       release();
@@ -209,9 +207,10 @@ export async function prepareToolCallExecution(
             };
           }
           try {
-            // Hooks finish rewriting args before this prepared source can launch.
             interruption?.ready(
               canInterrupt === true || (typeof canInterrupt === "function" && canInterrupt(args)),
+              args,
+              pendingInput,
             );
             const result = await run(() => {
               try {
@@ -403,7 +402,6 @@ export async function launchParallelToolCalls(
       finish();
       return;
     }
-    // Package declarations target ES2023, which lacks Promise.withResolvers.
     let resolvePreparation = () => {};
     preparations.push(
       new Promise<void>((resolve) => {
@@ -419,8 +417,6 @@ export async function launchParallelToolCalls(
       if (launchState.outcome) {
         result.started.push({ ...current, outcome: launchState.outcome });
       }
-      // Advance only from the source-start callback so started bodies overlap in order;
-      // pre-source completion advances below.
       queueMicrotask(launchNext);
     };
     const outcome = current.entry.execution.execute(onStart);
@@ -445,7 +441,6 @@ export async function launchParallelToolCalls(
   };
   launchNext();
   await done;
-  // Already-invoked sources retain custody until they start or settle, even after a sibling fails.
   await Promise.all(preparations);
   return result;
 }

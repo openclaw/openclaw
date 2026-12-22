@@ -10,7 +10,7 @@ src/agents/agent-tool-definition-adapter.test.ts	2
 src/agents/agent-tools.before-tool-call.integration.e2e.test.ts	3
 src/agents/auth-profiles/oauth-manager.lock-cancel.test.ts	1
 src/agents/embedded-agent-runner/compact.delegate-resources.test.ts	1
-src/agents/embedded-agent-runner/compact.foreground-resources.test.ts	2
+src/agents/embedded-agent-runner/compact.foreground-resources.test.ts	1
 src/agents/embedded-agent-runner/model.provider-hooks.timeout.test.ts	1
 src/agents/embedded-agent-runner/run/attempt-client-tools.test.ts	3
 src/agents/provider-local-service.shutdown.test.ts	1
@@ -36,7 +36,7 @@ src/gateway/gateway-active-memory.test.ts	1
 src/gateway/gateway-wizard-cancel.e2e.test.ts	1
 src/gateway/gateway-workshop-learning.e2e.test.ts	1
 src/gateway/gateway.sessions-send-hot-reload.e2e.test.ts	4
-src/gateway/mcp-app-standalone-cancellation.test.ts	7
+src/gateway/mcp-app-standalone-cancellation.test.ts	6
 src/gateway/mcp-http.test.ts	4
 src/gateway/server-lifetime-sidecars.test.ts	3
 src/gateway/server-methods/cron-creator-transports.integration.test.ts	1

@@ -1,5 +1,3 @@
-// Gateway plugin icon HTTP tests cover authenticated identity lookup, bounded
-// package loading, SVG normalization, caching, and failure fallback behavior.
 import { execFileSync } from "node:child_process";
 import fs, { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -459,7 +457,6 @@ describe("Control UI plugin and catalog icon routes", () => {
         cachedReceived.promise,
         overflowReceived.promise,
       ]);
-      // A later fetch-free HTTP turn drains admission without awaiting a wrongly queued probe.
       expect(await requestIcon("/__openclaw__/link-favicon/localhost")).toBe(404);
 
       expect(activeFetches).toBe(4);
@@ -642,7 +639,6 @@ describe("Control UI plugin and catalog icon routes", () => {
     const opened = vi.spyOn(boundaryFileRead, "openRootFile").mockImplementation(async (params) => {
       const receipt = await openRootFile(params);
       if (receipt.ok) {
-        // Earlier closes of this fd number belong to a different open.
         tracked = { fd: receipt.fd, closed: false };
       }
       return receipt;
@@ -655,7 +651,6 @@ describe("Control UI plugin and catalog icon routes", () => {
       }
     });
     try {
-      // Observe release before the fd number can be reused.
       const response = await request("/__openclaw__/plugin-icon/empty-package");
       expect(response.status).toBe(404);
       expect(tracked?.closed).toBe(true);
@@ -1020,5 +1015,74 @@ describe("compact plugin activity icons", () => {
         expect(response.end).toHaveBeenCalledWith(Buffer.from(ACTIVITY_SVG));
       },
     });
+  });
+});
+
+describe("hard-linked bundled plugin icons", () => {
+  function hardlinkFixture(source: string, name: string): string {
+    const linked = path.join(iconFixtureDir, name);
+    fs.linkSync(source, linked);
+    expect(fs.statSync(linked).nlink).toBeGreaterThan(1);
+    return linked;
+  }
+
+  it("serves a hard-linked bundled plugin icon", async () => {
+    const linked = hardlinkFixture(localIconPath, "hardlinked-bundled-icon.png");
+    mocks.resolveIconSource.mockResolvedValue([
+      { kind: "file", path: linked, rootPath: iconFixtureDir, rejectHardlinks: false },
+    ]);
+
+    const response = await request("/__openclaw__/plugin-icon/local-plugin");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(NORMALIZED_PNG_BYTES);
+    expect(mocks.readRemoteMediaBuffer).not.toHaveBeenCalled();
+  });
+
+  it("still rejects hard-linked icons from non-bundled plugin roots", async () => {
+    const linked = hardlinkFixture(localIconPath, "hardlinked-global-icon.png");
+    mocks.resolveIconSource.mockResolvedValue([
+      { kind: "file", path: linked, rootPath: iconFixtureDir, rejectHardlinks: true },
+    ]);
+
+    expect((await request("/__openclaw__/plugin-icon/local-plugin")).status).toBe(404);
+  });
+
+  it("keeps rejecting hard links when the source omits the policy flag", async () => {
+    const linked = hardlinkFixture(localIconPath, "hardlinked-unflagged-icon.png");
+    mocks.resolveIconSource.mockResolvedValue([
+      { kind: "file", path: linked, rootPath: iconFixtureDir },
+    ]);
+
+    expect((await request("/__openclaw__/plugin-icon/local-plugin")).status).toBe(404);
+  });
+
+  it("serves a hard-linked bundled activity icon", async () => {
+    const linked = hardlinkFixture(activityIconPath, "hardlinked-bundled-activity.svg");
+    mocks.resolveActivityIconSource.mockResolvedValue({
+      kind: "file",
+      path: linked,
+      rootPath: iconFixtureDir,
+      rejectHardlinks: false,
+    });
+
+    const response = await request(ACTIVITY_ROUTE.pathname);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/svg+xml");
+    expect(await response.text()).toBe(ACTIVITY_SVG);
+  });
+
+  it("still rejects hard-linked activity icons from non-bundled plugin roots", async () => {
+    const linked = hardlinkFixture(activityIconPath, "hardlinked-global-activity.svg");
+    mocks.resolveActivityIconSource.mockResolvedValue({
+      kind: "file",
+      path: linked,
+      rootPath: iconFixtureDir,
+      rejectHardlinks: true,
+    });
+
+    expect((await request(ACTIVITY_ROUTE.pathname)).status).toBe(404);
   });
 });

@@ -19,7 +19,7 @@ scenario:
     - The retry turn retains the original CJK final, calls message(action=send), and the direct conversation receives the marker exactly once.
     - Recovery does not loop after the single retry delivery.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/auto-reply/reply/agent-runner-run.ts
     - src/auto-reply/reply/private-message-tool-final.ts

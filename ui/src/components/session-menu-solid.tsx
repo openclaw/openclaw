@@ -25,7 +25,6 @@ import {
   type MenuHandle,
 } from "./solid/menu.tsx";
 
-/** Only resolved local worktree destinations are offered by the menu host. */
 export type SessionMenuWork = {
   worktreePath: string | null;
 };
@@ -264,10 +263,7 @@ function SessionMenuContent(
       label={label()}
       items={items()}
       onSelect={select}
-      triggerAttributes={pointMenuTriggerAttributes({
-        x: Math.max(8, Math.min(anchor.x, window.innerWidth - 248)),
-        y: Math.max(8, Math.min(anchor.y, window.innerHeight - 468)),
-      })}
+      triggerAttributes={pointMenuTriggerAttributes(anchor)}
       ref={(handle) => {
         menu = handle;
         if (props.trigger) {
@@ -286,7 +282,6 @@ function SessionMenuContent(
         if (actions.handleKeydown(event, view.appearance)) {
           return true;
         }
-        // Shared Menu owns child dismissal and clearing a nonempty search.
         if (
           [...(menu?.overlay.children ?? [])].some((child) => child.open) ||
           (event.target instanceof HTMLInputElement &&

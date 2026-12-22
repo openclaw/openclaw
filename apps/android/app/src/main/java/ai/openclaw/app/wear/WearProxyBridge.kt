@@ -192,13 +192,20 @@ internal class WearProxyBridge(
     }
   }
 
-  fun publishChat(payload: JsonElement) {
+  fun publishChat(
+    payload: JsonElement,
+    gatewayRoute: String? = null,
+  ) {
     synchronized(overflowLock) {
       chatStreamProjector.project(payload)?.let { projected ->
         val state = (projected["state"] as? JsonPrimitive)?.contentOrNull
         publishEventLocked(
           type = WearEventType.Chat,
-          payload = projected,
+          payload =
+            buildJsonObject {
+              projected.forEach { (key, value) -> put(key, value) }
+              gatewayRoute?.let { put("gatewayRoute", it) }
+            },
           terminal = state == "final" || state == "aborted" || state == "error",
         )
       }

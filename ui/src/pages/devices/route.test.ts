@@ -6,6 +6,7 @@ import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-c
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import { page } from "./route.ts";
 
@@ -96,4 +97,29 @@ it("loads Devices from the connection current after the route module yield", asy
     gatewaySnapshot: harness.gateway.snapshot,
     devices: { client: currentClient, nodes: [{ id: "current-node" }] },
   });
+});
+
+it("does not request nodes for a connection without operator.read", async () => {
+  const request = vi.fn(async (method: string) => {
+    if (method === "device.pair.list") {
+      return { pending: [], paired: [] };
+    }
+    throw new Error(`Unexpected Devices request: ${method}`);
+  });
+  const harness = createApplicationGateway(
+    createApplicationGatewaySnapshot({
+      client: createTestGatewayClient(request),
+      phase: "connected",
+      hello: gatewayHelloForMethods([], ["operator.sessions.read", "operator.pairing"]),
+    }),
+  );
+  const context = { gateway: harness.gateway } as ApplicationContext;
+
+  const data = await page.loader!(
+    context,
+    createRouteLoaderOptions({ pathname: "/devices", search: "", hash: "" }),
+  );
+
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["device.pair.list"]);
+  expect(data).toMatchObject({ devices: { nodes: [], devicesList: { paired: [] } } });
 });

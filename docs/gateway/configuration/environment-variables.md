@@ -48,7 +48,7 @@ Env var equivalent: `OPENCLAW_LOAD_SHELL_ENV=1`. Default `timeoutMs`: `15000`.
 ```json5
 {
   gateway: { auth: { token: "${OPENCLAW_GATEWAY_TOKEN}" } },
-  models: { providers: { custom: { apiKey: "${CUSTOM_API_KEY}" } } },
+  models: { providers: { openai: { apiKey: "${OPENAI_API_KEY}" } } },
 }
 ```
 

@@ -12,11 +12,21 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ExecTarget } from "../../infra/exec-approvals.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  type ToolGrant,
+  isExactToolGrant,
+  readToolGrant,
+  toolGrantNames,
+} from "../../shared/tool-grant.js";
+import { formatAgentRuntimeName } from "../../status/agent-runtime-label.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
+import { NO_REQUESTER_SENDER } from "../requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../requester-tool-policy.js";
 import {
   resolveSandboxRuntimeStatus,
@@ -31,12 +41,20 @@ import {
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
+  classifyToolPolicyScope,
+  isSessionEventSteerEligible,
+  resolveRequestedToolPolicy,
+} from "../tool-policy-scope.js";
+import {
+  expandToolGroups,
   mergeAlsoAllowPolicy,
   normalizeToolPolicyName,
-  readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
-import { resolveWebSearchToolPolicy } from "../web-search-tool-policy.js";
+import {
+  resolveWebSearchToolPolicy,
+  type WebSearchToolPolicyParams,
+} from "../web-search-tool-policy.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   collectHarnessSafeDeniedToolNames,
@@ -47,12 +65,27 @@ import {
 } from "./native-tool-deny-policy.js";
 import type { AgentHarness } from "./types.js";
 
+const log = createSubsystemLogger("agents/harness");
+
+export type AgentHarnessExecutionMetadata = Pick<
+  AgentHarness,
+  | "id"
+  | "label"
+  | "executionEnvironment"
+  | "conversationToolPolicySupport"
+  | "conversationToolPolicySafeDenyTools"
+  | "conversationToolPolicyNativeTools"
+> & {
+  remoteExecutionSupported?: boolean;
+  toolExecutionMediated?: boolean;
+};
+
 type ExecutionEnvironmentFacts = {
   sandboxed: boolean;
   sandboxRequired: boolean;
   workspaceOnly: boolean;
   permissionMode?: EmbeddedRunAttemptParams["permissionMode"];
-  remoteExecution?: boolean;
+  execHost: ExecTarget;
   nativeRuntimeConsent?: string;
   toolPolicyRestricted?: boolean;
   workspaceRequired?: boolean;
@@ -63,15 +96,24 @@ type ExecutionRestriction = {
   message: string;
 };
 
-/** Selection and invocation share this decision; a native working directory is not containment. */
 function resolveAgentHarnessExecutionRestriction(
-  harness: Pick<AgentHarness, "id" | "label" | "executionEnvironment">,
+  harness: AgentHarnessExecutionMetadata,
   facts: ExecutionEnvironmentFacts,
 ): ExecutionRestriction | undefined {
   if (harness.executionEnvironment !== "host-only") {
     return undefined;
   }
   const label = harness.label;
+  if (facts.execHost === "sandbox" && !facts.sandboxRequired) {
+    const runtime = formatAgentRuntimeName(harness.id, label);
+    log.warn(
+      `Cannot run ${runtime} with the sandbox execution target. Check tools.exec.host and any session or run override.`,
+    );
+    return {
+      reason: "sandbox-required",
+      message: `${runtime} runs outside the sandbox. Choose a compatible runtime or ask an administrator to review the execution host setting.`,
+    };
+  }
   const consented = facts.nativeRuntimeConsent === harness.id;
   const restrictions: Array<
     [applies: boolean | undefined, reason: ExecutionRestriction["reason"], message: string]
@@ -82,7 +124,7 @@ function resolveAgentHarnessExecutionRestriction(
       " runs on the Gateway host, but this chat requires a sandbox. Choose another runtime; this requirement cannot be removed.",
     ],
     [
-      facts.remoteExecution,
+      facts.execHost === "node" && !harness.remoteExecutionSupported,
       "remote-execution",
       " runs on the Gateway host and cannot use this chat's remote execution environment. Choose another runtime or a local chat.",
     ],
@@ -92,17 +134,19 @@ function resolveAgentHarnessExecutionRestriction(
       " cannot enforce this run's required workspace boundary. Choose another runtime.",
     ],
     [
-      !consented && facts.workspaceOnly,
+      !consented && facts.workspaceOnly && !harness.toolExecutionMediated,
       "workspace-only",
       " cannot enforce this chat's workspace-only file access. Choose another runtime or ask an administrator to review the file-access policy.",
     ],
     [
-      !consented && facts.sandboxed,
+      !consented && facts.sandboxed && !harness.toolExecutionMediated,
       "sandbox",
       " runs on the Gateway host, outside the sandbox. Use its own permissions for this chat, or choose another runtime.",
     ],
     [
-      !consented && Boolean(facts.permissionMode && facts.permissionMode !== "full"),
+      !consented &&
+        Boolean(facts.permissionMode && facts.permissionMode !== "full") &&
+        !harness.toolExecutionMediated,
       "permission-mode",
       " uses its own permissions and requires Full access. Change this chat's permissions explicitly, or choose another runtime.",
     ],
@@ -116,9 +160,8 @@ function resolveAgentHarnessExecutionRestriction(
   return restriction ? { reason: restriction[1], message: label + restriction[2] } : undefined;
 }
 
-/** Classifies stored or prospective session policy without selecting runtime availability. */
 export function resolveAgentHarnessSessionExecutionRestriction(params: {
-  harness: AgentHarness;
+  harness: AgentHarnessExecutionMetadata;
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
@@ -132,10 +175,8 @@ export function resolveAgentHarnessSessionExecutionRestriction(params: {
     | "nativeRuntimeConsent"
   > & { sessionId?: string };
   preparedSessionCapabilityEntry?: PreparedSessionCapabilityEntry;
-  /** Absent when the session has no model; sandbox and remote-execution rules still apply. */
   provider?: string;
   modelId?: string;
-  /** An owner caller, whose unset chat modes remembered agent consent covers. */
   callerCanConsent?: boolean;
 }): ExecutionRestriction | undefined {
   const { cfg, agentId, sessionKey, entry, harness } = params;
@@ -156,12 +197,12 @@ export function resolveAgentHarnessSessionExecutionRestriction(params: {
         (hasRememberedNativeRuntimeConsent(cfg, agentId, harness.id) ? harness.id : undefined))
       : undefined;
   return resolveAgentHarnessExecutionRestriction(harness, {
-    sandboxed: sandbox.sandboxed || exec.host === "sandbox",
-    sandboxRequired: sandbox.sandboxRequired || exec.host === "sandbox",
+    sandboxed: sandbox.sandboxed,
+    sandboxRequired: sandbox.sandboxRequired,
+    execHost: exec.host,
     workspaceOnly: resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId }),
     permissionMode: entry.permissionMode,
     nativeRuntimeConsent,
-    remoteExecution: exec.host === "node",
     toolPolicyRestricted:
       nativeRuntimeConsent !== harness.id &&
       harness.conversationToolPolicySupport !== "exact" &&
@@ -193,19 +234,34 @@ type ExecutionEnvironmentParams = Pick<
   | "permissionMode"
   | "requireWorkspaceOnly"
   | "execOverrides"
-  | "toolsAllow"
+  | "exactToolGrant"
   | "disableTools"
   | "swarmCollector"
   | "senderIsOwner"
->;
+  | "scheduledToolPolicy"
+> & { toolsAllow?: ToolGrant };
 
-/** Revalidates execution policy and returns whether this run has native permission consent. */
+/**
+ * `consented`: the turn may use the runtime's own permissions (remembered or per-chat
+ * consent). `canOfferConsent`: a live owner turn that would be consented if the owner
+ * remembered consent for this runtime; preflight may ask once. It grants nothing.
+ */
+export type AgentHarnessNativePermissions = Readonly<{
+  consented: boolean;
+  canOfferConsent: boolean;
+}>;
+
+const NO_NATIVE_PERMISSIONS: AgentHarnessNativePermissions = Object.freeze({
+  consented: false,
+  canOfferConsent: false,
+});
+
 export async function assertAgentHarnessExecutionEnvironment(
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
-): Promise<boolean> {
+): Promise<AgentHarnessNativePermissions> {
   if (harness.executionEnvironment !== "host-only") {
-    return false;
+    return NO_NATIVE_PERMISSIONS;
   }
   const agentId = resolveSessionAgentId({
     config: params.config,
@@ -269,7 +325,7 @@ export async function assertAgentHarnessExecutionEnvironment(
 }
 
 function assertPreparedAgentHarnessExecutionEnvironment(
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
   agentId: string,
   entry:
@@ -289,22 +345,26 @@ function assertPreparedAgentHarnessExecutionEnvironment(
     | undefined,
   nativeSource: boolean,
   runtime: ReturnType<typeof resolveSandboxRuntimeStatus>,
-): boolean {
+): AgentHarnessNativePermissions {
+  const grant = readToolGrant(params);
   const remembered = hasRememberedNativeRuntimeConsent(params.config, agentId, harness.id);
-  // Per-chat consent belongs to this incarnation; agent consent authorizes the selected harness.
-  // Only a live owner sender counts; a stored spawn receipt is not current authority.
-  const modes =
-    entry && withOwnerNativeConsentModes(entry, params.senderIsOwner, runtime.sandboxed);
-  const nativeRuntimeConsent =
+  const ownerTurn = params.senderIsOwner ?? params.scheduledToolPolicy !== undefined;
+  const modes = entry && withOwnerNativeConsentModes(entry, ownerTurn, runtime.sandboxed);
+  const consentable =
     entry?.sessionId === params.sessionId &&
-    (entry.agentRuntimeOverride === harness.id || remembered) &&
     modes?.permissionMode === "full" &&
     (params.permissionMode ?? modes.permissionMode) === "full" &&
     !params.sandbox?.enabled &&
     modes.sandboxMode === "off" &&
     !params.disableTools &&
-    params.toolsAllow === undefined &&
-    !params.swarmCollector
+    (grant === undefined ||
+      (!isExactToolGrant(grant) &&
+        grant.length > 0 &&
+        !toolPolicyRestrictsTools({ allow: grant }))) &&
+    !params.scheduledToolPolicy?.execTarget?.ask &&
+    !params.swarmCollector;
+  const nativeRuntimeConsent =
+    entry && consentable && (entry.agentRuntimeOverride === harness.id || remembered)
       ? remembered
         ? harness.id
         : entry.nativeRuntimeConsent
@@ -317,10 +377,11 @@ function assertPreparedAgentHarnessExecutionEnvironment(
     sessionEntry: nativeSource ? entry : undefined,
   });
   const restriction = resolveAgentHarnessExecutionRestriction(harness, {
-    sandboxed: params.sandbox?.enabled === true || runtime.sandboxed || exec.host === "sandbox",
+    sandboxed: params.sandbox?.enabled === true || runtime.sandboxed,
     nativeRuntimeConsent,
     workspaceRequired: params.requireWorkspaceOnly === true,
-    sandboxRequired: runtime.sandboxRequired || exec.host === "sandbox",
+    sandboxRequired: runtime.sandboxRequired,
+    execHost: exec.host,
     workspaceOnly:
       params.requireWorkspaceOnly === true ||
       resolveEffectiveToolFsWorkspaceOnly({
@@ -331,7 +392,6 @@ function assertPreparedAgentHarnessExecutionEnvironment(
       nativeSource && params.permissionMode === "full" && entry?.sessionId === params.sessionId
         ? (entry.permissionMode ?? params.permissionMode)
         : params.permissionMode,
-    remoteExecution: exec.host === "node",
   });
   if (restriction) {
     throw new AgentHarnessPreflightError(restriction.message, {
@@ -339,7 +399,15 @@ function assertPreparedAgentHarnessExecutionEnvironment(
       userMessage: restriction.message,
     });
   }
-  return nativeRuntimeConsent === harness.id;
+  const consented = nativeRuntimeConsent === harness.id;
+  return {
+    consented,
+    canOfferConsent:
+      !consented &&
+      consentable &&
+      params.senderIsOwner === true &&
+      params.scheduledToolPolicy === undefined,
+  };
 }
 
 const PLUGIN_HARNESS_SENDER_DENY_ALL_PROMPT =
@@ -361,6 +429,7 @@ type PluginHarnessToolPolicyContext = Pick<
   | "messageChannel"
   | "conversationToolPolicy"
   | "requesterOrigin"
+  | "toolPolicyCeilingOrigin"
   | "operatorProfileId"
   | "conversationId"
   | "chatType"
@@ -380,14 +449,14 @@ type PluginHarnessToolPolicyContext = Pick<
   | "trustedInternalHandoff"
   | "scheduledToolPolicy"
   | "runtimePluginToolGrant"
-  | "toolsAllow"
+  | "exactToolGrant"
   | "disableTools"
   | "swarmCollector"
 > &
   Partial<Pick<EmbeddedRunAttemptParams, "workspaceDir" | "preparedModelRuntime">> & {
-    /** Absent before a session has a model; model-scoped policy then does not apply. */
     provider?: string;
     modelId?: string;
+    toolsAllow?: ToolGrant;
     sessionId?: string;
     preparedSessionEntry?: Pick<SessionEntry, "sandbox" | "sandboxMode" | "createdActor"> | null;
     preparedSessionCapabilityEntry?: PreparedSessionCapabilityEntry;
@@ -395,6 +464,7 @@ type PluginHarnessToolPolicyContext = Pick<
 
 export type ResolvedPluginHarnessToolPolicies = {
   webSearchPolicy?: EmbeddedRunAttemptParams["preparedWebSearchPolicy"];
+  requesterPolicy?: WebSearchToolPolicyParams["preparedRequesterPolicy"];
   senderPolicy?: PluginHarnessToolPolicy;
   senderScopedGroupPolicy?: PluginHarnessToolPolicy;
   groupPolicy?: PluginHarnessToolPolicy;
@@ -402,7 +472,9 @@ export type ResolvedPluginHarnessToolPolicies = {
   safeDeniedToolNames: string[];
   requiresLiveToolAuthority: boolean;
   toolPolicyScope: "conversation" | "turn";
+  sessionEventSteerEligible: boolean;
   toolPolicyRestricted: boolean;
+  requesterIsSubagent: boolean;
 };
 
 export function resolvePluginHarnessPolicyToolsAllow(
@@ -415,18 +487,38 @@ export function resolvePluginHarnessPolicyToolsAllow(
     : undefined;
 }
 
-export async function prepareAgentHarnessNativeToolPolicyRestricted(
+export async function prepareAgentHarnessNativeToolPolicies(
   params: PluginHarnessToolPolicyContext,
-  harness: AgentHarness,
-): Promise<boolean> {
-  const policies = await preparePluginHarnessToolPolicies(
+  harness: AgentHarnessExecutionMetadata,
+): Promise<ResolvedPluginHarnessToolPolicies> {
+  return preparePluginHarnessToolPolicies(
     params,
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
     harness.conversationToolPolicyNativeTools,
   );
-  return policies.toolPolicyRestricted;
+}
+
+export function describeAgentHarnessToolPolicyBlock(
+  policies: Pick<
+    ResolvedPluginHarnessToolPolicies,
+    "senderPolicy" | "groupPolicy" | "runtimePolicies" | "requesterIsSubagent"
+  >,
+  harness: Pick<AgentHarness, "conversationToolPolicyNativeTools">,
+): { tool?: string; subagent: boolean } {
+  const applied = [policies.senderPolicy, policies.groupPolicy, ...policies.runtimePolicies];
+  return {
+    tool:
+      harness.conversationToolPolicyNativeTools?.find(
+        (toolName) => !isToolAllowedByPolicies(toolName, applied),
+      ) ??
+      applied
+        .flatMap((policy) => expandToolGroups(policy?.deny ?? []))
+        .map(normalizeToolPolicyName)
+        .find((toolName) => toolName !== "*"),
+    subagent: policies.requesterIsSubagent,
+  };
 }
 
 export async function preparePluginHarnessToolPolicies(
@@ -451,7 +543,7 @@ export async function preparePluginHarnessToolPolicies(
               ...params,
               modelProvider: webSearchModel.provider,
               modelId: webSearchModel.model,
-              // An independent policy session can belong to another agent than the execution.
+              preparedRequesterPolicy: policies.requesterPolicy,
               agentId: sandbox.classificationAgentId,
               sessionKey: sandbox.classificationSessionKey || params.sessionId,
               messageProvider: params.messageChannel ?? params.messageProvider,
@@ -504,10 +596,9 @@ export async function preparePluginHarnessToolPolicies(
   );
 }
 
-/** Resolves whether a harness operation must remove its ambient native tool surface. */
 function resolveAgentHarnessNativeToolPolicyRestricted(
   params: PluginHarnessToolPolicyContext,
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
 ): boolean {
   return resolvePluginHarnessToolPolicies(
     params,
@@ -545,7 +636,6 @@ export function resolvePluginHarnessToolPolicies(
     resolveSandboxRuntimeStatus({
       cfg: params.config,
       agentId: params.agentId,
-      // Compaction can supply an execution owner without its own session key.
       sessionKey: params.sessionKey ?? (params.agentId ? undefined : sandboxSessionKey),
       classificationSessionKey: sandboxSessionKey,
       classificationAgentId: params.sandboxAgentId,
@@ -565,6 +655,7 @@ export function resolvePluginHarnessToolPolicies(
     messageChannel: params.messageChannel,
     conversationToolPolicy: params.conversationToolPolicy,
     requesterOrigin: params.requesterOrigin,
+    toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     operatorProfileId: params.operatorProfileId,
     conversationId: params.conversationId,
     chatType: params.chatType,
@@ -592,13 +683,13 @@ export function resolvePluginHarnessToolPolicies(
   });
   const groupPolicyParams = {
     requesterOrigin: params.requesterOrigin,
+    toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     conversationId: params.conversationId,
     chatType: params.chatType,
     config: params.config,
     sessionKey: params.scheduledToolPolicy?.ownerSessionKey ?? params.sessionKey,
     spawnedBy: params.spawnedBy,
     messageProvider: callerContext.local ? messageProvider : (callerContext.channel ?? undefined),
-    groupId: params.groupId,
     groupChannel: params.groupChannel,
     groupSpace: params.groupSpace,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,
@@ -610,15 +701,11 @@ export function resolvePluginHarnessToolPolicies(
     senderPolicyMode: params.scheduledToolPolicy ? ("never" as const) : ("always" as const),
   };
   const { policy } = capabilityProfile;
-  // Runtime allowlists treat [] as deny-all; config allow: [] means unrestricted.
-  const runtimeRestrictions =
-    params.toolsAllow && (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow]);
-  const requestedToolPolicy =
-    params.disableTools || runtimeRestrictions?.some((allow) => allow.length === 0)
-      ? { deny: ["*"] }
-      : params.toolsAllow
-        ? { allow: params.toolsAllow }
-        : undefined;
+  const grant = readToolGrant(params);
+  const requestedToolPolicy = resolveRequestedToolPolicy({
+    disableTools: params.disableTools,
+    toolsAllow: grant,
+  });
   const explicitPolicies = [
     policy.globalPolicy,
     policy.globalProviderPolicy,
@@ -638,34 +725,41 @@ export function resolvePluginHarnessToolPolicies(
     mergeAlsoAllowPolicy(policy.providerProfilePolicy, policy.providerProfileAlsoAllow),
   ];
   const systemAgentOnlyAllowlist =
-    isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(params.toolsAllow);
+    isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(grant);
   const senderScopedGroupPolicy = resolveSenderScopedGroupToolPolicy(
     params,
     groupPolicyParams,
     policy.groupPolicy,
   );
   return {
-    // A no-op wildcard policy does not change lifetime; additive grants still do.
-    toolPolicyScope:
-      params.disableTools ||
-      (!systemAgentOnlyAllowlist && toolPolicyRestrictsTools(requestedToolPolicy)) ||
-      (params.scheduledToolPolicy?.mode === "account" &&
+    toolPolicyScope: classifyToolPolicyScope({
+      disableTools: params.disableTools,
+      requestedToolPolicy,
+      exemptRequestedToolPolicy: systemAgentOnlyAllowlist,
+      scheduledPolicyRestricts:
+        params.scheduledToolPolicy?.mode === "account" &&
         (explicitPolicies.some(toolPolicyRestrictsTools) ||
-          profilePolicies.some(toolPolicyRestrictsTools))) ||
-      params.runtimePluginToolGrant !== undefined ||
-      // A persisted delegation floor still requires this turn's live grant projection.
-      Boolean(policy.delegatedToolPolicy) ||
-      // A child completion narrows this turn, not its requester's stored conversation.
-      (policy.requesterPolicySource === "completion-handoff" &&
-        toolPolicyRestrictsTools(policy.inheritedToolPolicy)) ||
-      params.swarmCollector === true ||
-      toolPolicyRestrictsTools(policy.senderPolicy) ||
-      toolPolicyRestrictsTools(senderScopedGroupPolicy)
-        ? "turn"
-        : "conversation",
+          profilePolicies.some(toolPolicyRestrictsTools)),
+      runtimePluginToolGrant: params.runtimePluginToolGrant,
+      swarmCollector: params.swarmCollector,
+      policy,
+      senderScopedGroupPolicy,
+    }),
+    sessionEventSteerEligible:
+      !systemAgentOnlyAllowlist &&
+      !toolPolicyRestrictsTools(senderScopedGroupPolicy) &&
+      isSessionEventSteerEligible({
+        disableTools: params.disableTools,
+        toolsAllow: grant,
+        scheduled: params.scheduledToolPolicy !== undefined,
+        runtimePluginToolGrant: params.runtimePluginToolGrant,
+        swarmCollector: params.swarmCollector,
+        policy,
+      }),
     senderPolicy: policy.senderPolicy,
     senderScopedGroupPolicy,
     groupPolicy: policy.groupPolicy,
+    requesterPolicy: policy,
     runtimePolicies: [
       ...profilePolicies,
       policy.globalPolicy,
@@ -679,10 +773,7 @@ export function resolvePluginHarnessToolPolicies(
     ],
     safeDeniedToolNames: collectHarnessSafeDeniedToolNames(explicitPolicies, safeDenyToolNameSet),
     requiresLiveToolAuthority: Boolean(policy.delegatedToolPolicy),
-    // Native tools bypass the collector's noninteractive OpenClaw wrappers.
-    // Keep policy-allowed host replacements, without ambient input or approval surfaces.
     toolPolicyRestricted:
-      // Delegated tools require OpenClaw’s live pre-effect grant checks.
       Boolean(policy.delegatedToolPolicy) ||
       params.swarmCollector === true ||
       nativeToolNames?.some((toolName) => !isToolAllowedByPolicies(toolName, profilePolicies)) ===
@@ -690,10 +781,14 @@ export function resolvePluginHarnessToolPolicies(
       explicitPolicies.some((explicitPolicy) =>
         toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
       ),
+    requesterIsSubagent: policy.subagentPolicy !== undefined,
   };
 }
 
-export function isSystemAgentOnlyAllowlist(toolsAllow: readonly string[] | undefined): boolean {
+export function isSystemAgentOnlyAllowlist(
+  grant: ToolGrant<readonly string[]> | undefined,
+): boolean {
+  const toolsAllow = toolGrantNames(grant);
   return toolsAllow?.length === 1 && normalizeToolPolicyName(toolsAllow[0] ?? "") === "openclaw";
 }
 
@@ -708,18 +803,9 @@ function resolveSenderScopedGroupToolPolicy(
   const groupPolicyWithoutSender = resolveRequesterConversationToolPolicy({
     ...groupPolicyParams,
     requesterOrigin: params.requesterOrigin
-      ? {
-          ...params.requesterOrigin,
-          senderId: undefined,
-          senderName: undefined,
-          senderUsername: undefined,
-          senderE164: undefined,
-        }
+      ? { ...params.requesterOrigin, ...NO_REQUESTER_SENDER }
       : undefined,
-    senderId: undefined,
-    senderName: undefined,
-    senderUsername: undefined,
-    senderE164: undefined,
+    ...NO_REQUESTER_SENDER,
   });
   return policyDeniesAllTools(groupPolicyWithoutSender) ? undefined : groupPolicy;
 }

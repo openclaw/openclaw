@@ -1,4 +1,6 @@
+import { readMcpConnectAction } from "../../../../../src/agents/mcp-connect-action.js";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
+import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { nativeHistoryMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
@@ -35,6 +37,7 @@ import {
   resolveTurnRunDurations,
 } from "../chat-turn-presentation.ts";
 import { readLiveTerminalRevision } from "../terminal-message-identity.ts";
+import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
 import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
@@ -57,16 +60,17 @@ type TranscriptChain = Readonly<{
   runDurations: ReadonlyMap<string, number>;
   workGroups: readonly Extract<ChatRenderItem, { kind: "work-group" }>[];
   collapsedItems: readonly ChatRenderItem[];
+  fallback?: { key: string; source: unknown; text: string };
+  recordedBackups?: ReadonlySet<string>;
   transcriptItems: readonly ChatRenderItem[];
-  /** Active status parts shown inside the preceding reply, keyed by that reply's group. */
   continuations: ReadonlyMap<string, StreamGroupPart[]>;
-  /** The mounted bubble resolves current text independently of these structural rows. */
   live?: LiveOwner;
 }>;
 
 type TranscriptIndex = Readonly<{
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
+  unpersistedUsers: Readonly<MessageGroup["messages"]>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
   positionIndex: ChatPositionIndex;
   rows: readonly TranscriptRow<ChatRenderItem>[];
@@ -90,15 +94,11 @@ type ChainEntry = {
   value: TranscriptChain;
 };
 
-// Text belongs to the mounted bubble; only structural inputs and visibility
-// invalidate the chain and its immutable indexes.
 const chains = new WeakMap<object, ChainEntry>();
 const indexes = createTranscriptMemo<TranscriptIndex>();
 const rowRevisions = createTranscriptMemo<string>();
 const presentationRows = createTranscriptMemo<readonly TranscriptRow<ChatRenderItem>[]>();
 
-// Fold only the final presentation, after causal run/turn ownership is settled.
-// Every original message and its reply identity remains in chronological order.
 function coalesceInterSessionUpdates(items: ChatRenderItem[]): ChatRenderItem[] {
   const result: ChatRenderItem[] = [];
   let pending: MessageGroup[] = [];
@@ -126,10 +126,8 @@ function coalesceInterSessionUpdates(items: ChatRenderItem[]): ChatRenderItem[] 
     if (
       item.kind !== "group" ||
       !isSessionActivityGroup(item) ||
-      // Automation runs stay separate even when they target the same conversation.
       !isInterSessionMessage(item.messages[0]?.message) ||
       !item.senderSession?.sessionKey ||
-      // Reply targets retain the original group's run and prompt attribution.
       item.messages.some(({ message }) => normalizeMessage(message).replyTarget)
     ) {
       flush();
@@ -213,10 +211,60 @@ export function projectTranscriptChain(
     ? frames
     : coalesceSystemEvents(coalesceInterSessionUpdates(frames));
   const continuations = new Map<string, StreamGroupPart[]>();
+  let fallback: TranscriptChain["fallback"];
+  let recordedBackups: Set<string> | undefined;
+  const recordTransition = (event: ChatRenderItem) => {
+    if (event.kind !== "divider" || !event.fallback) {
+      return;
+    }
+    fallback = {
+      key: event.key,
+      source: event.fallback.source,
+      text: event.fallback.phase === "active" ? event.label : "",
+    };
+    const saved = readModelFallbackNotice(event.fallback.source);
+    if (saved && saved.runId === options.activeRunId) {
+      recordedBackups ??= new Set();
+      recordedBackups.add(saved.phase === "restored" ? saved.fromModel : saved.toModel);
+    }
+  };
   const transcriptItems = collapsedItems.filter((item, index) => {
-    // A handoff boundary only shapes the grouping above; it has no row of its own.
+    if (item.kind === "group" && item.role === "user") {
+      fallback = undefined;
+    } else if (item.kind === "system-event-group") {
+      item.events.forEach(recordTransition);
+    } else if (item.kind === "divider") {
+      recordTransition(item);
+    }
     if (isHandoffBoundaryItem(item)) {
       return false;
+    }
+    const activity =
+      item.kind === "activity-run"
+        ? item
+        : item.kind === "agent-run-frame" &&
+            item.outcome.kind === "completed" &&
+            !item.outcome.actionOwner &&
+            !item.detachedGroups &&
+            item.parts.length === 1 &&
+            item.parts[0]?.kind === "activity-run"
+          ? item.parts[0]
+          : undefined;
+    if (activity && !activity.groups.some((group) => group.isStreaming)) {
+      return (
+        Boolean(
+          collectRenderableActivityGroup(activity.groups, {
+            showToolCalls: options.showToolCalls,
+            showReasoning: false,
+          }),
+        ) ||
+        (item.kind === "agent-run-frame" &&
+          activity.groups.some((group) =>
+            group.messages.some(({ message }) =>
+              extractToolCardsCached(message).some(readMcpConnectAction),
+            ),
+          ))
+      );
     }
     const previous = collapsedItems[index - 1];
     const activeStatusParts =
@@ -237,8 +285,6 @@ export function projectTranscriptChain(
     ) {
       return true;
     }
-    // A reply and its still-running state are one turn-level presentation.
-    // Keeping the status in the reply avoids a second claw/assistant row.
     continuations.set(previous.key, activeStatusParts);
     return false;
   });
@@ -267,6 +313,8 @@ export function projectTranscriptChain(
     interruptedRunIds,
     runDurations,
     collapsedItems,
+    fallback,
+    recordedBackups,
     transcriptItems,
     workGroups: transcriptItems.flatMap((candidate) =>
       candidate.kind === "agent-run-frame"
@@ -283,13 +331,11 @@ export function projectTranscriptChain(
   return value;
 }
 
-// Approximate the visible blocks without parsing offscreen Markdown. Actual
-// border-box measurements replace these hints in the virtualizer's size cache.
-function estimateMessageGroupSize(group: MessageGroup): number | undefined {
+function estimateMessageGroupSize(group: MessageGroup, compact = false): number | undefined {
   if (group.role !== "user" && group.role !== "assistant") {
     return undefined;
   }
-  let size = 72;
+  let size = compact ? 0 : 72;
   for (const source of group.messages) {
     for (const part of normalizeMessage(source.message).content) {
       if (part.type === "image") {
@@ -319,11 +365,9 @@ function estimateMessageGroupSize(group: MessageGroup): number | undefined {
       }
     }
   }
-  return Math.max(CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
+  return Math.max(compact ? 32 * group.messages.length : CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
 }
 
-// Loaded history messages are immutable. Fingerprint each once, rather than
-// reserializing every loaded row whenever an older page rebuilds the index.
 function messageRevision(message: object): string {
   const facts = getMessageDerivations(message);
   let revision = facts.revision;
@@ -344,26 +388,25 @@ export function projectTranscriptIndex(
   >,
   readerExpandedWork?: ReadonlySet<string>,
 ): TranscriptIndex {
+  const { currentAgentId, messageReactions, assistantName, agents, userId, userName } = props;
   const cacheKey = [
     sharedExpansion,
     getExpansionStateVersion(sharedExpansion),
     readerExpandedWork,
-    props.assistantName,
-    props.currentAgentId,
-    props.agents,
-    props.userId,
-    props.userName,
-    props.messageReactions,
+    assistantName,
+    currentAgentId,
+    agents,
+    userId,
+    userName,
+    messageReactions,
   ];
   return indexes(chain, cacheKey, (): TranscriptIndex => {
-    // This derived view is pane-local; it never publishes automatic expansion.
     const expandedToolCards = readerExpandedWork?.size ? new Map(sharedExpansion) : sharedExpansion;
     for (const key of readerExpandedWork ?? []) {
       if (getExplicitToolExpansion(sharedExpansion, key) === undefined) {
         expandedToolCards.set(key, true);
       }
     }
-    // Smaller transcripts scroll more cheaply without repeatedly mounting fragments.
     let sourceCount = 0;
     const prepareIdleFrameFragments = chain.transcriptItems.some((item) => {
       for (const group of chatItemGroups(item)) {
@@ -378,10 +421,10 @@ export function projectTranscriptIndex(
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
+    const unpersistedUsers: MessageGroup["messages"] = [];
     const rows: TranscriptRow<ChatRenderItem>[] = [];
     const row = (item: ChatRenderItem, key = item.key): TranscriptRow<ChatRenderItem> => {
       if (item.kind === "agent-run-frame" && (item.fragment?.first || item.fragment?.last)) {
-        // Edge chrome depends on the whole frame; fragment content alone cannot key its footprint.
         return { kind: "item", key, item };
       }
       const groups = chatItemGroups(item);
@@ -398,15 +441,13 @@ export function projectTranscriptIndex(
       if (chain.continuations.has(item.key) || streaming) {
         return { kind: "item", key, item, streaming };
       }
-      // Settled items keep their identity across unrelated live-tail changes.
-      // Reactions replace their map; active and continuation rows never enter this memo.
-      const revision = rowRevisions(item, [key, props.messageReactions], () => {
+      const revision = rowRevisions(item, [key, messageReactions], () => {
         const messages = groups.flatMap<unknown>((group) =>
           group.compaction
             ? [group.compaction]
             : group.messages.map(({ message }) => [
                 message && typeof message === "object" ? messageRevision(message) : message,
-                props.messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
+                messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
               ]),
         );
         const content = JSON.stringify(
@@ -426,21 +467,11 @@ export function projectTranscriptIndex(
           ? completedFrameRows(item, expandedToolCards, prepareIdleFrameFragments ? 1 : 2)
           : [item];
       for (const rowItem of rendered) {
-        // Rich work sources include their Markdown and paired tool output.
-        // Medium histories warm data while idle and retain visited fragments.
-        // Larger split runs also materialize unseen rows while idle.
         const fragment = rowItem.kind === "agent-run-frame" && Boolean(rowItem.fragment);
         const retainDom = fragment;
         const estimatedSize =
-          rowItem.kind === "agent-run-frame" && rowItem.fragment
-            ? rowItem.parts.reduce(
-                (size, part) =>
-                  size +
-                  (part.kind === "group" && part.role === "assistant" ? part.messages.length : 1),
-                0,
-              ) *
-              CHAT_TRANSCRIPT_ESTIMATED_ROW_PX *
-              2
+          rowItem.kind === "agent-run-frame" && rowItem.outcome.kind === "completed"
+            ? rowItem.parts.reduce((height, part) => height + estimatePart(part, fragment), 0)
             : rowItem.kind === "group"
               ? estimateMessageGroupSize(rowItem)
               : undefined;
@@ -459,6 +490,13 @@ export function projectTranscriptIndex(
       const parts = item.kind === "agent-run-frame" ? item.parts : [item];
       const groups = chatItemGroups(item);
       const firstGroup = groups.find((group) => group.role === "assistant") ?? groups[0];
+      const senderLabel = firstGroup
+        ? resolveMessageGroupSenderLabel(
+            firstGroup,
+            { assistantName, agents, userId, userName },
+            currentAgentId,
+          )
+        : "";
       const fragmentKeys = new Map<string, string>();
       if (rendered.length > 1) {
         for (const rowItem of rendered) {
@@ -469,8 +507,6 @@ export function projectTranscriptIndex(
           }
         }
       }
-      // The anchor owner uses the first key, so keep stream and persisted keys
-      // in their actual presentation order, including within a mixed run frame.
       for (const part of parts) {
         if (part.kind === "stream-run") {
           for (const stream of part.parts) {
@@ -482,11 +518,6 @@ export function projectTranscriptIndex(
           transcriptMessageKeys.set(part.key, item.key);
         }
         for (const group of chatItemGroups(part)) {
-          const senderLabel = resolveMessageGroupSenderLabel(
-            firstGroup ?? group,
-            props,
-            props.currentAgentId,
-          );
           const rowKey =
             item.kind === "work-group" && expandedToolCards.get(item.key)
               ? item.key + ":" + group.key
@@ -502,6 +533,8 @@ export function projectTranscriptIndex(
                 messageId: source.key,
                 senderLabel,
               });
+            } else if (group.role === "user") {
+              unpersistedUsers.push(source);
             }
           }
         }
@@ -516,6 +549,7 @@ export function projectTranscriptIndex(
     return {
       messageRowKeysById,
       transcriptMessageKeys,
+      unpersistedUsers,
       loadedReplySources,
       positionIndex,
       rows,
@@ -524,16 +558,24 @@ export function projectTranscriptIndex(
   });
 }
 
+function estimatePart(part: AgentRunFrameRenderItem["parts"][number], fragment: boolean): number {
+  if (part.kind !== "group" || part.role === "tool") {
+    return 32;
+  }
+  if (fragment && part.messages.length > 1) {
+    return part.messages.length * CHAT_TRANSCRIPT_ESTIMATED_ROW_PX * 2;
+  }
+  return estimateMessageGroupSize(part, true) ?? 32;
+}
+
 function completedFrameRows(
   frame: AgentRunFrameRenderItem,
   expanded: ReadonlyMap<string, boolean>,
   messageLimit: number,
 ): AgentRunFrameRenderItem[] {
-  // Without an answer, the summary keeps the original row through disclosure changes.
   if (frame.outcome.kind !== "completed" || !frame.outcome.actionOwner) {
     return [frame];
   }
-  // Late tool output can follow the final answer; retain that answer's row identity.
   const finalPart = frame.parts.at(-1);
   const actionOwner = frame.outcome.actionOwner;
   if (
@@ -546,8 +588,6 @@ function completedFrameRows(
   if (groups.reduce((count, group) => count + group.messages.length, 0) <= 32) {
     return [frame];
   }
-  // Retained widgets move inside FrameBody at completion. Keep that one DOM owner
-  // until cross-row widget handoff has its own lifecycle contract.
   if (
     groups.some((group) =>
       group.messages.some(
@@ -570,7 +610,6 @@ function completedFrameRows(
     }
   };
   const append = (part: AgentRunFrameRenderItem["parts"][number]): void => {
-    // Paired tool results can leave an entire run in one assistant group.
     if (part.kind === "group" && part.role === "assistant" && part.messages.length > messageLimit) {
       for (let offset = 0; offset < part.messages.length; offset += messageLimit) {
         const messages = part.messages.slice(offset, offset + messageLimit);
@@ -591,7 +630,6 @@ function completedFrameRows(
     count += weight;
   };
   for (const [index, part] of frame.parts.entries()) {
-    // The final answer retains the original frame key across completion and disclosure.
     if (index === frame.parts.length - 1) {
       finishChunk();
     }
@@ -605,7 +643,6 @@ function completedFrameRows(
         finishChunk();
       }
     } else {
-      // A single activity disclosure remains atomic; never duplicate its summary/ARIA identity.
       append(part);
     }
   }
@@ -656,8 +693,16 @@ export function expandReplyTargetWork(
   for (const item of transcriptItems) {
     const parts = item.kind === "agent-run-frame" ? item.parts : [item];
     for (const part of parts) {
-      if (part.kind === "group" && isSessionActivityGroup(part) && part.messages.some(matches)) {
-        setExpansionState(expandedToolCards, "session-activity:" + part.key, true);
+      if (part.kind === "group" && isSessionActivityGroup(part)) {
+        for (const source of part.messages) {
+          if (matches(source)) {
+            setExpansionState(
+              expandedToolCards,
+              "session-activity:" + (isInterSessionMessage(source.message) ? source.key : part.key),
+              true,
+            );
+          }
+        }
       }
       if (part.kind === "work-group" && part.groups.some((group) => group.messages.some(matches))) {
         setExpansionState(expandedToolCards, part.key, true);
@@ -667,7 +712,6 @@ export function expandReplyTargetWork(
 }
 
 export type PlacedContentRow = Extract<TranscriptRow, { kind: "content" }> & {
-  /** Row key this content follows; null leads the transcript and undefined trails it. */
   after?: string | null;
 };
 
@@ -694,7 +738,6 @@ export function projectTranscriptRows(
       const after = placed?.get(row.key);
       const item = row.kind === "item" ? row.item : undefined;
       const following = next?.kind === "item" ? next.item : undefined;
-      // Inserted content breaks visual adjacency; it never transfers run ownership.
       if (
         compactActivity &&
         !after &&
@@ -722,7 +765,6 @@ export function projectTranscriptRows(
         placed?.delete(row.key);
       }
     }
-    // An anchor outside these rows keeps its content visible at the end.
     return placed
       ? (result ?? []).concat([...placed.values()].flat(), trailing ?? [])
       : (result ?? rows);

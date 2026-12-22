@@ -1,10 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createMockReplyOperation } from "../auto-reply/reply/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  clearAgentRunContext,
-  getAgentRunContext,
-  registerAgentRunContext,
-} from "../infra/agent-run-registry.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
+import { markReplyOperationUserReplyAccepted } from "../sessions/reply-operation-accepted-reply.js";
 import {
   canNotificationRecipientReceive,
   resolveNotificationPath,
@@ -21,11 +19,18 @@ import {
   resolveEventNotificationIntent,
   type NotificationIntent,
 } from "./notification-intent.js";
+import { captureNotificationRunFacts } from "./notification-run-facts.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
 const mocks = vi.hoisted(() => ({
   canReceive: vi.fn(),
   prepareFacts: vi.fn(),
+  operationByRunId: vi.fn(),
+}));
+
+vi.mock("../sessions/session-controller.queries.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../sessions/session-controller.queries.js")>()),
+  findSessionControllerOperationByRunId: mocks.operationByRunId,
 }));
 
 vi.mock("./session-sharing.js", async (importOriginal) => ({
@@ -41,9 +46,25 @@ vi.mock("./session-sharing-preparation.js", async (importOriginal) => ({
 const client = { connect: { scopes: ["operator.read"] } } as unknown as GatewayClient;
 const namedRoles: OpenClawConfig = { gateway: { roles: { default: "viewer" } } } as OpenClawConfig;
 
+const reply = { role: "assistant", content: [{ type: "text", text: "Done." }] };
+
+function registered(
+  runId: string,
+  context: Partial<Parameters<typeof registerAgentRunContext>[1]> = {},
+) {
+  registerAgentRunContext(runId, { sessionKey: "agent:research:thread.1", ...context });
+  onTestFinished(() => clearAgentRunContext(runId));
+}
+
+const run = (runId: string) => ({ notificationRun: captureNotificationRunFacts(runId) });
+
 function recordingDestination() {
   const intents: NotificationIntent[] = [];
-  const destination: NotificationDestination = { deliver: (intent) => intents.push(intent) };
+  const destination: NotificationDestination = {
+    deliver: (intent) => {
+      intents.push(intent);
+    },
+  };
   return { intents, destination };
 }
 
@@ -59,6 +80,13 @@ describe("notification intents", () => {
     const delivery = createNotificationDelivery([first.destination, second.destination]);
 
     delivery.handleEvent("chat", { state: "delta" });
+    delivery.handleEvent("cron", {
+      action: "finished",
+      status: "ok",
+      completionStatus: "failed",
+      deliveryStatus: "not-delivered",
+      jobId: "delivery-only",
+    });
     delivery.handleEvent(
       "cron",
       {
@@ -82,14 +110,13 @@ describe("notification intents", () => {
       requiredScopes: ["operator.read"],
     });
     expect(renderNotificationCopy(first.intents[0]!, "private")).toEqual({
-      title: "Scheduled task failed",
-      body: "A scheduled task needs attention.",
+      title: "Automation failed",
+      body: "Check Automations in OpenClaw.",
     });
     expect(renderNotificationCopy(first.intents[0]!, "detailed", { agentName: "Ops" })).toEqual({
       title: "Ops",
-      body: "Nightly failed and needs attention.",
+      body: "Nightly failed. Check Automations in OpenClaw.",
     });
-    // Without an agent, the automation titles itself.
     delivery.handleEvent("cron", {
       action: "finished",
       status: "error",
@@ -98,7 +125,7 @@ describe("notification intents", () => {
     });
     expect(renderNotificationCopy(first.intents[1]!, "identified")).toEqual({
       title: "Nightly",
-      body: "Failed and needs attention.",
+      body: "An automation run failed. Check Automations in OpenClaw.",
     });
   });
 
@@ -134,10 +161,11 @@ describe("notification intents", () => {
   });
 
   it("titles by session label, then agent name, and stays generic at private", () => {
+    registered("run-1");
     const finished = resolveEventNotificationIntent(
       "chat",
-      { state: "final", runId: "run-1" },
-      { agentId: "research", sessionKeys: ["agent:research:thread.1"] },
+      { state: "final", runId: "run-1", message: reply },
+      { agentId: "research", sessionKeys: ["agent:research:thread.1"], ...run("run-1") },
     )!;
     const approval = approvalNotificationIntent({
       approvalId: "a/1",
@@ -161,9 +189,12 @@ describe("notification intents", () => {
     });
     expect(renderNotificationCopy(approval, "identified", labels)).toEqual({
       title: "Launch",
-      body: "Needs your approval.",
+      body: "Review this request in OpenClaw.",
     });
-    expect(renderNotificationCopy(approval, "private", labels).title).toBe("Approval requested");
+    expect(renderNotificationCopy(approval, "private", labels)).toEqual({
+      title: "Approval requested",
+      body: "Review this request in OpenClaw.",
+    });
     expect(
       renderNotificationCopy(
         approvalNotificationIntent({ approvalId: "a/1", terminal: true, canReceive: () => true }),
@@ -178,56 +209,99 @@ describe("notification intents", () => {
     const { intents, destination } = recordingDestination();
     const delivery = createNotificationDelivery([destination]);
 
+    registered("run-cron", { sessionKey: "agent:main:cron:cleanup:run:r1" });
     delivery.handleEvent(
       "chat",
-      { state: "final", runId: "run-cron", sessionKey: "agent:main:cron:cleanup:run:r1" },
-      { agentId: "main", sessionKeys: ["agent:main:cron:cleanup:run:r1"] },
+      {
+        state: "final",
+        runId: "run-cron",
+        sessionKey: "agent:main:cron:cleanup:run:r1",
+        message: reply,
+      },
+      { agentId: "main", sessionKeys: ["agent:main:cron:cleanup:run:r1"], ...run("run-cron") },
     );
-    registerAgentRunContext("run-bound", {
+    registered("run-bound", {
       sessionKey: "agent:main:main",
       cronRunsByJobId: new Map([["cleanup", { nextCheckEnabled: false }]]),
     });
     delivery.handleEvent(
       "chat",
-      { state: "final", runId: "run-bound", sessionKey: "agent:main:main" },
-      { agentId: "main", sessionKeys: ["agent:main:main"] },
+      { state: "final", runId: "run-bound", sessionKey: "agent:main:main", message: reply },
+      { agentId: "main", sessionKeys: ["agent:main:main"], ...run("run-bound") },
     );
     expect(intents).toHaveLength(0);
 
-    // A person's message taking over the run makes its reply an ordinary one.
-    registerAgentRunContext("run-taken-over", {
+    registered("run-taken-over", {
       sessionKey: "agent:main:main",
       cronRunsByJobId: new Map([["cleanup", { nextCheckEnabled: false }]]),
     });
-    // The runner records accepted human input on the live run context.
-    getAgentRunContext("run-taken-over")!.acceptedUserReply = {
-      expectation: "required",
-    } as NonNullable<ReturnType<typeof getAgentRunContext>>["acceptedUserReply"];
+    const { replyOperation: takenOver } = createMockReplyOperation();
+    markReplyOperationUserReplyAccepted(takenOver, "required");
+    mocks.operationByRunId.mockImplementation((runId: string) =>
+      runId.endsWith("taken-over") ? takenOver : undefined,
+    );
     delivery.handleEvent(
       "chat",
-      { state: "final", runId: "run-taken-over", sessionKey: "agent:main:main" },
-      { agentId: "main", sessionKeys: ["agent:main:main"] },
+      { state: "final", runId: "run-taken-over", sessionKey: "agent:main:main", message: reply },
+      { agentId: "main", sessionKeys: ["agent:main:main"], ...run("run-taken-over") },
     );
-    // The same holds for a person writing into the automation's own session.
-    registerAgentRunContext("run-cron-taken-over", {
-      sessionKey: "agent:main:cron:cleanup:run:r1",
-    });
-    getAgentRunContext("run-cron-taken-over")!.acceptedUserReply = {
-      expectation: "required",
-    } as NonNullable<ReturnType<typeof getAgentRunContext>>["acceptedUserReply"];
+    registered("run-cron-taken-over", { sessionKey: "agent:main:cron:cleanup:run:r1" });
     delivery.handleEvent(
       "chat",
       {
         state: "final",
         runId: "run-cron-taken-over",
         sessionKey: "agent:main:cron:cleanup:run:r1",
+        message: reply,
       },
-      { agentId: "main", sessionKeys: ["agent:main:cron:cleanup:run:r1"] },
+      {
+        agentId: "main",
+        sessionKeys: ["agent:main:cron:cleanup:run:r1"],
+        ...run("run-cron-taken-over"),
+      },
     );
     expect(intents.map((intent) => intent.category)).toEqual(["agent-finished", "agent-finished"]);
-    clearAgentRunContext("run-bound");
-    clearAgentRunContext("run-taken-over");
-    clearAgentRunContext("run-cron-taken-over");
+  });
+
+  it("announces agent finished as session news, only for a run that replied", () => {
+    const { intents, destination } = recordingDestination();
+    const delivery = createNotificationDelivery([destination]);
+    const scope = { agentId: "research", sessionKeys: ["agent:research:thread.1"] };
+    registered("run-member", {
+      replyOrigin: { channel: "slack", accountId: "work", to: "user:U1" },
+    });
+    registered("run-addressed");
+
+    delivery.handleEvent(
+      "chat",
+      { state: "final", runId: "run-addressed" },
+      { ...scope, ...run("run-addressed") },
+    );
+    registered("run-queued");
+    delivery.handleEvent(
+      "chat",
+      { state: "final", runId: "run-queued" },
+      {
+        ...scope,
+        notificationRun: { ...captureNotificationRunFacts("run-queued")!, replied: true },
+      },
+    );
+    expect(intents.map((intent) => intent.category)).toEqual(["agent-finished"]);
+    intents.length = 0;
+    delivery.handleEvent("chat", { state: "final", runId: "inject-1", message: reply }, scope);
+    expect(intents).toHaveLength(0);
+
+    delivery.handleEvent(
+      "chat",
+      { state: "final", runId: "run-member", message: reply },
+      { ...scope, ...run("run-member") },
+    );
+    expect(intents).toHaveLength(1);
+    expect(intents[0]).toMatchObject({
+      sessionScoped: true,
+      replyOrigin: { channel: "slack", accountId: "work", to: "user:U1" },
+    });
+    expect(intents[0]!.recipient).toBeUndefined();
   });
 });
 
@@ -244,6 +318,7 @@ describe("notification recipient recheck", () => {
       { agentId: "research", sessionKeys: ["agent:research:thread.1"] },
     )!;
     const snapshot = { cfg: {}, sessions: new Map() };
+    expect(intent.sessionScoped).toBe(true);
 
     mocks.canReceive.mockReturnValueOnce(false);
     expect(canNotificationRecipientReceive(intent, snapshot, client)).toBe(false);
@@ -261,7 +336,7 @@ describe("notification recipient recheck", () => {
   });
 
   it("withholds sessionless events under named-role enforcement", () => {
-    const intent = resolveEventNotificationIntent("chat", { state: "final", runId: "r" })!;
+    const intent = resolveEventNotificationIntent("question.requested", { id: "q1" })!;
 
     expect(canNotificationRecipientReceive(intent, { cfg: {}, sessions: new Map() }, client)).toBe(
       true,
@@ -275,8 +350,7 @@ describe("notification recipient recheck", () => {
   it("opens targeted intents only at their session", () => {
     const mention = mentionIntent({ sessionKey: "" });
     expect(resolveNotificationPath(mention!, {})).toBeUndefined();
-    const event = resolveEventNotificationIntent("chat", { state: "final", runId: "r" })!;
-    expect(resolveNotificationPath(event, {})).toBe("sessions");
+    expect(resolveNotificationPath({ ...mention!, recipient: undefined }, {})).toBe("sessions");
   });
 });
 
@@ -340,6 +414,11 @@ describe("detailed notification content", () => {
     message: { role: "assistant", content: [{ type: "text", text: "Fixed the login redirect." }] },
   };
 
+  beforeEach(() => {
+    registered("run-1");
+    registered("run-2");
+  });
+
   it("generates one summary per intent, shared by every destination", async () => {
     const summarize = vi.fn(async () => "Fixed the login redirect. Nothing needed.");
     const first = recordingDestination();
@@ -349,6 +428,7 @@ describe("detailed notification content", () => {
     delivery.handleEvent("chat", finished, {
       agentId: "research",
       sessionKeys: ["agent:research:main"],
+      ...run("run-1"),
     });
     const [a, b] = [first.intents[0]!, second.intents[0]!];
     const summaries = await Promise.all([a.readSummary?.(), b.readSummary?.(), a.readSummary?.()]);
@@ -362,7 +442,11 @@ describe("detailed notification content", () => {
       reply: "Fixed the login redirect.",
     });
 
-    delivery.handleEvent("chat", { ...finished, runId: "run-2" }, { agentId: "research" });
+    delivery.handleEvent(
+      "chat",
+      { ...finished, runId: "run-2" },
+      { agentId: "research", ...run("run-2") },
+    );
     await first.intents[1]!.readSummary?.();
     expect(summarize).toHaveBeenCalledTimes(2);
   });
@@ -370,15 +454,19 @@ describe("detailed notification content", () => {
   it("leaves intents without conversation content unsummarized", () => {
     const summarize = vi.fn(async () => "unused");
     const { intents, destination } = recordingDestination();
-    createNotificationDelivery([destination], summarize).handleEvent("chat", {
-      state: "final",
-      runId: "run-1",
-    });
+    createNotificationDelivery([destination], summarize).handleEvent(
+      "chat",
+      { state: "final", runId: "run-1", message: { role: "assistant", content: [] } },
+      run("run-1"),
+    );
     expect(intents[0]!.readSummary).toBeUndefined();
   });
 
   it("shows summaries and snippets only at the detailed level", () => {
-    const intent = resolveEventNotificationIntent("chat", finished, { agentId: "research" })!;
+    const intent = resolveEventNotificationIntent("chat", finished, {
+      agentId: "research",
+      ...run("run-1"),
+    })!;
     const summary = "Fixed the login redirect. Nothing needed.";
 
     const labels = { sessionLabel: "Login fix", agentName: "research" };
@@ -394,7 +482,6 @@ describe("detailed notification content", () => {
       title: "Login fix",
       body: summary,
     });
-    // Without a summary, detailed falls back to the identified copy.
     expect(renderNotificationCopy(intent, "detailed", labels).body).toBe("Finished its response.");
 
     const { intents, destination } = recordingDestination();
@@ -415,20 +502,36 @@ describe("detailed notification content", () => {
     );
   });
 
-  it("uses a short question as its own gist and summarizes long ones", () => {
+  it("describes an ordinary pending question without exposing its details by default", () => {
     const question = (text: string) =>
-      resolveEventNotificationIntent("question.requested", {
-        id: "q1",
-        sessionKey: "agent:research:main",
-        questions: [{ questionId: "target", header: "Target", question: text, options: [] }],
-      })!;
+      resolveEventNotificationIntent(
+        "question.requested",
+        {
+          id: "q1",
+          sessionKey: "agent:research:main",
+          questions: [{ questionId: "target", header: "Target", question: text, options: [] }],
+        },
+        { ordinaryQuestionNotice: true },
+      )!;
     const short = question("Deploy to staging or production?");
-    expect(short.detail).toBe("Deploy to staging or production?");
+    const labels = { sessionLabel: "Launch" };
+    const body = "Waiting for your answer.";
+    expect(renderNotificationCopy(short, "private", labels)).toEqual({
+      title: "Agent question",
+      body,
+    });
+    expect(renderNotificationCopy(short, "identified", labels)).toEqual({ title: "Launch", body });
+    expect(renderNotificationCopy(short, "detailed", labels).body).toBe(
+      `${body}\nDeploy to staging or production?`,
+    );
     expect(short.summarySource).toBeUndefined();
 
     const long = question(`Which of these should I do first? ${"context ".repeat(40)}`);
     expect(long.summarySource).toMatchObject({ kind: "agent-question" });
-    expect(long.detail?.endsWith("…")).toBe(true);
+    expect(renderNotificationCopy(long, "detailed", labels)).toEqual({ title: "Launch", body });
+    expect(renderNotificationCopy(long, "detailed", labels, "Choose the rollout order.").body).toBe(
+      "Choose the rollout order.",
+    );
   });
 
   it("shows an approval's request text at the detailed level only", () => {
@@ -440,15 +543,15 @@ describe("detailed notification content", () => {
       canReceive: () => true,
       ...(detail ? { detail } : {}),
     });
-    expect(renderNotificationCopy(intent, "identified").body).toBe("Needs your approval.");
-    expect(renderNotificationCopy(intent, "detailed").body).toBe(
-      "Needs your approval.\nCommand: pnpm test --filter gateway",
+    expect(renderNotificationCopy(intent, "identified").body).toBe(
+      "Review this request in OpenClaw.",
     );
-    // Commands keep their shell syntax; they are not read as Markdown.
+    expect(renderNotificationCopy(intent, "detailed").body).toBe(
+      "Review this request in OpenClaw.\nCommand: pnpm test --filter gateway",
+    );
     expect(approvalRequestDetail({ command: "echo `date` *.log" })).toBe(
       "Command: echo `date` *.log",
     );
-    // Chat apps read Markdown, so there the command sits in a code fence.
     expect(approvalRequestDetail({ command: "echo `date` *.log" }, { fenceCommand: true })).toBe(
       "Command:\n```\necho `date` *.log\n```",
     );

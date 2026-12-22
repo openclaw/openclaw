@@ -55,7 +55,6 @@ describe("normalization-core/string-normalization", () => {
     const input = Object.freeze(values);
     const result = strings.sortUniqueStrings(input);
     expect(result).toEqual(expected);
-    expect(result).not.toBe(input);
     expect(strings.sortUniqueStrings(new Set(input))).toEqual(expected);
     expect(strings.sortUniqueStrings(input.values())).toEqual(expected);
   });

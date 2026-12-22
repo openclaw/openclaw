@@ -41,6 +41,8 @@ embedded tabs and line breaks as visible escapes. JSON preserves the original la
 
 Disabling a plugin does not uninstall it. Its channels remain `installed: true` in the inventory; with `--all`, an installed channel without configured accounts has `origin: "available"` even when its plugin is disabled.
 
+When you set `channels.<id>.enabled` to `false`, the channel stays in the inventory. Its saved settings no longer trigger automatic plugin activation, even if the plugin and channel have different IDs. The agent skips its tools, actions and prompt hints. WebChat still offers the standard reply action.
+
 In an explicit multi-agent setup, workspace-scoped channel plugins come from
 `agents.defaults.systemAgent.agentId`. Without that owner, `channels list`
 returns the shared bundled, managed, and global inventory with a diagnostic;
@@ -94,8 +96,8 @@ state plus successful or failed account checks and audits. Channels are checked
 concurrently with a bounded deadline per channel, including account resolution and
 status hooks. A timed-out channel returns its recorded state with a warning instead
 of preventing healthy channels from returning their results.
-If the gateway is unreachable, `channels status` falls back to config-only summaries
-instead of live check output.
+If the gateway is unreachable, `channels status` shows config-only summaries
+and reads local plugin metadata in place without copying the database.
 
 If the Gateway answers with an error, such as an unknown `--channel`, the command
 reports that error and exits nonzero instead of showing an unreachable fallback.
@@ -126,6 +128,12 @@ openclaw channels dead-letters resubmit <event-id> --channel telegram --account 
 ```
 
 Run these commands on the Gateway host so they access the same shared state database as the channel runtime. Resubmission preserves the payload, metadata, and lane, but resets the attempt counter and queue age. It atomically replaces that event's failed marker, so repeating the command while the event is pending or claimed refuses instead of creating a second dispatch. The running channel picks it up on its next ingress drain. Completed events remain terminal and cannot be resubmitted. Failed rows created before payload retention was added can still appear in the list, but resubmission refuses them because their payload is unavailable.
+
+Telegram reconciles previously queued plain-text stop shortcuts from their historical
+control lane into the current ordinary chat/topic lane. This does not make plain text
+an abort command again; use `/stop` to cancel. An event already marked `invalid-event`
+by an earlier replay still needs inspection and explicit resubmission after updating.
+Failed events are not automatically replayed.
 
 `openclaw health` reports dead-letter counts and oldest failure age per channel account. `openclaw doctor` names affected accounts and points back to the inspection command.
 
@@ -293,7 +301,9 @@ If a manual stop times out because an account task ignores cancellation,
 Automatic restarts remain suppressed until the manual start; failed cleanup
 still reports an error.
 
-Accounts explicitly disabled in channel or account configuration are skipped without resolving inactive credentials. An unavailable configured secret on an enabled account still returns an RPC error instead of starting with another credential.
+`channels.start` skips an explicitly disabled channel or account. For listed accounts, it skips credential resolution. For unlisted accounts, the adapter can still report an unknown account. Even if the adapter recognizes the account, it stays disabled.
+
+An unavailable configured secret on an enabled account still returns an RPC error instead of starting with another credential.
 
 Unlike this recovery path, `openclaw channels logout` clears the account's credentials and requires login again; `openclaw gateway restart` restarts the whole Gateway. See [Restart recovery](/gateway/restart-recovery) for the crash-loop breaker and its manual `channels.start` override.
 
@@ -321,6 +331,19 @@ Notes:
 - Each account check and diagnostics step has its own timeout. A stalled step is reported in both text and JSON output, and the command continues with the remaining accounts.
 - `--target` accepts `channel:<id>` or a raw numeric channel id and only applies to Discord. For Discord voice channels, the permission check flags missing `ViewChannel`, `Connect`, `Speak`, `SendMessages`, and `ReadMessageHistory`.
 - Checks are provider-specific: Discord bot identity + intents plus optional channel permissions; Slack bot + user scopes; Telegram bot flags + webhook; Signal daemon version; Microsoft Teams app token + Graph roles/scopes (annotated where known). Channels without checks report that the live check is unavailable.
+
+For Discord guild targets, the diagnostic also explains channel access and
+`requireMention` from local configuration, including the responsible guild,
+channel, or account setting. Name-based entries are reported as unresolved rather
+than guessed: the running Gateway may have bound those names to IDs. Use numeric
+guild/channel IDs for this check. Thread overrides use the observed parent and
+bot ownership; bound-thread route activation is not checked.
+
+A successful permission check is not proof that the Gateway is connected or that
+a particular sender is allowed. Sender access is not evaluated without sender
+context. For the first message test, mention the bot in an allowed channel from
+an allowed sender. Check `channels status --probe` separately for connectivity;
+local configuration may differ from a deferred Gateway reload.
 
 ## Resolve names to IDs
 

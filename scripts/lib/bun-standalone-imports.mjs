@@ -69,7 +69,6 @@ export function rewriteStandaloneImports({
         ? node.quasis[0].value.cooked
         : undefined;
   };
-  // Rewrite syntax nodes only: loaders also contain quoted "import.meta.url" source.
   const ast =
     pluginResolvers.size ||
     /import\.meta|import\s*\(|createRequire|_resolveFilename|__dirname|__filename/.test(contents)
@@ -104,13 +103,10 @@ export function rewriteStandaloneImports({
   const edits = [];
   const physicalUrl = `(globalThis.__openclawStandaloneRootUrl + ${JSON.stringify(relative)})`;
   let moduleUrlExpression;
-  // Most modules need no emitted URL metadata. Resolve only actual import.meta syntax.
   const importMetaUrl = () => {
     if (moduleUrlExpression === undefined) {
       const resolved = resolveModuleUrl?.();
       if (resolved === null) {
-        // The original URL read was pure. Keep it removable until the bundler
-        // proves it is unused; any surviving marker rejects the build.
         moduleUrlExpression = `/* @__PURE__ */ globalThis.__openclawStandaloneUnrenderedModuleUrl(${JSON.stringify(unrenderedModuleUrlMarker + relative)})`;
       } else {
         const moduleUrl = resolved ?? physicalFilename;
@@ -152,7 +148,6 @@ export function rewriteStandaloneImports({
         !parent.computed
       )
     ) {
-      // Bun otherwise embeds the temporary build directory for free CJS globals.
       const suffix = node.name === "__dirname" ? path.posix.dirname(relative) : relative;
       edits.push([
         node.start,
@@ -170,8 +165,6 @@ export function rewriteStandaloneImports({
         nativeResolverKeys.has(node.left.property.name)) &&
       ["ArrowFunctionExpression", "FunctionExpression"].includes(unwrapExpression(node.right).type)
     ) {
-      // CJS aliases bypass Bun's public hook. Map the loader handoff while
-      // admission and SDK discovery continue to use physical filenames.
       const wrapper = preserveTypes
         ? `((resolve: NonNullable<(${resolverOwnerType(node.left.object)})["_resolveFilename"]>) => function (this: ThisParameterType<typeof resolve>, ...args: Parameters<typeof resolve>): ReturnType<typeof resolve> { const target = resolve.apply(this, args); return globalThis.__openclawStandaloneExternalModulePath(target) ?? target; })(`
         : "((resolve) => function (...args) { const target = resolve.apply(this, args); return globalThis.__openclawStandaloneExternalModulePath(target) ?? target; })(";
@@ -190,7 +183,6 @@ export function rewriteStandaloneImports({
       const target = node.properties.find((property) => property.key?.name === "path");
       const namespace = node.properties.find((property) => property.key?.name === "namespace");
       if (target?.value?.type === "Identifier" && staticString(namespace?.value) === "file") {
-        // Bun does not resolve a hook's returned filename through subsequent hooks.
         edits.push([
           node.start,
           node.end,
@@ -232,23 +224,22 @@ export function rewriteStandaloneImports({
         `globalThis.__openclawStandaloneImport(${physicalUrl}, `,
       ]);
       if (preserveTypes) {
-        // The thunk preserves TypeScript's original import result type. The loader
-        // never invokes it, so computed specifiers still evaluate exactly once.
         const tail = contents.slice(node.source.end, node.end - 1).trim();
         const hasOptions = tail.replace(/^,|,$/g, "").trim().length > 0;
         const separator = tail.endsWith(",") ? " " : ", ";
-        // Native checking follows literal const types; expose the same edge to
-        // discovery without replacing the runtime expression or its evaluation.
         const specifier =
           node.source.type === "Identifier"
             ? (bindings ??= createStandaloneLexicalBindings(ast)).constantString(node.source)
             : undefined;
+        const source = contents.slice(node.source.start, node.source.end);
         const witness =
-          specifier === undefined
-            ? contents.slice(node.start, node.end)
-            : contents.slice(node.start, node.source.start) +
-              JSON.stringify(specifier) +
-              contents.slice(node.source.end, node.end);
+          contents.slice(node.start, node.source.start) +
+          (typeof importSpecifier === "string"
+            ? source
+            : specifier === undefined
+              ? `(${source}) as string`
+              : JSON.stringify(specifier)) +
+          contents.slice(node.source.end, node.end);
         edits.push([
           node.end - 1,
           node.end - 1,
