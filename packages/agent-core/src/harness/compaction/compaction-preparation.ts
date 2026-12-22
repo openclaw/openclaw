@@ -1,5 +1,10 @@
 import type { HistoryUsage } from "@openclaw/llm-core";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  getOpenClawSystemUpdateKind,
+  isSystemPromptUpdateBoundary,
+  retireRuntimeContextPromptUpdate,
+} from "../../operator-messages.js";
 import type { AgentMessage } from "../../types.js";
 import {
   buildSessionContext,
@@ -21,7 +26,7 @@ import {
 import { copyString } from "../utils/truncate.js";
 import {
   estimateTokens,
-  findCutPoint,
+  findCutPointWithEstimator,
   collectCompactionCutEntryFact,
   findCutPointFromFacts,
   type CompactionCutEntryFact,
@@ -195,10 +200,32 @@ type PreparationSource<T, M> = {
     start: number,
     end: number,
     keepTokens: number,
-  ) => ReturnType<typeof findCutPoint>;
+  ) => ReturnType<typeof findCutPointWithEstimator>;
   files: (messages: M[], fileOps: FileOperations) => void;
   observe?: (entry: T, message: M) => void;
 };
+
+// Keep the entry and its index for cut points and storage accounting, even
+// when replay removes the entire instruction.
+function beforePromptBoundary(entry: SessionTreeEntry): SessionTreeEntry {
+  if (getOpenClawSystemUpdateKind(entry) !== "prompt-update") {
+    if (entry.type !== "custom_message") {
+      return entry;
+    }
+    const retained = retireRuntimeContextPromptUpdate(entry);
+    if (retained) {
+      return retained;
+    }
+  }
+  return {
+    type: "custom",
+    id: entry.id,
+    parentId: entry.parentId,
+    timestamp: entry.timestamp,
+    customType: "openclaw.runtime-context",
+    data: undefined,
+  };
+}
 
 export function prepareCompactionEntries(
   pathEntries: SessionTreeEntry[],
@@ -206,8 +233,14 @@ export function prepareCompactionEntries(
   requestState?: "unresolved",
   constraints?: CompactionRetentionConstraints,
   onMessageProjection?: CompactionMessageProjection,
+  estimateMessageTokens = estimateTokens,
 ): Result<CompactionPreparation | undefined, CompactionError> {
-  const result = prepareCompactionSource(pathEntries, settings, requestState, constraints, {
+  const boundary = pathEntries.findLastIndex(isSystemPromptUpdateBoundary);
+  const replay =
+    boundary > 0
+      ? pathEntries.map((entry, i) => (i < boundary ? beforePromptBoundary(entry) : entry))
+      : pathEntries;
+  const result = prepareCompactionSource(replay, settings, requestState, constraints, {
     message: getMessageFromEntryForCompaction,
     resetKept: selectResetKeptEntries,
     context: (entries) => buildSessionContext(entries).messages,
@@ -220,9 +253,16 @@ export function prepareCompactionEntries(
         : {},
     latestRequest: extractLatestUserRequest,
     usage: collectCompactionContextUsageFact,
-    estimate: estimateTokens,
+    estimate: estimateMessageTokens,
     cut: (entries, start, end, keepTokens) =>
-      findCutPoint(entries, start, end, keepTokens, constraints),
+      findCutPointWithEstimator(
+        entries,
+        start,
+        end,
+        keepTokens,
+        constraints,
+        estimateMessageTokens,
+      ),
     files: extractFileOpsFromMessages,
     observe: onMessageProjection,
   });
@@ -245,6 +285,7 @@ export type CompactionPreparationEntryFact = SessionContextEntryFact &
   PreparationEntry & {
     sourceIndex: number;
     cut: CompactionCutEntryFact;
+    beforeBoundary?: CompactionPreparationEntryFact;
     message?: CompactionPreparationMessageFact;
     contextMessage?: CompactionPreparationMessageFact;
     previousSummary?: string;
@@ -254,6 +295,7 @@ export type CompactionPreparationEntryFact = SessionContextEntryFact &
 export function collectCompactionPreparationEntryFact(
   entry: SessionTreeEntry,
   sourceIndex: number,
+  estimateMessageTokens = estimateTokens,
 ): CompactionPreparationEntryFact {
   const context = collectSessionContextEntryFact(entry);
   const message = getMessageFromEntryForCompaction(entry);
@@ -267,15 +309,26 @@ export function collectCompactionPreparationEntryFact(
     return {
       sourceIndex,
       role: value.role,
-      tokens: estimateTokens(value),
+      tokens: estimateMessageTokens(value),
       usage: collectCompactionContextUsageFact(value),
       latestUserRequest: request ? copyString(request) : undefined,
       fileOps: collectFileOperationMessageFact(value),
     };
   };
   const messageFact = message ? collect(message) : undefined;
+  // The SQLite reader learns the active branch only after collecting row facts.
+  const retained = beforePromptBoundary(entry);
   return {
     ...context,
+    ...(retained !== entry
+      ? {
+          beforeBoundary: collectCompactionPreparationEntryFact(
+            retained,
+            sourceIndex,
+            estimateMessageTokens,
+          ),
+        }
+      : {}),
     sourceIndex,
     cut: collectCompactionCutEntryFact(entry, message),
     message: messageFact,
@@ -305,7 +358,14 @@ export function prepareCompactionEntryFacts<T extends CompactionPreparationEntry
   constraints?: PreparationConstraints,
   estimateEntryTokens: (entry: T) => number = (entry) => entry.message?.tokens ?? 0,
 ): Result<CompactionFactPreparation | undefined, CompactionError> {
-  const result = prepareCompactionSource(entries, settings, requestState, constraints, {
+  const boundary = entries.findLastIndex((entry) => entry.promptBoundary);
+  const replay =
+    boundary > 0
+      ? entries.map((entry, i) =>
+          i < boundary && entry.beforeBoundary ? { ...entry, ...entry.beforeBoundary } : entry,
+        )
+      : entries;
+  const result = prepareCompactionSource(replay, settings, requestState, constraints, {
     message: (entry) => entry.message,
     resetKept: selectResetKeptContextEntryFacts,
     context: (path) =>

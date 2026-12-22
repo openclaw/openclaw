@@ -47,6 +47,7 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
@@ -705,14 +706,20 @@ export function createColdCheckpointRequest(params: {
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
-  const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
-    (selected) => {
-      const message = projectSessionContextMessage(selected);
-      return message && message.role !== "compactionSummary"
-        ? [{ id: selected.entry.id, message: withoutImages(message, selected.entry.id) }]
-        : [];
-    },
-  );
+  const rows = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap((selected) => {
+    const message = projectSessionContextMessage(selected);
+    return message && message.role !== "compactionSummary"
+      ? [{ id: selected.entry.id, message }]
+      : [];
+  });
+  const history = rows.map(({ id, message }) => {
+    const projected = projectRecordedModelPrompt(message);
+    const fallback =
+      projected !== message && message.role === "user" && projected.role === "user"
+        ? withoutImages({ ...projected, content: message.content }, id)
+        : undefined;
+    return { id, message: withoutImages(projected, id), fallback };
+  });
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
@@ -720,15 +727,25 @@ export function createColdCheckpointRequest(params: {
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
+    const available = params.promptTokens - estimateMessageTokenPressure(request);
+    let omittedProjection = false;
+    const projected = history.map((entry) => {
+      // Never let conversion re-expand an oversized document after fitting its caption.
+      if (entry.fallback && estimateMessageTokenPressure(entry.message) > available) {
+        omittedProjection = true;
+        return { id: entry.id, message: entry.fallback };
+      }
+      return entry;
+    });
     const deferred =
       // SAFETY: Provider options may carry the optional pinned catalog symbol; otherwise use the checkpoint callback.
       (params.options as ProviderStreamOptions)[PROVIDER_DEFERRED_TOOL_NAMES] ??
       params.getDeferredToolNames?.();
     const isNative = nativeToolNames(params.model, params.tools, deferred);
-    const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
+    const paired = isNative ? dropSupersededPlaceholders(projected, isNative) : projected;
     const { messages: fitted, dropped } = fitColdHistory(
       paired,
-      Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
+      Math.min(retryHistoryLimit, available),
     );
     const messages = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
     if (messages.length === 0 && paired.length > 0) {
@@ -771,7 +788,7 @@ export function createColdCheckpointRequest(params: {
       );
       retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
     }
-    return dropped ? { ...response, historyDropped: true } : response;
+    return dropped || omittedProjection ? { ...response, historyDropped: true } : response;
   };
 }
 

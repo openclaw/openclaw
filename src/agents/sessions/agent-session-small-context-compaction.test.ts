@@ -2,8 +2,10 @@ import type { Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { prepareModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
 import { applyAgentCompactionSettingsFromConfig } from "../agent-settings.js";
 import { buildRuntimeContextCustomMessage } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../embedded-agent-runner/session-prompt-update.js";
 import { agentSessionAutomaticCompaction } from "./agent-session-compaction.js";
 import {
   createAssistant,
@@ -334,15 +336,42 @@ describe("AgentSession small-context compaction", () => {
 
   it.each([
     { route: "same route", override: {}, scales: true },
+    { route: "same route after rebuild", override: {}, scales: true, rebuild: true },
     { route: "different provider", override: { provider: "previous-provider" }, scales: false },
     { route: "different model", override: { id: "previous-model" }, scales: false },
     { route: "different API", override: { api: "openai-completions" as const }, scales: false },
   ])(
     "uses cold checkpoint calibration only for the same route ($route)",
-    async ({ override, scales }) => {
+    async ({ override, scales, rebuild }) => {
       const model = { ...testModel, contextWindow: 8_192, maxTokens: 1_024 };
       const sessionManager = SessionManager.inMemory();
-      await sessionManager.appendMessageAsync(makeUserMessage("Earlier project requirements.", 1));
+      const earlier = makeUserMessage("Earlier project requirements.", 1);
+      if (rebuild) {
+        const projected = prepareModelPromptProjection(
+          earlier,
+          "Earlier project requirements. Document Q7",
+        );
+        if (!projected) {
+          throw new Error("Expected a document projection");
+        }
+        await sessionManager.appendMessageAsync(projected);
+        const update = `${SYSTEM_PROMPT_UPDATE_HEADER}\n\n## AGENTS.md\n${"old rule.".repeat(4000)}`;
+        const carrier = buildRuntimeContextCustomMessage(update, [
+          { kind: "runtime-instruction", text: update },
+        ]);
+        if (!carrier) {
+          throw new Error("Expected a runtime update");
+        }
+        await sessionManager.appendCustomMessageEntryAsync(
+          carrier.customType,
+          carrier.content,
+          carrier.display,
+          carrier.details,
+        );
+        await sessionManager.appendCustomEntryAsync("openclaw.system-prompt", { restart: true });
+      } else {
+        await sessionManager.appendMessageAsync(earlier);
+      }
       await sessionManager.appendMessageAsync(
         createAssistant({ ...model, ...override }, "Earlier answer.", "stop", 7_000),
       );

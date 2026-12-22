@@ -13,6 +13,7 @@ import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import { prepareModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createRequestBoundaryCompaction } from "../embedded-agent-runner/run/request-boundary-compaction.js";
@@ -78,7 +79,15 @@ it.each([
       "Expected anchor",
     );
     await manager.appendMessageAsync(createAssistant(testModel, "Earlier answer"));
-    await manager.appendMessageAsync(makeUserMessage("Recent request", 3));
+    const recent = expectDefined(
+      prepareModelPromptProjection(
+        makeUserMessage("Recent request", 3),
+        `Recent request\n${"Document fact Q7".repeat(40)}`,
+      ),
+      "Expected a document projection",
+    );
+    await manager.appendMessageAsync(recent);
+    await manager.appendCustomEntryAsync("openclaw.system-prompt", { restart: true });
     await manager.appendMessageAsync(createAssistant(testModel, "Retained answer"));
     const writer = await SessionManager.openAsync(scope, dir);
     const entered = createDeferred();
@@ -156,6 +165,7 @@ it.each([
       expect(messages.at(-1)).toMatchObject({ role: "user", content: newText });
       expect(onContextReplaced).toHaveBeenCalledOnce();
       expect(onContextReplaced.mock.calls[0]?.[0]).toBeGreaterThan(1_000);
+      expect(onContextReplaced.mock.calls[0]?.[0]).toBeLessThan(10_000);
       expect(
         session.messages.map(({ role, ...message }) => ({
           role,

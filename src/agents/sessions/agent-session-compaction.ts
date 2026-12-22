@@ -12,6 +12,7 @@ import { withSessionTranscriptWriteAssertion } from "../../config/sessions/trans
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { Model } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import { minPositiveContextTokens } from "../context-cache.js";
@@ -326,7 +327,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       (messages) =>
         budget
           ? estimateCompactedRequestTokens(messages, { ...budget, pendingTokens: 0 })
-          : estimateContextTokens(messages).tokens,
+          : estimateContextTokens(messages.map((message) => projectRecordedModelPrompt(message)))
+              .tokens,
       this.onContextReplaced,
       "entry" in checkpoint ? checkpoint.messages : undefined,
     );
@@ -505,7 +507,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         tools,
       }).fixedTokens;
       const servingWindow = checkpointContextWindow(model, requestBudget?.contextWindow);
-      const { messages: sessionMessages } = this.agent.state;
+      // Calibrate on the same replay as the cold request, after prompt boundaries
+      // have retired superseded runtime instructions.
+      const { messages: sessionMessages } = buildSessionContext(pathEntries);
       const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
       const measuredResponse =
         lastUsageIndex === null ? undefined : sessionMessages[lastUsageIndex];
@@ -686,7 +690,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               ...requestBudget,
               pendingTokens: 0,
             })
-          : estimateContextTokens(messages).tokens;
+          : estimateContextTokens(messages.map((message) => projectRecordedModelPrompt(message)))
+              .tokens;
       const tokensAfter = estimateTokensAfter(replacementMessages);
       const assertCommitCurrent = () => {
         options.signal.throwIfAborted();

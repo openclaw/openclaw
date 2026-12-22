@@ -89,7 +89,14 @@ it("keeps occurrence cuts and pending budgets after releasing the source payload
   expect(expected[0]?.firstKeptEntryIndex).toBe(3);
   const retention = {
     ...constraints,
-    budget: { maxTokens: 100, reserveTokens: 10, estimateTokens },
+    budget: {
+      maxTokens: 100,
+      reserveTokens: 10,
+      estimateTokens(message: AgentMessage) {
+        expect(this.maxTokens).toBe(100);
+        return estimateTokens(message);
+      },
+    },
   };
   const retained = findCutPoint(entries, 0, entries.length, 100, retention);
   entries.length = 0;

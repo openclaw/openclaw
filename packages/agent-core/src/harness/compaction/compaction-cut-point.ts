@@ -233,6 +233,25 @@ export function findCutPoint(
   endIndex: number,
   keepRecentTokens: number,
   constraints?: CompactionRetentionConstraints,
+) {
+  return findCutPointWithEstimator(
+    entries,
+    startIndex,
+    endIndex,
+    keepRecentTokens,
+    constraints,
+    estimateTokens,
+  );
+}
+
+/** The host may price a recorded prompt without replacing the canonical message. */
+export function findCutPointWithEstimator(
+  entries: readonly SessionTreeEntry[],
+  startIndex: number,
+  endIndex: number,
+  keepRecentTokens: number,
+  constraints: CompactionRetentionConstraints | undefined,
+  estimateMessageTokens: typeof estimateTokens,
 ): {
   firstKeptEntryIndex: number;
   turnStartIndex: number;
@@ -255,7 +274,7 @@ export function findCutPoint(
       const entry = entries[index];
       const message = entry ? getMessageFromEntryForCompaction(entry) : undefined;
       return message
-        ? (constraints?.budget?.estimateTokens(message) ?? estimateTokens(message))
+        ? (constraints?.budget?.estimateTokens(message) ?? estimateMessageTokens(message))
         : 0;
     },
   );

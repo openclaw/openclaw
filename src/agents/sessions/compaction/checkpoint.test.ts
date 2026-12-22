@@ -15,6 +15,10 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { parseCompactionDetails } from "../../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import {
+  collectCompactionPreparationEntryFact,
+  prepareCompactionEntryFacts,
+} from "../../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
+import {
   createFileOps,
   mergeSummaryFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
@@ -24,6 +28,11 @@ import {
   makeMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import {
+  prepareModelPromptProjection,
+  projectRecordedModelPrompt,
+} from "../../../sessions/user-turn-transcript.message.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../embedded-agent-runner/session-prompt-update.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
@@ -40,6 +49,7 @@ import {
 } from "./checkpoint.js";
 import { checkpointText } from "./checkpoint.test-support.js";
 import type { CompactionPreparation } from "./compaction.js";
+import { prepareAgentCompactionWork } from "./preparation.js";
 
 const preparation = {
   firstKeptEntryId: "kept",
@@ -707,6 +717,139 @@ describe("checkpoint compaction", () => {
     expect(sent.at(-2)).toMatchObject({ role: "user", content: expect.stringMatching(/^Ask 11:/) });
     expect(result.details).toMatchObject({ qualityDegraded: true });
   });
+
+  it.each(["fits", "oversized", "retired-large"])(
+    "fits cold document input without changing the caption (%s)",
+    async (mode) => {
+      const oversized = mode === "oversized";
+      const update = `${SYSTEM_PROMPT_UPDATE_HEADER}\n\n## AGENTS.md\n${"superseded rule".repeat(4000)}`;
+      const message = prepareModelPromptProjection(
+        {
+          role: "user",
+          content: "Review this file",
+          timestamp: Date.parse("2026-01-01T00:00:00Z"),
+        },
+        oversized ? "Document fact Q7".repeat(4000) : "Review this file\nDocument fact Q7",
+      );
+      if (!message) {
+        throw new Error("Expected a frozen document projection");
+      }
+      const doc: SessionEntry = {
+        type: "message",
+        id: "doc",
+        parentId: "earlier",
+        timestamp: new Date(message.timestamp).toISOString(),
+        message,
+      };
+      const rebuild: SessionEntry = {
+        type: "custom",
+        id: "rebuild",
+        parentId: "carrier",
+        timestamp: "2026-01-01T00:00:01.000Z",
+        customType: "openclaw.system-prompt",
+        data: { restart: true },
+      };
+      const pathEntries: SessionEntry[] = [
+        {
+          type: "message",
+          id: "earlier",
+          parentId: null,
+          timestamp: "2026-01-01T00:00:00.000Z",
+          message: { role: "user", content: "Earlier context", timestamp: 0 },
+        },
+        doc,
+      ];
+      if (mode === "retired-large") {
+        pathEntries.push(
+          {
+            type: "custom_message",
+            id: "carrier",
+            parentId: "doc",
+            timestamp: doc.timestamp,
+            customType: "openclaw.runtime-context",
+            content: update,
+            display: false,
+            details: {
+              source: "openclaw-runtime-context",
+              runtimeContextCarrier: true,
+              fragments: [{ kind: "runtime-instruction", text: update }],
+            },
+          },
+          rebuild,
+        );
+        const settings = { enabled: true, keepRecentTokens: 1, reserveTokens: 1000 };
+        const preflight = prepareCompactionEntryFacts(
+          pathEntries.map((entry, index) => collectCompactionPreparationEntryFact(entry, index)),
+          settings,
+        );
+        expect(preflight).toMatchObject({ ok: true, value: { firstKeptEntryId: "doc" } });
+        const work = prepareAgentCompactionWork(pathEntries, {
+          itemId: "cut",
+          mode: "manual",
+          settings,
+          requestBudget: {
+            contextWindow: 4096,
+            reserveTokens: 1000,
+            fixedTokens: 100,
+            pendingTokens: 0,
+          },
+        });
+        if (work.status !== "prepared") {
+          throw new Error("Expected a document turn to retain");
+        }
+        const retained = work.projectReplacement(work.preparation, "Earlier context");
+        expect(retained.map((m) => projectRecordedModelPrompt(m))).toContainEqual(
+          expect.objectContaining({ role: "user", content: "Review this file\nDocument fact Q7" }),
+        );
+      }
+      const cold = createColdCheckpointRequest({
+        pathEntries,
+        model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+        streamFn: (model, context) => {
+          expect(JSON.stringify(context.messages)).not.toContain("superseded rule");
+          expect(context.messages[0]).toMatchObject({ content: "Earlier context" });
+          expect(context.messages[1]).toMatchObject({
+            content: oversized ? "Review this file" : "Review this file\nDocument fact Q7",
+          });
+          const stream = createAssistantMessageEventStream();
+          const response = {
+            role: "assistant",
+            content: [{ type: "text", text: checkpointText() }],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+            stopReason: "stop",
+            timestamp: 1,
+          } as AssistantMessage;
+          stream.push({ type: "done", reason: "stop", message: response });
+          stream.end(response);
+          return stream;
+        },
+        convertToLlm: (messages) =>
+          messages.map((item) => {
+            const projected = projectRecordedModelPrompt(item);
+            if (projected.role !== "user") {
+              throw new Error("Expected only user messages in this checkpoint");
+            }
+            return projected;
+          }),
+        systemPrompt: "",
+        options: {},
+        promptTokens: 4000,
+      });
+      const entry = { id: "doc" };
+      const messages = collectCheckpointMessages(
+        [entry],
+        { messagesToSummarize: [message], turnPrefixMessages: [] },
+        () => entry,
+      );
+      const { summary } = await run({ cold, messages });
+      expect(summary).toContain("Review this file");
+      expect(summary).not.toContain("Document fact Q7");
+      expect(message.content).toBe("Review this file");
+    },
+  );
 
   it.each([
     ["native", undefined, ["user", "assistant", "toolResult", "assistant", "user"]],
