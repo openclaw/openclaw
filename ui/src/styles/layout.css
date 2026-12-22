@@ -987,15 +987,13 @@ div.shell.shell--onboarding {
   padding-right: var(--sidebar-pad-x);
 }
 
-@supports selector(::-webkit-scrollbar) {
-  .sidebar-shell:hover .sidebar-shell__body::-webkit-scrollbar-thumb {
-    background-color: var(--scrollbar-thumb-near);
-  }
+.sidebar-shell:hover .sidebar-shell__body::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb-near);
+}
 
-  .sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:hover,
-  .sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:active {
-    background-color: var(--scrollbar-thumb-hover);
-  }
+.sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:hover,
+.sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-hover);
 }
 
 @supports not selector(::-webkit-scrollbar) {
