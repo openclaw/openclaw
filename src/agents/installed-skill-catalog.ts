@@ -3,6 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { LruCache } from "../infra/lru-cache.js";
+import type { CatalogRetrieval } from "./catalog-retrieval.js";
 import { readCodeModeSkill, type CodeModeSkill } from "./code-mode-skills.js";
 import type { SkillInstructionResult } from "./skill-instruction-result.js";
 import { getTextLexicalIndex, prepareTextLexicalDocument } from "./tool-search-index.js";
@@ -237,6 +238,7 @@ export async function searchInstalledSkills(
   limit = 5,
   signal?: AbortSignal,
   canReadInstructions: () => boolean = () => false,
+  retrieval?: CatalogRetrieval,
 ): Promise<{
   skills: Array<{ name: string; description: string; location: string }>;
   hasMore: boolean;
@@ -300,6 +302,23 @@ export async function searchInstalledSkills(
     skills.find((skill) => skill.name.toLowerCase() === needle.toLowerCase());
   if (exact && !ranked.some(({ value }) => value === exact)) {
     ranked.push({ value: exact, score: 0 });
+  }
+  if (retrieval && !ranked.length) {
+    const hits = await retrieval({
+      query: needle,
+      entries: skills,
+      index: metadata,
+      signal,
+      assertCurrent: () => {
+        assertCatalogCurrent(skills, signal);
+        if (includeBodies) {
+          assertBodyReadable(canReadInstructions);
+        }
+      },
+    });
+    for (const { value, score } of hits) {
+      ranked.push({ value: skills[value]!, score });
+    }
   }
   ranked.sort(
     (a, b) =>

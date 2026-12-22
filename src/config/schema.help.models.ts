@@ -182,6 +182,16 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Max total characters across all injected workspace bootstrap files (default: 60000).",
   "agents.defaults.experimental":
     "Experimental agent-default flags. Keep these off unless you are intentionally testing a preview surface.",
+  "agents.defaults.experimental.retrievalModel":
+    "Optional model for zero-hit installed skill and tool searches, independent of chat and Decision models. Off by default.",
+  "agents.defaults.experimental.retrievalModel.enabled":
+    "Explicitly allow sending search queries and, for embeddings, short visible catalog metadata to the selected provider. May incur charges. Does not grant tool access.",
+  "agents.defaults.experimental.retrievalModel.mode":
+    "Use embedding for multilingual vector comparison or generation for local search with model-suggested keywords.",
+  "agents.defaults.experimental.retrievalModel.model":
+    "Explicit provider/model supporting the chosen mode. No automatic provider selection or model fallback.",
+  "agents.defaults.experimental.retrievalModel.timeoutMs":
+    "Time budget in milliseconds for a model-assisted search (50–10000, default 2000). Timeout preserves lexical results.",
   "agents.defaults.experimental.decisionAssistance":
     "Global opt-in for experimental assistance from the owning agent’s configured Decision model (default: false; requires explicit true). The effective decisionModel can be inherited from global defaults or selected per agent; an empty per-agent value disables assistance. Supported uses may send selected data to that provider and incur provider charges. See the Decision assistance documentation for supported uses, setup, and data handling. This setting does not gate explicit decision_evaluate calls, select providers, or grant actions.",
   "agents.defaults.experimental.usageRankedToolIndex":

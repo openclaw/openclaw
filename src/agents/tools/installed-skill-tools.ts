@@ -4,6 +4,7 @@ import {
   getAgentToolAvailabilityBinding,
   type AgentToolAvailabilityBinding,
 } from "../agent-tool-availability.js";
+import { createCatalogRetrieval, type CatalogRetrievalContext } from "../catalog-retrieval.js";
 import {
   readInstalledSkill,
   searchInstalledSkills,
@@ -68,11 +69,12 @@ export function formatSkillInstructionsForModel(
 
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
-  options?: { modelContextWindowTokens?: number },
+  options?: CatalogRetrievalContext & { modelContextWindowTokens?: number },
 ): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
   }
+  const retrieval = createCatalogRetrieval(options);
   const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
   let readCallable = false;
   const readerBinding: AgentToolAvailabilityBinding = {
@@ -100,6 +102,7 @@ export function createInstalledSkillTools(
               readNumberParam(params, "limit"),
               signal,
               () => authority !== undefined && readAuthority === authority,
+              retrieval,
             ),
           );
         },

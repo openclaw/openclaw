@@ -171,9 +171,9 @@ A `tools/list_changed` update applies on the next turn.
 { "query": "calendar event", "limit": 5 }
 ```
 
-Write queries in English. Ranking is lexical over tool names and descriptions (plus parameters
-for first-party tools), so a query in another language usually matches nothing. Exact names
-come first.
+Exact names come first. By default, search matches words in tool names and descriptions
+(plus parameters for first-party tools). Try English for English-only descriptions, or
+[enable an optional retrieval model](#multilingual-search).
 
 Each OpenClaw and MCP hit includes a compact `input` signature, such as
 `{ channel: string; limit?: number /* integer, <= 500, > 0 */ }`, capped at 300 characters, four
@@ -283,6 +283,58 @@ Tool Search.
   },
 }
 ```
+
+## Multilingual search
+
+If `记忆召回` misses an English-only “memory recall” entry, you can use a separate
+model for discovery. This config-only experiment applies to Code Mode `skills.search`
+and `catalog.search` (including MCP), and to `skills_search` and `tool_search`.
+It does not change the conversation model, use Decision assistance, or search ClawHub.
+
+For example, after [configuring Ollama](/providers/ollama) and installing a multilingual
+embedding model:
+
+```json5
+{
+  agents: {
+    defaults: {
+      experimental: {
+        retrievalModel: {
+          enabled: true,
+          mode: "embedding",
+          model: "ollama/bge-m3",
+          timeoutMs: 5000,
+        },
+      },
+    },
+  },
+}
+```
+
+| Key under `agents.defaults.experimental.retrievalModel` | Type    | Default  | Meaning                                                                         |
+| ------------------------------------------------------- | ------- | -------- | ------------------------------------------------------------------------------- |
+| `enabled`                                               | boolean | Off      | Only `true` permits model requests.                                             |
+| `mode`                                                  | string  | Required | `embedding` compares vectors; `generation` asks a chat model for keywords.      |
+| `model`                                                 | string  | Required | An explicit `provider/model` for that mode. No automatic selection or fallback. |
+| `timeoutMs`                                             | integer | 2000     | Search budget in milliseconds, from 50 to 10000.                                |
+
+For a self-hosted chat model, set `mode: "generation"` and use its configured ID,
+for example `model: "ollama/qwen2.5:3b"`. Only the query goes to the model. OpenClaw
+accepts up to six short keywords and searches the visible catalog locally. It never
+runs suggestions or grants access.
+
+**Privacy and cost:** Only a search with no local matches can trigger a request. Queries
+over 256 characters or flagged by secret redaction stay local. Embedding mode also
+sends names and short descriptions for up to the first 128 visible entries (192 characters
+each), not skill bodies, paths, server instructions, or schemas. OpenClaw reuses matching
+document vectors in memory within the same search runtime. Later entries still support
+local word matching. Increase the timeout if a local model needs a cold start. Choose a provider you trust with this data. Hosted requests may cost
+money, and remote or cold models can add latency.
+
+Each search runtime allows up to eight model-assisted attempts. Errors, invalid replies,
+low similarity, and timeouts preserve the original empty result. A provider may finish
+an already sent request after cancellation. Set `enabled: false` or remove the block to
+return to local-only search.
 
 ## Upgrading
 

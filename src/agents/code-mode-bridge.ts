@@ -326,6 +326,7 @@ export async function runBridgeRequest(params: {
         const matches = await params.runtime.search(exactBinding?.id ?? exactMcpId ?? query, {
           limit: typeof options?.limit === "number" ? options.limit : undefined,
           allowedIds: catalogProjection.searchableIds,
+          signal: params.signal,
         });
         value = exactBinding
           ? [exactBinding.callableName]
