@@ -262,7 +262,8 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 On a fresh setup, the example saves `custom-llm-example-com/foo-large`.
 The default ID is `custom-<host>[-<port>]` (fallback: `custom`). OpenClaw
 lowercases the hostname, replaces each run of non-alphanumeric characters
-with one hyphen, and includes only a non-default port.
+with one hyphen, appends any non-default port, then trims trailing hyphens
+from the assembled ID.
 
 Explicit IDs keep internal hyphens: `My--Prov_1--` becomes `my--prov-1`.
 OpenClaw lowercases the ID, replaces runs outside `a-z`, `0-9`, and `-` with
