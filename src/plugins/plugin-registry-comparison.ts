@@ -20,11 +20,24 @@ export function isContainedPluginPath(
   const resolveProjectedPath = (inputPath: string): string | null => {
     const target = path.resolve(inputPath);
     for (let cursor = target; ; cursor = path.dirname(cursor)) {
+      const cached = cache.get(cursor);
+      if (cached !== undefined) {
+        return cursor === target ? cached : path.resolve(cached, path.relative(cursor, target));
+      }
       try {
-        if (!cache.has(cursor)) {
-          fs.lstatSync(cursor);
+        const stat = fs.lstatSync(cursor);
+        let realCursor: string | null = null;
+        if (process.platform !== "win32" && !stat.isSymbolicLink()) {
+          const parent = path.dirname(cursor);
+          if (parent !== cursor) {
+            const cachedParent = cache.get(parent);
+            if (cachedParent !== undefined) {
+              realCursor = path.join(cachedParent, path.basename(cursor));
+              cache.set(cursor, realCursor);
+            }
+          }
         }
-        const realCursor = safeRealpathSync(cursor, cache);
+        realCursor ??= safeRealpathSync(cursor, cache);
         return realCursor
           ? cursor === target
             ? realCursor
@@ -38,8 +51,14 @@ export function isContainedPluginPath(
     }
   };
   const root = resolveProjectedPath(rootPath);
+  if (!root) {
+    return false;
+  }
+  if (rootPath === targetPath) {
+    return true;
+  }
   const target = resolveProjectedPath(targetPath);
-  return Boolean(root && target && isPathInside(root, target));
+  return Boolean(target && isPathInside(root, target));
 }
 
 function resolvePluginRegistryRecordContent(
