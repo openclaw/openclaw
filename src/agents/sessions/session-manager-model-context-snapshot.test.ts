@@ -641,7 +641,9 @@ it.each(["durable", "admitted", "incognito"] as const)(
           const context = await manager[sessionManagerReadInitialContext]();
           await waitForDiagnosticEventsDrained();
           if (mode === "admitted") {
-            expect(requests).toEqual([{ kind: "sessionTranscript", requestClass: "task" }]);
+            expect(requests).toEqual([
+              { kind: "sessionTranscript", requestClass: "model-context" },
+            ]);
             await expect(
               SessionManager.openModelContextAsync(scope, {
                 limits: { maxBytes: 1, maxEvents: 1 },

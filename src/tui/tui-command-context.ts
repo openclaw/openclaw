@@ -3,6 +3,7 @@ import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/in
 import type { ChatLog } from "./components/chat-log.js";
 import type { SetTuiActivityStatus } from "./tui-activity-status.js";
 import type { TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
+import type { TuiPendingImageAttachment } from "./tui-image-attachments.js";
 import type { createTuiLocalCliRunner } from "./tui-local-cli.js";
 import type { TuiOptions, TuiResult, TuiStateAccess } from "./tui-types.js";
 
@@ -23,6 +24,7 @@ export type CommandHandlerContext = {
   abortActive: (params?: { wholeSession?: boolean }) => Promise<void>;
   cancelQueuedStartupSubmit?: () => boolean;
   setActivityStatus: SetTuiActivityStatus;
+  onEmojiShortcodesChanged?: () => void;
   applySessionInfoFromPatch: (result: SessionsPatchResult) => void;
   applySessionMutationResult: (
     result?: TuiSessionMutationResult | null,
@@ -42,5 +44,8 @@ export type CommandHandlerContext = {
     commandArgv: string;
   }>;
   localCli?: ReturnType<typeof createTuiLocalCliRunner>;
+  attachImageFromPath?: (rawPath: string) => Promise<void>;
+  takePendingAttachments?: () => TuiPendingImageAttachment[];
+  restorePendingAttachments?: (attachments: readonly TuiPendingImageAttachment[]) => void;
   requestExit: (result?: Partial<TuiResult>) => void;
 };

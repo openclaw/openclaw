@@ -85,6 +85,7 @@
     "!dist/**/.source-module-urls/**",
     "!dist/worker",
     "dist/worker-artifacts/*.tar.gz",
+    "dist/worker-artifacts/*.tar.zst",
     ".openclaw-lifecycle-pending",
     "!dist/.buildstamp",
     "!dist/.runtime-postbuildstamp",
@@ -2539,6 +2540,7 @@
     "jszip": "3.10.2",
     "kysely": "0.29.9",
     "linkedom": "0.18.15",
+    "markdown-it-emoji": "3.1.0",
     "minimatch": "10.2.6",
     "music-metadata": "12.8.5",
     "node-edge-tts": "1.2.12",
@@ -2630,6 +2632,12 @@
     "vitest": "5.0.5"
   },
   "optionalDependencies": {
+    "@openclaw/beam-clean-darwin-arm64": "0.3.2",
+    "@openclaw/beam-clean-darwin-x64": "0.3.2",
+    "@openclaw/beam-clean-linux-arm64": "0.3.2",
+    "@openclaw/beam-clean-linux-x64": "0.3.2",
+    "@openclaw/beam-clean-win32-arm64": "0.3.2",
+    "@openclaw/beam-clean-win32-x64": "0.3.2",
     "sqlite-vec": "0.1.9"
   },
   "engines": {

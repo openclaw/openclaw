@@ -55,7 +55,10 @@ vi.mock("../commands/channels/list.js", () => ({ channelsListCommand: runRouteMo
 vi.mock("./daemon-cli/status.js", () => ({ runDaemonStatus: daemonStatusMock }));
 vi.mock("./gateway-cli/health-route.js", () => ({ runGatewayHealthJsonRoute: runRouteMock }));
 vi.mock("./config-cli.js", () => ({ runConfigGet: runRouteMock, runConfigUnset: runRouteMock }));
-vi.mock("./tui-cli.js", () => ({ runTuiCliCommand: runTuiCliCommandMock }));
+vi.mock("./tui-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tui-cli.js")>()),
+  runTuiCliCommand: runTuiCliCommandMock,
+}));
 // mock-isolation: Parse probe flags without contacting model providers.
 vi.mock("../commands/models/list.status-command.js", () => ({
   modelsStatusCommand: modelsStatusMock,

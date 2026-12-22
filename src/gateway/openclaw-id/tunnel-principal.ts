@@ -160,6 +160,7 @@ export function isOpenClawIdTunnelPrincipalCurrent(principal: OpenClawIdTunnelPr
   );
 }
 
+/** Checks the saved v2 grant itself, so work already admitted does not depend on its browser channel. */
 export function isOpenClawIdScheduledPrincipalCurrent(
   principal: OpenClawIdTunnelPrincipal,
 ): boolean | null {
@@ -167,8 +168,7 @@ export function isOpenClawIdScheduledPrincipalCurrent(
     scheduledOwner &&
     principal.kind !== "node" &&
     principal.authority &&
-    "v" in principal.authority &&
-    !browserChannelGuard(principal)
+    "v" in principal.authority
   ) {
     const current = scheduledOwner(principal.peerKey, principal);
     return current === null
@@ -176,6 +176,22 @@ export function isOpenClawIdScheduledPrincipalCurrent(
       : current !== undefined && sameAuthority(principal.authority, current);
   }
   return isOpenClawIdTunnelPrincipalCurrent(principal);
+}
+
+/** Binds v2 principals to their saved grant for later checks; null means membership is unavailable. */
+export function admitRecordedOpenClawIdPrincipal(
+  recorded: OpenClawIdTunnelPrincipal,
+): OpenClawIdTunnelPrincipal | undefined | null {
+  const current = isOpenClawIdScheduledPrincipalCurrent(recorded);
+  if (!current) {
+    return current === null ? null : undefined;
+  }
+  if (!recorded.authority || !("v" in recorded.authority)) {
+    return recorded;
+  }
+  const principal = Object.freeze({ ...recorded });
+  guardBrowserChannel(principal, () => isOpenClawIdScheduledPrincipalCurrent(recorded) === true);
+  return principal;
 }
 
 export function isSameOpenClawIdTunnelPrincipal(

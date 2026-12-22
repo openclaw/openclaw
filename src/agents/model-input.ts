@@ -12,6 +12,8 @@ import type { readUnsentRecording } from "../sessions/user-turn-transcript-admis
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
+import { selectModelCatalogRuntimeEntry } from "./model-catalog-view.js";
+import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -172,16 +174,41 @@ export function resolveAttemptProviderInput(
     [endpointInput]?: ReturnType<typeof configuredInput>;
   },
   cfg?: OpenClawConfig,
+  admitted?: ModelCatalogSnapshot,
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
+  const extra: ProviderModel["input"] = [];
   if (acceptsAudioBlocks(model.api)) {
     const endpoint = model[endpointInput] ?? configuredInput(ref);
-    const input = modelTransportRoutesPhysicallyMatch(model, endpoint)
+    let modalities: readonly string[] | undefined = modelTransportRoutesPhysicallyMatch(
+      model,
+      endpoint,
+    )
       ? endpoint.modalities
       : undefined;
-    return supportsRecordingInput({ ...model, input }) ? [...model.input, "audio"] : undefined;
+    if (!model[endpointInput] && !endpoint.modalities && model.baseUrl && admitted) {
+      const entry = findSelectedCatalogEntry({
+        catalog: admitted.entries,
+        provider: model.provider,
+        model: model.id,
+      });
+      const row =
+        entry &&
+        selectModelCatalogRuntimeEntry({
+          entry,
+          routeVariants: admitted.routeVariants,
+          runtimeId: OPENCLAW_AGENT_RUNTIME_ID,
+        }).entry;
+      if (row?.api && row.baseUrl && modelTransportRoutesPhysicallyMatch(model, row)) {
+        modalities = row.input;
+      }
+    }
+    if (supportsRecordingInput({ ...model, input: modalities })) {
+      extra.push("audio");
+    }
   }
-  return model.api === "openai-completions" && configuredModelSupportsNativeVideo(ref)
-    ? [...model.input, "video"]
-    : undefined;
+  if (model.api === "openai-completions" && configuredModelSupportsNativeVideo(ref)) {
+    extra.push("video");
+  }
+  return extra.length ? [...(model.input ?? ["text"]), ...extra] : undefined;
 }
