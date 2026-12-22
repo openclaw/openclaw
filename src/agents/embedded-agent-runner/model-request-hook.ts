@@ -111,11 +111,11 @@ function createModelRequestTransformer(
   };
 }
 
-export function wrapStreamFnWithModelRequestGate(
-  streamFn: StreamFn,
+export function wrapStreamFnWithModelRequestGate<T>(
+  streamFn: (...args: Parameters<StreamFn>) => T | Promise<T>,
   hookContext: PluginHookAgentContext,
   requestKind: PluginHookModelRequestKind,
-): StreamFn {
+): (...args: Parameters<StreamFn>) => T | Promise<T> {
   if (!getGlobalHookRunner()?.hasHooks("before_model_request")) {
     return streamFn;
   }

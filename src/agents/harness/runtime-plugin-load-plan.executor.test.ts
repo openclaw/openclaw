@@ -137,3 +137,25 @@ it.each(["unrelated endpoint", "declared provider owner"] as const)(
     );
   },
 );
+
+it.each([
+  [{ enabled: true, hooks: { allowModelRequest: true } }, ["request-policy"]],
+  [{ enabled: false, hooks: { allowModelRequest: true } }, []],
+  [{ enabled: true }, []],
+])("loads an enabled request policy plugin for background completions: %o", (entry, expected) => {
+  const config: OpenClawConfig = {
+    plugins: { slots: { memory: "none" }, entries: { "request-policy": entry } },
+  };
+  const metadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "request-policy", origin: "config" }],
+  });
+  const plan = resolveAgentRuntimePluginLoadPlan({
+    config,
+    metadataSnapshot,
+    selections: [],
+    workspaceDir: "/fixture/workspace",
+    basePluginIds: [],
+    purpose: "isolated-completion",
+  });
+  expect(plan.pluginIds).toEqual(expected);
+});

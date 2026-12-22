@@ -9,6 +9,11 @@ import {
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import "./ai-transport-runtime-host.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
@@ -237,3 +242,61 @@ it("sends the isolated task schema to a structured-output model", async () => {
     configureAiTransportHost(host);
   }
 });
+
+it.each(["mask", "block", "nested"] as const)(
+  "screens a background request at the wire: %s",
+  async (mode) => {
+    const model = makeProviderModelFixture({
+      id: "local",
+      provider: "custom",
+      api: "openai-completions",
+      baseUrl: "https://provider.invalid/v1",
+    });
+    const complete = (content: string) =>
+      completeWithPreparedSimpleCompletionModel({
+        model,
+        agentId: "family",
+        auth: { apiKey: "synthetic-key", mode: "api-key", source: "test" },
+        context: { messages: [{ role: "user", content, timestamp: 0 }] },
+      });
+    const host = getAiTransportHost();
+    const sent: string[] = [];
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async (input, init) => {
+        sent.push(await new Request(input, init).text());
+        return new Response(successResponse, { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    const screened: unknown[] = [];
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_model_request",
+          handler: async (event, ctx) => {
+            const { payload, requestKind } = event as { payload: unknown; requestKind: string };
+            screened.push([requestKind, (ctx as { agentId?: string }).agentId]);
+            if (mode === "block" || screened.length > 1) {
+              throw new Error("withheld");
+            }
+            if (mode === "nested") {
+              await complete("classify");
+            }
+            return { payload: JSON.parse(JSON.stringify(payload).replace("ORCHID", "MASKED")) };
+          },
+        },
+      ]),
+    );
+    try {
+      const result = await complete("call ORCHID");
+      expect(result.stopReason).toBe(mode === "block" ? "error" : "stop");
+      expect(screened).toEqual([["background", "family"]]);
+      expect(sent.map((body) => JSON.parse(body).messages.at(-1).content)).toEqual(
+        mode === "block" ? [] : mode === "nested" ? ["classify", "call MASKED"] : ["call MASKED"],
+      );
+    } finally {
+      resetGlobalHookRunner();
+      configureAiTransportHost(host);
+    }
+  },
+);

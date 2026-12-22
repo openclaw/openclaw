@@ -374,11 +374,13 @@ a request. Its returned payload is what OpenClaw sends.
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | Embedded turns                                                                 | Once per provider request, including each call in a tool loop and each transport retry, after `onPayload` transforms |
 | Embedded compaction                                                            | Once per summary or server-side compaction request over older history                                                |
+| Background completions OpenClaw sends itself                                   | Once per provider request, such as spoken-reply summaries, exec auto-review, PDF text and plugin `llm.complete`      |
 | Side questions (`/btw`) and session forks (`api.runtime.subagent.forkSession`) | Once per provider request, on embedded and CLI runtimes. A thrown error fails the side question                      |
 | CLI-backed runtimes such as `claude-cli`                                       | Once per CLI turn dispatch (including recovery retries) and once per steered input, before image paths are attached  |
 
 Not intercepted: external harnesses such as Codex (including their side questions),
-cloud-worker turns, compaction a CLI runs itself, isolated completions, other control
+cloud-worker turns, compaction a CLI runs itself, background completions on a CLI or external
+harness, image descriptions, PDFs sent natively to a provider, other control
 operations, tool results a CLI reads inside its own loop, custom provider transports
 that bypass both `onPayload` and host encoding, and provider-hosted tool results that
 never return to the client.
@@ -388,7 +390,7 @@ The event is `{ runtime, requestKind, payload, provider, model, messages, contex
 | Field          | Meaning                                                                                                                                                                                                                            |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `runtime`      | `"embedded"` or `"cli"`.                                                                                                                                                                                                           |
-| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, or `"side_question"` (side question or session fork). Treat an unknown kind like `"turn"`.                                                                                 |
+| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, `"side_question"` (side question or session fork), or `"background"`. Treat an unknown kind like `"turn"`.                                                                 |
 | `payload`      | Embedded: the provider-specific request body. CLI: `{ prompt, prependContext?, appendContext? }`, plus `images` (image content blocks with optional `displayName`) on native harnesses that accept inline images.                  |
 | `messages`     | Detached copy of the model-facing history with host metadata such as `__openclaw.senderIsOwner` and input `provenance`. On CLI runs the current user message is last. Use this metadata, not message text, to decide sender trust. |
 | `contextSpans` | Optional ranges of quoted conversation data in embedded system updates and serialized compaction history. Each has `containerText` and UTF-16 `start` (inclusive) and `end` (exclusive) offsets.                                   |
@@ -411,6 +413,8 @@ edits are sent too. Handlers run in priority order and see the previous replacem
 
 The context carries the usual agent fields (`agentId`, `sessionKey`, `sessionId`,
 `runId`, channel and sender fields when known) plus `modelProviderId` and `modelId`.
+A `"background"` request carries only `agentId` (when known), `modelProviderId`, and
+`modelId`. Model calls a handler makes itself are not screened again.
 
 A thrown error or a timeout (10 seconds by default) fails the model request, and the
 original payload is never sent. On CLI runs the turn does not start, or the steered
