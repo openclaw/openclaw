@@ -12,6 +12,8 @@ import { assertSessionStoreMigrationComplete as assertMigrated } from "../config
 import { readMigrationArtifactIdentity } from "../infra/session-sqlite-migration-artifact.js";
 import {
   assertSafeSessionSqliteMigrationMove,
+  createSessionSqliteMigrationRun,
+  writeSessionSqliteMigrationManifest,
   readSessionSqliteMigrationManifest,
   resolveSessionSqliteMigrationRunsDir,
 } from "../infra/session-sqlite-migration-manifest.js";
@@ -294,6 +296,66 @@ it("checkpoints bulk archive moves without per-file manifest rewrites", async ()
     containsObjects(target.plannedMoves, { kind: "trajectory", sourcePath: expectedPointerPath });
   } finally {
     replaceFileAtomicSync.mockRestore();
+  }
+});
+
+it("round-trips a large recovery manifest without allocating a manifest-sized string", () => {
+  const store = createLegacyStore();
+  const run = createSessionSqliteMigrationRun(store.env, [trustedMigrationTarget(store)]);
+  const initial = JSON.stringify({
+    ...run.manifest,
+    targets: run.manifest.targets.map((target) => ({
+      ...target,
+      issues: [{ code: "import_failed", message: "x".repeat(64 * 1024) }],
+    })),
+  });
+  const target = expectDefined(run.manifest.targets[0], "migration target");
+  const sessionsDir = path.dirname(target.storePath);
+  target.plannedMoves = Array.from({ length: 4096 }, (_, index) => ({
+    kind: "transcript" as const,
+    sessionKey: "agent:main:history:" + index,
+    sourcePath: path.join(sessionsDir, "session-" + index + ".jsonl"),
+    archivePath: archiveFile(sessionsDir, "session-" + index + ".jsonl.imported-1"),
+  }));
+  target.completedMoves = target.plannedMoves;
+  target.issues = [{ code: "import_failed", message: 'Preserve "雪🦞"\\\n'.repeat(8192) }];
+  const legacy = JSON.stringify(run.manifest, null, 2);
+  const stringify = JSON.stringify;
+  const parse = JSON.parse;
+  let largestString = 0;
+  let largestParsedString = 0;
+  const observed = vi.spyOn(JSON, "stringify").mockImplementation((value, replacer, space) => {
+    const result = stringify(value, replacer, space);
+    largestString = Math.max(largestString, result?.length ?? 0);
+    return result;
+  });
+  const parsed = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
+    largestParsedString = Math.max(largestParsedString, text.length);
+    return parse(text, reviver);
+  });
+  try {
+    writeSessionSqliteMigrationManifest(run);
+    expect(readSessionSqliteMigrationManifest(run.manifestPath)).toEqual(run.manifest);
+    expect(largestString).toBeLessThan(1024 * 1024);
+    expect(largestParsedString).toBeLessThan(1024 * 1024);
+  } finally {
+    parsed.mockRestore();
+    observed.mockRestore();
+  }
+  fs.writeFileSync(run.manifestPath, legacy);
+  expect(readSessionSqliteMigrationManifest(run.manifestPath)).toEqual(run.manifest);
+  for (const malformed of [
+    initial + "{}",
+    initial.slice(0, -1),
+    initial.slice(0, -1) + ",}",
+    initial.slice(0, -2) + ",]}",
+    initial.slice(0, -2) + "}}",
+    initial.replace('"manifestVersion":', '"manifestVersion" '),
+    initial.replace(',"openClawVersion"', ' "openClawVersion"'),
+    "\u00a0" + initial,
+  ]) {
+    fs.writeFileSync(run.manifestPath, malformed);
+    expect(readSessionSqliteMigrationManifest(run.manifestPath)).toBeUndefined();
   }
 });
 

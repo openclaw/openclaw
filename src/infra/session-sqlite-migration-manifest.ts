@@ -15,6 +15,10 @@ import {
   isSessionSqliteMigrationWarning,
   type DoctorSessionSqliteIssue,
 } from "./session-sqlite-migration-issues.js";
+import {
+  encodeSessionSqliteMigrationJson,
+  readSessionSqliteMigrationJson,
+} from "./session-sqlite-migration-json.js";
 
 export type SessionSqliteMigrationMove = z.infer<typeof MigrationMoveSchema>;
 export type SessionSqliteMigrationMoveKind = SessionSqliteMigrationMove["kind"];
@@ -236,7 +240,7 @@ export function writeSessionSqliteMigrationManifest(
   fs.mkdirSync(path.dirname(activeRun.manifestPath), { recursive: true, mode: 0o700 });
   replaceFile.replaceFileAtomicSync({
     filePath: activeRun.manifestPath,
-    content: `${JSON.stringify(activeRun.manifest, null, 2)}\n`,
+    content: encodeSessionSqliteMigrationJson(activeRun.manifest),
     dirMode: 0o700,
     mode: 0o600,
     tempPrefix: path.basename(activeRun.manifestPath),
@@ -456,7 +460,7 @@ export function readSessionSqliteMigrationManifest(
   manifestPath: string,
 ): SessionSqliteMigrationManifest | undefined {
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+    const parsed = readSessionSqliteMigrationJson(manifestPath);
     const result = MigrationManifestSchema.safeParse(parsed);
     if (!result.success) {
       return undefined;

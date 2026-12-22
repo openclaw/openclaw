@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   importSqliteSessionRowsBatch,
   restoreColdSessionTranscriptsForImport,
@@ -244,8 +245,10 @@ function prepareRestoredSessionIndex(
       assertSafeSessionSqliteMigrationMove(ref.move, ref.target);
       const identity = readMigrationArtifactIdentity(ref.run.manifestPath);
       if (
-        JSON.stringify(readSessionSqliteMigrationManifest(ref.run.manifestPath)) !==
-          JSON.stringify(ref.run.manifest) ||
+        !isDeepStrictEqual(
+          readSessionSqliteMigrationManifest(ref.run.manifestPath),
+          ref.run.manifest,
+        ) ||
         !sameMigrationArtifact(identity, readMigrationArtifactIdentity(ref.run.manifestPath))
       ) {
         throw new Error(`Session restore receipt changed: ${ref.run.manifestPath}`);
