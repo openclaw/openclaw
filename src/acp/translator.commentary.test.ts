@@ -620,6 +620,7 @@ it("keeps a distinct preamble with identical text and ignores unprojected or for
 });
 
 async function checkLateCommentary(
+  signal: AbortSignal,
   calls: readonly [string] | readonly [string, string],
   resetBeforeEqualPreview = false,
 ) {
@@ -631,7 +632,7 @@ async function checkLateCommentary(
     await import("../gateway/server-chat.agent-events.test-helpers.js");
   const { createBroadcastPeer, broadcastFor } =
     await import("../gateway/server-broadcast.test-support.js");
-  const { withTestTimeout } = await import("../../test/helpers/promise.js");
+  const { withinTest } = await import("../../test/helpers/promise.js");
   const { withTestDir } = await import("../test-helpers/temp-dir.js");
   const { loadBundledPluginFacade } =
     await import("../test-utils/bundled-plugin-public-surface.js");
@@ -748,11 +749,7 @@ async function checkLateCommentary(
     expect(source).toEqual(["WREN: GOLD."]);
     emitAgentEvent({ runId, sessionKey, stream: "lifecycle", data: { phase: "end" } });
     await flush();
-    const { result, updates, frames } = await withTestTimeout(
-      settled,
-      3000,
-      "ACP prompt did not settle",
-    );
+    const { result, updates, frames } = await withinTest(settled, signal);
     const scoped = frames.filter(
       (f) => f.payload.runId === runId && f.payload.sessionKey === sessionKey,
     );
@@ -833,14 +830,17 @@ async function checkLateCommentary(
   }
 }
 
-it("delivers the answer once when a pre-tool preview is later identified as commentary", () =>
-  checkLateCommentary(["read-note"]));
+it("delivers the answer once when a pre-tool preview is later identified as commentary", ({
+  signal,
+}) => checkLateCommentary(signal, ["read-note"]));
 
-it("preserves both late previews and the answer across two native tools in one prompt", () =>
-  checkLateCommentary(["read-note", "read-other"]));
+it("preserves both late previews and the answer across two native tools in one prompt", ({
+  signal,
+}) => checkLateCommentary(signal, ["read-note", "read-other"]));
 
-it("delivers distinct equal narration after an unpaired clear in the preceding tool round", () =>
-  checkLateCommentary(["read-note", "read-other"], true));
+it("delivers distinct equal narration after an unpaired clear in the preceding tool round", ({
+  signal,
+}) => checkLateCommentary(signal, ["read-note", "read-other"], true));
 
 it("delivers replaced ACPX post-tool answers through Gateway event projection and retires live text", async () => {
   const sessionKey = "agent:main:main";

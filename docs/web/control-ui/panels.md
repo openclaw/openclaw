@@ -18,13 +18,15 @@ conversation: a sheet or panel you opened stays behind when you switch sessions
 or return to one, and a saved desktop layout never opens a sheet by itself.
 Desktop keeps the **Layout** menu and separate **Details** control.
 
-Details keeps session metadata visible. Pull requests and automations appear
-expanded when they contain items; empty sections are omitted entirely. You can
-collapse populated sections without ordinary updates reopening them. Loading or
-failed automation reads show their status and retry action without an empty
-disclosure. Task progress remains independently collapsible. If the connection
-drops, progress shows **Disconnected · Activity may be outdated** while keeping
-the saved steps visible. A failed refresh keeps the last update and offers a retry.
+**Details** shows populated pull requests and automations expanded. Updates respect
+collapsed sections. Under **Automations**, **Pause all** pauses future runs of every
+automation you can manage in this session, including those behind **Show more**.
+Choose **Resume** to restart only the automations paused together. Jobs already
+paused or changed since then stay untouched. The undo list lives in this tab
+until you reload. Neither action uses model tokens.
+
+Task progress collapses independently. A disconnect shows **Disconnected · Activity
+may be outdated**. Failed refreshes keep the saved steps and offer a retry.
 
 ## OpenClaw system care
 
@@ -90,7 +92,7 @@ such as the OpenClaw Bun fork builds that also carry the macOS child-exit fix.
 Other Bun releases use a Node helper for terminal I/O. Keep Node available on
 the Gateway's `PATH`; OpenClaw skips Bun's `node` shim, and an unavailable Node
 executable produces a startup error with installation guidance. Windows keeps
-`node-pty`. See [Bun compatibility](/install/bun-compatibility#known-limitations).
+`node-pty`. See [Bun](/install/bun#known-limitations).
 
 Changes to `gateway.terminal.enabled` hot-apply without restarting the Gateway.
 Disabling closes attached, detached, and conversation-owned terminals and

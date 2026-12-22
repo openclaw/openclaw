@@ -33,13 +33,13 @@ import {
   withBoundWebPushSubscriptions,
   listTerminalWebPushApprovalDeliveryIds,
   listWebPushApprovalDeliveryTargets,
-  listWebPushSubscriptions,
   prepareWebPushApprovalDeliveries,
   readPersistedVapidKeyPair,
   setWebPushSubscriptionPreferences,
   upsertWebPushSubscription,
 } from "./push-web-store.js";
 import { WEB_PUSH_VAPID_STATE_KEY } from "./push-web-store.records.js";
+import { listWebPushSubscriptions } from "./push-web-store.test-support.js";
 import {
   clearBoundWebPushSubscription,
   prepareWebPushNotificationSender,
