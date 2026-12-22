@@ -158,7 +158,7 @@ async function validateResetAuthChoice(params: {
 }): Promise<boolean> {
   const reject = (message: string) => rejectOption(params.opts, params.runtime, message);
   const inferredAuthChoice =
-    params.opts.authChoice ||
+    params.opts.authChoice !== undefined ||
     params.opts.mode === "remote" ||
     (!params.opts.nonInteractive && !wantsClassicInteractiveSetup(params.opts))
       ? undefined
@@ -180,7 +180,7 @@ async function validateResetAuthChoice(params: {
     return true;
   }
   const authChoice = params.opts.authChoice ?? inferredAuthChoice?.choice;
-  if (!authChoice) {
+  if (authChoice === undefined) {
     return true;
   }
   const availableChoices = new Set(

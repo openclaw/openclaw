@@ -550,6 +550,23 @@ describe("setupWizardCommand", () => {
   });
 
   it.each([
+    { authChoice: "", nonInteractive: true },
+    { authChoice: "   ", nonInteractive: true },
+    { authChoice: "", nonInteractive: true, openaiApiKey: "o" },
+    { authChoice: "", nonInteractive: false },
+    { authChoice: "", nonInteractive: false, openaiApiKey: "o" },
+  ])("rejects blank auth choice before reset %j", async (opts) => {
+    const runtime = await runSetup({ reset: true, acceptRisk: true, json: true, ...opts });
+
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining(`Auth choice "${opts.authChoice}"`),
+    );
+  });
+
+  it.each([
     {
       name: "validates dependent auth-choice options before reset",
       opts: { authChoice: "token", token: "value" },
