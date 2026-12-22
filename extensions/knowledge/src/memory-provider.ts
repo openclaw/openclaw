@@ -102,11 +102,15 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
             opened.access.assertCurrent();
           },
         };
-        return opened.runtime.enqueue(guarded.assertCurrent, async () => {
-          const result = await operation(opened.runtime, guarded);
-          guarded.assertCurrent();
-          return result;
-        });
+        return opened.runtime.enqueue(
+          guarded.assertCurrent,
+          async () => {
+            const result = await operation(opened.runtime, guarded);
+            guarded.assertCurrent();
+            return result;
+          },
+          { signal: context.signal },
+        );
       };
       return {
         provider: {

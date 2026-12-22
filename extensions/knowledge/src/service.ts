@@ -215,8 +215,10 @@ export function createKnowledgeService(
             }
           : {}),
       };
-      const result = await opened.runtime.enqueue(access.assertCurrent, () =>
-        work(opened.runtime, access),
+      const result = await opened.runtime.enqueue(
+        access.assertCurrent,
+        () => work(opened.runtime, access),
+        { signal: context.source === "tool" ? context.signal : undefined },
       );
       if (write && opened.access.scope.visibility === "private") {
         opened.runtime.client.invalidate();

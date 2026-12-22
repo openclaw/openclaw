@@ -136,6 +136,7 @@ export class RealVault {
           ? (records, _, evidence) => this.observe!(records, access, evidence, before.manifest)
           : undefined,
         cache,
+        access.assertCurrent,
       ),
     );
     access.assertCurrent();

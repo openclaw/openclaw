@@ -86,6 +86,7 @@ export class VaultScanner {
       evidence: EvidenceInspector,
     ) => void,
     private readonly cache?: ScanCache,
+    private readonly assertCurrent?: () => void,
   ) {}
   private read(relative: string) {
     return readText(this.root, relative, {
@@ -140,6 +141,9 @@ export class VaultScanner {
         return false;
       }
       for (const name of names) {
+        if (visited % 256 === 0) {
+          this.assertCurrent?.();
+        }
         if (++visited > MAX_ENTRIES) {
           return false;
         }
@@ -199,6 +203,9 @@ export class VaultScanner {
         order: "sorted",
         symlinks: "reject",
       })) {
+        if (visited % 256 === 0) {
+          this.assertCurrent?.();
+        }
         if (++visited > MAX_ENTRIES) {
           throw new Error(`Vault exceeds ${MAX_ENTRIES.toLocaleString("en-US")} entries`);
         }
@@ -402,7 +409,10 @@ export class VaultScanner {
     for (const r of records) {
       byId.set(r.id, [...(byId.get(r.id) ?? []), r]);
     }
-    for (const r of records) {
+    for (const [index, r] of records.entries()) {
+      if (index % 256 === 0) {
+        this.assertCurrent?.();
+      }
       const m = r.metadata;
       const problem = (code: string, message: string) => {
         r.valid = false;

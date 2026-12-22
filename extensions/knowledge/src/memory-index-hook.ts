@@ -12,7 +12,7 @@ export type HookContext = {
   sandboxed?: boolean;
   memoryAudience?: SessionAuthority["audience"];
   assertMemoryAudienceCurrent?: () => void;
-  hookInvocation?: Readonly<{ assertActive(): void; cacheOnly?: boolean }>;
+  hookInvocation?: Readonly<{ assertActive(): void; cacheOnly?: boolean; signal?: AbortSignal }>;
 };
 
 /** The index cutoff: the first retained message's timestamp. It is the session's
@@ -51,7 +51,7 @@ function pinIndex(key: string, text: string): void {
 }
 
 // Builds the provider-style caller context from the host-resolved hook audience.
-function callerContext(ctx: HookContext): MemoryCallerContext | undefined {
+function callerContext(ctx: HookContext, signal?: AbortSignal): MemoryCallerContext | undefined {
   const audience = ctx.memoryAudience;
   if (!ctx.sessionKey || ctx.sandboxed || !audience) {
     return undefined;
@@ -64,6 +64,7 @@ function callerContext(ctx: HookContext): MemoryCallerContext | undefined {
       sandboxed: false,
       audience,
     },
+    signal,
     assertCurrent() {
       ctx.hookInvocation?.assertActive();
       ctx.assertMemoryAudienceCurrent?.();
@@ -75,8 +76,12 @@ function callerContext(ctx: HookContext): MemoryCallerContext | undefined {
  * or a conversation the owner granted read access), or undefined for any other
  * session or when the agent has no provisioned store. Shared by the standing
  * index and the recall gate. */
-export async function openPrivatePartition(stores: Stores, ctx: HookContext) {
-  const context = callerContext(ctx);
+export async function openPrivatePartition(
+  stores: Stores,
+  ctx: HookContext,
+  signal = ctx.hookInvocation?.signal,
+) {
+  const context = callerContext(ctx, signal);
   if (!context || !ctx.agentId) {
     return undefined;
   }
@@ -105,7 +110,7 @@ export async function openPrivatePartition(stores: Stores, ctx: HookContext) {
   if (opened.access.scope.visibility !== "private") {
     return undefined;
   }
-  return opened;
+  return { ...opened, access: { ...opened.access, signal } };
 }
 
 /** Reads the rendered standing index for a session that reads the private
@@ -138,8 +143,10 @@ export async function readMemoryIndex(
   if (ctx.hookInvocation?.cacheOnly) {
     throw new Error("timed out after 1000ms");
   }
-  const result = await runtime.enqueue(access.assertCurrent, () =>
-    runtime.client.call("memoryIndex", access, { asOf }),
+  const result = await runtime.enqueue(
+    access.assertCurrent,
+    () => runtime.client.call("memoryIndex", access, { asOf }),
+    { signal: access.signal },
   );
   access.assertCurrent();
   pinIndex(key, result.text);
