@@ -128,3 +128,13 @@ it.skipIf(process.platform === "win32")(
     expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("BASE\n");
   },
 );
+
+it("uses Git's selected commit after the template base advances", async () => {
+  await service.create({ repoRoot: repo, name: "old-template", baseRef: "HEAD" });
+  await fs.writeFile(path.join(repo, "README.md"), "new revision\n");
+  await git(repo, "commit", "-am", "advance the requested base");
+  const head = await git(repo, "rev-parse", "HEAD");
+  const created = await service.create({ repoRoot: repo, name: "new-revision", baseRef: "HEAD" });
+  expect(await git(created.path, "rev-parse", "HEAD")).toBe(head);
+  expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("new revision\n");
+});
