@@ -31,10 +31,6 @@ import {
 } from "./update-command-executor.js";
 import * as commands from "./update-command-service-command.js";
 
-vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../daemon/systemd.js")>()),
-  readSystemdServiceExecStart: async () => null,
-}));
 vi.mock("../../daemon/launchd.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/launchd.js")>()),
   restartLaunchAgent: async (args: GatewayServiceControlArgs) =>
