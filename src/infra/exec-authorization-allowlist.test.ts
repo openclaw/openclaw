@@ -112,6 +112,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["bash -ac 'GIT_CONFIG_VALUE_0=fixture; true'", {}],
     ["GIT_SSH_COMMAND=fixture; true", { GIT_SSH_COMMAND: "" }],
     ["GRADLE_USER_HOME=profile; true", { GRADLE_USER_HOME: "prior" }],
+    ["RUSTUP_HOME=profile; true", { RUSTUP_HOME: "prior" }],
+    ["RUSTUP_TOOLCHAIN=fixture; true", { RUSTUP_TOOLCHAIN: "prior" }],
     ["GIT_PAGER=fixture; true", { GIT_PAGER: "" }],
     ["MANPAGER=fixture; true", { MANPAGER: "" }],
     ["MANPAGER=cat; true", { MANPAGER: "prior" }],
@@ -133,6 +135,10 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     for (const command of ["MANPAGER=fixture; true", "bash +a -c 'MANPAGER=fixture; true'"]) {
       expect((await evaluate(command, { env: {} })).allowlistSatisfied).toBe(true);
     }
+  });
+
+  it.each(["RUSTUP_HOME", "RUSTUP_TOOLCHAIN"])("preserves a local %s", async (name) => {
+    expect((await evaluate(name + "=fixture; true", { env: {} })).allowlistSatisfied).toBe(true);
   });
 
   it("checks the owning shell before matching or saving an equals script", async () => {

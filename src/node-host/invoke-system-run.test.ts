@@ -1663,6 +1663,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "RANDOM=2; (HOME=other; true)",
       "set -a; BASH_ENV=./startup; /bin/bash -c true",
       "set -o allexport; BASH_ENV=./startup; /bin/bash -c true",
+      "export BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
+      "BASH_ENV=./startup; export BASH_ENV; /bin/bash -c true",
+      "builtin export BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
     ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");
@@ -1738,6 +1741,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(invoke.runCommand).not.toHaveBeenCalled();
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
+
+  it.runIf(process.platform !== "win32")(
+    "retains an early strict hit before a long chain of command builtins",
+    async () => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+      const invoke = await runLocal({
+        command: ["/bin/bash", "-c", "node -e 0; " + "command ".repeat(320) + "true"],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "retains an early strict hit across repeated function calls",

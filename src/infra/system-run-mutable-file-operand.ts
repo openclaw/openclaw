@@ -5,6 +5,7 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
+import { resolveProgramFileIndex } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
@@ -47,7 +48,6 @@ import {
   hasPosixShellCodeLoadingOption,
   hasPosixShellStartupEnvironment,
   resolvePosixShellScriptOperandIndex,
-  resolveProgramFileIndex,
 } from "./system-run-shell-file-operand.js";
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
@@ -605,6 +605,7 @@ export type SystemRunBindingFailure = {
 
 export async function resolveSystemRunMutableFileOperandTarget(params: {
   argv: string[];
+  env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
   shellCommand: string | null;
   parsedPayload?: boolean;
@@ -647,7 +648,10 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
     };
   }
-  const program = resolveProgramFileIndex(unwrapped.argv, executable);
+  const program = resolveProgramFileIndex(unwrapped.argv, executable, {
+    sourceArgv: params.argv,
+    env: params.env,
+  });
   if (program !== null) {
     if (program === "ambiguous" || unwrapped.opaqueMultiplexerSeen) {
       return {

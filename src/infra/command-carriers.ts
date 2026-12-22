@@ -247,14 +247,14 @@ function resolveEnvCarriedArgv(argv: string[], depth = 0): string[] | null {
   return parsed ? (parsed.splitArgv ?? argv.slice(parsed.commandIndex)) : null;
 }
 
-function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
-  for (let index = 1; index < argv.length; index += 1) {
+export function resolveCommandBuiltinTargetIndex(argv: string[], from: number): number | null {
+  for (let index = from + 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--") {
-      return argv.slice(index + 1);
+      return index + 1;
     }
     if (!token.startsWith("-")) {
-      return argv.slice(index);
+      return index;
     }
     const normalized = parseInlineOptionToken(token).name;
     if (!COMMAND_EXECUTING_OPTIONS.has(normalized)) {
@@ -316,8 +316,10 @@ export function resolveCarrierCommandArgv(argv: string[]): string[] | null {
     case "env":
       return resolveEnvCarriedArgv(argv);
     case "command":
-    case "builtin":
-      return resolveCommandBuiltinCarriedArgv(argv);
+    case "builtin": {
+      const index = resolveCommandBuiltinTargetIndex(argv, 0);
+      return index === null ? null : argv.slice(index);
+    }
     case "sudo":
     case "doas":
     case "exec":

@@ -386,6 +386,8 @@ describe("mutable file operand binding", () => {
     ["sed", "-e '1p' -f rules.sed input.txt", "rules.sed"],
     ["gawk", "-e 1 -f rules.awk ' input.txt '", "rules.awk"],
     ["gawk", "-e 1 -f rules.awk input.txt", "rules.awk"],
+    ["gawk", "-F -f -f ./rules.awk input.txt", "rules.awk"],
+    ["gawk", "-f './[ab].awk' input.txt", "[ab].awk"],
     ["python3", "-W ' ignore ' task.py", "task.py"],
   ])("revalidates the script after %s options", async (program, args, filename) => {
     await withTempDir("approval-options-", async (cwd) => {
@@ -401,6 +403,31 @@ describe("mutable file operand binding", () => {
       await expectRevalidation(binding, cwd);
       await fsp.writeFile(file, "changed");
       await expectRevalidation(binding, cwd, false);
+    });
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    ["gawk -f ./[ab].awk input.txt", false],
+    ["gawk -e 1 -f rules.awk input.txt", true],
+  ] as const)("refuses an unresolved program file in %s", async (text, search) => {
+    await withTempDir("approval-search-", async (cwd) => {
+      for (const name of ["gawk", "[ab].awk", "a.awk", "rules.awk", "input.txt"]) {
+        await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
+      }
+      const dir = path.join(cwd, "search");
+      await fsp.mkdir(dir);
+      await fsp.writeFile(path.join(dir, "rules.awk"), "other");
+      const env = { PATH: cwd, AWKPATH: search ? dir : undefined };
+      expect(
+        (await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd, env }))
+          .ok,
+      ).toBe(false);
+      const binding = await bind(
+        { kind: "argv", argv: ["gawk", "-f", "./[ab].awk", "input.txt"] },
+        cwd,
+        env,
+      );
+      expect(scriptPaths(binding)).toEqual([path.join(cwd, "[ab].awk")]);
     });
   });
 
@@ -878,6 +905,7 @@ describe("mutable file operand binding", () => {
           "pnpm test",
           "git status",
           "/bin/ls ~/Downloads",
+          "/bin/ls ~/Downloads/*.txt",
         ]) {
           const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
           expect(scriptPaths(unbound), payload).toEqual([]);

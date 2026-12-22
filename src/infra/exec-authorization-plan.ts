@@ -1,6 +1,7 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { resolveProgramFileIndex } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
@@ -42,10 +43,7 @@ import {
   hasPosixShellStartupBeforeInlineCommand,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
-import {
-  resolvePosixShellScriptOperandIndex,
-  resolveProgramFileIndex,
-} from "./system-run-shell-file-operand.js";
+import { resolvePosixShellScriptOperandIndex } from "./system-run-shell-file-operand.js";
 
 type ExecAuthorizationDialect = "argv" | "posix-shell" | "windows-cmd" | "powershell";
 
@@ -170,22 +168,27 @@ export async function commandSegmentFromStep(
   } = resolveExecWrapperTrustPlan(step.argv);
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const zshEquals = Boolean(assignment && step.zshEquals);
+  const programIndex = resolveProgramFileIndex(argv, shell, {
+    sourceArgv: step.argv,
+    env: context.env,
+    unknownInheritedEnv: context.unknownInheritedEnv,
+  });
   const scriptIndex =
-    step.text.includes("~") || zshEquals
-      ? POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell)
-        ? resolvePosixShellScriptOperandIndex(argv, shell)
-        : resolveProgramFileIndex(argv, shell)
-      : null;
+    programIndex ??
+    (POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (step.text.includes("~") || zshEquals)
+      ? resolvePosixShellScriptOperandIndex(argv, shell)
+      : null);
   const index = typeof scriptIndex === "number" ? step.argv.length - argv.length + scriptIndex : -1;
   const script = step.argv[index];
   const span = step.argvSpans?.[index];
   const start = span ? span.startIndex - step.span.startIndex : -1;
+  const source =
+    span && start >= 0 ? step.text.slice(start, span.endIndex - step.span.startIndex) : undefined;
   const home = context.unknownInheritedEnv || assignment?.home ? undefined : context.env?.HOME;
   const homeScript =
-    script?.startsWith("~/") &&
-    span &&
-    start >= 0 &&
-    step.text.slice(start, span.endIndex - step.span.startIndex) === script &&
+    script !== undefined &&
+    script.startsWith("~/") &&
+    source === script &&
     !hasUnquotedShellExpansionSource(script.slice(2)) &&
     home &&
     path.isAbsolute(home) &&
@@ -212,7 +215,10 @@ export async function commandSegmentFromStep(
     path.isAbsolute(home) &&
     resolved === path.join(home, executable.slice(2));
   let blocked =
-    zshEquals && script?.startsWith("=") && hasUnquotedShellExpansionSource(step.text, true);
+    (programIndex !== null &&
+      !homeScript &&
+      (!source || hasUnquotedShellExpansionSource(source, zshEquals))) ||
+    (zshEquals && script?.startsWith("=") && hasUnquotedShellExpansionSource(step.text, true));
   for (const [token] of chain ?? [step.argv, argv]) {
     if (
       !isExactShellPath(token) ||
@@ -675,12 +681,18 @@ async function planFromExplanation(params: {
       continue;
     }
     const segment = await commandSegmentFromStep(step, params.context);
-    if (!step.functionInvoked && step.context === "wrapper-payload") {
+    const loginPayload =
+      wrapper &&
+      wrapper.parent !== wrapper.root &&
+      isLoginShell(wrapper.parent.argv) &&
+      step.assignmentContext?.kind === "inert";
+    if (!loginPayload && !step.functionInvoked && step.context === "wrapper-payload") {
       nestedSteps.push({ step, segment });
     }
     if (wrapper) {
       const { root, parent } = wrapper;
       const inspectSegment =
+        !loginPayload &&
         !step.functionInvoked &&
         (root.shellBinding ||
           (step.assignmentContext && (segment.shellBinding || !isLoginShell(root.argv))) ||

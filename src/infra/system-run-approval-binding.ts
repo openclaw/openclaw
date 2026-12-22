@@ -9,7 +9,6 @@ import type {
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
 import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
-import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   type ExecutableResolution,
   realpathForExec,
@@ -213,6 +212,7 @@ export function toSystemRunApprovalMismatchError(params: {
 
 export async function resolveMutableFileOperandSnapshot(params: {
   argv: string[];
+  env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
   shellCommand: string | null;
   unverified?: ReadonlySet<number>;
@@ -280,6 +280,7 @@ const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
 async function prepareMutableFileBindingsForArgv(params: {
   commands: readonly string[][];
+  env?: NodeJS.ProcessEnv;
   cwd?: string;
   shellCommand?: string | null;
   allowCommandTextBinding?: boolean;
@@ -297,6 +298,7 @@ async function prepareMutableFileBindingsForArgv(params: {
     const shellCommand = params.shellCommand ?? extractShellCommandFromArgv(argv);
     const prepared = await resolveMutableFileOperandSnapshot({
       argv,
+      env: params.env,
       cwd: params.cwd,
       shellCommand,
     });
@@ -321,11 +323,12 @@ async function prepareMutableFileBindingsForArgv(params: {
       const payloadArgv = splitShellArgs(text, {
         rejectShellSyntax: true,
         onUnquotedTilde: (index) => expanded.add(index),
+        onUnquotedGlob: (index) => expanded.add(index),
       });
-      if (!payloadArgv && text.includes("~/") && hasUnquotedShellExpansionSource(text)) {
-        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
-      }
-      if (payloadArgv && expanded.size) {
+      if (expanded.size) {
+        if (!payloadArgv) {
+          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+        }
         const plan = resolveExecWrapperTrustPlan(payloadArgv);
         if (
           isEnvAssignmentToken(payloadArgv[0] ?? "") ||
@@ -338,6 +341,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       const payload = payloadArgv?.length
         ? await resolveMutableFileOperandSnapshot({
             argv: payloadArgv,
+            env: params.env,
             cwd: params.cwd,
             shellCommand: null,
             unverified: expanded,
@@ -443,6 +447,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   }
   const ordinary = await prepareMutableFileBindingsForArgv({
     commands: ordinaryCommands,
+    env: params.env,
     cwd: params.cwd,
   });
   if (!ordinary.ok) {
@@ -566,6 +571,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
   if (params.command.kind === "argv") {
     return await prepareMutableFileBindingsForArgv({
       commands: [params.command.argv],
+      env: params.env,
       cwd: params.cwd,
       shellCommand: params.command.shellCommand,
       allowCommandTextBinding: false,

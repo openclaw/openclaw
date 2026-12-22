@@ -420,6 +420,56 @@ function isShortClusterPrefixAllowed(clusterFlag: ShortClusterFlagSpec, prefix: 
   return true;
 }
 
+export function resolveProgramFileIndex(
+  argv: string[],
+  executable: string,
+  context: { sourceArgv: string[]; env?: NodeJS.ProcessEnv; unknownInheritedEnv?: boolean },
+): number | null | "ambiguous" {
+  const spec = POSITIONAL_INTERPRETER_INLINE_EVAL_SPECS.find(
+    (entry) => entry.flag === "<program>" && entry.names.includes(executable),
+  );
+  if (!spec) {
+    return null;
+  }
+  const awk = spec.names.includes("awk");
+  let program: number | null = null;
+  for (let index = 1; index < argv.length; index++) {
+    const token = argv[index] ?? "";
+    if (token === "--") {
+      break;
+    }
+    if (spec.fileFlags?.has(token)) {
+      const file = argv[++index];
+      if (
+        program !== null ||
+        !file ||
+        (awk &&
+          !file.includes("/") &&
+          (context.unknownInheritedEnv ||
+            (context.env ?? process.env).AWKPATH ||
+            context.sourceArgv
+              .slice(0, context.sourceArgv.length - argv.length)
+              .some((arg) => arg.startsWith("AWKPATH="))))
+      ) {
+        return "ambiguous";
+      }
+      program = index;
+    } else if (
+      token === "-e" ||
+      token === (awk ? "--source" : "--expression") ||
+      spec.exactValueFlags?.has(token)
+    ) {
+      index++;
+    } else if (
+      spec.fileFlagPrefixes?.some((flag) => token.startsWith(flag)) ||
+      /^-[^-ef]*f/u.test(token)
+    ) {
+      return "ambiguous";
+    }
+  }
+  return program;
+}
+
 export function detectInterpreterInlineEvalArgv(
   argv: string[] | undefined | null,
 ): InterpreterInlineEvalHit | null {
