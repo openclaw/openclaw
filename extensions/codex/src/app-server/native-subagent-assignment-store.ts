@@ -89,7 +89,8 @@ export function createNativeSubagentAssignmentStore(params: {
               role: "custom",
               customType: "openclaw.system-note",
               display: true,
-              content: "Couldn’t deliver the result of a background task.",
+              content:
+                "OpenClaw couldn’t deliver a background task’s result to this chat and has stopped retrying. Open the helper’s chat in Codex to check the result.",
               timestamp: Date.now(),
               idempotencyKey: `codex-undelivered:${owner.lifecycleRevision ?? owner.sessionId}:${assignment.childThreadId}:${assignment.nativeTurnId ?? "initial"}`,
             },

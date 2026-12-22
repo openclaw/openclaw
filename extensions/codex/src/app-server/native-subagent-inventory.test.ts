@@ -663,7 +663,8 @@ describe("native pending assignment inventory through registered monitor admissi
           role: "custom",
           customType: "openclaw.system-note",
           display: true,
-          content: "Couldn’t deliver the result of a background task.",
+          content:
+            "OpenClaw couldn’t deliver a background task’s result to this chat and has stopped retrying. Open the helper’s chat in Codex to check the result.",
         });
       }
       parent.closeCaller();
