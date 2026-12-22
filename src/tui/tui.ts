@@ -231,7 +231,10 @@ export function resolveInitialTuiAgentId(params: {
     : params.cfg.session?.scope === "global"
       ? "global"
       : undefined;
-  if (effectiveUnscopedSessionKey) {
+  // A fixed session store already has an owner; the working directory must not override it.
+  if (
+    resolvePersistedSessionStoreOwnerForKey(params.cfg, effectiveUnscopedSessionKey).kind !== "none"
+  ) {
     return resolveSessionAgentId({
       config: params.cfg,
       sessionKey: effectiveUnscopedSessionKey,
