@@ -397,8 +397,9 @@ function mergeConsecutiveUserTurns(
     ...normalizeUserContentForMerge(currentMessage.content),
   ];
 
+  const { operatorMessage: _operatorMessage, ...mergedMessage } = currentMessage;
   return {
-    ...currentMessage,
+    ...mergedMessage,
     content: mergedContent,
     timestamp: currentMessage.timestamp ?? previousMessage.timestamp,
   };

@@ -163,6 +163,52 @@ it("keeps synthetic context rows and stored input media facts separate", () => {
   expect(sanitize(model, [withMedia, extension]).messages).toEqual([withMedia, extension]);
 });
 
+it("frames only the operator update when Bedrock extends a silent user turn", () => {
+  const bedrock = { ...model, api: "bedrock-converse-stream" };
+  const runtime = {
+    ...carrier,
+    content: "OpenClaw runtime context:\nEarlier guidance\nEnd OpenClaw runtime context.",
+  };
+  const update: UserMessage = {
+    ...user("System prompt update. Use the new rule."),
+    operatorMessage: { turnScoped: false },
+  };
+  const before = sanitize(bedrock, [runtime, current]);
+  const after = sanitize(bedrock, [runtime, current, user("Next turn"), update]);
+  const prior = [
+    { type: "text", text: runtime.content },
+    { type: "text", text: current.content },
+  ];
+  expect(before.messages).toMatchObject([{ role: "user", content: prior }]);
+  expect(after.messages).toMatchObject([
+    {
+      role: "user",
+      content: [
+        ...prior,
+        { type: "text", text: "Next turn" },
+        {
+          type: "text",
+          text: "OpenClaw runtime context:\nSystem prompt update. Use the new rule.\nEnd OpenClaw runtime context.",
+        },
+      ],
+    },
+  ]);
+  expect(after.messages[0]).not.toHaveProperty("operatorMessage");
+  expect(sanitize(bedrock, [update, current]).messages).toMatchObject([
+    {
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: "OpenClaw runtime context:\nSystem prompt update. Use the new rule.\nEnd OpenClaw runtime context.",
+        },
+        { type: "text", text: current.content },
+      ],
+    },
+  ]);
+  expect(update.content).toBe("System prompt update. Use the new rule.");
+});
+
 it("keeps operator updates separate while Bedrock still merges every adjacent user", () => {
   const update: UserMessage = { ...user("Operator update"), operatorMessage: { turnScoped: true } };
   expect(sanitize(model, [current, update, user("Steering")]).messages).toEqual([
