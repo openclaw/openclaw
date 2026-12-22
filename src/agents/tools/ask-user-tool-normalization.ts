@@ -31,6 +31,13 @@ export function normalizeAskUserParams(value: unknown) {
     if (!action.reason.trim() || !action.instructions.trim()) {
       throw new ToolInputError("requiredAction needs a specific blocker and supported manual step");
     }
+    const source = action.desktop?.source;
+    if (
+      (source?.kind === "environment" && !source.environmentId.trim()) ||
+      (source?.kind === "node" && !source.nodeId.trim())
+    ) {
+      throw new ToolInputError("requiredAction desktop needs an exact nonblank source ID");
+    }
     questions.push({
       questionId: "required_action",
       header: "Manual step",
@@ -40,6 +47,7 @@ export function normalizeAskUserParams(value: unknown) {
         ...(action.url ? [action.url] : []),
       ].join("\n\n"),
       ...(action.url ? { url: action.url } : {}),
+      ...(action.desktop ? { desktop: action.desktop } : {}),
       options: [{ label: REQUIRED_ACTION_READY }, { label: REQUIRED_ACTION_STOP }],
       isOther: false,
     });
@@ -110,26 +118,24 @@ const AskUserQuestionSchema = Type.Object(
   {
     id: {
       ...QuestionRequestQuestionSchema.properties.questionId,
-      description: "Unique snake_case answer key.",
+      description: "Unique snake_case key.",
     },
     header: Type.String({
       minLength: 1,
-      description: "Short chip label; longer input is truncated to 12 characters.",
+      description: "Chip label, truncated to 12 chars.",
     }),
     question: {
       ...QuestionRequestQuestionSchema.properties.question,
-      description:
-        "The question only. Markdown is supported. Send context separately before asking. Never request credentials in chat.",
+      description: "Markdown question only; context first. Never request credentials in chat.",
     },
     options: Type.Array(QuestionOptionSchema, {
       minItems: 2,
       maxItems: 4,
-      description:
-        "Put the recommended option first and suffix its label with `(Recommended)`. Free-text answers are automatically available.",
+      description: "Recommended first, suffix `(Recommended)`. Free-text answers included.",
     }),
     multiSelect: Type.Optional({
       ...QuestionRequestQuestionSchema.properties.multiSelect,
-      description: "Allow the user to select multiple options.",
+      description: "Select multiple options.",
     }),
   },
   { additionalProperties: false },
@@ -141,7 +147,7 @@ export const AskUserToolSchema = Type.Object(
       Type.Array(AskUserQuestionSchema, {
         minItems: 1,
         maxItems: 3,
-        description: "Ask one question at a time unless the answers are needed together.",
+        description: "Ask one question unless answers are needed together.",
       }),
     ),
     requiredAction: Type.Optional(
@@ -150,29 +156,33 @@ export const AskUserToolSchema = Type.Object(
           reason: Type.String({
             minLength: 1,
             maxLength: 500,
-            description: "What is blocking progress.",
+            description: "Blocker.",
           }),
           instructions: Type.String({
             minLength: 1,
             maxLength: 2000,
-            description: "The action the user can take now. Send detailed steps separately first.",
+            description: "Action now; detailed steps first.",
+          }),
+          desktop: Type.Optional({
+            ...QuestionRequestQuestionSchema.properties.desktop,
+            description:
+              "Exact selected desktop: host, observed nodeId/environmentId. Never guess. Opens view-only; human explicitly takes control.",
           }),
           url: Type.Optional({
             ...QuestionRequestQuestionSchema.properties.url,
-            description: "Verified HTTP(S) link to the step.",
+            description: "Verified HTTP(S) step link.",
           }),
         },
         {
           additionalProperties: false,
           description:
-            "A necessary external action only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work.",
+            "Required human-only step; run waits. Verify the result before dependent work.",
         },
       ),
     ),
     timeoutSeconds: Type.Optional(
       Type.Integer({
-        description:
-          "Maximum time to wait for a response in seconds. Defaults to 900, clamped to 30–3600.",
+        description: "Seconds; default 900, clamped 30–3600.",
       }),
     ),
   },

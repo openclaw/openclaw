@@ -428,9 +428,12 @@ export async function searchKeyword(
   ): Array<MemorySearchRow & { rank: number | null }> => {
     let filter = buildSubstringFilter(terms, "text", params.matchAny);
     const mixedOr = params.matchAny && matchQuery && terms.length > 0;
-    const rankSubstrings = params.boostFallbackRanking && (!matchQuery || mixedOr);
+    const wholeWordOrder =
+      params.boostFallbackRanking && terms.length > 0
+        ? `${WHOLE_WORDS_SQL_FUNCTION}(text) DESC`
+        : "";
     const [term] = terms;
-    const asciiTerm = !matchQuery && terms.length === 1 && term && isAscii(term) ? term : undefined;
+    const asciiTerm = !mixedOr && terms.length === 1 && term && isAscii(term) ? term : undefined;
     if (asciiTerm) {
       filter = ` AND CASE WHEN length(text) = octet_length(text)
         THEN text LIKE ('%' || ? || '%') ESCAPE '\\'
@@ -438,7 +441,7 @@ export async function searchKeyword(
     }
     if (terms.length > 0) {
       registerSubstringSqlFunction(params.db, terms);
-      if (rankSubstrings) {
+      if (wholeWordOrder) {
         resolveSearchSqlFunctions(params.db).wholeWords = queryTokens.map(
           (word) =>
             new RegExp(
@@ -454,11 +457,11 @@ export async function searchKeyword(
     const ranked = `SELECT ${columns}, ${rank} AS rank
       FROM ${params.ftsTable}
       WHERE ${matchClause}${mixedOr ? "" : filter}${liveChunkClause}${sourceFilter.sql}
-      ORDER BY rank ${rankOrder} LIMIT +?`;
+      ORDER BY ${wholeWordOrder && !mixedOr ? `${wholeWordOrder}, ` : ""}rank ${rankOrder} LIMIT +?`;
     const substrings = `SELECT ${columns}, NULL AS rank FROM memory_index_chunks AS ${params.ftsTable}
       WHERE 1=1${filter}${sourceFilter.sql}
       ${mixedOr ? "AND id NOT IN (SELECT id FROM matches)" : ""}
-      ${rankSubstrings ? `ORDER BY ${WHOLE_WORDS_SQL_FUNCTION}(text) DESC` : ""}`;
+      ${wholeWordOrder ? `ORDER BY ${wholeWordOrder}` : ""}`;
     const sql = mixedOr
       ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
            ${substrings} LIMIT max(0, ? - (SELECT count(*) FROM matches))

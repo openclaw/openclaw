@@ -37,7 +37,35 @@ import {
   rpcReq,
 } from "./test-helpers.server.js";
 
-export function installMcpAuthLoginSuite(options?: { token: string }) {
+export const fixtureClientMetadataUrl = "https://clients.example/oauth/clients/openclaw.json";
+
+type OAuthClientFixture = {
+  mode: "dcr" | "cimd" | "both";
+  redirectUris: string[];
+  documentError?: "unavailable" | "malformed";
+  existingRegistration?: string[];
+  registrationId?: string;
+  authorizedRedirect?: string;
+  tokenRedirect?: string | null;
+};
+
+function acceptsClientRedirect(registered: string[], redirect: string): boolean {
+  if (registered.includes(redirect)) {
+    return true;
+  }
+  const url = URL.parse(redirect);
+  if (url?.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+    return false;
+  }
+  url.port = "";
+  return registered.includes(url.href);
+}
+
+export function installMcpAuthLoginSuite(options?: {
+  token: string;
+  browserOrigin?: string;
+  clientMetadataUrl?: string;
+}) {
   installGatewayTestHooks({ scope: "suite" });
   let gateway: Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
   let gatewayPort: number;
@@ -47,7 +75,8 @@ export function installMcpAuthLoginSuite(options?: { token: string }) {
   let resourceUrl: string;
   let config: McpServerConfig;
   let expectedChallenge: string;
-  let registeredRedirect: string;
+  let registeredRedirects: string[] = [];
+  let clientFixture: OAuthClientFixture | undefined;
   let tokenError: "invalid_client" | false = false;
   let issuerRequired = false;
   const effects: McpAuthEffectEndpoint = { tokenLifetimeSeconds: 3600 };
@@ -87,14 +116,52 @@ export function installMcpAuthLoginSuite(options?: { token: string }) {
       } else if (url.pathname === "/.well-known/oauth-authorization-server") {
         json({
           ...mcpOAuthMetadata(resourceUrl),
+          ...(clientFixture?.mode === "cimd" ? { registration_endpoint: undefined } : {}),
+          ...(clientFixture && clientFixture.mode !== "dcr"
+            ? { client_id_metadata_document_supported: true }
+            : {}),
           authorization_response_iss_parameter_supported: issuerRequired,
         });
-      } else if (url.pathname === "/register") {
+      } else if (clientFixture && url.pathname === new URL(fixtureClientMetadataUrl).pathname) {
+        if (clientFixture.documentError === "unavailable") {
+          response.writeHead(503).end();
+        } else if (clientFixture.documentError === "malformed") {
+          response.end("{invalid");
+        } else {
+          json({ client_id: fixtureClientMetadataUrl, redirect_uris: clientFixture.redirectUris });
+        }
+      } else if (clientFixture && url.pathname === "/authorize") {
+        const clientId = url.searchParams.get("client_id");
+        const redirectUri = url.searchParams.get("redirect_uri");
+        const state = url.searchParams.get("state");
+        const challenge = url.searchParams.get("code_challenge");
+        const isDocumentClient =
+          clientId === fixtureClientMetadataUrl && clientFixture.mode !== "dcr";
+        const registered = isDocumentClient
+          ? redirectUri !== null && acceptsClientRedirect(clientFixture.redirectUris, redirectUri)
+          : clientFixture.mode !== "cimd" &&
+            clientId === (clientFixture.registrationId ?? "fixture-client") &&
+            redirectUri !== null &&
+            registeredRedirects.includes(redirectUri);
+        if (!registered || !redirectUri || !state || !challenge) {
+          json({ error: "invalid_request" }, 400);
+          return;
+        }
+        clientFixture.authorizedRedirect = redirectUri;
+        expectedChallenge = challenge;
+        const location = new URL(redirectUri);
+        location.searchParams.set("state", state);
+        location.searchParams.set("code", "fixture-code");
+        response.writeHead(302, { Location: location.href }).end();
+      } else if (url.pathname === "/register" && clientFixture?.mode !== "cimd") {
         const metadata = JSON.parse(await text(request));
-        registeredRedirect = metadata.redirect_uris[0];
-        json({ ...metadata, client_id: "fixture-client" });
+        registeredRedirects = metadata.redirect_uris;
+        json({ ...metadata, client_id: clientFixture?.registrationId ?? "fixture-client" });
       } else if (url.pathname === "/token") {
         const params = new URLSearchParams(await text(request));
+        if (clientFixture) {
+          clientFixture.tokenRedirect = params.get("redirect_uri");
+        }
         tokenEntered.resolve();
         if (releaseToken) {
           await releaseToken.promise;
@@ -103,7 +170,8 @@ export function installMcpAuthLoginSuite(options?: { token: string }) {
           json({ error: tokenError, error_description: "private exchange detail" }, 400);
         } else if (
           params.get("code") !== "fixture-code" ||
-          params.get("redirect_uri") !== registeredRedirect ||
+          params.get("redirect_uri") !==
+            (clientFixture ? clientFixture.authorizedRedirect : registeredRedirects[0]) ||
           createHash("sha256")
             .update(params.get("code_verifier") ?? "")
             .digest("base64url") !== expectedChallenge
@@ -189,9 +257,16 @@ export function installMcpAuthLoginSuite(options?: { token: string }) {
       throw new Error("Fixture listener unavailable");
     }
     resourceUrl = `http://127.0.0.1:${address.port}/mcp`;
-    config = { url: resourceUrl, transport: "streamable-http", auth: "oauth" };
+    config = {
+      url: resourceUrl,
+      transport: "streamable-http",
+      auth: "oauth",
+      ...(options?.clientMetadataUrl
+        ? { oauth: { clientMetadataUrl: options.clientMetadataUrl } }
+        : {}),
+    };
     gatewayPort = await getFreePort();
-    await configure();
+    await configure(config, options?.browserOrigin);
     gateway = await createGatewaySuiteHarness({
       port: gatewayPort,
       serverOptions: {
@@ -301,7 +376,7 @@ export function installMcpAuthLoginSuite(options?: { token: string }) {
     });
     return sessionId;
   }
-  async function begin(client = owner, origin?: { sessionKey: string; agentId: string }) {
+  async function openLogin(client = owner, origin?: { sessionKey: string; agentId: string }) {
     const sessionId = await startLogin(client, origin);
     while (true) {
       const next = await rpcReq<WizardNextResult>(client, "wizard.next", { sessionId });
@@ -310,16 +385,21 @@ export function installMcpAuthLoginSuite(options?: { token: string }) {
       expect(result.done, result.error).toBe(false);
       if (result.step?.externalUrl) {
         const authorization = new URL(result.step.externalUrl);
-        expectedChallenge = expectDefined(
-          authorization.searchParams.get("code_challenge"),
-          "PKCE challenge",
-        );
         return {
           sessionId,
+          opened: authorization,
           state: expectDefined(authorization.searchParams.get("state"), "OAuth state"),
         };
       }
     }
+  }
+  async function begin(client = owner, origin?: { sessionKey: string; agentId: string }) {
+    const started = await openLogin(client, origin);
+    expectedChallenge = expectDefined(
+      started.opened.searchParams.get("code_challenge"),
+      "PKCE challenge",
+    );
+    return started;
   }
   const callback = (state: string, query = "code=fixture-code") =>
     fetch(
@@ -362,7 +442,10 @@ export function installMcpAuthLoginSuite(options?: { token: string }) {
       expectedChallenge = value;
     },
     get registeredRedirect() {
-      return registeredRedirect;
+      return registeredRedirects[0];
+    },
+    get registeredRedirects() {
+      return registeredRedirects;
     },
     get tokenError() {
       return tokenError;
@@ -458,6 +541,11 @@ export function installMcpAuthLoginSuite(options?: { token: string }) {
     resolvedTransport,
     connect,
     startLogin,
+    openLogin,
+    useOAuthClient(fixture: OAuthClientFixture) {
+      clientFixture = fixture;
+      registeredRedirects = fixture.existingRegistration ?? [];
+    },
     begin,
     callback,
     terminal,

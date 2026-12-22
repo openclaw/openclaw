@@ -294,24 +294,35 @@ it("revalidates Maintain dependency updates from the pinned diff without workflo
 it.each([
   { before: "1.0.0", after: "2.0.0" },
   { before: "workspace:*", after: "workspace:*" },
+  { before: "1.0.0", after: "2.0.0", added: true },
 ])(
-  "revalidates Maintain dependency reuse ($before to $after) without workflow analysis",
-  async ({ before, after }) => {
+  "revalidates Maintain dependency reuse ($before to $after, added=$added) without workflow analysis",
+  async ({ before, after, added }) => {
     const f = fixture();
     f.dependency.description = "PR #7: Dependency review requirements satisfied.";
     f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
       role_name: "maintain",
     });
-    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [{ filename: "package.json" }];
+    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
+      { filename: "package.json", status: added ? "added" : "modified" },
+    ];
     const content = (value: object) => ({
       type: "file",
       encoding: "base64",
       content: Buffer.from(JSON.stringify(value)).toString("base64"),
     });
     const prefix = "/repos/openclaw/openclaw/contents";
-    f.routes[`${prefix}/package.json?ref=${baseSha}`] = () => content({});
+    f.routes[`${prefix}/package.json?ref=${baseSha}`] = () => {
+      if (added) {
+        throw Object.assign(new Error("No base manifest"), { status: 404 });
+      }
+      return content({});
+    };
     f.routes[`${prefix}/package.json?ref=${head}`] = () =>
-      content({ dependencies: { example: after } });
+      content({
+        ...(added ? { name: "test-runtime", version: "1.0.0", private: true } : {}),
+        dependencies: { example: after },
+      });
     f.routes[`${prefix}/pnpm-lock.yaml?ref=${baseSha}`] = () =>
       content({ importers: { ui: { devDependencies: { example: { specifier: before } } } } });
     f.routes[`${prefix}/ui/package.json?ref=${baseSha}`] = () =>

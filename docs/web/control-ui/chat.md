@@ -142,15 +142,20 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Turn on **Settings → Labs → Audio recordings** (off by default). In Chat or New Session, click the microphone and speak. Select **Send** while recording to send the clip, or click the microphone again to stop and review it first. You can play or remove the clip before sending. **Escape** cancels recording. Recordings in one message share a 16 MiB limit. Recording stops sooner if you reach the attachment limit.
+Look for **Audio input** in the model picker. Support varies by connection. Drop WAV or MP3 files in Chat or New Session, even with Labs off. Unsupported destinations or uploads totaling over 16 MiB use [ordinary file handling](/nodes/audio) for the whole batch.
 
-Use the Gateway’s built-in runtime with a model whose Responses endpoint accepts audio input. Remote workers, CLI backends and plugin runtimes cannot forward recordings. The model receives the WAV file and any text you type, not a transcript. Chat shows the waveform and, when available, a transcript below it. **Settings → Talk → Voice notes** selects the transcriber. **Automatic** uses a ready local Talk transcriber that can also transcribe files. If none is available, you can still send and play the clip. When OpenClaw resends conversation history, it includes the newest recordings that fit in 16 MiB, starting with the current message. It marks older clips that do not fit as omitted rather than sending their captions.
+**Settings → Labs → Audio recordings** affects only the microphone (off by default). When enabled:
 
-To use the microphone for editable text instead, turn **Audio recordings** off.
+- **Record audio** captures a clip. **Send** while recording, stop to review, or press **Escape** to discard. Switching destinations keeps your draft. Plugins can’t redirect recordings. After a restart, resend if Chat can’t verify the original model and account.
+- **Dictation** (or **Dictate**) produces editable text when audio input or uploads are unavailable, including remote workspaces and device folders.
+
+The model gets sound and typed text, not captions. Choose a transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes show a seek bar instead of a waveform.
+
+Recordings share 16 MiB per message. Lower provider and attachment limits apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
 
 ### Voice dictation
 
-With **Audio recordings** off, click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
+Turn **Audio recordings** off to always dictate. Click the microphone to start and again to keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
 
 If the connection drops while dictating in an existing chat, the Gateway can finish transcribing received audio. Reopen the conversation in the same browser and account to recover the text into the composer. The Gateway holds it in memory for up to 30 minutes; it does not survive a Gateway restart. Recovery never sends a message.
 
@@ -211,7 +216,7 @@ Choose **View → Inline command trail (this browser)** in the session menu to s
 
 - When a reply fails, the transcript shows a short notice where the reply would appear; partial replies are kept. Identical consecutive failures share one notice with a count.
 - A recovery card explains what stopped the reply and offers the applicable actions: **Try again** (continues without replaying the prompt), **Choose another model**, **Open Models** (opens Models settings for that provider; it does not sign in or change credentials), or **Check status**. Unrecognized failures show the provider's redacted error while live.
-- When a provider reports a reset time, the card offers **Try at [time]**. Keep the chat open to retry once then; **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching to an eligible model on another provider offers **Continue**.
+- Keep chat open to retry your message once at the provider’s reset time. **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching models cancels the timer; on another provider, choose **Continue**.
 - Error banners offer **Copy error** and, when useful, **Details**.
 - While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. Use **Copy as markdown** on your message to copy the text without resending it.
 - If the conversation changes before your message runs, select **Refresh** to load the new history without losing your draft, then send again.
@@ -281,7 +286,7 @@ If the renderer fails to load or times out, reload the dashboard and check proxy
 
 ### Code, links, and sources
 
-- **Copy code** preserves leading whitespace and the final newline. Long lines in user-message code can toggle between wrapping and horizontal scrolling.
+- **Copy code** preserves the source's indentation and trailing newlines. It omits the extra newline before the closing fence. Long lines in user-message code can toggle between wrapping and horizontal scrolling.
 - Hover an external link to preview its title, description, and image, subject to **Automatically Fetch Link Favicons** (see [the privacy details](/web/control-ui/security-model#content-security-policy)).
 - Completed replies can show a **Sources** strip for links that match `web_search` or `web_fetch` results from the same run. Previews reuse retrieved content.
 - Hover a `SKILL.md` link to preview the installed skill's source.
@@ -414,6 +419,8 @@ The header's **Panels** control opens session tools such as Files, Terminal, Bro
 ### Session details
 
 **Details** groups environment, context, people, pull requests, subagents, automations, outputs, and task progress. On wide panes it docks automatically as a right column; on narrow ones select **Details** for an overlay, or on mobile tap the conversation title. Closing it explicitly keeps it closed for that conversation.
+
+On desktop, **Participants** keeps the people list and profile links together. When at least two signed-in people have sent messages, hover over or select the message bubble to see their recorded counts, highest first. The total includes your messages and excludes agent replies. Older sessions may have incomplete counts. The bubble stays hidden when the participant list is incomplete.
 
 Task progress cards show the current step. The options menu offers **Refresh task progress**, **Hide this card**, and **Don’t show task progress again**; toggle **Show task progress cards** in **Settings → Appearance → Chat**. Hiding a card does not stop work or delete saved progress. See [Task progress cards](/tools/progress-card#where-the-card-appears).
 

@@ -249,6 +249,7 @@ export async function retryChatDelivery(
         await deliverChatQueueItem(host, retry, {
           routingSessionKey: host.sessionKey,
           storageMode: "memory",
+          userInitiated,
           canDispatch,
         });
         return;
@@ -283,6 +284,7 @@ export async function retryChatDelivery(
   const options: QueuedChatSendOptions | undefined = explicitAdmission
     ? {
         routingSessionKey: host.sessionKey,
+        userInitiated,
         canDispatch,
         ...(retriesFailedDelivery && !retry.offlineTarget ? { allowActiveRunSend: true } : {}),
       }

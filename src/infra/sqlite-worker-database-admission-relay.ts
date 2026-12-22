@@ -76,7 +76,12 @@ function isSqliteDatabaseAdmissionLocation(
   value: unknown,
 ): value is SqliteDatabaseAdmissionLocation {
   return (
-    isRecord(value) && typeof value.identity === "string" && typeof value.canonicalPath === "string"
+    isRecord(value) &&
+    typeof value.identity === "string" &&
+    (value.retire === true
+      ? value.requireSoleDescriptor === undefined ||
+        typeof value.requireSoleDescriptor === "boolean"
+      : value.retire === undefined && typeof value.canonicalPath === "string")
   );
 }
 
