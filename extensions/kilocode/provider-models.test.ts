@@ -164,7 +164,7 @@ it("keeps a later valid duplicate when an earlier entry is malformed", async () 
   });
 });
 
-it("preserves audio input modalities advertised by the gateway catalog and honors denials", async () => {
+it("preserves audio input modalities advertised by the gateway catalog and honors denials and non-chat rows", async () => {
   const models = await discoverModels([
     {
       ...chatModel,
@@ -177,7 +177,17 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
       architecture: { input_modalities: ["text", "image", "audio"] },
       capabilities: { audio_input: { supported: false } },
     },
+    {
+      ...chatModel,
+      id: "vendor/transcribe-only",
+      architecture: { input_modalities: ["text", "audio"] },
+      capabilities: { completion_chat: false },
+    },
   ]);
   expect(modelById(models, "vendor/omni-audio")?.input).toEqual(["text", "image", "audio"]);
   expect(modelById(models, "vendor/denied-audio")?.input).toEqual(["text", "image"]);
+  expect(modelById(models, "vendor/transcribe-only")).toMatchObject({
+    input: ["text"],
+    inference: { chat: false },
+  });
 });

@@ -77,6 +77,11 @@ describe("live model catalog primitive fields", () => {
           id: "omni-cap-object",
           capabilities: { audio_input: { supported: true }, image_input: { supported: true } },
         },
+        {
+          id: "mistralai/mistral-5-nano",
+          modalities: { input: ["text"] },
+          capabilities: { audio: true },
+        },
       ],
       fallback,
     );
@@ -86,6 +91,7 @@ describe("live model catalog primitive fields", () => {
     expect(byId.get("voxtral-transcribe-only")?.inference?.chat).toBe(false);
     expect(byId.get("voxtral-transcribe-only")?.input).toEqual(["text"]);
     expect(byId.get("omni-cap-object")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("mistralai/mistral-5-nano")?.input).toEqual(["text", "image"]);
 
     const anthropicModels = buildOpenAICompatibleLiveModels(
       [{ id: "claude-audio", input_modalities: ["text", "image", "audio"] }],

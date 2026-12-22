@@ -3,6 +3,7 @@ import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-ent
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   createOpenAIHostedWebSearchWrapper,
+  inlineOpenAIResponsesAudio,
   mergeTransportHeaders,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -214,7 +215,31 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
     };
   }
   const baseStreamFn = wrapStreamFn?.(streamContext) ?? streamContext.streamFn;
-  return createOpenAIHostedWebSearchWrapper(baseStreamFn, ({ model }) =>
+  const platformAudioStreamFn: typeof baseStreamFn = baseStreamFn
+    ? (model, context, options) => {
+        const endpoint = classifyOpenAIBaseUrl(model.baseUrl);
+        const shouldInlineAudio =
+          (model.api === "openai-responses" ||
+            model.api === "openclaw-openai-responses-transport") &&
+          (endpoint === "unresolved" || endpoint === "platform");
+        return baseStreamFn(
+          model,
+          context,
+          shouldInlineAudio
+            ? {
+                ...options,
+                onPayload: wrapProviderPayloadHook(
+                  options?.onPayload,
+                  inlineOpenAIResponsesAudio,
+                  undefined,
+                  true,
+                ),
+              }
+            : options,
+        );
+      }
+    : undefined;
+  return createOpenAIHostedWebSearchWrapper(platformAudioStreamFn, ({ model }) =>
     addsHostedSearch(ctx, model),
   );
 }

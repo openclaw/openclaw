@@ -2,6 +2,7 @@ import {
   buildLiveModelProviderConfig,
   readLiveModelAudioInputDecision,
   readLiveModelCatalogStringField,
+  readLiveModelChatCapability,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
@@ -74,7 +75,10 @@ function toPricePerMillion(perToken: string | undefined, fallback = 0): number {
   return Number.isFinite(num) && num >= 0 ? num * 1_000_000 : fallback;
 }
 
-function parseModality(entry: GatewayModelEntry): ModelDefinitionConfig["input"] {
+function parseModality(
+  entry: GatewayModelEntry,
+  chat: boolean | undefined,
+): ModelDefinitionConfig["input"] {
   const modalities = entry.architecture?.input_modalities;
   const hasImage =
     Array.isArray(modalities) &&
@@ -83,7 +87,7 @@ function parseModality(entry: GatewayModelEntry): ModelDefinitionConfig["input"]
   if (hasImage) {
     input.push("image");
   }
-  if (readLiveModelAudioInputDecision(entry) === true) {
+  if (chat !== false && readLiveModelAudioInputDecision(entry) === true) {
     input.push("audio");
   }
   return input;
@@ -149,13 +153,15 @@ export async function discoverKilocodeModels(
           ) {
             continue;
           }
+          const chat = readLiveModelChatCapability(entry);
           const fallbackCost =
             entry.id === KILOCODE_DEFAULT_MODEL_ID ? KILOCODE_DEFAULT_COST : undefined;
           models.push({
             id: entry.id,
             name: entry.name || entry.id,
+            ...(chat === false ? { inference: { chat: false } } : {}),
             reasoning: parseReasoning(entry),
-            input: parseModality(entry),
+            input: parseModality(entry, chat),
             ...(Array.isArray(entry.supported_parameters)
               ? { compat: { supportsTools: entry.supported_parameters.includes("tools") } }
               : {}),

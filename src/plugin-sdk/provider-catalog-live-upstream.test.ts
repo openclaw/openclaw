@@ -386,7 +386,6 @@ it("reconciles live audio additions and denials on known snapshot rows without a
   expect(runtimeFromPublicAudio.input).toEqual(["text", "image"]);
   expect(Reflect.get(runtimeFromPublicAudio, endpointInputSymbol)).toBeUndefined();
 
-  // Admitted account denial wins over positive public snapshot metadata.
   const deniedAdmitted = byId.get(seededAudio.id);
   assert(deniedAdmitted);
   expect(
@@ -396,7 +395,6 @@ it("reconciles live audio additions and denials on known snapshot rows without a
     }),
   ).toBeUndefined();
 
-  // Admitted account addition enables audio for a text-only seed runtime model.
   const runtimeFromTextSeed = toProjectedCatalogRuntimeModel(seededText);
   assert(runtimeFromTextSeed);
   const grantedAdmitted = byId.get(seededText.id);

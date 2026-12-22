@@ -894,4 +894,34 @@ it("fits Google SDK encoded audio history below 20 MB and refuses oversized curr
     "Google's request size limit includes encoded audio and chat history.",
   );
   expect(generateContentStream).not.toHaveBeenCalled();
+
+  generateContentStream.mockClear();
+  const hookExpandedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [{ role: "user" as const, content: [clip(5, 8)], timestamp: 5 }],
+      }),
+      onPayload: (payload) => {
+        const next = payload as { contents?: Array<{ role?: string; parts?: unknown[] }> };
+        return {
+          ...next,
+          contents: [
+            ...(next.contents ?? []),
+            {
+              role: "user",
+              parts: [{ inlineData: { mimeType: "audio/wav", data: clip(6, 8).data } }],
+            },
+          ],
+        };
+      },
+    },
+  ).result();
+  expect(hookExpandedResult.stopReason).toBe("error");
+  expect(hookExpandedResult.errorMessage).toContain(
+    "Google's request size limit includes encoded audio and chat history.",
+  );
+  expect(generateContentStream).not.toHaveBeenCalled();
 });

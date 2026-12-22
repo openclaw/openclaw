@@ -476,9 +476,8 @@ export function resolveListedModelDefaults(id: string, record: Record<string, un
     (modalities.length && !modalities.includes("image"))
       ? ["text"]
       : defaults.input;
-  const listedAudio = readLiveModelAudioCapability(capabilities);
-  const hasListedAudio = modalities.length ? modalities.includes("audio") : listedAudio === true;
-  const input = applyAudioInputModality(baseInput, hasListedAudio && listedAudio !== false);
+  const audioDecision = readLiveModelAudioInputDecision(record);
+  const input = applyAudioInputModality(baseInput, audioDecision === true, audioDecision === false);
   const disabled =
     (Array.isArray(record.supported_parameters) &&
       !record.supported_parameters.some(

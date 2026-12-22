@@ -29,20 +29,27 @@ export function createGoogleGenerateContentStreams<
   let toolCallCounter = 0;
   const stream: StreamFunction<T, GoogleProviderOptions> = (model, context, options) => {
     const events = new AssistantMessageEventStream();
+    const input = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
+    const historicalAudio = input.includes("audio") ? new WeakSet<object>() : undefined;
     void runGoogleGenerateContentLifecycle({
       stream: events,
       model,
       tools: context.tools,
       output: createAssistantOutput(model, api),
       options,
+      historicalAudio,
       createClient: () => createClient(model, options),
       buildParams: async () => {
-        const input = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
         const requestModel: ProviderModel<T> = input === model.input ? model : { ...model, input };
         const requestContext = input.includes("audio")
           ? await resolveProviderContext(context, options)
           : context;
-        return buildGoogleGenerateContentParams(requestModel, requestContext, options);
+        return buildGoogleGenerateContentParams(
+          requestModel,
+          requestContext,
+          options,
+          historicalAudio,
+        );
       },
       nextToolCallId: (name) => `${name}_${Date.now()}_${++toolCallCounter}`,
     });

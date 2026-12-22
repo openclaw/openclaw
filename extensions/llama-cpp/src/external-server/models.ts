@@ -1,3 +1,4 @@
+import { readLiveModelAudioInputDecision } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   resolveDefaultModelMaxTokens,
   type ModelDefinitionConfig,
@@ -84,26 +85,6 @@ function resolveMaxTokens(props: LlamaServerPropsWire | undefined, contextWindow
   return Math.min(advertised ?? resolveDefaultModelMaxTokens(contextWindow), contextWindow);
 }
 
-function readLlamaAudioCapability(row: LlamaServerModelWire): boolean | undefined {
-  const capabilities = row.capabilities;
-  if (!capabilities || typeof capabilities !== "object") {
-    return undefined;
-  }
-  const audioInput = capabilities.audio_input;
-  if (audioInput && typeof audioInput === "object" && "supported" in audioInput) {
-    const supported = Reflect.get(audioInput, "supported");
-    if (typeof supported === "boolean") {
-      return supported;
-    }
-  }
-  for (const candidate of [capabilities.audio_input, capabilities.audioInput, capabilities.audio]) {
-    if (typeof candidate === "boolean") {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
 function resolveInput(
   row: LlamaServerModelWire,
   props: LlamaServerPropsWire | undefined,
@@ -114,10 +95,9 @@ function resolveInput(
       .flat(),
   );
   const supportsImage = advertised.has("image") || props?.modalities?.vision === true;
-  const capabilityAudio = readLlamaAudioCapability(row);
+  const audioDecision = readLiveModelAudioInputDecision(row);
   const supportsAudio =
-    capabilityAudio !== false &&
-    (advertised.has("audio") || capabilityAudio === true || props?.modalities?.audio === true);
+    audioDecision === true || (audioDecision === undefined && props?.modalities?.audio === true);
   const input: ModelDefinitionConfig["input"] = ["text"];
   if (supportsImage) {
     input.push("image");

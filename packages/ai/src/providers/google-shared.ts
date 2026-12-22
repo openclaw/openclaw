@@ -70,12 +70,28 @@ export type GoogleGenerateContentClient = {
 type ClampedGoogleThinkingLevel = Exclude<AgentThinkingLevel, "xhigh" | "max">;
 type GoogleThinkingEffort = ClampedGoogleThinkingLevel | "xhigh";
 
+function enforceGoogleSdkAudioBudget(
+  requestParams: GenerateContentParameters,
+  historicalAudio?: WeakSet<object>,
+): void {
+  const { abortSignal: _signal, ...serializableConfig } = requestParams.config ?? {};
+  const wireRequest = {
+    contents: requestParams.contents,
+    ...serializableConfig,
+  };
+  const encodedBytes = Buffer.byteLength(JSON.stringify(wireRequest));
+  if (encodedBytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+    fitGoogleAudioHistory(wireRequest, encodedBytes, historicalAudio);
+  }
+}
+
 export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>(params: {
   stream: AssistantMessageEventStream;
   model: Model<T>;
   output: AssistantMessage;
   tools?: Context["tools"];
   options?: Pick<StreamOptions, "signal" | "onPayload">;
+  historicalAudio?: WeakSet<object>;
   createClient: () => GoogleGenerateContentClient;
   buildParams: () => GenerateContentParameters | Promise<GenerateContentParameters>;
   nextToolCallId: (name: string | undefined) => string;
@@ -91,6 +107,9 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
     );
     if (nextParams !== undefined) {
       requestParams = nextParams as GenerateContentParameters;
+    }
+    if (params.historicalAudio) {
+      enforceGoogleSdkAudioBudget(requestParams, params.historicalAudio);
     }
     const googleStream = await client.models.generateContentStream(requestParams);
     const googleIterator = googleStream[Symbol.asyncIterator]();
@@ -119,8 +138,10 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
   model: ProviderModel<T>,
   context: Context | ProviderContext,
   options: GoogleProviderOptions = {},
+  historicalAudio?: WeakSet<object>,
 ): Omit<GenerateContentParameters, "contents"> & { contents: Content[] } {
-  const historicalAudio = model.input.includes("audio") ? new WeakSet<object>() : undefined;
+  const trackedHistoricalAudio =
+    historicalAudio ?? (model.input.includes("audio") ? new WeakSet<object>() : undefined);
   const contents: Content[] = projectGoogleMessages({
     model,
     messages: transformMessages(context.messages, model, (id) =>
@@ -128,7 +149,7 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     ),
     tools: context.tools,
     replay: "signed-parts",
-    historicalAudio,
+    historicalAudio: trackedHistoricalAudio,
     requiresToolCallSignature: model.provider !== "google-gemini-cli",
   });
 
@@ -167,14 +188,6 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     config.toolConfig = undefined;
   }
 
-  if (historicalAudio) {
-    const wireRequest = { contents, ...config };
-    const encodedBytes = Buffer.byteLength(JSON.stringify(wireRequest));
-    if (encodedBytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
-      fitGoogleAudioHistory(wireRequest, encodedBytes, historicalAudio);
-    }
-  }
-
   if (options.signal) {
     if (options.signal.aborted) {
       throw new Error("Request aborted");
@@ -182,11 +195,15 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     config.abortSignal = options.signal;
   }
 
-  return {
+  const requestParams = {
     model: model.id,
     contents,
     config,
   };
+  if (trackedHistoricalAudio && !historicalAudio) {
+    enforceGoogleSdkAudioBudget(requestParams, trackedHistoricalAudio);
+  }
+  return requestParams;
 }
 
 export function buildGoogleGenerationConfig(

@@ -130,7 +130,7 @@ it("does not replace rejected account discovery with an anonymous catalog", asyn
   expect(authorizations).toEqual(["Bearer failed", "Bearer failed", ""]);
 });
 
-it("preserves advertised audio input modalities and honors explicit audio denials", async () => {
+it("preserves advertised audio input modalities and honors explicit audio denials and non-chat rows", async () => {
   const models = await discoverRows([
     { id: "vendor/omni-audio", input_modalities: ["text", "image", "audio"] },
     { id: "vendor/audio-only-input", input_modalities: ["text", "audio"] },
@@ -139,10 +139,16 @@ it("preserves advertised audio input modalities and honors explicit audio denial
       input_modalities: ["text", "image", "audio"],
       capabilities: { audio_input: { supported: false } },
     },
+    {
+      id: "vendor/transcribe-only",
+      input_modalities: ["text", "audio"],
+      capabilities: { completion_chat: false },
+    },
   ]);
-  expect(models.map(({ id, input }) => [id, input])).toEqual([
-    ["vendor/omni-audio", ["text", "image", "audio"]],
-    ["vendor/audio-only-input", ["text", "audio"]],
-    ["vendor/denied-audio", ["text", "image"]],
+  expect(models.map(({ id, input, inference }) => [id, input, inference])).toEqual([
+    ["vendor/omni-audio", ["text", "image", "audio"], undefined],
+    ["vendor/audio-only-input", ["text", "audio"], undefined],
+    ["vendor/denied-audio", ["text", "image"], undefined],
+    ["vendor/transcribe-only", ["text"], { chat: false }],
   ]);
 });

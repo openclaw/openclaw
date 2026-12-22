@@ -2,6 +2,7 @@ import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-r
 import {
   buildLiveModelProviderConfig,
   readLiveModelAudioInputDecision,
+  readLiveModelChatCapability,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
@@ -82,14 +83,18 @@ export async function discoverChutesModels(
           continue;
         }
         seen.add(id);
+        const chat = readLiveModelChatCapability(entry);
         models.push({
           id,
           name: id,
+          ...(chat === false ? { inference: { chat: false } } : {}),
           reasoning: entry.supported_features?.includes("reasoning") === true,
           input: [
             "text",
             ...(entry.input_modalities?.includes("image") ? (["image"] as const) : []),
-            ...(readLiveModelAudioInputDecision(entry) === true ? (["audio"] as const) : []),
+            ...(chat !== false && readLiveModelAudioInputDecision(entry) === true
+              ? (["audio"] as const)
+              : []),
           ],
           cost: normalizeChutesModelPricing(entry.pricing) ?? {
             input: 0,
