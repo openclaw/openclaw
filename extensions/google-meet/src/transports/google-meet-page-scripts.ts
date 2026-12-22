@@ -45,20 +45,52 @@ export function meetStatusScript(params: {
       .filter(Boolean)
       .join(" ");
   const pageText = text(document.body).toLowerCase();
-  const host = location.hostname.toLowerCase();
+  const pageUrl = location.href || "";
+  const host = (location.hostname || "").toLowerCase();
+  const pathname = typeof location.pathname === "string"
+    ? location.pathname
+    : (pageUrl.match(/^https?:\\/\\/[^/?#]+([^?#]*)/i)?.[1] || "");
+  const isHttpPage = /^https?:\\/\\//i.test(pageUrl);
   const googleLoginRequired = host === "accounts.google.com" || /use your google account|to continue to google meet|choose an account|sign in to (join|continue)/i.test(pageText);
-  if (!readOnly && host === "meet.google.com" && !googleLoginRequired && allowMicrophone && captionSessionId && !window.__openclawMeetPlayback?.early) {
-    const inCall = buttons().some((button) => /leave call/i.test(buttonLabel(button)));
+  const earlyStatus = (manualAction) => JSON.stringify({
+    clickedJoin: false,
+    inCall: false,
+    lobbyWaiting: false,
+    ...(manualAction ? { manualAction } : {}),
+    title: document.title,
+    url: pageUrl,
+    notes: [],
+  });
+  const leftMeetingAction = (target) => manualActionFor(
+    "meet-left-meeting-page",
+    "The Meet tab left the meeting page (" + target + "). Reopen the meeting link in the same Chrome tab to finish joining, or end this session with leave before starting a new join."
+  );
+  if (!isHttpPage) {
+    return earlyStatus();
+  }
+  if (host !== "meet.google.com") {
+    return earlyStatus(
+      googleLoginRequired
+        ? manualActionFor("google-login-required", "Sign in to Google in the OpenClaw browser profile, then retry the Meet join.")
+        : leftMeetingAction(host || pageUrl)
+    );
+  }
+  const onMeetingUrl = /^\\/(?:meet\\/)?[a-z]{3}-[a-z]{4}-[a-z]{3}\\/?$/i.test(pathname);
+  const earlyInCall = buttons().some((button) => /leave call/i.test(buttonLabel(button)));
+  if (!earlyInCall && !googleLoginRequired && !onMeetingUrl) {
+    return earlyStatus(leftMeetingAction(pageUrl));
+  }
+  if (!readOnly && !googleLoginRequired && allowMicrophone && captionSessionId && !window.__openclawMeetPlayback?.early) {
     // Custom input bridges can adopt active calls without browser capture.
     // Managed capture checks early observation itself before it collects audio.
-    if (!inCall) {
+    if (!earlyInCall) {
       const reloadKey = "__openclawMeetPlaybackReload";
       if (${JSON.stringify(params.autoJoin)} && sessionStorage.getItem(reloadKey) !== captionSessionId) {
         sessionStorage.setItem(reloadKey, captionSessionId);
         setTimeout(() => location.reload(), 0);
-        return JSON.stringify({ inCall: false, micMuted: true, url: location.href, notes: ["Reloading pre-join Meet once to observe native WebAudio playback."] });
+        return JSON.stringify({ inCall: false, micMuted: true, url: pageUrl, notes: ["Reloading pre-join Meet once to observe native WebAudio playback."] });
       }
-      return JSON.stringify({ inCall, manualAction: manualActionFor("meet-playback-observer-required", "Rejoin this Meet after native WebAudio observation is available."), url: location.href, notes: [] });
+      return JSON.stringify({ inCall: earlyInCall, manualAction: manualActionFor("meet-playback-observer-required", "Rejoin this Meet after native WebAudio observation is available."), url: pageUrl, notes: [] });
     }
   }
   if (!readOnly && window.__openclawMeetPlayback?.early) sessionStorage.removeItem("__openclawMeetPlaybackReload");
@@ -106,7 +138,6 @@ export function meetStatusScript(params: {
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
   const permissionText = [pageText, ...buttonLabels].join("\\n");
-  const pageUrl = location.href;
   const permissionNeeded = /permission needed|microphone problem|speaker problem|allow.*(microphone|camera)|blocked.*(microphone|camera)|permission.*(microphone|camera|speaker)/i.test(permissionText);
   let mic = findCallControlButton(/^\\s*turn (?:off|on) microphone\\b/i);
   if (!mic) {

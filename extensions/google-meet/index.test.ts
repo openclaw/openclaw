@@ -1710,6 +1710,134 @@ describe("google-meet plugin", () => {
     ).toBe(false);
   });
 
+  it("reports and clears meet-left-meeting-page through Gateway status when a Chrome tab redirects and returns", async () => {
+    const redirectUrl = "https://workspace.google.com/intl/en/products/meet/";
+    let currentTab = {
+      targetId: "tab-1",
+      title: "Google Meet: Online Web and Video Conferencing Calls | Google Workspace",
+      url: redirectUrl,
+    };
+    let currentInCall = false;
+    const { methods } = setup(
+      {
+        defaultMode: "transcribe",
+        defaultTransport: "chrome",
+        chrome: { reuseExistingTab: false, waitForInCallMs: 5_000 },
+      },
+      {
+        gatewayAvailable: true,
+        gatewayRequestHandler: async (_method, params) => {
+          const request = requireRecord(params, "browser request");
+          if (request.path === "/tabs") {
+            return { tabs: [currentTab] };
+          }
+          if (request.path === "/tabs/open") {
+            return currentTab;
+          }
+          if (request.path === "/tabs/focus") {
+            return { ok: true };
+          }
+          if (request.path === "/act") {
+            const body = requireRecord(request.body, "act body");
+            const fn = body.fn as string;
+            const buttons = currentInCall ? [meetButton("Leave call")] : [];
+            const context = createContext({
+              JSON,
+              crypto: { randomUUID: () => "epoch-1" },
+              document: {
+                body: { innerText: currentTab.title, textContent: currentTab.title },
+                title: currentTab.title,
+                querySelector: () => null,
+                querySelectorAll: (selector: string) => (selector === "button" ? buttons : []),
+              },
+              location: new URL(currentTab.url),
+              MutationObserver: class {
+                observe = vi.fn();
+              },
+              window: {},
+            });
+            return {
+              result: await (
+                new Script(`(${fn})`).runInContext(context) as () => Promise<string>
+              )(),
+            };
+          }
+          throw new Error(`unexpected browser request ${String(request.path)}`);
+        },
+      },
+    );
+
+    const join = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.join", {
+      url: MEET_URL,
+      mode: "transcribe",
+      transport: "chrome",
+    })) as {
+      session: {
+        id: string;
+        state: string;
+        chrome?: {
+          health?: {
+            inCall?: boolean;
+            lobbyWaiting?: boolean;
+            browserUrl?: string;
+            manualAction?: { reason: string; message: string };
+          };
+        };
+      };
+    };
+
+    expect(join.session.state).toBe("active");
+    expect(join.session.chrome?.health).toMatchObject({
+      inCall: false,
+      lobbyWaiting: false,
+      browserUrl: redirectUrl,
+      manualAction: { reason: "meet-left-meeting-page" },
+    });
+
+    const redirectedStatus = (await invokeGoogleMeetGatewayMethodForTest(
+      methods,
+      "googlemeet.status",
+      { sessionId: join.session.id },
+    )) as {
+      session?: {
+        state?: string;
+        chrome?: {
+          health?: {
+            inCall?: boolean;
+            manualAction?: { reason: string; message: string };
+          };
+        };
+      };
+    };
+
+    expect(redirectedStatus.session?.state).toBe("active");
+    expect(redirectedStatus.session?.chrome?.health).toMatchObject({
+      inCall: false,
+      manualAction: { reason: "meet-left-meeting-page" },
+    });
+
+    currentTab = { targetId: "tab-1", title: "Meet", url: MEET_URL_EN };
+    currentInCall = true;
+
+    const recoveredStatus = (await invokeGoogleMeetGatewayMethodForTest(
+      methods,
+      "googlemeet.status",
+      { sessionId: join.session.id },
+    )) as {
+      session?: {
+        chrome?: {
+          health?: {
+            inCall?: boolean;
+            manualAction?: { reason: string; message: string };
+          };
+        };
+      };
+    };
+
+    expect(recoveredStatus.session?.chrome?.health?.inCall).toBe(true);
+    expect(recoveredStatus.session?.chrome?.health?.manualAction).toBeUndefined();
+  });
+
   it("reports in-call Meet audio permission problems from button labels", async () => {
     const context = createCaptionPageContext(() => [
       meetButton("Leave call"),

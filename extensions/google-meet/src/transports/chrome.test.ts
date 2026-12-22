@@ -124,6 +124,216 @@ it("falls back from a tracked target that identifies another meeting", async () 
   expect(recovered).toMatchObject({ found: true, targetId: "matching-meet-tab" });
 });
 
+it.each([
+  {
+    url: "https://workspace.google.com/products/meet/",
+    text: "Google Meet",
+    expectedReason: "meet-left-meeting-page",
+    expectedInCall: false,
+  },
+  {
+    url: "https://workspace.google.com/products/meet?hl=en",
+    text: "Google Meet",
+    expectedReason: "meet-left-meeting-page",
+    expectedInCall: false,
+  },
+  {
+    url: "https://workspace.google.com/intl/en/products/meet/",
+    text: "Google Meet",
+    expectedReason: "meet-left-meeting-page",
+    expectedInCall: false,
+  },
+  {
+    url: "https://meet.google.com/landing",
+    text: "Video calls and meetings for everyone",
+    expectedReason: "meet-left-meeting-page",
+    expectedInCall: false,
+  },
+  {
+    url: "https://meet.google.com/",
+    text: "Google Meet",
+    expectedReason: "meet-left-meeting-page",
+    expectedInCall: false,
+  },
+  {
+    url: "https://consent.google.com/m?continue=https://meet.google.com/abc-defg-hij",
+    text: "Before you continue to Google",
+    expectedReason: "meet-left-meeting-page",
+    expectedInCall: false,
+  },
+  {
+    url: "https://accounts.google.com/signin",
+    text: "Sign in",
+    expectedReason: "google-login-required",
+    expectedInCall: false,
+  },
+  {
+    url: "https://meet.google.com/",
+    text: "Sign in to join",
+    expectedReason: "google-login-required",
+    expectedInCall: false,
+  },
+  {
+    url: MEET_URL_EN,
+    text: "Ready to join?",
+    expectedReason: undefined,
+    expectedInCall: false,
+  },
+  {
+    url: "https://meet.google.com/meet/abc-defg-hij?hl=en",
+    text: "Ready to join?",
+    expectedReason: undefined,
+    expectedInCall: false,
+  },
+  {
+    url: "about:blank",
+    text: "",
+    expectedReason: undefined,
+    expectedInCall: false,
+  },
+  {
+    url: "https://meet.google.com/landing",
+    text: "Meeting in progress",
+    buttons: [{ label: "Leave call" }],
+    expectedReason: undefined,
+    expectedInCall: true,
+  },
+])(
+  "classifies tracked Meet tab at $url ($text)",
+  async ({ url, text, buttons = [], expectedReason, expectedInCall }) => {
+    const targetId = "tracked-meet-tab";
+    const parsedUrl = url.startsWith("http")
+      ? new URL(url)
+      : { href: url, hostname: "", pathname: "" };
+    const domButtons = buttons.map((button) => ({
+      disabled: false,
+      getAttribute: (name: string) => (name === "aria-label" ? button.label : null),
+      innerText: button.label,
+      textContent: button.label,
+    }));
+    const gatewayRequest: TestGatewayRequest = async (_method, params) => {
+      if (params.path === "/tabs") {
+        return { tabs: [meetTab(targetId, url)] };
+      }
+      if (params.path === "/tabs/focus") {
+        return { ok: true };
+      }
+      if (params.path === "/act") {
+        const body = params.body as { fn: string };
+        return {
+          result: await runInNewContext(`(${body.fn})()`, {
+            crypto: { randomUUID: () => "epoch-1" },
+            location: parsedUrl,
+            MutationObserver: class {
+              observe = vi.fn();
+            },
+            document: {
+              body: { textContent: text },
+              title: "Google Meet",
+              querySelector: () => null,
+              querySelectorAll: (selector: string) => (selector === "button" ? domButtons : []),
+            },
+            window: {},
+          }),
+        };
+      }
+      return unexpected();
+    };
+
+    const recovered = await recover(gatewayRequest, {
+      trackedMeetingUrl: MEET_URL,
+      trackedTargetId: targetId,
+      url: MEET_URL_EN,
+    });
+
+    expect(recovered).toMatchObject({
+      found: true,
+      targetId,
+      browser: { browserUrl: url, inCall: expectedInCall },
+    });
+    expect(recovered.browser?.manualAction?.reason).toBe(expectedReason);
+    if (expectedReason === "meet-left-meeting-page") {
+      expect(recovered.browser?.lobbyWaiting).toBe(false);
+      expect(recovered.browser?.manualAction?.message).toMatch(
+        /Reopen the meeting link in the same Chrome tab to finish joining, or end this session with leave before starting a new join/,
+      );
+    }
+  },
+);
+
+it("short-circuits join without mutating DOM when redirected to the Workspace Meet product page", async () => {
+  const redirectUrl = "https://workspace.google.com/products/meet/";
+  const click = vi.fn();
+  const focus = vi.fn();
+  const notNowButton = {
+    disabled: false,
+    getAttribute: () => null,
+    innerText: "Not now",
+    textContent: "Not now",
+    click,
+  };
+  const nameInput = {
+    value: "",
+    placeholder: "Your name",
+    getAttribute: () => null,
+    focus,
+    dispatchEvent: vi.fn(),
+  };
+  let actCalls = 0;
+  const gatewayRequest: TestGatewayRequest = async (_method, params) => {
+    if (params.path === "/tabs/open") {
+      return meetTab("meet-tab", redirectUrl);
+    }
+    if (params.path === "/act") {
+      actCalls += 1;
+      const body = params.body as { fn: string };
+      return {
+        result: await runInNewContext(`(${body.fn})()`, {
+          location: new URL(redirectUrl),
+          document: {
+            body: { textContent: "Google Meet: Online Web and Video Conferencing Calls" },
+            title: "Google Meet: Online Web and Video Conferencing Calls | Google Workspace",
+            querySelector: () => null,
+            querySelectorAll: (selector: string) =>
+              selector === "button" ? [notNowButton] : selector === "input" ? [nameInput] : [],
+          },
+          window: {},
+        }),
+      };
+    }
+    return unexpected();
+  };
+  const baseConfig = resolveGoogleMeetConfig({});
+  const result = await launchChromeMeet({
+    runtime: browserRuntime(gatewayRequest),
+    config: {
+      ...baseConfig,
+      chrome: {
+        ...baseConfig.chrome,
+        autoJoin: true,
+        reuseExistingTab: false,
+        waitForInCallMs: 5_000,
+      },
+    },
+    fullConfig: {},
+    meetingSessionId: "session-redirect",
+    mode: "transcribe",
+    url: MEET_URL,
+    logger,
+  });
+
+  expect(actCalls).toBe(1);
+  expect(click).not.toHaveBeenCalled();
+  expect(focus).not.toHaveBeenCalled();
+  expect(nameInput.value).toBe("");
+  expect(result.browser).toMatchObject({
+    inCall: false,
+    lobbyWaiting: false,
+    browserUrl: redirectUrl,
+    manualAction: { reason: "meet-left-meeting-page" },
+  });
+});
+
 it("wraps malformed browser status JSON through tab recovery", async () => {
   const gatewayRequest = recoveryGateway([meetTab("meet-tab")], "{not json");
   await expect(recover(gatewayRequest)).rejects.toThrow(
