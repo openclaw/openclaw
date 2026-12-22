@@ -1080,10 +1080,10 @@ jobs:
 
       - &qualification_evidence_verifier_checkout
         name: Checkout admitted qualification verifier
-        if: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null }}
+        if: &qualification_verifier_required ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &qualification_evidence_verifier_inputs
-          ref: ${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}
+          ref: &qualification_verifier_sha ${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}
           path: qualification-verifier
           fetch-depth: 1
           persist-credentials: false
@@ -1318,7 +1318,17 @@ jobs:
             .github/workflows
           persist-credentials: false
 
-      - *qualification_evidence_verifier_checkout
+      - &child_verifier_checkout
+        name: Checkout admitted qualification verifier
+        if: *qualification_verifier_required
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: *qualification_verifier_sha
+          path: qualification-verifier
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
 
       - &child_reuse_runtime
         name: Setup child waiver and reuse runtime
@@ -1782,7 +1792,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch plugin prerelease independent phase
@@ -1816,7 +1826,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch plugin prerelease candidate phase
@@ -1850,7 +1860,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch release checks independent phase
@@ -1902,7 +1912,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch release checks candidate phase
@@ -1947,7 +1957,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch npm Telegram E2E
@@ -1976,7 +1986,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
       - name: Dispatch stable client compatibility
         id: dispatch
@@ -2001,7 +2011,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch OpenClaw Performance
@@ -2195,7 +2205,7 @@ jobs:
         run: |
           printf '%s\n' "descriptor_json=$DESCRIPTOR_JSON" "run_id=$(jq -er .runId <<< "$DESCRIPTOR_JSON")" "run_attempt=$(jq -er .runAttempt <<< "$DESCRIPTOR_JSON")" >> "$GITHUB_OUTPUT"
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
       - name: Dispatch exact plugin npm artifact preflight
         id: dispatch
