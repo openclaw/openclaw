@@ -204,10 +204,13 @@ be disabled with [`wizard.appRecommendations`](/gateway/config-runtime#wizard).
 When the platform has a supported browser opener, it then opens the authenticated
 Control UI dashboard and waits up to 60 seconds for the browser client to
 connect. The short-lived handoff gives that exact signed browser a durable
-administrator credential. This includes display-less WSL when `wslview` is installed.
-On headless Linux, WSL without an opener, or over SSH without a display, it prints a prominent
+administrator credential. On WSL, it uses `wslview`, then `xdg-open` when a display is
+available, then the default Windows browser through WSL interop.
+On headless Linux, or over SSH without a display, it prints a prominent
 copy-pasteable dashboard URL, including an SSH port-forward command for a
-loopback Gateway, and waits up to five minutes. A successful connection
+loopback Gateway, and waits up to five minutes. Local WSL without a working opener
+gets the same URL and wait without the SSH command, because the Windows browser
+reaches the Gateway directly. A successful connection
 continues in the browser; an unreachable Gateway or a timeout falls back to the
 terminal. Pass `--tui` to go straight there. On a fresh single-agent setup with a
 running Gateway, whichever client opens shows **🦞 Welcome to OpenClaw**, an empty

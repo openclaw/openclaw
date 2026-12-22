@@ -222,6 +222,20 @@ describe("browser support and launch", () => {
       );
     });
 
+    it("keeps an installed Linux opener ahead of WSL interop", async () => {
+      detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
+      await expect(openUrl(url)).resolves.toBe(true);
+      openedWith("xdg-open", url);
+      expect(detect).not.toHaveBeenCalledWith(rundll32);
+    });
+
+    it("uses WSL interop when xdg-open has no display", async () => {
+      vi.stubEnv("DISPLAY", "");
+      detect.mockImplementation(async (binary) => binary === "xdg-open" || binary === rundll32);
+      await expect(openUrl(url)).resolves.toBe(true);
+      openedWith(rundll32, "url.dll,FileProtocolHandler", url);
+    });
+
     it("does not launch when wslpath cannot map the handoff file", async () => {
       await expect(openLocalFile("/tmp/other/handoff.html")).resolves.toBe(false);
       expect(launch).not.toHaveBeenCalled();

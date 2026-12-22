@@ -47,27 +47,19 @@ async function resolveBrowserOpenCommand(): Promise<BrowserOpenCommand | null> {
     return null;
   }
 
-  if (platform === "linux") {
-    const wsl = await isWSL();
-    if (!hasDisplay && !wsl) {
-      return null;
-    }
-    if (wsl) {
-      const hasWslview = await detectBinary("wslview");
-      if (hasWslview) {
-        return { argv: ["wslview"] };
-      }
-      const windowsOpener = await resolveWslWindowsOpener();
-      if (windowsOpener) {
-        return windowsOpener;
-      }
-      if (!hasDisplay) {
-        return null;
-      }
-    }
+  if (platform === "darwin") {
+    return (await detectBinary("open")) ? { argv: ["open"] } : null;
   }
-  const command = platform === "darwin" ? "open" : "xdg-open";
-  return (await detectBinary(command)) ? { argv: [command] } : null;
+
+  const wsl = await isWSL();
+  if (wsl && (await detectBinary("wslview"))) {
+    return { argv: ["wslview"] };
+  }
+  if (hasDisplay && (await detectBinary("xdg-open"))) {
+    return { argv: ["xdg-open"] };
+  }
+  // Last, because the mounted executable is present even when WSL interop is disabled.
+  return wsl ? await resolveWslWindowsOpener() : null;
 }
 
 export async function detectBrowserOpenSupport(): Promise<{ ok: boolean }> {
