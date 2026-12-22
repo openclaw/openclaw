@@ -244,6 +244,7 @@ it.runIf(process.platform === "linux")(
     const cfg = { agents: { list: agents.map((id) => ({ id })) } };
 
     using filePublications = vi.spyOn(durability, "publishFileExclusive");
+    using archiveProbes = vi.spyOn(fs, "existsSync");
     const imported = await withDoctorSqliteMaintenanceLock({
       env: store.env,
       operation: "session SQLite import",
@@ -253,6 +254,9 @@ it.runIf(process.platform === "linux")(
           authority,
         ),
     });
+    const namedArchiveProbes = archiveProbes.mock.calls.flatMap(([file]) =>
+      typeof file === "string" && /\.imported-\d/.test(file) ? [path.dirname(file)] : [],
+    );
     const legacyPublications = filePublications.mock.calls.filter(([{ sourcePath }]) =>
       originals.some(({ dir }) => dir === path.dirname(sourcePath)),
     );
@@ -273,8 +277,12 @@ it.runIf(process.platform === "linux")(
       const eligible = agentId === "main" || agentId === "alpha";
       const bulk = directoryMovesSupported && eligible;
       expect(fs.existsSync(dir)).toBe(!bulk);
+      const destinationProbes = namedArchiveProbes.filter((directory) => directory === archive);
       if (bulk) {
+        expect(destinationProbes).toHaveLength(0);
         expect(fs.statSync(archive).ino).toBe(inode);
+      } else {
+        expect(destinationProbes.length).toBeGreaterThan(0);
       }
       expect(target.completedMoves).toEqual(target.plannedMoves);
       expect(target.completedMoves).toHaveLength(entries.size);

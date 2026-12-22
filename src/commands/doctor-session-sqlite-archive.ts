@@ -44,7 +44,7 @@ export function planImportedTranscriptArtifactsToArchive(
   transcriptPath: string,
   reservedArchivePaths: Set<string>,
   capturedSources?: ReadonlySet<string>,
-  deferArchiveDirectory?: boolean,
+  directoryPlan?: boolean,
 ): SessionSqliteMigrationMove[] {
   const moves: SessionSqliteMigrationMove[] = [];
   const addMove = (sourcePathRaw: string, kind: SessionSqliteMigrationMoveKind) => {
@@ -53,14 +53,16 @@ export function planImportedTranscriptArtifactsToArchive(
     }
     const move = planSessionJsonlArchiveMove({
       archiveKey: sessionKey,
-      deferArchiveDirectory,
+      directoryPlan,
       kind,
       reservedArchivePaths,
       sessionKey,
       sourcePathRaw,
       target,
     });
-    reservedArchivePaths.add(move.archivePath);
+    if (!directoryPlan) {
+      reservedArchivePaths.add(move.archivePath);
+    }
     moves.push(move);
   };
   addMove(transcriptPath, "transcript");
@@ -75,7 +77,7 @@ export function planImportedTranscriptArtifactsToArchive(
 
 export function planSessionJsonlArchiveMove(params: {
   archiveKey: string;
-  deferArchiveDirectory?: boolean;
+  directoryPlan?: boolean;
   kind: SessionSqliteMigrationMoveKind;
   reservedArchivePaths?: ReadonlySet<string>;
   sessionKey?: string;
@@ -96,13 +98,33 @@ export function planSessionJsonlArchiveMove(params: {
   }
   const archiveDir = path.join(path.dirname(sessionsDir), "session-sqlite-import-archive");
   assertSafeSessionSqliteMigrationDirectory(archiveDir);
-  if (!params.deferArchiveDirectory) {
+  if (!params.directoryPlan) {
     fs.mkdirSync(archiveDir, { recursive: true });
     assertSafeSessionSqliteMigrationDirectory(archiveDir);
   }
+  return {
+    archivePath: params.directoryPlan
+      ? path.join(archiveDir, path.basename(sourcePath))
+      : resolveSessionJsonlArchivePath({ ...params, sourcePath }),
+    kind: params.kind,
+    ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+    sourcePath,
+  };
+}
+
+export function resolveSessionJsonlArchivePath(params: {
+  archiveKey: string;
+  reservedArchivePaths?: ReadonlySet<string>;
+  sourcePath: string;
+}): string {
+  const { sourcePath } = params;
+  const archiveDir = path.join(
+    path.dirname(path.dirname(sourcePath)),
+    "session-sqlite-import-archive",
+  );
   const slug = (value: string, limit: number, fallback: string) =>
     value.replace(/[^A-Za-z0-9_.-]+/g, "_").slice(0, limit) || fallback;
-  const baseName = slug(path.basename(params.sourcePathRaw), 160, "artifact");
+  const baseName = slug(path.basename(sourcePath), 160, "artifact");
   const keySlug = slug(params.archiveKey, 120, "session");
   const prefix = `${keySlug}.${baseName}`;
   const hash = createHash("sha256")
@@ -120,12 +142,7 @@ export function planSessionJsonlArchiveMove(params: {
     if (fs.existsSync(archivePath) || params.reservedArchivePaths?.has(archivePath)) {
       continue;
     }
-    return {
-      archivePath,
-      kind: params.kind,
-      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-      sourcePath,
-    };
+    return archivePath;
   }
   throw new Error(`Could not archive ${baseName} for ${params.archiveKey}`);
 }
