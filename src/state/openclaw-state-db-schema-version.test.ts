@@ -6,19 +6,23 @@ import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execut
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { sqliteDatabaseAdmissionState } from "../infra/sqlite-database-admission-context.js";
 import { runSqliteSchemaReadSnapshotSync } from "../infra/sqlite-pinned-read-snapshot.js";
 import { admitSqliteSchema, runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { listUpdateRuns } from "../infra/update-run-reader.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import * as stateAdmission from "./openclaw-state-db-admission.js";
 import {
   getStateSchemaVersionAdmission,
   publishStateSchemaVersionAdmission,
 } from "./openclaw-state-db-admission.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import { assertExistingOpenClawStateRuntimeSchema } from "./openclaw-state-db-existing-schema.js";
 import { markCurrentStateSchemaVersion } from "./openclaw-state-db-maintenance.js";
 import { withExistingOpenClawStateSchema } from "./openclaw-state-db-schema-policy.js";
@@ -332,6 +336,46 @@ it("publishes migration-owned content markers through rollback and authorizer ch
   );
   database.setAuthorizer(null);
   expect(readVersion()).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+});
+
+describe("repeated schema admission", () => {
+  it("keeps admission facts bounded while Doctor rereads a held state database", () => {
+    const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("state-doctor-reads-") } };
+    const db = requireNativeSqliteDatabase(openOpenClawStateDatabase(options).db);
+    const nativeOptions = { ...options, allowNativeRead: true as const };
+    const readFacts = () => sqliteDatabaseAdmissionState.connections.get(db)!.facts;
+    const inspect = (count: number) => {
+      for (let index = 0; index < count; index += 1) {
+        expect(listUpdateRuns({}, nativeOptions, openDoctorStateSchemaReadAdmission)).toEqual([]);
+      }
+    };
+    inspect(2);
+    const settled = readFacts().size;
+    inspect(200);
+    expect(readFacts().size).toBe(settled);
+  });
+
+  it("reads the version of an old snapshot after newer admissions replace it", () => {
+    const pathname = path.join(tempDirs.make("state-old-snapshot-"), "state.sqlite");
+    const writer = openDatabase({ pathname, marker: 11 });
+    writer.exec("PRAGMA journal_mode=WAL");
+    const reader = openNodeSqliteDatabase(pathname);
+    databases.push(reader);
+    admitSqliteSchema(reader);
+    runSqliteSchemaReadSnapshotSync(reader, () => {
+      reader.prepare("SELECT value_json FROM config_machine_state").all();
+      const update = writer.prepare("UPDATE config_machine_state SET value_json = ?");
+      for (let marker = 12; marker < 212; marker += 1) {
+        writer.exec(`CREATE TABLE generation_${marker} (value INTEGER)`);
+        update.run(String(marker));
+        admitSqliteSchema(writer);
+        publishStateSchemaVersionAdmission(writer, { userVersion: 7, contentVersion: marker });
+      }
+      expect(readStateSchemaContentVersion(reader)).toBe(11);
+    });
+    expect(readStateSchemaContentVersion(writer)).toBe(211);
+    expect(readStateSchemaContentVersion(reader)).toBe(211);
+  });
 });
 
 async function createDeferredState() {
