@@ -3,7 +3,6 @@ import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { dispatchCronDelivery } from "./delivery-dispatch.js";
 import { makeBaseParams, makeResolvedDelivery } from "./delivery-dispatch.test-fixtures.js";
 
-/** Reuses the delivery suite's isolated transport and transcript assertions. */
 export function registerPersistentSessionDeliveryTests({
   commitBackgroundResultToSessionMock,
   deliverOutboundPayloads,
@@ -39,6 +38,7 @@ export function registerPersistentSessionDeliveryTests({
         expect.objectContaining({
           sessionKey: params.agentSessionKey,
           text: "The release approval is ready.",
+          displayOnly: true,
         }),
       );
       expect(deliverOutboundPayloads).toHaveBeenCalledTimes(deliveryRequested ? 1 : 0);
@@ -73,7 +73,6 @@ export function registerPersistentSessionDeliveryTests({
       name: "different destination thread",
       executionKey: "agent:main:telegram:group:-100123:topic:42",
       destinationThread: "43",
-      // Outbound records another conversation; the run itself commits nothing there.
       commits: 0,
     },
   ])(
@@ -123,6 +122,7 @@ export function registerPersistentSessionDeliveryTests({
           expect.objectContaining({
             sessionKey: destinationKey,
             text: "Persistent session report",
+            displayOnly: true,
           }),
         );
       }

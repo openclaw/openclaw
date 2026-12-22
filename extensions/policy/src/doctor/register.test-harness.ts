@@ -1,4 +1,3 @@
-// Policy tests cover register plugin behavior.
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/health";
 import { clearHealthChecksForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { expect } from "vitest";
 import {
   collectPolicyEvidence,
   createPolicyAttestation,
@@ -429,3 +429,26 @@ export const teardownPolicyDoctorTest = async () => {
   await fs.rm(workspaceDir, { recursive: true, force: true });
   clearHealthChecksForTest();
 };
+
+export function expectFindingsToEqual(
+  actual: readonly HealthFinding[],
+  ...findings: Partial<HealthFinding>[]
+) {
+  expect(actual).toEqual(findings.map((finding) => expect.objectContaining(finding)));
+}
+
+export function expectNoMatchingFinding(
+  actual: readonly HealthFinding[],
+  finding: Partial<HealthFinding>,
+) {
+  expect(actual).not.toEqual(expect.arrayContaining([expect.objectContaining(finding)]));
+}
+
+export function expectFindingsToInclude(
+  actual: readonly HealthFinding[],
+  ...findings: Partial<HealthFinding>[]
+) {
+  expect(actual).toEqual(
+    expect.arrayContaining(findings.map((finding) => expect.objectContaining(finding))),
+  );
+}

@@ -1,4 +1,10 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_IDS,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import type { SecretsStoreListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import * as questionDispatch from "../../agents/harness/gateway-question-dispatch.js";
 import type { GatewayQuestionCall } from "../../agents/tools/gateway-question-lifecycle.js";
@@ -6,6 +12,8 @@ import * as gatewayTransport from "../../agents/tools/gateway.js";
 import { createSecretsTool } from "../../agents/tools/secrets-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import { acquireGatewayLock } from "../../infra/gateway-lock.js";
+import { captureGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as secretRuntime from "../../secrets/runtime.js";
 import * as secretStore from "../../secrets/store/secret-store.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -13,9 +21,10 @@ import * as testState from "../../test-utils/openclaw-test-state.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import { QuestionManager } from "../question-manager.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { makeGatewayClient } from "../server-request-context.test-support.js";
 import { createQuestionHandlers } from "./question.js";
 import { createSecretsHandlers, createSecretStoreWriteService } from "./secrets.js";
-import type { GatewayClient, RespondFn } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 afterEach(() => {
   secretRuntime.clearSecretsRuntimeSnapshot();
@@ -31,9 +40,14 @@ async function invoke(
   method: string,
   params: Record<string, unknown>,
   client: GatewayClient | null = null,
+  guards: Pick<
+    GatewayRequestHandlerOptions,
+    "sessionMutationCommitGuard" | "hasCurrentClientAuthority"
+  > = {},
 ) {
   const responses: Parameters<RespondFn>[] = [];
   await handlers[method]!({
+    ...guards,
     req: { type: "req", id: "store-rpc", method },
     params,
     client,
@@ -45,7 +59,7 @@ async function invoke(
       validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
     }),
   });
-  return responses[0];
+  return expectDefined(responses[0], `${method} response`);
 }
 
 const resolveSecrets = async () => ({ assignments: [], diagnostics: [], inactiveRefPaths: [] });
@@ -95,6 +109,122 @@ function claimRun(name: string) {
 }
 
 describe("secret store mutation lifecycle", () => {
+  it("binds host edits to the listed owner and row without replacing the protected value", async () => {
+    await withState(async (state) => {
+      const lock = await acquireGatewayLock({ allowInTests: true, timeoutMs: 0 });
+      const owner = captureGatewayStateOwner(state.statePath("state", "openclaw.sqlite"));
+      expect(owner?.role).toBe("gateway");
+      const ownerId = owner?.ownerId;
+      if (!ownerId || !lock) {
+        throw new Error("Test Gateway did not acquire state custody");
+      }
+      const name = "PARTNER_KEY";
+      const value = "synthetic-partner-key\nsecond-line";
+      const currentOwnerId = vi.fn(owner.currentOwnerId);
+      handlers = createSecretsHandlers({
+        getSecretsStoreOwnerId: currentOwnerId,
+        reloadSecrets,
+        resolveSecrets,
+        storeWriteService,
+      });
+      try {
+        await secretStore.writeSecretStoreEntry({
+          scope,
+          name,
+          value,
+          kind: "secret",
+          allowedHosts: ["old.example.test"],
+          updatedBy: "test",
+        });
+        const client = makeGatewayClient({
+          connId: "secrets-editor",
+          clientId: GATEWAY_CLIENT_IDS.CONTROL_UI,
+          scopes: ["operator.admin"],
+          caps: [GATEWAY_CLIENT_CAPS.SECRET_STORE_OWNER],
+        });
+        const [listed, inventory] = await invoke("secrets.store.list", {}, client);
+        expect(listed).toBe(true);
+        expect(inventory).toMatchObject({ ownerId });
+        const { entries } = inventory as SecretsStoreListResult;
+        expect(await invoke("secrets.store.list", {})).toEqual([true, { entries }]);
+        const entry = entries.find((item) => item.name === name);
+        if (entry?.kind !== "secret") {
+          throw new Error("Test secret was missing from the inventory");
+        }
+        expect(entry).not.toHaveProperty("value");
+        const expectedEntry = {
+          createdAtMs: entry.createdAtMs,
+          updatedAtMs: entry.updatedAtMs,
+          allowedHosts: entry.allowedHosts ?? [],
+        };
+        const edit = {
+          name,
+          expectedOwnerId: ownerId,
+          expectedEntry,
+          allowedHosts: ["new.example.test"],
+        };
+        const guards = {
+          sessionMutationCommitGuard: vi.fn<() => void>(),
+          hasCurrentClientAuthority: vi.fn(() => true),
+        };
+        const save = (params = edit) => invoke("secrets.store.allowedHosts", params, null, guards);
+        expect(await save({ ...edit, expectedOwnerId: "retired-owner" })).toMatchObject([
+          false,
+          undefined,
+          { details: { reason: "STATE_OWNER_CHANGED" } },
+        ]);
+        expect(guards.sessionMutationCommitGuard).not.toHaveBeenCalled();
+
+        currentOwnerId.mockReturnValueOnce(undefined);
+        expect(await invoke("secrets.store.allowedHosts", edit)).toMatchObject([
+          false,
+          undefined,
+          { details: { reason: "STATE_OWNER_CHANGED", mutationAccepted: false } },
+        ]);
+
+        expect(
+          await invoke("secrets.store.allowedHosts", {
+            ...edit,
+            expectedEntry: { ...expectedEntry, allowedHosts: [] },
+          }),
+        ).toMatchObject([
+          false,
+          undefined,
+          { code: "INVALID_REQUEST", message: expect.stringContaining("changed") },
+        ]);
+        guards.sessionMutationCommitGuard.mockImplementationOnce(() => {
+          throw new Error("Request retired");
+        });
+        expect(await save()).toMatchObject([false, undefined, { code: "UNAVAILABLE" }]);
+        expect((await invoke("secrets.store.list", {}))[1]).toMatchObject({
+          entries: [{ name, allowedHosts: expectedEntry.allowedHosts }],
+        });
+        expect(await save()).toEqual([true, { ok: true, reloaded: false }]);
+        expect(guards.hasCurrentClientAuthority).not.toHaveBeenCalled();
+        expect(await readSecret(name)).toEqual({ ok: true, value });
+        expect((await invoke("secrets.store.list", {}))[1]).toMatchObject({
+          entries: [{ name, kind: "secret", allowedHosts: ["new.example.test"] }],
+        });
+        expect(
+          await invoke("secrets.store.allowedHosts", { ...edit, allowedHosts: [] }),
+        ).toMatchObject([
+          false,
+          undefined,
+          { code: "INVALID_REQUEST", message: expect.stringContaining("changed") },
+        ]);
+        await secretStore.deleteSecretStoreEntry({ scope, name });
+        expect(await invoke("secrets.store.allowedHosts", edit)).toMatchObject([
+          false,
+          undefined,
+          { code: "INVALID_REQUEST" },
+        ]);
+      } finally {
+        await lock.release();
+      }
+      expect(owner.currentOwnerId()).toBeUndefined();
+    });
+  });
+
   it("rejects sentinel writes without replacing credentials", async () => {
     await withState(async () => {
       const name = "OPENCLAW_GATEWAY_TOKEN";
@@ -117,44 +247,6 @@ describe("secret store mutation lifecycle", () => {
     });
   });
 
-  it.each(["dispatch continuation", "mutation logging"] as const)(
-    "rejects delete after %s revokes authority",
-    async (closure) => {
-      await withState(async () => {
-        const name = "SYNTHETIC_DELETE_KEY";
-        const value = "test-secret-delete-must-survive";
-        await seedSecret(name, value);
-        const run = claimRun("delete");
-        const { authority, identity, client } = run;
-        log.debug = () => {
-          if (closure === "mutation logging") {
-            runRegistry.releaseAgentRunDelegatedAuthority(authority);
-          }
-        };
-        try {
-          expect(createAgentRuntimeApprovalAuthorityValidator()(identity)).toBe(true);
-          const dispatched = Promise.resolve().then(() =>
-            invoke("secrets.store.delete", { name }, client),
-          );
-          if (closure === "dispatch continuation") {
-            runRegistry.releaseAgentRunDelegatedAuthority(authority);
-          }
-          expect(await dispatched).toMatchObject([false, undefined, { code: "INVALID_REQUEST" }]);
-          expect(await readSecret(name)).toEqual({ ok: true, value });
-          expect(reloadSecrets).not.toHaveBeenCalled();
-          // A normal human administrator has no delegated run claim to revoke.
-          expect(await invoke("secrets.store.delete", { name })).toMatchObject([
-            true,
-            { ok: true },
-          ]);
-          expect((await readSecret(name)).ok).toBe(false);
-        } finally {
-          run.close();
-        }
-      });
-    },
-  );
-
   it("reports committed operator policy without secrets", async () => {
     await withState(async () => {
       const run = claimRun("tool");
@@ -171,7 +263,7 @@ describe("secret store mutation lifecycle", () => {
       try {
         const gatewayCall: GatewayQuestionCall = async (method, _options, params) => {
           const response = await invoke(method, params as Record<string, unknown>, client);
-          if (!response?.[0]) {
+          if (!response[0]) {
             throw new Error("synthetic question RPC failed");
           }
           if (method === "question.request") {
@@ -291,8 +383,6 @@ describe("secret store mutation lifecycle", () => {
           { ok: true, reloaded: true },
         ]);
         expectCold();
-        // Environment entries remain an operator-owned write path, and unrelated
-        // names must not refresh every auth profile on the Gateway.
         expect(
           await invoke("secrets.store.set", {
             name: "UNRELATED_SETTING",

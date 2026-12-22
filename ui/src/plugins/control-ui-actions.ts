@@ -1,15 +1,35 @@
 import type { BoardGetParams } from "@openclaw/gateway-protocol";
-import type { ControlUiAction, ControlUiSession } from "../../../src/plugin-sdk/control-ui.js";
+import type {
+  ControlUiAction,
+  ControlUiDraftProposal,
+  ControlUiSession,
+} from "../../../src/plugin-sdk/control-ui.js";
 import type { PluginSessionMenuAction } from "../components/session-menu-solid.tsx";
 import { i18n } from "../i18n/lib/translate.ts";
+import type { ComposerTasks } from "../lib/chat/composer-tasks.runtime.ts";
+import { formatUiError } from "../lib/format-error.ts";
 import type { ControlUiPluginCapability } from "./control-ui-capability.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
 
-/** The invoking pane's draft owner; `getDraft` reads ahead of the rendered `draft`. */
+export type ComposerMenuAction = {
+  key: string;
+  pluginId: string;
+  pluginName: string;
+  label: string;
+  icon: import("../components/icon-data.ts").IconName;
+  disabled: boolean;
+  running: boolean;
+  run: () => void;
+};
+export type BindComposerActionMenu = (read: () => readonly ComposerMenuAction[]) => () => void;
+
 export type ControlUiComposerDraft = {
   draft: string;
   getDraft?: () => string;
+  hasAttachments: () => boolean;
   onDraftChange: (next: string) => void;
+  tasks: () => ComposerTasks | null;
+  loadTasks: () => Promise<ComposerTasks>;
 };
 
 export function pluginSessionMenuActions(
@@ -51,9 +71,10 @@ export async function runControlUiPluginAction(
     composer?: ControlUiComposerDraft;
     signal: AbortSignal;
     isCurrent?: () => boolean;
+    retry?: () => void;
+    phase?: "run" | "attach";
   },
 ): Promise<void> {
-  // The lazy native-plugin loader installs action copy before exposing registrations.
   if (params.placement === "session" && !params.session) {
     throw new Error(i18n.t("pluginUi.actionSessionUnavailable"));
   }
@@ -84,10 +105,17 @@ export async function runControlUiPluginAction(
     agentId: params.agentId ?? params.session?.agentId,
     session: params.session ? structuredClone(params.session) : undefined,
   };
-  const state = entry.value.resolve?.(context);
-  // A resolver can synchronously withdraw its registration or remove the view.
+  const composer = params.placement === "composer" ? params.composer : undefined;
+  const state = entry.value.resolve?.({
+    ...context,
+    draft: composer && (composer.getDraft?.() ?? composer.draft),
+  });
   check();
-  if (state?.hidden || state?.disabled) {
+  const invoke = params.phase === "attach" ? entry.value.attach : entry.value.run;
+  if (!invoke) {
+    return;
+  }
+  if (state?.hidden || (state?.disabled && params.phase !== "attach")) {
     throw new Error(
       i18n.t(
         params.placement === "session"
@@ -96,28 +124,61 @@ export async function runControlUiPluginAction(
       ),
     );
   }
-  const composer = params.placement === "composer" ? params.composer : undefined;
-  // Like replacement composer operations, a retired handle throws instead of touching
-  // whichever draft its pane presents next.
   const checkComposer = () => {
     if (signal.aborted || params.isCurrent?.() === false) {
       throw new Error("This plugin UI view has ended.");
     }
   };
-  await entry.value.run({
-    ...context,
-    host: scopeControlUiHost(entry.host, signal, params.isCurrent),
-    signal,
-    composer: composer && {
-      get draft() {
-        checkComposer();
-        return composer.getDraft?.() ?? composer.draft;
-      },
-      setDraft: (text: string) => {
-        checkComposer();
-        composer.onDraftChange(text);
-      },
-    },
-  });
+  const tasks: ReturnType<ComposerTasks["start"]>[] = [];
+  const owner = composer ? await composer.loadTasks() : undefined;
+  try {
+    await invoke({
+      ...context,
+      host: scopeControlUiHost(entry.host, signal, params.isCurrent),
+      signal,
+      composer: composer &&
+        owner && {
+          get draft() {
+            checkComposer();
+            return composer.getDraft?.() ?? composer.draft;
+          },
+          get hasAttachments() {
+            checkComposer();
+            return composer.hasAttachments();
+          },
+          setDraft: (text: string) => {
+            checkComposer();
+            composer.onDraftChange(text);
+          },
+          startTask: ({ title, startedAt }: { title: string; startedAt?: number }) => {
+            checkComposer();
+            const task = owner.start({
+              title,
+              startedAt,
+              signal,
+              actionKey: entry.key,
+              retry: params.retry,
+            });
+            tasks.push(task);
+            return task;
+          },
+          propose: async (text: string, proposal: ControlUiDraftProposal) => {
+            checkComposer();
+            return owner.offer(text, proposal, signal);
+          },
+        },
+    });
+  } catch (error) {
+    const latest = tasks.at(-1);
+    if (!latest) {
+      throw error;
+    }
+    if (latest.signal.aborted) {
+      return;
+    }
+    if (!latest.fail(formatUiError(error))) {
+      throw error;
+    }
+  }
   check();
 }

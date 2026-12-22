@@ -3,10 +3,12 @@ import {
   assertModelSelectionUnlocked,
   MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE,
 } from "../../sessions/model-overrides.js";
+import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import { forkCliSessionBindings } from "./cli-session-binding.js";
 import { formatSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import {
   buildForkedChildTranscriptEvents,
+  hasCommittedParentFork,
   estimateParentForkPromptTokens,
   planParentForkDecision,
   resolveParentForkSourceTranscript,
@@ -25,7 +27,11 @@ import {
   resolveSessionActorMemoryWindow,
 } from "./session-actor-memory-state.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
-import { preserveSqliteSameKeySessionRolloverLineage } from "./session-entry-lineage.js";
+import {
+  buildSessionForkSource,
+  preserveSqliteSameKeySessionRolloverLineage,
+} from "./session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
 import {
   createMemorySessionMessageCutReader,
   planInPlaceSessionMessageCut,
@@ -100,9 +106,10 @@ function commitParentFork(
   const next: SessionEntry = {
     ...mergeSessionEntry(base, {
       ...patch,
-      forkSource: { sessionKey: parentKey, sessionId: parentEntry.sessionId },
+      forkSource: buildSessionForkSource({ sessionKey: parentKey, entry: parentEntry }),
       forkedFromParent: true,
       sessionId,
+      ...SESSION_RUN_USAGE_CLEAR_PATCH,
       totalTokens: undefined,
       totalTokensFresh: false,
       totalTokensVersion: undefined,
@@ -113,6 +120,7 @@ function commitParentFork(
       cliSessionIds: undefined,
       claudeCliSessionId: undefined,
     }),
+    cliHistoryBoundary: forkCliHistoryBoundary(parentEntry, sessionId),
     lifecycleRunId: undefined,
     lastRunId: undefined,
   };
@@ -155,8 +163,6 @@ export function executeSessionActorMemoryForkCommand(
       return commitParentFork(context, command.input, callbacks);
     case "session.parentFork.transcript": {
       const target = context.edit(context.state.hot.target.sessionKey);
-      // Transcript-only forks precede child entry creation. Keep their window with the actor
-      // so creation can adopt it without inventing a live logical entry.
       const current = target.hot.entry?.sessionId === command.input.sessionId;
       const window = current ? target : createSessionActorMemoryState(target.hot.target);
       const previous = target.historicalWindows.get(command.input.sessionId);
@@ -170,9 +176,11 @@ export function executeSessionActorMemoryForkCommand(
           });
         }
       }
-      const events = createSessionActorMemoryEvents({ ...context, state: window });
-      for (const event of command.input.events) {
-        events.writeEvent(event);
+      if (!hasCommittedParentFork(window.events[0]?.event, command.input.events[0])) {
+        const events = createSessionActorMemoryEvents({ ...context, state: window });
+        for (const event of command.input.events) {
+          events.writeEvent(event);
+        }
       }
       if (!current) {
         target.historicalWindows.set(command.input.sessionId, {
@@ -185,7 +193,6 @@ export function executeSessionActorMemoryForkCommand(
           events: window.events,
           pendingInputs: window.pendingInputs,
           completions: window.completions,
-          goalReceipts: window.goalReceipts,
         });
       }
       return {
@@ -210,8 +217,6 @@ export function executeSessionActorMemoryForkCommand(
           }),
       };
       const targetKey = normalizeStoreSessionKey(intent.targetKey);
-      // Rewind and switch share the file-backed identity contract: the transcript
-      // keeps its id and gains one appended control row.
       if (preparedIntent.mode !== "fork") {
         const plan = planInPlaceSessionMessageCut(
           source?.hot.entry,

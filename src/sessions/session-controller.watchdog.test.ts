@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import { installSessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { beginReplyOperationFinalizationWork } from "../auto-reply/reply/reply-run-finalization-lease.js";
 import {
@@ -160,6 +161,32 @@ describe("nested compaction attempts", () => {
     expect(watchdog.snapshot().executionDeadlineAtMs).toBe(100);
     watchdog.close();
   });
+
+  it.each(["parented", "standalone"] as const)(
+    "lets quiet %s compaction outlast the stall window while Stop still cancels it",
+    async (shape) => {
+      const { operation, cancel } = running();
+      if (shape === "parented") {
+        operation.watchdog.attachAttempt({ assertCurrent() {} });
+      }
+      const compaction = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
+      compaction.setExecutionDeadline(10 * 60_000);
+      const summaryAt = 7 * 60_000;
+      await tickAt(operation.watchdog, summaryAt);
+      expect(cancel).not.toHaveBeenCalled();
+      compaction.close();
+      await tickAt(operation.watchdog, summaryAt + 1_000);
+      expect(cancel).not.toHaveBeenCalled();
+      await tickAt(operation.watchdog, summaryAt + abortMs - 1);
+      expect(cancel).not.toHaveBeenCalled();
+
+      const next = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
+      next.setExecutionDeadline(summaryAt + abortMs + 10 * 60_000);
+      operation.abort(createAgentRunDirectAbortError("rpc"));
+      expect(operation.abortSignal.aborted).toBe(true);
+      expect(next.isCurrent()).toBe(false);
+    },
+  );
 });
 
 describe("execution deadline recovery", () => {
@@ -448,7 +475,7 @@ describe("operation-owned watchdog through controller admission", () => {
   it("runs its timer without diagnostics and ignores non-semantic inbound activity", async () => {
     const { operation, cancel } = running();
     await vi.advanceTimersByTimeAsync(abortMs - 1);
-    operation.recordActivity(); // A source arrival is not semantic progress.
+    operation.recordActivity();
     expect(operation.watchdog.decide().action).toBe("observe");
     await vi.advanceTimersByTimeAsync(1_001);
     expectStalled(operation, cancel);
@@ -480,7 +507,7 @@ describe("operation-owned watchdog through controller admission", () => {
     const releasedAt = abortMs * 4;
     await tickAt(operation.watchdog, releasedAt);
     expect(cancel).not.toHaveBeenCalled();
-    live = false; // The native turn completed and released liveness.
+    live = false;
     await operation.watchdog.tick();
     expect(cancel).not.toHaveBeenCalled();
     expect(operation.watchdog.decide().action).toBe("observe");
@@ -488,48 +515,105 @@ describe("operation-owned watchdog through controller admission", () => {
     expect(operation.watchdog.decide().action).toBe("observe");
     await tickAt(operation.watchdog, releasedAt + abortMs - 1);
     expect(cancel).not.toHaveBeenCalled();
-    // A finalization that then makes no semantic progress is still stopped.
     await tickAt(operation.watchdog, releasedAt + abortMs);
     expectStalled(operation, cancel);
   });
 
   it("has no warn state: a quiet run is observed until it is stopped", async () => {
-    const onBlocked = vi.fn();
+    const onRecovery = vi.fn();
     const requestStop = vi.fn(() => "settled" as const);
-    const watchdog = watchdogFixture({ requestStop, onBlocked });
+    const watchdog = watchdogFixture({ requestStop, onRecovery });
     watchdog.attachAttempt({ assertCurrent() {} });
     for (let at = 0; at < abortMs; at += 1_000) {
       expect(await tickAt(watchdog, at)).toMatchObject({ action: "observe" });
     }
-    expect(onBlocked).not.toHaveBeenCalled();
+    expect(onRecovery).not.toHaveBeenCalled();
     expect(requestStop).not.toHaveBeenCalled();
     expect(await tickAt(watchdog, abortMs)).toMatchObject({
       action: "stop",
       reason: "semantic_stall",
     });
     expect(requestStop).toHaveBeenCalledOnce();
-    expect(onBlocked).not.toHaveBeenCalled();
+    expect(onRecovery).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: "stop", reason: "semantic_stall" }),
+    );
     watchdog.close();
   });
 
   it("reports a hung stop as blocked exactly once", async () => {
-    const onBlocked = vi.fn();
+    const onRecovery = vi.fn();
     const hung = createDeferredCore<SessionWatchdogEffectResult>();
-    const watchdog = watchdogFixture({ requestStop: () => hung.promise, onBlocked });
+    const watchdog = watchdogFixture({ requestStop: () => hung.promise, onRecovery });
     watchdog.attachAttempt({ assertCurrent() {} });
     void tickAt(watchdog, abortMs);
     expect(watchdog.snapshot().recovery?.status).toBe("pending");
     await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS - 1);
-    expect(onBlocked).not.toHaveBeenCalled();
+    expect(onRecovery).toHaveBeenCalledOnce();
     expect(await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS)).toEqual({
       action: "blocked",
       reason: "cleanup_pending",
     });
     await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS * 2);
-    expect(onBlocked).toHaveBeenCalledOnce();
-    expect(onBlocked).toHaveBeenCalledWith({ action: "blocked", reason: "cleanup_pending" });
+    expect(onRecovery).toHaveBeenCalledTimes(2);
+    expect(onRecovery).toHaveBeenLastCalledWith({ action: "blocked", reason: "cleanup_pending" });
     expect(watchdog.snapshot().recovery?.status).toBe("blocked");
     hung.resolve("settled");
+    watchdog.close();
+  });
+
+  it("reports cleanup exhausted only when no cleanup expiry is still due", async () => {
+    let phase: "active" | "terminal" = "active";
+    const expireCleanup = vi.fn(() => "blocked" as const);
+    const watchdog = watchdogFixture({
+      readPhase: () => phase,
+      requestStop: () => {
+        phase = "terminal";
+        watchdog.beginTerminal();
+        return "blocked";
+      },
+      expireCleanup,
+    });
+    watchdog.attachAttempt({ assertCurrent() {} });
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    await tickAt(watchdog, abortMs);
+    expect(watchdog.decide().action).toBe("blocked");
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    expect(await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS)).toEqual({
+      action: "blocked",
+      reason: "cleanup_pending",
+    });
+    expect(expireCleanup).toHaveBeenCalledOnce();
+    expect(watchdog.isCleanupExhausted()).toBe(true);
+    watchdog.close();
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+
+    const unfinished = watchdogFixture({});
+    unfinished.attachAttempt({ assertCurrent() {} });
+    await tickAt(unfinished, abortMs * 2);
+    expect(unfinished.isCleanupExhausted()).toBe(true);
+    unfinished.close();
+  });
+
+  it("does not report cleanup exhausted while a cleanup expiry is still running", async () => {
+    let phase: "active" | "terminal" = "active";
+    const hung = createDeferredCore<SessionWatchdogEffectResult>();
+    const watchdog = watchdogFixture({
+      readPhase: () => phase,
+      requestStop: () => {
+        phase = "terminal";
+        watchdog.beginTerminal();
+        return "blocked";
+      },
+      expireCleanup: () => hung.promise,
+    });
+    watchdog.attachAttempt({ assertCurrent() {} });
+    await tickAt(watchdog, abortMs);
+    void tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS);
+    await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS * 2);
+    expect(watchdog.decide().action).toBe("blocked");
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    hung.resolve("blocked");
+    await vi.waitFor(() => expect(watchdog.isCleanupExhausted()).toBe(true));
     watchdog.close();
   });
 
@@ -742,7 +826,6 @@ describe("operation-owned watchdog through controller admission", () => {
     await tickAt(operation.watchdog, SESSION_WATCHDOG_CLEANUP_MS + 1);
     expect(operation.result).toEqual({ kind: "completed" });
     expect(rawSettled).toBe(false);
-    // Moving wall time does not expire the delivery barrier timer.
     expect(createSuccessor).toThrow("Reply follow-up admission is blocked");
     delivery.resolve();
     await operation.ownerSettlement;
@@ -982,7 +1065,6 @@ describe("bounded pre-stop assessment", () => {
     if (change === "backend" || change === "revocation" || change === "attempt") {
       await operation.watchdog.tick();
     }
-    // Observe invalidation before the late response or final cleanup can abort anything.
     expect(originalSignal?.aborted).toBe(true);
     response.resolve({ state: "closed", basis: "transport_closed" });
     await vi.advanceTimersByTimeAsync(0);

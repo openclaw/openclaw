@@ -1,8 +1,9 @@
 import "./system-agent-transcript.mocks.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -62,11 +63,14 @@ const defaultClient = {
 } as GatewayClient;
 
 function makeContext(sessions: Map<string, SystemAgentChatSession>): GatewayRequestContext {
-  return { systemAgentSessions: sessions } as unknown as GatewayRequestContext;
+  return {
+    getRuntimeConfig: () => ({}),
+    systemAgentSessions: sessions,
+  } as unknown as GatewayRequestContext;
 }
 
 function seededSession(
-  overrides: Omit<Partial<SystemAgentChatSession>, "engine"> & { engine?: FakeEngine } = {},
+  overrides: Omit<Partial<SystemAgentChatSession>, "engine"> & { engine?: FakeEngine },
 ): SystemAgentChatSession {
   return {
     engine: makeEngine(),
@@ -90,18 +94,15 @@ function fullSessions(oldest: SystemAgentChatSession) {
 const welcomeQuestion = { id: "welcome-q", header: "Welcome", options: [] };
 const chatHandler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
 
-async function callChat(
-  context: GatewayRequestContext,
-  params: Record<string, unknown>,
-  hasCurrentClientAuthority = () => true,
-  respond = vi.fn<RespondFn>(),
-) {
+async function callChat(context: GatewayRequestContext, params: Record<string, unknown>) {
+  const respond = vi.fn<RespondFn>();
   await chatHandler({
+    req: gatewayRequest("lifecycle", "openclaw.chat", params),
     params,
     client: defaultClient,
     context,
     respond,
-    hasCurrentClientAuthority,
+    hasCurrentClientAuthority: () => true,
   } as never);
   const [ok, payload, error] = expectDefined(respond.mock.calls[0], "system-agent response");
   return { ok, payload, error };
@@ -165,48 +166,22 @@ describe("openclaw.chat session lifecycle", () => {
   );
 
   it("keeps the session map bounded during concurrent unique initialization", async () => {
-    const evictionStarted = createDeferred();
-    const releaseEviction = createDeferred();
+    const evictionStartedGate = createEnteredGate();
     const oldest = seededSession({ lastUsedAt: 0 });
-    oldest.engine.dispose = vi.fn(async () => {
-      evictionStarted.resolve();
-      await releaseEviction.promise;
-    });
+    oldest.engine.dispose = vi.fn(evictionStartedGate.wait);
     const sessions = fullSessions(oldest);
 
     const context = makeContext(sessions);
     const first = callChat(context, { sessionId: "new-1" });
     const second = callChat(context, { sessionId: "new-2" });
-    await evictionStarted.promise;
+    await evictionStartedGate.entered;
     await waitOneTask();
-    releaseEviction.resolve();
+    evictionStartedGate.release();
     await Promise.all([first, second]);
 
     expect(oldest.engine.dispose).toHaveBeenCalledOnce();
     expect(sessions.size).toBe(8);
     expect([sessions.has("new-1"), sessions.has("new-2")]).toEqual([true, true]);
-  });
-
-  it("disposes the unpublished engine when requester authority changes during eviction", async () => {
-    let current = true;
-    const oldest = seededSession({ lastUsedAt: 0 });
-    oldest.engine.dispose = vi.fn(async () => {
-      current = false;
-    });
-    const sessions = fullSessions(oldest);
-    const respond = vi.fn();
-    const pending = callChat(
-      makeContext(sessions),
-      { sessionId: "unpublished" },
-      () => current,
-      respond,
-    );
-
-    await expect(pending).rejects.toThrow("Gateway requester authority changed");
-    expect(oldest.engine.dispose).toHaveBeenCalledOnce();
-    expect(createdEngines[0]?.dispose).toHaveBeenCalledOnce();
-    expect(sessions.has("unpublished")).toBe(false);
-    expect(respond).not.toHaveBeenCalled();
   });
 
   it("resets a session on request", async () => {

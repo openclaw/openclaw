@@ -1,5 +1,5 @@
 ---
-summary: "Knowledge: an evidence-backed knowledge vault, memory provider, and Control UI explorer for OpenClaw agents"
+summary: "Knowledge: an evidence-backed Markdown vault, memory provider, Scribes, and Control UI explorer for OpenClaw agents"
 read_when:
   - You want agents to remember decisions, preferences, people, and projects with retained source evidence
   - You are choosing between memory-core, memory-wiki, and Knowledge
@@ -8,35 +8,65 @@ read_when:
 title: "Knowledge"
 ---
 
-`knowledge` is a bundled plugin that gives each agent an evidence-backed knowledge
-vault. Agents save pages, claims, and typed relationships as Markdown files with
-retained source evidence. The Control UI has a read-only explorer for them. Knowledge
-is also a memory provider: when it owns the memory slot, the agent's memory prompt,
-recall, and pre-compaction flush use the vault.
+Knowledge is a bundled memory provider that gives your agents a linked,
+evidence-backed Markdown vault for people, organizations, projects, decisions,
+commitments, and source documents. Every saved claim and relationship keeps its
+supporting source, and you can browse everything in the Control UI.
 
-Knowledge ships with OpenClaw but stays off until you select it as the memory
-provider.
+Knowledge ships with OpenClaw and stays off until you select it as the memory
+provider. Switching does not need a Gateway restart and leaves your existing
+`memory-core` files untouched.
 
-## How it relates to other memory plugins
+## What Knowledge does
 
-Knowledge is a `kind: "memory"` plugin. Only one plugin owns
-`plugins.slots.memory` at a time, so selecting Knowledge replaces `memory-core`
-(or another memory plugin) as the active memory provider.
+- **Records with evidence:** pages (people, companies, projects, concepts, sources),
+  claims (facts, preferences, decisions, commitments, events, beliefs), and typed
+  relationships, stored as Markdown files. Claims and relationships must cite a source.
+- **Automatic recall:** agents see a short index of active pages and recent claims. You
+  can approve summaries for automatic recall, and add an optional
+  [recall gate](/plugins/knowledge/memory-provider#recall-gate). The gate sends the user
+  message and page excerpts or labels to the Decision provider you choose.
+- **Scribes:** [Scribes](/plugins/knowledge/scribes) learn from conversations, Granola
+  meetings, or Slack channels, and import `memory-core` notes. When an administrator
+  connects to the Control UI, Knowledge schedules weekly consolidation for the default
+  agent.
+- **History:** you can correct, supersede, withdraw, or merge records without erasing
+  the originals. Knowledge also commits changes to a local Git repository when `git` is
+  installed.
 
-| Plugin                                      | Role                                                                                                                                             |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, dreaming, `memory_search`/`memory_get`.                                                 |
-| [`memory-wiki`](/plugins/memory-wiki)       | Companion plugin. Compiles a wiki beside the active memory plugin; does not own the slot.                                                        |
-| [`memory-lancedb`](/plugins/memory-lancedb) | External memory provider with LanceDB vector search and auto-capture.                                                                            |
-| `knowledge`                                 | Memory provider with typed records, mandatory evidence on claims, keyword retrieval, journaled writes, local Git history, and a native explorer. |
+Knowledge does not use embeddings. It searches by keyword, exact identity, and date.
 
-Knowledge does not use embeddings. Retrieval is keyword (SQLite FTS5) plus exact
-identity lookup and structured date queries. Selecting Knowledge does not migrate,
-change, or delete `memory-core` data. Switching back leaves the vault intact.
+<a id="turn-it-on-in-one-minute" />
 
 ## Enable Knowledge
 
-Select Knowledge for the memory slot:
+If you use Memory Core, open **Settings → Memory → Overview** and select
+**Switch to Knowledge**. This changes memory search for all agents and
+leaves your other memory settings alone. Knowledge doesn't support automatic
+recall from past private chats through **Remember across conversations**.
+
+The guided switch keeps Memory Core on if changes require a restart,
+an agent uses conversation search, or its memory includes non-text files. It imports notes from the same folders
+as Memory Core, including configured extra paths, even when memory search is off.
+File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
+
+Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
+runs in a new conversation for each agent, using its default model. Each agent reads
+its own `MEMORY.md` and notes from its memory folders, including daily and reset notes.
+Saved LanceDB memories are copied directly.
+Each import goes to the agent's configured Knowledge store. If agents share a
+store, they can see memories copied into it.
+
+Done means every selected note was verified as imported or reviewed with nothing to save.
+If a note cannot be read or confirmed, the import stays incomplete.
+
+If an import fails, OpenClaw tries to restore Memory Core without overwriting
+newer settings. Original files and any facts already imported stay in place.
+Retry the switch to pick up unfinished work. If the browser closes or loses
+its connection, check each agent under **Knowledge → Scribes**. Run **Learn
+from Memory** there to finish an import.
+
+To switch without importing, select Knowledge for the memory slot in your configuration:
 
 ```json5
 {
@@ -48,30 +78,49 @@ Select Knowledge for the memory slot:
 }
 ```
 
-Selecting the memory slot is enough. A bundled memory plugin selected by
-`plugins.slots.memory` is enabled even without a `plugins.entries.knowledge`
-entry, and even when `plugins.allow` does not list it. It stays off if plugins
-are globally disabled, if `knowledge` is in `plugins.deny`, or if
-`plugins.entries.knowledge.enabled` is `false`. When the slot points elsewhere,
-the memory-slot gate keeps Knowledge disabled.
+You do not need a `plugins.entries.knowledge` entry or a `plugins.allow` entry.
+Knowledge stays off if plugins are globally disabled, if `knowledge` is in
+`plugins.deny`, or if `plugins.entries.knowledge.enabled` is `false`.
 
-Slot changes reload the plugin runtime without a Gateway restart. Knowledge
-declares `reload.turnHandover`, so a reload does not wait for running agent
-turns: each turn moves to the new version at its next model step
-([reload-safe plugins](/plugins/sdk-runtime#reload-safe-plugins)). Verify the
-runtime registration and the live service:
+To import your old notes later, open **Knowledge → Scribes** and run **Learn from
+Memory** once.
+
+To check that Knowledge is running:
 
 ```bash
 openclaw plugins inspect knowledge --runtime --json
 openclaw gateway call plugins.sessionAction --params '{"pluginId":"knowledge","actionId":"status","payload":{}}' --json
 ```
 
-Open **Knowledge** in the Control UI sidebar. Native UI from enabled bundled
-plugins does not need the **Custom plugin UI** Labs setting. The `knowledge_*`
-tools appear after the tool catalog refreshes.
+Then open **Knowledge** in the Control UI sidebar.
 
-See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect)
-and [Hot reload](/gateway/configuration/hot-reload).
+## Everyday workflows
+
+- **Save something:** tell your agent _"Remember that we chose Postgres over SQLite for
+  the billing service"_. Agents also save decisions, commitments, and preferences on
+  their own.
+- **Keep the vault current:** open **Knowledge → Scribes** and turn on
+  [the scribes you want](/plugins/knowledge/scribes).
+- **Browse:** search, open entity pages and **Timelines**, and download original files on
+  the [Knowledge page](/plugins/knowledge/control-ui). Click **Ask** on a record to start
+  a chat about it.
+- **Fix a record:** ask the agent to
+  [correct, supersede, withdraw, or merge](/plugins/knowledge/corrections) it.
+- **Share a vault:** list several agents under one [named store](#stores-and-agent-membership).
+
+## How it relates to other memory plugins
+
+Only one plugin can own `plugins.slots.memory`, so selecting Knowledge replaces
+`memory-core` or another memory plugin.
+
+| Plugin                                      | Role                                                                                                                                             |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, `memory_search`/`memory_get`.                                                           |
+| [`memory-wiki`](/plugins/memory-wiki)       | Companion plugin. Compiles a wiki beside the active memory plugin; does not own the slot.                                                        |
+| [`memory-lancedb`](/plugins/memory-lancedb) | External memory provider with LanceDB vector search and auto-capture.                                                                            |
+| `knowledge`                                 | Memory provider with typed records, mandatory evidence on claims, keyword retrieval, journaled writes, local Git history, and a native explorer. |
+
+Switching back to another provider leaves the vault intact.
 
 ## Configuration
 
@@ -117,36 +166,25 @@ optional.
 | `maintenance.timezone`      | string   | Gateway host zone | IANA time zone for the schedule.                                                                                                             |
 | `recallGate`                | object   | absent            | Optional decision-model recall gate. Off when absent. See [Recall gate](/plugins/knowledge/memory-provider#recall-gate).                     |
 
-`operatorRead` and `writesEnabled` are plugin-wide gates. Changes to
-`plugins.entries.knowledge.config.stores` do not reload the plugin; Knowledge
-applies membership changes in place.
+`operatorRead` and `writesEnabled` apply to every store. Changes to `stores` take effect
+without a reload.
 
 ## Stores and agent membership
 
-Every agent has an effective knowledge store. By default each agent gets its
-own isolated store. A named entry under `stores` assigns several agents to one
-shared store. An agent can belong to at most one named store; an agent listed
-twice is unavailable until the duplicate is removed, and is never resolved by
-first match.
+By default each agent gets its own isolated store. A named entry under `stores` lets
+several agents share one store and records which agent wrote each change.
 
-- Stores are created lazily on an agent's first authorized use. Inspecting a store
-  in the Control UI never creates it.
-- Tools take no store, agent, path, or scope argument. The store comes from the
-  calling agent's host-resolved memory audience on every call.
-- Removing a named store from configuration does not delete its data. The store
-  stays in the inventory as unassigned.
-- Shared stores record which agent published each revision, so authorship
-  survives sharing.
+- An agent can belong to only one named store. An agent listed twice cannot use
+  Knowledge until you remove the duplicate.
+- A store is created when an agent first uses it.
+- Removing a named store from configuration does not delete its data.
 
-Inside each store, owner-direct turns read and write the store's private
-partition. Group and other conversation turns are confined to their own
-conversation partition unless an owner grants the conversation read, or read and
-save, access to the private partition. Operators can manage membership and
-conversation access from **Settings → Stores & sharing** in the Knowledge page
-(requires `operator.admin`).
+Direct chats with the owner use the store's private area. Group and other conversations
+see only their own area unless an owner grants them read, or read and save, access to the
+private one. Manage membership and access in **Settings → Stores & sharing** on the
+Knowledge page (requires `operator.admin`).
 
-See [Stores and access](/plugins/knowledge/stores-and-access) for the storage
-layout, authority table, and limits.
+See [Stores and access](/plugins/knowledge/stores-and-access).
 
 ## Where Knowledge keeps data
 
@@ -156,64 +194,44 @@ Knowledge keeps all state under the Gateway state directory
 ```text
 <state dir>/knowledge/
   registry.sqlite       # store identities, agent bindings, maintenance schedule
-  registry.id           # registry sentinel
+  registry.id           # registry marker
   stores/<vaultId>/
-    state.sqlite        # journal, history, search index, Git queue
+    state.sqlite        # history, search index, scribe progress
     vault/              # Markdown records, retained evidence, local .git
 ```
 
-The location does not depend on how the plugin was installed. Back up the
-registry, each store's `state.sqlite`, and its `vault/` directory together. A
-Markdown-only or Git-only copy is not a complete backup.
-
-Knowledge flushes file contents and synchronizes publication directories where
-the platform supports it. On Windows, directory flushing is not portable;
-Knowledge accepts only the filesystem helper's checked unsupported outcome,
-not other I/O errors. Journal recovery and exact retries handle interrupted
-processes, but a completed save is not a guarantee against loss of directory
-entries after a Windows power failure. Keep a complete backup of the store.
+Back up the registry, each store's `state.sqlite`, and its `vault/` directory together. A
+copy of only the Markdown files or the Git repository is not a complete backup. On
+Windows, a power failure can lose a save that was already confirmed.
 
 ## Writes and authority
 
-- Agents publish through journaled operations with revision/hash preconditions
-  and exact-retry semantics. A `published` receipt means files were written.
-- Claims and relationships require retained, hash-verified evidence. Pages may
-  omit it.
-- Page bodies have a size budget sized to one or two default reads. Writes that
-  would grow a page past it save nothing and explain how to split the page;
-  claims are never limited. See [Page budgets](/plugins/knowledge/tools#page-budgets).
-- Saved records are immediately available. There is no approval or acceptance
-  step.
-- Corrections, withdrawals, supersessions, and identity merges are explicit
-  agent operations that preserve history. See [Corrections and merges](/plugins/knowledge/corrections).
-- The Control UI is read-only. **Ask** sends change requests to the agent in a
-  new chat instead of editing records.
-- Operators cannot save knowledge through operator read access. Changing store
-  assignments needs `operator.admin`.
+- Agents save records immediately. There is no approval step.
+- The Control UI is read-only. **Ask** sends a change request to the agent in a new chat.
+- Page bodies have a [size budget](/plugins/knowledge/tools#page-budgets). A write that
+  exceeds it saves nothing and explains how to split the page. Claims are not limited.
 
 ## Tools
 
-Knowledge registers 38 `knowledge_*` agent tools. Each tool acts only on the
-caller's authorized store and partition.
+Selecting Knowledge enables 32 tools, limited to the calling agent's store.
 
 | Area                  | Tools                                                                                                                                                                            |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status and vocabulary | `knowledge_status`, `knowledge_ontology`, `knowledge_diagnostics`                                                                                                                |
+| Status and vocabulary | `knowledge_status`, `knowledge_ontology`                                                                                                                                         |
 | Find and read         | `knowledge_lookup`, `knowledge_grep`, `knowledge_records`, `knowledge_record`, `knowledge_connections`, `knowledge_evidence_read`                                                |
-| Dates                 | `knowledge_timeline`, `knowledge_chronicle_day`, `knowledge_chronicle_since`, `knowledge_chronicle_last_seen`                                                                    |
+| Dates                 | `knowledge_timeline`                                                                                                                                                             |
 | Remember and author   | `knowledge_remember`, `knowledge_save_page`, `knowledge_edit_body`, `knowledge_extract_section`, `knowledge_create_claim`, `knowledge_create_relationship`, `knowledge_annotate` |
 | Evidence files        | `knowledge_attach_file`, `knowledge_attach`, `knowledge_attachment`, `knowledge_reconcile_evidence`                                                                              |
 | Ingestion             | `knowledge_publish_batch`, `knowledge_verify`, `knowledge_source_check`                                                                                                          |
-| Lifecycle             | `knowledge_correct`, `knowledge_withdraw`, `knowledge_supersede`, `knowledge_merge`, `knowledge_unmerge`, `knowledge_relink`                                                     |
+| Lifecycle             | `knowledge_correct`, `knowledge_withdraw`, `knowledge_supersede`, `knowledge_merge`, `knowledge_relink`                                                                          |
 | Automatic recall      | `knowledge_recall`                                                                                                                                                               |
-| History and recovery  | `knowledge_history`, `knowledge_revision`, `knowledge_mutation`, `knowledge_resume`                                                                                              |
+| History and recovery  | `knowledge_history`, `knowledge_mutation`, `knowledge_resume`                                                                                                                    |
 
-See [Tools](/plugins/knowledge/tools) for inputs, limits, and pagination.
+[Scribes](/plugins/knowledge/scribes) also use `knowledge_plan_conversations`, `knowledge_finish_conversation`, `knowledge_memory_import_progress`, and `knowledge_scribe_checkpoint`. See [Tools](/plugins/knowledge/tools) for inputs and limits.
 
 ## Bundled skills
 
-Knowledge ships nine skills. They are agent workflows over the tools above, not
-an autonomous ingestion engine.
+Knowledge ships nine skills that guide agents through these tools.
 
 | Skill                           | Use                                                                                                 |
 | ------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -229,66 +247,33 @@ an autonomous ingestion engine.
 
 See [Ingestion workflows](/plugins/knowledge/ingestion).
 
-## Control UI
-
-The **Knowledge** page has Recent and Browse views, keyword Search, entity pages
-with linked claims and evidence, typed connections, retained originals, and file
-history. **Scribes** starts and controls [scribes](/plugins/knowledge/scribes).
-**Settings** holds Stores & sharing, Vocabulary, Vault status, and
-Maintenance. A **Knowledge** chat side panel lists the records an agent found,
-read, or changed in the current conversation.
-
-See [Control UI](/plugins/knowledge/control-ui).
-
-## Local Git history
-
-When writes are enabled and the `git` executable is available, Knowledge keeps a
-local Git repository inside each store's vault. It commits each publication with
-its retained evidence and checkpoints observed external edits. No remote, GitHub
-account, or opt-in is needed. A failed Git step never undoes a saved record.
-
-See [Local history](/plugins/knowledge/local-history).
-
 ## Scheduled maintenance
 
 A daily pass (03:30 Gateway host time by default) links claims that
 `knowledge_remember` saved without a subject to the one entity page they name.
 It never calls a model or creates pages. It runs only while `writesEnabled` is
-`true`. It uses the plugin service scheduler, not OpenClaw automations.
+`true`, and it is not listed under OpenClaw automations.
 
 See [Maintenance](/plugins/knowledge/maintenance).
 
-## Scribes
+## Lean resource policy
 
-The **Scribes** tab starts conversations that keep a store up to date on their
-own: consolidating unlinked claims after maintenance, learning from conversations
-once or daily, and importing Memory once. Each follows a bundled skill; ongoing
-scribes schedule themselves as OpenClaw automations.
-
-See [Scribes](/plugins/knowledge/scribes).
+With the Gateway's `lean` resource profile, Knowledge starts on first use instead of at
+Gateway startup. Scheduled maintenance does not run until then. On first use, it catches
+up a missed pass.
 
 ## Capabilities and limits
 
-| Capability                                               | Status                                                            |
-| -------------------------------------------------------- | ----------------------------------------------------------------- |
-| Scoped listing, evidence inspection, ontology validation | Implemented                                                       |
-| Pages, claims, relationships, entity metadata            | Implemented through agent tools; journaled with retry recovery    |
-| Revision/hash preconditions, receipts, history           | Implemented                                                       |
-| Keyword retrieval and exact identity lookup              | Implemented (SQLite FTS5)                                         |
-| Structured date queries                                  | Implemented                                                       |
-| Original source file attachments                         | Implemented; chunked upload/download, no evidence-count cap       |
-| Correction, withdrawal, supersession, identity merge     | Implemented as agent-only, history-preserving operations          |
-| Local Git history                                        | Automatic when Git is installed and writes are enabled            |
-| Interrupted-write recovery and conflict retention        | Implemented; not a complete backup/restore protocol               |
-| Read-only Control UI                                     | Implemented; no direct write controls                             |
-| Scheduled claim relink                                   | Implemented, on by default                                        |
-| Embeddings / semantic search                             | Not implemented                                                   |
-| Media extraction, OCR, transcription                     | Not implemented; originals are retained and downloadable          |
-| Connectors, sync daemons, ingestion scheduler            | Not implemented; use `knowledge-automation` with host automations |
-| Git remotes, push, or sync                               | Not implemented                                                   |
-| Full backup/restore                                      | Not implemented                                                   |
+Knowledge does not include:
 
-Knowledge does not replace workspace bootstrap files, dreaming, standing intents,
+- embeddings or semantic search
+- text extraction, OCR, or transcription; original files are kept and downloadable
+- connectors or a sync service; use the `knowledge-automation` skill with OpenClaw
+  automations
+- Git remotes, push, or sync
+- a backup and restore command
+
+Knowledge does not replace workspace bootstrap files, standing intents,
 `memory-core` tools and CLI, or the file-oriented Memory UI.
 
 ## Moving from a linked or path install
@@ -338,12 +323,9 @@ copy. Restore those settings afterwards:
    openclaw plugins inspect knowledge --runtime --json
    ```
 
-Vault data and plugin state live under `<state dir>/knowledge/`, not in the
-install directory, so switching copies does not move or reset them. Store
-membership is read from configuration, so restore `stores` before agents use
-Knowledge again. Until then, agents from a named store use their own isolated
-store, and a new empty one is created if none exists. The named store's data is
-kept. See
+Switching copies does not move or reset your vault. Restore `stores` before agents use
+Knowledge again; until then, agents from a named store use their own isolated store. The
+named store's data is kept. See
 [Discovery precedence](/plugins/manifest/package-json#discovery-precedence-duplicate-plugin-ids)
 and [Uninstall](/cli/plugins/uninstall-and-update#uninstall).
 

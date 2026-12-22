@@ -1,7 +1,7 @@
-// Tests info-style command responses, including effective tool inventory.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EffectiveToolInventoryResult } from "../../agents/tools-effective-inventory.types.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -19,8 +19,7 @@ import {
 import { buildStatusPluginsReply, buildStatusReply } from "./commands-status.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { handleWhoamiCommand } from "./commands-whoami.js";
-
-// Tests info-style commands that report context, status, skills, and session exports.
+import { buildCommandTestParams } from "./commands.test-harness.js";
 
 const buildExportTrajectoryCommandReplyMock = vi.hoisted(() =>
   vi.fn(async () => ({ text: "exported" })),
@@ -356,8 +355,6 @@ describe("info command handlers", () => {
   });
 });
 
-// Tests tool listing in info command responses.
-
 function makeInventoryEntry(params: {
   id: string;
   label: string;
@@ -575,7 +572,6 @@ describe("handleToolsCommand", () => {
       params.model = "gpt-4.1";
       params.sessionEntry = { sessionId: "tools-session", updatedAt: 1 };
       if (scenario.requiredTarget) {
-        // Command ownership cannot relax the canonical target's sandbox requirement.
         params.command.senderIsOwner = true;
         params.sessionEntry = { sessionId: "wrapper-session", updatedAt: 1, sandboxMode: "off" };
         params.sessionStore = {
@@ -599,7 +595,6 @@ describe("handleToolsCommand", () => {
             }
           : undefined,
       );
-      // Only the host's runtime identity is relevant; no Gateway method executes.
       const gateway = { localEmbedded: scenario.localEmbedded } as GatewayRequestContext;
       const result = await withPluginRuntimeGatewayContextResolver(
         scenario.unbound ? undefined : () => gateway,
@@ -823,5 +818,68 @@ describe("handleToolsCommand", () => {
     await handleToolsCommandImpl(params, true);
 
     expect(resolveToolsArg(toolsTestState.resolveToolsMock).accountId).toBe("work");
+  });
+});
+
+describe("denied /status", () => {
+  const controlUiOwner: Partial<MsgContext> = {
+    Provider: "webchat",
+    Surface: "webchat",
+    GatewayClientScopes: ["operator.admin"],
+    TurnGrant: decideTurnGrant(["operator.admin"]),
+  };
+
+  it.each<{
+    name: string;
+    ctx: Partial<MsgContext>;
+    allowFrom: Record<string, string[]>;
+    reply: unknown;
+  }>([
+    {
+      name: "runs for an admitted operator.admin Control UI turn outside commands.allowFrom",
+      ctx: controlUiOwner,
+      allowFrom: { "*": ["someone-else"] },
+      reply: { text: "status reply" },
+    },
+    {
+      name: "names the policy for a non-admin Control UI turn outside commands.allowFrom",
+      ctx: {
+        ...controlUiOwner,
+        GatewayClientScopes: ["operator.write"],
+        TurnGrant: decideTurnGrant(["operator.write"]),
+      },
+      allowFrom: { "*": ["someone-else"] },
+      reply: {
+        text: expect.stringContaining("`commands.allowFrom` does not include this Gateway client"),
+      },
+    },
+    {
+      name: "runs for a Control UI owner when commands.allowFrom only lists other channels",
+      ctx: controlUiOwner,
+      allowFrom: { whatsapp: ["someone-else"] },
+      reply: { text: "status reply" },
+    },
+    {
+      name: "refuses a native command from a denied channel sender",
+      ctx: { CommandSource: "native" },
+      allowFrom: { "*": ["someone-else"] },
+      reply: { text: "You are not authorized to use this command." },
+    },
+    {
+      name: "stays silent for a denied channel text sender",
+      ctx: {},
+      allowFrom: { "*": ["someone-else"] },
+      reply: undefined,
+    },
+  ])("$name", async ({ ctx, allowFrom, reply }) => {
+    const params = buildCommandTestParams(
+      "/status",
+      { commands: { text: true, allowFrom }, channels: { whatsapp: { allowFrom: ["*"] } } },
+      ctx,
+    );
+
+    const result = await handleStatusCommand(params, true);
+
+    expect(result).toEqual({ shouldContinue: false, ...(reply ? { reply } : {}) });
   });
 });

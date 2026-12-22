@@ -1,6 +1,6 @@
-// A current core that still owes plugin convergence retries it once through a same-version campaign.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { computeNextRunAtMs } from "../cron/schedule.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   closeUpdateFixtureDatabases,
@@ -39,7 +39,6 @@ const { checkTelemetryUpdateMock, detectRespawnSupervisorMock, versionMock } = a
 );
 
 const HOUR_MS = 60 * 60_000;
-// The ledger worker stamps campaign runs with real time; fixture runs use it too to keep order.
 const realDateNow = Date.now.bind(Date);
 const stable: OpenClawConfig = { update: { channel: "stable", auto: { enabled: true } } };
 
@@ -107,13 +106,11 @@ function check(cfg: OpenClawConfig = stable) {
   });
 }
 
-/** An hourly Gateway check, then the campaign's idle countdown. */
 async function hourlyCheck(cfg: OpenClawConfig = stable) {
   await check(cfg);
   await clock.advanceBy(60_000);
 }
 
-/** A kept update that left plugin convergence owed, as the updater records it. */
 function owedUpdate(
   options: {
     trigger?: "campaign" | "cli";
@@ -141,11 +138,21 @@ function owedUpdate(
 
 const owed = () => ledger.readOwedUpdateSteps().map(({ id, runId }) => ({ id, runId }));
 
-/**
- * What the handed-off `openclaw update` leaves in history: the already-current update retries
- * the owed step, which settles it, owes it again on this run, or fails the run outright. The
- * update-run watcher then releases the campaign from the terminal row.
- */
+const daily: OpenClawConfig = {
+  update: { channel: "stable", auto: { enabled: true, schedule: "0 3 * * *" } },
+};
+
+function nextWindow(cfg: OpenClawConfig, atMs: number): number {
+  return computeNextRunAtMs({ kind: "cron", expr: cfg.update!.auto!.schedule! }, atMs - 1)!;
+}
+
+function recordInstallingAttempt(atMs: number) {
+  writeConfigMachineState("update.checkState", {
+    autoLastAttemptVersion: "2.0.0",
+    autoLastAttemptAt: new Date(atMs).toISOString(),
+  });
+}
+
 function finishHandoff(runId: string, ownerRunId: string, outcome: "settled" | "owed" | "failed") {
   if (outcome === "settled") {
     ledger.settleUpdateRunOwedStep(ownerRunId, "plugin-convergence");
@@ -163,13 +170,32 @@ function finishHandoff(runId: string, ownerRunId: string, outcome: "settled" | "
 }
 
 describe("automatic retry of owed plugin steps", () => {
+  it("keeps plugin-only recovery available when the core package is not writable", async () => {
+    const { canWriteUpdatePackage } = await import("../update/package-write-access.js");
+    const writable = vi.mocked(canWriteUpdatePackage);
+    writable.mockResolvedValue(false);
+    try {
+      owedUpdate();
+      await hourlyCheck();
+      expect(runAuto).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ packageTargetVersion: "2.0.0" }),
+        expect.anything(),
+      );
+      expect(ledger.listUpdateRuns()[0]).toMatchObject({
+        trigger: "campaign",
+        before: { version: "2.0.0" },
+      });
+    } finally {
+      writable.mockResolvedValue(true);
+    }
+  });
+
   it.each(["settled", "owed", "failed"] as const)(
     "hands off one same-version update per owed row; the retry %s",
     async (outcome) => {
       const owner = owedUpdate();
 
       await check();
-      // Nothing newer is published: a campaign without a target or an available version.
       expect(getUpdateSchedule()?.campaign).toMatchObject({ state: "countdown" });
       expect(getUpdateSchedule()?.target).toBeUndefined();
       expect(getUpdateAvailable()).toBeNull();
@@ -210,7 +236,6 @@ describe("automatic retry of owed plugin steps", () => {
     await hourlyCheck();
     expect(runAuto).toHaveBeenCalledOnce();
 
-    // A person runs `openclaw update` on the current core; convergence fails again.
     owedUpdate({ trigger: "cli", before: "2.0.0" });
     await hourlyCheck();
     expect(runAuto).toHaveBeenCalledTimes(2);
@@ -239,7 +264,6 @@ describe("automatic retry of owed plugin steps", () => {
 
     registry("latest", "2.0.1");
     await hourlyCheck();
-    // The stable rollout window for a new release still applies.
     clock.setTime(Date.now() + 19 * HOUR_MS);
     await hourlyCheck();
 
@@ -268,7 +292,6 @@ describe("automatic retry of owed plugin steps", () => {
     const owner = owedUpdate();
     await check();
     expect(getUpdateSchedule()?.campaign).toMatchObject({ state: "countdown" });
-    // For example, `openclaw update repair` from a shell.
     ledger.settleUpdateRunOwedStep(owner, "plugin-convergence");
     await clock.advanceBy(60_000);
 
@@ -291,11 +314,7 @@ describe("automatic retry of owed plugin steps", () => {
 
   it("waits an hour after the automatic update that installed this version", async () => {
     owedUpdate();
-    // The Gateway that handed off that update recorded its attempt just before.
-    writeConfigMachineState("update.checkState", {
-      autoLastAttemptVersion: "2.0.0",
-      autoLastAttemptAt: new Date(Date.now() - 30 * 60_000).toISOString(),
-    });
+    recordInstallingAttempt(Date.now() - 30 * 60_000);
 
     await hourlyCheck();
     expect(runAuto).not.toHaveBeenCalled();
@@ -303,6 +322,88 @@ describe("automatic retry of owed plugin steps", () => {
     clock.setTime(Date.now() + HOUR_MS);
     await hourlyCheck();
     expect(runAuto).toHaveBeenCalledOnce();
+  });
+
+  it("waits an hour after the installing automatic update on a five-minute cron schedule", async () => {
+    const cron: OpenClawConfig = {
+      update: { channel: "stable", auto: { enabled: true, schedule: "*/5 * * * *" } },
+    };
+    owedUpdate();
+    const window = nextWindow(cron, Date.now());
+    recordInstallingAttempt(window - 5 * 60_000);
+
+    clock.setTime(window);
+    await hourlyCheck(cron);
+    expect(runAuto).not.toHaveBeenCalled();
+    expect(getUpdateSchedule()?.campaign).toBeUndefined();
+
+    const firstEligible = window - 5 * 60_000 + HOUR_MS;
+    clock.setTime(firstEligible - 5 * 60_000);
+    await hourlyCheck(cron);
+    expect(runAuto).not.toHaveBeenCalled();
+    clock.setTime(firstEligible);
+    await hourlyCheck(cron);
+    expect(runAuto).toHaveBeenCalledOnce();
+  });
+
+  it("resumes a held retry when the hold ends outside its cron window, once", async () => {
+    const owner = owedUpdate();
+    const window = nextWindow(daily, Date.now());
+    recordInstallingAttempt(window - 24 * HOUR_MS);
+    clock.setTime(window);
+    await check(daily);
+    await clock.advanceBy(30_000);
+    expect(lifecycle.campaign?.hold()).toBe(true);
+    const { holdUntilMs } = getUpdateSchedule()!.campaign!;
+
+    clock.setTime(window + HOUR_MS);
+    await check(daily);
+    expect(getUpdateSchedule()?.campaign).toMatchObject({ holdUntilMs });
+
+    await clock.advanceTo(holdUntilMs!);
+    expect(getUpdateSchedule()?.campaign).toMatchObject({ state: "countdown" });
+    await clock.advanceBy(60_000);
+    expect(runAuto).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ packageTargetVersion: "2.0.0" }),
+      expect.anything(),
+    );
+    const [retry] = ledger.listUpdateRuns();
+    finishHandoff(retry!.runId, owner, "owed");
+
+    await hourlyCheck(daily);
+    clock.setTime(nextWindow(daily, Date.now()));
+    await hourlyCheck(daily);
+    expect(runAuto).toHaveBeenCalledOnce();
+    expect(getUpdateSchedule()?.campaign).toBeUndefined();
+  });
+
+  it("drops a held retry for a new release", async () => {
+    owedUpdate();
+    await check();
+    expect(lifecycle.campaign?.hold()).toBe(true);
+
+    registry("latest", "2.0.1");
+    clock.setTime(Date.now() + HOUR_MS);
+    await check();
+    expect(getUpdateSchedule()?.campaign).toBeUndefined();
+    expect(getUpdateSchedule()?.target).toEqual({ kind: "package", version: "2.0.1" });
+    await clock.advanceBy(16 * 60_000);
+    expect(runAuto).not.toHaveBeenCalled();
+  });
+
+  it("drops a held retry once the row is settled", async () => {
+    const owner = owedUpdate();
+    await check();
+    expect(lifecycle.campaign?.hold()).toBe(true);
+
+    ledger.settleUpdateRunOwedStep(owner, "plugin-convergence");
+    clock.setTime(Date.now() + HOUR_MS);
+    await check();
+    expect(getUpdateSchedule()?.campaign).toBeUndefined();
+
+    await clock.advanceBy(16 * 60_000);
+    expect(runAuto).not.toHaveBeenCalled();
+    expect(owed()).toEqual([]);
   });
 
   it.each([

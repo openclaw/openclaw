@@ -1,22 +1,11 @@
-/**
- * Memory prompt owner costs: 40 synthetic plugins with 25 tools each, two memory
- * supplements and two async preparations. No Gateway or external I/O is used.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/memory-prompt-copy-measure.ts \
- *   --mode timing --iterations 3000 --owner-file .local/base-memory-state.ts
- * Omit --owner-file for current source. Alternate five base/candidate timing
- * pairs, then five separate allocation pairs; traced CPU is diagnostic only.
- * Counts mode --expect-copies 1 is the regression (base copies three arrays).
- * Acceptance: identical output, two fewer copying sorts, lower allocation and
- * non-adverse untraced CPU. This measures owner cost, not whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -89,12 +78,7 @@ let copies = 0;
 let copiedElements = 0;
 const originalSort = Array.prototype.toSorted;
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 try {
   if (values.mode === "counts") {
@@ -113,9 +97,7 @@ try {
   const used = process.threadCpuUsage(cpu);
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
   }
   assert.deepEqual(output.context.availableTools, expectedTools);
   assert.deepEqual(memory.buildMemoryPromptSection(params, output), expectedLines);

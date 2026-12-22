@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   runSubagentStateWorkerOperation,
@@ -349,8 +348,6 @@ it.each(
   },
 );
 
-// src/auto-reply/reply/session.test.ts owns parent identity rebind in
-// "reacquires a changed identity before an explicit reset".
 it.each(["chat", "rpc"] as const)(
   "%s reset drains parent then child admissions before committing the boundary",
   async (boundary) => {
@@ -388,8 +385,6 @@ it.each(["chat", "rpc"] as const)(
       parentAdmission.release();
       await childInterrupted.promise;
       expect(read(parentKey)?.lifecycleRevision).toBe("before-reset");
-      // A child finalizer writes through the same store lane before releasing.
-      // Running cleanup inside that lane would deadlock this real write.
       await patch(childKey("draining"), { displayName: "finalized before reset" });
       childAdmission.release();
       await reset;
@@ -490,7 +485,7 @@ it.each(["sessionId", "lifecycleRevision"] as const)(
       expect(read(parentKey)?.[field]).toBe("replacement");
       expect(getFollowupQueueDepth(parentKey)).toBe(1);
     } finally {
-      clearSessionQueues([parentKey]);
+      clearSessionQueues([parentKey], "reset");
       unregisterInternalHook("command:reset", replaceParent);
     }
   },
@@ -560,9 +555,7 @@ it.each(["chat", "rpc"] as const)(
       for (const pid of pids) {
         try {
           process.kill(pid, "SIGKILL");
-        } catch {
-          // Already stopped.
-        }
+        } catch {}
       }
     }
   },

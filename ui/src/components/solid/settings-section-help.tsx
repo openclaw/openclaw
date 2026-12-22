@@ -4,7 +4,6 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { Icon } from "./icon.tsx";
 import { Popover, type PopoverHandle } from "./popover.tsx";
 
-/** The section's "?": longer explanations stay one click away instead of filling the page. */
 export function SettingsSectionHelp(props: { id: string; section: string; children: JSX.Element }) {
   const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
   let popover!: PopoverHandle;

@@ -1,6 +1,3 @@
-/**
- * WebSocket connection startup regression tests.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDeviceAuthPayload } from "../../../packages/gateway-client/src/device-auth.js";
 import {
@@ -89,7 +86,6 @@ type StartupConnectResponse = {
 const connectionCleanups = new Set<() => Promise<void>>();
 
 function ownStartupCleanup(owners: Set<() => Promise<void>>, run: () => Promise<unknown>) {
-  // A failed drain stays owned; a later teardown cannot turn it into a clean reset.
   let settlement: Promise<void> | undefined;
   owners.add(
     () =>
@@ -100,7 +96,6 @@ function ownStartupCleanup(owners: Set<() => Promise<void>>, run: () => Promise<
 }
 
 async function drainStartupCleanups(owners: Set<() => Promise<void>>) {
-  // Start every sibling close before joining, including shared connection-work owners.
   const pending = [...owners].map((cleanup) => ({ cleanup, completion: cleanup() }));
   await runQaGatewayFixture(
     async () => {
@@ -527,7 +522,6 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
         ),
       );
 
-      // The handler is lazy-loaded; wait for its actual frame instead of a one-second poll.
       const response = await responseReceived.promise;
       expect(response?.type).toBe("res");
       expect(response?.id).toBe("connect-1");
@@ -562,7 +556,6 @@ describe("attachGatewayWsConnectionHandler startup readiness", () => {
   );
 
   it.each([
-    // Node preparation goes directly from provisioning to ready; bootstrapping is SSH-only.
     ["provisioning", false],
     ["ready", false],
     ["attached", false],

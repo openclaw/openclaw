@@ -33,4 +33,23 @@ it("resolves google without changing the Gemini index identity", async () => {
   expect(google.provider?.id).toBe("gemini");
   expect(google.runtime?.id).toBe("gemini");
   expect(google.runtime?.cacheKeyData).toEqual(gemini.runtime?.cacheKeyData);
+
+  const model = "models/google/gemini-embedding-2";
+  const baseUrl = "https://embedding.example/v1beta";
+  const create = (dimensions: number) =>
+    alias.create({
+      ...options,
+      provider: "google",
+      model,
+      dimensions,
+      remote: { ...options.remote, baseUrl },
+    });
+  const narrow = await create(768);
+  expect(narrow.provider?.model).toBe("gemini-embedding-2");
+  expect(alias.resolveIndexModel?.(model, "google")).toBe(narrow.provider?.model);
+  expect(narrow.runtime?.cacheKeyData).toMatchObject({
+    baseUrl,
+    outputDimensionality: 768,
+  });
+  expect((await create(3072)).runtime?.cacheKeyData).not.toEqual(narrow.runtime?.cacheKeyData);
 });

@@ -1,5 +1,4 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import { replaceCompactionReplayOwnerContent } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 import type { ImageSanitizationLimits } from "../image-sanitization.js";
@@ -11,9 +10,7 @@ import { sanitizeContentBlocksImages } from "../tool-images.js";
 
 type AssistantContent = Extract<AgentMessage, { role: "assistant" }>["content"];
 type ContentBlock = AssistantContent[number] | AgentToolResult<unknown>["content"][number];
-export const EMPTY_CONTENT_PLACEHOLDER = "[empty content omitted]";
-// Weak content roots survive rebuilt tool-result envelopes without retaining sessions.
-// Image outcomes remain owned by tool-images: backend failures must stay retryable.
+const EMPTY_CONTENT_PLACEHOLDER = "[empty content omitted]";
 const imageFreeReplayContent: WeakMap<ContentBlock[], ContentBlock[]>[] = [];
 
 function dropEmptyTextBlocks<T>(content: T[], preserveSignedText = false): T[] {
@@ -35,20 +32,16 @@ export type ReplayImageOptions = {
   sanitizeToolCallIds?: boolean;
   preserveNativeAnthropicToolUseIds?: boolean;
   duplicateToolCallIdStyle?: "openai";
-  /**
-   * Mode for tool call ID sanitization:
-   * - "strict" (alphanumeric only)
-   * - "strict9" (alphanumeric only, length 9)
-   */
   toolCallIdMode?: ToolCallIdMode;
   preserveSignatures?: boolean;
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    keepEncryptedReasoningDetails?: boolean;
   };
 } & ImageSanitizationLimits;
 
-export function prepareAssistantReplayImageContent<T>(
+function prepareAssistantReplayImageContent<T>(
   content: T[],
   preserveSignatures: boolean,
   options?: ReplayImageOptions,
@@ -61,8 +54,7 @@ export function prepareAssistantReplayImageContent<T>(
   );
 }
 
-/** Synchronous half of replay sanitation; media work remains in tool-images. */
-export function prepareReplayImageContent(
+function prepareReplayImageContent(
   message: AgentMessage,
   options?: ReplayImageOptions,
 ): ContentBlock[] | undefined {
@@ -84,7 +76,7 @@ export function prepareReplayImageContent(
     : content;
 }
 
-export function finishReplayImageContentWithAdapter<T, B>(
+function finishReplayImageContentWithAdapter<T, B>(
   message: T,
   sanitized: B[],
   adapter: {
@@ -108,7 +100,7 @@ export function finishReplayImageContentWithAdapter<T, B>(
     : adapter.replace(message, content);
 }
 
-export function finishReplayImageContent(
+function finishReplayImageContent(
   message: AgentMessage,
   sanitized: ContentBlock[],
 ): AgentMessage | null {
@@ -130,26 +122,17 @@ export function finishReplayImageContent(
         content = row.content;
       }
       if (row.role === "assistant") {
-        if (content === row.content && !row.providerReplay) {
+        if (content === row.content) {
           return row;
         }
         // SAFETY: assistant sanitation only filters its blocks or removes signatures; image omissions are text.
-        return replaceCompactionReplayOwnerContent(row, content as AssistantContent);
+        return { ...row, content: content as AssistantContent };
       }
       // SAFETY: user/tool-result sanitation preserves text/image blocks or substitutes an omission text block.
       const userOrResultContent = content as AgentToolResult<unknown>["content"];
       return content === row.content ? row : { ...row, content: userOrResultContent };
     },
   });
-}
-
-/** Caller may collect this result immediately when its content contains no image blocks. */
-export function sanitizeImageFreeReplayMessage(
-  message: AgentMessage,
-  options?: ReplayImageOptions,
-): AgentMessage | null {
-  const content = prepareReplayImageContent(message, options);
-  return content === undefined ? message : finishReplayImageContent(message, content);
 }
 
 export async function sanitizeSessionMessagesImages(
@@ -160,7 +143,6 @@ export async function sanitizeSessionMessagesImages(
   const imageSanitization = {
     maxDimensionPx: options?.maxDimensionPx,
     maxBytes: options?.maxBytes,
-    // Replay does not rewrite stored images, even after a successful reply.
     verifyDecodability: true,
   };
   const sanitizeImages = (content: ContentBlock[]) => {
@@ -179,7 +161,8 @@ export async function sanitizeSessionMessagesImages(
     1 |
     (options?.preserveSignatures ? 2 : 0) |
     (options?.sanitizeThoughtSignatures?.allowBase64Only ? 4 : 0) |
-    (options?.sanitizeThoughtSignatures?.includeCamelCase ? 8 : 0);
+    (options?.sanitizeThoughtSignatures?.includeCamelCase ? 8 : 0) |
+    (options?.sanitizeThoughtSignatures?.keepEncryptedReasoningDetails ? 32 : 0);
   const out: AgentMessage[] = [];
   for (const msg of sanitizedIds) {
     if (!msg || typeof msg !== "object") {
@@ -196,7 +179,6 @@ export async function sanitizeSessionMessagesImages(
       continue;
     }
     const content = Array.isArray(msg.content) ? msg.content : [];
-    // User and tool results can share frozen content, but only user text gets a placeholder.
     const policy =
       msg.role === "assistant"
         ? assistantPolicy | (msg.stopReason === "error" ? 2 : 0)

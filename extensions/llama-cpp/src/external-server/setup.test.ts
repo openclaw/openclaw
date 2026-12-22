@@ -5,7 +5,9 @@ import type {
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import { LLAMA_CPP_PROVIDER_ID } from "../defaults.js";
+import { LLAMA_APP_SERVER } from "./defaults.js";
 import { modelConfig, successfulDiscovery } from "./external-server.test-support.js";
+import { createLlamaServerAuthMethod } from "./registration.js";
 import {
   configureLlamaServerNonInteractive as configure,
   detectLlamaServerSetup as detect,
@@ -285,7 +287,7 @@ it("validates the server URL before discovery and accepts a corrected host short
 });
 
 it.each([
-  [undefined, undefined, "http://127.0.0.1:8080/v1"],
+  [undefined, undefined, "http://127.0.0.1:9931/v1"],
   ["http://gpu-box:8080/v1", "http://gpu-box:8080", "http://gpu-box:8080/v1"],
 ])(
   "blank input with saved URL %s uses the default or prefilled origin",
@@ -294,7 +296,7 @@ it.each([
     await runSetup(prompter, saved ? configWithProvider({ baseUrl: saved }) : {});
     expect(prompter.text.mock.calls[0]?.[0]).toMatchObject({
       initialValue,
-      placeholder: "http://127.0.0.1:8080",
+      placeholder: "http://127.0.0.1:9931",
     });
     expectDiscovery({ baseUrl });
   },
@@ -349,7 +351,7 @@ it.each([false, true])(
         expect(configured).not.toHaveProperty(field);
       }
       expect(configured?.params).toBeUndefined();
-      expect(configured?.models).toEqual([expect.objectContaining({ id: MODEL_ID })]);
+      expect(configured?.models).toEqual([]);
       expect(result.defaultModel).toBe(MODEL_REF);
       expect(result.configPatch?.auth).toEqual({
         profiles: { "llama-cpp:default": undefined },
@@ -437,7 +439,10 @@ it.each(authPolicyCases)(
     expectDiscovery({ apiKey: expectedApiKey, headers: expectedHeaders });
     expect(provider?.headers).toEqual(expectedHeaders);
     if (action !== "preserve") {
-      expect(provider).toMatchObject({ auth: undefined, apiKey: undefined });
+      expect(provider).toMatchObject({
+        auth: action === "remove" && !expectedHeaders ? "none" : undefined,
+        apiKey: undefined,
+      });
     }
     if (action === "upsert") {
       expect(upsertProfileMock.mock.lastCall?.[0]).toMatchObject({
@@ -457,20 +462,68 @@ it.each(authPolicyCases)(
   },
 );
 
-it("propagates unreachable discovery during setup without changing auth", async () => {
-  discoverMock.mockResolvedValue({
-    kind: "unreachable",
-    endpoint: successfulDiscovery().endpoint,
-    error: new Error("connect ECONNREFUSED"),
-  });
-  const ctx = nonInteractiveContext();
-  await expect(configure(ctx)).rejects.toThrow(
-    "llama-server could not be reached at http://localhost:8080.",
-  );
+it.each([
+  [
+    "llama-server unreachable",
+    undefined,
+    { kind: "unreachable", error: new Error("connect ECONNREFUSED") },
+    "llama-server could not be reached at http://localhost:8080. " +
+      "Start llama-server or check the URL, then retry setup.",
+  ],
+  [
+    "llama-server http-error",
+    undefined,
+    { kind: "http-error", status: 503, path: "/health" },
+    "llama-server returned HTTP 503 for /health at http://localhost:8080.",
+  ],
+  [
+    "llama-server invalid-response",
+    undefined,
+    { kind: "invalid-response", path: "/v1/models" },
+    "llama-server returned an invalid response from /v1/models at http://localhost:8080.",
+  ],
+  [
+    "Llama app unreachable",
+    LLAMA_APP_SERVER,
+    { kind: "unreachable", error: new Error("connect ECONNREFUSED") },
+    "Llama could not be reached at http://localhost:8080. " +
+      "Make sure Llama is open and the server address is correct.",
+  ],
+  [
+    "Llama app http-error",
+    LLAMA_APP_SERVER,
+    { kind: "http-error", status: 503, path: "/health" },
+    "Llama returned HTTP 503 for /health at http://localhost:8080. " +
+      "Wait for Llama to be ready, then try again.",
+  ],
+  [
+    "Llama app invalid-response",
+    LLAMA_APP_SERVER,
+    { kind: "invalid-response", path: "/v1/models" },
+    "Llama returned an invalid response from /v1/models at http://localhost:8080. " +
+      "Check the Llama server address and try again.",
+  ],
+] as const)("reports %s without changing auth", async (_name, server, failure, expected) => {
+  discoverMock.mockResolvedValue({ ...failure, endpoint: successfulDiscovery().endpoint });
+  const ctx = nonInteractiveContext({ customBaseUrl: LOCAL_BASE_URL });
+  ctx.authChoice = server?.id ?? ctx.authChoice;
+  await expect(configure(ctx, server)).rejects.toHaveProperty("message", expected);
   expect(ctx.runtime.error).not.toHaveBeenCalled();
   expect(ctx.runtime.exit).not.toHaveBeenCalled();
   expectAuthUnchanged();
 });
+
+it.each([undefined, LLAMA_APP_SERVER])(
+  "saves an explicit keyless connection with a live catalog",
+  async (server) => {
+    const ctx = nonInteractiveContext();
+    const result = await configure(ctx, server);
+    expect(result?.models?.providers?.[server?.id ?? LLAMA_CPP_PROVIDER_ID]).toMatchObject({
+      auth: "none",
+      models: [],
+    });
+  },
+);
 
 it("rejects a requested model absent from discovery", async () => {
   const ctx = nonInteractiveContext({ customModelId: "missing" });
@@ -478,4 +531,321 @@ it("rejects a requested model absent from discovery", async () => {
     "llama-server model missing was not found. Available models: qwen/model:Q4_K_M",
   );
   expect(ctx.runtime.exit).not.toHaveBeenCalled();
+});
+
+it.each(["merge", "replace"] as const)(
+  "saves connection only except explicit %s catalog ownership",
+  async (mode) => {
+    const authored = modelConfig({ name: "My model", contextWindow: 16384 });
+    const config = {
+      models: { mode, providers: { "llama-cpp": { baseUrl: LOCAL_BASE_URL, models: [authored] } } },
+    };
+    const extra = modelConfig({ id: "discovered/extra", name: "Live extra" });
+    const discovery = successfulDiscovery();
+    discovery.models.push({ config: extra, status: "loaded", failed: false });
+    discoverMock.mockResolvedValue(discovery);
+    const prepared = await prepare({ config, env: {}, modelRef: MODEL_REF });
+    expect(prepared && configuredProvider(prepared)?.models).toEqual(
+      mode === "replace" ? [authored, extra] : [authored],
+    );
+    expect(config.models.providers["llama-cpp"].models).toEqual([authored]);
+    const fresh = await prepare({ config: {}, env: {}, modelRef: MODEL_REF });
+    expect(fresh && configuredProvider(fresh)?.models).toEqual([]);
+  },
+);
+
+it.each([undefined, LLAMA_APP_SERVER])(
+  "seeds only writable chat rows and the explicit weak match for %j",
+  async (server) => {
+    const discovery = successfulDiscovery();
+    const manual = modelConfig({ id: "text-embedding-custom" });
+    discovery.models.push(
+      {
+        config: modelConfig({ id: "embed", inference: { chat: false } }),
+        status: "loaded",
+        failed: false,
+      },
+      {
+        config: { ...manual, inference: { chat: true, chatEvidence: "unlikely" } },
+        status: "loaded",
+        failed: false,
+      },
+    );
+    discoverMock.mockResolvedValue(discovery);
+    const id = server?.id ?? LLAMA_CPP_PROVIDER_ID;
+    const config = { models: { mode: "replace" as const } };
+    const guided = await prepare({ config, env: {}, modelRef: `${id}/${MODEL_ID}` }, server);
+    expect(guided?.configPatch?.models?.providers?.[id]?.models).toStrictEqual([
+      discovery.models[0]?.config,
+    ]);
+    const ctx = nonInteractiveContext({ customModelId: manual.id });
+    ctx.config = config;
+    const cli = await configure(ctx, server);
+    expect(cli?.models?.providers?.[id]?.models).toStrictEqual([
+      discovery.models[0]?.config,
+      manual,
+    ]);
+    expect(discovery.models.at(-1)?.config.inference?.chatEvidence).toBe("unlikely");
+  },
+);
+
+it("detects and rechecks Llama without changing installed llama.cpp or its primary model", async () => {
+  const method = createLlamaServerAuthMethod(LLAMA_APP_SERVER);
+  const guided = method.appGuidedSetup;
+  if (!guided) {
+    throw new Error("Missing guided Llama setup");
+  }
+  discoverMock.mockResolvedValue(successfulDiscovery("http://127.0.0.1:9931"));
+  const config: ProviderAuthContext["config"] = {
+    agents: { defaults: { model: { primary: "llama-cpp/installed" } } },
+    models: {
+      providers: {
+        "llama-cpp": {
+          baseUrl: LOCAL_BASE_URL,
+          models: [],
+          localService: { command: "/managed/llama-server" },
+        },
+      },
+    },
+  };
+  const before = JSON.stringify(config);
+  const detected = await guided.detect({ config, env: {} });
+  expect(detected?.modelRef).toBe("llama-app/" + MODEL_ID);
+  const prepared = await guided.prepare({ config, env: {}, modelRef: "llama-app/" + MODEL_ID });
+  expect(prepared?.configPatch?.models?.providers?.["llama-app"]).toMatchObject({
+    auth: "none",
+    baseUrl: "http://127.0.0.1:9931/v1",
+    models: [],
+  });
+  expect(prepared?.configPatch?.models?.providers?.["llama-cpp"]).toBeUndefined();
+  expect(prepared?.configPatch?.agents).toBeUndefined();
+  expect(JSON.stringify(config)).toBe(before);
+  await expect(
+    guided.prepare({ config, env: {}, modelRef: "llama-app/missing" }),
+  ).resolves.toBeNull();
+  expect(discoverMock).toHaveBeenCalledTimes(3);
+  expectDiscovery({
+    server: LLAMA_APP_SERVER,
+    requireAppListener: true,
+    baseUrl: "http://127.0.0.1:9931",
+    useRuntimeDefaults: false,
+  });
+  expectAuthUnchanged();
+});
+
+function appSetupContext() {
+  const unexpected = (): never => {
+    throw new Error("Unexpected setup interaction");
+  };
+  const prompter = {
+    ...prompterFor(""),
+    note: vi.fn(),
+    intro: unexpected,
+    outro: unexpected,
+    select: vi.fn(),
+    multiselect: unexpected,
+    progress: unexpected,
+  };
+  const ctx: ProviderAuthContext = {
+    config: {},
+    env: {},
+    runtime: runtime(),
+    isRemote: true,
+    prompter,
+    openUrl: unexpected,
+    oauth: { createVpsAwareHandlers: unexpected },
+  };
+  return { ctx, prompter };
+}
+
+const idleApp = {
+  ...successfulDiscovery(LLAMA_APP_SERVER.defaultOrigin),
+  models: [],
+  readyApp: true,
+};
+
+it("keeps Llama setup open until a chat model is installed and confirmed", async () => {
+  const { ctx, prompter } = appSetupContext();
+  const method = createLlamaServerAuthMethod(LLAMA_APP_SERVER);
+  const installed = successfulDiscovery(LLAMA_APP_SERVER.defaultOrigin, { name: "Qwen 3" });
+  installed.models[0]!.status = "unloaded";
+  discoverMock
+    .mockResolvedValueOnce({ ...idleApp, readyApp: false })
+    .mockResolvedValueOnce(idleApp)
+    .mockResolvedValueOnce(idleApp)
+    .mockResolvedValueOnce({ ...installed, readyApp: true });
+  prompter.select
+    .mockResolvedValueOnce("retry")
+    .mockResolvedValueOnce("retry")
+    .mockResolvedValueOnce("use");
+  const result = await method.run(ctx);
+  expect(prompter.text).toHaveBeenCalledTimes(1);
+  expect(prompter.note).not.toHaveBeenCalledWith(
+    expect.stringContaining("Get Llama"),
+    expect.anything(),
+  );
+  expect(prompter.select).toHaveBeenCalledTimes(3);
+  expect(prompter.select.mock.calls[0]?.[0]).toMatchObject({
+    message: expect.stringContaining("Gateway"),
+    options: [
+      { value: "retry", label: "Check for models" },
+      { value: "cancel", label: "Cancel" },
+    ],
+    initialValue: "retry",
+  });
+  expect(prompter.confirm).toHaveBeenCalledTimes(1);
+  expect(prompter.select).toHaveBeenLastCalledWith({
+    message: expect.stringContaining(MODEL_ID),
+    options: [
+      { value: "use", label: "Use Qwen 3" },
+      { value: "cancel", label: "Cancel" },
+    ],
+    initialValue: "cancel",
+  });
+  expect(discoverMock.mock.calls.slice(1).map(([input]) => input.requireAppListener)).toEqual([
+    true,
+    true,
+    true,
+  ]);
+  expect(result.defaultModel).toBe("llama-app/" + MODEL_ID);
+  expect(result.configPatch?.models?.providers?.["llama-app"]?.models).toEqual([]);
+  expect(ctx.config).toEqual({});
+});
+
+it.each([
+  ["cancel", undefined],
+  ["use", undefined],
+  ["retry", "cancel"],
+  ["retry", undefined],
+  ["retry", true],
+  ["retry", "retry"],
+] as const)(
+  "leaves Llama credentials alone on %s / %s without model consent",
+  async (answer, consent) => {
+    const { ctx, prompter } = appSetupContext();
+    discoverMock
+      .mockResolvedValueOnce(idleApp)
+      .mockResolvedValueOnce(idleApp)
+      .mockResolvedValueOnce({ ...successfulDiscovery(), readyApp: true });
+    prompter.select.mockResolvedValueOnce(answer).mockResolvedValueOnce(consent);
+    await expect(createLlamaServerAuthMethod(LLAMA_APP_SERVER).run(ctx)).rejects.toMatchObject({
+      name: "WizardCancelledError",
+    });
+    expect(discoverMock).toHaveBeenCalledTimes(answer === "retry" ? 3 : 2);
+    expectAuthUnchanged();
+    expect(ctx.config).toEqual({});
+  },
+);
+
+it.each([
+  [{ ...idleApp, download: "incomplete" }, "incomplete"],
+  [
+    { ...successfulDiscovery(undefined, { inference: { chat: false } }), readyApp: true },
+    "None of the available models",
+  ],
+  [{ ...idleApp, readyApp: false, appLoading: true }, "starting"],
+  [{ ...idleApp, models: [{ ...successfulDiscovery().models[0], failed: true }] }, "couldn't load"],
+  [{ kind: "unreachable", endpoint: idleApp.endpoint }, "lost its connection"],
+] as const)("allows a fresh check after %j without restarting setup", async (interrupted, hint) => {
+  const { ctx, prompter } = appSetupContext();
+  discoverMock
+    .mockResolvedValueOnce(idleApp)
+    .mockResolvedValueOnce(idleApp)
+    .mockResolvedValueOnce(interrupted)
+    .mockResolvedValueOnce({ ...successfulDiscovery(), readyApp: true });
+  prompter.select
+    .mockResolvedValueOnce("retry")
+    .mockResolvedValueOnce("retry")
+    .mockResolvedValueOnce("use");
+  const result = await run(ctx, LLAMA_APP_SERVER);
+  expect(prompter.select.mock.calls[1]?.[0].message).toContain(hint);
+  expect(prompter.select.mock.calls[2]?.[0].options[0].label).toBe(`Use ${MODEL_ID}`);
+  expect(result.defaultModel).toBe(`llama-app/${MODEL_ID}`);
+  expect(prompter.text).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [{ kind: "http-error", status: 401, path: "/models" }, "API key"],
+  [{ kind: "http-error", status: 403, path: "/health" }, "API key"],
+  [{ kind: "invalid-response", path: "/models" }, "server address"],
+] as const)(
+  "reports %j instead of offering a download on a failed check",
+  async (failure, hint) => {
+    const { ctx, prompter } = appSetupContext();
+    discoverMock
+      .mockResolvedValueOnce(idleApp)
+      .mockResolvedValueOnce(idleApp)
+      .mockResolvedValueOnce({ ...failure, endpoint: idleApp.endpoint });
+    prompter.select.mockResolvedValueOnce("retry");
+    const setup = run(ctx, LLAMA_APP_SERVER);
+    await expect(setup).rejects.toThrow(hint);
+    if (failure.kind === "http-error") {
+      await expect(setup).rejects.toMatchObject({ reason: "grant_rejected" });
+    } else {
+      await expect(setup).rejects.not.toHaveProperty("reason");
+    }
+    expect(prompter.select).toHaveBeenCalledTimes(1);
+    expectAuthUnchanged();
+  },
+);
+
+it("reports an initial access failure without prompting for a model or changing auth", async () => {
+  const { ctx, prompter } = appSetupContext();
+  discoverMock.mockResolvedValueOnce({
+    kind: "http-error",
+    status: 401,
+    path: "/models",
+    endpoint: idleApp.endpoint,
+  });
+  await expect(run(ctx, LLAMA_APP_SERVER)).rejects.toMatchObject({
+    reason: "grant_rejected",
+    message: expect.stringContaining("API key"),
+  });
+  expect(prompter.select).not.toHaveBeenCalled();
+  expectAuthUnchanged();
+});
+
+it("does not infer an installed app from an empty compatible server", async () => {
+  const { ctx, prompter } = appSetupContext();
+  discoverMock.mockResolvedValue({ ...idleApp, readyApp: false });
+  await expect(createLlamaServerAuthMethod(LLAMA_APP_SERVER).run(ctx)).rejects.toThrow(
+    "No Llama server text models",
+  );
+  expect(prompter.select).not.toHaveBeenCalled();
+  expectAuthUnchanged();
+});
+
+it("cancels the Llama connection prompt without discovery or credential mutation", async () => {
+  const method = createLlamaServerAuthMethod(LLAMA_APP_SERVER);
+  const abort = new Error("Cancelled");
+  abort.name = "AbortError";
+  const unexpected = (): never => {
+    throw new Error("Unexpected setup interaction");
+  };
+  const config = {};
+  await expect(
+    method.run({
+      config,
+      env: {},
+      runtime: runtime(),
+      isRemote: false,
+      prompter: {
+        ...prompterFor(""),
+        text: vi.fn(async () => {
+          throw abort;
+        }),
+        note: vi.fn(),
+        intro: unexpected,
+        outro: unexpected,
+        select: unexpected,
+        multiselect: unexpected,
+        progress: unexpected,
+      },
+      openUrl: unexpected,
+      oauth: { createVpsAwareHandlers: unexpected },
+    }),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(config).toEqual({});
+  expect(discoverMock).not.toHaveBeenCalled();
+  expectAuthUnchanged();
 });

@@ -5,17 +5,18 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { readRunExecutionGrant } from "../agents/admitted-run-context.js";
 import { createExecTool } from "../agents/bash-tools.js";
 import { createAgentHarnessHostCapabilities } from "../agents/harness/host-capability.js";
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import { listRpcSourceEntries } from "../sessions/session-controller.rpc-sources.js";
+import { getRpcSourceForGateway } from "../sessions/session-controller.rpc-sources.js";
+import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
-import { captureRpcSourceScopeMatcher } from "./session-runtime-scope.js";
 import { talkClientHandlers } from "./talk/handlers/client.js";
 import {
   createGatewaySuiteHarness,
@@ -53,7 +54,6 @@ export async function runTalkNodePermissionParity({
   runEmbeddedAgent,
   rpc,
   waitForDispatchEnd,
-  expectRevokedWriter,
   setFailureReporter,
   publicOnly = false,
 }: TalkParityFixture & {
@@ -65,7 +65,6 @@ export async function runTalkNodePermissionParity({
   storePath: string;
   connectionId: string;
   rpc: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  expectRevokedWriter: (runId: string, isCurrent: () => boolean) => void;
   setFailureReporter: (report: () => void) => void;
 }) {
   const diagnostic = { cell: "setup", lastCompletedAwait: "none", cleanup: "none" };
@@ -73,9 +72,10 @@ export async function runTalkNodePermissionParity({
     console.error("[talk-node-parity]", JSON.stringify({ publicOnly, ...diagnostic }));
   });
   const scope = { agentId, sessionKey: canonicalKey, sessionId, storePath };
-  const matchesSourceScope = captureRpcSourceScopeMatcher({
-    storePath,
-    resolveGatewayContext: context.resolveGatewayContext,
+  const chatTarget = captureSessionTarget({
+    storeScope: storePath,
+    sessionKey: canonicalKey,
+    agentId,
   });
 
   const { createTalkParityNodeFixture, installTalkParityProviderFixture } =
@@ -86,8 +86,6 @@ export async function runTalkNodePermissionParity({
   const { captureGatewayDeviceRevocation, invalidateGatewayDeviceRevocation } =
     await import("./device-revocation.js");
   const { validateConnectParams } = await import("../../packages/gateway-protocol/src/index.js");
-  // Minimal Gateway suites omit normal process-identity bootstrap. Approved node
-  // dispatch must reuse a real persisted identity, never manufacture one after approval.
   const { loadOrCreateDeviceIdentityAsync } = await import("../infra/device-identity-async.js");
   await loadOrCreateDeviceIdentityAsync();
   const identity = loadDeviceIdentity("talk-parity-reviewer");
@@ -152,6 +150,8 @@ export async function runTalkNodePermissionParity({
   context.getClientConnIds = (filter) => new Set(!filter || filter(client) ? [connectionId] : []);
   const { closeTalkClientGatewayControlSession } = await import("./talk/client-gateway-control.js");
   const workspace = expectDefined(config.agents?.defaults?.workspace, "fixture workspace");
+  await fs.mkdir(workspace, { recursive: true });
+  await fs.writeFile(path.join(workspace, "README.md"), "Synthetic Talk permission workspace.\n");
   const marker = path.join(workspace, "node-parity-effects");
   let requested = createDeferred<Record<string, unknown>>();
   let approvalEvents = 0;
@@ -175,7 +175,10 @@ export async function runTalkNodePermissionParity({
       });
   const observed: unknown[] = [];
   const scenarios = publicOnly
-    ? ([{ ingress: "direct", decision: "source-revoke" }] as const)
+    ? ([
+        { ingress: "direct", decision: "source-revoke" },
+        { ingress: "direct", decision: "cancel" },
+      ] as const)
     : (["text", "direct", "chat-backed"] as const).flatMap((ingress) =>
         (
           ["permitted", "policy-deny", "allow-once", "deny", "cancel", "source-revoke"] as const
@@ -252,7 +255,7 @@ export async function runTalkNodePermissionParity({
         const policy = projectEffectiveExecPolicy({
           base: config.tools.exec,
           overrides: params.execOverrides,
-          permissionPolicy: { mode: params.permissionMode ?? "read-only" },
+          permissionPolicy: { mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only" },
         });
         observed.push({
           principal: admission.readOperatorAuthority?.()?.profileId,
@@ -287,7 +290,6 @@ export async function runTalkNodePermissionParity({
           const result = await expectDefined(tool, "bound native exec").execute(
             "same-native-action",
             {
-              // The relative effect proves native execution in the selected cwd.
               command: "/usr/bin/touch node-parity-effects",
               workdir: workspace,
               yieldMs: 10000,
@@ -345,7 +347,15 @@ export async function runTalkNodePermissionParity({
           task = dispatch(method, params);
         }
         void task.catch((error: unknown) => finished.resolve({ error: String(error) }));
-        const runId = await started.promise;
+        const runId =
+          ingress === "direct"
+            ? await Promise.race([
+                started.promise,
+                task.then(() => {
+                  throw new Error("Direct consult settled before model start");
+                }),
+              ])
+            : await started.promise;
         diagnostic.lastCompletedAwait = "model-started";
         if (requiresApproval) {
           const pending = await Promise.race([
@@ -358,18 +368,31 @@ export async function runTalkNodePermissionParity({
           expect(await effectText()).toBe("");
           const approvalId = expectDefined(pending.id, "host approval ID");
           if (decision === "cancel") {
-            await rpc("chat.abort", { sessionKey, runId });
+            expect(await rpc("chat.abort", { sessionKey, runId })).toMatchObject({
+              aborted: true,
+              runIds: [runId],
+            });
+            expect(activeSignal?.aborted).toBe(true);
             diagnostic.lastCompletedAwait = "abort-requested";
           } else if (decision === "source-revoke") {
-            // The real pre-commit guard may reject an already prepared lifecycle write.
-            // Accept only that exact refusal while this deliberately revoked source is stale.
-            expectRevokedWriter(runId, source.isCurrent);
             invalidateGatewayDeviceRevocation(context, identity.identity.deviceId, "operator");
-            if (publicOnly) {
-              expect(activeSignal?.aborted, "public callback retains source cancellation").toBe(
-                true,
-              );
-            }
+            expect(activeSignal?.aborted, "admitted work survives device revocation").toBe(false);
+            await expect(
+              prepareGatewayOperatorRunAuthority({
+                client,
+                context,
+                hasCurrentClientAuthority: source.isCurrent,
+              }),
+            ).rejects.toThrow("Gateway request could not start.");
+            expect(
+              (
+                await rpcReq(reviewer, "exec.approval.resolve", {
+                  id: approvalId,
+                  decision: "allow-once",
+                })
+              ).ok,
+            ).toBe(true);
+            diagnostic.lastCompletedAwait = "approval-resolved-after-revocation";
           } else {
             expect(
               (await rpcReq(reviewer, "exec.approval.resolve", { id: approvalId, decision })).ok,
@@ -380,7 +403,7 @@ export async function runTalkNodePermissionParity({
         }
         const result = await finished.promise;
         diagnostic.lastCompletedAwait = "model-finished";
-        if (ingress === "direct" && (decision === "cancel" || decision === "source-revoke")) {
+        if (ingress === "direct" && decision === "cancel") {
           await expect(task).rejects.toMatchObject({ name: "AbortError" });
         } else {
           await task;
@@ -388,27 +411,24 @@ export async function runTalkNodePermissionParity({
         diagnostic.lastCompletedAwait = "request-settled";
         await waitForDispatchEnd();
         diagnostic.lastCompletedAwait = "dispatch-settled";
-        if (publicOnly) {
+        if (publicOnly && decision === "source-revoke") {
           expect(
-            listRpcSourceEntries().some(
-              ([candidateRunId, rpcSource]) =>
-                candidateRunId === runId && matchesSourceScope(rpcSource),
-            ),
-          ).toBe(false);
+            getRpcSourceForGateway(runId, context.resolveGatewayContext, chatTarget),
+          ).toBeUndefined();
           await expect(provider.run("Start new work after revocation")).rejects.toThrow(
-            /authority|active|closed|stopped/i,
+            /ended or changed|closed|stopped/i,
           );
         }
-        if (decision === "permitted" || decision === "allow-once") {
+        const completed =
+          decision === "permitted" || decision === "allow-once" || decision === "source-revoke";
+        if (completed) {
           expect(result, key + ": " + JSON.stringify(result)).toMatchObject({
             status: "completed",
             exitCode: 0,
             nodeId: node.nodeId,
           });
         }
-        expect(await effectText()).toBe(
-          decision === "permitted" || decision === "allow-once" ? "effect" : "",
-        );
+        expect(await effectText()).toBe(completed ? "effect" : "");
         expect(approvalEvents - eventCount).toBe(requiresApproval ? 1 : 0);
         const cellInvocations = node.invokes.slice(invocationCount);
         expect(cellInvocations.filter((frame) => frame.command === "system.which")).toHaveLength(1);
@@ -421,8 +441,7 @@ export async function runTalkNodePermissionParity({
       } finally {
         diagnostic.cleanup = "source-revoke";
         invalidateGatewayDeviceRevocation(context, identity.identity.deviceId, "operator");
-        // Cleanup after a failed assertion must not mask the original revocation result.
-        if (publicOnly && activeRunId && activeSignal?.aborted === false) {
+        if (activeRunId && activeSignal?.aborted === false) {
           await rpc("chat.abort", { sessionKey, runId: activeRunId });
         }
         diagnostic.cleanup = "request-settlement";
@@ -451,7 +470,7 @@ export async function runTalkNodePermissionParity({
       })),
     );
     expect(node.invokes.filter((frame) => frame.command === "system.run")).toHaveLength(
-      publicOnly ? 0 : 6,
+      publicOnly ? 1 : 9,
     );
   } finally {
     context.getClientConnIds = originalConnections;
@@ -499,7 +518,7 @@ export async function runTalkOperatorSourceParity({
     isWebchatConnect: () => true,
     extraHandlers: {
       "talk.client.toolCall": async (options) => {
-        const original = await captureGatewayOperatorRunAuthority({
+        const original = await prepareGatewayOperatorRunAuthority({
           client: options.client ?? null,
           context: options.context,
           hasCurrentClientAuthority: options.hasCurrentClientAuthority,

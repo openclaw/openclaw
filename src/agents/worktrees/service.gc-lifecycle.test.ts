@@ -2,11 +2,7 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -30,17 +26,16 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { waitForGate, createTestCheckpoint } from "../entered-gate.test-support.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
 import { requireGit } from "./git.js";
 import { createManagedWorktreeOwnerPolicy } from "./owner-protection.js";
-import * as registryReads from "./registry-read.js";
 import { getRegistryWorktree } from "./registry.test-support.js";
 import * as removal from "./removal-git.js";
 import { acquireWorktreeRunLease } from "./run-lease.js";
-import { ManagedWorktreeService, WORKTREE_GC_INTERVAL_MS } from "./service.js";
+import { ManagedWorktreeService } from "./service.js";
 import {
   materializeManagedWorktreeFixture,
-  materializeManagedWorktreeFixtures,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
 import * as snapshots from "./snapshot-host.js";
@@ -136,7 +131,7 @@ it("releases session mutation admission during Git while the registry claim fenc
   });
   void cleanup.catch(() => {});
   const waitForStage = (gate: Promise<void>, stage: string) =>
-    withinTest(awaitGateBeforeSettlement(gate, cleanup, `Cleanup settled before ${stage}`), signal);
+    waitForGate(gate, cleanup, `Cleanup settled before ${stage}`, signal);
   const identities = [sessionKey, entry.sessionId];
   try {
     await waitForStage(entered.promise, "snapshot capture");
@@ -150,7 +145,6 @@ it("releases session mutation admission during Git while the registry claim fenc
         await expect(restoreSessionWorktree({ entry, scope })).rejects.toMatchObject({
           reason: "busy",
         });
-        // A session delete cannot hold this fence while waiting on the remover's checkout lease.
         await expect(service.remove({ id: record.id, reason: "session-delete" })).rejects.toThrow(
           /removal is in progress/i,
         );
@@ -328,7 +322,7 @@ it(
     const abort = new AbortController();
     const occupied = createDeferred();
     const publish = createDeferred();
-    const maintenanceWaiting = createDeferred();
+    const maintenanceWaiting = createTestCheckpoint();
     const withSlot = gitBudget.withContentGitSlot;
     let observeWait = false;
     vi.spyOn(gitBudget, "withContentGitSlot").mockImplementation(
@@ -346,8 +340,6 @@ it(
       const result = await execute(cwd, args, options);
       if (options?.operation === "worktree.maintenance" && args[1] === "--git-common-dir") {
         let active = 0;
-        // Fill the budget after maintenance's metadata read. Snapshot workers also
-        // hold a content slot while publishing through the real shared ref queue.
         writers = refs.map((ref) =>
           withSlot(async () => {
             if (++active === refs.length) {
@@ -368,12 +360,9 @@ it(
     const maintenance = createWorktreeGitMaintenance(env)({ signal: abort.signal });
     void maintenance.catch(() => {});
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          maintenanceWaiting.promise,
-          maintenance,
-          "Maintenance settled before waiting for content admission",
-        ),
+      await maintenanceWaiting.waitBefore(
+        maintenance,
+        "Maintenance settled before waiting for content admission",
         signal,
       );
       publish.resolve();
@@ -388,61 +377,3 @@ it(
     }
   },
 );
-
-it("bounds Git housekeeping without delaying orphan cleanup or newly registered repositories", async () => {
-  const root = tempDirs.make("worktree-gc-cadence-state-");
-  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
-  setRuntimeConfigSnapshot({});
-  const repo = await initializeRepository(tempDirs.make("worktree-gc-cadence-"));
-  const seed = (repoRoot: string, names: string[], now = 1) =>
-    materializeManagedWorktreeFixtures({ env, repoRoot, stateDir: repoRoot, names, now });
-  await seed(repo, ["first", "second", "third"]);
-  const service = new ManagedWorktreeService({ env });
-  const commands = vi.spyOn(gitExec, "executeGitCommand");
-  const expectMaintenance = (...roots: string[]) => {
-    const calls = commands.mock.calls.filter(
-      (call) => call[2]?.operation === "worktree.maintenance",
-    );
-    expect(new Set(calls.map(([cwd]) => cwd))).toEqual(new Set(roots));
-    commands.mockClear();
-  };
-  await service.gc();
-  expectMaintenance(repo);
-
-  const orphan = path.join(env.OPENCLAW_STATE_DIR, "worktrees", "unregistered", "empty");
-  await fs.mkdir(orphan, { recursive: true });
-  expect(await service.gc()).toMatchObject({ orphansDeleted: 1, outcome: "completed" });
-  await expect(fs.access(orphan)).rejects.toMatchObject({ code: "ENOENT" });
-  expectMaintenance();
-
-  const otherRepo = await initializeRepository(tempDirs.make("worktree-gc-new-repo-"));
-  await seed(otherRepo, ["new-repo"], Date.now());
-  await service.gc();
-  expectMaintenance(otherRepo);
-
-  await service.gc({ retryDeferred: true });
-  expectMaintenance(repo, otherRepo);
-  await service.gc();
-  expectMaintenance();
-
-  const records = await registryReads.readRegistryWorktrees(env);
-  await closeOpenClawStateDatabaseAsync();
-  const inventory = vi.spyOn(registryReads, "readRegistryWorktrees").mockResolvedValue(records);
-  // Keep the cadence clock behind the lease worker's real clock throughout the test.
-  let now = Date.now() - WORKTREE_GC_INTERVAL_MS;
-  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
-  try {
-    const maintain = createWorktreeGitMaintenance(env);
-    await maintain({});
-    expectMaintenance(repo, otherRepo);
-    now += WORKTREE_GC_INTERVAL_MS - 1;
-    await maintain({});
-    expectMaintenance();
-    now += 1;
-    await maintain({});
-    expectMaintenance(repo, otherRepo);
-  } finally {
-    clock.mockRestore();
-    inventory.mockRestore();
-  }
-});

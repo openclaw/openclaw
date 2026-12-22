@@ -6,8 +6,6 @@
   --mobile-panel-rail-title-size: 14px;
 }
 
-/* Opt-in internal session rails. Parent owners choose presentation from native
-   mobile context, never from a narrow desktop panel's width. */
 .session-panel-rail {
   display: flex;
   box-sizing: border-box;
@@ -36,7 +34,6 @@
   --session-rail-hover: var(--border);
   --session-rail-border: var(--border);
   --session-rail-separator: var(--border-strong);
-  /* The native targets set the scale; Review may still need a second row. */
   min-height: var(--session-rail-height);
   padding: 3px 8px 4px;
 }
@@ -137,7 +134,6 @@
   }
 }
 
-/* Menu wraps its trigger content; both direct and menu icons share the target. */
 .session-panel-rail[data-presentation="desktop"] .session-panel-rail__button svg,
 .session-panel-rail[data-presentation="desktop"] .session-panel-rail__identity > svg {
   width: var(--session-rail-icon);
@@ -155,11 +151,9 @@
 }
 
 .session-panel-rail
-  .session-panel-rail__button:is(
-    :hover,
-    :focus-visible,
-    [aria-expanded="true"]:not(.session-panel-rail__toggle)
-  ):not(:disabled):not([aria-disabled="true"]) {
+  .session-panel-rail__button:is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled):not(
+    [aria-disabled="true"]
+  ) {
   background: var(--session-rail-hover, var(--bg-hover));
   color: var(--text);
 }
@@ -193,8 +187,6 @@
   gap: 8px;
 }
 
-/* Menu triggers wrap their glyph in a label; remove its text baseline so it
-   centers like the neighboring direct-icon buttons. */
 :is(.session-panel-rail, .sidebar-file-mobile__rail) .oc-menu-trigger > .oc-menu-item__label {
   display: flex;
   align-items: center;

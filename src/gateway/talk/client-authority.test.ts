@@ -1,5 +1,5 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
@@ -38,16 +38,14 @@ afterEach(() => {
 
 function clientAuthority(client: ReturnType<typeof sharingPolicyClient>) {
   return {
-    ...resolveTalkAgentConsultAuthority(client.connect.scopes, client),
-    operatorAuthority: createAdmittedRunOperatorAuthority({
+    ...resolveTalkAgentConsultAuthority(client),
+    operatorAuthority: createTestOperatorAuthority({
       profileId: "talk-requester",
       scopes: client.connect.scopes ?? [],
-      assertCurrent: () => {},
     }),
   };
 }
 
-// Normal reply preparation, not a fabricated FollowupRun/hash, supplies this baseline.
 it.each([true, false])(
   "steers a GA chat-owned Talk run captured before backend publication=%s",
   async (beforePublication) => {
@@ -167,7 +165,6 @@ it.each([true, false])(
                 },
               });
             try {
-              // This is the old direct-voice overlay; it truthfully lacks GA trace/reviewer/client facts.
               await expect(steer("attempt")).resolves.toMatchObject({
                 queued: false,
                 reason: "tool_authority_mismatch",
@@ -214,7 +211,6 @@ it.each([true, false])(
         },
         config,
       ).finally(registration.cleanup);
-      // Reply recovery may consume backend failures; still surface every assertion above.
       await vi.mocked(runEmbeddedAgent).mock.results[0]?.value;
       expect([result].flat()).toContainEqual(expect.objectContaining(reply));
       expect(runEmbeddedAgent).toHaveBeenCalledOnce();

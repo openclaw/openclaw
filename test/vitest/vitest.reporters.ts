@@ -46,7 +46,6 @@ export function createRedactingReporterPlugin(): Plugin {
             .filter(Boolean)
             .map((name) => [name, configuredOptions.get(name) ?? {}]);
         }
-        // The wrapper hides reporter instances from Vitest's native merge guard.
         if (
           test.mergeReports &&
           reporters.some((entry) => Array.isArray(entry) && entry[0] === "blob")
@@ -55,8 +54,6 @@ export function createRedactingReporterPlugin(): Plugin {
             "Cannot merge reports when `--reporter=blob` is used. Remove blob reporter from the config first.",
           );
         }
-        // Vitest applies its CLI reporter alias after Vite hooks; consume it here
-        // so explicit CLI choices pass through the same output owner as defaults.
         delete test.reporter;
         test.reporters = [[redactingReporterPath, { reporters }]];
       },

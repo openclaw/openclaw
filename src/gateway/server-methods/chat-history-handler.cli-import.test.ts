@@ -4,6 +4,7 @@ import path from "node:path";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { expect, it } from "vitest";
 import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { buildCliSessionDriftNote } from "../../agents/cli-session-drift.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptEvent,
@@ -13,19 +14,26 @@ import {
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { resolveCronJobsStorePath, saveCronJobsStore } from "../../cron/store.js";
+import type { AgentHistoryActivity } from "../../infra/agent-activity-events.js";
 import { readLoggingConfig } from "../../logging/config.js";
 import { applyLoggingConfig } from "../../logging/logger.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
+import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { registerChatAbortController } from "../chat-abort.js";
+import { chatHistoryActivityBytes } from "../chat-history-budget.js";
+import { serializeGatewayFrame } from "../serialized-json.js";
 import { readChatHistoryMessageId } from "../session-history-tail.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
+import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
+import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
 
 function appendLocal(
   scope: Parameters<typeof appendTranscriptMessage>[0],
@@ -79,7 +87,7 @@ function cliMessage(
   sessionId: string,
   uuid: string,
   role: string,
-  content: string,
+  content: string | Record<string, unknown>[],
   timestamp: number,
   parentUuid: string | null = null,
 ) {
@@ -104,6 +112,215 @@ function withCliHistory(
     await run(await seedCliHistory(state, "agent:main:cli-history"));
   });
 }
+
+it("keeps delivered replies and only omits the acknowledgement after a final source send", () =>
+  withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+    const text = "No response requested.";
+    const blocks = (value: string) => [{ type: "text", text: value }];
+    const sourceSend = (id: string, time: number, final?: boolean) => {
+      const input = { action: "send", message: "Delivered answer", final };
+      const call = { type: "tool_use", id, name: "mcp__openclaw__message", input };
+      const content = blocks(
+        "Sent visible reply to the current source conversation via internal-ui.",
+      );
+      const result = { type: "tool_result", tool_use_id: id, content };
+      const ack = native(id + "-ack", "assistant", blocks(text), time + 2, id + "-result");
+      return [
+        native(id, "assistant", [call], time),
+        native(id + "-result", "user", [result], time + 1, id),
+        {
+          ...ack,
+          message: { ...ack.message, model: "claude-sonnet-4-6", stop_reason: "end_turn" },
+        },
+      ];
+    };
+    await append(
+      "assistant",
+      "Delivered answer",
+      timestamp + 1,
+      { model: "delivery-mirror" },
+      "mirror",
+    );
+    await write([
+      ...sourceSend("sent", timestamp),
+      native("human", "user", text, timestamp + 3),
+      native("quoted", "assistant", blocks(text), timestamp + 4, "human"),
+      ...sourceSend("progress", timestamp + 5, false),
+    ]);
+    const page = await (await historyReader(scope.sessionKey))({});
+    expect(ids(page)).toEqual(
+      expect.arrayContaining(["mirror", "human", "quoted", "progress-ack"]),
+    );
+    expect(ids(page)).not.toContain("sent-ack");
+  }));
+
+it("keeps an imported command visible when its delivery is on an earlier page", () =>
+  withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+    const runId = "status-check";
+    await append("user", "Check status", timestamp, { idempotencyKey: runId + ":user" });
+    await append("assistant", "Delivered answer", timestamp + 1, {
+      provider: "openclaw",
+      model: "delivery-mirror",
+      __openclaw: { runId },
+    });
+    const tool = {
+      type: "tool_use",
+      name: "Read",
+      id: "read-notes",
+      input: { file_path: "notes.md" },
+    };
+    const call = native("command", "assistant", [tool], timestamp + 4, "result");
+    const end = native(
+      "final",
+      "assistant",
+      [{ type: "text", text: "NO_REPLY" }],
+      timestamp + 5,
+      "command",
+    );
+    await write([
+      native("question", "user", "Check status", timestamp),
+      native(
+        "intro",
+        "assistant",
+        [
+          { type: "text", text: "Sending an update." },
+          {
+            type: "tool_use",
+            name: "mcp__openclaw__message",
+            id: "first",
+            input: { action: "send", final: false, message: "Delivered answer" },
+          },
+        ],
+        timestamp + 2,
+        "question",
+      ),
+      native(
+        "result",
+        "user",
+        [
+          {
+            type: "tool_result",
+            tool_use_id: "first",
+            content: [
+              {
+                type: "text",
+                text: "Sent visible reply to the current source conversation via internal-ui.",
+              },
+            ],
+          },
+        ],
+        timestamp + 3,
+        "intro",
+      ),
+      { ...call, message: { ...call.message, stop_reason: "tool_use" } },
+      { ...end, message: { ...end.message, stop_reason: "end_turn" } },
+    ]);
+    const read = await historyReader(scope.sessionKey);
+    for (const params of [{}, { messageId: "command", limit: 1 }, { offset: 1, limit: 1 }]) {
+      const row = messageWithId(await read(params), "command");
+      expect(row).toMatchObject({ __openclaw: { runId } });
+      expect(row).not.toHaveProperty("__openclaw.silentTurnActivity");
+    }
+  }));
+
+it.each(["silent", "visible", "error"] as const)(
+  "keeps only the expected activity after a silent CLI turn followed by %s",
+  (outcome) =>
+    withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+      let time = timestamp;
+      const turn = (id: string, finalText: string, sourceSend = false) => {
+        const prompt = native(id, "user", "Background check", ++time);
+        const call = native(
+          id + "-call",
+          "assistant",
+          [
+            {
+              type: "tool_use",
+              id,
+              name: sourceSend ? "mcp__openclaw__message" : "mcp__openclaw__exec",
+              input: sourceSend ? { action: "send", message: "Delivered answer" } : { command: id },
+            },
+          ],
+          ++time,
+        );
+        const result = native(
+          id + "-result",
+          "user",
+          [
+            {
+              type: "tool_result",
+              tool_use_id: id,
+              content: sourceSend
+                ? [
+                    {
+                      type: "text",
+                      text: "Recorded reply in the current chat history via internal-ui. This send did not deliver it to an external channel.",
+                    },
+                  ]
+                : "Checked",
+            },
+          ],
+          ++time,
+          call.uuid,
+        );
+        const final = native(
+          id + "-final",
+          "assistant",
+          [{ type: "text", text: finalText }],
+          ++time,
+          result.uuid,
+        );
+        return [
+          { ...prompt, isMeta: true },
+          call,
+          result,
+          { ...final, message: { ...final.message, stop_reason: "end_turn" } },
+        ];
+      };
+      const sent = turn("delivered-send", "NO_REPLY", true);
+      await append(
+        "assistant",
+        "Delivered answer",
+        time - 1,
+        { provider: "openclaw", model: "delivery-mirror" },
+        "delivered",
+      );
+      const rows = [...sent, ...turn("silent-check", "NO_REPLY")];
+      if (outcome === "visible") {
+        rows.push(...turn("visible-check", "Visible answer"));
+      } else if (outcome === "error") {
+        rows.push(...turn("failed-check", "Failure").slice(0, -1));
+        await append(
+          "assistant",
+          "The check failed.",
+          ++time,
+          { stopReason: "error" },
+          "failed-answer",
+        );
+      }
+      await write(rows);
+      const read = await historyReader(scope.sessionKey);
+      const page = await read({});
+      const visibleIds = ids(page);
+      expect(visibleIds).toEqual(expect.arrayContaining(["delivered", "delivered-send-call"]));
+      if (outcome === "visible") {
+        expect(visibleIds).toEqual(
+          expect.arrayContaining(["visible-check-call", "visible-check-final"]),
+        );
+      } else if (outcome === "error") {
+        expect(visibleIds).toEqual(expect.arrayContaining(["failed-check-call", "failed-answer"]));
+      }
+      for (const snapshot of [page, await read({ messageId: "silent-check-call" })]) {
+        expect(messageWithId(snapshot, "silent-check-call")).toMatchObject({
+          __openclaw: { silentTurnActivity: true },
+        });
+        expect(messageWithId(snapshot, "silent-check-call")).not.toHaveProperty("__openclaw.runId");
+      }
+      expect(messageWithId(page, "delivered-send-call")).not.toHaveProperty(
+        "__openclaw.silentTurnActivity",
+      );
+    }),
+);
 
 const foundMessage = (content: string) => ({
   ok: true,
@@ -160,6 +377,37 @@ async function messageReader(sessionKey: string) {
   return (messageId: string) => read({ messageId });
 }
 
+it("keeps measured hits and misses separate from missing cache data after Claude resume", () =>
+  withCliHistory(async ({ scope, timestamp: t, native, write }) => {
+    const note = buildCliSessionDriftNote(["system-prompt"]);
+    const rows = [
+      { id: "hit", usage: { input_tokens: 10, cache_read_input_tokens: 90 }, rate: 0.9 },
+      { id: "missing", usage: { input_tokens: 100 }, rate: null },
+      { id: "write", usage: { cache_creation_input_tokens: 100 }, rate: null },
+      { id: "miss", usage: { input_tokens: 100, cache_read_input_tokens: 0 }, rate: 0 },
+    ];
+    await write([
+      { type: "system", subtype: "compact_boundary" },
+      { ...native("summary", "user", "Prior context", t), isCompactSummary: true },
+      native("question", "user", note + "\n\nContinue", t + 1, "summary"),
+      ...rows.map(({ id, usage }, i) => {
+        const entry = native(id, "assistant", id, t + 2 + i, rows[i - 1]?.id ?? "question");
+        return { ...entry, message: { ...entry.message, usage: { ...usage, output_tokens: 5 } } };
+      }),
+    ]);
+    const page = await (await historyReader(scope.sessionKey))({});
+    const get = await messageReader(scope.sessionKey);
+    for (const { id, rate } of rows) {
+      const result = await get(id);
+      expect(result.ok).toBe(true);
+      for (const message of [messageWithId(page, id), result.message]) {
+        expect(message).toMatchObject({ usage: { output: 5 } });
+        expect(latestRunCacheHitRate([message])).toBe(rate);
+      }
+    }
+    expect(latestRunCacheHitRate(page.messages)).toBe(0.45);
+  }));
+
 async function withImportedHistory(
   importedCount: number,
   text: string,
@@ -209,6 +457,133 @@ function expectMissingAnchor(page: HistoryPage) {
     expect(page).not.toHaveProperty(key);
   }
 }
+
+it("makes room for a proven pre-tool prefix on a packed tail without losing back-scroll", async () => {
+  await withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+    const runId = "swatch-run";
+    const callId = "swatch-read";
+    const suffix = " The tool returned amber.";
+    await append("user", "Earlier question.", timestamp);
+    await append("user", "Read the swatch. " + "Context. ".repeat(110), timestamp + 1, {
+      idempotencyKey: runId + ":user",
+    });
+    await write([
+      native("preamble", "assistant", [{ type: "text", text: "A" }], timestamp + 2),
+      native(
+        "call",
+        "assistant",
+        [{ type: "tool_use", name: "Read", id: callId, input: {} }],
+        timestamp + 3,
+        "preamble",
+      ),
+    ]);
+    const context = await createHistoryReadContext();
+    const rpc = historyRpc(context, scope.sessionKey);
+    const read = async (params: HistoryRequest) => {
+      const payload = historyPayload(
+        await rpc("chat.history", params, { acceptsSerializedJson: true }),
+      );
+      return JSON.parse(serializeGatewayFrame({ type: "res", payload }).toString())
+        .payload as HistoryPage & {
+        activity?: AgentHistoryActivity[];
+        inFlightRun?: { text: string; textFromMessage?: number; events?: unknown[] };
+      };
+    };
+    const all = await read({});
+    expect(all.messages).toHaveLength(4);
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+    const pageBytes = (page: typeof all) =>
+      bytes(page.messages) + chatHistoryActivityBytes(page.activity ?? []);
+    const maxBytes = pageBytes(all) + bytes({ runId, text: "", events: [] });
+    expect(maxBytes).toBeGreaterThanOrEqual(1024);
+    const registration = registerChatAbortController({
+      ...scope,
+      target: captureRpcTargetForTest(scope),
+      runId,
+      timeoutMs: 60_000,
+    });
+    if (!registration.entry) {
+      throw new Error("Missing history source");
+    }
+    const release = await claimRpcSourceForTest(registration.entry);
+    try {
+      for (const cumulative of [false, true]) {
+        context.chatRunState.clearRun(runId);
+        if (cumulative) {
+          context.chatRunState.updateBuffer(runId, { itemId: "assistant", text: "A" });
+          context.chatRunState.resolveBuffer(runId);
+        }
+        context.chatRunState.recordProgressEvent(runId, {
+          runId,
+          seq: 1,
+          ts: timestamp + 3,
+          stream: "tool",
+          data: {
+            phase: "start",
+            name: "Read",
+            toolCallId: callId,
+            args: { preview: "x".repeat(700) },
+            ...(cumulative ? { textLengthBeforeTool: 1 } : {}),
+          },
+        });
+        context.chatRunState.updateBuffer(runId, { itemId: "assistant", text: "A" + suffix });
+        const page = await read({ maxBytes });
+        expect(pageBytes(page) + bytes(page.inFlightRun)).toBeLessThanOrEqual(maxBytes);
+        if (cumulative) {
+          expect(page.messages).toEqual(all.messages.slice(1));
+          expect(page.inFlightRun).toMatchObject({ textFromMessage: 1, text: suffix, events: [] });
+          expect(page.hasMore).toBe(true);
+          expect((await read({ offset: page.nextOffset })).messages).toEqual(
+            all.messages.slice(0, 1),
+          );
+        } else {
+          expect(page.messages).toEqual(all.messages);
+          expect(page.inFlightRun).toEqual({ runId, text: "", events: [] });
+        }
+      }
+    } finally {
+      release();
+      registration.cleanup();
+    }
+  });
+});
+
+it("reports Claude CLI tool results with the same outcomes as the live stream", async () => {
+  await withCliHistory(async ({ scope, timestamp, native, write }) => {
+    await write([
+      native(
+        "calls",
+        "assistant",
+        ["ok", "error", "missing"].map((id) => ({
+          type: "tool_use",
+          id,
+          name: "Bash",
+          input: { command: "pwd" },
+        })),
+        timestamp,
+      ),
+      native(
+        "results",
+        "user",
+        [
+          { type: "tool_result", tool_use_id: "ok", content: [{ type: "text", text: "/tmp" }] },
+          { type: "tool_result", tool_use_id: "error", content: "Denied", is_error: true },
+        ],
+        timestamp + 1,
+      ),
+    ]);
+    const read = await rpcReader(scope.sessionKey, "chat.history");
+    expect((await read({})).activity).toMatchObject([
+      {
+        items: [
+          { toolCallId: "ok", status: "completed" },
+          { toolCallId: "error", status: "failed" },
+          { toolCallId: "missing", unpairedCall: true },
+        ],
+      },
+    ]);
+  });
+});
 
 it("imports Claude history from CLAUDE_CONFIG_DIR", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -344,7 +719,6 @@ it("shares archive visibility across CLI previews and full messages", async () =
           ],
           ["native-pair", "assistant", 600, "Hidden native pair"],
           ["native-visible", "assistant", 3000, "Visible native original"],
-          // Missing native announce context must not revive an ID rejected by canonical history.
           ["reused-hidden", "assistant", 4000, "Native copy of hidden ID"],
         ] as const
       ).map(([uuid, role, timestamp, content]) => ({
@@ -482,6 +856,62 @@ it.each([
   },
 );
 
+it("walks a byte-limited history tool anchor across local and imported rows", async () => {
+  await withImportedHistory(
+    5,
+    "i".repeat(35_000),
+    async ({ read, scope, importedIds, append, timestamp }) => {
+      await append("user", "Last local", timestamp + 20, {}, "last-local");
+      const { createSessionsHistoryTool } =
+        await import("../../agents/tools/sessions-history-tool.js");
+      const tool = createSessionsHistoryTool({
+        config: await captureRuntimeConfigAsyncReader()(),
+        agentSessionKey: scope.sessionKey,
+        callGateway: async <T>(request: { method: string; params?: unknown }) => {
+          expect(request.method).toBe("chat.history");
+          return (await read(request.params as HistoryRequest)) as T;
+        },
+      });
+      const page = async (selector: HistoryRequest) => {
+        const result = await tool.execute("recall", {
+          sessionKey: "current",
+          maxChars: 64000,
+          conversationOnly: true,
+          ...selector,
+        });
+        const p = result.details as HistoryPage & { bytes: number };
+        expect(p.bytes).toBe(Buffer.byteLength(JSON.stringify(p)));
+        expect(p.bytes).toBeLessThanOrEqual(80 * 1024);
+        return p;
+      };
+      const anchor = await page({ messageId: importedIds[2], limit: 12 });
+      const restored = ids(anchor);
+      expect(restored).toContain(importedIds[2]);
+      for (const direction of ["olderCursor", "newerCursor"] as const) {
+        let cursor = anchor[direction];
+        expect(cursor).toEqual(expect.any(String));
+        const seen = new Set<string>();
+        while (cursor) {
+          expect(seen.has(cursor)).toBe(false);
+          seen.add(cursor);
+          expect(seen.size).toBeLessThan(9);
+          const next = await page({ cursor });
+          expect(next.hasMore).toBe(Boolean(next[direction]));
+          if (direction === "olderCursor") {
+            restored.unshift(...ids(next));
+          } else {
+            restored.push(...ids(next));
+          }
+          cursor = next[direction];
+        }
+      }
+      expect(restored).toHaveLength(8);
+      expect(new Set(restored).size).toBe(8);
+      expect(restored.slice(2)).toEqual([...importedIds, "last-local"]);
+    },
+  );
+});
+
 it.each([1, 2])("continues initial CLI pages ending in legacy rows (limit=%s)", async (limit) => {
   await withImportedHistory(
     2,
@@ -598,9 +1028,6 @@ it("does not substitute byte-capped tails for missing imported anchors", async (
   });
 });
 
-// Closed interval: old-question, old-answer, reset. The latest window starts at
-// fresh-question (or at a retained old-answer), and the bound Claude CLI
-// transcript adds a post-reset CLI-only answer.
 async function withPreResetCliHistory(
   keepOldAnswer: boolean,
   bindCli: boolean,
@@ -631,16 +1058,12 @@ async function withPreResetCliHistory(
       ...(keepOldAnswer ? { firstKeptEntryId: "old-answer" } : {}),
     });
     await append("user", "Fresh question", resetAt + 1, {}, "fresh-question");
-    // Reset clears CLI bindings, so the bound Claude transcript only knows
-    // post-reset rows; this CLI-only row makes the merge expand.
     await write([native("cli-only-answer", "assistant", "CLI-only answer", resetAt + 2)]);
     await run(await historyReader(scope.sessionKey));
   });
 }
 
 it("keeps reopened cursors bound across reset markers", async () => {
-  // Walk old-answer -> newer (closing reset marker) -> older. The marker is also
-  // indexed in the current window; the bound walk must match the unbound one.
   const walk = async (bindCli: boolean) => {
     const pages: Array<{ ids: unknown[]; windowReset?: boolean }> = [];
     await withPreResetCliHistory(false, bindCli, async (read) => {
@@ -670,7 +1093,6 @@ it("paginates reopened intervals into retained messages", async () => {
     const reopened = await read({ messageId: "old-question", limit: 1 });
     expect(ids(reopened)).toEqual(["old-question"]);
 
-    // old-answer lives in both the closed interval and the current index.
     const newer = await read({ cursor: reopened.newerCursor, limit: 1 });
     expect(newer.windowReset).toBeUndefined();
     expect(ids(newer)).toEqual(["old-answer"]);

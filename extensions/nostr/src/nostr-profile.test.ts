@@ -76,7 +76,6 @@ describe("publishProfile", () => {
       expect(result.successes).toEqual([first.url]);
       expect(result.failures).toEqual([{ relay: second.url, error: PREFIX_ACK_REASON }]);
     } finally {
-      // Release both response gates and join this exact publish, including assertion failures.
       first.acknowledgeAll();
       second.acknowledgeAll();
       await publishing;

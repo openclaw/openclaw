@@ -546,9 +546,7 @@ function readProcessFdCount(pid: number | undefined): number | null {
   const procFd = `/proc/${pid}/fd`;
   try {
     return fs.readdirSync(procFd).length;
-  } catch {
-    // macOS does not expose /proc; use lsof when available.
-  }
+  } catch {}
   const result = spawnSync("lsof", ["-p", String(pid)], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],

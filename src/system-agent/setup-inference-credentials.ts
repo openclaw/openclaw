@@ -24,6 +24,7 @@ import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
+import { WizardCancelledError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
   findSetupCredentialChoice,
@@ -53,6 +54,12 @@ import {
   withSetupProviderAuthMethod,
   type SetupProviderAuthMethod,
 } from "./setup-provider-method.js";
+
+async function loadGatewayProviderAuthNodes(surface: "cli" | "gateway") {
+  return surface === "gateway"
+    ? (await import("../gateway/server-plugins.js")).createProviderAuthNodes()
+    : undefined;
+}
 
 function assertUtilitySeparation(ctx: StageContext, modelTarget: "utility" | undefined): void {
   if (modelTarget !== "utility") {
@@ -232,7 +239,6 @@ async function stagePreparedCandidate(
   });
   const agentRuntimeId =
     preparedRuntime.agentRuntimeId ?? (preparedCodexSignIn ? "codex" : "openclaw");
-  // A new sign-in belongs to OpenClaw even when the previous route shared Codex's home.
   let preparedConfig =
     params.credentialState === "new" && agentRuntimeId === "codex"
       ? withCodexHomeScope(preparedRuntime.config, "agent")
@@ -350,8 +356,21 @@ export async function stageSavedAuthCandidate(
           "The saved connection settings are no longer valid. Choose the provider settings again.",
       };
     }
+    const pluginId = choice?.pluginId;
+    const entries = storedConfig?.config.plugins?.entries;
+    if (
+      pluginId &&
+      loaded &&
+      entries?.[pluginId]?.enabled === true &&
+      loaded.config.plugins?.entries?.[pluginId]?.enabled === undefined
+    ) {
+      delete entries[pluginId].enabled;
+      if (Object.keys(entries[pluginId]).length === 0) {
+        delete entries[pluginId];
+      }
+    }
     const config = applyProviderPluginAuthMethodResultConfig({
-      config: storedConfig?.ok ? storedConfig.config : (loaded?.config ?? ctx.cfg),
+      config: storedConfig?.config ?? loaded?.config ?? ctx.cfg,
       result: { profiles: [{ profileId, credential }] },
     });
     if (saved?.apiKeyHeader && credential.type === "api_key") {
@@ -408,13 +427,19 @@ export async function stageProviderAutoCandidate(
       if (!guidedSetup || !modelRef) {
         return { error: "The detected provider model is missing. Run detection again." };
       }
-      const prepared = await guidedSetup.prepare({
-        config: loaded.config,
-        env: process.env,
-        workspaceDir: ctx.workspace,
-        modelRef,
-        ...(ctx.params.signal ? { signal: ctx.params.signal } : {}),
-      });
+      let prepared: ProviderAuthResult | null;
+      try {
+        prepared = await guidedSetup.prepare({
+          config: loaded.config,
+          env: process.env,
+          workspaceDir: ctx.workspace,
+          modelRef,
+          ...(ctx.params.signal ? { signal: ctx.params.signal } : {}),
+        });
+      } catch (error) {
+        throwIfSetupInferenceCancelled(ctx.params);
+        return { error: formatErrorMessage(error) };
+      }
       if (!prepared || normalizeAgentModelRefForConfig(prepared.defaultModel ?? "") !== modelRef) {
         return {
           error: `${choice.choiceLabel} could not prepare the detected model. Run detection again.`,
@@ -530,6 +555,7 @@ export async function stageProviderAuthCandidate(
         signal: params.signal,
         assertCurrent: () => throwIfSetupInferenceCancelled(params),
         isRemote: params.isRemoteProviderAuth ?? params.surface === "gateway",
+        nodes: await loadGatewayProviderAuthNodes(params.surface),
         beforePersistentEffect: ctx.beforePersistentEffect,
       },
       async (prepared, provider) => {
@@ -604,6 +630,7 @@ export async function stageProviderAuthCandidate(
             signal: params.signal,
             assertCurrent: () => throwIfSetupInferenceCancelled(params),
             isRemote: params.isRemoteProviderAuth ?? params.surface === "gateway",
+            nodes: await loadGatewayProviderAuthNodes(params.surface),
             ...(!interactive
               ? {
                   secretInputMode: "plaintext" as const,
@@ -680,6 +707,9 @@ export async function stageProviderAuthCandidate(
           pendingPluginInstalls: config.plugins?.installs,
         });
       } catch (error) {
+        if (error instanceof WizardCancelledError) {
+          throw error;
+        }
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
         }

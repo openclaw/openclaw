@@ -1,43 +1,22 @@
-import { resolveCompactionReplayPressure } from "@openclaw/ai/transports";
 import type { Model } from "@openclaw/llm-core";
-import {
-  CHARS_PER_TOKEN_ESTIMATE,
-  estimateStringTokenPressure,
-} from "@openclaw/normalization-core/cjk-chars";
 import type { SessionContextBudgetStatus } from "../../../config/sessions.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
-import type { ContextPressure } from "../../context-pressure.js";
 import type { AgentMessage, StreamFn } from "../../runtime/index.js";
-import { calculateContextTokens, IMAGE_BLOCK_TOKENS } from "../../runtime/index.js";
+import { calculateContextTokens } from "../../runtime/index.js";
 import {
   SAFETY_MARGIN,
   createFreshLlmBoundaryTokenEstimator,
-  estimateJsonPayloadTokenPressure,
-  estimateMessageTokenPressure,
   estimateRenderedPromptTokens,
   estimateToolSchemaTokens,
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
+import { createReplayAnswerPredicate } from "../replay-history-sanitization.js";
 import { estimateToolResultReductionPotential } from "../tool-result-truncation.js";
 import type { PreemptiveCompactionRoute } from "./preemptive-compaction.types.js";
+import { requestImagePressure } from "./request-image-pressure.js";
 
-export const PREEMPTIVE_OVERFLOW_ERROR_TEXT =
-  "Context overflow: prompt too large for the model (precheck).";
-
-/** Local control flow for soft pressure; never a provider or overflow failure. */
-export const CONTEXT_MAINTENANCE_SIGNAL_TEXT =
-  "Context maintenance scheduled before the next model request.";
-
-export function contextPressureSignal(pressure: ContextPressure): Error {
-  return new Error(
-    pressure === "overflow" ? PREEMPTIVE_OVERFLOW_ERROR_TEXT : CONTEXT_MAINTENANCE_SIGNAL_TEXT,
-  );
-}
-
-const TRUNCATION_ROUTE_BUFFER_TOKENS = 512;
-
-type CompactionPressureDecision = {
+export type PreemptiveCompactionDecision = {
   route: PreemptiveCompactionRoute;
   shouldCompact: boolean;
   estimatedPromptTokens: number;
@@ -48,37 +27,27 @@ type CompactionPressureDecision = {
   effectiveReserveTokens: number;
 };
 
-/** Diagnostic maximum plus the independently selected outgoing checkpoint's budget. */
-export type PreemptiveCompactionDecision = CompactionPressureDecision & {
-  compactionReplay?: CompactionPressureDecision;
-};
-
-export type CompactionReplayPressureContext = {
-  model: Model;
-  sessionId?: string;
-  enabled?: boolean;
-};
-
-/** Token pressure reported by the rendered provider-boundary prompt when available. */
 export type LlmBoundaryTokenPressure = {
   estimatedPromptTokens: number;
   source: string;
   renderedChars?: number;
 };
 
+export type RequestContextObservation = {
+  previousRequest?: MeasuredRequestContext;
+  projectedPressure?: LlmBoundaryTokenPressure;
+};
+
 type TranscriptBoundaryTokenPressure = {
   estimatedPromptTokens: number;
   source: string;
   messages: AgentMessage[];
-  hasCompactionReplay: boolean;
 };
 
 function isProviderContextUsageBarrier(message: AgentMessage): boolean {
   if (message.role !== "assistant" || !message.usage) {
     return false;
   }
-  // Zero unavailable and legacy CLI records describe a newer context without
-  // provider provenance; scanning past them can undercount the active transcript.
   return (
     (message.api === "cli" && message.usage.contextUsage === undefined) ||
     (message.usage.contextUsage?.state === "unavailable" &&
@@ -88,19 +57,49 @@ function isProviderContextUsageBarrier(message: AgentMessage): boolean {
 
 function resolveProviderContextBoundary(
   messages: AgentMessage[],
-): { index: number; totalTokens: number } | undefined {
+  model?: Pick<Model, "provider" | "id">,
+): { index: number; totalTokens: number; unmeasured: AgentMessage[] } | undefined {
+  let answers: ((message: AgentMessage) => boolean) | undefined;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message && isProviderContextUsageBarrier(message)) {
       return undefined;
     }
+    // Another model answered a different request, measured or not: a model-switch view
+    // replays less history than an earlier measurement saw, a full replay more. Its attempt
+    // that replay counts as no answer neither ends nor provides the measurement.
+    if (
+      model &&
+      message?.role === "assistant" &&
+      message.provider &&
+      message.model &&
+      (message.provider !== model.provider || message.model !== model.id)
+    ) {
+      if ((answers ??= createReplayAnswerPredicate(messages))(message)) {
+        return undefined;
+      }
+      continue;
+    }
     const contextUsage = message?.role === "assistant" ? message.usage?.contextUsage : undefined;
     if (
+      message?.role === "assistant" &&
       contextUsage?.state === "available" &&
       Number.isFinite(contextUsage.totalTokens) &&
       contextUsage.totalTokens > 0
     ) {
-      return { index, totalTokens: Math.ceil(contextUsage.totalTokens) };
+      const unmeasured: AgentMessage[] = [];
+      const pending: AgentMessage[] = [];
+      for (let earlier = index - 1; message.responseId && earlier >= 0; earlier -= 1) {
+        const prior = messages[earlier];
+        if (prior?.role === "toolResult") {
+          pending.push(prior);
+        } else if (prior?.role === "assistant" && prior.responseId === message.responseId) {
+          unmeasured.push(...pending.splice(0));
+        } else {
+          break;
+        }
+      }
+      return { index, totalTokens: Math.ceil(contextUsage.totalTokens), unmeasured };
     }
   }
   return undefined;
@@ -114,72 +113,33 @@ export function estimateToolSchemaTokenPressure(
 
 function estimateTranscriptBoundaryTokenPressure(
   params: Parameters<typeof estimateLlmBoundaryTokenPressure>[0],
+  imagePressure = requestImagePressure(params.model),
 ): TranscriptBoundaryTokenPressure {
-  const replay = params.replay
-    ? resolveCompactionReplayPressure(
-        params.messages,
-        params.replay.model,
-        params.replay,
-        {
-          text: estimateStringTokenPressure,
-          image: () => IMAGE_BLOCK_TOKENS,
-          json: estimateJsonPayloadTokenPressure,
-          toolResult: estimateStringTokenPressure,
-        },
-        params.systemPrompt,
-        params.requestContext,
-      )
-    : undefined;
-  // Resolve the outgoing replay first: a fresh full-history estimate would be discarded.
-  const boundaryPressure = !replay
-    ? normalizeLlmBoundaryTokenPressure(
-        typeof params.llmBoundaryTokenPressure === "function"
-          ? params.llmBoundaryTokenPressure()
-          : params.llmBoundaryTokenPressure,
-      )
-    : undefined;
-  if (boundaryPressure) {
-    return { ...boundaryPressure, messages: params.messages, hasCompactionReplay: false };
-  }
-  const messages = replay?.messages ?? params.messages;
-  const boundary = resolveProviderContextBoundary(messages);
-  const measuredTokens = replay?.measuredTokens ?? boundary?.totalTokens;
-  // The provider total owns transcript items through its assistant record. It has
-  // no system-prompt provenance, so the current rendered prompt stays local too.
-  const messagesForPressure = boundary ? messages.slice(boundary.index + 1) : messages;
-  const locallyEstimatedTokens = messagesForPressure.reduce(
-    (sum, message) => sum + estimateMessageTokenPressure(message),
-    (params.fixedTokenPressure
-      ? params.fixedTokenPressure.systemTokens +
-        estimateRenderedPromptTokens({ prompt: params.prompt })
-      : estimateRenderedPromptTokens(params)) +
-      (boundary ? 0 : (replay?.prefixTokens ?? 0) - (replay?.measuredTokens ?? 0)),
+  const boundaryPressure = normalizeLlmBoundaryTokenPressure(
+    typeof params.llmBoundaryTokenPressure === "function"
+      ? params.llmBoundaryTokenPressure()
+      : params.llmBoundaryTokenPressure,
   );
-  const toolSchemaTokens = Math.max(
-    0,
-    params.toolSchemaTokens ??
-      (replay && params.requestContext
-        ? Math.ceil(
-            (params.fixedTokenPressure?.toolTokens ??
-              estimateToolSchemaTokens(params.requestContext.tools)) * SAFETY_MARGIN,
-          )
-        : 0),
+  if (boundaryPressure) {
+    return { ...boundaryPressure, messages: params.messages };
+  }
+  const { messages } = params;
+  const boundary = resolveProviderContextBoundary(messages, params.route ?? params.model);
+  const measuredTokens = boundary?.totalTokens;
+  const messagesForPressure = boundary
+    ? [...boundary.unmeasured, ...messages.slice(boundary.index + 1)]
+    : messages;
+  const locallyEstimatedTokens = messagesForPressure.reduce(
+    (sum, message) => sum + imagePressure.message(message),
+    estimateRenderedPromptTokens(params),
   );
   return {
     estimatedPromptTokens:
       (measuredTokens ?? 0) +
       Math.ceil(locallyEstimatedTokens * SAFETY_MARGIN) +
-      // A saved replay prefix does not bind today's tool definitions. Reserve
-      // their current size even when covered conversation usage is measured.
-      (boundary && !replay ? 0 : toolSchemaTokens),
-    source:
-      measuredTokens !== undefined
-        ? "provider_context_usage"
-        : replay
-          ? "provider_compaction_estimate"
-          : "transcript_estimate",
+      (boundary ? 0 : Math.max(0, params.toolSchemaTokens ?? 0)),
+    source: measuredTokens !== undefined ? "provider_context_usage" : "transcript_estimate",
     messages,
-    hasCompactionReplay: Boolean(replay),
   };
 }
 
@@ -188,18 +148,19 @@ export function estimateLlmBoundaryTokenPressure(params: {
   llmBoundaryTokenPressure?: LlmBoundaryTokenPressure | (() => LlmBoundaryTokenPressure);
   systemPrompt?: string;
   prompt: string;
-  replay?: CompactionReplayPressureContext;
+  model?: Model;
+  /** The request's route, when `model` is not given; another route's measurement is not reused. */
+  route?: Pick<Model, "provider" | "id">;
   toolSchemaTokens?: number;
-  requestContext?: Parameters<StreamFn>[1];
   fixedTokenPressure?: FixedRequestTokenPressure;
 }): number {
   return estimateTranscriptBoundaryTokenPressure(params).estimatedPromptTokens;
 }
 
-/** Estimates only the rendered prompt/system portion when history has already been accounted for. */
 export function estimateRenderedLlmBoundaryTokenPressure(params: {
   systemPrompt?: string;
   prompt: string;
+  fixedTokenPressure?: FixedRequestTokenPressure;
 }): number {
   return Math.max(0, Math.ceil(estimateRenderedPromptTokens(params) * SAFETY_MARGIN));
 }
@@ -217,11 +178,6 @@ function normalizeLlmBoundaryTokenPressure(
   };
 }
 
-/**
- * Decides whether a run should compact before submitting the prompt, and
- * whether reducible tool results can avoid or follow compaction. Rendered LLM
- * boundary pressure wins over local transcript estimates when supplied.
- */
 export function shouldPreemptivelyCompactBeforePrompt(params: {
   messages: AgentMessage[];
   unwindowedMessages?: AgentMessage[];
@@ -230,68 +186,69 @@ export function shouldPreemptivelyCompactBeforePrompt(params: {
   contextTokenBudget: number;
   reserveTokens: number;
   toolResultMaxChars?: number;
-  estimateRecoverableToolResultChars?: () => number;
   toolSchemaTokens?: number;
   llmBoundaryTokenPressure?: LlmBoundaryTokenPressure | (() => LlmBoundaryTokenPressure);
-  replay?: CompactionReplayPressureContext;
-  requestContext?: Parameters<StreamFn>[1];
+  model?: Model;
+  /** The request's route, when `model` is not given; another route's measurement is not reused. */
+  route?: Pick<Model, "provider" | "id">;
   fixedTokenPressure?: FixedRequestTokenPressure;
 }): PreemptiveCompactionDecision {
-  const estimateTranscriptPressure = (
-    messages: AgentMessage[],
-    replay?: CompactionReplayPressureContext,
-    llmBoundaryTokenPressure?: typeof params.llmBoundaryTokenPressure,
-  ) =>
-    estimateTranscriptBoundaryTokenPressure({
-      messages,
-      systemPrompt: params.systemPrompt,
-      prompt: params.prompt,
-      replay,
-      llmBoundaryTokenPressure,
-      requestContext: params.requestContext,
-      fixedTokenPressure: params.fixedTokenPressure,
-      ...(typeof params.toolSchemaTokens === "number"
-        ? { toolSchemaTokens: params.toolSchemaTokens }
-        : {}),
-    });
-  const transcriptTokenPressure = estimateTranscriptPressure(
-    params.messages,
-    params.replay,
-    params.llmBoundaryTokenPressure,
+  const imagePressure = requestImagePressure(params.model);
+  const outgoingDecision = resolveCompactionPressureDecision(
+    estimateTranscriptBoundaryTokenPressure(params, imagePressure),
+    params,
   );
-  const outgoingDecision = resolveCompactionPressureDecision(transcriptTokenPressure, params);
-  let diagnosticDecision = outgoingDecision;
-  if (params.unwindowedMessages && params.unwindowedMessages !== params.messages) {
-    const unwindowedTokenPressure = estimateTranscriptPressure(params.unwindowedMessages);
-    // Unwindowed history is diagnostic: neither its checkpoints nor its larger
-    // raw estimate may authorize recovery of a different outgoing window.
-    if (unwindowedTokenPressure.estimatedPromptTokens > outgoingDecision.estimatedPromptTokens) {
-      diagnosticDecision = resolveCompactionPressureDecision(
-        {
-          ...unwindowedTokenPressure,
-          source: `unwindowed_${unwindowedTokenPressure.source}`,
-        },
-        params,
-      );
-    }
+  if (!params.unwindowedMessages || params.unwindowedMessages === params.messages) {
+    return outgoingDecision;
   }
+  const unwindowedTokenPressure = estimateTranscriptBoundaryTokenPressure(
+    { ...params, messages: params.unwindowedMessages, llmBoundaryTokenPressure: undefined },
+    imagePressure,
+  );
+  return unwindowedTokenPressure.estimatedPromptTokens > outgoingDecision.estimatedPromptTokens
+    ? resolveCompactionPressureDecision(
+        { ...unwindowedTokenPressure, source: `unwindowed_${unwindowedTokenPressure.source}` },
+        params,
+      )
+    : outgoingDecision;
+}
+
+export function resolvePersistedRequestAnchor(
+  messages: AgentMessage[],
+  model: Pick<Model, "provider" | "id" | "api">,
+  minimumAnchorIndex = 0,
+): MeasuredRequestContext | undefined {
+  const boundary = resolveProviderContextBoundary(messages, model);
+  const measured = boundary ? messages[boundary.index] : undefined;
+  if (
+    !boundary ||
+    boundary.index < minimumAnchorIndex ||
+    measured?.role !== "assistant" ||
+    measured.provider !== model.provider ||
+    measured.model !== model.id ||
+    measured.api !== model.api
+  ) {
+    return undefined;
+  }
+  const firstUnmeasured = boundary.unmeasured.at(-1);
   return {
-    ...diagnosticDecision,
-    ...(transcriptTokenPressure.hasCompactionReplay ? { compactionReplay: outgoingDecision } : {}),
+    requestIndex: 0,
+    messageCount: firstUnmeasured ? messages.indexOf(firstUnmeasured) : boundary.index + 1,
+    contextTokens: boundary.totalTokens,
+    responseId: measured.responseId?.trim() || undefined,
+    turnId: measured.turnId?.trim() || undefined,
   };
 }
 
-/** Price a request only after its caller has matched the measured predecessor. */
 export function estimateProjectedRequestTokenPressure(params: {
   context: Parameters<StreamFn>[1];
+  model?: Model;
   previousRequest?: MeasuredRequestContext;
   fixedTokenPressure?: FixedRequestTokenPressure;
 }): LlmBoundaryTokenPressure {
   const { context, previousRequest } = params;
   const anchor = previousRequest && previousRequest.contextTokens > 0 ? previousRequest : undefined;
   const messages = context.messages;
-  // Measured completion occupancy includes opaque reasoning. Its async fragments
-  // share either identity; unrelated synthetic assistants remain fresh content.
   const appended = anchor
     ? messages
         .slice(anchor.messageCount)
@@ -307,9 +264,13 @@ export function estimateProjectedRequestTokenPressure(params: {
   const estimate = createFreshLlmBoundaryTokenEstimator({
     ...(anchor
       ? {}
-      : { ...context, retainCompletionUsage: true, fixedTokenPressure: params.fixedTokenPressure }),
-    // Maintenance owns headroom; hard admission prices the request itself.
-    safetyMargin: 1,
+      : {
+          ...context,
+          retainCompletionUsage: true,
+          fixedTokenPressure: params.fixedTokenPressure,
+          safetyMargin: 1,
+        }),
+    estimateMessage: requestImagePressure(params.model).message,
   });
   return {
     estimatedPromptTokens:
@@ -318,43 +279,32 @@ export function estimateProjectedRequestTokenPressure(params: {
   };
 }
 
-/** Price the projected foreground request; persisted usage alone cannot bind its prefix. */
 export function resolveProjectedRequestPressure(params: {
   context: Parameters<StreamFn>[1];
+  model?: Model;
   previousRequest?: MeasuredRequestContext;
   fixedTokenPressure?: FixedRequestTokenPressure;
+  projectedPressure?: LlmBoundaryTokenPressure;
   contextTokenBudget: number;
   reserveTokens: number;
   toolResultMaxChars?: number;
-  estimateRecoverableToolResultChars?: () => number;
-  replay?: CompactionReplayPressureContext;
-}) {
-  const { context, previousRequest } = params;
-  const anchor = previousRequest && previousRequest.contextTokens > 0 ? previousRequest : undefined;
-  const precheck = shouldPreemptivelyCompactBeforePrompt({
+}): PreemptiveCompactionDecision {
+  return shouldPreemptivelyCompactBeforePrompt({
     ...params,
-    messages: context.messages,
-    requestContext: context,
-    systemPrompt: context.systemPrompt,
+    messages: params.context.messages,
+    systemPrompt: params.context.systemPrompt,
     prompt: "",
-    // A current-run anchor already includes any provider-owned compaction prefix.
-    replay: anchor ? undefined : params.replay,
-    llmBoundaryTokenPressure: () => estimateProjectedRequestTokenPressure(params),
+    llmBoundaryTokenPressure:
+      params.projectedPressure ?? (() => estimateProjectedRequestTokenPressure(params)),
   });
-  return precheck.compactionReplay ?? precheck;
 }
 
 function resolveCompactionPressureDecision(
   pressure: Pick<TranscriptBoundaryTokenPressure, "messages" | "estimatedPromptTokens"> & {
     source: string;
   },
-  params: {
-    contextTokenBudget: number;
-    reserveTokens: number;
-    toolResultMaxChars?: number;
-    estimateRecoverableToolResultChars?: () => number;
-  },
-): CompactionPressureDecision {
+  params: { contextTokenBudget: number; reserveTokens: number; toolResultMaxChars?: number },
+): PreemptiveCompactionDecision {
   const { estimatedPromptTokens } = pressure;
   const contextTokenBudget = Math.max(1, Math.floor(params.contextTokenBudget));
   const effectiveReserveTokens = resolveEffectiveCompactionReserveTokens({
@@ -365,32 +315,17 @@ function resolveCompactionPressureDecision(
   const overflowTokens = Math.max(0, estimatedPromptTokens - promptBudgetBeforeReserve);
   const toolResultReducibleChars =
     overflowTokens > 0
-      ? (params.estimateRecoverableToolResultChars?.() ??
-        estimateToolResultReductionPotential({
+      ? estimateToolResultReductionPotential({
           messages: pressure.messages,
           contextWindowTokens: params.contextTokenBudget,
           maxCharsOverride: params.toolResultMaxChars,
-        }).maxReducibleChars)
+          preserveSentToolResults: true,
+        }).maxReducibleChars
       : 0;
-  const overflowChars = overflowTokens * CHARS_PER_TOKEN_ESTIMATE;
-  const truncationBufferChars = TRUNCATION_ROUTE_BUFFER_TOKENS * CHARS_PER_TOKEN_ESTIMATE;
-  const truncateOnlyThresholdChars = Math.max(
-    overflowChars + truncationBufferChars,
-    Math.ceil(overflowChars * 1.5),
-  );
-
-  // Choose truncate-only only when available reduction comfortably exceeds the overflow.
-  const route: PreemptiveCompactionRoute =
-    overflowTokens > 0
-      ? toolResultReducibleChars <= 0
-        ? "compact_only"
-        : toolResultReducibleChars >= truncateOnlyThresholdChars
-          ? "truncate_tool_results_only"
-          : "compact_then_truncate"
-      : "fits";
+  const route: PreemptiveCompactionRoute = overflowTokens > 0 ? "compact_only" : "fits";
   return {
     route,
-    shouldCompact: route === "compact_only" || route === "compact_then_truncate",
+    shouldCompact: route === "compact_only",
     estimatedPromptTokens,
     pressureSource: pressure.source,
     promptBudgetBeforeReserve,

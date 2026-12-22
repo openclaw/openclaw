@@ -1,12 +1,10 @@
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { AgentMessage } from "../../types.js";
 import type { SessionTreeEntry } from "../types.js";
 import {
   classifyToolPairingFacts,
-  resolveLegacyToolResultId,
   selectResetKeptMessageFacts,
   type ToolCallLike,
   type ToolPairingMessageFact,
@@ -16,6 +14,18 @@ export { createToolCallOccurrenceQueue } from "./tool-pairing-facts.js";
 
 const TOOL_CALL_TYPES = new Set(["toolCall", "toolUse", "functionCall"]);
 export const SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY = "openclawSyntheticMissingToolResult";
+const STOPPED_RUN_TOOL_RESULT_TAIL =
+  " Commands it was still waiting on were ended, and no result was recorded for this call, so whether it took effect is unknown. Check current state before relying on it. Do not resume the stopped work unless a newer message asks for it.";
+export const STOPPED_RUN_TOOL_RESULT_TEXT = {
+  requester: `Tool call interrupted. The requester session stopped this run on purpose.${STOPPED_RUN_TOOL_RESULT_TAIL}`,
+  user: `Tool call interrupted. The user stopped this run on purpose.${STOPPED_RUN_TOOL_RESULT_TAIL}`,
+  request: `Tool call interrupted. This run was stopped on request.${STOPPED_RUN_TOOL_RESULT_TAIL}`,
+} as const;
+const STOPPED_RUN_TOOL_RESULT_TEXTS = new Set<string>(Object.values(STOPPED_RUN_TOOL_RESULT_TEXT));
+
+export function isStoppedRunToolResultText(text: string): boolean {
+  return STOPPED_RUN_TOOL_RESULT_TEXTS.has(text);
+}
 export const LEGACY_MISSING_TOOL_RESULT_TEXT =
   "[openclaw] missing tool result in session history; inserted synthetic error result for transcript repair.";
 
@@ -67,18 +77,6 @@ export function extractToolCallsFromAssistant(
   return Array.isArray(message.content)
     ? message.content.flatMap((block) => readToolCall(block) ?? [])
     : [];
-}
-
-export function extractToolResultIds(message: ToolResultMessage): string[] {
-  const record: ToolResultIdAliases = message;
-  return normalizeUniqueTrimmedStringList([
-    record.toolCallId,
-    record.toolUseId,
-    record.tool_call_id,
-    record.tool_use_id,
-    record.callId,
-    record.call_id,
-  ]);
 }
 
 export function extractToolResultId(message: ToolResultMessage): string | null {
@@ -146,16 +144,6 @@ function normalizeToolResultName(
   return toolName && toolName !== rawToolName ? { ...message, toolName } : message;
 }
 
-export function normalizeLegacyToolResultId(
-  message: ToolResultMessage,
-  toolCalls: ToolCallLike[],
-): ToolResultMessage {
-  const id = extractToolResultId(message);
-  const resolved = resolveLegacyToolResultId(id, message.toolName, toolCalls);
-  return resolved !== null && resolved !== id ? { ...message, toolCallId: resolved } : message;
-}
-
-/** Adjacent, ordered results need no repair; reject extras that could replace earlier results. */
 export function isToolUseResultPairingCanonical(messages: readonly AgentMessage[]): boolean {
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index];
@@ -185,7 +173,6 @@ export function isToolUseResultPairingCanonical(messages: readonly AgentMessage[
   return true;
 }
 
-/** Collect ownership facts while a source row is decoded; never retain its content or details. */
 export function collectToolPairingMessageFact(
   message: AgentMessage,
 ): ToolPairingMessageFact | undefined {
@@ -214,7 +201,6 @@ export function collectToolPairingMessageFact(
   return { role: "other" };
 }
 
-/** Classifies call/result ownership without reordering or synthesizing transcript messages. */
 export function classifyToolUseResultPairing(
   messages: readonly AgentMessage[],
   options?: { preserveUnframedToolResults?: boolean },
@@ -260,7 +246,6 @@ export function classifyToolUseResultPairing(
   });
 }
 
-/** Select actual completed occurrences, never unmatched calls or synthesized missing results. */
 export function collectCompletedToolCallBlocks(
   messages: readonly AgentMessage[],
   frames = classifyToolUseResultPairing(messages),
@@ -279,7 +264,6 @@ export function collectCompletedToolCallBlocks(
   return completed;
 }
 
-/** Select reset-tail model context without changing persisted entry bytes or order. */
 export function selectResetKeptEntries(entries: readonly SessionTreeEntry[]): SessionTreeEntry[] {
   return selectResetKeptMessageFacts(
     entries.flatMap((entry) =>

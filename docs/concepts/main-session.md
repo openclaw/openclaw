@@ -7,120 +7,80 @@ read_when:
 title: "The main session"
 ---
 
-OpenClaw is a personal agent first. Out of the box, every direct message you
-send it — from Telegram, WhatsApp, iMessage, Slack DMs, the web app, anywhere —
-lands in **one rolling conversation**: the main session. Ask something on your
-phone, follow up from your laptop, and the agent has the same context in both
-places. There is one brain, and this is where it thinks.
+By default, all your direct messages go to **one conversation**: the main session.
+It does not matter whether you write from Telegram, WhatsApp, iMessage, Slack, or the
+web app. Ask something on your phone, follow up on your laptop, and the agent has the
+same context.
 
-Under the hood the main session is an ordinary session with the standard key
-`agent:<agentId>:main` (for example `agent:main:main`). The suffix is fixed;
-custom `session.mainKey` values are ignored. What makes it special
-is that the default DM scope collapses all direct messages into it, and that
-the rest of the system treats it as the agent's root: heartbeats wake it,
-background work reports back to it, and activity elsewhere flows up to it.
+The main session has the key `agent:<agentId>:main`, for example `agent:main:main`.
+Custom `session.mainKey` values are ignored.
 
 ## Home
 
-In the web app, the main session is the **Home** page — the first entry in the
-sidebar. The identity row at the top is your agent (click it for the agent
-menu); Home is where you talk to it. Sessions that fork off the main
-conversation appear under **Threads**, group chats under **Groups**, and
-coding/CLI sessions under **Coding**.
+In the web app, the main session is the **Home** page, the first entry in the sidebar.
+Chats that branch off it follow your [sidebar grouping](/web/control-ui/sessions-and-sidebar).
+**New Session** opens a separate chat.
 
 ### Talk to Home while working
 
-Select **Talk to your Home agent** in the sidebar footer (or press
-`Cmd/Ctrl+Shift+H`) to open Home beside your current page. The assistant
-sidebar can dock on the right or bottom.
-It follows the agent selected in the sidebar's agent switcher, so there is one
-place to change agents. **Ask OpenClaw** remains a separate system-care
-conversation in the same sidebar.
+Select **Talk to your Home agent** in the sidebar footer, or press
+`Cmd/Ctrl+Shift+H`, to open Home beside your current page. It is the same conversation
+as the Home page, and you can dock it on the right or bottom. It uses the agent
+selected in the agent switcher.
 
-The dock uses your real Home conversation, including its history, tools,
-approvals, and message queue. **Open Home full page** opens that conversation
-in the main area and temporarily hides its dock to avoid duplicate composers.
+Your next message can include what you are working on: the current page, session,
+workspace, and file path. Expand **Working on** to check it, or use
+**Remove work context** to leave it out. To quote something, select text and use
+**Attach selected text**. This does not give the Home agent extra access.
 
-Expand **Working on** to inspect the small reference snapshot accompanying your
-next message: the current page and, when available, the work session, workspace,
-and visible file path. Select text in the work area and use **Attach selected
-text** to include a bounded excerpt. Use **Remove work context** to send without
-the snapshot. It becomes part of the sent message and remains unchanged through
-queueing and retries; slash commands do not include it. References do not grant
-the Home agent additional access to another agent's sessions or files.
+For system setup and repair, open **Settings → Ask OpenClaw**.
 
 ## What flows into the main session
 
-The main session is not just a chat log; it is the place where your agent's
-world converges:
-
-- **New sessions.** By default, creating a session queues a system notice in its
-  agent's Home conversation with the session key and available title, creator,
-  and creation source. Home sees it on its next turn or scheduled heartbeat;
-  creation does not trigger an extra wake-up. Set `session.notifyOnCreate: false`
-  to opt out. Home itself, drafts, incognito sessions, hidden internal sessions,
-  and scheduled cron runs are excluded. Resetting or reopening an existing
-  session does not send another creation notice. Pending creations share one
-  bounded, in-memory summary, leaving queue capacity for reminders and other
-  events. The summary keeps recent session metadata and omits older entries
-  when full; it does not subscribe Home to future activity.
-- **Group activity.** Under `session.groupScope: "per-group"` (the default),
-  group and room sessions stay isolated while the main session automatically watches them.
-  Activity queues up as compact notices — coalesced per conversation, never
-  one wake-up per message — and the agent sees them the next time it runs: on
-  your next message or on a scheduled heartbeat. Under `tools.sessions.visibility: "all"`
-  (the default), the main session can use [session tools](/concepts/session-tool) across the Gateway,
-  with cross-agent access governed by `tools.agentToAgent` and on by default;
-  its system prompt names watched groups so it knows where recent activity happened.
-- **Background work.** Sub-agents and spawned sessions announce their results
-  back to the session that started them, so work the agent kicked off from
-  Home reports back to Home.
-- **Heartbeats.** Scheduled heartbeats target the main session, which is what
-  turns queued notices into awareness even when you have not written anything.
+- **New sessions.** Home gets a short notice when you create another session, and sees
+  it on its next turn or heartbeat. Incognito, draft, and cron sessions are not
+  included. Set `session.notifyOnCreate: false` to turn this off.
+- **Group activity.** Groups have their own sessions
+  (`session.groupScope: "per-group"`, the default), but Home gets short notices about
+  activity in them. It sees these on your next message or a heartbeat, not right away.
+  It can read more with [session tools](/concepts/session-tool), which reach every
+  session by default (`tools.sessions.visibility: "all"`). `tools.agentToAgent` controls
+  access to other agents and is also on by default.
+- **Background work.** Sub-agents report to the session that started them, so work
+  started from Home reports back to Home.
+- **Heartbeats.** [Heartbeats](/gateway/heartbeat) run in the main session, so the
+  agent can act on notices even when you have not written.
 
 ## Memory across resets and conversations
 
-The rolling conversation is bounded by the model's context window, so
-continuity comes from layers around it:
+The agent keeps long-term facts in `MEMORY.md`, which every new session loads, and
+daily notes in `memory/YYYY-MM-DD.md`. It saves lasting facts to the daily notes
+before compaction. See [Memory](/concepts/memory).
 
-- `MEMORY.md`, the agent's curated long-term memory, is loaded into every
-  fresh session. Daily notes (`memory/YYYY-MM-DD.md`) are searchable on demand
-  and recent ones are re-primed after a `/new` or `/reset`. Before compaction,
-  the agent flushes durable facts into the daily notes so long conversations
-  do not silently lose them.
-- **Memory recall across conversations** lets the agent recall content from
-  its other private sessions. On personal setups — global
-  `session.dmScope` resolving to `main` with no per-binding DM overrides — it
-  is enabled by default; any configured DM isolation turns it off unless you
-  opt in explicitly. See [Memory configuration](/reference/memory-config).
+It can also recall its other private conversations. This is on by default unless you
+isolate DMs. See
+[Remember across conversations](/concepts/active-memory/enabling#remember-across-conversations).
 
 ## A rolling session with durable history
 
-The main session rolls forward through resets and compaction rather than
-making the model carry its entire history at once:
-
-- By default there is no automatic reset; compaction keeps the active context
-  bounded while preserving the rolling session. Daily and idle resets are
-  opt-in (see [Session management](/concepts/session)). On `/new` and `/reset`,
-  the tail of the ending conversation is saved to daily memory notes, and the
-  next session re-primes recent notes. Reset assigns a new live session id but
-  keeps the previous SQLite transcript searchable under the same main-session
-  key.
-- When the conversation approaches the context window, compaction summarizes
-  and continues in place — the transcript history stays in the session store.
-- Session lists show the current live conversation, not every historical
-  session id behind it.
-- When the per-agent store's physical database, WAL, and session artifacts
-  exceed the disk budget (`session.maintenance.maxDiskBytes`, default `10gb` —
-  see [Session maintenance](/reference/session-management-compaction/maintenance)),
-  OpenClaw extracts the oldest unreferenced history to a verified compressed
-  archive before removing its database rows. Live, routed, and in-flight
-  sessions are never budget victims.
+- The main session does not reset on its own. Daily and idle resets are opt-in; see
+  [Session management](/concepts/session).
+- When it gets long, [compaction](/concepts/compaction) summarizes older messages. The
+  full history stays saved.
+- `/new` and `/reset` clear the active context and end public sharing. The end of the
+  conversation is saved to the daily notes, and earlier history stays searchable.
+- When an agent's sessions use more than `session.maintenance.maxDiskBytes` (default
+  `10gb`), the oldest history moves to a compressed archive. See
+  [Session maintenance](/reference/session-management-compaction/maintenance).
 
 ## When you want isolation instead
 
-The shared main session is the right default for an agent that only you talk
-to. If several people can message your agent, isolate DMs:
+The shared session suits an agent that only you talk to.
+
+<Warning>
+If several people can message your agent, isolate DMs. Otherwise they all share one
+conversation and its context.
+</Warning>
 
 ```json5
 {
@@ -130,19 +90,13 @@ to. If several people can message your agent, isolate DMs:
 }
 ```
 
-With an isolating scope, each sender gets their own session and
-cross-conversation memory recall defaults off. Group watching remains controlled
-independently by `session.groupScope`: `per-group` keeps ambient main-session
-visibility, while `main` puts the room in the main conversation directly.
-`openclaw security audit` recommends DM isolation when it detects multiple
-senders. The full scope matrix, identity linking, and per-route overrides are
-covered in [Session management](/concepts/session) and [Channel routing](/channels/channel-routing).
+Each sender then gets their own session, and recall across conversations is off by
+default. `openclaw security audit` recommends this when it finds several senders. See
+[Session management](/concepts/session) for all scopes.
 
-Groups and rooms use separate sessions by default. To make selected trusted
-team rooms part of the rolling main conversation, set
-`bindings[].session.groupScope: "main"` on their route bindings. This changes
-the session key and shared context; mention gating and reply routing still use
-the originating room. See [Session management](/concepts/session#group-and-room-routing).
+To bring a trusted group into the main conversation instead, set
+`bindings[].session.groupScope: "main"` on its binding. Replies still go to the group.
+See [Group and room routing](/concepts/session#group-and-room-routing).
 
 ## Related
 

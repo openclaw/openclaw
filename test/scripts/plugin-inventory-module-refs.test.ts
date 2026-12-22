@@ -161,7 +161,6 @@ it.each([
         expect(module.retained).toEqual(["first", "escaped"]);
         expect(loader.initialize(() => module.default.loadSetupPlugin()).id).toBe("fixture");
       });
-      // Bundled code reuses the public load; installed packages evaluate a captured graph.
       expect(process.listenerCount(event)).toBe(evaluations);
     } finally {
       await retirePluginCache(cache);

@@ -46,6 +46,7 @@ import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
 import { migrateDaemonRuntimePins } from "../infra/state-migrations.daemon-runtime-pins.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "../infra/update-doctor-result.js";
 import { createUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
+import { stateNativeProcessEntrypoints } from "./native-process-runtime.test-support.js";
 import { repairOpenClawAgentDatabasePaths } from "./openclaw-agent-db-path-repair.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { stateEngineSchema } from "./openclaw-state-db-engine.js";
@@ -99,8 +100,6 @@ const legacyWriteIndexesSql = `
   ${statePostgresRuntime.preWriteIndexesV27Sql.acp_replay_events}
 `;
 
-// Dropping a column leaves an attnum hole; rebuild only these empty fixture tables
-// so the predecessor and migrated catalogs retain their real column positions.
 async function restorePublicationSchemaV27(client: pg.Client) {
   for (const table of [
     "github_publication_requests",
@@ -118,8 +117,6 @@ async function restorePublicationSchemaV27(client: pg.Client) {
     await client.query(`DROP TABLE ${table}; ${withLegacyPublicationDraft(fragment.sql)}`);
   }
 }
-// These fixtures start at the successor; restore only empty feature tables from
-// the registered predecessor, including CHECK/PK declarations, before old seals.
 async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion: number) {
   const source = expectDefined(
     stateEngineSchema.postgresMigrations?.find((step) => step.version === previousVersion + 1)
@@ -127,9 +124,13 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
     "Registered historical shared-state schema",
   );
   const eager = expectDefined(source.postgres, "Historical PostgreSQL DDL");
-  // DROP COLUMN retains an attnum hole, including at the tail. Recreate the empty
-  // receipt tables, retaining incoming foreign keys from installed optional fragments too.
-  for (const table of ["worker_environments", "worker_workspace_pending_results"]) {
+  for (const table of [
+    "operator_approvals",
+    "worker_environments",
+    "worker_workspace_pending_results",
+    "worker_session_placements",
+    "workspace_setup_state",
+  ]) {
     expect((await client.query(`SELECT count(*)::int AS n FROM "${table}"`)).rows).toEqual([
       { n: 0 },
     ]);
@@ -227,13 +228,16 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         await closeOpenClawStateDatabaseAsync();
         let prior: Awaited<ReturnType<typeof backends>> = [];
         if (writer === "update-bookkeeping") {
+          await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(options), {
+            type: "machineState.write",
+            input: { key: "reconnect.primary", value: "retained" },
+          });
           const created = await createUpdateRunAsync({ runId, trigger: "cli" }, options);
           expect(created.runId).toBe(runId);
           prior = await backends();
         }
         await write("before");
         const active = await backends();
-        // The updater can reuse an idle backend left by run creation.
         const victims = active.filter(
           (row) =>
             !prior.some(
@@ -245,7 +249,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         );
         expect(victims).toHaveLength(1);
         const primary = active.filter((row) => row.pid !== victims[0]!.pid);
-        // The updater uses a separate retained writer; leave the primary healthy and unqueried.
         if (writer === "update-bookkeeping") {
           expect(primary.length).toBeGreaterThan(0);
           expect(primary.every((row) => row.state === "idle")).toBe(true);
@@ -572,7 +575,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         );
         closeOpenClawStateDatabaseForTest();
         retireSqliteDatabaseAdmissionForPath(pathname);
-        // Restore the actual historical catalog before relabeling metadata.
         await client.query(`BEGIN; SET LOCAL search_path TO "${namespace}";`);
         await restoreEmptyPredecessorTables(client, previousVersion);
         if (previousVersion < 28) {
@@ -781,11 +783,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
     const run = async (mode: "bootstrap" | "restart" | "migrate") => {
       const anchor = openNodeSqliteDatabase(pathname);
       admitSqliteSchema(anchor);
-      const url = resolveRuntimeWorkerUrl({
-        currentModuleUrl: import.meta.url,
-        sourceWorkerName: "openclaw-state-db.postgres.test-support",
-        distWorkerPath: "state/openclaw-state-db.postgres.test-support.js",
-      });
+      const url = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.postgresStateDatabase);
       const previous = getEnvironmentData("openclaw.test.state.connection");
       let worker: Worker;
       try {
@@ -934,7 +932,6 @@ describe.skipIf(!connection)("PostgreSQL local runtime pins", () => {
     };
     observation.subscribe(observe);
     try {
-      // Prove capture observes the selected shared-state owner before pin operations.
       withEngineStoreAdmission(() =>
         runOpenClawStateWriteTransaction(
           ({ db }) =>
@@ -971,7 +968,6 @@ describe.skipIf(!connection)("PostgreSQL local runtime pins", () => {
         const expected = readDaemonRuntimePinForInstall(scope, command, true);
         commitDaemonRuntimePin(scope, { expected, pin }, command);
       });
-      // The native CLI projection deliberately skips config/engine startup.
       resetDatabaseEngineSelectionForTest();
       const status = readDaemonRuntimePin(scope, command);
       expect(status).toMatchObject({ stored: true, pin, definition: expect.any(String) });

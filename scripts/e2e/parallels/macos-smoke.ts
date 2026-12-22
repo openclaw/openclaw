@@ -469,7 +469,6 @@ exec node "$entry" ${argv}`,
   }
 
   private restoreSnapshot(): void {
-    // A restored baseline must resolve public packages, not the previous candidate registry.
     this.guestEnv = {};
     if (shouldSkipSnapshotRestore()) {
       say(`Skip snapshot restore; using current running VM ${this.options.vmName}`);

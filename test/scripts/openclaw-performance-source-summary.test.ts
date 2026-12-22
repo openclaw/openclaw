@@ -94,8 +94,33 @@ it("labels CLI RSS semantics and rejects mixed-metric memory trends", () => {
   expect(() => buildMarkdown(sourceDir, baselineDir)).toThrow("Incompatible CLI RSS metrics");
   writeJson(path.join(baselineDir, "cli-startup.json"), cli);
   expect(buildMarkdown(sourceDir, baselineDir)).toContain("RSS metric: cli-runtime-max-rss-v1");
+});
+
+it("renders current source probes without deltas when the published CLI mode differs", () => {
+  const sourceDir = writeSourceFixture();
+  const baselineDir = writeSourceFixture();
+  const cliPath = path.join(sourceDir, "cli-startup.json");
+  const cli = JSON.parse(fs.readFileSync(cliPath, "utf8"));
   writeJson(cliPath, { primary: { ...cli.primary, executionMode: "transport" } });
-  expect(() => buildMarkdown(sourceDir, baselineDir)).toThrow("Incompatible CLI execution modes");
+
+  const summarize = () => runCli("--source-dir", sourceDir, "--baseline-source-dir", baselineDir);
+  const mismatch = summarize();
+  expect(mismatch.stderr).toBe("");
+  expect(mismatch.status).toBe(0);
+  expect(mismatch.stdout).toContain(
+    "CLI execution modes differ (baseline: native; current: transport)",
+  );
+  expect(mismatch.stdout).toContain("| gatewayHealthJson |");
+  expect(mismatch.stdout).not.toContain("| cli | gatewayHealthJson |");
+  expect(mismatch.stdout).not.toContain("| gateway boot | default |");
+
+  fs.copyFileSync(cliPath, path.join(baselineDir, "cli-startup.json"));
+  const match = summarize();
+  expect(match.stderr).toBe("");
+  expect(match.status).toBe(0);
+  expect(match.stdout).toContain("Compared with the latest published mock-provider source probe");
+  expect(match.stdout).toContain("| cli | gatewayHealthJson |");
+  expect(match.stdout).toContain("| gateway boot | default |");
 });
 
 function sqliteQuery(overrides: Record<string, unknown> = {}) {
@@ -240,6 +265,11 @@ describe("buildMarkdown", () => {
 
   it.each<[string, unknown, string]>([
     ["mock-hello/run-001/qa-suite-summary.json", {}, "invalid mock hello summary counts"],
+    [
+      "mock-hello/run-001/qa-suite-summary.json",
+      { ...mockHello, metrics: { ...mockHello.metrics, gatewayProcessRssDeltaBytes: null } },
+      "missing mock hello metric gatewayProcessRssDeltaBytes",
+    ],
     [
       "mock-hello/run-001/qa-suite-summary.json",
       { ...mockHello, scenarios: [{ id: "mock-hello", status: "fail" }] },

@@ -19,7 +19,6 @@ function fixture() {
   const caller = join(root, "caller");
   const bin = join(root, "cross-checkout-bin");
   mkdirSync(bin);
-  // Recovery and metadata checks need these preflight commands but must never execute them.
   for (const command of ["rg", "pnpm"]) {
     writeFileSync(
       join(bin, command),

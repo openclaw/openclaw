@@ -26,10 +26,7 @@ function captureRoster(rows: Parameters<typeof sessionsResult>[0]) {
   });
 }
 function displayRow(key: string, label: string, pinned = false) {
-  return restoreSnapshotSession(
-    { key, label, pinned, isChild: false, children: [] },
-    pinned ? key : "",
-  );
+  return restoreSnapshotSession({ key, label, pinned, isChild: false, children: [] });
 }
 const parse = (patch: Record<string, unknown>) => parseSidebarSnapshot({ ...model, ...patch });
 
@@ -41,7 +38,7 @@ it("preserves a pinned session's snooze deadline through the saved sidebar snaps
   const row = { ...displayRow("agent:main:snoozed", "Snoozed pin", true), snoozedUntil: 20_000 };
   const saved = parse({ pinnedSessions: snapshotSessions([row]) });
   expect(saved).not.toBeNull();
-  const restored = restoreSnapshotSession(saved!.pinnedSessions[0]!, row.key);
+  const restored = restoreSnapshotSession(saved!.pinnedSessions[0]!);
   expect(restored.snoozedUntil).toBe(row.snoozedUntil);
   expect(restored.pinned).toBe(true);
 });
@@ -55,7 +52,7 @@ it("retains pin action geometry without restoring mutation authority", () => {
   ].map((row) => projectSidebarSession(row));
   const saved = parse({ pinnedSessions: structuredClone(snapshotSessions(rows)) });
   expect(saved).not.toBeNull();
-  const restored = saved!.pinnedSessions.map((row) => restoreSnapshotSession(row, ""));
+  const restored = saved!.pinnedSessions.map((row) => restoreSnapshotSession(row));
   expect(restored.every((row) => !row.pinnable)).toBe(true);
   const recaptured = parse({ pinnedSessions: snapshotSessions(restored) });
   expect(recaptured!.pinnedSessions.map((row) => row.state?.pinnable !== false)).toEqual([
@@ -72,7 +69,7 @@ it("retains a collapsed parent's disclosure without inventing loaded children", 
     childSessions: ["agent:main:child", "agent:main:dashboard:incognito-private"],
   });
   const saved = parse({ pinnedSessions: structuredClone(snapshotSessions([row])) });
-  const restored = restoreSnapshotSession(saved!.pinnedSessions[0]!, "");
+  const restored = restoreSnapshotSession(saved!.pinnedSessions[0]!);
   expect(restored.children).toEqual([]);
   expect(restored.childSessionKeys).toEqual([]);
   expect(restored.snapshot).toMatchObject({ childCount: 1 });
@@ -83,17 +80,14 @@ it("retains a collapsed parent's disclosure without inventing loaded children", 
 it.each(["none", "error"] as const)(
   "restores only own failure attention (%s) from older snapshots",
   (ownAttention) => {
-    const restored = restoreSnapshotSession(
-      {
-        key: "agent:main:parent",
-        label: "Parent",
-        pinned: false,
-        isChild: false,
-        children: [],
-        state: { attention: "error", ownAttention, subagentSummary: { attention: "error" } },
-      },
-      "",
-    );
+    const restored = restoreSnapshotSession({
+      key: "agent:main:parent",
+      label: "Parent",
+      pinned: false,
+      isChild: false,
+      children: [],
+      state: { attention: "error", ownAttention, subagentSummary: { attention: "error" } },
+    });
     expect(restored.attention.kind).toBe(ownAttention);
     expect(restored.subagentSummary?.attention.kind).toBe("none");
   },
@@ -163,7 +157,7 @@ it("roundtrips hidden-run child queries without retaining incognito parent keys"
   expect(captured[0]?.childLoadParentKeys).toEqual([parent.key, hiddenRun]);
   const saved = parseSidebarSnapshot(structuredClone({ ...model, pinnedSessions: captured }));
   expect(saved).not.toBeNull();
-  const restored = restoreSnapshotSession(saved!.pinnedSessions[0]!, parent.key);
+  const restored = restoreSnapshotSession(saved!.pinnedSessions[0]!);
   expect(restored.childLoadParentKeys).toEqual([parent.key, hiddenRun]);
   expect(restored.children.map((row) => row.key)).toEqual([child.key]);
   const legacyParent = { ...captured[0], childLoadParentKeys: undefined };
@@ -246,17 +240,17 @@ it("excludes incognito roots and descendants and restores no live mutation facts
       privateRow,
     ],
     (current) => ({
-      childrenDisplayMode: "expanded",
+      childrenDisplayMode: "expanded-by-user",
       snapshotSubtitle:
         current.key === row.key ? { subtitle: "Private child approval details" } : undefined,
     }),
   );
   expect(captured).toHaveLength(1);
   expect(captured[0]?.children.map((child) => child.key)).toEqual([publicChild.key]);
-  expect(captured[0]?.childrenDisplayMode).toBe("expanded");
+  expect(captured[0]?.childrenDisplayMode).toBe("expanded-by-user");
   expect(captured[0]?.snapshotSubtitle).toBeUndefined();
-  const restored = restoreSnapshotSession(captured[0]!, row.key);
-  expect(restored).toMatchObject({ visuallyActive: true, pinnable: false });
+  const restored = restoreSnapshotSession(captured[0]!);
+  expect(restored).toMatchObject({ pinnable: false });
   expect([restored.sharingRole, restored.activeRunIds]).toEqual([undefined, undefined]);
 });
 
@@ -278,7 +272,7 @@ it("restores visible unread, activity and glyph facts without retaining attentio
   const [saved] = snapshotSessions([row]);
   const parsed = parseSidebarSnapshot({ ...model, pinnedSessions: [saved] });
   expect(parsed).not.toBeNull();
-  const restored = restoreSnapshotSession(parsed!.pinnedSessions[0]!, row.key);
+  const restored = restoreSnapshotSession(parsed!.pinnedSessions[0]!);
   expect(restored).toMatchObject({
     unread: true,
     hasAutomation: true,
@@ -295,6 +289,30 @@ it("restores visible unread, activity and glyph facts without retaining attentio
       pinnedSessions: [{ ...saved, state: { attention: { kind: "agent" } } }],
     }),
   ).toBeNull();
+});
+
+it("does not persist live activity from rows outside the saved page", () => {
+  const captured = snapshotSections(
+    [
+      {
+        id: "ungrouped",
+        rows: [displayRow("agent:main:visible", "Visible")],
+        renderHeader: false,
+        totalRowCount: 3,
+        visibleRowCount: 1,
+        visibleLimit: 1,
+        collapsedVisibleRowCount: 1,
+        hiddenRunning: true,
+        hiddenAttention: true,
+      },
+    ],
+    new Set(),
+  );
+  const serialized = JSON.stringify(captured);
+  expect(serialized).not.toContain("hiddenRunning");
+  expect(serialized).not.toContain("hiddenAttention");
+  const saved = parse(captured)?.sections[0];
+  expect(saved?.rows.map((row) => row.key)).toEqual(["agent:main:visible"]);
 });
 
 it("omits incognito-only section metadata and counts while preserving existing empty groups", () => {

@@ -1,4 +1,3 @@
-// Re-exports fs-safe helpers with OpenClaw defaults and wrappers.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -41,12 +40,9 @@ export { readSecureFile } from "@openclaw/fs-safe/secure-file";
 export { walkDirectory, walkDirectorySync } from "@openclaw/fs-safe/walk";
 export { withTimeout } from "@openclaw/fs-safe/advanced";
 
-/** Follow links; all filesystem failures mean the optional path is unavailable. */
 export async function pathExists(filePath: string): Promise<boolean> {
   try {
     let target = filePath;
-    // fs-safe's async pathExists still uses statSync. Preserve its private
-    // Windows namespace-root adaptation while using asynchronous stat here.
     if (process.platform === "win32" && /^[\\/]{2}[?.][\\/][A-Za-z]:[\\/]/.test(filePath)) {
       if (filePath.length === 7) {
         target = `${filePath[4]}:\\`;
@@ -64,7 +60,6 @@ export async function pathExists(filePath: string): Promise<boolean> {
   }
 }
 
-// Root.walk remains core-only on this facade; temp workspace stores keep their shipped full Root.
 export type Root = Omit<CompatibleFsSafeRoot, "walk">;
 
 export const readLocalFileFromRoots: (
@@ -75,7 +70,10 @@ export async function root(
   rootDir: string,
   defaults?: RootDefaults & LegacyNonBlockingReadOption,
 ): Promise<Root> {
-  return await fsSafeRoot(rootDir, defaults);
+  return await fsSafeRoot(rootDir, {
+    ...defaults,
+    allowDrvfsRenameRecovery: defaults?.allowDrvfsRenameRecovery ?? true,
+  });
 }
 
 export type ExternalFileWriteOptions = {
@@ -112,9 +110,7 @@ export async function ensureAbsoluteDirectory(
       if (!stat.isSymbolicLink() && stat.isDirectory()) {
         return { ok: true, path: absolutePath };
       }
-    } catch {
-      // Fall through to the uniform invalid-path result below.
-    }
+    } catch {}
   }
   return { ok: false, error: new Error(`Invalid path: must stay within ${scopeLabel}`) };
 }
@@ -130,9 +126,8 @@ export async function writeExternalFileWithinRoot(
     staging: "sibling",
     producerIsolation: "private-directory",
     fallbackFileName: options.fallbackFileName ?? options.tempPrefix,
+    allowDrvfsRenameRecovery: true,
   });
-  // Preserve the caller-facing path spelling while carrying forward any
-  // portable basename selected by fs-safe (for example, /var vs /private/var).
   return { path: path.join(path.dirname(requestedPath), path.basename(result.path)) };
 }
 

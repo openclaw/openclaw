@@ -21,7 +21,7 @@ scenario:
     - The script emits a bounded summary and standard QA evidence package.
   docsRefs:
     - docs/gateway/opentelemetry.md
-    - docs/logging.md
+    - docs/gateway/logging.md
     - docs/plugins/sdk-subpaths.md
   codeRefs:
     - src/infra/diagnostic-events.ts

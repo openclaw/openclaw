@@ -5,7 +5,7 @@ export const DEFAULT_LIVE_VIDEO_MODELS: Record<string, string> = {
   byteplus: "byteplus/seedance-1-0-lite-t2v-250428",
   deepinfra: "deepinfra/Pixverse/Pixverse-T2V",
   fal: "fal/fal-ai/minimax/video-01-live",
-  google: "google/veo-3.1-fast-generate-preview",
+  google: "google/gemini-omni-1.2-flash",
   kie: "kie/kling-2.6/text-to-video",
   minimax: "minimax/MiniMax-Hailuo-2.3",
   novita: "novita/wan2.6-t2v",
@@ -19,14 +19,13 @@ export const DEFAULT_LIVE_VIDEO_MODELS: Record<string, string> = {
   zai: "zai/cogvideox-3",
 };
 
-const REMOTE_URL_VIDEO_TO_VIDEO_PROVIDERS = new Set(["alibaba", "google", "qwen", "xai"]);
+const NO_BUFFER_VIDEO_TO_VIDEO_PROVIDERS = new Set(["alibaba", "google", "qwen", "xai"]);
 
 type LiveVideoModel = { providerId: string; modelRef: string };
 
-// Conservative resolutions avoid unsupported defaults and costly smoke lanes.
 export function resolveLiveVideoResolution(
   params: LiveVideoModel,
-): "480P" | "540P" | "720P" | "768P" | "1080P" {
+): "360P" | "480P" | "540P" | "720P" | "768P" | "1080P" {
   const providerId = normalizeLowercaseStringOrEmpty(params.providerId);
   if (
     providerId === "minimax" ||
@@ -37,19 +36,21 @@ export function resolveLiveVideoResolution(
   if (["novita", "openrouter", "alibaba", "qwen"].includes(providerId)) {
     return "720P";
   }
+  if (providerId === "google") {
+    return "360P";
+  }
   return providerId === "pixverse" ? "540P" : "480P";
 }
 
 export function canRunBufferBackedVideoToVideoLiveLane(params: LiveVideoModel): boolean {
   const providerId = normalizeLowercaseStringOrEmpty(params.providerId);
-  // These providers require remote URL references, not buffers.
-  if (REMOTE_URL_VIDEO_TO_VIDEO_PROVIDERS.has(providerId)) {
+  if (NO_BUFFER_VIDEO_TO_VIDEO_PROVIDERS.has(providerId)) {
     return false;
   }
   if (providerId !== "runway") {
     return providerId !== "fal" || params.modelRef.includes("reference-to-video");
   }
-  return params.modelRef.replace(/^[^/]+\//u, "").trim() === "gen4_aleph";
+  return params.modelRef.replace(/^[^/]+\//u, "").trim() === "aleph2";
 }
 
 export function canRunBufferBackedImageToVideoLiveLane(params: LiveVideoModel): boolean {
@@ -58,8 +59,6 @@ export function canRunBufferBackedImageToVideoLiveLane(params: LiveVideoModel): 
     return false;
   }
   if (providerId === "alibaba" || providerId === "qwen") {
-    // The default T2V model routes a single local image to its I2V sibling.
-    // Wan 2.6 R2V still requires URL-backed images in reference_urls.
     const model = params.modelRef.replace(/^[^/]+\//u, "");
     return ["wan2.6-t2v", "wan2.6-i2v", "wan2.7-r2v"].includes(model);
   }

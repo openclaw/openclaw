@@ -28,7 +28,6 @@ import {
   type HttpFixture,
 } from "./gateway-node-mcp.test-support.js";
 
-// The node owns these descendants; tree signaling does not expose their extinction.
 async function waitForGenerationExit(
   record: { leaderPid: number; descendantPid: number },
   signal: AbortSignal,
@@ -57,7 +56,6 @@ it(
   "serializes catalogs, recovers terminal streams, fences expiry, and reaps crash generations",
   { timeout: TEST_TIMEOUT_MS },
   async ({ signal, onTestFinished }) => {
-    // Finish hooks run in reverse order: join children before deleting their paths.
     const tempDirs = useAutoCleanupTempDirTracker(onTestFinished);
     const root = tempDirs.make("openclaw-gateway-node-mcp-stress-");
     const nodePlacement = await createMcpPlacement(root, "node");
@@ -121,10 +119,10 @@ it(
       gateway = await startMcpGateway(gatewayOwner);
       const nodeEnv = nodePlacement.hostEnv(gateway.token);
       const gatewayPort = Number(new URL(gateway.baseUrl).port);
-      node = startNodeProcess(gatewayPort, nodeEnv);
+      node = await startNodeProcess(gatewayPort, nodeEnv, signal);
       const nodeId = await approvePairing(gateway, "device");
       await stopChild(node);
-      node = startNodeProcess(gatewayPort, nodeEnv);
+      node = await startNodeProcess(gatewayPort, nodeEnv, signal);
       await approvePairing(gateway, "node", nodeId);
 
       const invocation = { gateway, nodeId };
@@ -168,7 +166,6 @@ it(
       for (let generation = 0; generation < 3; generation += 1) {
         descriptors = await tools();
         const result = await invoke(descriptorFor(descriptors, "stdio"), "crash-generation");
-        // runStressStdio appends this record before installing its request handler.
         const records = await readProcessRecords(nodeEvents);
         const record = records.find((entry) => entry.leaderPid === result.pid);
         expect(record).toBeDefined();
@@ -188,7 +185,6 @@ it(
 
       descriptors = await tools();
       const streamable = descriptorFor(descriptors, "streamableHttp");
-      // The fixture admits both HTTP requests before expiring their shared session.
       const expired = await Promise.allSettled([
         invokePayload(streamable, "expire-concurrent-session"),
         invokePayload(streamable, "expire-concurrent-session"),
