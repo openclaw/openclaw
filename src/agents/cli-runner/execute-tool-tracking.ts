@@ -63,10 +63,11 @@ type CliLoopbackCall = Deadline.CliLoopbackCall;
 
 export function createCliToolTracking(context: PreparedCliRunContext) {
   const { mcpClientGrantCapture } = context.preparedBackend;
-  let activeInput =
+  const turnInputs = [
     context.params.promptOrigin === "host" || context.params.trigger === "memory"
       ? undefined
-      : context.params.userTurnTranscriptRecorder;
+      : context.params.userTurnTranscriptRecorder,
+  ];
   let gatewayCaptureKey: string | undefined;
   let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
@@ -305,10 +306,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     if (gatewayCaptureKey) {
       throw new Error("CLI MCP capture key changed during an active attempt");
     }
-    mcpClientGrantCapture?.activate(captureKey, assertCurrent, () => {
-      const message = activeInput?.getPersistedMessage?.();
-      return message ? [message] : [];
-    });
+    mcpClientGrantCapture?.activate(captureKey, assertCurrent, () =>
+      turnInputs.flatMap((recorder) => recorder?.getPersistedMessage?.() ?? []),
+    );
     gatewayCaptureKey = captureKey;
     const isPotentialDelivery = (toolName: string) =>
       isMessagingTool(stripOpenClawMcpToolPrefix(toolName));
@@ -666,7 +666,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     onInputSubmitted: (
       recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
     ) => {
-      activeInput = recorder;
+      turnInputs.push(recorder);
       yieldTurnEnd.beginInput();
     },
     shouldSuppressAssistantOutput,
