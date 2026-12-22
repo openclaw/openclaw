@@ -1,6 +1,5 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
-import { degradedFunctionFailure } from "../../../extensions/nvidia/failover-api.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
 import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
@@ -13,6 +12,7 @@ import {
 } from "../failover/classify.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { serviceFailures } from "../failover/service-failures.generated.js";
 import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
 export function buildAssistantFailoverSignal(
@@ -43,20 +43,10 @@ export function classifyAssistantFailoverReason(
   return resolveAssistantFailoverFacts(msg, opts)?.reason ?? null;
 }
 
-function matchesServiceFailure(
-  signal: FailoverSignal,
-  errorBody: string | undefined,
-  rule: {
-    provider: string;
-    status: number;
-    code: string;
-    excludedErrorType: string;
-    messageBody: RegExp;
-    detail: RegExp;
-  },
-): boolean {
+function matchesServiceFailure(signal: FailoverSignal, errorBody: string | undefined): boolean {
+  const rule = serviceFailures.find((candidate) => candidate.provider === signal.provider);
   if (
-    signal.provider !== rule.provider ||
+    !rule ||
     signal.status !== rule.status ||
     (signal.code !== undefined && signal.code !== rule.code) ||
     signal.errorType?.trim().toLowerCase() === rule.excludedErrorType
@@ -91,8 +81,7 @@ export function resolveAssistantFailoverFacts(
     classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
   );
   const reason =
-    classifiedReason === "format" &&
-    matchesServiceFailure(signal, msg.errorBody, degradedFunctionFailure)
+    classifiedReason === "format" && matchesServiceFailure(signal, msg.errorBody)
       ? "server_error"
       : classifiedReason;
   const retryAfterMs = signal.retryAfterMs;
