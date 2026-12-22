@@ -83,6 +83,46 @@ function fixture(inference?: ModelCatalogEntry["inference"]) {
 }
 
 describe("captured model catalog generations", () => {
+  const resolve = (snapshot: PreparedModelRuntimeSnapshot) =>
+    resolveModelAsync("synthetic", "first", snapshot.agentDir, snapshot.config, {
+      ...snapshot.createStores(),
+      preparedModelRuntime: snapshot,
+      skipAgentDiscovery: true,
+    });
+
+  it("only fills missing totals for the admitted route and keeps each generation pinned", async () => {
+    const f = fixture();
+    const absent = f.capture();
+    const tiny = { ...f.model, parameterCount: 500_000_000 };
+    const large = { ...f.model, parameterCount: 70_000_000_000 };
+    f.replaceCatalog({ entries: [tiny], routeVariants: [] });
+    const first = f.capture();
+    expect(first.routeModelResolutionMemo).toBe(f.capture().routeModelResolutionMemo);
+    f.replaceCatalog({
+      entries: [{ ...tiny, baseUrl: "https://other.invalid" }],
+      routeVariants: [large],
+    });
+    const second = f.capture();
+    expect(second.routeModelResolutionMemo).not.toBe(first.routeModelResolutionMemo);
+    expect((await resolve(second)).model?.parameterCount).toBe(70_000_000_000);
+    expect((await resolve(first)).model?.parameterCount).toBe(500_000_000);
+    expect((await resolve(absent)).model?.parameterCount).toBeUndefined();
+    f.replaceModels([tiny]);
+    expect((await resolve(f.capture())).model?.parameterCount).toBe(500_000_000);
+    expect(f.model.parameterCount).toBeUndefined();
+  });
+
+  it("partitions catalog-only route memos without a published registry", () => {
+    const f = fixture();
+    f.replaceModels([]);
+    const first = f.capture();
+    f.replaceCatalog({ entries: [{ ...f.model, parameterCount: 500_000_000 }], routeVariants: [] });
+    const second = f.capture();
+    expect(second.routeModelResolutionMemo).toBeDefined();
+    expect(second.routeModelResolutionMemo).not.toBe(first.routeModelResolutionMemo);
+    expect(f.capture().routeModelResolutionMemo).toBe(second.routeModelResolutionMemo);
+  });
+
   it("retains withdrawn chat support when a run adds prompt-project facts", async () => {
     const f = fixture();
     f.replaceCatalog({
@@ -110,13 +150,6 @@ describe("captured model catalog generations", () => {
       routeVariants: [],
     });
     const granted = f.capture();
-    const resolve = (snapshot: PreparedModelRuntimeSnapshot) =>
-      resolveModelAsync("synthetic", "first", snapshot.agentDir, snapshot.config, {
-        ...snapshot.createStores(),
-        preparedModelRuntime: snapshot,
-        skipAgentDiscovery: true,
-      });
-
     await expect(resolve(denied)).rejects.toMatchObject({
       reason: "format",
       code: "model_chat_unsupported",

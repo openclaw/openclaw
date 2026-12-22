@@ -1,3 +1,4 @@
+import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
@@ -8,6 +9,7 @@ import { resolveDefaultAgentDir } from "../agent-scope.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { assertModelSupportsChat } from "../failover/error.js";
 import { resolveLegacyInheritedAuthDir } from "../legacy-inherited-auth-dir.js";
+import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { resolveModelWorkspaceDir } from "../model-discovery-context.js";
 import { modelKey, type ModelRef } from "../model-ref-shared.js";
@@ -186,14 +188,42 @@ export async function resolveModelAsync(
       entry.provider === normalizedRef.provider && entry.id === normalizedRef.model;
     const declared = preparedModelRuntime?.modelCatalog.entries.find(matchesSelectedModel);
     // An admitted grant replaces static support only for its own physical route.
-    const captured =
-      preparedModelRuntime &&
-      readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime)?.entries.find(
-        (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
-      );
+    const catalog =
+      preparedModelRuntime && readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime);
+    const captured = catalog?.entries.find(
+      (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
+    );
     // Typed-only veto (#184996). Accepted edge: a main/nightly catalog saved under #198288 can refuse a
     // listed model until the first restart after upgrading; releases never saved that value.
     assertModelSupportsChat(captured?.inference?.chat ?? declared?.inference?.chat, normalizedRef);
+    const finishModel = async (resolved: Model) => {
+      // Live augmentation can fill a size after the registry was forked. Only
+      // trust the admitted count for the same physical route, never a peer API
+      // or native runtime sharing the model name.
+      let selected = resolved;
+      if (
+        catalog &&
+        selected.parameterCount === undefined &&
+        selected.api &&
+        selected.baseUrl?.trim() &&
+        matchesSelectedModel(selected)
+      ) {
+        const matchesRoute = (entry: ModelCatalogEntry) =>
+          entry.parameterCount !== undefined &&
+          !entry.nativeRuntime &&
+          matchesSelectedModel(entry) &&
+          modelTransportRoutesMatch(entry, selected);
+        const donor =
+          captured && matchesRoute(captured) ? captured : catalog.routeVariants.find(matchesRoute);
+        const parameterCount = asPositiveSafeInteger(donor?.parameterCount);
+        if (parameterCount !== undefined) {
+          selected = { ...selected, parameterCount };
+        }
+      }
+      const model = await withResolvedPricing(selected, cfg, resolvedAgentDir);
+      options?.assertCurrent?.();
+      return { model, logicalRef, authStorage, modelRegistry };
+    };
     const runtimeHooks = resolveRuntimeHooks(options);
     let staticCatalogResolved = false;
     let staticCatalogModel: ProviderRuntimeModel | undefined;
@@ -250,18 +280,7 @@ export async function resolveModelAsync(
           : undefined;
       options?.assertCurrent?.();
       if (suppressedRuntimeModel) {
-        const pricedModel = await withResolvedPricing(
-          suppressedRuntimeModel,
-          cfg,
-          resolvedAgentDir,
-        );
-        options?.assertCurrent?.();
-        return {
-          model: pricedModel,
-          logicalRef,
-          authStorage,
-          modelRegistry,
-        };
+        return finishModel(suppressedRuntimeModel);
       }
       return {
         error: explicitModel.error ?? buildUnknownModelError(registryParams),
@@ -358,14 +377,7 @@ export async function resolveModelAsync(
       }
     }
     if (model) {
-      const pricedModel = await withResolvedPricing(model, cfg, resolvedAgentDir);
-      options?.assertCurrent?.();
-      return {
-        model: pricedModel,
-        logicalRef,
-        authStorage,
-        modelRegistry,
-      };
+      return finishModel(model);
     }
     return {
       error: buildUnknownModelError(registryParams),

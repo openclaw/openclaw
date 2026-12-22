@@ -103,6 +103,58 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it.each(["same", "port", "api", "missing", "native"] as const)(
+    "binds an augmented Ollama total to the attempted compatible route (%s)",
+    async (variant) => {
+      const providerId = "ollama";
+      const id = "alias-70b";
+      const route = {
+        api: "openai-completions" as const,
+        baseUrl: "http://localhost:11434/v1",
+      };
+      const config = providerConfig(
+        route,
+        [{ ...configuredModel, id, params: { parameterCount: 70_000_000_000 } }],
+        providerId,
+      );
+      const catalogModel = {
+        ...makeProviderModelFixture({ provider: providerId, id, ...route }),
+        contextWindow: 32_768,
+      };
+      const { preparedModelRuntime } = createResolutionOptions(
+        config,
+        {
+          route,
+          catalogModel,
+          metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        },
+        providerId,
+      );
+      const row = {
+        provider: providerId,
+        id,
+        name: id,
+        ...route,
+        ...(variant === "port" ? { baseUrl: "http://localhost:12434/v1" } : {}),
+        ...(variant === "api" ? { api: "ollama" as const } : {}),
+        ...(variant === "native" ? { nativeRuntime: "native" } : {}),
+        ...(variant === "missing" ? {} : { parameterCount: 500_000_000 }),
+      };
+      const captured = { entries: [row], routeVariants: [row] };
+      const resolved = await resolveModelAsync(providerId, id, undefined, config, {
+        preparedModelRuntime: {
+          ...preparedModelRuntime,
+          capturedModelCatalog: { admitted: captured, published: captured },
+        },
+        selectedModelStores: true,
+        skipAgentDiscovery: true,
+        skipProviderRuntimeHooks: true,
+      });
+      expect(resolved.model).toMatchObject({ provider: providerId, id, ...route });
+      expect(resolved.model?.parameterCount).toBe(variant === "same" ? 500_000_000 : undefined);
+    },
+  );
+
   it("keeps catalog tool exclusion through a same-route thinking override", async () => {
     const fixture = createCatalogFixture(catalogRoute, {
       reasoning: true,

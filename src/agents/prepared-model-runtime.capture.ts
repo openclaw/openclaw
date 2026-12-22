@@ -55,7 +55,10 @@ export function capturePreparedModelRuntimeCatalog(
           routeVariants: [...catalog.routeVariants, ...snapshot.modelCatalog.routeVariants],
         })
       : (catalog ?? snapshot.modelCatalog);
+    // Registry and catalog replacements both invalidate resolution, never prior captures.
+    const routeModelResolutionMemo = new Map<string, Promise<Model>>();
     cached = {
+      memo: routeModelResolutionMemo,
       models,
       catalog,
       admittedCatalog,
@@ -63,6 +66,7 @@ export function capturePreparedModelRuntimeCatalog(
       capturedSnapshot: hasCatalogFacts
         ? Object.freeze({
             ...snapshot,
+            routeModelResolutionMemo,
             capturedModelCatalog: {
               admitted: admittedCatalog,
               published: catalog ?? snapshot.modelCatalog,
@@ -72,7 +76,6 @@ export function capturePreparedModelRuntimeCatalog(
               : {}),
           })
         : snapshot,
-      memo: cached && cached.models === models ? cached.memo : new Map(),
     };
     catalogCaptures.set(snapshot, cached);
   }
