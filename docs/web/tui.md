@@ -139,7 +139,7 @@ prompt, never in the composer.
 - Shift+Enter or Ctrl+J: insert a newline without sending
 - Ctrl+V or Alt+V: paste an image from the clipboard (supports Kitty OSC 5522 clipboard/paste events for terminals like Rex, Ghostty, and Kitty as well as local macOS/Linux/Windows clipboards)
 - Drag-and-drop or bracketed paste of local PNG/JPEG/WebP/GIF file paths attaches them directly to the pending message; Backspace on an empty prompt removes the last attached image, or use `/attach <path>`
-- Esc: collapse an open question prompt, or abort the active run from the composer. When connected to a Gateway, Esc also stops the subagents that run started; if subagents from earlier turns are still running, the chat log says how many, and `/stop` stops them
+- Esc: after Enter during image loading, cancel the paste and restore unsent text. Otherwise collapse a question or abort the active run from the composer. Gateway also stops its subagents. The log counts older running subagents; `/stop` stops them.
 - Ctrl+C: clear input and show an exit hint in the chat log (press twice to exit); the active run status stays visible
 - Ctrl+D: exit
 - Ctrl+L: model picker
