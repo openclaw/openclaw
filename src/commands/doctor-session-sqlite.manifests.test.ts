@@ -21,7 +21,6 @@ import {
   updateMigrationManifestTarget,
   writeSessionSqliteMigrationManifest,
   readSessionSqliteMigrationManifest,
-  readSessionSqliteMigrationManifestStatus,
   resolveSessionSqliteMigrationRunsDir,
 } from "../infra/session-sqlite-migration-manifest.js";
 import {
@@ -311,6 +310,7 @@ it.runIf(process.platform === "linux").each(["native", "unsupported"] as const)(
     const movedDirectories = [...directoryResults.values()].filter(
       ({ transition }) => transition === "committed",
     ).length;
+    expect(movedDirectories).toBe(publicationMode === "native" ? 2 : 0);
     expect(legacyPublications).toHaveLength(16 - 4 * movedDirectories);
     expect(imported.totals).toMatchObject({
       issues: 0,
@@ -688,19 +688,6 @@ it("round-trips a large recovery manifest without allocating a manifest-sized st
   try {
     writeSessionSqliteMigrationManifest(run);
     expect(readSessionSqliteMigrationManifest(run.manifestPath)).toEqual(run.manifest);
-    expect(readSessionSqliteMigrationManifestStatus(run.manifestPath)).toEqual({
-      completedAt: run.manifest.completedAt,
-      failedAt: run.manifest.failedAt,
-      targets: [
-        {
-          agentId: target.agentId,
-          storePath: target.storePath,
-          sqlitePath: target.sqlitePath,
-          issues: target.issues,
-          validationBeforeArchive: target.validationBeforeArchive,
-        },
-      ],
-    });
     expect(largestString).toBeLessThan(1024 * 1024);
     expect(largestParsedString).toBeLessThan(1024 * 1024);
   } finally {
@@ -745,65 +732,7 @@ it("round-trips a large recovery manifest without allocating a manifest-sized st
   ]) {
     fs.writeFileSync(run.manifestPath, malformed);
     expect(readSessionSqliteMigrationManifest(run.manifestPath)).toBeUndefined();
-    expect(readSessionSqliteMigrationManifestStatus(run.manifestPath)).toBeUndefined();
   }
-});
-
-it("validates recovery artifacts and move relationships before returning migration status", () => {
-  const store = createLegacyStore();
-  const run = createSessionSqliteMigrationRun(store.env, [trustedMigrationTarget(store)]);
-  const target = run.manifest.targets[0]!;
-  const sourcePath = path.join(path.dirname(target.storePath), "session-1.jsonl");
-  const move = {
-    sourcePath,
-    archivePath: archiveFile(path.dirname(target.storePath), "session-1.jsonl"),
-    kind: "transcript" as const,
-    artifact: {
-      identity: { dev: "1", ino: "1", mtimeNs: "1", size: 0, sha256: "0".repeat(64) },
-      classification: "imported" as const,
-      reason: "verified transcript",
-      dependencies: [sourcePath],
-      disposal: { state: "retained" as const },
-    },
-  };
-  target.plannedMoves = [move];
-  target.completedMoves = [move];
-  run.manifest.completedAt = run.manifest.startedAt;
-  for (const manifestVersion of [1, 3] as const) {
-    const { manifestVersion: _version, ...rest } = run.manifest;
-    fs.writeFileSync(run.manifestPath, JSON.stringify({ ...rest, manifestVersion }));
-    expect(readSessionSqliteMigrationManifestStatus(run.manifestPath)).toMatchObject({
-      completedAt: run.manifest.startedAt,
-      targets: [{ agentId: "main", issues: [] }],
-    });
-  }
-  for (const invalid of [
-    {
-      ...move,
-      artifact: {
-        ...move.artifact,
-        identity: { ...move.artifact.identity, sha256: "invalid" },
-      },
-    },
-    {
-      ...move,
-      artifact: {
-        ...move.artifact,
-        dependencies: [path.join(store.tempDir, "outside.jsonl")],
-      },
-    },
-  ]) {
-    fs.writeFileSync(
-      run.manifestPath,
-      JSON.stringify({ ...run.manifest, targets: [{ ...target, plannedMoves: [invalid] }] }),
-    );
-    expect(readSessionSqliteMigrationManifestStatus(run.manifestPath)).toBeUndefined();
-  }
-  fs.writeFileSync(
-    run.manifestPath,
-    JSON.stringify({ ...run.manifest, targets: [{ ...target, plannedMoves: [] }] }),
-  );
-  expect(readSessionSqliteMigrationManifestStatus(run.manifestPath)).toBeUndefined();
 });
 
 it.each(["outside archive", "untrusted target"] as const)(

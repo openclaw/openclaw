@@ -144,27 +144,9 @@ function* jsonTokens(fd: number): Generator<string, void> {
   }
 }
 
-export function readSessionSqliteMigrationJson(
-  filePath: string,
-  mapValue?: (valuePath: readonly (string | number)[], value: unknown) => unknown,
-): unknown {
+export function readSessionSqliteMigrationJson(filePath: string): unknown {
   const fd = fs.openSync(filePath, "r");
   try {
-    const mapParsed = (parsed: unknown, valuePath: readonly (string | number)[]): unknown => {
-      if (!mapValue) {
-        return parsed;
-      }
-      if (Array.isArray(parsed)) {
-        for (let index = 0; index < parsed.length; index += 1) {
-          parsed[index] = mapParsed(parsed[index], [...valuePath, index]);
-        }
-      } else if (isRecord(parsed)) {
-        for (const key of Object.keys(parsed)) {
-          parsed[key] = mapParsed(parsed[key], [...valuePath, key]);
-        }
-      }
-      return mapValue(valuePath, parsed);
-    };
     const tokens = jsonTokens(fd);
     const nextToken = () => {
       const next = tokens.next();
@@ -181,13 +163,13 @@ export function readSessionSqliteMigrationJson(
         throw new SyntaxError("Invalid session migration manifest JSON");
       }
     };
-    const value = (valuePath: readonly (string | number)[] = []): unknown => {
+    const value = (): unknown => {
       const current = take();
       if (current === "[") {
         const entries: unknown[] = [];
         if (token !== "]") {
           for (;;) {
-            entries.push(value(mapValue ? [...valuePath, entries.length] : valuePath));
+            entries.push(value());
             if (token !== ",") {
               break;
             }
@@ -195,7 +177,7 @@ export function readSessionSqliteMigrationJson(
           }
         }
         expect("]");
-        return mapValue ? mapValue(valuePath, entries) : entries;
+        return entries;
       }
       if (current === "{") {
         const entries: Array<[string, unknown]> = [];
@@ -207,7 +189,7 @@ export function readSessionSqliteMigrationJson(
               throw new SyntaxError("Invalid session migration manifest object key");
             }
             expect(":");
-            entries.push([key, value(mapValue ? [...valuePath, key] : valuePath)]);
+            entries.push([key, value()]);
             if (token !== ",") {
               break;
             }
@@ -215,14 +197,12 @@ export function readSessionSqliteMigrationJson(
           }
         }
         expect("}");
-        const parsed = Object.fromEntries(entries);
-        return mapValue ? mapValue(valuePath, parsed) : parsed;
+        return Object.fromEntries(entries);
       }
       if (current === undefined) {
         throw new SyntaxError("Incomplete session migration manifest JSON");
       }
-      const parsed: unknown = JSON.parse(current);
-      return mapValue ? mapParsed(parsed, valuePath) : parsed;
+      return JSON.parse(current) as unknown;
     };
     const parsed = value();
     if (token !== undefined) {

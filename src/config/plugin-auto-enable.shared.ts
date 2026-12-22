@@ -263,6 +263,13 @@ function configMayNeedPluginManifestRegistry(cfg: OpenClawConfig): boolean {
   return Object.keys(configuredChannels).some((key) => !isKernelOwnedChannelConfigKey(key));
 }
 
+export function configMayNeedPluginAutoEnable(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  return resolvePluginAutoEnableReadiness(cfg, env).mayNeedAutoEnable;
+}
+
 export function resolvePluginAutoEnableReadiness(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,

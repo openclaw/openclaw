@@ -824,6 +824,10 @@ export function* getSubagentRequesterRunCandidates(
   }
 }
 
+export function listSubagentRequesterSessionKeys(): Iterable<string> {
+  return runsByRequesterSessionKey.keys();
+}
+
 export function getSubagentRunsForCollectorGroup(
   requesterSessionKey: string,
   groupId: string,

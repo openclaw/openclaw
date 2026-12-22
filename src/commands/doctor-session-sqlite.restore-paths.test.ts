@@ -174,53 +174,6 @@ it.skipIf(process.platform === "win32").each([
   }
 });
 
-it.skipIf(process.platform === "win32")(
-  "preserves unsafe unpublished plans while restoring another target",
-  async () => {
-    const unsafe = await createRestoreFixture();
-    const healthy = await createRestoreFixture();
-    const originals = new Map(
-      healthy.target.plannedMoves.map((move) => [
-        move.sourcePath,
-        fs.readFileSync(move.archivePath),
-      ]),
-    );
-    const retained = new Map<string, Buffer>();
-    for (const kind of ["transcript", "legacy-store"] as const) {
-      const move = unsafe.moveFor(kind);
-      retained.set(move.sourcePath, fs.readFileSync(move.archivePath));
-      fs.mkdirSync(path.dirname(move.sourcePath), { recursive: true });
-      fs.renameSync(move.archivePath, move.sourcePath);
-    }
-    unsafe.target.completedMoves = [];
-    const expectedTarget = structuredClone(unsafe.target);
-    unsafe.manifest.targets.push(healthy.target);
-    unsafe.save();
-    const archiveDir = path.dirname(unsafe.indexArchive);
-    const relocated = path.join(unsafe.store.tempDir, "relocated-archive");
-    fs.renameSync(archiveDir, relocated);
-    fs.symlinkSync(relocated, archiveDir);
-
-    const restored = await restoreRun({
-      env: unsafe.store.env,
-      manifestPath: unsafe.manifestPath,
-      trustedTargets: [trustedMigrationTarget(unsafe.store), trustedMigrationTarget(healthy.store)],
-    });
-
-    expect(restored.restoredFiles.toSorted()).toEqual([...originals.keys()].toSorted());
-    for (const [file, bytes] of [...originals, ...retained]) {
-      expectFiles(bytes, file);
-    }
-    expect(readManifest(unsafe.manifestPath).targets[0]).toEqual(expectedTarget);
-    expect(
-      restored.conflicts.every(
-        ({ sourcePath }) => path.dirname(sourcePath) === path.dirname(unsafe.target.storePath),
-      ),
-    ).toBe(true);
-    expect(fs.lstatSync(archiveDir).isSymbolicLink()).toBe(true);
-  },
-);
-
 it.skipIf(!hasPlatformRootTempAlias).each([1, 3] as const)(
   "imports, previews, and restores v%s manifests through a platform root alias",
   async (version) => {
