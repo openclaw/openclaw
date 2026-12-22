@@ -1,6 +1,14 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { buildBlockedToolResult } from "./agent-tools.before-tool-call.js";
+import {
+  createHostWorkspaceWriteTool,
+  createSandboxedWriteTool,
+  createSandboxedReadTool,
+} from "./agent-tools.read.js";
 import { execSchema } from "./bash-tools.schemas.js";
 import { createGatedToolFactory } from "./code-mode-concurrency.test-support.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
@@ -12,7 +20,9 @@ import {
   resultDetails,
   testing,
 } from "./code-mode.test-support.js";
+import { createReadTool } from "./sessions/tools/read.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
+import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 
 function bridge(targets: AnyAgentTool[], timeoutMs = 10_000, awaitResults?: boolean) {
@@ -27,6 +37,7 @@ const mockClock = () =>
 const tool = (name: string, execute: AnyAgentTool["execute"]) =>
   pluginToolWithExecute(name, name, execute);
 const gatedTool = createGatedToolFactory(tool);
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -36,6 +47,47 @@ afterEach(async () => {
     await resetCodeModeTestState();
   }
 });
+
+it.each(["host", "sandbox"])(
+  "protects a large %s file from being overwritten with one read page",
+  async (backend) => {
+    const cwd = tempDirs.make("code-mode-write-");
+    const filePath = path.join(cwd, "large.txt");
+    const original = "0123456789abcdef".repeat(64 * 1024);
+    await fs.writeFile(filePath, original);
+    const sandbox = { root: cwd, bridge: createHostSandboxFsBridge(cwd) };
+    const run = bridge(
+      backend === "sandbox"
+        ? [createSandboxedReadTool(sandbox), createSandboxedWriteTool(sandbox)]
+        : [createReadTool(cwd), createHostWorkspaceWriteTool(cwd)],
+    );
+    const readPage = `
+    const path = "large.txt";
+    const page = await read({ path });
+    if (page.kind !== "truncated") throw new Error("Expected a partial read");
+  `;
+
+    const refused = await run(`${readPage} return await write({ path, content: page.content });`);
+    const afterRefusal = await fs.readFile(filePath, "utf8");
+    expect(refused, `File has ${afterRefusal.length} bytes after the first write`).toMatchObject({
+      status: "failed",
+      error: expect.stringMatching(
+        /Refusing sharp shrink.*continuation.*allowShrink: "intentional"/,
+      ),
+    });
+    expect(afterRefusal).toBe(original);
+
+    const allowed = await run(`${readPage}
+    await write({ path, content: page.content, allowShrink: "intentional" });
+    return page.truncation.outputBytes;
+  `);
+    const saved = await fs.readFile(filePath, "utf8");
+    expect(saved.length).toBeGreaterThan(0);
+    expect(saved.length).toBeLessThanOrEqual(50 * 1024);
+    expect(saved).toBe(original.slice(0, saved.length));
+    expectCompleted(allowed, saved.length);
+  },
+);
 
 it.each([false, true])("drains settled combinators (failure=%s)", async (failure) => {
   mockClock();

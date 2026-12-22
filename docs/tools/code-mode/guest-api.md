@@ -243,6 +243,14 @@ Prefer the enabled `edit` or `apply_patch` tool for file changes instead of
 nesting a Python replacement script inside JavaScript and a shell command.
 Use the callable names in the current quick index.
 
+If `read` returns `kind: "truncated"`, follow `continuation` and assemble all
+pages before rewriting the file. A single page can still exceed half the file.
+
+Host and sandbox `write` calls refuse to replace a regular file of at least
+50 KiB with less than half its size in UTF-8 bytes. If you intend to replace
+the whole file with a shorter version, pass `allowShrink: "intentional"` on
+that call.
+
 For shell commands, ordinary JavaScript strings cannot contain literal newlines.
 Join command lines with `"\n"`; escape a backslash as `\\` inside each string:
 
