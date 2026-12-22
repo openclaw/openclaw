@@ -41,7 +41,7 @@ OpenClaw does not read credentials from `auth-profiles.json`, `auth-state.json`,
 
 `AUTH_PROFILE_MIGRATION_REQUIRED` means that a provider's credentials are still in an old file. Run `openclaw doctor --fix`.
 
-Doctor no longer imports the older `credentials/oauth.json`. To keep those sign-ins, first [upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions).
+`openclaw doctor --fix` also imports the older `credentials/oauth.json`.
 
 ## Anthropic Claude CLI reuse
 

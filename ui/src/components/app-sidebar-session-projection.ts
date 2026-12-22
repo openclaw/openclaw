@@ -39,6 +39,7 @@ import {
 import { sessionAttentionSubtitle } from "./session-attention-presentation.ts";
 import { areSessionCatalogsSettled, type SessionDataInputs } from "./session-data-catalog.ts";
 import type { SessionDataOwner } from "./session-data.ts";
+import { showsSessionActivity } from "./session-leading-indicator.ts";
 import { resolveSidebarSessionSubtitle } from "./session-row-subtitle.ts";
 import { SidebarProjectionMemo, sameSidebarPresentation } from "./sidebar-projection-cache.ts";
 import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
@@ -100,6 +101,8 @@ export type SidebarVisibleSections = {
     collapsedVisibleRowCount: number;
     renderHeader: boolean;
     continuesOnScroll?: boolean;
+    hiddenIncognitoCount?: number;
+    collapsedRunning?: boolean;
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
@@ -681,6 +684,7 @@ export class SidebarSessionProjection {
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
       const initialCount = Math.min(totalRowCount, initialLimit);
+      let hiddenIncognitoCount = 0;
       if (!collapsed) {
         const sticky = previousWindows.get(section.id);
         let optionalSlots = visibleLimit - requiredRowCount;
@@ -695,6 +699,9 @@ export class SidebarSessionProjection {
             row.pinned ||
             ordinarySlots-- > 0 ||
             (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
+          if (!shown && row.incognito) {
+            hiddenIncognitoCount++;
+          }
           routeShapedWindow ||= shown !== ordinary;
           return shown;
         });
@@ -723,6 +730,9 @@ export class SidebarSessionProjection {
         collapsedVisibleRowCount: Math.max(initialCount, requiredRowCount),
         renderHeader,
         continuesOnScroll: flatOther,
+        hiddenIncognitoCount,
+        collapsedRunning:
+          collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity),
       });
     });
     return {

@@ -11,6 +11,8 @@ const PROMPT_ONLY_RISKS = new Set<CommandRisk["kind"]>([
 export const NON_REUSABLE_RISKS = new Set<CommandRisk["kind"]>([
   "inline-eval",
   "dynamic-assignment",
+  "heredoc",
+  "here-string",
 ]);
 
 const UNANALYZABLE_RISKS = new Set<CommandRisk["kind"]>([

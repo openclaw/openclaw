@@ -408,6 +408,18 @@ it("never lists or reads a symlinked saved version", async () => {
   await refuses(view(undefined, id), /has no version/);
 });
 
+it("restores a saved package manifest without its installed dependencies", async () => {
+  await create("Run the script.");
+  await write("scripts/package.json", "{}");
+  const { versionId = "" } = await archive();
+  const installed = skillPath(".archive", liveSkillName, versionId, "scripts/node_modules/kleur");
+  await fs.mkdir(installed, { recursive: true });
+  await fs.writeFile(path.join(installed, "package.json"), "{}");
+
+  await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
+  expect(await fs.readdir(skillPath(liveSkillName, "scripts"))).toEqual(["package.json"]);
+});
+
 it("refuses to restore a tampered saved version and leaves the live skill untouched", async () => {
   await create("step 1");
   const { versionId = "" } = await patch("step 1", "step 2");

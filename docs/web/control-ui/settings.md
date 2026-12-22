@@ -446,7 +446,7 @@ To find an archived conversation, choose **Last 90 days** and **All sessions**, 
 
 Open `/activity?view=run&run=<percent-encoded-run-id>`, or `/activity?view=run&execution=<percent-encoded-execution-id>` for one execution. If a run has several executions, choose one. You need `operator.read`.
 
-Collection is off by default: enable `logging.audit.executionIdentity`, restart, and record a new run. Records are kept up to 30 days and 100,000 rows.
+Collection is off by default: enable `logging.audit.executionIdentity` and record a new run. Records are kept up to 30 days and 100,000 rows.
 
 | State            | Meaning                                                    |
 | ---------------- | ---------------------------------------------------------- |

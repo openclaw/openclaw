@@ -56,6 +56,7 @@ import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { prepareSessionWorkerPlacementRetirement } from "../worker-environments/session-placement-lifecycle.js";
 import { emitSessionsChanged } from "./session-change-event.js";
+import { removeDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
 import {
   prepareSessionLifecycleDrain,
   SessionLifecycleDrainError,
@@ -596,6 +597,10 @@ async function deleteGatewaySessionInScope(
               const deletedSessionKey = target.canonicalKey ?? key;
               await handleSessionStateSessionDeleted(deletedSessionKey, requestedAgentId);
               await failChatDeliveries({ agentId: target.agentId, sessionKey: deletedSessionKey });
+              // The unqualified global shortcut still belongs to the default agent.
+              if (!isSelectedNonDefaultGlobal) {
+                await removeDeletedSessionShortcuts(context, deletedSessionKey);
+              }
               if (p.archivedOnly === true && !incognito && !purge) {
                 publishDeletion(result);
               }

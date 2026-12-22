@@ -5,6 +5,7 @@ import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts"
 import { markSidebarRoute, NO_SIDEBAR_ROUTE_SELECTION } from "./app-sidebar-route-selection.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import { snapshotSections } from "./sidebar-snapshot-model.ts";
 
 type ProjectionInput = Parameters<SidebarSessionProjection["project"]>[0];
 
@@ -255,6 +256,50 @@ it("continues native Other on scroll only with grouping set to none", () => {
     ["ungrouped", false],
   ]);
 });
+
+it("retains off-page public chats when an Incognito checkout is on page one", () => {
+  const publicRows = Array.from({ length: 30 }, (_, i) => sessionRow(`agent:main:public-${i}`));
+  const privateRow = sessionRow("agent:main:private", { incognito: true, workSession: true });
+  const saved = snapshotSections(project([privateRow, ...publicRows]).sections, new Set());
+  expect(saved.sections[0]?.rows).toHaveLength(14);
+  expect(saved.sections[0]?.totalRowCount).toBe(30);
+  expect(JSON.stringify(saved)).not.toContain("private");
+});
+
+it("counts only public chats in a saved page with an off-page Incognito checkout", () => {
+  const rows = Array.from({ length: 15 }, (_, i) => sessionRow(`agent:main:public-${i}`));
+  const hidden = sessionRow("agent:main:private", { incognito: true, workSession: true });
+  const { sections } = project([...rows, hidden]);
+  expect(sections[0]?.totalRowCount).toBe(16);
+  const saved = snapshotSections(sections, new Set());
+  expect(saved.sections[0]?.totalRowCount).toBe(15);
+  expect(JSON.stringify(saved)).not.toContain("private");
+  expect(JSON.stringify(saved)).not.toContain("hiddenIncognitoCount");
+});
+
+it.each([false, true])(
+  "keeps the page order when a hidden chat starts running (peer: %s)",
+  (peer) => {
+    const rows = [
+      ...Array.from({ length: 15 }, (_, i) => sessionRow(`chat-${i}`)),
+      sessionRow("running"),
+      sessionRow("selected"),
+    ];
+    if (peer) {
+      rows.push(sessionRow("peer", { category: "Team" }));
+    }
+    const route = markSidebarRoute("selected", "selected");
+    const other = () =>
+      project(rows, { route }).sections.find((section) => section.id === "ungrouped");
+    const before = other();
+    expect(before?.renderHeader).toBe(peer);
+    expect(before?.rows.map((r) => r.key)).not.toContain("running");
+    rows[15] = runningRow({ workSession: true });
+    const after = other();
+    expect(after?.rows.map((r) => r.key)).toEqual(before?.rows.map((r) => r.key));
+    expect(after?.rows.at(-1)?.key).toBe("selected");
+  },
+);
 
 it("retains unloaded group destinations until the session list establishes their contents", () => {
   const input = { knownGroups: ["Awaiting sessions"], statusFilter: "active" as const };

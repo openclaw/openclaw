@@ -153,6 +153,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         nodeSession.permissions?.accessibility === true;
       const nodeContext: NodeEventContext = {
         deps: context.deps,
+        getRuntimeConfig: context.getRuntimeConfig,
         agentFinishedPushVersions: context.nodeRegistry.agentFinishedPushVersions,
         broadcast: context.broadcast,
         nodeSendToSession: context.nodeSendToSession,

@@ -104,18 +104,6 @@ const enChatMessageMetadata = {
       movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",
-      guardian: {
-        approvedSummary: "Guardian approved {action}.",
-        deniedLabel: "Guardian review ended without approval",
-        deniedSummary: "{action} · risk: {risk}\n\n{rationale}",
-        warningLabel: "Guardian warning",
-        warningFallback: "Guardian reported a warning without details.",
-        strictReviewRequiredLabel: "Guardian review required",
-        strictReviewRequiredSummary: "Guardian is reviewing this action before it can continue.",
-        requestedAction: "Requested action",
-        unknownRisk: "unknown",
-        noRationale: "No rationale was provided.",
-      },
     },
   },
 } satisfies TranslationMap;
@@ -123,9 +111,7 @@ const enChatMessageMetadata = {
 export const registerChatMessageMetadataEnglish = Object.assign(
   () => {
     Object.assign(en.chat.messages, enChatMessageMetadata.chat.messages);
-    const { guardian, ...labels } = enChatMessageMetadata.chat.systemNotice;
-    Object.assign(en.chat.systemNotice, labels);
-    Object.assign(en.chat.systemNotice.guardian, guardian);
+    Object.assign(en.chat.systemNotice, enChatMessageMetadata.chat.systemNotice);
   },
   { catalog: enChatMessageMetadata },
 );
