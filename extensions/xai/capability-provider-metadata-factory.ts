@@ -160,8 +160,16 @@ export function createXaiVideoGenerationProviderMetadata(
         supportsResolution: false,
       },
     },
-    resolveModelCapabilities: ({ model }) =>
-      isXaiVideo15Model(model) ? XAI_VIDEO_15_CAPABILITIES : undefined,
+    resolveModelCapabilities: ({ model, inputImageRoles }) => {
+      const imageOnly = isXaiVideo15Model(model);
+      const roles = imageOnly ? ["first_frame"] : ["first_frame", "reference_image"];
+      if (
+        inputImageRoles?.some((role) => role?.trim() && !roles.includes(role.trim().toLowerCase()))
+      ) {
+        return { imageToVideo: { enabled: false } };
+      }
+      return imageOnly ? XAI_VIDEO_15_CAPABILITIES : undefined;
+    },
   } satisfies Omit<VideoGenerationProvider, "generateVideo">;
 }
 

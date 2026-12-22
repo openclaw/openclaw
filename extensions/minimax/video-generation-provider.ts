@@ -474,7 +474,11 @@ export function buildMinimaxVideoGenerationProvider(
     defaultModel: DEFAULT_MINIMAX_VIDEO_MODEL,
     models,
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: providerId, ...ctx }),
-    resolveModelCapabilities: ({ model }) => resolveMinimaxModelCapabilities(model),
+    resolveModelCapabilities: ({ model, inputImageRoles }) =>
+      !getMinimaxH3ModelSpec(model) &&
+      inputImageRoles?.some((role) => role?.trim() && role.trim().toLowerCase() !== "first_frame")
+        ? { imageToVideo: { enabled: false } }
+        : resolveMinimaxModelCapabilities(model),
     catalogByModel,
     capabilities: {
       generate: {

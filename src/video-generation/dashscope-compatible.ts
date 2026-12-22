@@ -161,6 +161,18 @@ export function buildDashscopeVideoGenerationInput(params: {
     }
   };
   const imageUrls = (params.req.inputImages ?? []).map((asset) => {
+    const role = asset.role?.trim().toLowerCase();
+    const supported =
+      mode === "i2v"
+        ? ["first_frame"]
+        : wan27
+          ? ["first_frame", "reference_image"]
+          : ["reference_image"];
+    if (role && !supported.includes(role)) {
+      throw new Error(
+        `${params.providerLabel} model ${params.req.model} does not support image role ${role}.`,
+      );
+    }
     const url = asset.url?.trim();
     if (mode === "r2v" && !wan27) {
       if (!url || !/^https?:\/\//iu.test(url)) {
@@ -188,7 +200,7 @@ export function buildDashscopeVideoGenerationInput(params: {
   } else if (mode === "r2v" && wan27) {
     input.media = [
       ...(params.req.inputImages ?? []).map((asset, index) => ({
-        type: asset.role?.trim() || "reference_image",
+        type: asset.role?.trim().toLowerCase() || "reference_image",
         url: imageUrls[index],
       })),
       ...(params.req.inputVideos ?? []).map((asset) => ({

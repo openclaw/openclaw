@@ -131,7 +131,7 @@ function resolveModel(req: VideoGenerationRequest): string {
   if (images.length === 0 && model.endsWith("-i2v")) {
     throw new Error(`Novita ${model} requires one input image.`);
   }
-  if (images[0]?.role && images[0].role !== "first_frame") {
+  if (images[0]?.role?.trim() && images[0].role.trim().toLowerCase() !== "first_frame") {
     throw new Error("Novita image-to-video supports only an ordinary or first_frame image.");
   }
   return images.length > 0 ? model.replace(/-t2v$/, "-i2v") : model;
@@ -254,7 +254,10 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
       imageToVideo: { enabled: true, maxVideos: 1, maxInputImages: 1 },
       videoToVideo: { enabled: false },
     },
-    resolveModelCapabilities: ({ model }) => MODEL_CATALOG[model]?.capabilities,
+    resolveModelCapabilities: ({ model, inputImageRoles }) =>
+      inputImageRoles?.some((role) => role?.trim() && role.trim().toLowerCase() !== "first_frame")
+        ? { imageToVideo: { enabled: false } }
+        : MODEL_CATALOG[model]?.capabilities,
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "novita", ...ctx }),
     async generateVideo(req) {
       const model = resolveModel(req);

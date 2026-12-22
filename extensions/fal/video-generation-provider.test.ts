@@ -115,6 +115,73 @@ describe("fal video generation provider", () => {
     },
   );
 
+  function runtimeWithProvider(provider: ReturnType<typeof buildFalVideoGenerationProvider>) {
+    return {
+      getProvider: (id: string) => (id === provider.id ? provider : undefined),
+      listProviders: () => [provider],
+      getProviderEnvVars: () => [],
+      log: { debug: vi.fn(), warn: vi.fn() },
+    };
+  }
+
+  it.each([
+    "fal-ai/minimax/video-01-live",
+    "bytedance/seedance-2.0/fast/text-to-video",
+    "bytedance/seedance-2.0/text-to-video",
+    "fal-ai/kling-video/v2.1/master/text-to-video",
+    "fal-ai/wan/v2.2-a14b/text-to-video",
+  ])("refuses an explicit first frame on text-only endpoint %s before I/O", async (model) => {
+    const provider = buildFalVideoGenerationProvider();
+    mockCompletedFalVideoJob();
+    await expect(
+      generateRuntimeVideo(
+        {
+          cfg: {},
+          modelOverride: `fal/${model}`,
+          prompt: "Animate this",
+          inputImages: [{ url: "https://example.com/frame.png", role: "first_frame" }],
+        },
+        runtimeWithProvider(provider),
+      ),
+    ).rejects.toThrow(/does not support reference image inputs/u);
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it("skips an incompatible endpoint and sends the reference only to the fallback", async () => {
+    const provider = buildFalVideoGenerationProvider();
+    const image = "https://example.com/reference.png";
+    const primary = "fal/fal-ai/wan/v2.2-a14b/image-to-video";
+    const video = { primary, fallbacks: [`fal/${referenceModel}`] };
+    mockCompletedFalVideoJob();
+    const result = await generateRuntimeVideo(
+      {
+        cfg: { agents: { defaults: { mediaModels: { video } } } },
+        prompt: "Animate this",
+        inputImages: [{ url: image, role: " Reference_Image " }],
+      },
+      runtimeWithProvider(provider),
+    );
+    expect(result.attempts).toHaveLength(1);
+    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${referenceModel}`);
+    expect(getSubmitBody()).toMatchObject({ image_urls: [image] });
+  });
+
+  it("preserves explicit first-frame forwarding for an unlisted endpoint", async () => {
+    const provider = buildFalVideoGenerationProvider();
+    const image = "https://example.com/frame.png";
+    mockCompletedFalVideoJob();
+    await generateRuntimeVideo(
+      {
+        cfg: {},
+        modelOverride: "fal/fal-ai/unlisted/text-to-video",
+        prompt: "Animate this",
+        inputImages: [{ url: image, role: "first_frame" }],
+      },
+      runtimeWithProvider(provider),
+    );
+    expect(getSubmitBody()).toMatchObject({ image_url: image });
+  });
+
   it("rejects a duration that rounds to zero before submission", async () => {
     mockFalProviderRuntime();
     await expect(

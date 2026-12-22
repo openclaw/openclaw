@@ -179,7 +179,10 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
       const frameTypes = new Set<OpenRouterFrameImagePart["frame_type"]>();
 
       for (const image of req.inputImages ?? []) {
-        const role = normalizeOptionalString(image.role);
+        const role = normalizeOptionalString(image.role)?.toLowerCase();
+        if (role && !["first_frame", "last_frame", "reference_image"].includes(role)) {
+          throw new Error(`OpenRouter does not support image role ${role}.`);
+        }
         if (role === "reference_image") {
           inputReferences.push(toImagePart(image));
           continue;
@@ -196,6 +199,11 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           frameImages.push({ ...toImagePart(image), frame_type: frameType });
           frameTypes.add(frameType);
           continue;
+        }
+        if (role === "first_frame" || role === "last_frame") {
+          throw new Error(
+            `OpenRouter already has a ${role} image. Supply one image for each frame.`,
+          );
         }
         inputReferences.push(toImagePart(image));
       }

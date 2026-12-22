@@ -69,7 +69,7 @@ function buildOpenRouterVideoModelCapabilities(
   const durations = normalizeNumberArray(model.supported_durations);
   const frameImages = normalizeFrameImageRoles(model.supported_frame_images);
   const referencesOnly = inputImageRoles.every(
-    (role) => normalizeOptionalString(role) === "reference_image",
+    (role) => normalizeOptionalString(role)?.toLowerCase() === "reference_image",
   );
   const maxInputImages = referencesOnly
     ? Math.max(frameImages.length, inputImageRoles.length)
@@ -111,7 +111,12 @@ function buildOpenRouterVideoModelCapabilities(
     },
     generate: modeCapabilities,
     imageToVideo: {
-      enabled: frameImages.length > 0,
+      enabled:
+        frameImages.length > 0 &&
+        inputImageRoles.every((input) => {
+          const role = normalizeOptionalString(input)?.toLowerCase();
+          return !role || role === "reference_image" || frameImages.some((frame) => frame === role);
+        }),
       ...modeCapabilities,
       ...(frameImages.length > 0 ? { maxInputImages } : {}),
     },

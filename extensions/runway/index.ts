@@ -286,8 +286,12 @@ export default definePluginEntry({
           ]),
         ),
       },
-      resolveModelCapabilities: ({ model }) =>
-        VEO_MODELS.has(model) ? resolveVeoCapabilities(model) : undefined,
+      resolveModelCapabilities: ({ model, inputImageRoles }) =>
+        inputImageRoles?.some((role) => role?.trim() && role.trim().toLowerCase() !== "first_frame")
+          ? { imageToVideo: { enabled: false } }
+          : VEO_MODELS.has(model)
+            ? resolveVeoCapabilities(model)
+            : undefined,
       capabilities: {
         generate: GENERATE_CAPABILITIES,
         imageToVideo: IMAGE_CAPABILITIES,

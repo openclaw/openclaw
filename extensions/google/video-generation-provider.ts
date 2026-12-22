@@ -207,9 +207,10 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
         "Google video generation can't use an image URL. Attach the image or pass a local image file instead.",
       );
     }
-    if (inputImage?.role && !GOOGLE_VIDEO_IMAGE_ROLES.includes(inputImage.role)) {
+    const imageRole = inputImage?.role?.trim().toLowerCase();
+    if (imageRole && !GOOGLE_VIDEO_IMAGE_ROLES.includes(imageRole)) {
       throw new Error(
-        `Google video generation does not support the ${inputImage.role} image role; use first_frame or reference_image.`,
+        `Google video generation does not support the ${imageRole} image role; use first_frame or reference_image.`,
       );
     }
     const apiKey = await resolveGoogleGenerationApiKey(req, "video-generation");
@@ -268,7 +269,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
         data: inputImage.buffer.toString("base64"),
         mime_type: normalizeOptionalString(inputImage.mimeType) || "image/png",
       });
-      if (inputImage.role !== "reference_image") {
+      if (imageRole !== "reference_image") {
         input.push({ type: "text", text: "Use this image as the starting frame." });
       }
     }

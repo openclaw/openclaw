@@ -76,6 +76,10 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       imageToVideo: { ...MODE_CAPABILITIES, enabled: true, maxInputImages: 1 },
       videoToVideo: { enabled: false },
     },
+    resolveModelCapabilities: ({ inputImageRoles }) =>
+      inputImageRoles?.some((role) => role?.trim() && role.trim().toLowerCase() !== "first_frame")
+        ? { imageToVideo: { enabled: false } }
+        : undefined,
     async generateVideo(req) {
       const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
       if (model !== DEFAULT_MODEL) {
@@ -113,7 +117,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       };
       const image = req.inputImages?.[0];
       if (image) {
-        if (image.role && image.role !== "first_frame") {
+        if (image.role?.trim() && image.role.trim().toLowerCase() !== "first_frame") {
           throw new Error("Z.AI image-to-video supports only an ordinary or first_frame image.");
         }
         const url = normalizeOptionalString(image.url);

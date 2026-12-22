@@ -147,6 +147,12 @@ export default definePluginEntry({
           maxInputVideosByModel: { [VYDRA_KLING_MODEL]: 1 },
         },
       },
+      resolveModelCapabilities: ({ inputImageRoles }) =>
+        inputImageRoles?.some(
+          (role) => role?.trim() && role.trim().toLowerCase() !== "reference_image",
+        )
+          ? { videoToVideo: { enabled: false } }
+          : undefined,
       async generateVideo(req) {
         if ((req.inputAudios?.length ?? 0) > 0) {
           throw new Error("Vydra video generation does not support audio reference inputs.");

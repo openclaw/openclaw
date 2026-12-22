@@ -99,6 +99,10 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         enabled: false,
       },
     },
+    resolveModelCapabilities: ({ inputImageRoles }) =>
+      inputImageRoles?.some((role) => role?.trim() && role.trim().toLowerCase() !== "first_frame")
+        ? { imageToVideo: { enabled: false } }
+        : undefined,
     async generateVideo(req) {
       if ((req.inputVideos?.length ?? 0) > 0) {
         throw new Error("BytePlus video generation does not support video reference inputs.");

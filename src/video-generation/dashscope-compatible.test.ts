@@ -99,6 +99,18 @@ it.each<[Partial<VideoRequest>, Record<string, unknown>]>([
   [images("wan2.6-i2v"), { img_url: imageUrl }],
   [images("wan2.6-r2v"), { reference_urls: [imageUrl] }],
   [
+    images("wan2.7-r2v-2026-06-12", [
+      { ...remoteImage, role: " FIRST_FRAME " },
+      { ...remoteImage, role: "reference_image" },
+    ]),
+    {
+      media: [
+        { type: "first_frame", url: imageUrl },
+        { type: "reference_image", url: imageUrl },
+      ],
+    },
+  ],
+  [
     {
       provider: "alibaba",
       ...images("wan2.7-r2v", [localImage]),
@@ -163,6 +175,17 @@ it.each([
   rejectsInput(req, /remote http\(s\) URLs for reference videos/u),
 );
 
+it.each([
+  ["wan2.6-i2v", "reference_image"],
+  ["wan2.6-r2v", "first_frame"],
+  ["wan2.7-r2v", "last_frame"],
+  ["wan-unlisted-i2v", "last_frame"],
+])("rejects unsupported image roles before submitting %s", (model, role) =>
+  rejectsInput(
+    { model, inputImages: [{ url: "https://example.com/frame.png", role }] },
+    /does not support image role/u,
+  ),
+);
 const oversized = Buffer.alloc(20 * 1024 * 1024 + 1);
 it.each([
   images("wan2.6-i2v", [{ buffer: oversized, mimeType: "image/png" }]),

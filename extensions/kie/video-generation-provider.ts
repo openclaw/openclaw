@@ -253,7 +253,10 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
         ];
       }),
     ),
-    resolveModelCapabilities: ({ model }) => kieVideoCapabilities(findKieVideoFamily(model)),
+    resolveModelCapabilities: ({ model, inputImageRoles }) =>
+      inputImageRoles?.some((role) => role?.trim() && role.trim().toLowerCase() !== "first_frame")
+        ? { imageToVideo: { enabled: false } }
+        : kieVideoCapabilities(findKieVideoFamily(model)),
     async generateVideo(req) {
       if (req.inputVideos?.length || req.inputAudios?.length) {
         throw new Error(
@@ -264,7 +267,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
         throw new Error("Kie AI video generation supports at most one input image.");
       }
       const image = req.inputImages?.[0];
-      if (image?.role && image.role !== "first_frame") {
+      if (image?.role?.trim() && image.role.trim().toLowerCase() !== "first_frame") {
         throw new Error("Kie AI image-to-video supports only an ordinary or first_frame image.");
       }
       const family = findKieVideoFamily(req.model.trim() || DEFAULT_KIE_VIDEO_MODEL);

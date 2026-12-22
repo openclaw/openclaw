@@ -185,6 +185,12 @@ export default definePluginEntry({
           enabled: false,
         },
       },
+      resolveModelCapabilities: ({ inputImageRoles }) =>
+        inputImageRoles?.some(
+          (role) => role?.trim() && role.trim().toLowerCase() !== "reference_image",
+        )
+          ? { imageToVideo: { enabled: false } }
+          : undefined,
       async generateVideo(req) {
         if ((req.inputImages?.length ?? 0) > 1) {
           throw new Error("Comfy video generation currently supports at most one reference image");
