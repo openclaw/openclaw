@@ -9,7 +9,7 @@ import { buildCliMcpGrantContext } from "../../agents/cli-runner/mcp-grant-conte
 import { admitCliRunParams } from "../../agents/cli-runner/run-admission.js";
 import { prepareCliRunTerminalReply } from "../../agents/cli-runner/terminal-reply.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import {
   installSessionPlacementAdmissionProvider,
   type SessionPlacementAdmissionProvider,
@@ -301,7 +301,7 @@ it.each([
   state.runCliAgentMock.mockResolvedValueOnce(
     rejected
       ? cliResult(
-          GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+          LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
           settledBinding.sessionId,
           kind !== "rejected-clear",
         )
@@ -431,7 +431,7 @@ it.each(["ordinary", "rejected-clear", "room-event"] as const)(
       turn.followupRun.currentInboundEventKind = "room_event";
     }
     const candidate = cliResult(
-      kind === "rejected-clear" ? GENERIC_EXTERNAL_RUN_FAILURE_TEXT : "Captured reply",
+      kind === "rejected-clear" ? LEGACY_EXTERNAL_RUN_FAILURE_TEXT : "Captured reply",
       "replacement-native-session",
       kind !== "rejected-clear",
     );
@@ -605,4 +605,41 @@ it("refuses a participating CLI fallback before launching its backend", async ()
     payload: { text: expect.stringContaining("Participating inputs require the OpenClaw runtime") },
   });
   expect(state.runCliAgentMock).not.toHaveBeenCalled();
+});
+
+it("refuses a CLI fallback after an audio primary fails rather than submitting only the typed question", async () => {
+  const followupRun = createFollowupRun({ provider: "openai", model: "audio-fixture" });
+  followupRun.media = [
+    { url: "media://inbound/recording.wav", contentType: "audio/wav", nativeAudio: true },
+  ];
+  const question = "What is making this sound?";
+  const turn = createMinimalRunAgentTurnParams({ followupRun });
+  turn.commandBody = question;
+  state.isCliProviderMock.mockImplementation((provider) => provider === CLI.provider);
+  state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error("429 rate limit"));
+  state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "text only" }], meta: {} });
+  let triedFallback = false;
+  state.runWithModelFallbackMock.mockImplementationOnce(async (params: FallbackRunnerParams) => {
+    await expect(runInitialFallbackAttempt(params, "openai", "audio-fixture")).rejects.toThrow(
+      /429 rate limit/,
+    );
+    triedFallback = true;
+    return {
+      result: await params.run(
+        CLI.provider,
+        CLI.model,
+        fallbackAttemptOptions(params, "rate_limit"),
+      ),
+      ...CLI,
+      attempts: [{ provider: "openai", model: "audio-fixture", reason: "rate_limit" }],
+    };
+  });
+  const result = await executeAgentTurn(turn);
+  expect(triedFallback).toBe(true);
+  expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  expect(state.runCliAgentMock).not.toHaveBeenCalled();
+  expect(result).toMatchObject({
+    kind: "final",
+    payload: { text: expect.stringContaining("audio input") },
+  });
 });

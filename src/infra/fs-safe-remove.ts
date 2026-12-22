@@ -28,7 +28,7 @@ function findMappedFilesystemCause(error: unknown): NodeJS.ErrnoException | unde
     : undefined;
 }
 
-function filesystemCode(error: unknown): string | undefined {
+export function removalErrnoCode(error: unknown): string | undefined {
   // SAFETY: This optional code probe classifies errno syntax without replacing the original thrown value.
   const candidate = error as NodeJS.ErrnoException | undefined;
   if (candidate?.code && /^E[A-Z0-9_]+$/u.test(candidate.code)) {
@@ -48,7 +48,7 @@ function filesystemCode(error: unknown): string | undefined {
 }
 
 export function isRemovalIoError(error: unknown): boolean {
-  return filesystemCode(error) !== undefined;
+  return removalErrnoCode(error) !== undefined;
 }
 
 function pinPath(filePath: string): PinnedPath {

@@ -99,5 +99,8 @@ export function publicSessionMessageText(entry: Record<string, unknown>): string
   ) {
     return "";
   }
-  return splitMediaOutput(text, { extractAudioDirectives: false }).text.trim();
+  return splitMediaOutput(text, {
+    extractAudioDirectives: false,
+    extractMediaDirectives: entry.role === "user" ? "redact-plain" : "redact-all",
+  }).text.trim();
 }

@@ -4,6 +4,7 @@ import {
   GatewayErrorDetailCodes,
   errorShape,
   validateUsersLinkEmailParams,
+  validateUsersCreateParams,
   validateUsersMergeParams,
   validateUsersListParams,
   validateUsersPrefsGetParams,
@@ -32,6 +33,7 @@ import {
   validateUsersGitHubAuthorizePollParams,
   validateUsersGitHubAuthorizeCancelParams,
   validateUsersGitHubDisconnectParams,
+  validateUsersGitHubPublishingPreferenceParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
@@ -49,6 +51,7 @@ import {
   changeCanonicalUserChannelIdentity,
   listCanonicalUserChannelIdentities,
 } from "../../state/user-channel-identity-operations.js";
+import { mutateUserGitHubConnection } from "../../state/user-github-connections.js";
 import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
@@ -60,6 +63,7 @@ import {
   readResidentUserProfileRevision,
 } from "../../state/user-profile-list.js";
 import {
+  createCanonicalUserProfile,
   linkCanonicalUserProfileEmail,
   mergeCanonicalUserProfiles,
   setCanonicalUserProfileAvatar,
@@ -359,6 +363,26 @@ export const usersHandlers: GatewayRequestHandlers = {
         return { disconnected: true };
       }),
   ),
+  "users.github.publishingPreference": defineValidatedGatewayMethod(
+    "users.github.publishingPreference",
+    validateUsersGitHubPublishingPreferenceParams,
+    (options) =>
+      runPersonalGitHub(
+        options,
+        "My GitHub preference could not be saved.",
+        async (action, service) => {
+          await mutateUserGitHubConnection(
+            action.owner,
+            {
+              kind: "publishingPreference",
+              enabled: options.params.allowConversationalPublishing,
+            },
+            action.assertCurrent,
+          );
+          return service.status(action);
+        },
+      ),
+  ),
   ...usersPersonalFileHandlers,
   ...usersChannelIdentityHandlers,
   ...usersBackgroundHandlers,
@@ -405,9 +429,11 @@ export const usersHandlers: GatewayRequestHandlers = {
         return;
       }
       const identity = availability.identities.get(profileId);
+      const ssoEmail = client.authPolicy?.delegation?.accountProfile?.email;
       respond(true, {
         profile: {
           ...profile.listItem,
+          ...(ssoEmail ? { ssoEmail } : {}),
           gitCoauthorAvailable: Boolean(identity),
           ...(host === "github.com" && identity && "login" in identity
             ? {
@@ -594,6 +620,18 @@ export const usersHandlers: GatewayRequestHandlers = {
       respond(false, undefined, profileError(error));
     }
   },
+  "users.create": defineValidatedGatewayMethod(
+    "users.create",
+    validateUsersCreateParams,
+    async (options) => {
+      const assertCurrent = await prepareUserProfileAdministration(options);
+      const profileId = await createCanonicalUserProfile(options.params.displayName, {
+        assertCurrent,
+      });
+      options.respond(true, { profileId });
+    },
+    profileError,
+  ),
   "users.merge": defineValidatedGatewayHandler(
     "users.merge",
     validateUsersMergeParams,

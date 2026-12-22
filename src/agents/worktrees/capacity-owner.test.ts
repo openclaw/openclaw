@@ -1,11 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createWorktreeCapacityOwner } from "./capacity-owner.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import type { GitWorktreeOperation, WorktreeEvictionReason } from "./git-worktree-operations.js";
 import type { PendingWorktreeSlot } from "./pending-slots.worker.js";
+import { WorktreePendingMergeError } from "./removal-errors.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import { makeWorktreeRecord } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
@@ -169,6 +171,23 @@ it("does no Git classification below the cap and stops after freeing the request
   expect(progress.result.limitsSatisfied).toBe(true);
 });
 
+it("protects a pending merge and frees the next available slot", async () => {
+  inventory.records = [record("merging", 0), record("idle", 1)];
+  inventory.beforeEvict = async (id) => {
+    if (id === "merging") {
+      throw new WorktreePendingMergeError("Workspace integration is pending");
+    }
+  };
+  expect(await cleanup(1)).toMatchObject({
+    removed: ["idle"],
+    failedCount: 0,
+    protectedCount: 1,
+    protectionReasons: { "pending-merge": 1 },
+    limitsSatisfied: true,
+  });
+  expect(inventory.records.map((item) => item.id)).toEqual(["merging"]);
+});
+
 it("does not repeat a failed victim while draining later allocation batches", async () => {
   const victims = Array.from({ length: 9 }, (_, index) => `victim-${index}`);
   inventory.records = [record("blocked", 0), ...victims.map((id, index) => record(id, index + 1))];
@@ -212,18 +231,12 @@ it("admits the first waiter before the next purge and shares the scan across ind
   inventory.pendingCount = 1;
   inventory.live.add("left-source");
   inventory.live.add("right-source");
-  const scanned = createDeferred();
-  const release = createDeferred();
-  inventory.beforeScan = async () => {
-    scanned.resolve();
-    await release.promise;
-  };
-  const secondEviction = createDeferred();
-  const releaseSecond = createDeferred();
+  const scannedGate = createEnteredGate();
+  inventory.beforeScan = scannedGate.wait;
+  const secondGate = createEnteredGate();
   inventory.beforeEvict = async (id) => {
     if (id === "second-idle") {
-      secondEviction.resolve();
-      await releaseSecond.promise;
+      await secondGate.hold();
     }
   };
   const cancel = new AbortController();
@@ -259,22 +272,22 @@ it("admits the first waiter before the next purge and shares the scan across ind
   };
   try {
     void allocate("left");
-    await withinTest(scanned.promise, signal);
+    await withinTest(scannedGate.entered, signal);
     await withinTest(allocate("right"), signal);
     await withinTest(allocate("canceled", AbortSignal.any([signal, cancel.signal])), signal);
     const failure = expect(jobs[2]).rejects.toThrow("request canceled");
     cancel.abort(new Error("request canceled"));
     await withinTest(failure, signal);
     expect(inventory.evictions).toEqual([]);
-    release.resolve();
-    await withinTest(secondEviction.promise, signal);
+    scannedGate.release();
+    await withinTest(secondGate.entered, signal);
     expect(inventory.records.filter((r) => r.id === "left" || r.id === "right")).toHaveLength(1);
     expect(inventory.evictions).toEqual(["first-idle:idle-age"]);
-    releaseSecond.resolve();
+    secondGate.release();
     await withinTest(Promise.all(jobs.slice(0, 2)), signal);
   } finally {
-    release.resolve();
-    releaseSecond.resolve();
+    scannedGate.release();
+    secondGate.release();
     await Promise.allSettled(jobs);
   }
   expect(inventory.evictions).toEqual(["first-idle:idle-age", "second-idle:idle-age"]);

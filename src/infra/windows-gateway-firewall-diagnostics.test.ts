@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { createCommandResult as commandResult } from "../test-utils/npm-spec-install-test-helpers.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import { inspectWindowsGatewayFirewall } from "./windows-gateway-firewall-diagnostics.js";
 
 type InspectOptions = Parameters<typeof inspectWindowsGatewayFirewall>[0];
@@ -243,10 +244,7 @@ it("avoids follow-up probes for disabled local rules", async () => {
 it("retains managed ActiveStore rules", async () => {
   const runner = vi.fn<FirewallCommandRunner>(async (argv) => {
     const command = argv.join(" ");
-    expect(command).toContain("requestedPolicyStoreSourceTypes");
-    expect(command).toContain("-ieq");
-    expect(command).toContain("GroupPolicy");
-    expect(command).toContain("MDM");
+    expectText(command, ["requestedPolicyStoreSourceTypes", "-ieq", "GroupPolicy", "MDM"]);
     return commandResult({
       stdout: quickPayloadJson({
         state: statePayload({ AllowLocalFirewallRules: "False" }, "NotConfigured"),

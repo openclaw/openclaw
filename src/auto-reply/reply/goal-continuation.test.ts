@@ -626,6 +626,25 @@ describe("Goal parked behind a command turn", () => {
     );
   });
 
+  it("preserves a waiting goal across a standalone progress refresh", async () => {
+    const f = parked();
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    const refresh = fixture();
+    refresh.params.base.run.inputProvenance = {
+      kind: "internal_system",
+      sourceTool: "progress_card_refresh",
+    };
+    await enqueueTurnSuccessor(refresh.params);
+    refresh.operation.complete();
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    await settleCommand(f.params.sessionKey);
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
+      `goal:${identity.sessionId}:${identity.goalId}:settle-run`,
+    );
+  });
+
   it("continues only after the command run that delivered the child result", async () => {
     const f = parked();
     await enqueueTurnSuccessor(f.params);

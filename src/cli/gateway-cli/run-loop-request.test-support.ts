@@ -6,6 +6,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { expectCallCount, withRunLoopCleanup } from "./run-loop-cleanup.test-support.js";
 import * as loopExit from "./run-loop-exit.js";
 import { gatewayWorkAdmissionActual as admission } from "./run-loop-mocks.test-support.js";
+import { formatBootCompletionContext } from "./run-loop-shutdown-format.js";
 import {
   createCloseMock,
   createLifecycleGate,
@@ -70,6 +71,19 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
     isGatewayWorkAdmissionClosed: admissionClosed,
     gatewayLog,
   } = fixtures;
+  it("retains the trigger and close failure after a long installation replacement", () => {
+    const identity = `${"v".repeat(96)} build ${"b".repeat(96)}`;
+    const replacement = `gateway.installation_replaced: Installation replaced: running ${identity}; on-disk ${identity}.`;
+    const { reason } = formatBootCompletionContext(
+      { outcome: "forced_stop", reason: "gateway.restart_close_failed" },
+      replacement,
+      "restart (SIGUSR2)",
+    );
+    expect(reason).toMatch(
+      /^gateway\.installation_replaced: .*; restart \(SIGUSR2\); gateway\.restart_close_failed$/u,
+    );
+    expect(reason?.length).toBeLessThanOrEqual(500);
+  });
   const replacementReason = expect.stringContaining("gateway.installation_replaced");
   async function withReplacement(
     release: () => void,
@@ -547,7 +561,12 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
           expect(boot).toHaveBeenCalledWith(
             expect.objectContaining({
               outcome: mode === "failed-close" ? "forced_stop" : "planned_restart",
-              reason: replacementReason,
+              reason:
+                mode === "failed-close"
+                  ? expect.stringMatching(
+                      /^gateway\.installation_replaced: .*; restart \(SIGUSR2\); gateway\.restart_close_failed$/u,
+                    )
+                  : replacementReason,
             }),
           );
           if (!supervised) {

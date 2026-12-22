@@ -411,6 +411,14 @@ describe("agent harness runtime SDK facade", () => {
     expectTypeOf<RequiresHost<AttemptV2>>().toEqualTypeOf<true>();
     expectTypeOf<RequiresHost<EmbeddedAttemptV2>>().toEqualTypeOf<true>();
     expectTypeOf<RequiresHost<SideQuestionV2>>().toEqualTypeOf<true>();
+    type LegacyCompletion = Parameters<NonNullable<AgentHarness["runIsolatedCompletion"]>>[0];
+    type CompletionV2 = Parameters<NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>>[0];
+    expectTypeOf<LegacyCompletion>().toHaveProperty("auth");
+    expectTypeOf<CompletionV2>().not.toHaveProperty("auth");
+    expectTypeOf<CompletionV2["authorization"]["owner"]>().toEqualTypeOf<"host" | "harness">();
+    expectTypeOf<
+      Parameters<NonNullable<AgentHarness["runIsolatedCompletionV2"]>>[0]
+    >().toEqualTypeOf<CompletionV2>();
     expectTypeOf<Omit<ForkV2, "assertCurrent">>().toEqualTypeOf<AgentHarnessSessionForkParams>();
     expectTypeOf<
       Omit<ForkV2, "assertCurrent"> extends ForkV2 ? true : false

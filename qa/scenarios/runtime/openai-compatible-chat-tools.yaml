@@ -15,7 +15,7 @@ scenario:
     - Tool-call-only responses are accepted, visible content beside a tool call is rejected, and response bodies remain bounded.
   docsRefs:
     - docs/gateway/protocol.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - scripts/e2e/lib/openai-chat-tools/client.mjs

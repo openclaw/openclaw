@@ -42,7 +42,10 @@ import {
   type SessionActorTranscriptReplica,
 } from "./session-actor-transcript-replica.js";
 import { isSessionEntryPublicationSourceCurrent } from "./session-entry-publication-source.js";
-import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
+import {
+  attachSessionEntrySnapshots,
+  projectSessionRowEntry,
+} from "./session-entry-snapshot-values.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";
@@ -519,9 +522,10 @@ export function readSessionActorRowFacts(params: {
           transcript.state.indexedSeq === transcript.latestSeq
         ? transcript.state.activeMessageCount > 0
         : undefined;
+  const entry = projectSessionRowEntry(state.entry);
   return {
     sessionKey: params.sessionKey,
-    entry: attachSessionEntrySnapshots({ ...state.entry }, {}, "list"),
+    entry: entry === state.entry ? { ...entry } : entry,
     hasBoard: projection.hasBoard,
     transcriptHasMessages,
     ...(transcriptHasMessages === false

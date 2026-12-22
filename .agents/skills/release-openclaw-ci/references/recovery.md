@@ -4,7 +4,7 @@
 
 **Check this path before replacing a drained FRV for a sealing/collector failure.** A failed parent, missing execution-plan cache/artifact, or unavailable same-parent continuation does not by itself require rerunning tests. After a reviewed tooling-only repair, `pnpm frv recover` can authenticate the original submission/admission and retained producer/child receipts under current trusted P, without changing C/Q or rebuilding publication artifacts.
 
-`continue --failed` retries eligible failed work and reseals the same parent using its original plan. **`recover` creates a separate receipt-backed aggregate**; it does not turn the original failed parent green. Use the [canonical recovery contract](../../../../docs/reference/full-release-validation/evidence.md#receipt-backed-aggregate-recovery), including for originally admitted beta, stable, full, and extended-stable selections.
+`continue --failed` retries eligible failed work and reseals the same parent using its original plan. **`recover` creates a separate receipt-backed aggregate**; it does not turn the original failed parent green. Use the [canonical recovery contract](../../../../contributing/reference/full-release-validation/evidence.md#receipt-backed-aggregate-recovery), including for originally admitted beta, stable, full, and extended-stable selections.
 
 1. Confirm the original parent and selected work are terminal; classify failures and preserve the original admission, attempts, receipts, artifact identities, and Q grants. Recovery cannot replace unwaived required coverage, grant its own waivers, change Q, or repair invalid package bytes.
 2. Select the exact current trusted-main P containing the reviewed recovery repair. Let the helper discover and authenticate the original evidence; never hand-reconstruct a plan or recovery request.
@@ -25,7 +25,7 @@
 
 ## Repair release tooling without changing the product (C ≠ Q)
 
-Use [tooling recovery](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate) for workflow, runner, harness, planner, receipt, or qualification-contract defects, such as a failed plan-cache restore. Do not use it for defects in shipped bytes.
+Use [tooling recovery](../../../../contributing/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate) for workflow, runner, harness, planner, receipt, or qualification-contract defects, such as a failed plan-cache restore. Do not use it for defects in shipped bytes.
 
 | Defect owner                      | Change                                                                      | Preserve                                                                               |
 | --------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |

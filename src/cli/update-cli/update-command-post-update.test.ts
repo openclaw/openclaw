@@ -128,6 +128,7 @@ vi.mock("./update-command-result.js", async (importOriginal) => ({
   writeControlPlaneUpdateRestartSentinelBestEffort: mocks.writeSentinel,
 }));
 
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import { createCliTtyMock } from "../test-runtime-capture.js";
 import { registerMaintenanceContentionTests } from "./update-command-maintenance-contention.test-support.js";
@@ -719,14 +720,12 @@ describe("successful update finalization ordering", () => {
 
       await finishSuccessfulPackageSwitch();
 
-      expect(mocks.restartService).toHaveBeenCalledWith(
-        expect.objectContaining({
-          shouldRestart: true,
-          refreshServiceEnv: false,
-          serviceInstallEnv: null,
-          serviceUpdateVerdict: expect.objectContaining({ refreshDefinition: false }),
-        }),
-      );
+      expectPartialCall(mocks.restartService, {
+        shouldRestart: true,
+        refreshServiceEnv: false,
+        serviceInstallEnv: null,
+        serviceUpdateVerdict: expect.objectContaining({ refreshDefinition: false }),
+      });
       expect(mocks.restartService.mock.lastCall?.[0].gatewayPort).toBe(19305);
     });
 
@@ -854,12 +853,10 @@ describe("successful update finalization ordering", () => {
 
       expect(mocks.readServiceState).not.toHaveBeenCalled();
       expect(mocks.revalidateService).not.toHaveBeenCalled();
-      expect(mocks.restartService).toHaveBeenCalledWith(
-        expect.objectContaining({
-          shouldRestart: false,
-          serviceMutationSkipMessage: expect.stringContaining("HOME set to the OS account home"),
-        }),
-      );
+      expectPartialCall(mocks.restartService, {
+        shouldRestart: false,
+        serviceMutationSkipMessage: expect.stringContaining("HOME set to the OS account home"),
+      });
     });
   });
 

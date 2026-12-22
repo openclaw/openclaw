@@ -328,8 +328,7 @@ export function resolveNewSessionSubmitBlock(
   const cloudProfileId = placementTarget?.kind === "profile" ? placementTarget.profileId : "";
   const cloudProfile = gateway.cloudProfiles.find((profile) => profile.id === cloudProfileId);
   const modelUnavailableMessage =
-    kind === "session" &&
-    place.modelControl.modelSelectionBlockedReason(place.selectedAgent(), cloudProfile?.inference);
+    kind === "session" && place.modelControl.modelSelectionBlockedReason(place.selectedAgent());
   if (modelUnavailableMessage) {
     return { gate: "model-unavailable", reason: modelUnavailableMessage };
   }

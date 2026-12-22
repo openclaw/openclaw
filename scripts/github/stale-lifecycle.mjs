@@ -7,6 +7,7 @@ import {
   trustedBarnacle,
   labelsOf,
   cheapProtection,
+  hasMaintainerMetadata,
   securityProtection,
   reader,
   snapshotOf,
@@ -22,8 +23,15 @@ const ASSIGNED_WARN =
   "This assigned pull request has been automatically marked as stale after being open for 27 days.\nPlease add updates or it will be closed.";
 export const closeMessage =
   "Closing due to inactivity.\nIf you believe this PR should be revived, post in #clawtributors on Discord to talk to a maintainer.\nThat channel is the escape hatch for high-quality PRs that get auto-closed.\n";
-export function policyFor(item) {
+export function policyFor(item, ownership = null) {
   const bug = !item.head && labelsOf(item).includes("bug");
+  if (hasMaintainerMetadata(item) || ownership === "maintainer-ownership") {
+    return {
+      lane: bug ? "maintainer-bug" : "maintainer",
+      inactiveDays: 30,
+      graceDays: 14,
+    };
+  }
   return {
     lane: bug ? "bug" : item.assignees?.length ? "assigned" : "unassigned",
     inactiveDays: bug ? 30 : item.assignees?.length ? 14 : 7,
@@ -31,12 +39,12 @@ export function policyFor(item) {
   };
 }
 
-export function noticeBody(item) {
-  const policy = policyFor(item);
+export function noticeBody(item, ownership = null) {
+  const policy = policyFor(item, ownership);
   const kind = item.head ? "pull-request" : "issue";
   return [
-    policy.lane === "bug"
-      ? "This bug report has had no qualifying human activity for 30 days. Please retest on the current release and share the result."
+    policy.lane === "bug" || policy.lane === "maintainer-bug"
+      ? `This bug report has had no qualifying human activity for ${policy.inactiveDays} days. Please retest on the current release and share the result.`
       : `This ${item.head ? "pull request" : "issue"} has been automatically marked as stale after ${policy.inactiveDays} days without qualifying human activity.`,
     `Without new human activity, Barnacle may close it as not planned ${policy.graceDays} days after this message was posted. This is administrative inactivity cleanup, not a claim that the problem is fixed.`,
     "A human update restarts the inactivity clock; a new PR head also restarts it. A maintainer can add no-stale for a durable hold, or bad-barnacle to suppress Barnacle. Remove the hold when work can resume.",
@@ -61,8 +69,9 @@ const warningHead = (comment) =>
   )?.[1];
 
 function latestWarning(snapshot) {
+  const body = noticeBody(snapshot.pr, snapshot.ownershipProtection);
   return snapshot.comments
-    .filter((comment) => trustedBarnacle(comment) && comment.body === noticeBody(snapshot.pr))
+    .filter((comment) => trustedBarnacle(comment) && comment.body === body)
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
 }
 
@@ -120,11 +129,12 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   const { pr, comments, runs } = snapshot;
   const head = pr.head?.sha ?? null;
   const kind = head ? "pull-request" : "issue";
+  const policy = policyFor(pr, snapshot.ownershipProtection);
   const result = (action, reason, extra = {}) => ({
     number: pr.number,
     kind,
     head,
-    lane: policyFor(pr).lane,
+    lane: policy.lane,
     action,
     reason,
     ...extra,
@@ -134,7 +144,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   }
   const protectedReason =
     cheapProtection(pr, "stale") ||
-    snapshot.ownershipProtection ||
+    (snapshot.ownershipProtection !== "maintainer-ownership" && snapshot.ownershipProtection) ||
     securityProtection(comments, pr) ||
     snapshot.historyProtection ||
     snapshot.activityProtection;
@@ -178,7 +188,6 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
         time(comment.created_at) >= time(warning.created_at) &&
         !warningWasEdited(snapshot, comment),
     );
-  const policy = policyFor(pr);
   const eligibleAt = activity + policy.inactiveDays * DAY;
   if (now < eligibleAt) {
     return result(
@@ -252,6 +261,7 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
     if (hasVerifiedResponseClosure(snapshot, event)) {
       continue;
     }
+    const policy = policyFor(past.pr, past.ownershipProtection);
     const warning = latestWarning(past);
     const activity = humanActivityAt(past);
     const receipt =
@@ -270,9 +280,10 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
       !warning ||
       warningWasEdited(snapshot, warning) ||
       !receipt ||
-      time(warning.created_at) < activity + 30 * DAY ||
-      at < time(warning.created_at) + 14 * DAY ||
-      policyFor(item).lane !== "bug"
+      time(warning.created_at) < activity + policy.inactiveDays * DAY ||
+      at < time(warning.created_at) + policy.graceDays * DAY ||
+      !labelsOf(item).includes("bug") ||
+      !labelsOf(past.pr).includes("bug")
     ) {
       violations.push(item.number);
     }
@@ -328,7 +339,7 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
     if (decision.action === "unmark") {
       await write(mutationGithub.rest.issues.removeLabel, { ...base, name: "stale" });
     } else if (decision.action === "warn") {
-      const body = noticeBody(fresh.pr);
+      const body = noticeBody(fresh.pr, fresh.ownershipProtection);
       const { data: comment } = await write(mutationGithub.rest.issues.createComment, {
         ...base,
         body,

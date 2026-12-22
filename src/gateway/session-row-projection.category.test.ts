@@ -38,8 +38,8 @@ function invalidateCategories(queries: readonly { key: string }[]) {
   );
 }
 
-it.for(["search", "full", "overflow"] as const)(
-  "prepares evicted category facts through %s reads",
+it.for(["search", "full", "overflow", "metadata"] as const)(
+  "prepares evicted session facts through %s reads",
   async (mode) => {
     await withCategoryState(async () => {
       const overflow = mode === "overflow";
@@ -67,7 +67,11 @@ it.for(["search", "full", "overflow"] as const)(
             for (const query of queries.slice(0, 101)) {
               expect(read.describe(query)?.entry.category).toBe("Work");
             }
-            invalidateCategories(overflow ? queries : [oldest]);
+            if (mode === "metadata") {
+              sessionChanges.emit({ sessionKey: oldest.key, factsInvalidated: true });
+            } else {
+              invalidateCategories(overflow ? queries : [oldest]);
+            }
           },
         );
         const materialized = projection.materializedCount;
@@ -80,6 +84,11 @@ it.for(["search", "full", "overflow"] as const)(
         });
         sql = observeHostDataSql();
         const prepare = async () => {
+          if (mode === "metadata") {
+            await projection.prepareSelection({ metadataOnly: true });
+            expect(projection.sharingTargetState(oldest)).toMatchObject({ status: "ready" });
+            return;
+          }
           expect(projection.sharingTargetState(oldest)).toEqual({ status: "pending" });
           if (overflow) {
             for (const metadataPrepared of [false, true]) {
@@ -113,7 +122,7 @@ it.for(["search", "full", "overflow"] as const)(
             expect(projection.materializedCount - materialized).toBe(mode === "search" ? 1 : 0);
           }
         };
-        if (mode === "search") {
+        if (mode === "search" || mode === "metadata") {
           await projection.withSelectionPreparation(prepare);
         } else {
           await prepare();

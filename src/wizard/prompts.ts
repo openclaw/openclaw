@@ -65,10 +65,13 @@ export type WizardPrompter = {
   outro: (message: string) => Promise<void>;
   note: (message: string, title?: string) => Promise<void>;
   deviceCode?: (params: WizardDeviceCodeParams) => Promise<void>;
-  plain?: (message: string) => Promise<void>;
+  /** Present plain text; optional notices can be dismissed without cancelling the operation. */
+  plain?: (message: string, options?: { optional?: boolean }) => Promise<void>;
   select: <T>(params: WizardSelectParams<T>) => Promise<T>;
   multiselect: <T>(params: WizardMultiSelectParams<T>) => Promise<T[]>;
   text: (params: WizardTextParams) => Promise<string>;
+  /** Present nonessential text input without requiring it to complete the operation. */
+  optionalText?: (params: WizardTextParams) => Promise<string>;
   confirm: (params: WizardConfirmParams) => Promise<boolean>;
   progress: (label: string) => WizardProgress;
   openUrl?: (url: string) => Promise<void>;

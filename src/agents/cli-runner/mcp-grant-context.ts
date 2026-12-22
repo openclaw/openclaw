@@ -6,6 +6,7 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js";
+import { isExactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { resolveGatewayMessageChannel } from "../../utils/message-channel.js";
 import { isToolPolicyMessageProvider } from "../agent-tools.message-provider-policy.js";
 import { cloneExecElevatedDefaults } from "../bash-tools.exec-types.js";
@@ -140,7 +141,7 @@ export function buildCliMcpGrantContext(params: {
   requireExplicitMessageTarget: boolean;
   agentId: string;
   runtimePolicyAgentId?: string;
-  explicitToolsAllow?: string[];
+  explicitToolsAllow?: ToolGrant;
   forceMessageTool?: boolean;
   modelProvider: string;
   modelId: string;
@@ -193,6 +194,9 @@ export function buildCliMcpGrantContext(params: {
     sessionKey,
     ...(Object.keys(requester).length > 0 ? { requester } : {}),
     requesterOrigin: captureRequesterOrigin({ ...params.run, sessionKey }),
+    ...(params.run.toolPolicyCeilingOrigin
+      ? { toolPolicyCeilingOrigin: structuredClone(params.run.toolPolicyCeilingOrigin) }
+      : {}),
     operatorProfileId: params.run.operatorProfileId,
     conversationId: params.run.conversationId,
     chatType: params.run.chatType,
@@ -212,7 +216,9 @@ export function buildCliMcpGrantContext(params: {
     // The grant's eventual toolsAllow can be a generated inventory. Only the
     // original run policy can explicitly preserve optional tools in Lean mode.
     localModelLeanPreserveToolNames: resolveLocalModelLeanPreserveToolNames({
-      toolNames: collectExplicitAllowlist([{ allow: params.explicitToolsAllow }]),
+      toolNames: isExactToolGrant(params.explicitToolsAllow)
+        ? params.explicitToolsAllow.allow
+        : collectExplicitAllowlist([{ allow: params.explicitToolsAllow }]),
       forceMessageTool: params.forceMessageTool,
     }),
     ...(params.runtimePolicyAgentId ? { runtimePolicyAgentId: params.runtimePolicyAgentId } : {}),
@@ -256,6 +262,9 @@ export function buildCliMcpGrantContext(params: {
     clientCaps: clientCaps.length > 0 ? clientCaps : undefined,
     gatewayUiCommandTarget: params.run.gatewayUiCommandTarget,
     ...(params.run.pinnedWidgetAuthoring === true ? { pinnedWidgetAuthoring: true } : {}),
+    ...(params.run.progressCardVisibleInChat !== undefined
+      ? { progressCardVisibleInChat: params.run.progressCardVisibleInChat }
+      : {}),
     currentChannelId,
     ...(nativeChannelId ? { nativeChannelId } : {}),
     currentThreadTs: normalizeOptionalString(params.run.currentThreadTs),

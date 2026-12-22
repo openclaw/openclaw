@@ -15,6 +15,7 @@ export function buildCommandAttemptToolContext(
   });
   return {
     requesterOrigin: params.opts.requesterOrigin,
+    toolPolicyCeilingOrigin: params.opts.toolPolicyCeilingOrigin,
     operatorProfileId: params.opts.operatorAuthority?.profileId,
     conversationId: params.opts.requesterOrigin?.conversationId ?? params.runContext.chatId,
     messageThreadId:

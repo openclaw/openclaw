@@ -1,11 +1,9 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { ProviderStreamOptions } from "openclaw/plugin-sdk/llm";
-import {
-  describeImageWithModelPayloadTransform,
-  describeImagesWithModelPayloadTransform,
-  type MediaUnderstandingProvider,
-} from "openclaw/plugin-sdk/media-understanding";
-import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  MediaUnderstandingProviderPlugin,
+  ProviderAuthContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildOauthProviderAuthResult,
   resolveOAuthApiKeyMarker,
@@ -13,6 +11,10 @@ import {
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { resolveFirstProviderCatalogAuth } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
+import {
+  describeImageWithModelPayloadTransform,
+  describeImagesWithModelPayloadTransform,
+} from "openclaw/plugin-sdk/provider-http";
 import {
   buildProviderReplayFamilyHooks,
   matchesExactOrPrefix,
@@ -88,7 +90,7 @@ const stripDisabledResponsesReasoning: ProviderStreamOptions["onPayload"] = (pay
   }
 };
 
-const opencodeMediaUnderstandingProvider: MediaUnderstandingProvider = {
+const opencodeMediaUnderstandingProvider: MediaUnderstandingProviderPlugin = {
   id: "opencode",
   capabilities: ["image"],
   defaultModels: {

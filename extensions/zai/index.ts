@@ -307,6 +307,7 @@ export default defineSingleProviderPluginEntry({
       dropReasoningFromHistory: false,
     }),
     prepareExtraParams: (ctx) => defaultToolStreamExtraParams(ctx.extraParams),
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapZaiStreamFn,
     wrapSimpleCompletionStreamFn: wrapZaiSimpleCompletionStreamFn,
     resolveThinkingProfile,

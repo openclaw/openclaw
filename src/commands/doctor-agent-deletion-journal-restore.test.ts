@@ -114,7 +114,7 @@ function verifyBackups(
   changes: string[],
   agentPaths: string[],
   inspectShared: (database: DatabaseSync, pathname: string) => void,
-  inspectAgent: (database: DatabaseSync) => void = () => {},
+  inspectAgent: (database: DatabaseSync) => void,
 ) {
   const backups = backupPaths(changes);
   expect(backups).toHaveLength(agentPaths.length + 1);

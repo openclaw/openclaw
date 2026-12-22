@@ -20,12 +20,9 @@ import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../../test/helpers/openclaw-test-instance.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -151,16 +148,14 @@ function spawnMock(controlPath: string, requestLogPath?: string) {
 async function mockPort(owner: MockProcessOwner, signal: AbortSignal) {
   const lines = createInterface({ input: owner.stdout, signal });
   try {
-    const [ready] = await withinTest(
-      awaitGateBeforeSettlement(
-        once(lines, "line", { signal }),
-        owner.closed.then(() => {
-          if (owner.error) {
-            throw owner.error;
-          }
-        }),
-        "mock OpenAI exited before listening",
-      ),
+    const [ready] = await waitForGate(
+      once(lines, "line", { signal }),
+      owner.closed.then(() => {
+        if (owner.error) {
+          throw owner.error;
+        }
+      }),
+      "mock OpenAI exited before listening",
       signal,
     );
     expect(ready).toMatch(/^mock-openai listening on ([1-9]\d{0,4})$/u);

@@ -284,16 +284,19 @@ describe("openrouter provider hooks", () => {
 
   it.each([
     { suffix: "nitro", prepared: false },
+    { suffix: "nitro", prepared: false, alias: "deepseek-v4-flash" },
+    { suffix: "floor:exacto", prepared: true, alias: "deepseek-v4-pro" },
     { suffix: "nitro", prepared: true },
     { suffix: "floor:exacto", prepared: false },
     { suffix: "floor:exacto", prepared: true },
   ])(
-    "resolves :$suffix routing variants with prepared=$prepared from the base catalog row",
-    async ({ suffix, prepared }) => {
+    "resolves routing variants from the base catalog row %#",
+    async ({ suffix, prepared, alias }) => {
+      const catalogId = alias ? `deepseek/${alias}` : "acme/vision-model";
       loadedCapabilities.mockReset();
       loadCapabilities.mockClear();
       loadedCapabilities.mockImplementation((id: string) =>
-        id === "acme/vision-model"
+        id === catalogId
           ? {
               name: "Vision model",
               reasoning: true,
@@ -304,13 +307,13 @@ describe("openrouter provider hooks", () => {
             }
           : undefined,
       );
-      const modelId = `openrouter/acme/vision-model:${suffix}`;
+      const modelId = `openrouter/${alias ?? catalogId}:${suffix}`;
       const context = dynamicContext(modelId, prepared ? runtimeModel(modelId) : undefined);
 
       await provider.prepareDynamicModel?.(context);
       const model = provider.resolveDynamicModel?.(context);
 
-      expect(loadCapabilities).toHaveBeenCalledWith("acme/vision-model");
+      expect(loadCapabilities).toHaveBeenCalledWith(catalogId);
       expect(model).toMatchObject({
         id: modelId,
         reasoning: true,
@@ -627,13 +630,20 @@ describe("openrouter provider hooks", () => {
       },
       provider: "openrouter",
       modelId: "openai/gpt-5.4",
-      extraParams: { provider: { sort: "latency", require_parameters: true }, temperature: 0.2 },
+      extraParams: {
+        provider: { sort: "latency", require_parameters: true },
+        temperature: 0.2,
+        extraBody: { top_k: 3 },
+        chat_template_kwargs: { enable_thinking: false },
+      },
       model: {
         provider: "openrouter",
         api: "openai-completions",
         id: "openai/gpt-5.4",
         params: {
           responseCache: true,
+          extra_body: { top_k: 10 },
+          chatTemplateKwargs: { enable_thinking: true },
           provider: { order: ["openai"], constructor: "ignored" },
         },
       },
@@ -642,6 +652,8 @@ describe("openrouter provider hooks", () => {
 
     expect(patch?.responseCache).toBe(true);
     expect(patch?.temperature).toBe(0.2);
+    expect(patch?.extra_body).toEqual({ top_k: 3 });
+    expect(patch?.chat_template_kwargs).toEqual({ enable_thinking: false });
     expect(patch?.provider).toEqual({
       sort: "latency",
       data_collection: "deny",
@@ -1070,8 +1082,21 @@ describe("openrouter provider hooks", () => {
       },
     });
 
-    expect(contribution?.dynamicSuffix).toContain("Analysis models: analysis/a.");
-    expect(contribution?.dynamicSuffix).not.toContain("analysis/b");
+    expect(contribution?.dynamicSuffix).toContain("Analysis models: analysis/b.");
+    expect(contribution?.dynamicSuffix).not.toContain("analysis/a");
+  });
+
+  it("keeps same-layer extra_body precedence when disabling Fusion", () => {
+    expect(
+      resolveContribution({
+        defaults: {
+          params: {
+            extra_body: fusionBody({ enabled: false }),
+            extraBody: fusionBody({ model: "other/model" }),
+          },
+        },
+      }),
+    ).toBeUndefined();
   });
 
   it("reads per-agent Fusion config from the canonical agent roster", () => {
@@ -1113,4 +1138,21 @@ describe("openrouter provider hooks", () => {
 
     expect(contribution).toBeUndefined();
   });
+});
+
+it.each([
+  ["google/gemini-helium", true],
+  ["~google/gemini-helium-latest", true],
+  ["google/gemini-4-neon:batch", true],
+  ["google/gemini-3.1-pro-preview", true],
+  ["google/gemini-2.5-flash-lite", true],
+  ["google/gemini-2.0-flash-001", false],
+  ["google/gemini-pro-1.5", false],
+  ["google/gemini-pro", false],
+  ["google/gemini-pro:nitro", false],
+  ["google/gemini-flash-1.5:free", false],
+  ["google/gemma-3-27b-it", false],
+] as const)("arms cache-TTL pruning for %s: %s", async (modelId, expected) => {
+  const provider = await registerSingleProviderPlugin(openrouterPlugin);
+  expect(provider.isCacheTtlEligible?.({ provider: "openrouter", modelId })).toBe(expected);
 });

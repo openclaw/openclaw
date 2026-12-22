@@ -22,7 +22,9 @@ it(
     const counts = { primary: 0, pinned: 0 };
     const sideRequests = { primary: 0, pinned: 0 };
     const question = "What did the telescope inspect?";
-    const models = ["chat", "small"].map((id) => completionModelDefinition({ id }));
+    const models = ["chat", "small"].map((id) =>
+      completionModelDefinition({ id, contextWindow: 32_768 }),
+    );
     const stub = (provider: keyof typeof counts) =>
       startCompletionServer((req, res) => {
         if (req.method === "GET") {
@@ -111,7 +113,14 @@ it(
           model: "pinned/chat",
         });
         expect(created.entry.providerOverride).toBe("pinned");
-        await client.request("chat.inject", { sessionKey: key, message: marker });
+        const run = await client.request<{ runId: string }>("chat.send", {
+          sessionKey: key,
+          message: marker,
+          idempotencyKey: "recap-routing-context",
+        });
+        expect(
+          await client.request("agent.wait", { runId: run.runId, timeoutMs: 30_000 }),
+        ).toMatchObject({ status: "ok" });
         const state = await client.request("sessions.companion.state", { sessionKey: key });
         const answer = await client.request("sessions.companion.ask", {
           sessionKey: key,
@@ -119,7 +128,7 @@ it(
         });
         expect(answer).toMatchObject({ answer: "Telescope checked." });
         expect(sideRequests).toEqual({ primary: 0, pinned: 1 });
-        expect(state).toMatchObject({ defaultModel: "pinned/small" });
+        expect(state).toMatchObject({ defaultModel: "pinned/chat" });
         await client.request("sessions.patch", {
           key,
           expectedSessionId: created.sessionId,

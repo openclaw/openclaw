@@ -181,8 +181,12 @@ describe("meta provider", () => {
   it.each([
     [CATALOG_CAP_MODEL_ID, undefined, undefined, undefined, undefined],
     [CATALOG_CAP_MODEL_ID, 0, 131072, undefined, undefined],
+    [CATALOG_CAP_MODEL_ID, 4096, 4096, "off", "minimal"],
+    [CATALOG_CAP_MODEL_ID, 4096, 4096, "max", "max"],
     ["muse-wonder-1.0", 4096, 4096, "off", "minimal"],
     ["muse-wonder-1.0", 4096, 4096, "max", "max"],
+    ["muse-spark-1.2", 4096, 4096, "high", "high"],
+    ["muse-spark-1.2", 4096, 4096, "off", "minimal"],
   ] as const)(
     "sends %s with cap %s (wire %s), reasoning %s (wire %s)",
     async (modelId, cap, expectedCap, level, effort) => {
@@ -191,13 +195,25 @@ describe("meta provider", () => {
       const sourceApi = cap === 0 ? "openai-responses" : undefined;
       const source: StreamFn = (wireModel, context, options) =>
         streamSimple({ ...wireModel, api: "openai-responses" }, context, options);
+      const accepted =
+        level &&
+        captureThinkingResolver()({
+          provider: model.provider,
+          modelId,
+          agentRuntime: "openclaw",
+          api: "openai-responses",
+          modelProfileDefaultThinkingLevel: level,
+        })?.requestedDefaultLevel;
+      if (accepted !== level) {
+        throw new Error("Meta did not accept the requested profile level");
+      }
       const stream = await wrapCompletion(model, source, sourceApi)(
         model,
         { messages: [] },
         {
           apiKey: "unit-test-token",
           maxTokens: cap,
-          reasoning: level,
+          reasoning: accepted,
         },
       );
       const result = await stream.result();
@@ -271,21 +287,32 @@ describe("meta provider", () => {
     }
   });
 
-  it("accepts a Wonder profile default only on Muse with the requested effort available", () => {
-    const resolveProfile = captureThinkingResolver();
-    const native = { provider: "meta", modelId: "muse-wonder-1.0", agentRuntime: "muse" };
-    const fallback = resolveProfile(native);
-    const requested = { ...native, modelProfileDefaultThinkingLevel: "medium" } as const;
-    expect(fallback?.defaultLevel).toBe("high");
-    expect(fallback).not.toHaveProperty("requestedDefaultLevel");
-    expect(resolveProfile(requested)).toEqual({ ...fallback, requestedDefaultLevel: "medium" });
-    expect(resolveProfile({ ...requested, agentRuntime: "openclaw" })).toEqual(fallback);
-    expect(resolveProfile({ ...requested, thinkingLevelMap: { medium: null } })).toEqual(fallback);
-    expect(
-      resolveProfile({ ...requested, compat: { supportedReasoningEfforts: ["high", "max"] } }),
-    ).toEqual(fallback);
-    expect(resolveProfile({ ...requested, reasoning: false })).toBeUndefined();
-  });
+  it.each(["muse", "openclaw"])(
+    "accepts available Wonder profile efforts on %s",
+    (agentRuntime) => {
+      const resolveProfile = captureThinkingResolver();
+      const route = { provider: "meta", modelId: "muse-wonder-1.0", agentRuntime };
+      const fallback = resolveProfile(route);
+      const requested = { ...route, modelProfileDefaultThinkingLevel: "medium" } as const;
+      expect(fallback?.defaultLevel).toBe("high");
+      expect(fallback).not.toHaveProperty("requestedDefaultLevel");
+      expect(resolveProfile(requested)).toEqual({ ...fallback, requestedDefaultLevel: "medium" });
+      expect(resolveProfile({ ...requested, thinkingLevelMap: { medium: null } })).toEqual(
+        fallback,
+      );
+      expect(
+        resolveProfile({ ...requested, compat: { supportedReasoningEfforts: ["high", "max"] } }),
+      ).toEqual(fallback);
+      expect(resolveProfile({ ...requested, reasoning: false })).toBeUndefined();
+
+      const off = { ...route, modelProfileDefaultThinkingLevel: "off" } as const;
+      expect(resolveProfile({ ...off, thinkingLevelMap: { off: null } })).toEqual(fallback);
+      expect(
+        resolveProfile({ ...off, compat: { supportedReasoningEfforts: ["high", "max"] } }),
+      ).toEqual(fallback);
+      expect(resolveProfile(off)).toEqual({ ...fallback, requestedDefaultLevel: "off" });
+    },
+  );
 
   it("respects an authored max-effort restriction", () => {
     const resolveProfile = captureThinkingResolver();

@@ -14,6 +14,27 @@ export function assertNoUnrenderedModuleUrls(contents, filename) {
 }
 
 /**
+ * Bun defers the whole import graph of an ES module that CommonJS requires, and other chunks can
+ * then read its exports before they are set. Loading the embedded SDK entry keeps that graph eager.
+ * @param {{ embeddedPaths: Record<string, string> }} options
+ */
+export function createStandaloneSdkRequirePlugin({ embeddedPaths }) {
+  return {
+    name: "openclaw-standalone-sdk-requires",
+    /** @param {Pick<import("bun").PluginBuilder, "onResolve">} build */
+    setup(build) {
+      build.onResolve({ filter: /^openclaw\/plugin-sdk\// }, ({ path: specifier, kind }) => {
+        const embedded =
+          kind === "require-call"
+            ? embeddedPaths[`dist/${specifier.slice("openclaw/".length)}.js`]
+            : undefined;
+        return embedded ? { path: embedded, external: true } : undefined;
+      });
+    },
+  };
+}
+
+/**
  * @param {{
  *   contents: string,
  *   filename: string,
@@ -231,11 +252,14 @@ export function rewriteStandaloneImports({
           node.source.type === "Identifier"
             ? (bindings ??= createStandaloneLexicalBindings(ast)).constantString(node.source)
             : undefined;
+        const source = contents.slice(node.source.start, node.source.end);
         const witness =
           contents.slice(node.start, node.source.start) +
-          (specifier === undefined
-            ? `(${contents.slice(node.source.start, node.source.end)}) as string`
-            : JSON.stringify(specifier)) +
+          (typeof importSpecifier === "string"
+            ? source
+            : specifier === undefined
+              ? `(${source}) as string`
+              : JSON.stringify(specifier)) +
           contents.slice(node.source.end, node.end);
         edits.push([
           node.end - 1,

@@ -4,16 +4,14 @@ import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsCompanionStateResult } from "../../packages/gateway-protocol/src/index.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { AgentHarnessSessionCleanupError } from "../agents/harness/errors.js";
 import { listRegisteredAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../agents/harness/registry.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -36,7 +34,6 @@ import * as repositoryWorkspaces from "../state/session-repository-workspaces.js
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
 import { loadGatewayWorkerEnvironmentStartupState } from "./server-worker-environment-startup.js";
-import { defaultSessionCompanionContextReader } from "./session-companion-context.js";
 import {
   companionRuntimeConfig,
   observeCompanionCleanup,
@@ -44,6 +41,7 @@ import {
 } from "./session-companion-runtime.test-support.js";
 import { createSessionCompanion, type SessionCompanionService } from "./session-companion.js";
 import { writeSessionStore } from "./test-helpers.js";
+import { getGatewayTestHoistedState } from "./test-helpers.runtime-state.js";
 import {
   directSessionReq,
   getGatewayConfigModule,
@@ -557,36 +555,71 @@ async function createCompanion(runModel?: () => Promise<string>) {
     resolveAgentWorkspaceDir(originalConfig, "main"),
   );
   await publishCompanionRuntime(cfg, process.env.OPENCLAW_CONFIG_PATH);
+  // The Gateway test harness stubs the side fork for /btw tests; Side chat here needs the real one.
+  const { runSessionSideFork } = await vi.importActual<
+    typeof import("../agents/session-side-fork.js")
+  >("../agents/session-side-fork.js");
+  const sideFork = getGatewayTestHoistedState().runSessionSideFork;
+  // The harness types its stub loosely; this test only feeds it Side chat requests.
+  sideFork.mockImplementation((params) =>
+    runSessionSideFork(params as Parameters<typeof runSessionSideFork>[0]),
+  );
   const settleCleanup = observeCompanionCleanup();
   cleanups.push(async () => {
     await settleCleanup();
+    sideFork.mockReset();
     runLoop.mockReset();
     await resetPreparedModelRuntimeSnapshotsForTest();
   });
   runLoop.mockReset().mockImplementation(async () => ({
-    meta: {
-      durationMs: 1,
-      finalAssistantVisibleText: await (
-        runModel ?? (async () => "Synthetic answer from the selected session.")
-      )(),
-    },
+    payloads: [
+      { text: await (runModel ?? (async () => "Synthetic answer from the selected session."))() },
+    ],
+    meta: { durationMs: 1 },
   }));
   const service = createSessionCompanion({
     scheduler: createTestGatewayScheduler(),
     getConfig: getRuntimeConfig,
-    contextReader: defaultSessionCompanionContextReader,
-    sessionObserver: { getCompanionSnapshotAsync: async () => ({ agentId: "main", notes: [] }) },
   });
   companions.add(service);
   return service;
 }
 
-const ask = (
+/** Seeds a main-chat message (a fork needs saved context), then asks through the RPC. */
+async function ask(
   service: SessionCompanionService,
   sessionKey: string,
   question: string,
   agentId = "main",
-) => service.ask({ agentId, sessionKey, question, connId: `conn-${agentId}`, ownerId: "shared" });
+) {
+  const { getRuntimeConfig } = await getGatewayConfigModule();
+  const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, { agentId });
+  const sessionId = loadSessionEntry({ agentId, sessionKey, storePath })?.sessionId;
+  if (!sessionId) {
+    throw new Error(`Side chat fixture has no session for ${sessionKey}`);
+  }
+  await seedLinearSessionTranscript({
+    agentId,
+    sessionKey,
+    sessionId,
+    storePath,
+    contents: ["Main chat message."],
+  });
+  const response = await directSessionReq<{ answer: string; ts: number }>(
+    "sessions.companion.ask",
+    { sessionKey, agentId, question },
+    {
+      context: { sessionCompanion: service },
+      client: { connId: `conn-${agentId}`, connect: { scopes: ["operator.admin"] } } as never,
+    },
+  );
+  if (!response.ok) {
+    throw Object.assign(new Error(response.error?.message), {
+      reason: (response.error?.details as { reason?: string } | undefined)?.reason,
+    });
+  }
+  return response.payload;
+}
 
 async function readState(service: SessionCompanionService, sessionKey: string, agentId = "main") {
   const response = await directSessionReq<SessionsCompanionStateResult>(
@@ -658,7 +691,7 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
 }) => {
   const { sessionKey } = await createStoredSession("active-generation");
   const pending = createDeferred<string>();
-  const started = createDeferred();
+  const started = createTestCheckpoint();
   const service = await createCompanion(() => {
     started.resolve();
     return pending.promise;
@@ -669,10 +702,7 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
     pending.resolve("Late answer from the deleted session.");
     await active.catch(() => undefined);
   });
-  await withinTest(
-    awaitGateBeforeSettlement(started.promise, active, "Side chat settled before model start"),
-    signal,
-  );
+  await started.waitBefore(active, "Side chat settled before model start", signal);
   await deleteSession(sessionKey);
   expect(runLoop.mock.calls[0]?.[1].runParams.abortSignal?.aborted).toBe(true);
   pending.resolve("Late answer from the deleted session.");

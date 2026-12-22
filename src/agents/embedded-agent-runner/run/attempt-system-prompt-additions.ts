@@ -6,6 +6,12 @@ import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { hasPairedCardRenderer } from "../../../infra/device-pairing.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
+import {
+  type ToolGrant,
+  toolGrantNames,
+  isExactToolGrant,
+  createExactToolMatcher,
+} from "../../../shared/tool-grant.js";
 import { isIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.js";
 import {
   readAdmittedRunOperatorAuthority,
@@ -36,7 +42,7 @@ export async function prepareAttemptSystemPromptAdditions(params: {
   sessionId: string;
   sessionKey?: string;
   storePath?: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   entry?: InternalSessionEntry;
   senderIsOwner?: boolean;
   admittedRunContext?: AdmittedRunContext;
@@ -66,13 +72,15 @@ export async function prepareAttemptSystemPromptAdditions(params: {
       });
   if (
     !mainSession &&
+    (!isExactToolGrant(params.toolsAllow) ||
+      createExactToolMatcher(params.toolsAllow)("progress_card")) &&
     (await prepareProgressCardToolForOpenClawTools({
       agentId: params.agentId,
       agentSessionKey: params.sessionKey,
       config: params.config,
       modelId: params.modelId,
       modelProvider: params.provider,
-      runtimeToolAllowlist: params.toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
     })) &&
     (await hasPairedCardRenderer())
   ) {

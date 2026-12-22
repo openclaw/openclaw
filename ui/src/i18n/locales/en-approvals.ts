@@ -33,6 +33,10 @@ const enApprovals = {
     decisionUnconfirmed:
       "Couldn’t confirm your decision. Refresh to check its status before trying again.",
     deny: "Deny",
+    addNote: "Add a note",
+    removeNote: "Remove note",
+    noteTo: "Note to {agent}",
+    noteToAgent: "Note to the agent",
     details: "Details",
     showAllArguments: "Show all",
     showAllArgumentsFailed: "Couldn’t load the full arguments. Try again, or open Details.",
@@ -117,7 +121,7 @@ const enApprovals = {
     description:
       "Always allow on an automation approval creates a standing grant for that exact command. Revoking it makes the next occurrence ask again.",
     historyTitle: "Approval history",
-    empty: "No standing grants yet. Choose Always allow on an automation approval to create one.",
+    empty: "No standing grants yet.",
     stateUntilRevoked: "Until revoked",
     stateExpiresIn: "Expires in {count}d",
     stateExpired: "Expired",
@@ -133,7 +137,6 @@ const enApprovals = {
     loadingMore: "Loading…",
     loadMore: "Load more",
     empty: "No resolved approvals in the last 30 days.",
-    retention: "Approval history is a rolling 30-day window.",
     offline: "Reconnect to load approval history.",
     invalidResponse: "Couldn’t load approval history. Try again.",
     unknown: "Unknown",

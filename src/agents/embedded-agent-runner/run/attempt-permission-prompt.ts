@@ -1,12 +1,18 @@
 import { raceWithAbortSignal } from "../../agent-tools.abort.js";
-import { agentSessionSetPromptPreparation } from "../../sessions/agent-session-prompting.js";
+import {
+  agentSessionQueuePromptContext,
+  agentSessionSetPromptPreparation,
+} from "../../sessions/agent-session-prompting.js";
 import type { AgentSession } from "../../sessions/index.js";
 import type { SystemPromptRefresh } from "./attempt-system-prompt.js";
 import type { InitialUserTurnReplayPreparation } from "./pre-persisted-user-turn.js";
+import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type SystemPromptUpdate = {
   systemPrompt: string;
+  update?: RuntimeContextCustomMessage;
+  updateFor?: (history: readonly unknown[]) => RuntimeContextCustomMessage | undefined;
   commit?: () => void;
 };
 
@@ -88,6 +94,11 @@ export function installAttemptPermissionPrompt(input: {
             if (prepared) {
               prepared.commit?.();
               setActiveSessionSystemPrompt(prepared.systemPrompt);
+              const update =
+                prepared.updateFor?.(activeSession.agent.state.messages) ?? prepared.update;
+              if (update) {
+                activeSession[agentSessionQueuePromptContext](update);
+              }
             }
           };
           if (admitReplay) {

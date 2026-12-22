@@ -8,7 +8,11 @@ import { formatErrorMessage } from "../infra/errors.js";
 import type { ExecPolicyScopeSnapshot } from "../infra/exec-approvals-effective.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { defaultRuntime } from "../runtime.js";
-import { rethrowExpectedCliError } from "./failure-output.js";
+import {
+  rethrowExpectedCliError,
+  ReportedCliCommandError,
+  shouldShowDebugDetails,
+} from "./failure-output.js";
 
 export const EXEC_APPROVALS_STDIN_MAX_BYTES = 1024 * 1024;
 
@@ -31,7 +35,11 @@ function failApprovalsCommand(err: unknown, opts: { json?: boolean }): void {
   rethrowExpectedCliError(err);
   const message = formatCliError(err);
   if (opts.json) {
-    throw new Error(message);
+    if (shouldShowDebugDetails()) {
+      throw new Error(message);
+    }
+    defaultRuntime.error(message);
+    throw new ReportedCliCommandError(new Error(message));
   }
   defaultRuntime.error(message);
   defaultRuntime.exit(1);
