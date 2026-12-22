@@ -14,7 +14,6 @@ export function buildProgram(
   program.enablePositionalOptions();
   program.exitOverride((err) => {
     process.exitCode = err.exitCode;
-    // Bundlers can rename Commander's error class, and its name comes from the class.
     err.name = "CommanderError";
     throw err;
   });
