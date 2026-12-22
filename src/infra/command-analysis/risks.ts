@@ -94,12 +94,11 @@ export function detectInlineEvalArgv(
   if (!Array.isArray(argv)) {
     return null;
   }
-  let current = argv;
+  let words = argv;
   let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
   let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
   let shellDepth = 0;
-  while (current.length > 0) {
-    const words = stripLeadingEnvAssignments(current);
+  while (words.length > 0) {
     const hit = detectInterpreterInlineEvalArgv(words);
     if (hit) {
       return hit;
@@ -123,7 +122,7 @@ export function detectInlineEvalArgv(
       if (remainingWords < 0) {
         return uncertain("<command>");
       }
-      current = carried;
+      words = carried;
       continue;
     }
     const inline = resolveInlineCommandMatch(words, POSIX_INLINE_COMMAND_FLAGS, {
@@ -148,7 +147,13 @@ export function detectInlineEvalArgv(
         return uncertain("-c");
       }
       remainingWords -= payload.length;
-      current = payload;
+      words = stripLeadingEnvAssignments(payload);
+      if (words !== payload) {
+        const literal = detectInterpreterInlineEvalArgv(payload);
+        if (literal) {
+          return literal;
+        }
+      }
       shellDepth++;
       continue;
     }
@@ -157,7 +162,7 @@ export function detectInlineEvalArgv(
       return uncertain("-c");
     }
     const start = inline.valueTokenIndex + 1;
-    current = execOptions ? ["exec"] : [];
+    const current: string[] = execOptions ? ["exec"] : [];
     shellDepth++;
     for (const slot of slots) {
       const all = slot.position === "*" || slot.position === "@";
@@ -190,6 +195,7 @@ export function detectInlineEvalArgv(
         current.push(current.splice(offset).join(" "));
       }
     }
+    words = current;
   }
   return null;
 }

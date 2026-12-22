@@ -13,6 +13,7 @@ export type CommandShape =
   | "and"
   | "or"
   | "sequence"
+  | "standalone-assignment"
   | "if"
   | "for"
   | "while"

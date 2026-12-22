@@ -12,7 +12,7 @@ import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
 import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
-import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
+import { isInterpreterLikeSafeBin, isNodeInterpreter } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   POSIX_SHELL_WRAPPERS,
@@ -71,7 +71,6 @@ const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
-  /^(?:node|nodejs)$/,
   /^perl$/,
   /^php$/,
   PYTHON_EXECUTABLE,
@@ -374,10 +373,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   if (POSIX_SHELL_WRAPPERS.has(executable)) {
     return false;
   }
-  if (
-    (executable === "node" || executable === "nodejs") &&
-    hasNodeFileLoadingOption(unwrapped.argv)
-  ) {
+  if (isNodeInterpreter(executable) && hasNodeFileLoadingOption(unwrapped.argv)) {
     return false;
   }
   if (
@@ -494,7 +490,10 @@ async function resolveMutableFileOperand(
       ? "unsupported-forwarding"
       : { argvIndex: argvIndex + script.argvIndex, filePath: script.filePath };
   }
-  if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
+  if (
+    isNodeInterpreter(executable) ||
+    MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))
+  ) {
     const operand = unwrapped.argv[1];
     if (operand !== undefined && !operand.startsWith("-")) {
       return { argvIndex: unwrapped.baseIndex + 1 };
@@ -532,7 +531,7 @@ async function resolveMutableFileOperand(
     argv: unwrapped.argv,
     cwd,
     optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
-    node: executable === "node" || executable === "nodejs",
+    node: isNodeInterpreter(executable),
   });
   return genericIndex === null ? null : { argvIndex: unwrapped.baseIndex + genericIndex };
 }
@@ -900,7 +899,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
   }
-  if (executable === "node" || executable === "nodejs") {
+  if (isNodeInterpreter(executable)) {
     const filePath = path.resolve(params.cwd ?? ".", rawOperand);
     return { ok: true, argvIndex, filePath };
   }

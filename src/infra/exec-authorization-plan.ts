@@ -681,7 +681,6 @@ async function planFromExplanation(params: {
   const canFallBackToExactWrapper =
     blockingRisk &&
     !params.explanation.shapes.includes("top-level-special-assignment") &&
-    (topLevelCommands.length === 1 || blockingRisk === "dynamic-argument") &&
     topLevelCommands.some(
       (step) =>
         shellWrapperRiskForStep(step, params.explanation.risks) &&

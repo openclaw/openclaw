@@ -2556,6 +2556,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     .skipIf(process.platform === "win32")
     .each([
       { command: ["/bin/sh", "-c", '"$0" "$@"', "python3", "-c", "pass"] },
+      { command: ["env=dev/python3", "-c", "pass"] },
+      { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "'env=dev/python3' -c pass"] },
+      { command: ["/bin/sh", "-c", "--", "python3 -c pass"] },
+      { command: ["/bin/dash", "-c", "-e", "python3 -c pass"] },
       { command: ["/tmp/BASH", "-c", "python3 -c pass"] },
       { command: ["/usr/bin/env", "-i", "/tmp/BASH", "-c", "python3 -c pass"] },
       { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "python3 -c pass"] },
@@ -2573,6 +2577,25 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: false } } });
       const ordinary = await runLocal({ command });
       expect(ordinary.runCommand).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps wrapper effects outside the utility grant",
+    async () => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-wrapper-"));
+      const pattern = executable(cwd, "utility");
+      const env = executable(cwd, "env ");
+      const time = executable(cwd, "time");
+      approvalsStore.saveExecApprovals(
+        allowlistPolicy({ agents: { main: { allowlist: [{ pattern }] } } }),
+      );
+      const run = (wrapper: string) =>
+        runLocal({ cwd, command: ["/bin/sh", "-c", `${wrapper} '${pattern}'`] });
+      for (const wrapper of [`'${env}'`, `'${time}' -f '' -o ./report`]) {
+        expect((await run(wrapper)).runCommand).not.toHaveBeenCalled();
+      }
+      expectOk((await run(`'${time}' -f ''`)).sendInvokeResult);
     },
   );
 

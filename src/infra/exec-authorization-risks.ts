@@ -31,6 +31,7 @@ const UNANALYZABLE_RISKS = new Set<CommandRisk["kind"]>([
 
 const UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES = new Set<CommandExplanation["shapes"][number]>([
   "background",
+  "standalone-assignment",
   "if",
   "for",
   "while",
@@ -154,9 +155,13 @@ export function wrapperCoversBlockingSyntax(
       if (!UNANALYZABLE_RISKS.has(risk.kind) && !isShellExpansionDynamicArgument(risk)) {
         return true;
       }
-      return risk.inWrapperPayload
-        ? riskInsideStep(risk, step)
-        : promptOnlyPrelude && riskBeforeStepExecutable(risk, step);
+      if (!risk.inWrapperPayload) {
+        return promptOnlyPrelude && riskBeforeStepExecutable(risk, step);
+      }
+      return (
+        riskInsideStep(risk, step) &&
+        (risk.kind !== "dynamic-executable" || explanation.topLevelCommands.length === 1)
+      );
     })
   );
 }
@@ -168,8 +173,11 @@ export function hasBlockingRisk(
   if (risk) {
     return risk.kind;
   }
-  const unsupportedShape = explanation.shapes.find((shape) =>
-    UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES.has(shape),
+  const unsupportedShape = explanation.shapes.find(
+    (shape) =>
+      UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES.has(shape) &&
+      (shape !== "standalone-assignment" ||
+        explanation.risks.some((entry) => entry.kind === "shell-wrapper")),
   );
   if (unsupportedShape) {
     return unsupportedShape;

@@ -1166,7 +1166,8 @@ function visitNode(
   calls: FunctionAction[],
 ): CommandContext {
   const inWrapperPayload = state.wrapperPayloadDepth > 0;
-  recordShape(node, inWrapperPayload ? output.nestedShapes : output.shapes);
+  const shapes = inWrapperPayload ? output.nestedShapes : output.shapes;
+  recordShape(node, shapes);
 
   const span = spanFromNode(node, state.spanBase);
   let childContext = context;

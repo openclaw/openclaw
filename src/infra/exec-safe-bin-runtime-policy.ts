@@ -37,8 +37,6 @@ const INTERPRETER_LIKE_SAFE_BINS = new Set([
   "lua",
   "mawk",
   "nawk",
-  "node",
-  "nodejs",
   "perl",
   "php",
   "powershell",
@@ -57,14 +55,18 @@ const INTERPRETER_LIKE_SAFE_BINS = new Set([
   "zsh",
 ]);
 
-const VERSIONED_INTERPRETER_PATTERN = /^(?:python|ruby|perl|php|node)\d+(?:\.\d+)?$/;
+const VERSIONED_INTERPRETER_PATTERN = /^(?:python|ruby|perl|php)\d+(?:\.\d+)?$/;
+
+export function isNodeInterpreter(executable: string): boolean {
+  return /^node(?:js|\d+(?:\.\d+)?)?$/u.test(executable);
+}
 
 export function isInterpreterLikeSafeBin(raw: string): boolean {
   const normalized = normalizeSafeBinName(raw);
   if (!normalized) {
     return false;
   }
-  if (INTERPRETER_LIKE_SAFE_BINS.has(normalized)) {
+  if (isNodeInterpreter(normalized) || INTERPRETER_LIKE_SAFE_BINS.has(normalized)) {
     return true;
   }
   return VERSIONED_INTERPRETER_PATTERN.test(normalized);

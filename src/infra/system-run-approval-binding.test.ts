@@ -1093,11 +1093,14 @@ describe("mutable file operand binding", () => {
     });
   });
 
-  it.skipIf(process.platform === "win32").each(["python3 ./job.py", 'sh -c "python3 ./job.py"'])(
+  it
+    .skipIf(process.platform === "win32")
+    .each(["python3 ./job.py", 'sh -c "python3 ./job.py"', 'bash -lc "python3 ./job.py"'])(
     "refuses to hide an interpreter file behind a shell alias for %s",
     async (payload) => {
       await withTempDir("shell-alias-", async (cwd) => {
-        const alias = path.join(cwd, "BASH");
+        await fsp.mkdir(path.join(cwd, "bin"));
+        const alias = path.join(cwd, "bin", "BASH");
         await fsp.symlink("/bin/bash", alias);
         await fsp.writeFile(path.join(cwd, "job.py"), "first");
         await expect(
@@ -1253,6 +1256,8 @@ describe("mutable file operand binding", () => {
     .each([
       "node ./link/../job",
       "node --no-warnings ./link/../job",
+      "node24 ./link/../job",
+      "node24 --no-warnings ./link/../job",
       "sh ./link/../job",
       "sh -c '\"$0\"' ./link/../job",
       "sh -c '\"$0\"' job",
@@ -1263,10 +1268,10 @@ describe("mutable file operand binding", () => {
       fs.symlinkSync("dir/child", path.join(cwd, "link"));
       const local = path.join(cwd, "job");
       const physical = path.join(cwd, "dir", "job");
-      const [script, neighbor] = text.startsWith("node ") ? [local, physical] : [physical, local];
+      const [script, neighbor] = text.startsWith("node") ? [local, physical] : [physical, local];
       fs.writeFileSync(script, "true\n", { mode: 0o755 });
       fs.writeFileSync(neighbor, "true\n");
-      const binding = text.startsWith("node ")
+      const binding = text.startsWith("node")
         ? await bind({ kind: "argv", argv: text.split(" ") }, cwd)
         : await bind({ kind: "shell", text }, cwd, { PATH: path.dirname(script) + ":/bin" });
       expect(scriptPaths(binding)).toEqual([script]);

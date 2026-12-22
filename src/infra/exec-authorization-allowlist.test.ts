@@ -538,8 +538,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
-  it.each([" > sink", " &"])("keeps %s outside the exact wrapper grant", async (suffix) => {
-    const cwd = makeExecApprovalsTempDir();
+  it("requires separate authority outside an exact wrapper grant", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const next = makeExecutable(cwd, "next");
     const command = "sh -c 'true {1..2}'";
     const options = {
       cwd,
@@ -547,7 +548,25 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       allowlist: [{ pattern: makeExecutable(cwd, "sh"), argPattern: "^-c true [{]1[.][.]2[}]$" }],
     };
     expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
-    expect((await evaluate(command + suffix, options)).allowlistSatisfied).toBe(false);
+    for (const suffix of [
+      " > sink",
+      " &",
+      "; MODE=one",
+      "\nMODE=one",
+      "; MODE=one > sink",
+      "; next",
+    ]) {
+      expect((await evaluate(command + suffix, options)).allowlistSatisfied, suffix).toBe(false);
+    }
+    const allowlist = [...options.allowlist, { pattern: next }];
+    const forwarded = `sh -c '"$0"' ./next`;
+    expect((await evaluate(forwarded, { ...options, allowlist })).allowlistSatisfied).toBe(true);
+    expect(
+      (await evaluate("true && " + forwarded, { ...options, allowlist })).allowlistSatisfied,
+    ).toBe(false);
+    expect((await evaluate(command + "; next", { ...options, allowlist })).allowlistSatisfied).toBe(
+      true,
+    );
   });
 
   it.each(["true ==\nother", "./job == apple", "true > result", "python3 -c 'pass' ==\ntrue"])(
