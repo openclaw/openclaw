@@ -39,6 +39,7 @@ import {
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
+import { registerMemorySwitch } from "./memory-switch.js";
 import { correctionRequest } from "./mutation-contract.js";
 import { recordPageTarget } from "./page-location.js";
 import { locatePluginFiles } from "./plugin-files.js";
@@ -144,6 +145,7 @@ export function createKnowledgeService(
       registerRecallGateHook(api, stores, policy.recallGate);
     }
   }
+  const memorySwitch = registerMemorySwitch(api, stores);
   const maintenance = new Maintenance(stores, {
     info: (m) => api.logger?.info?.(m),
     warn: (m) => api.logger?.warn?.(m),
@@ -155,6 +157,7 @@ export function createKnowledgeService(
       stores.start();
       if (ctx?.scheduler) {
         const scheduler = ctx.scheduler;
+        await memorySwitch?.start(ctx);
         if (getResourceProfile() === "lean") {
           stores.onFirstUse = () => {
             void maintenance
@@ -167,7 +170,7 @@ export function createKnowledgeService(
       }
     },
     stop() {
-      return stores.stop(maintenance.stop());
+      return stores.stop(Promise.all([maintenance.stop(), memorySwitch?.stop()]));
     },
   });
   api.lifecycle?.onDispose?.(() => stores.dispose(maintenance.stop()));
