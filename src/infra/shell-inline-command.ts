@@ -461,42 +461,41 @@ export function resolvePowerShellFileInvocation(argv: string[]) {
   ) {
     return null;
   }
-  const changesDirectory = argv
-    .slice(1, argvIndex)
-    .some((token) =>
-      POWERSHELL_DIRECTORY_OPTIONS.has(normalizeLowercaseStringOrEmpty(token.split(/[=:]/u, 1)[0])),
-    );
-  return { argvIndex, changesDirectory };
+  const end = valueTokenIndex === null ? argvIndex : argvIndex - 1;
+  return { argvIndex, ...powerShellStartup(argv, end) };
+}
+
+function powerShellStartup(argv: string[], end: number) {
+  let profilesDisabled = false;
+  let changesDirectory = false;
+  for (let index = 1; index < end;) {
+    const rawToken = argv[index] ?? "";
+    const token = normalizeLowercaseStringOrEmpty(rawToken.split(/[=:]/u, 1)[0]);
+    if (
+      rawToken === "--" ||
+      rawToken === "-" ||
+      !isPowerShellOptionToken(rawToken) ||
+      POWERSHELL_UNREVIEWED_STARTUP_FLAGS.has(token)
+    ) {
+      return { changesDirectory, hasStartup: true };
+    }
+    if (POWERSHELL_NO_PROFILE_FLAGS.has(token) && rawToken.length === token.length) {
+      profilesDisabled = true;
+    }
+    changesDirectory ||= POWERSHELL_DIRECTORY_OPTIONS.has(token);
+    index +=
+      rawToken.length === token.length && POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES.has(token)
+        ? 2
+        : 1;
+  }
+  return { changesDirectory, hasStartup: !profilesDisabled };
 }
 
 export function hasPowerShellProfileStartupBeforeInlineCommand(
   argv: string[],
   valueTokenIndex: number | null = resolvePowerShellInlineCommandMatch(argv).valueTokenIndex,
 ): boolean {
-  let profilesDisabled = false;
-  const commandFlagIndex = valueTokenIndex === null ? argv.length : valueTokenIndex - 1;
-  for (let index = 1; index < commandFlagIndex;) {
-    const rawToken = argv[index] ?? "";
-    if (rawToken === "--") {
-      return true;
-    }
-    if (rawToken === "-") {
-      return true;
-    }
-    if (!isPowerShellOptionToken(rawToken)) {
-      return true;
-    }
-    const token = normalizeLowercaseStringOrEmpty(rawToken);
-    if (POWERSHELL_UNREVIEWED_STARTUP_FLAGS.has(token)) {
-      return true;
-    }
-    if (POWERSHELL_NO_PROFILE_FLAGS.has(token)) {
-      profilesDisabled = true;
-    }
-    index += POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES.has(token) ? 2 : 1;
-  }
-
-  return valueTokenIndex === null || !profilesDisabled;
+  return valueTokenIndex === null || powerShellStartup(argv, valueTokenIndex - 1).hasStartup;
 }
 
 export function isPowerShellInlineRestCommandFlag(token: string): boolean {

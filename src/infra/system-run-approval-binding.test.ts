@@ -1328,6 +1328,10 @@ describe("mutable file operand binding", () => {
         [],
         ["--no-warnings"],
         ["--trace-warnings"],
+        ["--trace-uncaught"],
+        ["--max-old-space-size=4096"],
+        ["--trace-sync-io", "--conditions", "0"],
+        ["--unhandled-rejections", "strict"],
         ["--title", "0"],
         ["--"],
       ]) {
@@ -1844,6 +1848,9 @@ describe("mutable file operand binding", () => {
           "git status",
           "/bin/ls ~/Downloads",
           "/bin/ls ~/Downloads/*.txt",
+          "python3 -I --version",
+          "python3 -m pip --version",
+          "node --no-warnings --version",
         ]) {
           const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
           expect(scriptPaths(unbound), payload).toEqual([]);

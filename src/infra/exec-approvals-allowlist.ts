@@ -416,7 +416,7 @@ function resolvePowerShellFileScriptArgv(params: {
   const file = powerShellFileInvocation(argv);
   if (
     !file ||
-    (file.changesDirectory && !isWindowsPlatform(params.platform)) ||
+    ((file.changesDirectory || file.hasStartup) && !isWindowsPlatform(params.platform)) ||
     !isLiteralShellWrapperExecutable(argv[0] ?? "", params.platform ?? process.platform)
   ) {
     return null;

@@ -43,7 +43,7 @@ import {
   BUN_OPTIONS_WITH_VALUE,
   BUN_SUBCOMMANDS,
   DENO_RUN_OPTIONS_WITH_VALUE,
-  NODE_OPTIONS_WITH_FILE_VALUE,
+  resolveNodeEntry,
 } from "./system-run-mutable-file-options.js";
 import {
   isLikelyScriptLikePath,
@@ -346,53 +346,6 @@ function hasRubyUnsafeApprovalFlag(argv: string[]): boolean {
   return false;
 }
 
-const NODE_SCRIPT_FLAGS = new Set([
-  "--check",
-  "-c",
-  "--enable-source-maps",
-  "--no-warnings",
-  "--trace-warnings",
-  "--no-deprecation",
-  "--trace-deprecation",
-  "--throw-deprecation",
-  "--preserve-symlinks",
-  "--preserve-symlinks-main",
-  "--use-strict",
-]);
-const NODE_VALUE_OPTIONS = new Set(["--title", "--conditions", "-C", "--input-type"]);
-
-function resolveNodeEntry(argv: string[]): number | "command-text" | null {
-  let inline = false;
-  for (let i = 1; i < argv.length; i++) {
-    const token = argv[i] ?? "";
-    if (token === "--" || !token.startsWith("-")) {
-      if (inline) {
-        return "command-text";
-      }
-      return token === "--" ? i + 1 : i;
-    }
-    if (NODE_SCRIPT_FLAGS.has(token)) {
-      continue;
-    }
-    const option = parseInlineOptionToken(token);
-    if (NODE_OPTIONS_WITH_FILE_VALUE.has(option.name) || token.startsWith("-r")) {
-      return null;
-    }
-    if (["-e", "--eval", "-p", "--print"].includes(option.name)) {
-      inline = true;
-    } else if (!NODE_VALUE_OPTIONS.has(option.name)) {
-      return null;
-    }
-    if (!option.hasInlineValue) {
-      const value = argv[++i];
-      if (value === undefined || value.startsWith("-")) {
-        return null;
-      }
-    }
-  }
-  return inline ? "command-text" : null;
-}
-
 function isCommandTextBoundInterpreterInvocation(argv: string[], executable: string): boolean {
   if (POSIX_SHELL_WRAPPERS.has(executable)) {
     return false;
@@ -411,6 +364,36 @@ function isCommandTextBoundInterpreterInvocation(argv: string[], executable: str
     return false;
   }
   return Boolean(detectInlineEvalArgv(argv));
+}
+
+export function isPythonNonFileCommand(argv: string[]): boolean {
+  if (!/^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u.test(normalizeExecutableToken(argv[0] ?? ""))) {
+    return false;
+  }
+  for (let index = 1; index < argv.length; index++) {
+    const arg = argv[index] ?? "";
+    if (["--version", "--help", "--help-env", "--help-xoptions", "--help-all"].includes(arg)) {
+      return true;
+    }
+    if (arg === "--check-hash-based-pycs") {
+      index++;
+      continue;
+    }
+    if (!arg.startsWith("-") || arg === "-") {
+      return false;
+    }
+    const mode = arg.slice(1).replace(/^[bBdEiIOPqRsSuvx]+/u, "");
+    if (mode.startsWith("X") || mode.startsWith("W")) {
+      if (mode.length === 1) {
+        index++;
+      }
+    } else if (mode.startsWith("m") || mode.startsWith("c")) {
+      return mode.length > 1 || Boolean(argv[index + 1]);
+    } else if (mode) {
+      return /^[hV?]/u.test(mode);
+    }
+  }
+  return false;
 }
 
 function isMutableScriptRunner(executable: string): boolean {
@@ -442,7 +425,7 @@ async function resolveMutableFileOperand(
   cwd: string | undefined,
   env?: NodeJS.ProcessEnv,
   unwrapped = unwrapArgvForMutableOperand(argv),
-): Promise<ShellFileOperand | "unsupported-forwarding" | "command-text"> {
+): Promise<ShellFileOperand | "unsupported-forwarding" | "command-text" | "startup"> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
@@ -511,9 +494,11 @@ async function resolveMutableFileOperand(
   }
   const powerShell = process.platform !== "win32" && POWERSHELL_WRAPPERS.has(executable);
   if (isNodeInterpreter(executable) || powerShell) {
-    const entry = powerShell
-      ? (resolvePowerShellFileInvocation(unwrapped.argv)?.argvIndex ?? null)
-      : resolveNodeEntry(unwrapped.argv);
+    const file = powerShell ? resolvePowerShellFileInvocation(unwrapped.argv) : null;
+    if (file?.hasStartup) {
+      return "startup";
+    }
+    const entry = powerShell ? (file?.argvIndex ?? null) : resolveNodeEntry(unwrapped.argv);
     if (typeof entry !== "number") {
       return entry;
     }
@@ -884,6 +869,12 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
   const operand = await resolveMutableFileOperand(params.argv, params.cwd, params.env, unwrapped);
+  if (operand === "startup") {
+    return {
+      ok: false,
+      message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup files",
+    };
+  }
   if (operand === "unsupported-forwarding") {
     return {
       ok: false,

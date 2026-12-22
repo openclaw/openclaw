@@ -628,6 +628,18 @@ describe("node host invoke", () => {
       const script = path.join(cwd, "job.ps1");
       fs.writeFileSync(pwsh, "", { mode: 0o755 });
       fs.writeFileSync(script, "");
+      const config = path.join(cwd, "extra.pssc");
+      fs.writeFileSync(config, "");
+      for (const options of [[], ["-NoProfile", "-ConfigurationFile", config]]) {
+        const { result } = await invokeCommand("system.run.prepare", {
+          command: [pwsh, ...options, "-File", script, "tail"],
+          cwd,
+        });
+        expect(result).toMatchObject({
+          ok: false,
+          error: { message: expect.stringContaining("shell startup files") },
+        });
+      }
       for (const options of [[], ["-wd", "/other"]]) {
         const { result } = await invokeCommand("system.run.prepare", {
           command: [pwsh, "-NoProfile", ...options, "-File", script, "tail"],

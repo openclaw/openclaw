@@ -139,10 +139,45 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).toHaveBeenCalledOnce();
   });
 
-  it("checks the login-shell Node script again after a one-time approval", async () => {
-    const command = "/bin/bash -lc 'node --trace-warnings ./main.mjs -r'";
+  it.each(["python3 -I --version", "python3 -m pip --version"])(
+    "keeps login approval for %s without a script operand",
+    async (payload) => {
+      const command = `/bin/bash -lc '${payload}'`;
+      const tool = makeTool("ask");
+      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+      expect((await tool.execute("deny", { command })).details.status).toBe("failed");
+      expect(vi.mocked(callGatewayTool).mock.calls.map(([method]) => method)).toContain(
+        "exec.approval.request",
+      );
+      expect(spawn).not.toHaveBeenCalled();
+      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+      expect((await tool.execute("allow", { command })).details.status).toBe("completed");
+      expect(spawn).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    "/bin/bash -lc 'node --trace-warnings ./main.mjs -r'",
+    "echo start && node --trace-uncaught ./main.mjs",
+    "echo start && node --max-old-space-size=4096 ./main.mjs -r",
+    "echo start && node --conditions dev ./main.mjs --version",
+  ])("rechecks the script after approval for %s", async (command) => {
+    const node = path.join(binDir, "node");
+    fs.writeFileSync(node, "", { mode: 0o755 });
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+      agents: {
+        main: {
+          allowlist: ["/bin/echo", node].map((file) => ({ pattern: fs.realpathSync(file) })),
+        },
+      },
+    });
     const script = path.join(root, "main.mjs");
     fs.writeFileSync(script, "");
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+    expect((await makeTool("ask").execute("denied", { command })).details.status).toBe("failed");
+    expect(spawn).not.toHaveBeenCalled();
     vi.mocked(callGatewayTool).mockImplementation(async (method) => {
       if (method === "exec.approval.request") {
         return { status: "accepted", id: "login-approval" };

@@ -1,3 +1,6 @@
+import { runtimeOptionKind } from "../daemon/runtime-binary.js";
+import { parseInlineOptionToken } from "./inline-option-token.js";
+
 export const BUN_SUBCOMMANDS = new Set([
   "add",
   "audit",
@@ -101,12 +104,74 @@ export const DENO_UNBINDABLE_APPROVAL_OPTIONS = new Set([
   "--preload",
 ]);
 
-export const NODE_OPTIONS_WITH_FILE_VALUE = new Set([
+const NODE_STARTUP_OPTIONS = new Set([
+  "--cwd",
   "--env-file",
   "--env-file-if-exists",
-  "-r",
-  "--experimental-loader",
-  "--import",
-  "--loader",
-  "--require",
+  "--icu-data-dir",
+  "--openssl-config",
+  "--tsconfig",
 ]);
+const NODE_VALUE_OPTIONS = new Set([
+  "--input-type",
+  "--unhandled-rejections",
+  "--stack-trace-limit",
+  "--max-http-header-size",
+  "--max-old-space-size-percentage",
+  "--v8-pool-size",
+  "--trace-require-module",
+  "--trace-event-categories",
+  "--trace-event-file-pattern",
+]);
+const NODE_SCRIPT_FLAGS = new Set([
+  "--check",
+  "-c",
+  "--enable-source-maps",
+  "--pending-deprecation",
+  "--no-deprecation",
+  "--throw-deprecation",
+  "--preserve-symlinks",
+  "--preserve-symlinks-main",
+  "--trace-warnings",
+  "--trace-sync-io",
+  "--trace-deprecation",
+  "--use-strict",
+]);
+
+export function resolveNodeEntry(argv: string[]): number | "command-text" | null {
+  let text = false;
+  for (let i = 1; i < argv.length; i++) {
+    const token = argv[i] ?? "";
+    if (token === "--" || !token.startsWith("-")) {
+      if (text) {
+        return "command-text";
+      }
+      return token === "--" ? i + 1 : i;
+    }
+    const parsed = parseInlineOptionToken(token);
+    const option = parsed.name.replaceAll("_", "-");
+    if (["--version", "-v", "--help", "-h"].includes(option)) {
+      text = true;
+      continue;
+    }
+    const kind = runtimeOptionKind(option, false);
+    if (kind === "module" || NODE_STARTUP_OPTIONS.has(option)) {
+      return null;
+    }
+    if (["-e", "--eval", "-p", "--print"].includes(option)) {
+      text = true;
+    } else if (kind !== "value" && !NODE_VALUE_OPTIONS.has(option)) {
+      if (kind === "flag" || NODE_SCRIPT_FLAGS.has(option)) {
+        continue;
+      }
+      return null;
+    }
+    if (!parsed.hasInlineValue) {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith("-")) {
+        return null;
+      }
+    }
+  }
+  return text ? "command-text" : null;
+}

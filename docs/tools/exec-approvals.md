@@ -314,7 +314,7 @@ Older rules missing empty arguments can match shorter commands. In the Control U
 and agent, compare entries with your request, remove only affected entries and save.
 Check arguments and directory before reapproving.
 
-On POSIX, PowerShell script grants exclude directory switches.
+POSIX PowerShell script grants require `-NoProfile` without startup or directory switches.
 
 Approve filenames containing `*` or `?` once. Generated absolute POSIX paths match them literally.
 Manual globs still work.

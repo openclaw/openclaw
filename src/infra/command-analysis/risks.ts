@@ -26,6 +26,7 @@ import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   unwrapShellCarrierForInspection,
 } from "../shell-wrapper-resolution.js";
+import { resolveNodeEntry } from "../system-run-mutable-file-options.js";
 import { detectInterpreterInlineEvalArgv, type InterpreterInlineEvalHit } from "./inline-eval.js";
 
 type CommandCarrierHit = {
@@ -235,7 +236,6 @@ export type ExecProgramVisibility = { opaque: boolean };
 
 const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u;
 const PYTHON_NON_PROGRAM_FLAGS = new Set(["-V", "--version", "-h", "--help"]);
-const NODE_NON_PROGRAM_FLAGS = new Set(["-v", "--version", "-h", "--help", "-c", "--check"]);
 
 function runsProgramOutsideArgv(argv: string[]): boolean {
   const executable = normalizeExecutableToken(argv[0] ?? "");
@@ -244,7 +244,13 @@ function runsProgramOutsideArgv(argv: string[]): boolean {
     if (args.some((arg) => PYTHON_NON_PROGRAM_FLAGS.has(arg) || arg.startsWith("-m"))) {
       return false;
     }
-  } else if (executable !== "node" || args.some((arg) => NODE_NON_PROGRAM_FLAGS.has(arg))) {
+  } else if (executable === "node") {
+    const entry = resolveNodeEntry(argv);
+    return (
+      entry !== "command-text" &&
+      !argv.slice(1, entry ?? argv.length).some((arg) => arg === "-c" || arg === "--check")
+    );
+  } else {
     return false;
   }
   return detectInterpreterInlineEvalArgv(argv) === null;

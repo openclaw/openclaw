@@ -439,7 +439,7 @@ it.skipIf(process.platform === "win32")(
     expect(await f.patterns(analysis)).toEqual(entries);
     expect(await f.allowed(analysis, entries)).toBe(true);
     await f.expectAllowed("pwsh -NoProfile -File '~/job.ps1' tail", entries, true);
-    for (const flag of ["-WorkingDirectory", "-wd"]) {
+    for (const flag of ["-WorkingDirectory", "-wd", "-ConfigurationFile", "-SettingsFile"]) {
       const switched = [pwsh, "-NoProfile", flag, "/other", ...file];
       const moved = await f.analyze(switched);
       expect(await f.patterns(moved)).toEqual([]);

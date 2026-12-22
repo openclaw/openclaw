@@ -31,6 +31,7 @@ import {
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
   resolveMutableShellStep,
+  isPythonNonFileCommand,
   UNSTABLE_SHELL_TARGET,
   resolveSystemRunMutableFileOperandTarget,
   unwrapArgvForMutableOperand,
@@ -476,6 +477,9 @@ async function prepareMutableFileBindingsForArgv(params: {
         }) ?? (await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env));
       if (!payloadArgv) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      }
+      if (isPythonNonFileCommand(payloadArgv)) {
+        continue;
       }
       if (payloadArgv.length && expansions.size) {
         const payloadExpansion = expansions.values().next().value ?? Infinity;
