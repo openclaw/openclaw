@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { Worker } from "node:worker_threads";
+import type { MessagePort, Worker } from "node:worker_threads";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -12,9 +12,19 @@ import { LocalMemoryFileWatcher } from "./local-file-watcher.js";
 
 const workers = vi.hoisted(() => [] as Worker[]);
 const resources = vi.hoisted(() => ({ profile: "standard" as "standard" | "lean" }));
+const leanHosts = vi.hoisted(() => [] as MessagePort[]);
 vi.mock("openclaw/plugin-sdk/resource-profile", () => ({
   getResourceProfile: () => resources.profile,
 }));
+vi.mock("../remote/memory-watch.worker.js", async (original) => {
+  const actual = await original<typeof import("../remote/memory-watch.worker.js")>();
+  return {
+    serveLocalMemoryWatches: (port: MessagePort) => {
+      leanHosts.push(port);
+      return actual.serveLocalMemoryWatches(port);
+    },
+  };
+});
 vi.mock("openclaw/plugin-sdk/process-runtime", async (original) => {
   const actual = await original<typeof import("openclaw/plugin-sdk/process-runtime")>();
   return {
@@ -221,6 +231,103 @@ it("serves lean memory watches without a worker and delivers edits", async ({ si
     resources.profile = "standard";
     await wait(owner.close());
     await Promise.all(workers.splice(0).map((worker) => worker.terminate()));
+    vi.unstubAllEnvs();
+    await state.cleanup();
+  }
+});
+
+it("recovers a failed lean watch host and releases its watches", async ({ signal }) => {
+  const wait = <T>(work: Promise<T>) => withinTest(work, signal);
+  const state = await createOpenClawTestState({ label: "local-memory-lean-recovery" });
+  const mode = process.versions.bun ? "poll" : "events";
+  vi.stubEnv("CHOKIDAR_USEPOLLING", mode === "poll" ? "true" : "false");
+  vi.stubEnv("CHOKIDAR_INTERVAL", "40");
+  vi.stubEnv("FS_SAFE_NATIVE_MODE", "require");
+  resources.profile = "lean";
+  leanHosts.splice(0);
+  const watchResources = () =>
+    process
+      .getActiveResourcesInfo()
+      .filter((kind) => kind === "FSEventWrap" || kind === "StatWatcher" || kind === "MessagePort")
+      .toSorted();
+  const before = watchResources();
+  const memory = path.join(state.workspaceDir, "memory");
+  const note = path.join(memory, "note.md");
+  const trace: string[] = [];
+  const indexed = new Map(
+    ["first", "outage", "after"].map((contents) => [contents, createDeferred<void>()]),
+  );
+  const notified = createDeferred<void>();
+  const recovered = createDeferred<void>();
+  let health = "";
+  const owner = new LocalMemoryFileWatcher({
+    workspaceDir: state.workspaceDir,
+    agentId: "main",
+    runInBackgroundContext: AsyncLocalStorage.snapshot(),
+    settings: {
+      extraPaths: [],
+      multimodal: { enabled: false, modalities: [], maxFileBytes: 10485760 },
+      sync: { watchDebounceMs: 0 },
+    },
+    onState: (facts) => {
+      const next = facts.health.some((entry) => entry.state === "unavailable")
+        ? "unavailable"
+        : facts.health.length > 0 && facts.health.every((entry) => entry.state === "ready")
+          ? "ready"
+          : health;
+      if (next !== health) {
+        health = next;
+        trace.push(`health:${next}`);
+        if (next === "ready" && trace.includes("health:unavailable")) {
+          recovered.resolve();
+        }
+      }
+    },
+    onUnavailable: () => {
+      trace.push("notified:unavailable");
+      notified.resolve();
+    },
+    onChange: async () => {
+      const contents = await fs.readFile(note, "utf8");
+      if (indexed.has(contents) && !trace.includes(`change:${contents}`)) {
+        trace.push(`change:${contents}`);
+        indexed.get(contents)!.resolve();
+      }
+    },
+  });
+  try {
+    await fs.mkdir(memory);
+    await fs.writeFile(note, "initial");
+    await wait(owner.start());
+    expect(leanHosts.length).toBe(1);
+    await fs.writeFile(note, "first");
+    await wait(indexed.get("first")!.promise);
+
+    leanHosts[0]!.close();
+    await wait(notified.promise);
+    expect(owner.capacityDegraded).toBe(true);
+    expect(owner.health().every((entry) => entry.state === "unavailable")).toBe(true);
+    await fs.writeFile(note, "outage");
+    await wait(Promise.all([recovered.promise, indexed.get("outage")!.promise]));
+    expect(leanHosts.length).toBe(2);
+    expect(owner.capacityDegraded).toBe(false);
+    await fs.writeFile(note, "after");
+    await wait(indexed.get("after")!.promise);
+    await wait(owner.close());
+
+    expect(workers).toHaveLength(0);
+    expect(trace.filter((entry) => entry === "notified:unavailable")).toHaveLength(1);
+    const position = (entry: string) => trace.indexOf(entry);
+    expect(position("change:first")).toBeLessThan(position("health:unavailable"));
+    expect(position("health:unavailable")).toBeLessThan(position("notified:unavailable"));
+    expect(position("notified:unavailable")).toBeLessThan(trace.lastIndexOf("health:ready"));
+    expect(position("notified:unavailable")).toBeLessThan(position("change:outage"));
+    expect(position("change:outage")).toBeLessThan(position("change:after"));
+    await vi.waitFor(() => expect(watchResources()).toEqual(before));
+  } finally {
+    resources.profile = "standard";
+    await wait(owner.close());
+    leanHosts.splice(0);
     vi.unstubAllEnvs();
     await state.cleanup();
   }
