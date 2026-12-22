@@ -181,6 +181,12 @@ it.each([
     { model: null, thinking: null, timeoutSeconds: null },
   ],
   [hiddenPolicy, { description: "Metadata changed" }, { lightContext: false }],
+  [
+    { model: "openai/gpt-5.5" },
+    { payloadText: "New instructions" },
+    { message: "New instructions" },
+  ],
+  [{ model: "openai/gpt-5.5" }, { payloadModel: "openai/gpt-5.4" }, { model: "openai/gpt-5.4" }],
 ] as const)(
   "edits payload overrides without copying authority: %j",
   async (stored, form, expected) => {

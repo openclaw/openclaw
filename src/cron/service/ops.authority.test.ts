@@ -33,9 +33,14 @@ function requireDeclarativeAddResult(result: CronAddResult) {
 }
 
 describe("scheduled tool policy provenance", () => {
-  it.each(["update", "declarative"] as const)(
-    "retires an unsealed app grant when instructions change through %s",
-    async (mode) => {
+  it.each([
+    ["update", true],
+    ["update", false],
+    ["declarative", true],
+    ["declarative", false],
+  ] as const)(
+    "retires an unsealed app grant when instructions change through %s (tools echoed=%s)",
+    async (mode, echoTools) => {
       const { storePath } = await makeStorePath();
       const state = createOkIsolatedCronState({ storePath, now: Date.now() });
       const runtimeAuthority = {
@@ -50,7 +55,11 @@ describe("scheduled tool policy provenance", () => {
         payload: { ...jobInput.payload, toolsAllow: ["calendar_search"] },
       };
       const created = await add(state, input, { captureRuntimeAuthority: () => runtimeAuthority });
-      const payload = { ...input.payload, message: "Different instructions" };
+      const payload = {
+        kind: "agentTurn" as const,
+        message: "Different instructions",
+        ...(echoTools ? { toolsAllow: input.payload.toolsAllow } : {}),
+      };
       if (mode === "update") {
         await update(state, created.id, { payload });
       } else {

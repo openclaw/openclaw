@@ -38,8 +38,11 @@ export function buildCronPayload(
   }
   const original = source?.kind === "agentTurn" ? source : undefined;
   const cloned = isUpdate ? undefined : original;
+  const selectedModel = form.payloadModel.trim();
   const model =
-    form.payloadModel.trim() || (isUpdate && original?.model !== undefined ? null : undefined);
+    isUpdate && selectedModel === (original?.model ?? "")
+      ? undefined
+      : selectedModel || (isUpdate && original?.model !== undefined ? null : undefined);
   const thinking =
     form.payloadThinking.trim() ||
     (isUpdate && original?.thinking !== undefined ? null : undefined);

@@ -165,13 +165,16 @@ it("keeps a saved model and reasoning level the catalog does not list", async ()
   await waitForCronPage(() =>
     expect(text(page, '[data-chat-model-select="true"]')).toBe("legacy/old-model"),
   );
-  fillInput(page, "#cron-name", "Legacy model, renamed");
+  fillInput(page, "#cron-payload-text", "New instructions for the saved model");
   await page.settle();
   page.querySelector<HTMLButtonElement>(testId("cron-submit"))!.click();
   await waitForCronPage(() => {
     expect(callsFor(request, "cron.update")[0]?.[1]).toMatchObject({
-      patch: { payload: { model: "legacy/old-model", thinking: "turbo" } },
+      patch: {
+        payload: { message: "New instructions for the saved model", thinking: "turbo" },
+      },
     });
+    expect(callsFor(request, "cron.update")[0]?.[1]).not.toHaveProperty("patch.payload.model");
   });
 });
 

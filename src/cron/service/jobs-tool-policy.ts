@@ -649,10 +649,11 @@ export function reconcileRuntimeAuthority(params: {
     return;
   }
   if (
-    params.explicitlyMutatesToolsAllow &&
-    (!params.previousJob ||
-      !isDeepStrictEqual(params.previousJob.payload.toolsAllow, params.job.payload.toolsAllow) ||
-      resolveCronExecutionChanges(params.previousJob, params.job).executionChanged)
+    (params.previousJob &&
+      resolveCronExecutionChanges(params.previousJob, params.job).executionChanged) ||
+    (params.explicitlyMutatesToolsAllow &&
+      (!params.previousJob ||
+        !isDeepStrictEqual(params.previousJob.payload.toolsAllow, params.job.payload.toolsAllow)))
   ) {
     if (params.job.runtimeAuthority) {
       params.job.runtimeAuthorityRecoveryRequired = true;
