@@ -12,7 +12,6 @@ import {
   deriveDeviceIdFromPublicKey,
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
-import { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
@@ -23,12 +22,22 @@ import { captureGatewayAuthPolicy } from "../../auth-policy.js";
 import { AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET } from "../../auth-rate-limit.js";
 import type { GatewayAuthResult } from "../../auth.js";
 import { getRemoteControlUiIngressContext } from "../../ingress-attribution.js";
+import {
+  checkDeviceTokenPeer,
+  openclawIdPeerKeyOf,
+} from "../../openclaw-id/device-token-binding.js";
+import { verifyGatewayDeviceToken } from "../../person-device-token.js";
+import { isPublicationTransportScope } from "../../publication-reader.js";
 import { withSerializedCredentialFallbackAttempt } from "../../rate-limit-attempt-serialization.js";
-import { formatForLog } from "../../ws-log.js";
+import {
+  GATEWAY_DELEGATION_DENIED,
+  hasGatewayDelegationClaim,
+} from "../../trusted-proxy-delegation.js";
+import { formatForLog, formatPeerTextForLog } from "../../ws-log.js";
 import { truncateCloseReason } from "../close-reason.js";
 import { resolveSharedGatewaySessionGeneration } from "../ws-shared-generation.js";
 import { resolveConnectAuthDecision, resolveConnectAuthState } from "./auth-context.js";
-import { formatGatewayAuthFailureMessage } from "./auth-messages.js";
+import { formatGatewayAuthFailureMessage, trustedProxyRejectionReasons } from "./auth-messages.js";
 import {
   admitGatewayConnect,
   applyConnectionScopeCap,
@@ -114,12 +123,43 @@ async function authenticateGatewayConnectCore(
   } = context;
   const resolvedAuth = getResolvedAuth();
   const hasRequestedScopes = Array.isArray(connectParams.scopes);
+  const publicationTransportScopes = connectParams.scopes?.some(isPublicationTransportScope)
+    ? [...connectParams.scopes]
+    : undefined;
   const admission = await admitGatewayConnect(context);
   if (!admission) {
     return undefined;
   }
   let { scopes } = admission;
   const { role, isControlUi, startupPending } = admission;
+  const controlUiBuildMismatch = resolveControlUiBuildMismatch({
+    clientId: connectParams.client.id,
+    clientBuildId: connectParams.client.buildId,
+    gatewayBuildId: resolveRuntimeServiceBuildId(),
+    configuredControlUiRoot: context.configSnapshot.gateway?.controlUi?.root,
+    requestHost,
+    requestOrigin,
+  });
+  if (controlUiBuildMismatch) {
+    const message = "protocol mismatch: OpenClaw updated; reload this page to continue";
+    markHandshakeFailure("control-ui-build-mismatch", {
+      clientBuildId: controlUiBuildMismatch.clientBuildId ?? "legacy",
+      gatewayBuildId: controlUiBuildMismatch.gatewayBuildId,
+    });
+    sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, message, {
+      retryable: false,
+      details: {
+        code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH,
+        gatewayBuildId: controlUiBuildMismatch.gatewayBuildId,
+        reloadRequired: true,
+      },
+    });
+    logWsControl.warn(
+      `control ui build rejected conn=${connId} clientBuild=${formatPeerTextForLog(controlUiBuildMismatch.clientBuildId ?? "legacy")} gatewayBuild=${formatForLog(controlUiBuildMismatch.gatewayBuildId)}; reload required`,
+    );
+    close(1008, truncateCloseReason(message));
+    return undefined;
+  }
   const startupBootstrapConnect = startupPending && isStartupNodeBootstrapConnect(connectParams);
 
   const device = connectParams.device;
@@ -207,7 +247,7 @@ async function authenticateGatewayConnectCore(
     });
     if (suppressedText !== undefined) {
       logWsControl.warn(
-        `unauthorized conn=${connId} peer=${formatForLog(peerLabel)} remote=${remoteAddr ?? "?"} client=${formatForLog(clientLabel)} ${connectParams.client.mode} v${formatForLog(connectParams.client.version)} role=${role} scopes=${scopes.length} auth=${authProvided} device=${device ? "yes" : "no"} platform=${formatForLog(connectParams.client.platform)} instance=${formatForLog(connectParams.client.instanceId ?? "n/a")} host=${formatForLog(requestHost ?? "n/a")} origin=${formatForLog(requestOrigin ?? "n/a")} ua=${formatForLog(requestUserAgent ?? "n/a")} reason=${failedAuth.reason ?? "unknown"} guidance=${formatForLog(authMessage)}${suppressedText}`,
+        `unauthorized conn=${connId} peer=${formatForLog(peerLabel)} remote=${remoteAddr ?? "?"} client=${formatPeerTextForLog(clientLabel)} ${connectParams.client.mode} v${formatPeerTextForLog(connectParams.client.version)} role=${role} scopes=${scopes.length} auth=${authProvided} device=${device ? "yes" : "no"} platform=${formatPeerTextForLog(connectParams.client.platform)} instance=${formatPeerTextForLog(connectParams.client.instanceId ?? "n/a")} host=${formatForLog(requestHost ?? "n/a")} origin=${formatForLog(requestOrigin ?? "n/a")} ua=${formatForLog(requestUserAgent ?? "n/a")} reason=${failedAuth.reason ?? "unknown"} guidance=${formatForLog(authMessage)}${suppressedText}`,
       );
     }
     sendHandshakeErrorResponse(ErrorCodes.INVALID_REQUEST, authMessage, {
@@ -228,6 +268,13 @@ async function authenticateGatewayConnectCore(
     });
     close(1008, truncateCloseReason(authMessage));
   };
+  if (
+    hasGatewayDelegationClaim(upgradeReq, resolvedAuth.trustedProxy?.userHeader) &&
+    (!authResult.delegation || role !== "operator")
+  ) {
+    rejectUnauthorized({ ok: false, reason: GATEWAY_DELEGATION_DENIED });
+    return undefined;
+  }
   const clearUnboundScopes = () => {
     if (scopes.length > 0) {
       scopes = [];
@@ -283,9 +330,6 @@ async function authenticateGatewayConnectCore(
       authOk,
       hasSharedAuth,
     });
-    // Device-less shared auth clears self-declared scopes by default.
-    // Only first-party local control paths preserve scopes: backend self-
-    // calls and CLI shared-secret calls that already proved loopback auth.
     if (
       !device &&
       !skipLocalBackendSelfPairing &&
@@ -300,12 +344,23 @@ async function authenticateGatewayConnectCore(
 
     if (decision.kind === "reject-control-ui-insecure-auth") {
       const errorMessage =
-        "control ui requires device identity (use HTTPS or localhost secure context)";
+        "web app requires device identity (use HTTPS or localhost secure context)";
+      const reasons =
+        !authOk && resolvedAuth.mode === "trusted-proxy"
+          ? trustedProxyRejectionReasons(
+              authResult.reason,
+              resolvedAuth.trustedProxy?.requiredHeaders,
+            )
+          : undefined;
       markHandshakeFailure("control-ui-insecure-auth", {
         insecureAuthConfigured: false,
+        ...(reasons ? { authReason: reasons.log } : {}),
       });
       sendHandshakeErrorResponse(ErrorCodes.INVALID_REQUEST, errorMessage, {
-        details: { code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED },
+        details: {
+          code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
+          ...(reasons ? { authReason: reasons.client } : {}),
+        },
       });
       close(1008, errorMessage);
       return false;
@@ -397,8 +452,6 @@ async function authenticateGatewayConnectCore(
     }
   }
 
-  // Admission already requires a live grant, operator role, and no shared or
-  // bootstrap credential. Only the signed, credential-free connect uses it as auth.
   const authDecision = remoteIngress
     ? {
         authResult: { ok: true, method: "remote-ingress" as const },
@@ -418,15 +471,35 @@ async function authenticateGatewayConnectCore(
         clientIp: browserRateLimitClientIp,
         verifyBootstrapToken: verifyDeviceBootstrapToken,
         async verifyDeviceToken(paramsLocal) {
-          return await verifyDeviceToken({
+          const verified = await verifyGatewayDeviceToken({
             ...paramsLocal,
             requiredSharedGatewaySessionGeneration: getRequiredSharedGatewaySessionGeneration?.(),
           });
+          if (!verified.ok) {
+            return verified;
+          }
+          const peer = await checkDeviceTokenPeer({
+            deviceId: paramsLocal.deviceId,
+            role: paramsLocal.role,
+            peerKey: openclawIdPeerKeyOf(context.handler.ingressAttribution),
+          });
+          return peer.ok ? verified : { ok: false, reason: peer.reason };
         },
       });
   ({ authResult, authOk, authMethod } = authDecision);
-  const deviceTokenSharedGatewaySessionGeneration =
+  let deviceTokenSharedGatewaySessionGeneration =
     authDecision.deviceTokenSharedGatewaySessionGeneration;
+  if (
+    authOk &&
+    authMethod === "device-token" &&
+    authResult.method === "tailscale" &&
+    !authResult.deviceTokenPerson &&
+    role === "operator" &&
+    (admission.isBrowserOperatorUi || admission.isWebchat)
+  ) {
+    authMethod = "tailscale";
+    deviceTokenSharedGatewaySessionGeneration = undefined;
+  }
   ({ pairingLocality, skipLocalBackendSelfPairing } = resolvePairingContext());
   if (!authOk) {
     if (startupPending && bootstrapTokenCandidate) {
@@ -436,8 +509,16 @@ async function authenticateGatewayConnectCore(
     rejectUnauthorized(authResult);
     return undefined;
   }
-  // The device signs its requested scopes; the live principal caps authority only
-  // after signature verification. Empty requests select the current grant ceiling.
+  if (authResult.openclawId?.kind === "node") {
+    if (role !== "node" || connectParams.client.mode !== "node") {
+      const message = 'OpenClaw ID node keys require role "node" and client mode "node"';
+      markHandshakeFailure("openclaw-id-node-role-required");
+      sendHandshakeErrorResponse(ErrorCodes.INVALID_REQUEST, message);
+      close(1008, message);
+      return undefined;
+    }
+    clearUnboundScopes();
+  }
   const remoteIngressPrincipal = remoteIngress?.resolvePrincipal();
   if (remoteIngressPrincipal) {
     scopes =
@@ -490,8 +571,6 @@ async function authenticateGatewayConnectCore(
   const sharedGatewaySessionGeneration = usesSharedGatewayAuth
     ? resolveSharedGatewaySessionGeneration(resolvedAuth, trustedProxies)
     : undefined;
-  // A host-issued Control UI handoff creates a durable browser token. Bind both
-  // the bootstrap session and that token to the current shared-auth generation.
   const controlUiBootstrapSharedGatewaySessionGeneration =
     authMethod === "bootstrap-token" &&
     isControlUi &&
@@ -523,36 +602,6 @@ async function authenticateGatewayConnectCore(
       return undefined;
     }
   }
-  const controlUiBuildMismatch = resolveControlUiBuildMismatch({
-    clientId: connectParams.client.id,
-    clientBuildId: connectParams.client.buildId,
-    gatewayBuildId: resolveRuntimeServiceBuildId(),
-    configuredControlUiRoot: context.configSnapshot.gateway?.controlUi?.root,
-    requestHost: context.handler.requestHost,
-    requestOrigin: context.handler.requestOrigin,
-  });
-  if (controlUiBuildMismatch) {
-    // Build identity predates this rejection. Frozen clients recognize the shipped
-    // protocol-mismatch signal and surface its literal reload guidance.
-    const message = "protocol mismatch: Control UI updated; reload this page to continue";
-    markHandshakeFailure("control-ui-build-mismatch", {
-      clientBuildId: controlUiBuildMismatch.clientBuildId ?? "legacy",
-      gatewayBuildId: controlUiBuildMismatch.gatewayBuildId,
-    });
-    sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, message, {
-      retryable: false,
-      details: {
-        code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH,
-        gatewayBuildId: controlUiBuildMismatch.gatewayBuildId,
-        reloadRequired: true,
-      },
-    });
-    logWsControl.warn(
-      `control ui build rejected conn=${connId} clientBuild=${formatForLog(controlUiBuildMismatch.clientBuildId ?? "legacy")} gatewayBuild=${formatForLog(controlUiBuildMismatch.gatewayBuildId)}; reload required`,
-    );
-    close(1008, truncateCloseReason(message));
-    return undefined;
-  }
   const trustedProxyAuthOk = isTrustedProxyControlUiOperatorAuth({
     isControlUi,
     role,
@@ -575,16 +624,20 @@ async function authenticateGatewayConnectCore(
   return {
     ...admission,
     remoteIngressPrincipal,
-    authPolicy: captureGatewayAuthPolicy(context.configSnapshot, {
-      role,
-      authMethod,
-      authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
-      verifiedIdentity: authResult.user,
-      browserOrigin: context.browserOrigin,
-    }),
+    authPolicy:
+      authResult.deviceTokenPerson?.authPolicy ??
+      captureGatewayAuthPolicy(context.configSnapshot, {
+        role,
+        authMethod,
+        authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
+        verifiedIdentity: authResult.user,
+        delegation: authResult.delegation,
+        browserOrigin: context.browserOrigin,
+      }),
     resolvedAuth,
     scopes,
     hasRequestedScopes,
+    publicationTransportScopes,
     device,
     devicePublicKey,
     deviceAuthPayloadVersion,
@@ -592,6 +645,8 @@ async function authenticateGatewayConnectCore(
     hasPasswordAuth,
     bootstrapTokenCandidate,
     deviceTokenSharedGatewaySessionGeneration,
+    authenticatedDeviceToken:
+      authMethod === "device-token" ? connectAuthState.deviceTokenCandidate : undefined,
     authResult,
     authMethod,
     pairingLocality,

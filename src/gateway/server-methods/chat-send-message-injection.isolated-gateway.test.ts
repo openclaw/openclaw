@@ -1,19 +1,12 @@
-/**
- * Loopback Gateway proof of terminal-receipt steering classification. Synthetic
- * active sources exercise the real chat.send handler and wire delivery; the
- * rejection cases restore the production dispatcher with a fixed reply source.
- */
-
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RawData, WebSocket } from "ws";
+import type { WebSocket } from "ws";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { installQueueRuntimeErrorSilencer } from "../../auto-reply/reply/queue.test-helpers.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-accessor.js";
@@ -39,7 +32,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
-import { getGatewayRecoveryRuntime } from "../server-recovery-runtime-context.js";
+import { getGatewayLifecycleRuntime } from "../server-lifecycle-runtime-context.js";
 import {
   dispatchInboundMessageMock,
   gatewayReplyMock,
@@ -51,6 +44,7 @@ import {
   writeSessionStore,
 } from "../test-helpers.js";
 import { installConnectedControlUiServerSuite } from "../test-with-server.js";
+import * as chatSendDiagnostics from "./chat-send-diagnostics.js";
 
 installGatewayTestHooks({ scope: "suite" });
 installQueueRuntimeErrorSilencer();
@@ -76,9 +70,7 @@ function clearLiveOperation() {
   if (liveOperation) {
     try {
       liveOperation.complete();
-    } catch {
-      // Best-effort cleanup of an operation left behind by a failed test.
-    }
+    } catch {}
     liveOperation = undefined;
   }
 }
@@ -96,7 +88,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   const sessionKey = liveOperation?.key;
-  // Capture producer custody before completing the synthetic active turn.
   const settled =
     sessionKey && testState.sessionStorePath
       ? captureSessionControllerSettlement({
@@ -108,15 +99,9 @@ afterEach(async () => {
   await settled;
 });
 
-async function seedActiveTurn(params: {
-  sessionKey?: string;
-  terminalRunId: string;
-  sourceTurnId?: string;
-  deliverySourceRunId?: string;
-}) {
-  const { sessionKey = SESSION_KEY } = params;
+async function seedActiveTurn(params: { sourceTurnId?: string }) {
+  const sessionKey = SESSION_KEY;
   const sessionId = "session-steer";
-  // One suite Gateway keeps one physical store; retained populated stores collide in discovery.
   sessionStoreDir ??= await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-iso-gw-"));
   testState.sessionStorePath = path.join(sessionStoreDir, "sessions.json");
   await writeSessionStore({
@@ -124,12 +109,10 @@ async function seedActiveTurn(params: {
       [sessionKey]: {
         sessionId,
         updatedAt: Date.now(),
-        restartRecoveryTerminalRunIds: [params.terminalRunId],
-        restartRecoveryDeliverySourceRunId: params.deliverySourceRunId,
       },
     },
   });
-  const runtime = getGatewayRecoveryRuntime();
+  const runtime = getGatewayLifecycleRuntime();
   const resolveGatewayContext = runtime && getGatewayContextResolver(runtime);
   if (!resolveGatewayContext) {
     throw new Error("Expected the suite Gateway runtime owner");
@@ -179,19 +162,17 @@ async function seedActiveTurn(params: {
 afterAll(async () => {
   clearLiveOperation();
   if (sessionStoreDir) {
-    // Defer removal until Gateway teardown; Windows may still hold SQLite handles.
     await fs.rm(sessionStoreDir, { recursive: true, force: true }).catch(() => undefined);
     sessionStoreDir = undefined;
   }
   testState.sessionStorePath = undefined;
 });
 
-describe("terminal-receipt steer fence isolated-gateway proof (#128971)", () => {
+describe("ordinary steering isolated-gateway proof", () => {
   it("acknowledges ordered durable steers and classifies their delayed completion as steering", async ({
     signal,
   }) => {
     const queueMessage = await seedActiveTurn({
-      terminalRunId: "source-old",
       sourceTurnId: SOURCE_TURN_ID,
     });
     const older = reserveSessionControllerSource(SESSION_KEY, {
@@ -205,7 +186,7 @@ describe("terminal-receipt steer fence isolated-gateway proof (#128971)", () => 
     });
     expect(older.mailbox.owner.active).toBe(liveOperation);
     const commit = createDeferred();
-    const injected = createDeferred();
+    const commitsEntered = createDeferred();
     type PhaseEvent = Extract<DiagnosticEventPayload, { type: "diagnostic.phase.completed" }>;
     const reported = createDeferred<PhaseEvent>();
     const phases: PhaseEvent[] = [];
@@ -228,21 +209,40 @@ describe("terminal-receipt steer fence isolated-gateway proof (#128971)", () => 
     const now = vi.spyOn(performance, "now").mockImplementation(() => realNow() + clock);
     const runIds = ["ordered-steer-first", "ordered-steer-second"];
     const messages = ["First synthetic steering input.", "Second synthetic steering input."];
+    const startDiagnostics = chatSendDiagnostics.startChatSendDiagnostics;
+    let enteredCommits = 0;
+    const observeDiagnostics = vi
+      .spyOn(chatSendDiagnostics, "startChatSendDiagnostics")
+      .mockImplementation((log) => {
+        const diagnostics = startDiagnostics(log);
+        const startScope = diagnostics.scope;
+        diagnostics.scope = (phase) => {
+          const scope = startScope(phase);
+          if (scope && phase === "detail.run_admission.steer_settlement.active_run_accept") {
+            const mark = scope.mark.bind(scope);
+            scope.mark = (next) => {
+              mark(next);
+              if (
+                next === "detail.run_admission.steer_settlement.active_run_commit" &&
+                ++enteredCommits === runIds.length
+              ) {
+                commitsEntered.resolve();
+              }
+            };
+          }
+          return scope;
+        };
+        return diagnostics;
+      });
     queueMessage.mockImplementation(async (_text, options, assertCurrent) => {
       assertCurrent();
       options?.onQueueAccepted?.(true);
-      if (queueMessage.mock.calls.length === 2) {
-        injected.resolve();
-      }
       await commit.promise;
       assertCurrent();
       await options?.userTurnTranscriptRecorder?.persistApproved();
     });
     try {
       for (const [index, runId] of runIds.entries()) {
-        // `older` is retired only after this loop, so an acknowledgement that waited for
-        // injection would never arrive; the default RPC timeout still fails that case.
-        // A tighter bound is unsafe: the first call pays cold handler setup (>1s on CI).
         const response = await rpcReq(ws, "chat.send", {
           sessionKey: SESSION_KEY,
           message: messages[index],
@@ -264,7 +264,7 @@ describe("terminal-receipt steer fence isolated-gateway proof (#128971)", () => 
         total: 2,
       });
       retireSessionControllerInput(older);
-      await withinTest(injected.promise, signal);
+      await withinTest(commitsEntered.promise, signal);
       expect(queueMessage.mock.calls.map(([text]) => text)).toEqual(messages);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       clock = 120_001;
@@ -275,108 +275,33 @@ describe("terminal-receipt steer fence isolated-gateway proof (#128971)", () => 
         details: { stage: "steer" },
       });
       expect(report.durationMs).toBeGreaterThanOrEqual(clock);
+      expect(runIds).toContain(report.details?.runId);
       await waitForDiagnosticEventsDrained();
       const settlement = phases.find(
-        (event) => event.name === "chat.send.detail.run_admission.steer_settlement",
+        (event) =>
+          event.name === "chat.send.detail.run_admission.steer_settlement" &&
+          event.details?.runId === report.details?.runId,
       );
       expect(settlement).toMatchObject({ details: { stage: "steer" } });
-      expect(settlement?.durationMs).toBeGreaterThanOrEqual(clock);
+      const settlementChild = (name: string) =>
+        phases.find(
+          (event) =>
+            event.name === `chat.send.detail.run_admission.steer_settlement.${name}` &&
+            event.details?.runId === report.details?.runId,
+        );
+      expect(settlementChild("active_run_accept")).toMatchObject({ details: { stage: "steer" } });
+      expect(settlementChild("active_run_accept")?.durationMs).toBeLessThan(clock);
+      expect(settlementChild("active_run_commit")?.durationMs).toBeGreaterThanOrEqual(clock);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     } finally {
       retireSessionControllerInput(older);
       commit.resolve();
+      observeDiagnostics.mockRestore();
       now.mockRestore();
       stop();
       setDiagnosticsEnabledForProcess(previousDiagnostics);
     }
   });
-
-  it.for([
-    {
-      name: "a tombstone for the active source",
-      terminalRunId: SOURCE_TURN_ID,
-      sourceTurnId: SOURCE_TURN_ID,
-      deliverySourceRunId: SOURCE_TURN_ID,
-    },
-    {
-      name: "a retained tombstone with unknown active source identity",
-      sessionKey: "agent:main:unknown-source",
-      terminalRunId: "source-old",
-    },
-  ])(
-    "$name rejects steering and delivers exactly one follow-up reply over the real transport",
-    { timeout: 30_000 },
-    async (scenario, { signal }) => {
-      const sessionKey = scenario.sessionKey ?? SESSION_KEY;
-      const message = "isolated-gateway inbound";
-      const replyText = "follow-up reply from the production dispatcher";
-      const queueMessage = await seedActiveTurn(scenario);
-      // Exercise the production dispatcher; only its reply source is controlled.
-      dispatchInboundMessageMock.mockReset();
-      mockGetReplyFromConfigOnce(async () => ({ text: replyText }));
-
-      const runId = `idem-iso-gw-${randomUUID()}`;
-      const chatFrames: ChatWirePayload[] = [];
-      const finalReceived = createDeferred();
-      const onChatFrame = (raw: RawData) => {
-        try {
-          const frame = JSON.parse(rawDataToString(raw)) as {
-            type?: string;
-            event?: string;
-            payload?: ChatWirePayload;
-          };
-          if (frame.type === "event" && frame.event === "chat" && frame.payload?.runId === runId) {
-            chatFrames.push(frame.payload);
-            if (frame.payload.state === "final") {
-              finalReceived.resolve();
-            }
-          }
-        } catch {
-          // Unrelated frames on the shared test socket.
-        }
-      };
-      ws.on("message", onChatFrame);
-      try {
-        const res = await rpcReq(
-          ws,
-          "chat.send",
-          {
-            sessionKey,
-            message,
-            idempotencyKey: runId,
-            queueMode: "steer",
-          },
-          20_000,
-        );
-
-        expect(res, JSON.stringify(res)).toMatchObject({
-          ok: true,
-          payload: { status: "started", runId },
-        });
-        expect(queueMessage).not.toHaveBeenCalled();
-        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-
-        await withinTest(finalReceived.promise, signal);
-        const settled = captureSessionControllerSettlement({
-          scope: testState.sessionStorePath!,
-          identities: [sessionKey, "session-steer"],
-        });
-        clearLiveOperation();
-        await settled;
-        // The producer is settled; a pong drains earlier frames on this same connection.
-        const pong = once(ws, "pong", { signal });
-        ws.ping();
-        await withinTest(pong, signal);
-        const finals = chatFrames.filter((frame) => frame.state === "final");
-        expect(finals).toHaveLength(1);
-        expect(finals[0]).toMatchObject({
-          message: { content: [{ text: expect.stringContaining(replyText) }] },
-        });
-      } finally {
-        ws.off("message", onChatFrame);
-      }
-    },
-  );
 });
 
 it(
@@ -393,8 +318,7 @@ it(
     const replyText = "Accepted prompt completed after its read acknowledgement";
     mockGetReplyFromConfigOnce(async () => ({ text: replyText }));
 
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const markerQueued = createDeferred();
     const entries = await import("../../config/sessions/session-accessor.sqlite-entry.js");
     const read = entries.loadSessionEntryForAdmission;
@@ -402,8 +326,7 @@ it(
       .spyOn(entries, "loadSessionEntryForAdmission")
       .mockImplementationOnce(async (...args) => {
         const result = await read(...args);
-        entered.resolve();
-        await resume.promise;
+        await gate.hold();
         return result;
       });
     const lifecycle = await import("../../sessions/session-controller.lifecycle.js");
@@ -433,10 +356,10 @@ it(
         idempotencyKey: runId,
       });
       expect(accepted).toMatchObject({ ok: true, payload: { status: "started", runId } });
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       patch = rpcReq(ws, "sessions.patch", { key: sessionKey, unread: false });
       await withinTest(markerQueued.promise, signal);
-      resume.resolve();
+      gate.release();
       expect(await withinTest(patch, signal)).toMatchObject({ ok: true });
       expect((await withinTest(final, signal)).payload).toMatchObject({
         message: { content: [{ text: expect.stringContaining(replyText) }] },
@@ -461,7 +384,7 @@ it(
         }),
       ).toMatchObject({ total: 0 });
     } finally {
-      resume.resolve();
+      gate.release();
       await Promise.allSettled([patch, final]);
       readSpy.mockRestore();
       mutationSpy.mockRestore();

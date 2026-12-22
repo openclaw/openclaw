@@ -1,3 +1,12 @@
+import {
+  buildGeminiEmbeddingRequest,
+  readGeminiEmbeddingValues,
+  readGeminiBatchEmbeddings,
+  resolveGeminiOutputDimensionality,
+  normalizeGeminiModel,
+  sanitizeGeminiEmbedding,
+  GEMINI_MAX_INPUT_TOKENS,
+} from "openclaw/plugin-sdk/embedding-native-runtime";
 import type {
   EmbeddingInput,
   EmbeddingProviderCallOptions,
@@ -6,10 +15,7 @@ import {
   debugEmbeddingsLog,
   embeddingProviderOwnsDestination,
   resolveEmbeddingProviderSsrFPolicy,
-  formatEmbeddingTaskText,
-  normalizeEmbeddingModelWithPrefixes,
   resolveEmbeddingEndpointUrl,
-  sanitizeAndNormalizeEmbedding,
   withRemoteHttpResponse,
   type MemoryEmbeddingProvider,
   type MemoryEmbeddingProviderCreateOptions,
@@ -41,150 +47,11 @@ export type GeminiEmbeddingClient = Omit<RemoteEmbeddingClient, "fetchImpl"> & {
   outputDimensionality?: number;
 };
 
-export const DEFAULT_GEMINI_EMBEDDING_MODEL = "gemini-embedding-001";
 const DEFAULT_GOOGLE_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
-const GEMINI_MAX_INPUT_TOKENS: Record<string, number> = {
-  "gemini-embedding-001": 2048,
-  "gemini-embedding-2": 8192,
-  "gemini-embedding-2-preview": 8192,
-};
-
-type GeminiTaskType = NonNullable<MemoryEmbeddingProviderCreateOptions["taskType"]>;
-
-const GEMINI_EMBEDDING_2_MODELS = new Set(["gemini-embedding-2", "gemini-embedding-2-preview"]);
-
-const GEMINI_EMBEDDING_2_DEFAULT_DIMENSIONS = 3072;
 const GOOGLE_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo";
 const GOOGLE_RETRY_DELAY_RE = /^(\d+)(?:\.(\d{1,9}))?s$/u;
-// Mirrors core's own error-body read limit (extractProviderErrorInfo in
-// provider-http-errors.ts) so the clone read below stays bounded like core's.
 const GOOGLE_RETRY_INFO_BODY_LIMIT_BYTES = 16 * 1024;
 
-export type GeminiEmbeddingRequest = {
-  content: { parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> };
-  taskType?: GeminiTaskType;
-  outputDimensionality?: number;
-  model?: string;
-};
-
-function malformedGeminiEmbeddingResponse(): Error {
-  return new Error("gemini embeddings failed: malformed JSON response");
-}
-
-function unexpectedGeminiEmbeddingDimensions(expected: number, actual: number): Error {
-  return new Error(`gemini embeddings failed: expected ${expected} dimensions, received ${actual}`);
-}
-
-/** Direct and downloaded vectors share one invariant before normalization. */
-export function isValidGeminiEmbeddingValues(value: unknown): value is number[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every((entry) => typeof entry === "number" && Number.isFinite(entry))
-  );
-}
-
-function readGeminiEmbeddingValues(embedding: unknown): number[] {
-  const value = asOptionalRecord(embedding)?.values;
-  if (!isValidGeminiEmbeddingValues(value)) {
-    throw malformedGeminiEmbeddingResponse();
-  }
-  return value;
-}
-
-function readGeminiBatchEmbeddings(
-  payload: Record<string, unknown>,
-  expectedCount: number,
-): number[][] {
-  if (!Array.isArray(payload.embeddings) || payload.embeddings.length !== expectedCount) {
-    throw malformedGeminiEmbeddingResponse();
-  }
-  return payload.embeddings.map(readGeminiEmbeddingValues);
-}
-
-export function buildGeminiEmbeddingRequest(params: {
-  input: EmbeddingInput;
-  model: string;
-  role: "query" | "document";
-  queryInstructionApplied?: boolean;
-  documentFormatApplied?: boolean;
-  taskType: GeminiTaskType;
-  outputDimensionality?: number;
-  modelPath?: string;
-}): GeminiEmbeddingRequest {
-  const input = typeof params.input === "string" ? { text: params.input } : params.input;
-  const parts: GeminiEmbeddingRequest["content"]["parts"] = input.parts?.map((part) =>
-    part.type === "text"
-      ? { text: part.text }
-      : {
-          inlineData: { mimeType: part.mimeType, data: part.data },
-        },
-  ) ?? [{ text: input.text }];
-  const isStableEmbedding2 = normalizeGeminiModel(params.model) === "gemini-embedding-2";
-  const request: GeminiEmbeddingRequest = { content: { parts } };
-  if (
-    isStableEmbedding2 &&
-    !(params.role === "query" ? params.queryInstructionApplied : params.documentFormatApplied) &&
-    parts.every((part) => "text" in part)
-  ) {
-    const first = parts[0];
-    if (first && "text" in first) {
-      const taskType =
-        params.role === "document" &&
-        (params.taskType === "RETRIEVAL_QUERY" ||
-          params.taskType === "QUESTION_ANSWERING" ||
-          params.taskType === "FACT_VERIFICATION")
-          ? "RETRIEVAL_DOCUMENT"
-          : params.taskType;
-      first.text = formatEmbeddingTaskText(first.text, taskType);
-    }
-  } else if (!isStableEmbedding2) {
-    request.taskType = params.taskType;
-  }
-  if (params.modelPath) {
-    request.model = params.modelPath;
-  }
-  if (params.outputDimensionality != null) {
-    request.outputDimensionality = params.outputDimensionality;
-  }
-  return request;
-}
-
-/** Returns true for Gemini Embedding 2 variants with multimodal and extended task support. */
-export function isGeminiEmbedding2Model(model: string): boolean {
-  return GEMINI_EMBEDDING_2_MODELS.has(normalizeGeminiModel(model));
-}
-
-function resolveGeminiOutputDimensionality(model: string, requested?: number): number | undefined {
-  const isEmbedding2 = isGeminiEmbedding2Model(model);
-  if (!isEmbedding2 && model !== DEFAULT_GEMINI_EMBEDDING_MODEL) {
-    return undefined;
-  }
-  if (requested == null) {
-    return isEmbedding2 ? GEMINI_EMBEDDING_2_DEFAULT_DIMENSIONS : undefined;
-  }
-  if (!Number.isInteger(requested) || requested < 128 || requested > 3072) {
-    throw new Error(
-      `Invalid outputDimensionality ${requested} for ${model}. Use an integer between 128 and 3072.`,
-    );
-  }
-  return requested;
-}
-function normalizeGeminiModel(model: string): string {
-  return normalizeEmbeddingModelWithPrefixes({
-    model,
-    defaultModel: DEFAULT_GEMINI_EMBEDDING_MODEL,
-    prefixes: ["models/gemini/", "models/google/", "models/", "gemini/", "google/"],
-  });
-}
-
-/**
- * Parses the delay hint from a `google.rpc.RetryInfo` detail inside a Gemini error
- * body. Callers should prefer a full (bounded) body read over the 500-char
- * `ProviderHttpError.errorBody` preview: real Gemini 429 payloads run ~1KB+ with
- * the RetryInfo detail near the end of `error.details`, so the truncated preview
- * regularly cuts the hint away.
- */
 function extractGoogleRetryInfoDelayMs(errorBody: unknown): number | undefined {
   if (typeof errorBody !== "string" || !errorBody) {
     return undefined;
@@ -214,13 +81,6 @@ function extractGoogleRetryInfoDelayMs(errorBody: unknown): number | undefined {
   }
 }
 
-export function sanitizeGeminiEmbedding(values: number[], expectedDimensions?: number): number[] {
-  if (expectedDimensions != null && values.length !== expectedDimensions) {
-    throw unexpectedGeminiEmbeddingDimensions(expectedDimensions, values.length);
-  }
-  return sanitizeAndNormalizeEmbedding(values);
-}
-
 async function fetchGeminiEmbeddingPayload(params: {
   client: GeminiEmbeddingClient;
   endpoint: string;
@@ -248,9 +108,6 @@ async function fetchGeminiEmbeddingPayload(params: {
         },
         onResponse: async (res) => {
           if (!res.ok) {
-            // Clone before createProviderHttpError consumes the body: core truncates
-            // ProviderHttpError.errorBody to 500 chars, which regularly cuts off the
-            // RetryInfo detail near the end of real (~1KB+) Gemini 429 bodies.
             let errorBodyClone: Response | undefined;
             try {
               errorBodyClone = res.clone();
@@ -283,7 +140,6 @@ async function fetchGeminiEmbeddingPayload(params: {
               }
               throw error;
             } finally {
-              // An early exit while reading the original must also release its tee.
               void errorBodyClone?.body?.cancel().catch(() => undefined);
             }
           }
@@ -304,7 +160,6 @@ function normalizeGeminiBaseUrl(raw: string): string {
     return trimmed;
   }
   url.hash = "";
-  // OpenAI endpoint aliases and trailing slashes belong to the path, not tenant query values.
   const openAiIndex = url.pathname.indexOf("/openai");
   url.pathname = (openAiIndex < 0 ? url.pathname : url.pathname.slice(0, openAiIndex)).replace(
     /\/+$/,
@@ -319,9 +174,27 @@ function normalizeGeminiBaseUrl(raw: string): string {
   return url.search ? url.href : url.href.replace(/\/$/, "");
 }
 
+export function buildGeminiDocumentRequest(
+  client: GeminiEmbeddingClient,
+  input: EmbeddingInput,
+  taskType = "RETRIEVAL_DOCUMENT",
+  documentFormatApplied?: boolean,
+) {
+  return buildGeminiEmbeddingRequest({
+    input,
+    model: client.model,
+    role: "document",
+    documentFormatApplied,
+    modelPath: client.modelPath,
+    taskType,
+    outputDimensionality: client.outputDimensionality,
+  });
+}
+
 export async function createGeminiEmbeddingProvider(
   options: MemoryEmbeddingProviderCreateOptions,
 ): Promise<{ provider: MemoryEmbeddingProvider; client: GeminiEmbeddingClient }> {
+  const { taskType } = options;
   const client = await resolveGeminiEmbeddingClient(options);
   const embedUrl = resolveEmbeddingEndpointUrl(client.baseUrl, `${client.modelPath}:embedContent`);
   const batchUrl = resolveEmbeddingEndpointUrl(
@@ -345,7 +218,7 @@ export async function createGeminiEmbeddingProvider(
         model: client.model,
         role: "query",
         queryInstructionApplied: callOptions?.queryInstructionApplied,
-        taskType: options.taskType ?? "RETRIEVAL_QUERY",
+        taskType: taskType ?? "RETRIEVAL_QUERY",
         outputDimensionality,
       }),
       signal: callOptions?.signal,
@@ -368,15 +241,7 @@ export async function createGeminiEmbeddingProvider(
       endpoint: batchUrl,
       body: {
         requests: inputs.map((input) =>
-          buildGeminiEmbeddingRequest({
-            input,
-            model: client.model,
-            role: "document",
-            documentFormatApplied: callOptions?.documentFormatApplied,
-            modelPath: client.modelPath,
-            taskType: options.taskType ?? "RETRIEVAL_DOCUMENT",
-            outputDimensionality,
-          }),
+          buildGeminiDocumentRequest(client, input, taskType, callOptions?.documentFormatApplied),
         ),
       },
       signal: callOptions?.signal,
@@ -434,6 +299,7 @@ async function resolveGeminiEmbeddingClient(
       ? requireApiKey(
           await resolveApiKeyForProvider({
             provider: "google",
+            capability: "embedding",
             cfg: options.config,
             agentDir: options.agentDir,
           }),

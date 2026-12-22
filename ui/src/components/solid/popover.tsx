@@ -6,7 +6,7 @@ import type { OverlayPlacement } from "../overlay-anchor.ts";
 import { createOverlay, type Overlay } from "../overlay-lifecycle.ts";
 import { useOverlayControl } from "./overlay-control.ts";
 import { retainShadowStyles } from "./shadow-styles.ts";
-import overlayStyles from "./overlay.css?inline";
+import overlayStyles from "./overlay-shadow.css?inline";
 import "./overlay.css";
 
 export interface PopoverHandle {
@@ -16,14 +16,11 @@ export interface PopoverHandle {
 }
 
 export function Popover(props: {
-  /** Preserve drafts by default; transient bodies are released after the exit. */
   lazy?: boolean | "while-open";
-  /** The caller keeps anchor and surface in one DOM root for this mount. */
   sameRoot?: boolean;
   id: string;
   label: string;
   anchor?: HTMLElement;
-  /** Geometry only; the trigger retains activation, dismissal, and focus ownership. */
   positionAnchor?: HTMLElement;
   trigger?: JSX.Element;
   triggerId?: string;
@@ -44,7 +41,6 @@ export function Popover(props: {
 }): JSX.Element {
   let trigger!: HTMLButtonElement;
   let surface!: HTMLDivElement;
-  // Identity, lazy mounting, and root placement are fixed for this native overlay lifetime.
   const initialIdentity = untrack(() => ({
     id: props.id,
     lazy: props.lazy,
@@ -70,7 +66,7 @@ export function Popover(props: {
       positionAnchor: props.positionAnchor,
       placement: props.placement,
     }),
-    { sameRoot: initialIdentity.sameRoot },
+    { sameRoot: initialIdentity.sameRoot, lazy: Boolean(initialIdentity.lazy) },
   );
   onSettled(() => {
     overlay.bindSurface(surface);

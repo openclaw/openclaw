@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
   bindFixtureIdentity,
   fixtureCatalog,
@@ -22,7 +23,6 @@ import {
 } from "./agent-bundle-mcp-runtime-shared.js";
 import type {
   SessionMcpRuntime,
-  McpToolCatalog,
   SessionMcpRuntimeManager as RuntimeManager,
 } from "./agent-bundle-mcp-types.js";
 
@@ -53,7 +53,6 @@ export const unopenedMcpConfig = {
   mcp: { servers: { fixture: { command: process.execPath } } },
 } satisfies OpenClawConfig;
 
-// Graph-local ownership prevents a previous non-isolated file from bypassing mocks.
 let currentGraphManager: unknown;
 
 export async function bindSessionMcpRuntimeTestScheduler(): Promise<void> {
@@ -85,8 +84,6 @@ export function makeRequesterParams(
   };
 }
 
-// Passive cache/TTL tests deliberately relinquish admission before inspecting the
-// raw runtime. Production callers transfer the acquired lease to their consumer.
 export async function getOrCreateSessionMcpRuntime(params: RuntimeParams) {
   const lease = await acquireSessionMcpRuntime(params);
   lease.releaseLease();
@@ -185,5 +182,3 @@ export function makeManagerRuntime(
     true,
   );
 }
-
-export type SessionMcpRuntimeManager = ReturnType<typeof createSessionMcpRuntimeManager>;

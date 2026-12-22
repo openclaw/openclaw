@@ -7,10 +7,6 @@ import { MessageImages, type TuiImageRenderer } from "./message-images.js";
 
 const PLAIN_LABELS = { user: "You:", assistant: "Assistant:" } as const;
 
-/**
- * Screen reader rendering: unstyled labeled text. While streaming, only completed rows show: the
- * last wrapped row is held back, so an announced row never changes. finish() reveals it.
- */
 export type PlainMessageOptions = { streaming: boolean };
 
 class StreamingText extends Text {
@@ -79,13 +75,12 @@ export class MarkdownMessageComponent extends Container {
   }
 
   private renderPlain() {
-    // The text itself is never rewritten: code and quoted strings must read as sent.
     const body = this.body;
     if (!(body instanceof StreamingText)) {
       return;
     }
     body.hold = this.streaming;
-    const text = this.streaming ? this.raw.trimStart() : this.raw.trim();
+    const text = this.raw;
     body.setText(text.trim() ? `${PLAIN_LABELS[this.role]} ${text}` : "");
   }
 

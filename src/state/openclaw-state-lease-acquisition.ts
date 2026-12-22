@@ -4,7 +4,10 @@ import {
   isSqliteNativeOpenFailure,
   sqliteExtendedResultCode,
 } from "../infra/sqlite-error-diagnostics.js";
-import { isSqliteWorkerError } from "../infra/sqlite-worker-contract.js";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  isSqliteWorkerError,
+} from "../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   OpenClawStateLeaseAcquisitionError,
@@ -16,10 +19,10 @@ import type { OpenClawStateLeaseAcquisition } from "./openclaw-state-lease.types
 
 const log = createSubsystemLogger("state/lease");
 
-/** Wait for recorded holders; each storage owner admits and settles its own write. */
 export async function acquireOpenClawStateLease(params: {
   label: string;
   waitMs: number;
+  onHeld?: (elapsedMs: number) => void;
   signal?: AbortSignal;
   assertCurrent(): void;
   prepare?(this: void): void;
@@ -30,8 +33,7 @@ export async function acquireOpenClawStateLease(params: {
   let deadline = startedAt + params.waitMs;
   let preparation = params.prepare;
   let attempt = 0;
-  let lastReportedHolder: string | undefined;
-  let contentionReported = false;
+  let waitReported = false;
   const cancellation = params.signal ? new AbortController() : undefined;
   let aborted: OpenClawStateLeaseAcquisitionError | undefined;
   const abort = () => {
@@ -69,7 +71,24 @@ export async function acquireOpenClawStateLease(params: {
         acquiring = true;
         outcome = await params.acquire(assertCurrent, cancellation?.signal);
       } catch (error) {
+        // The process-global broker may hydrate the lease error in another package copy.
+        // Only bridge its direct SQLite lock cause, never a cleanup or uncertain outcome.
+        const foreignLockCause =
+          acquiring &&
+          error instanceof Error &&
+          !(error instanceof OpenClawStateLeaseError) &&
+          !(error instanceof AggregateError) &&
+          error.name === "OpenClawStateLeaseError" &&
+          "code" in error &&
+          error.code === "OPENCLAW_STATE_LEASE_STORAGE_FAILED" &&
+          error.cause instanceof Error &&
+          !(error.cause instanceof AggregateError) &&
+          isSqliteLockError(error.cause) &&
+          !hasSqliteWorkerOutcomeUnknown(error)
+            ? error.cause
+            : undefined;
         if (
+          !foreignLockCause &&
           !(
             error instanceof OpenClawStateLeaseError &&
             error.code === "OPENCLAW_STATE_LEASE_STORAGE_FAILED"
@@ -83,14 +102,15 @@ export async function acquireOpenClawStateLease(params: {
         ) {
           throw error;
         }
-        const failure = error instanceof OpenClawStateLeaseError ? error.cause : error;
+        const failure =
+          error instanceof OpenClawStateLeaseError ? error.cause : (foreignLockCause ?? error);
         if (isSqliteLockError(failure)) {
           assertCurrent();
           const remainingMs = deadline - performance.now();
           if (acquiring && remainingMs > 0) {
-            if (!contentionReported) {
+            if (!waitReported) {
               log.warn(`Waiting for ${params.label} after SQLite lock contention.`);
-              contentionReported = true;
+              waitReported = true;
             }
             try {
               await sleepWithAbort(Math.min(remainingMs, LEASE_CONTENTION_RETRY_MS), params.signal);
@@ -114,7 +134,6 @@ export async function acquireOpenClawStateLease(params: {
         );
       }
       if (outcome.kind === "acquired") {
-        // Publish cleanup custody before cancellation can reject callback entry.
         params.acquired(outcome.expiresAt);
         assertCurrent();
         return;
@@ -124,9 +143,8 @@ export async function acquireOpenClawStateLease(params: {
       if (now >= deadline) {
         throw new OpenClawStateLeaseAcquisitionError(params.label, outcome);
       }
-      const holderIdentity = `${outcome.holder.owner}:${outcome.holder.epoch}`;
-      if (lastReportedHolder !== holderIdentity) {
-        lastReportedHolder = holderIdentity;
+      if (!waitReported) {
+        waitReported = true;
         const expiry =
           outcome.holder.expiresAt === null
             ? "has no recorded expiry"
@@ -135,6 +153,7 @@ export async function acquireOpenClawStateLease(params: {
           `Waiting for ${params.label} held by ${outcome.holder.owner}; current lease ${expiry}.`,
         );
       }
+      params.onHeld?.(now - startedAt);
       attempt += 1;
       try {
         await sleepWithAbort(

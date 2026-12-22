@@ -6,8 +6,10 @@ import {
   controlUiSessionUrl,
   createChatFlowE2eSuite,
   installMockGateway,
+  openAiAuthor,
 } from "./chat-flow.test-support.ts";
 import { installColdLoadTitleTrace } from "./cold-load-title.test-support.ts";
+import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
 
 type ColdLoadFrame = {
   title?: string | null;
@@ -65,6 +67,7 @@ suite.define(() => {
                 sessionId: "uncached",
                 hasMore: true,
                 nextOffset: 40,
+                olderCursor: "older-cold-load",
                 totalMessages: 2040,
               },
             },
@@ -142,7 +145,9 @@ suite.define(() => {
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         }
         await page.waitForFunction(() => (window.coldLoadSamples?.length ?? 0) >= 24);
-        expect(await gateway.getRequests("chat.history", { offset: 40 })).toHaveLength(0);
+        expect(
+          await gateway.getRequests("chat.history", { cursor: "older-cold-load" }),
+        ).toHaveLength(0);
         const frames = await page.evaluate(() => window.coldLoadSamples!);
         expect(frames[0]!.max).toBeGreaterThan(1000);
         expect(
@@ -217,9 +222,16 @@ suite.define(() => {
           {
             role: "assistant",
             runId,
+            ...openAiAuthor,
             content: "Synthetic final reply: the report is ready.",
             timestamp: 1_800_000_040_000,
-            __openclaw: { id: "cold-40", seq: 41, runId, replyToId: "cold-38" },
+            __openclaw: {
+              id: "cold-40",
+              seq: 41,
+              runId,
+              replyToId: "cold-38",
+              recordTimestampMs: 1_800_000_218_000,
+            },
           },
         ];
         const gateway = await installMockGateway(page, {
@@ -247,6 +259,9 @@ suite.define(() => {
             "progressCard.get": { card: progressCard },
           },
         });
+        await page.addInitScript(() => {
+          localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "created");
+        });
         await page.addInitScript(installColdLoadTitleTrace, {
           sessionKey,
           expectedTitle: session.label,
@@ -257,7 +272,7 @@ suite.define(() => {
         await page
           .getByText("Synthetic final reply: the report is ready.", { exact: true })
           .waitFor();
-        await page.getByText("Done in 3 minutes", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Worked for 3m", exact: true }).waitFor();
         await page.locator(".chat-reply-attribution__name").filter({ hasText: "Avery" }).waitFor();
         const progress = await openChatTaskProgress(page);
         await progress
@@ -302,7 +317,7 @@ suite.define(() => {
                 pane?.querySelector(".chat-pane__session-title-text")?.textContent?.trim() ?? null,
               top: thread.scrollTop,
               max: thread.scrollHeight - thread.clientHeight,
-              duration: thread.textContent.includes("Done in 3 minutes"),
+              duration: thread.textContent.includes("Worked for 3m"),
               reply: Array.from(thread.querySelectorAll(".chat-reply-attribution__name")).some(
                 (element) => element.textContent?.trim() === "Avery",
               ),
@@ -363,13 +378,11 @@ suite.define(() => {
             }
           }
         }
-        // Details mounts on demand; its saved progress must still be readable before hello.
         await openChatTaskProgress(page);
         await progress
           .locator(".task-progress-details__plan")
           .getByText("Review final report", { exact: true })
           .waitFor();
-        // Compare the same closed-inspector scene across authentication and roster hydration.
         await closeChatDetails(page);
         const closedStart = await page.evaluate(() => window.coldLoadSamples!.length);
         await page.waitForFunction(
@@ -399,7 +412,6 @@ suite.define(() => {
           window.coldLoadReconcileStart = window.coldLoadSamples?.length ?? 0;
           window.coldLoadTitleTrace?.mark("reconcile");
         });
-        // Cached presentation must not send subscription traffic before hello admission.
         expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.messages.unsubscribe")).toHaveLength(0);
         await gateway.resolveDeferred("connect");
@@ -443,7 +455,20 @@ suite.define(() => {
           );
           return thread && thread.scrollHeight - thread.clientHeight - thread.scrollTop > 200;
         });
-        const reader = await scroller.evaluate((element) => element.scrollTop);
+        await scroller.evaluate((element) => {
+          const view = element.getBoundingClientRect();
+          return new Promise<void>((resolve) => {
+            const settled = () =>
+              [...element.querySelectorAll(".chat-virtual-row[data-prepared-row]")].every((row) => {
+                const rect = row.getBoundingClientRect();
+                return !rect.height || rect.bottom <= view.top || rect.top >= view.bottom;
+              })
+                ? resolve()
+                : requestAnimationFrame(settled);
+            settled();
+          });
+        });
+        const reader = await captureTopVisibleVirtualRow(scroller);
         const previousThread = await scroller.evaluateHandle((element) => element);
         for (let index = 0; index < 3; index++) {
           await page
@@ -469,9 +494,9 @@ suite.define(() => {
           const inner = pane?.querySelector<HTMLElement>(".chat-thread-inner");
           return inner && getComputedStyle(inner).visibility !== "hidden";
         });
-        expect(
-          Math.abs((await scroller.evaluate((element) => element.scrollTop)) - reader),
-        ).toBeLessThanOrEqual(1);
+        const restored = await captureTopVisibleVirtualRow(scroller);
+        expect(restored.key).toBe(reader.key);
+        expect(Math.abs(restored.viewportTop - reader.viewportTop)).toBeLessThanOrEqual(1);
       },
     );
   });

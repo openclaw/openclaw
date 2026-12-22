@@ -95,8 +95,7 @@ export async function closeOpenAILiveSocket(
       const timeout = setTimeout(
         () => finish(new Error("GPT-Live session.closed timed out; finalization is unconfirmed")),
         15_000,
-      );
-      timeout.unref?.();
+      ).unref();
       socket.on("message", onMessage);
       socket.on("close", onClose);
       socket.on("error", onClose);
@@ -153,15 +152,11 @@ export function retireOpenAIQuicksilverSessionWire(params: {
       if (!publicApi && params.socket.readyState === 1) {
         try {
           params.socket.send(JSON.stringify({ type: "session.close" }));
-        } catch {
-          // The peer may have closed between readyState and send.
-        }
+        } catch {}
       }
       try {
         params.socket.close(1000, "session closed");
-      } catch {
-        // The lease retains HTTP disposal if transport teardown fails.
-      }
+      } catch {}
       params.reportTerminal(error);
     }
   };
@@ -188,13 +183,11 @@ export function retireOpenAIQuicksilverSessionWire(params: {
   );
 }
 
-/** Transport diagnostics retain activity only, never routes, IDs, or frame content. */
 export function captureOpenAIQuicksilverTransportEvent(
   runtime: OpenAIRealtimeHost,
   direction: "local" | "inbound" | "outbound",
   kind: "ws-open" | "ws-frame",
 ): void {
-  // Finalization retains capture failures; observe the Promise returned by the host view.
   void runtime
     .captureWsEventAsync({
       url: "wss://realtime.invalid/private",

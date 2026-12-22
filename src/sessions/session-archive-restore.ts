@@ -1,4 +1,3 @@
-import { isRestartRecoveryTombstone } from "../config/sessions/lifecycle.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
@@ -17,7 +16,6 @@ import {
 } from "../gateway/worker-environments/session-placement-lifecycle.js";
 import { runSessionMutation } from "./session-controller.lifecycle.js";
 
-/** Restore the selected archived generation after the caller authorizes human work. */
 export async function restoreArchivedSession(params: {
   assertCurrent: SessionSourceAssertion;
   entry: SessionEntry;
@@ -27,7 +25,7 @@ export async function restoreArchivedSession(params: {
   storePath: string;
 }): Promise<SessionEntry | undefined> {
   const { entry, sessionKey, storePath } = params;
-  if (entry.archivedAt === undefined || isRestartRecoveryTombstone(entry)) {
+  if (entry.archivedAt === undefined) {
     return entry;
   }
   const scope = { agentId: params.agentId, sessionKey, storePath };
@@ -52,8 +50,7 @@ export async function restoreArchivedSession(params: {
     if (
       currentEntry.sessionId !== snapshotSessionId ||
       currentEntry.archivedAt !== snapshotArchivedAt ||
-      currentEntry.lifecycleRevision !== snapshotLifecycleRevision ||
-      isRestartRecoveryTombstone(currentEntry)
+      currentEntry.lifecycleRevision !== snapshotLifecycleRevision
     ) {
       return false;
     }
@@ -107,12 +104,12 @@ export async function restoreArchivedSession(params: {
         assertCommitAllowed,
       ]);
       if (currentEntry.worktree) {
-        const { restoreSessionWorktree } = await import("./session-worktree-lifecycle.js");
-        // Keep the target fenced through Git/allocation waits without retaining the agent writer.
-        assertCommitAllowed = await restoreSessionWorktree({
-          entry: currentEntry,
-          scope,
-          commitGuard: composeSessionSourceAssertion([
+        const { resolveSessionWorktree } = await import("../agents/worktrees/session-lifecycle.js");
+        const workspace = await resolveSessionWorktree({
+          binding: currentEntry.worktree,
+          label: currentEntry.label ?? currentEntry.displayName,
+          sessionKey,
+          assertCurrent: composeSessionSourceAssertion([
             assertCommitAllowed,
             await prepareSessionWorkerPlacementMutationCheckAsync({
               context: placementContext,
@@ -120,6 +117,10 @@ export async function restoreArchivedSession(params: {
             }),
           ]),
         });
+        assertCommitAllowed = composeSessionSourceAssertion([
+          assertCommitAllowed,
+          workspace?.assertCurrent,
+        ]);
       }
       const updatedEntry = await patchSessionEntryCore(
         scope,
@@ -127,7 +128,6 @@ export async function restoreArchivedSession(params: {
           canRestore(current)
             ? { archivedAt: undefined, archivedBy: undefined, archiveReason: undefined }
             : null,
-        // The writer may have waited; revalidate the prepared binding at the actual commit edge.
         sessionEntryCommitGuardOptions(assertCommitAllowed),
       );
       return updatedEntry ?? undefined;

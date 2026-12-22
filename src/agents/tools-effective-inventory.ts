@@ -1,8 +1,3 @@
-/**
- * Effective tool inventory resolver.
- *
- * Builds model-visible tool lists after profile, provider, plugin, policy, and compatibility filters.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -13,10 +8,17 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
-import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
+import {
+  hasBundledPluginPublicSurface,
+  loadBundledPluginPublicSurfaceModuleSync,
+} from "../plugin-sdk/facade-runtime.js";
+import { resolveEffectivePluginActivationState } from "../plugins/config-state.js";
+import {
+  getCompatibleProcessGatewayPluginMetadataSnapshot,
+  withPluginMetadataSnapshotScope,
+} from "../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { resolvePluginControlPlaneFingerprint } from "../plugins/plugin-control-plane-context.js";
-import { extractModelCompat } from "../plugins/provider-model-compat.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { normalizeProviderTransportWithPlugin } from "../plugins/provider-runtime.js";
 import { getPluginRegistryGatewayOwner } from "../plugins/registry-lifecycle.js";
@@ -27,18 +29,23 @@ import {
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveSessionAgentId } from "./agent-scope.js";
-import { createOpenClawCodingToolsInternalAsync } from "./agent-tools.js";
-import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
+import { createOpenClawCodingToolsInternalAsync } from "./agent-tools.async.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { resolveBundledStaticCatalogModel } from "./embedded-agent-runner/model.static-catalog.js";
-import { normalizeStaticProviderModelId } from "./model-ref-shared.js";
+import { normalizeStaticProviderModelId } from "./model-selection-normalize.js";
+import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
+import { supportsModelTools } from "./model-tool-support.js";
 import { acquireReadOnlyPreparedModelRuntime } from "./prepared-model-runtime.js";
 import { retainRuntimePluginWork } from "./runtime-plugin-work.js";
 import { createToolAccessDiagnostics } from "./tool-access-diagnostics.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
-import { buildRuntimeCompatibleToolInventory } from "./tools-effective-inventory-build.js";
+import {
+  buildReadableToolsByName,
+  buildRuntimeCompatibleToolInventory,
+} from "./tools-effective-inventory-build.js";
 import { buildEffectiveToolInventoryGroups } from "./tools-effective-inventory-groups.js";
+import { CODEX_GITHUB_PREVIEW_UNAVAILABLE_NOTICE } from "./tools-effective-inventory-shared.js";
 import type {
   EffectiveToolInventoryNotice,
   EffectiveToolInventoryEntry,
@@ -79,7 +86,6 @@ function buildToolInventoryNotices(params: {
     return undefined;
   }
 
-  // Browser can be configured yet absent after policy/profile/plugin filtering; surface why.
   const browserDenied = [
     params.effectivePolicy.globalPolicy,
     params.effectivePolicy.globalProviderPolicy,
@@ -109,8 +115,12 @@ function buildToolInventoryNotices(params: {
   }
 
   if (
-    Array.isArray(params.cfg.plugins?.allow) &&
-    !listIncludesTool(params.cfg.plugins.allow, "browser")
+    resolveEffectivePluginActivationState({
+      id: "browser",
+      origin: "bundled",
+      rootConfig: params.cfg,
+      enabledByDefault: true,
+    }).reason === "not in allowlist"
   ) {
     return [
       {
@@ -125,8 +135,7 @@ function buildToolInventoryNotices(params: {
   return undefined;
 }
 
-/** Resolves configured or bundled metadata without starting provider discovery. */
-function resolveStaticToolInventoryRuntimeModelContext(params: {
+export function resolveStaticToolInventoryRuntimeModelContext(params: {
   cfg: OpenClawConfig;
   agentId?: string;
   agentDir?: string;
@@ -153,7 +162,6 @@ function resolveStaticToolInventoryRuntimeModelContext(params: {
   });
   let runtimeModel: ProviderRuntimeModel;
   if (configuredModel) {
-    // Configured model entries override the bundled catalog but inherit missing transport details.
     const configuredApi =
       normalizeOptionalString(configuredModel.api) ??
       normalizeOptionalString(providerConfig?.api) ??
@@ -203,10 +211,15 @@ function resolveStaticToolInventoryRuntimeModelContext(params: {
       baseUrl: normalized.baseUrl ?? runtimeModel.baseUrl,
     } as ProviderRuntimeModel;
   }
-  return {
-    modelApi: runtimeModel.api,
-    runtimeModel,
-  };
+  // Apply the same ownership decision as live requests, after route normalization.
+  // A model-level endpoint override can leave the provider URL unchanged.
+  runtimeModel.compat = resolveCatalogOwnedModelCompat({
+    catalogRoute: bundledStaticModel,
+    catalogCompat: bundledStaticModel?.compat,
+    configuredRoute: runtimeModel,
+    configuredCompat: configuredModel?.compat,
+  });
+  return { modelApi: runtimeModel.api, runtimeModel };
 }
 
 type ToolInventoryRuntimeModelContext = ReturnType<
@@ -228,11 +241,20 @@ async function withGatewayToolInventoryScope<T>(
     !metadata ||
     metadata.manifestRegistry !== context.manifestRegistry ||
     context.controlPlaneFingerprint !==
-      resolvePluginControlPlaneFingerprint({ config, env: context.env, workspaceDir })
+      resolvePluginControlPlaneFingerprint({
+        config,
+        env: context.env,
+        workspaceDir: context.workspaceDir,
+      }) ||
+    (workspaceDir !== context.workspaceDir &&
+      getCompatibleProcessGatewayPluginMetadataSnapshot({
+        config,
+        env: context.env,
+        allowWorkspaceScopedSnapshot: true,
+      }) !== metadata)
   ) {
     return run();
   }
-  // Full tool facts need their own custody; the selected model lease stays narrow.
   const releaseWork = retainRuntimePluginWork([registry]);
   try {
     return await withPluginRuntimeRegistryScope(registry, () =>
@@ -248,7 +270,6 @@ async function withGatewayToolInventoryScope<T>(
   }
 }
 
-/** Keeps dynamic model hooks owned and scoped until inventory projection finishes. */
 export async function acquireEffectiveToolInventoryRuntimeModelContext(
   params: Parameters<typeof resolveStaticToolInventoryRuntimeModelContext>[0],
 ): Promise<
@@ -273,11 +294,8 @@ export async function acquireEffectiveToolInventoryRuntimeModelContext(
       agentDir,
       config: params.cfg,
       workspaceDir,
-      // The selected provider owner must join the generation before dynamic hooks resolve.
       loadRuntimePlugins: true,
       runtimePluginSelections: [{ provider, modelId, agentId }],
-      // Gateway-hosted reads borrow the admitting Gateway's live plugin instances
-      // instead of synchronously loading another copy on every cold refresh.
       allowGatewaySubagentBinding: true,
     },
     { catalogMode: "static" },
@@ -285,13 +303,15 @@ export async function acquireEffectiveToolInventoryRuntimeModelContext(
   let transferred = false;
   try {
     const stores = lease.snapshot.createStores();
-    const resolved = await resolveModelAsync(provider, modelId, agentDir, params.cfg, {
-      agentId,
-      workspaceDir,
-      authStorage: stores.authStorage,
-      modelRegistry: stores.modelRegistry,
-      preparedModelRuntime: lease.snapshot,
-    });
+    const resolved = await lease.run(() =>
+      resolveModelAsync(provider, modelId, agentDir, params.cfg, {
+        agentId,
+        workspaceDir,
+        authStorage: stores.authStorage,
+        modelRegistry: stores.modelRegistry,
+        preparedModelRuntime: lease.snapshot,
+      }),
+    );
     const runtimeModel = resolved.model as ProviderRuntimeModel | undefined;
     if (!runtimeModel) {
       return { run: (project) => project({}), [Symbol.asyncDispose]: async () => {} };
@@ -304,7 +324,9 @@ export async function acquireEffectiveToolInventoryRuntimeModelContext(
         if (released) {
           throw new Error("Tool inventory model context has been released");
         }
-        return withPluginRuntimeGenerationScope(lease.snapshot, () => project(context));
+        return lease.run(() =>
+          withPluginRuntimeGenerationScope(lease.snapshot, () => project(context)),
+        );
       },
       [Symbol.asyncDispose]() {
         released = true;
@@ -320,25 +342,6 @@ export async function acquireEffectiveToolInventoryRuntimeModelContext(
   }
 }
 
-/** Resolves compatibility metadata explicitly configured for a provider/model pair. */
-export function resolveConfiguredModelCompat(params: {
-  cfg: OpenClawConfig;
-  modelProvider?: string;
-  modelId?: string;
-}) {
-  const provider = normalizeProviderId(params.modelProvider ?? "");
-  const modelId = params.modelId?.trim() ?? "";
-  if (!provider || !modelId) {
-    return undefined;
-  }
-  const providerConfig = resolveMergedModelProviderConfig(params.cfg, provider);
-  const match = findConfiguredProviderModel(providerConfig, provider, modelId, (id) =>
-    normalizeLowercaseStringOrEmpty(normalizeStaticProviderModelId(provider, id)),
-  );
-  return extractModelCompat(match);
-}
-
-/** Resolves the grouped effective tool inventory and user-visible filtering notices. */
 export async function resolveEffectiveToolInventory(
   params: ResolveEffectiveToolInventoryParams,
 ): Promise<EffectiveToolInventoryResult> {
@@ -347,7 +350,6 @@ export async function resolveEffectiveToolInventory(
     resolveSessionAgentId({ sessionKey: params.sessionKey, config: params.cfg });
   const workspaceDir = params.workspaceDir ?? resolveAgentWorkspaceDir(params.cfg, agentId);
   const agentDir = params.agentDir ?? resolveAgentDir(params.cfg, agentId);
-  const authProfileStoreSource = await hasAnyAuthProfileStoreSourceAsync(agentDir);
   const runtimeModelContext =
     Object.hasOwn(params, "modelApi") || Object.hasOwn(params, "runtimeModel")
       ? {
@@ -362,7 +364,7 @@ export async function resolveEffectiveToolInventory(
           modelProvider: params.modelProvider,
           modelId: params.modelId,
         });
-  const modelCompat = resolveConfiguredModelCompat(params);
+  const modelCompat = runtimeModelContext.runtimeModel?.compat;
 
   const capabilityProfile =
     params.conversationCapabilityProfile ??
@@ -370,21 +372,45 @@ export async function resolveEffectiveToolInventory(
       ...params,
       config: params.cfg,
       agentId,
+      workspaceDir,
       agentAccountId: params.accountId,
     }));
   const diagnostics = createToolAccessDiagnostics({ profiles: capabilityProfile.policy.profiles });
-  const effectiveTools = await withGatewayToolInventoryScope(params.cfg, workspaceDir, () =>
-    createOpenClawCodingToolsInternalAsync(
+  const effectivePolicy = capabilityProfile.policy;
+  const profile = effectivePolicy.providerProfile ?? effectivePolicy.profile ?? "full";
+  if (!supportsModelTools({ compat: modelCompat })) {
+    return {
+      agentId,
+      profile,
+      groups: [],
+      toolAccess: diagnostics.finish([]),
+      notices: [
+        {
+          id: "model-tools-unavailable",
+          severity: "info",
+          message:
+            "The selected model does not support tools. Select a tool-capable model to use tools.",
+        },
+      ],
+    };
+  }
+  let githubPreviewUnavailable = false;
+  const effectiveTools = await withGatewayToolInventoryScope(params.cfg, workspaceDir, async () => {
+    const tools = await createOpenClawCodingToolsInternalAsync(
       {
         ...params,
         conversationCapabilityProfile: capabilityProfile,
-        authProfileStoreSource,
+        githubPublicationPreview: true,
+        githubPublicationConfigurationAware:
+          !params.agentRuntime || params.agentRuntime === "openclaw" ? true : undefined,
         agentId,
         workspaceDir,
         agentDir,
         config: params.cfg,
         modelApi: runtimeModelContext.modelApi,
         modelBaseUrl: runtimeModelContext.runtimeModel?.baseUrl,
+        modelHasVision:
+          params.modelHasVision ?? runtimeModelContext.runtimeModel?.input?.includes("image"),
         modelCompat,
         senderName: params.senderName ?? undefined,
         senderUsername: params.senderUsername ?? undefined,
@@ -397,8 +423,33 @@ export async function resolveEffectiveToolInventory(
       },
       undefined,
       diagnostics.onFilter,
-    ),
-  );
+    );
+    if (params.agentRuntime !== "codex" || !params.githubPublicationAvailable) {
+      return tools;
+    }
+    const toolsByName = buildReadableToolsByName(tools);
+    const githubToolNames = ["github_identity_status", "github_publish"].filter((name) =>
+      toolsByName.has(name),
+    );
+    if (githubToolNames.length === 0) {
+      return tools;
+    }
+    const surface = { dirName: "codex", artifactBasename: "tool-profile-api.js" };
+    githubPreviewUnavailable = !hasBundledPluginPublicSurface(surface);
+    const allowed = new Set(
+      githubPreviewUnavailable
+        ? []
+        : loadBundledPluginPublicSurfaceModuleSync<{
+            filterDynamicToolNames: (names: readonly string[], config: OpenClawConfig) => string[];
+          }>(surface).filterDynamicToolNames(githubToolNames, params.cfg),
+    );
+    const excluded = new Set(
+      githubToolNames
+        .filter((name) => !allowed.has(name))
+        .flatMap((name) => toolsByName.get(name) ?? []),
+    );
+    return tools.filter((tool) => !excluded.has(tool));
+  });
   const projectedInventory = buildRuntimeCompatibleToolInventory({
     tools: effectiveTools,
     cfg: params.cfg,
@@ -408,13 +459,14 @@ export async function resolveEffectiveToolInventory(
     modelApi: runtimeModelContext.modelApi,
     runtimeModel: runtimeModelContext.runtimeModel,
   });
-  const effectivePolicy = capabilityProfile.policy;
-  const profile = effectivePolicy.providerProfile ?? effectivePolicy.profile ?? "full";
   const entries = projectedInventory.entries;
-  const notices = [
+  const notices: EffectiveToolInventoryNotice[] = [
     ...projectedInventory.notices,
     ...(buildToolInventoryNotices({ cfg: params.cfg, profile, entries, effectivePolicy }) ?? []),
   ];
+  if (githubPreviewUnavailable) {
+    notices.push(CODEX_GITHUB_PREVIEW_UNAVAILABLE_NOTICE);
+  }
   const groups = buildEffectiveToolInventoryGroups(entries);
 
   return {

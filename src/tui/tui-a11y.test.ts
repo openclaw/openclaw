@@ -1,19 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
-import {
-  createA11yStatusReporter,
-  noForcedRender,
-  resolveTuiA11y,
-  setupTuiA11y,
-} from "./tui-a11y.js";
+import { tuiTheme } from "./theme/theme.js";
+import { createA11yStatusReporter, resolveTuiA11y, withTuiA11y } from "./tui-a11y.js";
 
-const configOn = { ui: { tui: { screenReader: true } } } as OpenClawConfig;
-const configOff = { ui: { tui: { screenReader: false } } } as OpenClawConfig;
+const configOn = { ui: { tui: { screenReader: true } } } satisfies OpenClawConfig;
+const configOff = { ui: { tui: { screenReader: false } } } satisfies OpenClawConfig;
 
 describe("resolveTuiA11y", () => {
   it("defaults to off", () => {
     expect(resolveTuiA11y({})).toEqual({ screenReader: false });
-    expect(resolveTuiA11y({ config: {} as OpenClawConfig })).toEqual({ screenReader: false });
+    expect(resolveTuiA11y({ config: {} })).toEqual({ screenReader: false });
   });
 
   it("enables from the flag even when config is off", () => {
@@ -22,6 +18,7 @@ describe("resolveTuiA11y", () => {
 
   it("enables from config alone", () => {
     expect(resolveTuiA11y({ config: configOn })).toEqual({ screenReader: true });
+    expect(resolveTuiA11y({ flag: false, config: configOn })).toEqual({ screenReader: true });
   });
 
   it("stays off when the flag is false and config is off", () => {
@@ -50,7 +47,7 @@ describe("createA11yStatusReporter", () => {
     for (const status of ["sending", "waiting", "streaming", "streaming", "idle"]) {
       reporter.update(status);
     }
-    expect(lines).toEqual(["Working", "Status: waiting", "Status: streaming", "Done in 0s"]);
+    expect(lines).toEqual(["Working", "Status: waiting", "Status: working", "Done in 0s"]);
     expect(bell).toHaveBeenCalledTimes(1);
   });
 
@@ -77,29 +74,22 @@ describe("createA11yStatusReporter", () => {
   });
 });
 
-describe("setupTuiA11y", () => {
+describe("withTuiA11y", () => {
   it("announces screen reader mode once at launch, and only when it is on", async () => {
     const { default: chalk } = await import("chalk");
     const saved = chalk.level;
     const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     try {
       chalk.level = 3;
-      setupTuiA11y({ flag: false });
+      expect(withTuiA11y({ flag: false }, () => tuiTheme.bold("x"))).not.toBe("x");
       expect(write).not.toHaveBeenCalled();
       expect(chalk.bold("x")).not.toBe("x");
-      setupTuiA11y({ flag: true });
+      expect(withTuiA11y({ flag: true }, () => tuiTheme.bold("x"))).toBe("x");
+      expect(tuiTheme.bold("x")).not.toBe("x");
       expect(write).toHaveBeenCalledExactlyOnceWith("Screen reader mode on\n");
     } finally {
       write.mockRestore();
       chalk.level = saved;
     }
-  });
-});
-
-describe("noForcedRender", () => {
-  it("drops the force flag so finished runs keep differential rendering", () => {
-    const tui = { requestRender: vi.fn() };
-    noForcedRender(tui).requestRender(true);
-    expect(tui.requestRender.mock.calls).toEqual([[]]);
   });
 });

@@ -4,7 +4,6 @@ import {
   type AcpSessionEntryExpectation,
 } from "../../acp/runtime/session-meta-entry.kernel.js";
 import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
-import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveChatSendOriginatingRoute } from "./chat-origin-routing.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
@@ -17,45 +16,34 @@ export function prepareChatSendAdmissionContext(params: {
   request: NormalizedChatSendRequest;
   session: PreparedChatSendSession;
   client: GatewayRequestHandlerOptions["client"];
-  controllerInput?: ChatSendAdmissionParams["controllerInput"];
 }) {
   const { request, session, client } = params;
   const { p, explicitOrigin, normalizedAttachments } = request;
   const { cfg, entry, sessionKey, selectedAgent, agentId, clientRunId, resolvedSessionModel } =
     session;
-  const originatingRoute = resolveChatSendOriginatingRoute({
-    client: request.clientInfo,
-    deliver: p.deliver,
-    entry,
-    explicitOrigin,
-    hasConnectedClient: client?.connect !== undefined,
-    mainKey: cfg.session?.mainKey,
-    sessionKey,
-  });
   return {
-    queuePolicy:
-      params.controllerInput?.policy ??
-      resolveQueueSettings({
-        cfg,
-        channel: originatingRoute.originatingChannel,
-        sessionEntry: entry,
-        inlineMode: p.queueMode,
-      }),
     chatSendTraceAttributes: {
       runId: clientRunId,
       sessionKey,
       agentId: selectedAgent.agentId ?? agentId,
-      provider: resolvedSessionModel.provider,
-      model: resolvedSessionModel.model,
+      provider: resolvedSessionModel?.provider ?? null,
+      model: resolvedSessionModel?.model ?? null,
       hasAttachments: normalizedAttachments.length > 0,
       hasExplicitOrigin: explicitOrigin !== undefined,
       hasConnectedClient: client?.connect !== undefined,
     },
-    originatingRoute,
+    originatingRoute: resolveChatSendOriginatingRoute({
+      client: request.clientInfo,
+      deliver: p.deliver,
+      entry,
+      explicitOrigin,
+      hasConnectedClient: client?.connect !== undefined,
+      mainKey: cfg.session?.mainKey,
+      sessionKey,
+    }),
   };
 }
 
-/** Reuse request preparation; final ordered admission checks this lifecycle binding. */
 export async function prepareChatSendAcpMetadata(
   { session, diagnostics }: ChatSendAdmissionParams,
   currentSelection?: { binding: AcpSessionEntryExpectation; canonicalKey: string },
@@ -87,13 +75,11 @@ export function prepareChatSendAcpRefresh(
     return undefined;
   }
   const binding = latest.entry ? captureAcpSessionEntryBinding(latest.entry) : null;
-  // The request snapshot may precede a queued same-ID lifecycle change.
   return isDeepStrictEqual(prepared.binding, binding)
     ? undefined
     : () => prepareChatSendAcpMetadata(params, { binding, canonicalKey: latest.canonicalKey });
 }
 
-/** Check the captured target assertion and settle admission failure before responding. */
 export function assertChatSendSessionTargetOrRespond(params: {
   assertSessionTargetCurrent: () => void;
   cleanup: () => void;

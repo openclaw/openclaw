@@ -9,8 +9,19 @@ import { profileDirectory } from "../../../lib/profile-directory.ts";
 import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
 import { createSessionOwnerMenuHarness } from "../../../test-helpers/session-owner-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import {
+  displayedChatSessionBranches,
+  getChatBranchesQueryState,
+  loadChatBranches,
+} from "../chat-history-branches.ts";
+import { makeChatHost } from "../chat-host.test-support.ts";
+import { createMountedPanes } from "../chat-pane-mounted.test-support.ts";
 import type { HeaderMenuAction } from "../chat-pane-session-menu-contract.ts";
-import { createPaneHeaderWorkspaceFixture, createTestChatPane } from "../chat-pane.test-support.ts";
+import {
+  createPaneHeaderWorkspaceFixture,
+  createTestChatPane,
+  getPaneTestRuntime,
+} from "../chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "../chat-state-host.ts";
 import type { HeaderMenuProps } from "./chat-header-session-menu.tsx";
@@ -105,8 +116,35 @@ async function mountMenu(
   return menu;
 }
 
+async function mountBranchMenu(state: ReturnType<typeof makeChatHost>, compact = false) {
+  const menu = await mountMenu({ compact }, false);
+  const onOpenChange = (open: boolean) => {
+    if (open) {
+      void loadChatBranches(state).then(publish);
+    }
+  };
+  const onRetry = () => {
+    void loadChatBranches(state, { retry: true }).then(publish);
+  };
+  function publish() {
+    const branchQuery = getChatBranchesQueryState(state);
+    menu.versions = {
+      branches: displayedChatSessionBranches(state),
+      query: branchQuery.status === "idle" ? { status: "loading" } : branchQuery,
+      disabledReason: null,
+      onOpenChange,
+      onRetry,
+      onSelect: vi.fn(),
+    };
+  }
+  publish();
+  await openMenu(menu);
+  return { menu, publish };
+}
+
 async function openMenu(menu: HeaderMenuElement) {
   expect(menu.openMenu()).toBe(true);
+  await import("./chat-header-session-menu-content.tsx");
   await waitForSolid(() => expect(menu.querySelector('[data-value="rename"]')).not.toBeNull());
 }
 
@@ -189,7 +227,7 @@ async function select(menu: HeaderMenuElement, value: string) {
 it("focuses the current first row when reopening removes the parked first row", async () => {
   const menu = await mountMenu({}, false);
   await openMenu(menu);
-  const previousFirst = item(menu, "Command palette");
+  const previousFirst = item(menu, "Search");
   const trigger = menu.readTrigger()!;
   const hidden = whenHidden(menu);
   press(panel(menu), "Escape");
@@ -275,7 +313,7 @@ it.each(["MacIntel", "Win32"])(
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     const menu = await mountMenu({ archiveShortcut: true });
     expect(shortcut(item(menu, "Archive session"), true)).toBe(
-      platform === "MacIntel" ? "A/⌘⇧A" : "A/Ctrl+Shift+A",
+      platform === "MacIntel" ? "A/⌘⇧A" : "A/Ctrl⇧A",
     );
     menu.archiveShortcut = false;
     await menu.updateComplete;
@@ -331,6 +369,54 @@ it("preserves row-discovered groups when the gateway catalog lags", async () => 
   ]);
 });
 
+it.each([false, true])("closes Versions on account replacement, compact=%s", async (compact) => {
+  const { pane, state } = createMountedPanes([]);
+  getPaneTestRuntime(pane).viewport = { narrow: compact };
+  const client = expectDefined(state.client, "client");
+  Object.defineProperty(client, "recoveryScope", {
+    configurable: true,
+    value: "first-account",
+  });
+  const listBranches = vi.spyOn(state.sessions, "listBranches").mockResolvedValue([
+    { leafEntryId: "current", active: true, headline: "Current", messageCount: 1 },
+    { leafEntryId: "previous", active: false, headline: "Previous", messageCount: 1 },
+  ]);
+  const container = document.body.appendChild(document.createElement("div"));
+  containers.push(container);
+  const render = () =>
+    renderPaneHeaderInto(
+      pane.renderPaneHeader(
+        createPaneHeaderWorkspaceFixture(state),
+        row({ key: state.sessionKey }),
+        false,
+        undefined,
+        false,
+        null,
+      ),
+      container,
+    );
+  render();
+  const menu = expectDefined(
+    container.querySelector<HeaderMenuElement>("openclaw-chat-header-session-menu"),
+    "session menu",
+  );
+  await menu.updateComplete;
+  await openMenu(menu);
+  await select(menu, compact ? "compact:open-versions" : "submenu:versions");
+  await vi.waitFor(() => expect(listBranches).toHaveBeenCalledOnce());
+  render();
+  await menu.updateComplete;
+  expect(panel(menu).matches(":popover-open")).toBe(true);
+  expect(item(menu, "Current")).toBeTruthy();
+  Object.defineProperty(client, "recoveryScope", { value: "next-account" });
+  pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client });
+  render();
+  await menu.updateComplete;
+  flush();
+  expect(panel(menu).matches(":popover-open")).toBe(false);
+  expect(listBranches).toHaveBeenCalledOnce();
+});
+
 it.each([false, true])("gates view preferences during onboarding=%s", async (onboarding) => {
   const onSettingsChange = vi.fn<(patch: Partial<UiSettings>) => void>();
   const menu = await mountMenu({
@@ -348,6 +434,7 @@ it.each([false, true])("gates view preferences during onboarding=%s", async (onb
     true,
     true,
     false,
+    false,
   ]);
   if (onboarding) {
     expect(viewItems.every((entry) => entry.disabled)).toBe(true);
@@ -359,7 +446,13 @@ it.each([false, true])("gates view preferences during onboarding=%s", async (onb
       "Stored in this browser only.",
     );
   }
-  for (const value of ["reasoning", "tool-calls", "commentary", "speech-bubbles"]) {
+  for (const value of [
+    "reasoning",
+    "tool-calls",
+    "commentary",
+    "inline-commands",
+    "speech-bubbles",
+  ]) {
     await select(menu, `view:${value}`);
   }
   expect(onSettingsChange.mock.calls.map(([patch]) => patch)).toEqual(
@@ -369,6 +462,7 @@ it.each([false, true])("gates view preferences during onboarding=%s", async (onb
           { chatShowThinking: false },
           { chatShowToolCalls: false },
           { chatPersistCommentary: false },
+          { chatInlineCommands: true },
           { chatBubbleSessionKeys: ["agent:main:test"], chatBubbleDisabledSessionKeys: undefined },
         ],
   );
@@ -396,7 +490,6 @@ it.each([false, true])("keeps bubble mode on the menu session in compact=%s", as
   });
   menu.settings = { ...menu.settings, ...onSettingsChange.mock.calls[0]![0] };
   await menu.updateComplete;
-  // The open checkbox keeps its DOM identity and keyboard navigation position.
   expect(item(menu, "Speech bubbles")).toBe(bubbleItem);
   expect(bubbleItem.getAttribute("aria-checked") === "true").toBe(true);
   expect(bubbleItem.closest('[role="menu"]')?.matches(":popover-open")).toBe(true);
@@ -570,4 +663,150 @@ it("emits terminal continuation only while the current Gateway is connected", as
   onAction.mockClear();
   await select(disconnected, "continue-in-terminal");
   expect(onAction).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "requests unknown Versions only on activation, compact=%s",
+  async (compact) => {
+    const list = vi.fn().mockResolvedValue({
+      branches: [
+        { leafEntryId: "first", headline: "First", messageCount: 1, active: true },
+        { leafEntryId: "second", headline: "Second", messageCount: 1, active: false },
+      ],
+    });
+    const state = makeChatHost({ requestHandlers: { "sessions.branches.list": list } });
+    const { menu, publish } = await mountBranchMenu(state, compact);
+    expect(list).not.toHaveBeenCalled();
+    await select(menu, compact ? "compact:open-versions" : "submenu:versions");
+    await waitForSolid(() => expect(list).toHaveBeenCalledOnce());
+    await waitForSolid(() => expect(menu.textContent).toContain("Second"));
+    menu.readTrigger()!.click();
+    await waitForSolid(() => expect(panel(menu).matches(":popover-open")).toBe(false));
+    state.connectionEpoch += 1;
+    publish();
+    await menu.updateComplete;
+    expect(list).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps the first empty Versions result visible, then hides its known-empty trigger", async () => {
+  const onDemand = vi.fn();
+  const menu = await mountMenu(
+    {
+      versions: {
+        branches: [],
+        query: { status: "loading" },
+        disabledReason: "Offline",
+        onOpenChange: (open) => {
+          if (open) {
+            onDemand();
+          }
+        },
+        onSelect: vi.fn(),
+      },
+    },
+    false,
+  );
+  await openMenu(menu);
+  expect(onDemand).not.toHaveBeenCalled();
+  const trigger = item(menu, "Versions");
+  expect(trigger.disabled).toBe(false);
+  expect(trigger.title).toBe("Offline");
+  trigger.click();
+  await menu.updateComplete;
+  expect(onDemand).toHaveBeenCalledOnce();
+  menu.versions = { ...menu.versions!, hidden: true, query: { status: "ready" } };
+  await waitForSolid(() =>
+    expect(submenu(trigger).textContent).toContain("No earlier versions yet."),
+  );
+  expect(trigger.isConnected).toBe(true);
+  menu.readTrigger()!.click();
+  await waitForSolid(() => expect(panel(menu).matches(":popover-open")).toBe(false));
+  await openMenu(menu);
+  await waitForSolid(() =>
+    expect(menu.querySelector('[data-value="submenu:versions"]')).toBeNull(),
+  );
+});
+
+it.each([false, true])(
+  "releases the original Versions observer when its open section is removed, compact=%s",
+  async (compact) => {
+    const onOpenChange = vi.fn();
+    const menu = await mountMenu(
+      {
+        compact,
+        versions: {
+          branches: [
+            { leafEntryId: "current", headline: "Current", messageCount: 1, active: true },
+            { leafEntryId: "earlier", headline: "Earlier", messageCount: 1, active: false },
+          ],
+          query: { status: "ready" },
+          disabledReason: null,
+          onOpenChange,
+          onSelect: vi.fn(),
+        },
+      },
+      false,
+    );
+    await openMenu(menu);
+    await select(menu, compact ? "compact:open-versions" : "submenu:versions");
+    expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(true);
+    const versions = menu.versions!;
+    menu.versions = undefined;
+    await menu.updateComplete;
+    flush();
+    expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(false);
+    expect(panel(menu).matches(":popover-open")).toBe(true);
+    expect(onOpenChange.mock.calls.map(([open]) => open)).toEqual([true, false]);
+    if (compact) {
+      menu.versions = { ...versions };
+      await waitForSolid(() => expect(onOpenChange.mock.calls.at(-1)?.[0]).toBe(true));
+      await select(menu, "compact:back");
+      expect(panel(menu).matches(":popover-open")).toBe(true);
+      expect(onOpenChange.mock.calls.map(([open]) => open)).toEqual([true, false, true, false]);
+    }
+  },
+);
+
+it("renders a failed Versions read and retries through the current loader", async () => {
+  const list = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Versions temporarily unavailable"))
+    .mockResolvedValue({
+      branches: [
+        { leafEntryId: "recovered", headline: "Recovered version", messageCount: 1, active: true },
+      ],
+    });
+  const state = makeChatHost({ requestHandlers: { "sessions.branches.list": list } });
+  const { menu } = await mountBranchMenu(state);
+  await select(menu, "submenu:versions");
+  await waitForSolid(() => expect(menu.textContent).toContain("Versions temporarily unavailable"));
+  expect(list).toHaveBeenCalledOnce();
+  await select(menu, "versions-retry");
+  await waitForSolid(() => expect(menu.textContent).toContain("Recovered version"));
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it("keeps offline Versions reachable for an explicit reopen", async () => {
+  const list = vi.fn().mockResolvedValue({
+    branches: [
+      { leafEntryId: "connected", headline: "Connected version", messageCount: 1, active: true },
+    ],
+  });
+  const state = makeChatHost({ requestHandlers: { "sessions.branches.list": list } });
+  state.connected = false;
+  const { menu, publish } = await mountBranchMenu(state);
+  await select(menu, "submenu:versions");
+  expect(list).not.toHaveBeenCalled();
+  state.connected = true;
+  state.connectionEpoch += 1;
+  publish();
+  await menu.updateComplete;
+  expect(list).not.toHaveBeenCalled();
+  menu.readTrigger()!.click();
+  await waitForSolid(() => expect(panel(menu).matches(":popover-open")).toBe(false));
+  await openMenu(menu);
+  await select(menu, "submenu:versions");
+  await waitForSolid(() => expect(menu.textContent).toContain("Connected version"));
+  expect(list).toHaveBeenCalledOnce();
 });

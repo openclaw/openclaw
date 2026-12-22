@@ -1,9 +1,10 @@
 import { resolveMutableAgentEntry } from "../agents/agent-scope-config.js";
 import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
+import { resolveConfiguredModelPolicyAllow } from "../agents/model-selection-shared.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
+import { applyModelAllowlist } from "../flows/model-picker-allowlist.js";
 import {
-  applyModelAllowlist,
   applyModelFallbacksFromSelection,
   promptDefaultModel,
   promptModelAllowlist,
@@ -78,7 +79,6 @@ function resolveCanonicalOpenAISelectionForLegacyCodexPrimary(
   return selectedModels.find((model) => model.trim() === canonical);
 }
 
-/** Prompt for model provider credentials and explicit default model policy settings. */
 export async function promptAuthConfig(
   cfg: OpenClawConfig,
   runtime: RuntimeEnv,
@@ -154,8 +154,6 @@ export async function promptAuthConfig(
     if (applied.utilityModelOverride) {
       return applyOnboardingUtilityModel(next, target, applied.utilityModelOverride);
     }
-    // Auth recommendations initialize an unset primary; reauth must not replace
-    // the target's explicit or inherited model.
     if (
       applied.agentModelOverride &&
       !resolveAgentEffectiveModelPrimary(beforeAuthConfig, target.agentId)
@@ -181,6 +179,9 @@ export async function promptAuthConfig(
     }
     break;
   }
+
+  const hasAllowlist =
+    resolveConfiguredModelPolicyAllow({ cfg, agentId: target.agentId }).refs.length > 0;
 
   if (authChoice !== "custom-api-key") {
     const config = next;
@@ -241,6 +242,7 @@ export async function promptAuthConfig(
       preferredProvider: promptProvider,
       providerScopedCatalog: useProviderScopedCatalog,
       loadCatalog: shouldLoadModelCatalog,
+      restrictsPicker: hasAllowlist,
     });
     if (allowlistSelection.models) {
       const selectedModels = allowlistSelection.models;
@@ -252,15 +254,19 @@ export async function promptAuthConfig(
       if (canonicalPrimary) {
         next = applyOnboardingPrimaryModel(next, target, canonicalPrimary);
       }
-      next = applyAgentModelDefaults(next, target, (projected) =>
-        applyModelAllowlist(
-          applyModelFallbacksFromSelection(projected, selectedModels, {
-            scopeKeys: allowlistSelection.scopeKeys,
-          }),
-          selectedModels,
-          { scopeKeys: allowlistSelection.scopeKeys },
-        ),
-      );
+      const { scopeKeys } = allowlistSelection;
+      next = applyAgentModelDefaults(next, target, (projected) => {
+        const withFallbacks =
+          hasAllowlist && !scopeKeys
+            ? projected
+            : applyModelFallbacksFromSelection(projected, selectedModels, {
+                scopeKeys,
+                fallbacksOnly: !hasAllowlist,
+              });
+        return hasAllowlist
+          ? applyModelAllowlist(withFallbacks, selectedModels, { scopeKeys })
+          : withFallbacks;
+      });
     }
   }
 

@@ -13,6 +13,7 @@ import { registerCodexCliMetadata } from "./cli-metadata.js";
 import {
   createCodexAppServerAgentHarness,
   createCodexAppServerNativeCompaction,
+  retireCodexAppServerBuild,
 } from "./harness.js";
 import { buildCodexMediaUnderstandingProvider } from "./media-understanding-provider.js";
 import codexProviderDiscovery from "./provider-discovery.js";
@@ -45,6 +46,10 @@ import {
 import { buildCodexMigrationProvider } from "./src/migration/provider.js";
 import { createCodexPluginsTool } from "./src/native-plugin-tool.js";
 import { createCodexThreadsTool } from "./src/native-thread-tool.js";
+import {
+  createCodexNodeAppServerCommand,
+  createCodexNodeAppServerInvokePolicy,
+} from "./src/node-app-server.js";
 import {
   createCodexCliSessionNodeHostCommands,
   createCodexCliSessionNodeInvokePolicies,
@@ -106,8 +111,6 @@ export default definePluginEntry({
       { scope: "operator.admin" },
     );
     api.registerService(codexNativeProfileRecoveryService);
-    // Bundled modules may execute from a shared dist chunk, so import.meta.url
-    // cannot identify the owning plugin package or its pinned dependencies.
     setManagedCodexPluginRoot(api.rootDir);
     api.registerProvider(codexProviderDiscovery);
     const resolveCurrentConfig = () => api.runtime.config.current() as OpenClawConfig;
@@ -122,11 +125,6 @@ export default definePluginEntry({
         id: "codex",
         origin: "bundled",
         rootConfig: liveConfig,
-        // Core auto-enables this bundled plugin whenever the operator declares a
-        // codex config block, so a live block is the plugin-side default. Gating
-        // on a feature flag (supervision) here would silently drop unrelated
-        // harness settings such as appServer.homeScope; feature gates belong in
-        // the feature's own surface (see requireLiveToolPolicy).
         enabledByDefault: livePluginConfig !== undefined,
       }).enabled;
       return enabled ? livePluginConfig : undefined;
@@ -162,10 +160,7 @@ export default definePluginEntry({
     const openBindingMutationStore = () =>
       (bindingMutationStore ??=
         api.runtime.state.openKeyedStoreV2<StoredCodexAppServerBinding>(bindingStateOptions));
-    // The base registration runtime deliberately rejects state access. Open the
-    // store only when a proxied runtime performs the first binding operation.
     const lazyBindingStateStore: Parameters<typeof createLazyCodexAppServerBindingStore>[0] = {
-      // Final effect guards retain raw SDK revocations through 2026-12-31.
       lookup: (key) => openBindingStateStore().lookup(key),
       prepareRead: async (key) => {
         const { preparePluginStateRead } = await loadPluginState();
@@ -178,7 +173,7 @@ export default definePluginEntry({
       asyncReads: {
         lookup: (key) => openBindingMutationStore().lookup(key),
         lookupMany: (keys) => openBindingMutationStore().lookupMany(keys),
-        entries: () => openBindingMutationStore().entries(),
+        entriesInKeyRange: (range) => openBindingMutationStore().entriesInKeyRange(range),
       },
       withCurrent: (authority) =>
         api.runtime.state.openKeyedStoreV2<StoredCodexAppServerBinding>(
@@ -190,8 +185,6 @@ export default definePluginEntry({
       (managedThreadStateStore ??= api.runtime.state.openKeyedStoreV2<StoredCodexManagedThread>({
         namespace: CODEX_MANAGED_THREAD_NAMESPACE,
         maxEntries: CODEX_MANAGED_THREAD_MAX_ENTRIES,
-        // Catalog-only ownership may evict its oldest row. Modern rollouts/transcripts are
-        // rediscovered from provenance; very old markerless sessions may reappear after eviction.
         overflowPolicy: "evict-oldest",
       }));
     const lazyManagedThreadStateStore: NonNullable<
@@ -277,12 +270,17 @@ export default definePluginEntry({
       );
     }
     const agentHarnessOptions = {
+      pluginConfig: registrationConfig,
       bindingStore,
       sessionCatalogControlFactory,
       resolveConfig: resolveCurrentConfig,
       resolvePluginConfig: resolveCurrentPluginConfig,
       runtime: api.runtime,
     };
+    api.lifecycle.registerRuntimeLifecycle({
+      id: "codex-app-server",
+      retireBuild: retireCodexAppServerBuild,
+    });
     api.registerAgentHarness(createCodexAppServerAgentHarness(agentHarnessOptions), {
       nativeCompaction: createCodexAppServerNativeCompaction(agentHarnessOptions),
     });
@@ -340,6 +338,8 @@ export default definePluginEntry({
     for (const policy of createCodexCliSessionNodeInvokePolicies()) {
       api.registerNodeInvokePolicy(policy);
     }
+    api.registerNodeHostCommand(createCodexNodeAppServerCommand());
+    api.registerNodeInvokePolicy(createCodexNodeAppServerInvokePolicy());
     api.registerNodeHostCommand(createCodexNodeExecServerCommand());
     api.registerNodeInvokePolicy(createCodexNodeExecServerInvokePolicy());
     api.registerCommand(
@@ -404,22 +404,11 @@ export default definePluginEntry({
         return;
       }
       const sessionKey = event.sessionKey ?? ctx.sessionKey;
-      // A cross-key handoff (dashboard "New Chat", a fork) fires session_end on
-      // the parent only to start an INDEPENDENT child session under a different
-      // key; that child owns its own Codex thread binding (a Codex fork is a new
-      // thread, not a transfer of the parent's). Retiring the parent's still-live
-      // binding here would strand it, so skip when the successor provably lives
-      // under a different session key. The only cross-key emitter (gateway child
-      // creation) keeps the parent row live; same-key rollovers omit or repeat
-      // the key and still retire, as do unknown-current-key ends (no provable
-      // handoff) and later idle/daily ends. See #106778.
       const endedSessionKey = sessionKey?.trim();
       const nextSessionKey = event.nextSessionKey?.trim();
       if (endedSessionKey && nextSessionKey && nextSessionKey !== endedSessionKey) {
         return;
       }
-      // Reset hooks already clear in-place lifecycle state before the next turn.
-      // A delayed session_end must not retire a replacement that reuses the id.
       if (event.nextSessionId?.trim() === event.sessionId.trim()) {
         return;
       }

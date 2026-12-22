@@ -2,6 +2,7 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import { resolveExecCode, resolveExecTitle } from "../../../../src/agents/tool-display-exec.js";
+import { t } from "../../i18n/index.ts";
 import {
   MAX_DIFF_RENDER_LINES,
   buildWriteDiffLines,
@@ -16,6 +17,7 @@ import {
 } from "./tool-call-diff.ts";
 import {
   COMMAND_TOOL_NAMES,
+  execTargetLabel,
   PATCH_TOOL_NAMES,
   resolveToolCallInput,
   type ToolCallKind,
@@ -118,7 +120,6 @@ function appendHunk(
   ) {
     const kind: DiffLineKind = raw.startsWith("+") ? "add" : raw.startsWith("-") ? "del" : "ctx";
     const lineNo = kind === "del" ? hunk?.oldLine : hunk?.newLine;
-    // Context consumes both sides together; unnumbered patch hunks keep both absent.
     if (hunk && (kind !== "ctx" || (hunk.oldLine !== undefined && hunk.newLine !== undefined))) {
       if (kind !== "add" && hunk.oldLine !== undefined) {
         hunk.oldLine += 1;
@@ -141,11 +142,9 @@ function appendHunk(
 
 function sectionLabel(section: PatchSection): string {
   if (section.operation === "update" && section.path !== section.sourcePath) {
-    return `Move ${section.sourcePath} → ${section.path}`;
+    return t("chat.toolCards.patch.move", { source: section.sourcePath, path: section.path });
   }
-  const verb =
-    section.operation === "add" ? "Add" : section.operation === "delete" ? "Delete" : "Update";
-  return `${verb} ${section.path}`;
+  return t(`chat.toolCards.patch.${section.operation}`, { path: section.path });
 }
 
 function finish(collector: PatchCollector): PatchViewData | null {
@@ -360,19 +359,13 @@ type ToolCallViewSource = {
 
 export type ToolCallView = {
   kind: ToolCallKind;
-  /** Agent-supplied purpose for execution tools; does not describe their outcome. */
   title?: string;
-  /** Full command text for `command` rows (first line shown collapsed). */
   command?: string;
-  /** JavaScript source for code-mode execution, rendered without shell highlighting. */
   code?: string;
-  /** File basename or primary target shown bold in the row. */
   target?: string;
-  /** Dimmed secondary detail (directory, query scope, URL host…). */
   targetDetail?: string;
   diff?: DiffLine[];
   stat?: DiffStat;
-  /** Producer-recorded operations for patch rows. */
   fileOperations?: PatchFileOperation[];
 };
 
@@ -455,14 +448,9 @@ function resolveInsertionDiff(args: Record<string, unknown> | null): ResolvedEdi
     return null;
   }
   const lines = computeLineDiff("", insertText).lines;
-  // The text is known, but its surrounding file context is not. Omit an exact
-  // stat rather than implying this preview represents the final placement.
   return lines.length > 0 ? { diff: lines } : null;
 }
 
-// Cache entries remember which details object they were built from: live tool
-// rows first render with args only and gain result `details` (e.g. the edit
-// diff) later on the same args identity, which must invalidate the cache.
 const toolCallViewCache = new WeakMap<
   object,
   { details: unknown; name: string; view: ToolCallView }
@@ -496,7 +484,6 @@ function buildToolCallView(
 
   if (kind === "command") {
     const command = readNonBlankString(args?.command);
-    // Display the inner command from a harness's sh -lc wrapper.
     const shellWrapper = command?.match(
       /^\s*(?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh\s+-l?c\s+(['"])([\s\S]+)\1\s*$/,
     );
@@ -504,6 +491,7 @@ function buildToolCallView(
       kind,
       title: COMMAND_TOOL_NAMES.has(key) ? resolveExecTitle(args) : undefined,
       command: shellWrapper?.[2] ?? command,
+      target: input.exec ? execTargetLabel(args, source.details) : undefined,
       code: resolveExecCode(args),
     };
   }
@@ -578,7 +566,6 @@ function buildToolCallView(
     return {
       ...view,
       diff,
-      // Present details need created=true before zero removals are authoritative.
       ...(details && details.created !== true
         ? {}
         : { stat: { added: splitDiffLines(content).length, removed: 0 } }),
@@ -586,10 +573,7 @@ function buildToolCallView(
   }
 
   if (kind === "search") {
-    const pattern =
-      readNonBlankString(args?.pattern) ??
-      readNonBlankString(args?.query) ??
-      readNonBlankString(args?.glob);
+    const pattern = input.pattern;
     const path = input.path;
     if (!pattern && !path) {
       return { kind: "generic" };
@@ -598,7 +582,7 @@ function buildToolCallView(
   }
 
   if (kind === "fetch") {
-    const url = readNonBlankString(args?.url);
+    const url = input.url;
     if (!url) {
       return { kind: "generic" };
     }

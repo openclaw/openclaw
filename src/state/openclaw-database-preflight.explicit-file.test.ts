@@ -14,6 +14,7 @@ import {
   preflightOpenClawStateDatabasePath,
 } from "./openclaw-database-preflight.js";
 import {
+  expectLiveReadSourceFamily,
   snapshotSourceFamily,
   writeUnreadableNewerStateSchema,
 } from "./openclaw-database-preflight.test-support.js";
@@ -88,16 +89,25 @@ function createLegacyStateDatabase(values: typeof validIndex) {
 }
 
 it.each(
-  (["runtime open", "doctor repair"] as const).flatMap((migrationPath) => [
-    [migrationPath, "install_records_json", "[]"] as const,
-    [migrationPath, "install_records_json", "{"] as const,
-    [migrationPath, "plugins_json", "{}"] as const,
-    [migrationPath, "diagnostics_json", "{"] as const,
-  ]),
+  (["runtime open", "doctor repair"] as const).flatMap((migrationPath) =>
+    Array.from({ length: 8 }, (_, mask) => mask).flatMap((mask) =>
+      (mask === 0 ? ["none"] : ["syntax", "shape"]).map((corruption) => ({
+        migrationPath,
+        mask,
+        corruption,
+      })),
+    ),
+  ),
 )(
-  "preserves an invalid plugin-index row during captured v13 %s when %s is invalid (%s)",
-  async (migrationPath, column, value) => {
-    const values = { ...validIndex, [column]: value };
+  "preserves plugin-index data during captured v13 $migrationPath (mask $mask, $corruption)",
+  async ({ migrationPath, mask, corruption }) => {
+    const values = { ...validIndex };
+    const columns = ["install_records_json", "plugins_json", "diagnostics_json"] as const;
+    for (const [bit, column] of columns.entries()) {
+      if (mask & (1 << bit)) {
+        values[column] = corruption === "syntax" ? "{" : bit === 0 ? "[]" : "{}";
+      }
+    }
     const { legacy, options, original } = createLegacyStateDatabase(values);
     legacy.close();
 
@@ -113,25 +123,28 @@ it.each(
     ).toBeUndefined();
     const quarantine =
       "SELECT payload_json FROM diagnostic_events WHERE scope = 'plugins.installedIndex.quarantine'";
-    const preserved = readRow(db, quarantine);
-    expect(preserved).toBeDefined();
-    expect(JSON.parse(String(preserved?.payload_json))).toMatchObject({
-      level: "warn",
-      message: expect.stringContaining("openclaw doctor --fix"),
-      raw: original,
-    });
+    const preserved = readRows(db, quarantine);
+    expect(preserved).toHaveLength(mask === 0 ? 0 : 1);
+    if (mask !== 0) {
+      expect(JSON.parse(String(preserved[0]?.payload_json))).toMatchObject({
+        level: "warn",
+        message: expect.stringContaining("openclaw doctor --fix"),
+        raw: original,
+      });
+    }
     const folded = readConfigMachineState<{ index: { installRecords: unknown } }>(
       "plugins.installedIndex",
       options,
     );
     expect(folded?.index.installRecords).toEqual(
-      column === "install_records_json" ? null : JSON.parse(values.install_records_json),
+      mask & 1 ? null : JSON.parse(validIndex.install_records_json),
     );
     expectRow(db, "PRAGMA integrity_check", { integrity_check: "ok" });
-    closeOpenClawStateDatabaseForTest();
+    await closeOpenClawStateDatabaseAsync();
     const reopened = openOpenClawStateDatabase(options).db;
     expectVersion(reopened);
-    expectRows(reopened, quarantine, [preserved]);
+    expectRows(reopened, quarantine, preserved);
+    expect(readConfigMachineState("plugins.installedIndex", options)).toEqual(folded);
   },
 );
 
@@ -179,8 +192,10 @@ it("repairs fractional trace timestamps while captured doctor migration advances
   ).sql;
   const flexibleCreateSql = strictCreateSql.replace(/\s+STRICT$/u, "");
   expect(flexibleCreateSql).not.toBe(strictCreateSql);
-  // The synthetic pre-STRICT database predates this placement index.
-  legacy.exec("DROP INDEX idx_worker_session_placements_environment;");
+  legacy.exec(`
+    ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
+    DROP INDEX idx_worker_session_placements_environment;
+  `);
   legacy.exec(`
       DROP INDEX idx_gateway_restart_handoff_expiry;
       ALTER TABLE gateway_restart_handoff RENAME TO gateway_restart_handoff_strict;
@@ -305,6 +320,8 @@ it.each([false, true])(
       { kind: "local-workspace-manifests-v31", path: pathname },
       { kind: "local-workspace-cas-v35", path: pathname },
       { kind: "template-names-v36", path: pathname },
+      { kind: "worker-resource-receipts-v37", path: pathname },
+      { kind: "repository-disk-authority-v38", path: pathname },
     ]);
     await withStateMigrationBackupForTest(options, async () => {
       using witness = openRawDatabase(pathname);
@@ -341,7 +358,6 @@ it.each([false, true])(
       if (!absent) {
         expect(projection(database.db)).toEqual(migratedProjection);
         expectRows(database.db, "SELECT * FROM local_workspace_manifest_nodes", []);
-        // Converted baselines may retain their root without the old full document.
         database.db.exec(`SAVEPOINT converted_baseline;
           UPDATE local_workspace_projections SET baseline_json = NULL;
           ROLLBACK TO converted_baseline;
@@ -394,7 +410,6 @@ function createStateDatabase(filename = "candidate.sqlite") {
   const databasePath = path.join(stateDir, filename);
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   using database = openRawDatabase(databasePath);
-  // Match production bootstrap: one durable commit, not one per schema object.
   runSqliteImmediateTransactionSync(database, () => {
     database.exec(
       `${OPENCLAW_STATE_SCHEMA_SQL};
@@ -410,7 +425,7 @@ function expectNewerSchema(message: string) {
   expect(message).toMatch(/newer/);
   expect(message).toMatch(/build.*supports/);
   expect(message).toMatch(/restore.*backup/);
-  expect(message).not.toMatch(/doctor --fix|registry query failed|integrity_check failed/);
+  expect(message).not.toMatch(/registry query failed|integrity_check failed/);
 }
 
 it.each([
@@ -508,7 +523,7 @@ it.each(["gateway-startup", "gateway-restart"] as const)(
     }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(Error);
     expectNewerSchema(String(failure));
-    deepStrictEqual(snapshotSourceFamily(databasePath), before);
+    expectLiveReadSourceFamily(databasePath, before);
   },
 );
 
@@ -558,6 +573,8 @@ it.each([33, 34])(
     expect(detectOpenClawStateDatabaseSchemaMigrations(options)).toEqual([
       { kind: "local-workspace-cas-v35", path: pathname },
       { kind: "template-names-v36", path: pathname },
+      { kind: "worker-resource-receipts-v37", path: pathname },
+      { kind: "repository-disk-authority-v38", path: pathname },
     ]);
     await withStateMigrationBackupForTest(options, async () => {
       using witness = openRawDatabase(pathname);

@@ -4,10 +4,11 @@ import { throwCollectedErrors, throwSettledAggregate } from "../infra/error-grap
 import { formatErrorMessage } from "../infra/errors.js";
 import { runPluginCleanup } from "../plugins/plugin-instance-scope.js";
 import { normalizeCapabilityProviderId } from "../plugins/provider-registry-shared.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import { truncateUtf16Safe } from "../utils.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { createTranscriptAutoStartRetry } from "./auto-start-retry.js";
-import { createTranscriptsStore, stopTranscriptCapture } from "./capture-operations.js";
+import { stopTranscriptCapture } from "./capture-operations.js";
 import { activeSessions, TranscriptStartError } from "./capture-startup.js";
 import {
   createTranscriptSessionId,
@@ -20,9 +21,10 @@ import {
 import { hasSameTranscriptCaptureIntent } from "./config-reload.js";
 import { resolveTranscriptsConfig, type ResolvedTranscriptsAutoStartConfig } from "./config.js";
 import { beginConfiguredTranscriptStarts } from "./configured-start-status.js";
-import type { TranscriptOccupancyWatchHandle, TranscriptSourceLocator } from "./provider-types.js";
+import type { TranscriptOccupancyWatchHandle } from "./provider-types.js";
 import { sanitizeTranscriptSourceLocator, sourceFromParams } from "./source-locator.js";
-import { transcriptSessionSelector } from "./store.js";
+import { createTranscriptsStore, transcriptSessionSelector } from "./store.js";
+import type { TranscriptSourceLocator } from "./types.js";
 
 const AUTO_START_RETRY_ATTEMPTS = 12;
 const AUTO_START_RETRY_MS = 5_000;
@@ -57,7 +59,6 @@ function matchesConfiguredSource(
   );
 }
 
-/** Own configured captures independently of the room's provider connection. */
 export function createTranscriptsAutoStartService(
   ctx: TranscriptsRuntimeContext,
   getConfig?: () => OpenClawConfig | undefined,
@@ -70,7 +71,6 @@ export function createTranscriptsAutoStartService(
     stopping?: Promise<boolean>;
   }>();
   const guildOwners = new Map<string, { index: number }>();
-  // Admission history is service-wide; each entry retains only its physical cleanup work.
   const consumedSessions = new Map<string, symbol>();
   let stopped = false;
   let diagnostics: ReturnType<typeof beginConfiguredTranscriptStarts> | undefined;
@@ -92,7 +92,6 @@ export function createTranscriptsAutoStartService(
         if (current) {
           current.owner.index = index;
           current.owner.config = config;
-          // Reindex the retained owner's last produced fact into the new config snapshot.
           if (current.owner.diagnostic) {
             current.owner.diagnostic[0] = index;
             diagnostics.record(...current.owner.diagnostic);
@@ -119,7 +118,6 @@ export function createTranscriptsAutoStartService(
           ),
         });
       }
-      // Join this batch's startup and diagnostics; scheduled retries remain background work.
       return {
         settled: Promise.allSettled(
           [...entries].flatMap((entry) => Array.from(entry.pendingStarts)),
@@ -151,7 +149,6 @@ export function createTranscriptsAutoStartService(
       });
       const stopping = Promise.allSettled(
         selected.map(async (entry) => {
-          // A caller's deadline never discards or duplicates in-flight provider cleanup.
           entry.stopping ??= entry.stop(providerIds !== undefined).finally(() => {
             entry.stopping = undefined;
           });
@@ -171,7 +168,8 @@ export function createTranscriptsAutoStartService(
       );
       const settled = await awaitWithinDeadline(
         () => Promise.allSettled(selected.flatMap((entry) => Array.from(entry.pendingStarts))),
-        Date.now() + AUTO_START_STOP_TIMEOUT_MS,
+        monotonicNow() + AUTO_START_STOP_TIMEOUT_MS,
+        monotonicNow,
       );
       if (settled === ABSOLUTE_DEADLINE_EXPIRED) {
         void stopping.then((results) => {
@@ -191,7 +189,6 @@ export function createTranscriptsAutoStartService(
         ctx.logger.warn(`transcripts autoStart stop timed out waiting for pending starts`);
         return;
       }
-      // Only startup is deadline-bound; already acquired cleanup/finalization still joins fully.
       throwSettledAggregate(await stopping, "Transcript auto-start cleanup failed");
     },
   };
@@ -207,7 +204,7 @@ function startTranscriptsAutoStartEntry(
   getConfig: () => OpenClawConfig | undefined,
 ) {
   let stopped = false;
-  const store = createTranscriptsStore(ctx);
+  const store = createTranscriptsStore(ctx.stateDir);
   const timers = new Set<Timer>();
   let watcher: TranscriptOccupancyWatchHandle | undefined;
   let watchRegistration: Promise<void> | undefined;
@@ -300,7 +297,6 @@ function startTranscriptsAutoStartEntry(
         forgetCapture(capture);
         return;
       }
-      // Log diagnostics only, never the tool content or captured meeting notes.
       if (typeof details.summaryExportError === "string") {
         warnings.push(
           `summary saved; export failed intendedSummaryPath=${formatAutoStopDiagnostic(details.intendedSummaryPath)}: ${formatAutoStopDiagnostic(details.summaryExportError)}. Correct the export destination, then run openclaw transcripts path <session> or openclaw transcripts show <session>.`,
@@ -361,8 +357,6 @@ function startTranscriptsAutoStartEntry(
       }
       throw error;
     } finally {
-      // Per-entry shutdown keeps joining startup after its caller's deadline, then
-      // cleans this exact owner once; do not issue a second stop from this continuation.
       if (ownsCapture(capture)) {
         startedSessions.set(capture.sessionId, capture.lifecycleToken);
         consumedSessions.set(capture.sessionId, capture.lifecycleToken);
@@ -381,8 +375,6 @@ function startTranscriptsAutoStartEntry(
     };
     void runPending(async (controller) => {
       try {
-        // A consumed fixed ID stays suppressed after capture ends; settle the
-        // duplicate's retry diagnostic without reopening its saved history.
         if (consumedSessions.has(entry.sessionId ?? "")) {
           throw new TranscriptStartError(
             "id-conflict",
@@ -398,7 +390,6 @@ function startTranscriptsAutoStartEntry(
         if (stopped) {
           return;
         }
-        // Only the exact failed provider attempt may retain retry authority.
         const terminal = terminalDiagnostic(error);
         const cleanupPending = ownsCapture(capture);
         if (terminal || cleanupPending || attempt >= AUTO_START_RETRY_ATTEMPTS) {
@@ -469,8 +460,6 @@ function startTranscriptsAutoStartEntry(
       starting = runPending(async (controller) => {
         startController = controller;
         try {
-          // A terminal persistence failure retains its old owner. Retire it through
-          // the same stop path before reopening; never append behind finalization.
           if (capture) {
             await stopCapture(capture);
             if (ownsCapture(capture)) {
@@ -563,8 +552,6 @@ function startTranscriptsAutoStartEntry(
       stopping = (async () => {
         startController?.abort();
         await starting;
-        // Failed startup may restore its candidate while settling. Abandon only
-        // a new, unaccepted row; reopened history still belongs to the library.
         await retries.discard();
         if (capture) {
           await stopCapture(capture);
@@ -572,14 +559,11 @@ function startTranscriptsAutoStartEntry(
             capture = undefined;
           }
         }
-        // A cancelled attempt settles only after its capture cleanup owner releases.
         if (!capture) {
           recordDiagnostic(diagnosticToken);
         }
       })().finally(() => {
         stopping = undefined;
-        // Arrival during an awaited stop still gets an episode once the old
-        // owner has released, rather than silently losing that transition.
         if (occupied && !stopped) {
           begin(1);
         }
@@ -610,8 +594,6 @@ function startTranscriptsAutoStartEntry(
             source: { ...sourceFromParams(entry), providerId: provider.id },
             configuredLifecycle: true,
           });
-          // Guild voice transports own one connection per account. Claim before
-          // awaiting readiness so later entries cannot displace the first room.
           if (source.guildId) {
             const key = JSON.stringify([provider.id, source.accountId, source.guildId]);
             const owner = guildOwners.get(key);
@@ -656,10 +638,7 @@ function startTranscriptsAutoStartEntry(
             return;
           }
           ready = true;
-          // An empty room still settles the watch retry before its next capture attempt.
           recordDiagnostic(diagnosticToken);
-          // Initial occupancy can be reported inline by watchOccupancy. Admit
-          // capture only after subscription succeeds, not after a failed watch.
           begin(1);
         } catch (error) {
           controller.abort();
@@ -675,7 +654,6 @@ function startTranscriptsAutoStartEntry(
   };
 
   if (entry.whenOccupied) {
-    // Join initial capture separately so stop can release the acquired watcher first.
     const startup = watchEntry().finally(() => pendingStarts.delete(startup));
     pendingStarts.add(startup);
   } else {
@@ -690,7 +668,6 @@ function startTranscriptsAutoStartEntry(
     for (const controller of controllers) {
       controller.abort();
     }
-    // Join late subscriptions without letting capture startup hold an acquired watcher open.
     await watchRegistration;
     const failures: unknown[] = [];
     if (watcher) {
@@ -704,7 +681,6 @@ function startTranscriptsAutoStartEntry(
     }
     await Promise.allSettled(pendingStarts);
     await Promise.allSettled(stopping ? [stopping] : []);
-    // A failed late startup can restore its row after the caller's stop deadline.
     await retries.discard();
     for (const [sessionId, lifecycleToken] of startedSessions) {
       try {

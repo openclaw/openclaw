@@ -9,181 +9,190 @@ sidebarTitle: "System and channels"
 doc-schema-version: 1
 ---
 
-RPC method families for gateway status and identity, models and usage, channels and login, plugin management, messaging and logs, and the operator terminal.
+RPC methods for Gateway status, models, usage, memory, channels, plugins, sending messages, logs, and the operator terminal.
 
 ## System and identity
 
-- `health` returns the cached or freshly checked gateway health snapshot.
-- `diagnostics.stability` returns the recent bounded diagnostic stability recorder: event names, counts, byte sizes, memory readings, queue/session state, channel/plugin names, session ids. No chat text, webhook bodies, tool outputs, raw request/response bodies, tokens, cookies, or secrets. Requires `operator.read`.
-- `status` returns the `/status`-style gateway summary; sensitive fields only for admin-scoped operator clients.
-- `gateway.identity.get` returns the gateway device identity used by relay and pairing flows.
-- `system-presence` returns the current presence snapshot for connected operator/node devices.
-- `system-event` appends a system event and can update/broadcast presence context.
-- `last-heartbeat` returns the latest persisted heartbeat event.
-- `set-heartbeats` enables or disables only the converted/default proactive jobs recorded by Doctor or setup. It does not affect unrelated automations or recreate deleted jobs.
-- `gateway.restart.preflight` is a deprecated, read-only compatibility preview of restart-specific active work. It does not close admission, create a suspension lease, or provide the atomic full-work fence of `gateway.suspend.prepare`; new restart flows should call `gateway.restart.request`.
-- `gateway.suspend.prepare` creates a short cooperative-suspension lease only when tracked Gateway work is idle. While prepared, authenticated WebSocket connects remain available, but only `gateway.suspend.*` and an exact targeted non-safe `gateway.restart.request` may run; safe and untargeted restarts remain fenced. `gateway.suspend.status` checks the lease, and `gateway.suspend.resume` releases it after thaw or an aborted host operation.
+| Method                                             | Use                                                                                                                                                   |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `health`                                           | Gateway health.                                                                                                                                       |
+| `status`                                           | The same summary as `/status`. Sensitive fields need `operator.admin`.                                                                                |
+| `diagnostics.stability` (`operator.read`)          | Recent event counts, sizes, memory, and queue state. Contains session ids but no message text or secrets.                                             |
+| `gateway.identity.get`                             | The Gateway's device identity.                                                                                                                        |
+| `system-presence`                                  | Connected operators and nodes. See [Presence](/gateway/protocol/presence).                                                                            |
+| `system-event`                                     | Add a system event.                                                                                                                                   |
+| `last-heartbeat`                                   | The latest heartbeat.                                                                                                                                 |
+| `set-heartbeats`                                   | Turn the default proactive jobs on or off. Other automations are not affected.                                                                        |
+| `gateway.restart.request`                          | Restart the Gateway. `gateway.restart.preflight` is deprecated.                                                                                       |
+| `gateway.suspend.prepare`                          | Pause new work, for example before the host sleeps. Returns `busy` while work is running. `drain: true` waits only for writes, not for running turns. |
+| `gateway.suspend.status`, `gateway.suspend.resume` | Check the suspension, and end it. New work stays blocked until you call `resume`.                                                                     |
 
 ## Models and usage
 
-- `models.list` returns the runtime-allowed model catalog. See [`models.list` views](/gateway/protocol/operator-methods#models-list-views). A row may carry `family`, the model's canonical developer lineage (for example `anthropic`) from provider or catalog metadata. It is absent when unknown and never inferred from ids; see [model family](/plugins/manifest/models#model-family).
-- `usage.status` returns provider usage windows/remaining quota summaries. Clients advertising `usage-refreshing` receive an immediate `refreshing: true` placeholder on a cold cache and must refetch on a bounded schedule; other callers block for the cold provider read.
-- `usage.cost` returns aggregated cost usage summaries for a date range. Pass `agentId` for one agent, or `agentScope: "all"` to aggregate configured agents.
-- `doctor.memory.status` returns provider health for a native memory provider, or vector-memory / cached embedding readiness for a legacy provider. Pass `{ "probe": true }` or `{ "deep": true }` only for an explicit legacy embedding provider ping. Pass `{ "agentId": "agent-id" }` to scope Dreaming store stats to one agent workspace; omitting it aggregates configured Dreaming workspaces.
-- `doctor.memory.dreamDiary`, `doctor.memory.backfillDreamDiary`, `doctor.memory.resetDreamDiary`, `doctor.memory.resetGroundedShortTerm`, `doctor.memory.repairDreamingArtifacts`, and `doctor.memory.dedupeDreamDiary` accept optional `{ "agentId": "agent-id" }`; omitted, they operate on the configured default agent workspace.
-- `sessions.usage` returns per-session usage summaries. Pass `agentId` for one agent, or `agentScope: "all"` to list configured agents together.
-  Reports read persisted usage buckets rather than replaying transcripts for aligned calendar ranges; token counts stay exact, while cost addition can differ at floating-point precision. Per-agent reads share a 32 MiB allowance for retained cache payloads and decoded JSON; individual cached bodies above 1 MiB are deferred before loading. Exact partial boundaries use a per-agent 5-second, 16 MiB replay budget. Deferred rows remain marked `computing` in a partial cache snapshot without scheduling a refresh of otherwise current data. A request permits at most 20,000 session instances after creator filtering and has a 15-second deadline; narrow the date range or select a session if it exceeds these limits. Disconnecting cancels that request while other clients' reports continue independently. Access is checked per row before returning rows and totals, so revocation removes affected rows without discarding the rest of the report. Context hydration backfills the selected page after revocation; continued access changes can leave a short page after two hydration passes.
-  Both usage methods accept `mode: "specific"` with an IANA `timeZone` for DST-aware calendar-day boundaries and buckets. `utcOffset` remains supported for older clients and as a fallback when the Gateway runtime does not recognize the requested zone.
-- `sessions.usage.timeseries` returns timeseries usage for one session.
-- `sessions.usage.logs` returns usage log entries for one session.
-  Its `limit` defaults to 200 entries and is capped at 1000. Non-positive or
-  fractional numeric limits return an empty log list.
-  Both detail methods accept the selected row's `key` and optional `agentId`. Preserve both fields when opening details for an unqualified key such as `global`.
+| Method                      | Use                                                                                                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `models.list`               | List models. See [`models.list` views](/gateway/protocol/operator-methods#models-list-views). `family` names the developer, such as `anthropic`, when known. |
+| `usage.status`              | Provider usage and remaining quota. If you advertise `usage-refreshing`, you can get `refreshing: true` first; ask again later.                              |
+| `usage.cost`                | Total cost for a date range.                                                                                                                                 |
+| `sessions.usage`            | Usage for each session.                                                                                                                                      |
+| `sessions.usage.timeseries` | Usage of one session over time.                                                                                                                              |
+| `sessions.usage.logs`       | Usage log of one session. `limit` defaults to 200, at most 1000.                                                                                             |
+| `doctor.memory.status`      | Memory provider health. Accepts `agentId`. `probe: true` or `deep: true` contacts a legacy embedding provider.                                               |
+
+- `usage.cost` and `sessions.usage` accept `agentId`, or `agentScope: "all"` for all configured agents.
+- For calendar days in a time zone, send `mode: "specific"` and an IANA `timeZone`. Older clients can use `utcOffset`.
+- `sessions.usage` stops after 15 seconds. With `projection: "overview"`, it then returns partial results marked `time-budget`. Unfinished rows are marked `computing`.
+- Detail reports cover at most 20,000 sessions. Choose a shorter date range if you exceed that.
+- For one session, send `key`, and also `agentId` for keys such as `global`.
 
 ## Memory
 
-- `memory.search` with `version: 2` searches the selected provider and returns provider-scoped references. Omitting `version`, or sending `version: 1`, uses the legacy file-shaped contract only for legacy providers. A native provider returns an error naming the plugin; retry with `version: 2`.
-- `memory.get` resolves a provider-scoped reference through the selected provider.
-- `memory.status` reports selected-provider health.
+These methods require operator read access:
 
-These methods require authenticated operator read authority. `memory.get` and
-`memory.status` use the provider-runtime contract directly; `memory.search`
-selects that contract when `version: 2` is present.
+| Method          | Use                                                                                                                                                |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.search` | Search memory. Send `version: 2`. Without it, the request works only with legacy providers; other providers return an error that names the plugin. |
+| `memory.get`    | Read one reference from a search result.                                                                                                           |
+| `memory.status` | Provider health.                                                                                                                                   |
 
 ## Channels and login helpers
 
-- `channels.status` returns built-in + bundled channel/plugin status summaries.
-- `channels.start` (`operator.admin`) starts one channel account runtime without re-authenticating. Params `{ channel, accountId? }`; omitted `accountId` selects the default account. Responds `{ channel, accountId, started, outcome }`, with `started` true only when the resulting runtime snapshot reports `running: true`. `outcome` carries the account lifecycle decision: `{ status: "handed-off" }`, `{ status: "retry", reason }`, or `{ status: "skipped", reason }`. The RPC is a manual override of automatic-start suppression; no `manual` parameter is accepted. This is not a provider-connectivity check; see [Per-account recovery](/cli/channels#per-account-recovery-non-destructive) for reasons and recovery guidance.
-- `channels.stop` (`operator.admin`) stops one channel account runtime without clearing auth state. Params `{ channel, accountId? }`; omitted `accountId` selects the default account. Responds `{ channel, accountId, stopped }`, with `stopped` true when the resulting runtime snapshot does not report `running: true`. Unlike `channels.logout`, it retains the account's credentials.
-- `channels.logout` logs out a specific channel/account where the channel supports it.
-- `web.login.start` starts a QR/web login flow. Params include optional `{ channel, accountId, force, timeoutMs, verbose }`. When `channel` is present, the Gateway normalizes its standard id or alias and dispatches only to that installed channel plugin. Omitting `channel` preserves the legacy behavior of selecting the first loaded QR-capable provider. If the channel has more than one configured account, `accountId` is required; an omitted or blank ID is rejected with the valid account IDs. Single-account requests retain their existing default behavior. Only the selected account's listener is stopped or restored. A provider may return an opaque `sessionKey` with its QR response. Start a new login if channel configuration changes during pairing.
-- `web.login.wait` waits for that flow to complete and starts the channel on success. Params include optional `{ channel, accountId, sessionKey, timeoutMs, currentQrDataUrl }`. Use the same `channel` and `accountId` as `web.login.start` and pass its returned `sessionKey` through unchanged so the provider can correlate the wait request with the QR session. Omitting `channel` retains the same legacy provider fallback as `web.login.start`.
-- `push.test` sends a test APNs push to a registered iOS node.
-- `voicewake.get` returns the stored wake-word triggers.
-- `voicewake.set` updates wake-word triggers and broadcasts the change.
+| Method                              | Use                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `channels.status`                   | Status of all channels.                                                                                                                                                                                                                                                                                                                |
+| `channels.start` (`operator.admin`) | Start `{ channel, accountId? }` without signing in again. Returns `{ channel, accountId, started, outcome }`. `outcome.status` is `handed-off`, `retry`, or `skipped`; the last two have a `reason`. Without `accountId`, it uses the default account. See [Per-account recovery](/cli/channels#per-account-recovery-non-destructive). |
+| `channels.stop` (`operator.admin`)  | Stop an account and keep its credentials. Same parameters. Returns `{ channel, accountId, stopped }`.                                                                                                                                                                                                                                  |
+| `channels.logout`                   | Sign out, where the channel supports it.                                                                                                                                                                                                                                                                                               |
+| `web.login.start`                   | Start a QR or web sign-in: `{ channel, accountId, force, timeoutMs, verbose }`, all optional. `accountId` is required when the channel has several accounts.                                                                                                                                                                           |
+| `web.login.wait`                    | Wait for the sign-in and start the channel: `{ channel, accountId, sessionKey, timeoutMs, currentQrDataUrl }`. Send the same `channel` and `accountId`, and the `sessionKey` from `web.login.start`.                                                                                                                                   |
+| `push.test`                         | Send a test push to an iOS node.                                                                                                                                                                                                                                                                                                       |
+| `voicewake.get`, `voicewake.set`    | Read or change the wake words.                                                                                                                                                                                                                                                                                                         |
+
+`started` in `channels.start` means the channel is running, not that it is connected. If the
+channel configuration changes during a sign-in, start again.
 
 ### Channel DM pairing
 
-`channels.pairing.list`, `channels.pairing.approve`, and
-`channels.pairing.dismiss` manage channel DM access requests. They are separate
-from [device bootstrap](/gateway/protocol/rpc-devices-nodes-and-approvals#device-pairing-and-device-tokens).
+These methods manage channel DM access requests. They are separate from
+[device bootstrap](/gateway/protocol/rpc-devices-nodes-and-approvals#device-pairing-and-device-tokens).
 
-The existing list request accepts optional `channel` and `accountId` and returns
-`accounts`, `requests`, `commandOwnerConfigured`, and `limits`. Public request
-rows contain a `requestId` and sender/account metadata, never the pairing code.
-Existing approval and dismissal use `channel`, `accountId`, and `requestId`;
-approval also accepts `notify` and `bootstrapCommandOwner`. Approval returns
-`requestId`, `senderId`, `notification`, and `commandOwnerBootstrap`; dismissal
-returns `requestId` and `senderId`. These contracts remain unchanged.
+| Method                     | Request                                                                         | Result                                                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `channels.pairing.list`    | optional `channel`, `accountId`                                                 | `accounts`, `requests`, `commandOwnerConfigured`, `limits`. Rows contain a `requestId` and sender/account metadata, never the pairing code. |
+| `channels.pairing.approve` | `channel`, `accountId`, `requestId`; optional `notify`, `bootstrapCommandOwner` | `requestId`, `senderId`, `notification`, `commandOwnerBootstrap`                                                                            |
+| `channels.pairing.dismiss` | `channel`, `accountId`, `requestId`                                             | `requestId`, `senderId`                                                                                                                     |
 
-The local CLI uses two explicit, `operator.admin`-protected branches after
-negotiating the corresponding
-[owner capability](/gateway/protocol/versioning#local-state-owner-routing):
+The local CLI uses this form (`operator.admin`, with the matching
+[owner capability](/gateway/protocol/versioning#local-state-owner-routing)):
 
 | Method                     | Request                                                             | Result                                                                                              |
 | -------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `channels.pairing.list`    | `format: "cli"`, `channel`, `expectedOwnerId`; optional `accountId` | Raw request array containing `id`, `code`, `createdAt`, `lastSeenAt`, and optional `meta`.          |
 | `channels.pairing.approve` | `channel`, `code`, `expectedOwnerId`; optional `accountId`          | `{ id, entry }`, where `entry` is the raw approved request, or `null` when no pending code matches. |
 
-The code selector and existing request-ID selector are mutually exclusive.
-Omitting `accountId` in the CLI branch preserves cross-account listing and code
-lookup; an explicit account restricts both. The owner resolves and mutates the
-matching request. CLI output remains unchanged, and first-command-owner config
-bootstrap and optional notification remain client-side after acknowledgement.
-Neither runs after a refusal or unknown outcome. Listing is mutation-capable
-because it prunes expired or excess pending requests.
+Send `code` or `requestId`, not both. Without `accountId`, the CLI form covers all accounts.
 
 ## Plugin management
 
-- `plugins.list` (`operator.read`) returns the installed plugin inventory plus locally curated official picks, diagnostics, and whether the current install mode allows mutations. It includes the current runtime `generation`, each plugin's runtime state separately from configured enablement, and each plugin's `catalogId` discovery identity.
-- `plugins.inspect` (`operator.read`) accepts `{ pluginId }` for installed, staged, or official candidates; `{ source: "clawhub", packageName, version? }` for arbitrary ClawHub plugins; or `{ catalogId, version? }` using a discovery identity. Installed and staged inspections include a `reviewToken` for capability consent. Remote inspections expose the selected catalog detail, applicable grants, and release trust. Their `declaredSurfaceStatus` is `partial` or `unavailable`: registry summaries omit some capability groups and package siblings, so they cannot issue a consent token. Empty unsupported groups do not mean the package declares no such capabilities.
-- `plugins.search` (`operator.read`) searches installable ClawHub code-plugin and bundle-plugin families. Pass non-empty `query` and optional `limit` from 1 to 100.
-- `plugins.catalog.browse` (`operator.read`) returns ClawHub discovery results with Gateway-local installed and bundled state. The Control UI adds `searchSource: "openclaw-control-ui"` only after manual input of at least two characters settles for 250 ms. Initial browsing, refreshes, filter changes, and generic API searches omit it. The Gateway honors `CLAWHUB_DISABLE_TELEMETRY` and does not replay attributed HTTP searches after transient failures. ClawHub records the normalized query, source, and remote result counts; those counts exclude local-only matches added by the Gateway. Installed inventory and operator, device, and session identities are not included in the observation.
-- `plugins.catalog.get` (`operator.read`) accepts `{ id, version? }` using the unchanged discovery ID from `plugins.catalog.browse`. Detail includes publisher metadata, README, topics, package tags, selected-release notes, capabilities, configuration, verification, and security when supplied by ClawHub. `detail.selectedRelease` names the actual release independently of `plugin.catalog.latestVersion`; null means no release was selected. `detail.metadata` explicitly reports available or missing README, manifest, and security data. An installed counterpart can supply local detail during registry outages; `remoteError` explains the failure, and remote selected-release facts remain unknown. Local-only identities do not support remote version selection.
-- `plugins.install` (`operator.admin`) accepts these source-specific request fields:
+Methods that read require `operator.read`. Methods that change plugins require
+`operator.admin`.
 
-  | `source`      | Fields                                                                     |
-  | ------------- | -------------------------------------------------------------------------- |
-  | `bundled`     | `pluginId`, optional `spec`                                                |
-  | `clawhub`     | `packageName`, optional `version`, `expectedPluginId`, `expectedIntegrity` |
-  | `git`         | `spec`                                                                     |
-  | `local`       | `path`, optional `link`                                                    |
-  | `marketplace` | `marketplace`, `plugin`                                                    |
-  | `npm`         | `spec`, optional `pin`, `expectedPluginId`, `expectedIntegrity`            |
-  | `npm-pack`    | `archivePath`                                                              |
-  | `official`    | `pluginId`, optional `version: "latest"`, `pin`                            |
+| Method                   | Parameters                                                                                   | Use                                                                                                                                                                                                          |
+| ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `plugins.list`           | `projection?`                                                                                | Installed plugins and official picks, with state, `catalogId`, `generation`, and whether changes are allowed.                                                                                                |
+| `plugins.recipes`        | `{ kind }`                                                                                   | [Recipes](/plugins/manifest#recipes) of one kind. Check the version and `spec` before you use one.                                                                                                           |
+| `plugins.inspect`        | `{ pluginId }`, `{ source: "clawhub", packageName, version? }`, or `{ catalogId, version? }` | Capabilities of a plugin. Only installed and staged plugins return a `reviewToken`. If `declaredSurfaceStatus` is `partial` or `unavailable`, an empty group does not mean the plugin lacks that capability. |
+| `plugins.search`         | `query`, `limit?` (1–100)                                                                    | Search installable ClawHub plugins.                                                                                                                                                                          |
+| `plugins.catalog.browse` | See [ClawHub catalog discovery](#clawhub-catalog-discovery)                                  | Browse ClawHub with local install state.                                                                                                                                                                     |
+| `plugins.catalog.get`    | `{ id, version? }`                                                                           | Details of one listing. Check `detail.selectedRelease`, `detail.metadata`, and `remoteError`.                                                                                                                |
+| `plugins.install`        | See below                                                                                    | Install or update a plugin.                                                                                                                                                                                  |
+| `plugins.setEnabled`     | `{ pluginId, enabled, acknowledgeCapabilities? }`                                            | Turn a plugin on or off.                                                                                                                                                                                     |
+| `plugins.reload`         | `{ plugins: [{ pluginId, installHash?, sourceDigests? }], acknowledgeCapabilities? }`        | Reload 1–64 plugins.                                                                                                                                                                                         |
+| `plugins.refresh`        | `{}`                                                                                         | Read plugin metadata again and apply it.                                                                                                                                                                     |
+| `plugins.uninstall`      | `{ pluginId, keepFiles? }`                                                                   | Remove an installed plugin with its config and files. Bundled plugins can only be turned off.                                                                                                                |
 
-  Each request can also include `mode: "install" | "update"`, `acknowledgeInstallPolicyWarning: true`, and `acknowledgeCapabilities: { reviewToken }`. Omitted `mode` means install. Local paths, npm-pack archives, marketplace sources, and local Git sources require a connection the Gateway identifies as local; paths refer to that Gateway host. Use an npm spec for a specific official package version. A successful response includes the installed catalog entry with the same `catalogId` as `plugins.list`, so clients can update discovery cards without waiting for another catalog read.
+With the `skill-plugin-catalog-names` capability, `plugins.list` and `skills.status` accept
+`projection: "names"` and return only names.
 
-  When install policy returns `warn`, the error `details` include `installPolicyCode: "install_policy_warning_acknowledgement_required"`, the target, reason, and optional findings. After review, retrying the same action with `acknowledgeInstallPolicyWarning: true` approves every warning in that install invocation; each warning is freshly evaluated before installation continues. `block` and policy failures remain terminal. ClawHub installs preserve Gateway trust and integrity checks.
+When the Control UI searches the catalog, ClawHub records the search text and result counts,
+without identities. Set `CLAWHUB_DISABLE_TELEMETRY` on the Gateway to turn this and install
+labels off.
 
-- `plugins.setEnabled` (`operator.admin`) changes one installed plugin's enabled policy with `{ pluginId, enabled, acknowledgeCapabilities? }`. The response includes the updated catalog entry, with its `catalogId`, and any slot-selection warnings.
-- `plugins.reload` (`operator.admin`) reloads one or more discovered plugins with `{ plugins: [{ pluginId, installHash?, sourceDigests? }], acknowledgeCapabilities? }`, preserving configured enablement. Send 1–64 targets; a one-plugin request uses the same array envelope. The response contains `pluginIds`, a boolean `restartRequired`, and a required `runtime` receipt. When compiled bundled code retains its loaded module after its files change, `restartRequired` is `true` and the result explains why.
-- `plugins.refresh` (`operator.admin`) refreshes plugin metadata and applies the resulting registry with `{}`.
-- `plugins.uninstall` (`operator.admin`) removes one externally installed plugin with `{ pluginId, keepFiles? }`: config references, the install record, and managed files. Bundled plugins cannot be uninstalled, only disabled. The response lists the removal actions.
+### Install sources
+
+`plugins.install` takes a `source` and its fields:
+
+| `source`      | Fields                                                                     |
+| ------------- | -------------------------------------------------------------------------- |
+| `bundled`     | `pluginId`, optional `spec`                                                |
+| `clawhub`     | `packageName`, optional `version`, `expectedPluginId`, `expectedIntegrity` |
+| `git`         | `spec`                                                                     |
+| `local`       | `path`, optional `link`                                                    |
+| `marketplace` | `marketplace`, `plugin`                                                    |
+| `npm`         | `spec`, optional `pin`, `expectedPluginId`, `expectedIntegrity`            |
+| `npm-pack`    | `archivePath`                                                              |
+| `official`    | `pluginId`, optional `version: "latest"`, `pin`                            |
+
+- Every source accepts `mode` (`"install"` by default, or `"update"`), `acknowledgeInstallPolicyWarning`, and `acknowledgeCapabilities: { reviewToken }`.
+- Local paths, archives, marketplaces, and local Git sources need a local connection. Paths are on the Gateway host.
+- To let the agent continue in a chat after the install, send that chat's `sessionKey` and optional `agentId`.
+- If your install policy warns, the error `details` contain `installPolicyCode: "install_policy_warning_acknowledgement_required"`, the reason, and any findings. Review them, then retry with `acknowledgeInstallPolicyWarning: true`. You cannot override a policy `block`.
 
 ### Catalog detail and client confirmation
 
 `detail.downloadability` has one of these shapes:
 
-| Status                                         | Meaning                                                                |
-| ---------------------------------------------- | ---------------------------------------------------------------------- |
-| `{ "status": "downloadable" }`                 | The source has confirmed selected-release artifact availability.       |
-| `{ "status": "unavailable", "reason": "..." }` | A missing release or source download policy prevents download.         |
-| `{ "status": "unknown", "reason": "..." }`     | The source cannot establish availability, or the registry read failed. |
+| Status                                         | Meaning                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------ |
+| `{ "status": "downloadable" }`                 | The release can be downloaded.                                     |
+| `{ "status": "unavailable", "reason": "..." }` | The release is missing or may not be downloaded.                   |
+| `{ "status": "unknown", "reason": "..." }`     | Not known. ClawHub releases always report this; you can still try. |
 
-ClawHub currently exposes a selected plugin release's download-policy block, but
-its read-only detail and artifact resolver do not check stored artifact bytes.
-A permitted security verdict, download URL, listing, or local install action
-therefore produces `unknown`, never `downloadable`. A side-effect-free per-release
-availability fact requires a ClawHub contract extension. Gateway inspection does
-not download packages to check them; registry download routes record telemetry.
+To install from your own client, ask the user to confirm. Then call `plugins.install` with
+`source: "clawhub"`, the exact `packageName` you received, and `selectedRelease.version` when
+present. If the Gateway asks for capability consent or a policy acknowledgment, show it and
+retry.
 
-A native client can fetch `plugins.catalog.get`, inspect the same `catalogId`,
-display the returned facts, and collect confirmation itself. After approval,
-call `plugins.install` with `source: "clawhub"`, the exact returned `packageName`,
-and `selectedRelease.version` when present. Preserve scope and publisher spelling;
-do not rebuild the package name from a runtime plugin ID. If installation requires
-capability consent or install-policy acknowledgment, display that owner-issued
-review and retry the same intent with its acknowledgment. Catalog inspection does
-not grant consent or bypass install policy, integrity, trust, or authorization.
-Cancel sends no installation RPC. The Gateway does not manage confirmation dialogs.
+### Mutation results and recovery
 
-Runtime-only refresh works with read-only, Nix-managed, and root `$include` configurations without rewriting them.
-Plugin lifecycle and Template package removal requests return retryable `UNAVAILABLE` with `retryAfterMs` when another plugin or config operation is already applying. This busy response occurs before the requested mutation starts; retry after the current operation completes. Failures after a mutation starts retain their application details and are not automatically retryable.
+A successful change returns `restartRequired` and a `runtime` receipt with `operationId`,
+`generation`, `pluginIds`, and optional `sourceDigests`. The Gateway then sends `plugins.changed`
+with `{ generation }`.
 
-These mutations wait for runtime application without restarting the Gateway. Successful responses include `restartRequired` and a `runtime` receipt with `operationId`, `generation`, `pluginIds`, and optional `sourceDigests`. Explicit reload of a loaded, enabled bundled plugin refreshes registrations and returns `restartRequired: true`, even when its files are unchanged. Restart the Gateway to load updated bundled code; embedded code changes require a new executable. Replacing captured external code returns `restartRequired: false`. The Gateway broadcasts `plugins.changed` with `{ generation }` after publication. Runtime replacement errors include `details.runtime.phase` and `details.runtime.committed`, so clients can distinguish rejection before publication from failure after a new generation became active.
+Most changes apply without a restart. If `restartRequired` is `true`, for example after you reload
+a bundled plugin, restart the Gateway to load the new code.
 
-If a multi-step mutation publishes a runtime and later fails, `details.runtime` retains the published receipt with `committed: true`. A subsequent replacement that fails before publication is reported separately in `details.runtimeAttempt`. Clients should refresh their runtime view after any committed change, even when the overall mutation fails.
+| Error                                                     | Action                                                                                                                                        |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retryable `UNAVAILABLE` with `retryAfterMs`               | Another change is in progress. Nothing changed yet; retry.                                                                                    |
+| `details.persistence: { operation: "install", pluginId }` | The plugin was saved but did not load. Fix the problem and call `plugins.reload`. Do not install it again.                                    |
+| `details.runtime.committed: true`                         | The change took effect but a later step failed. Refresh your view. `details.runtimeAttempt` describes the failure.                            |
+| Capability consent required                               | Show the declared capabilities, then retry with `acknowledgeCapabilities: { reviewToken }`. See [Plugin management](/plugins/manage-plugins). |
 
-An install error can also include `details.persistence: { operation: "install", pluginId }`. This records that installation was saved, independently of runtime publication. Refresh the installed inventory and config; fix the reported problem and reload the installed plugin instead of blindly repeating installation. `details.runtime.committed: false` does not mean the installation was rolled back.
+`plugins.refresh` also works when the configuration is read-only or managed by Nix.
 
-Install, enable, and reload may require capability consent. After reviewing the declared capabilities, pass `acknowledgeCapabilities: { reviewToken }`; the token is checked against a fresh inspection before application. This is separate from install-policy warning approval. See [Plugin management](/plugins/manage-plugins).
-
-Reload preconditions are optional. `installHash` is the lowercase SHA-256 of the saved install record in its normalized form and requires a tracked package. `sourceDigests` maps resolved runtime plugin IDs to lowercase SHA-256 source digests. Tracked targets resolve their entire package; a bundled or configured source without an install record resolves its discovered runtime ID. Ambiguous, missing, or conflicting managed ownership still rejects the request. The Gateway checks target ownership and expected records before and after consent, then validates source expectations against the captured code it loads. Consent can update the saved install record: if that changes a supplied `installHash`, reload fails visibly without publishing runtime. The caller must refresh its expected state before retrying; the Gateway never rewrites the supplied hash. An acknowledgment covers its reviewed declared surface, and a different required surface stops the operation before runtime publication. Reload does not rebuild compiled bundled code or grant file-mutation authority.
-
-`sourceDigests` requires a captured-source plugin instance and Node's synchronous module hooks. Runtimes without those hooks, including Bun 1.4.3, omit these digests and reject requests that supply them. Ordinary Bun reloads capture fresh source for the replacement while retaining the old instance for admitted consumers; see [runtime instance and source lifetime](/plugins/architecture#runtime-instance-and-source-lifetime).
+`plugins.reload` can check that the plugin is the one you expect. `installHash` is the SHA-256
+of its saved install record; read it again if consent changed the record. `sourceDigests` maps
+plugin IDs to SHA-256 digests of their source. Gateways on Bun do not support `sourceDigests`.
 
 ## ClawHub catalog discovery
 
-`catalog.browse` and `catalog.searchKeywords` require `operator.read`. Clients
-check `hello-ok.features.methods` before using them; older Gateways continue to
-expose the existing plugin and skill RPCs. All registry requests run on the
-Gateway, including when it runs remotely or inside WSL.
+`catalog.browse` and `catalog.searchKeywords` require `operator.read` and install nothing.
+Check `hello-ok.features.methods` before you use them.
 
 ### Browse and search
 
 Call `catalog.browse` with these fields:
 
-| Field          | Contract                                                                                                                            |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`         | Required: `plugin` or `skill`. Results stay within that kind.                                                                       |
-| `query`        | Optional text, at most 200 characters. Whitespace-only text means browse.                                                           |
-| `feed`         | `catalog` (default) or `trending`. Search cannot select `trending`.                                                                 |
-| `officialOnly` | Optional boolean, default `false`. The Gateway excludes any listing without an explicit official flag.                              |
-| `pageSize`     | Integer from 1 to 100, default 20.                                                                                                  |
-| `cursor`       | Opaque continuation from the same kind, feed, and filter request. Search does not accept a cursor.                                  |
-| `agentId`      | Selects the skill workspace. Omit only when the Gateway can select an agent unambiguously. Plugin discovery does not need an agent. |
+| Field          | Contract                                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `kind`         | Required: `plugin` or `skill`.                                                                                     |
+| `query`        | Optional text, at most 200 characters. Whitespace-only text means browse.                                          |
+| `feed`         | `catalog` (default) or `trending`. Search cannot select `trending`.                                                |
+| `officialOnly` | Optional boolean, default `false`. Excludes any listing without an explicit official flag.                         |
+| `pageSize`     | Integer from 1 to 100, default 20.                                                                                 |
+| `cursor`       | Opaque continuation from the same kind, feed, and filter request. Search does not accept a cursor.                 |
+| `agentId`      | Selects the skill workspace. Omit only when the Gateway can select an agent unambiguously. Not needed for plugins. |
 
 For example:
 
@@ -197,98 +206,71 @@ For example:
 ```
 
 The response contains `items` and `mode` (`catalog`, `trending`, or `search`).
-Catalog and trending pages can return `nextCursor`. Filtering can produce an
-empty page with a continuation; continue while that cursor exists. Full catalog
-browsing uses the registry's paginated plugin and native skill catalogs. Trending
-is a bounded ranking feed, not the complete catalog. The existing initial
-`plugins.catalog.browse` overview retains its bounded behavior.
 
-Text search returns at most `searchLimit` upstream candidates, equal to the
-requested page size. Official filtering can reduce that count. Upstream search
-has no continuation, so it cannot promise every possible matching listing.
-A successful empty response means no qualifying listings were returned.
-`remoteError` means registry discovery failed; any returned cursor repeats the
-input cursor so the client can retry the same page. Installation-status failure
-returns `UNAVAILABLE` instead of claiming that listings are uninstalled.
+- Continue while `nextCursor` exists, even if a page is empty. Search has no further pages.
+- `remoteError` means ClawHub could not be reached. Retry with the returned cursor.
+- `UNAVAILABLE` means the local install state could not be read.
+- In `plugins.catalog.browse`, a category can include `previewCursor`. Send it with the same `category` and `intent: "all"` to continue that shelf.
+- To look up a plugin for an old connection card, send `{ archivedApp: { pluginId, slug } }` to `plugins.catalog.browse`. `items` is empty, and `archivedApp.installed` is set when known.
 
-Each item has `kind`, `registry`, `id`, `catalog` metadata, and `local` facts.
-Treat `(kind, registry, id)` as its unique identity. Plugin IDs preserve the
-existing `ch_...` discovery identity, so `plugins.catalog.get` can open details;
-`catalog.packageName` supplies the existing plugin installation locator. Skill
-IDs equal `installRef`: native `@publisher/slug` or a source-qualified external
-reference. Pass `installRef` unchanged as `slug` to existing skill lifecycle
-RPCs. Respect `installOnly`; those entries have no ordinary skill detail card.
-The companion listing detail workstream does not change these identities.
+Each item has `kind`, `registry`, `id`, `catalog` metadata, and `local` facts. Treat
+`(kind, registry, id)` as its identity.
 
-Skill local facts include the resolved `agentId`, `installed`, `enabled`,
-`eligible`, and, when installed, `skillKey`. They come from the selected
-workspace's existing status reader and valid tracked registry/source/publisher
-identity. A matching display name or bare slug does not establish installation.
-Plugin local facts reuse the existing managed inventory and mutation policy.
-Neither operation installs anything or changes approval requirements.
+- **Plugins:** `ch_...` IDs work with `plugins.catalog.get`, and `catalog.packageName` is the install name.
+- **Skills:** the ID equals `installRef` (`@publisher/slug` or a source-qualified external reference). Pass it unchanged as `slug` to skill lifecycle RPCs. `installOnly` entries have no detail card. Local facts include `agentId`, `installed`, `enabled`, `eligible`, and, when installed, `skillKey`.
 
 ### Bulk keyword discovery
 
-Call `catalog.searchKeywords` with `keywords` (1–100 nonblank strings, each at
-most 200 characters), optional `kinds` (`plugin`, `skill`, or both; default both),
-`agentId`, `pageSize` (1–100, default 20), and an optional returned `cursor`.
-The Gateway trims and collapses whitespace, lowercases and deduplicates terms,
-and searches each individual term for each selected kind. It always returns
-only official listings, deduplicated by unique identity, in fixed
-identity order. It never concatenates the terms or interprets application
-inventories. Clients own application detection and keyword generation.
+`catalog.searchKeywords` searches several terms at once and returns only official listings:
 
-The response contains the normalized `keywords`, `items`, `searchLimit: 100`,
-`errors` (each with `kind`, `query`, and `message`), and optional `nextCursor`.
-The cursor pages the complete union of those bounded searches; no matches within
-that union are silently dropped. The upstream 100-candidate limit still applies
-to each term and kind, so this is not an exhaustive registry search. An empty
-union with no errors differs from an empty or partial union with failed queries.
-Retry a request with errors to recover failed terms.
+| Field      | Rules                                              |
+| ---------- | -------------------------------------------------- |
+| `keywords` | Required. 1–100 strings of at most 200 characters. |
+| `kinds`    | `plugin`, `skill`, or both (default).              |
+| `agentId`  | The skill workspace.                               |
+| `pageSize` | 1–100, default 20.                                 |
+| `cursor`   | From the previous page.                            |
 
-Bulk continuation re-reads the same bounded searches with at most four searches
-in flight, without retaining a second inventory. Cursors bind the normalized
-terms, kinds, registry, and selected workspace. Pagination is best effort when
-remote listings change between requests: a continuation uses its offset in the
-current results, so a listing may repeat or be skipped. Restart discovery for a
-fresh traversal. Large keyword sets and subsequent pages perform more registry
-reads than ordinary searches; clients should allow a longer RPC request timeout
-and retain the original request for retries.
+The response contains `keywords`, `items`, `searchLimit: 100`, `errors` (each with `kind`,
+`query`, and `message`), and optional `nextCursor`. Each term returns at most 100 candidates of
+each kind. Retry to recover failed terms, and use a longer timeout for many keywords.
 
-### Upstream contracts and gaps
+<a id="upstream-contracts-and-gaps" />
 
-Native skill catalog browsing and search use ClawHub's existing
-`/api/v1/packages?family=skill` and `/api/v1/packages/search?family=skill`
-contracts. These project the native skill catalog and expose the listing's
-`isOfficial` flag. `/api/v1/skills` currently omits that flag. Existing skill
-search and trending can combine publisher and listing official status; the new
-catalog does not use publisher official status as a substitute. Native trending
-entries therefore read their listing flag from package metadata in bounded
-batches. The package-detail route can resolve a same-named package first; its
-metadata qualifies only when family, slug, and publisher match the exact skill.
-Mismatched metadata leaves official status unknown. Missing flags never qualify; featured status, verification tiers,
-publisher handles, and bundled provenance cannot qualify a listing either.
-
-The package skill catalog currently covers native ClawHub skills. External
-sources can appear in the existing trending feed with their original
-install-only identities, but currently expose no separate listing-level official
-flag and cannot qualify for official suggestions. Existing `skills.search`
-retains its existing cross-source search and omitted-query trending behavior;
-its public result contract also declares the existing optional `official` field.
-No cross-kind category taxonomy or global relevance ranking is introduced.
+A listing is official only if ClawHub marks the listing itself as official. A verified
+publisher or a featured listing is not enough. Skills from external sources are never official.
 
 ## Messaging and logs
 
-- `chat.history`, `chat.startup`, and live `session.message` payloads contain display projections. Provider replay bookkeeping stays in the durable transcript for model continuation; it is omitted from these client payloads without changing visible message content or tool arguments.
-- `send` is the direct outbound-delivery RPC for channel/account/thread-targeted sends outside the chat runner.
-- `logs.tail` returns the configured gateway file-log tail with cursor/limit and max-byte controls.
+| Method      | Use                                                                             |
+| ----------- | ------------------------------------------------------------------------------- |
+| `send`      | Send a message to a channel, account, or thread without running an agent.       |
+| `logs.tail` | Read the end of the Gateway log, with a cursor, a line limit, and a byte limit. |
+
+If a plugin cancels a `send`, it fails with `INVALID_REQUEST` and
+`details: { deliveryStatus: "suppressed", suppressionReason: "cancelled_by_message_sending_hook" }`.
+Nothing was sent, and a retry gives the same result.
+
+For chat messages, see [Session control](/gateway/protocol/rpc-session-control).
 
 ## Operator terminal
 
-- `terminal.open` starts a host PTY for an explicit `agentId` or the default agent and returns the resolved agent, working directory, shell, and confinement state. Passing `sessionKey` binds the PTY to that exact agent session and attaches the calling connection as its first viewer; omitting it creates a connection-owned operator terminal.
-- `terminal.input` and `terminal.resize` operate on sessions owned by the calling connection and agent-owned sessions where that connection is an attached viewer. `terminal.close` kills a connection-owned session, but only detaches the calling viewer from an established agent-owned session. For a new session-bound Control UI terminal, the initiating viewer's close or disconnect discards the PTY until the browser or exact-session agent first adopts it through an authorized operation.
-- `terminal.upload` accepts one base64 file up to 16 MiB, stages it in a private 24-hour temporary directory on the session's Gateway or paired-node host, and returns the absolute path. The caller must still paste or otherwise use that path; the RPC never writes terminal input or executes a command.
-- `terminal.data` and `terminal.exit` events stream to the connection owner and attached viewers. Conversation-owned terminals remain persistent. The agent-facing `terminal` tool can list, read, resize, or close only terminals an operator opened for its exact session; it cannot open terminals. Agent input follows effective session and exec policy: `full` (YOLO) sends immediately, `guarded` and `workspace` (including accept-only or Guardian-reviewed flows) require explicit one-time approval of that exact input, and `read-only` or `deny` blocks it.
-- Connection-owned sessions whose connection drops are detached, not killed: they stay reattachable for `gateway.terminal.detachedSessionTimeoutSeconds` (default 300; `0` restores kill-on-disconnect) while recent output accumulates in a bounded server-side buffer. Established agent-owned sessions likewise survive viewer disconnect.
-- `terminal.list` returns attachable sessions. `terminal.attach` returns the replay buffer and either rebinds a connection-owned session (tmux-style take-over — a previous live owner receives `terminal.exit` with reason `detached`) or adds the connection as a viewer of an agent-owned session.
-- Every terminal method requires `operator.admin`; `gateway.terminal.enabled` is on by default and refuses every method when set to `false`. Fully sandboxed agents are refused, and an agent policy change closes existing and in-flight PTYs, detached ones included.
+All terminal methods require `operator.admin`. `gateway.terminal.enabled` is on by default; set
+it to `false` to refuse them. Fully sandboxed agents cannot have terminals.
+
+| Method                              | Use                                                                                                                                                                                                    |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `terminal.open`                     | Open a shell on the host for `agentId` or the default agent. With `sessionKey`, the terminal belongs to that agent session, and you view it.                                                           |
+| `terminal.input`, `terminal.resize` | Type in or resize a terminal that you own or view.                                                                                                                                                     |
+| `terminal.close`                    | End your own terminal, or stop viewing an agent's terminal.                                                                                                                                            |
+| `terminal.upload`                   | Save one base64 file of up to 16 MiB on the terminal's host for 24 hours. Returns its path.                                                                                                            |
+| `terminal.list`                     | List terminals you can attach to.                                                                                                                                                                      |
+| `terminal.attach`                   | Show a terminal with its recent output. This takes over a terminal that another connection owns; that connection gets `terminal.exit` with reason `detached`. An agent's terminal gets another viewer. |
+
+`terminal.data` and `terminal.exit` events go to the owner and the viewers. After a disconnect,
+you can attach again for `gateway.terminal.detachedSessionTimeoutSeconds` (default 300; `0`
+closes the terminal at once). An agent's terminal stays open.
+
+Agents cannot open terminals. An agent can use only terminals opened for its own session. With
+the `full` exec policy, its input is sent at once. With `guarded` and `workspace`, you must
+approve each input. `read-only` and `deny` block it.

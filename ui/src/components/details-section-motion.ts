@@ -1,7 +1,4 @@
-export const DETAILS_SECTION_MOTION = {
-  duration: 300,
-  easing: "cubic-bezier(0.2, 1, 0.22, 1)",
-};
+import { DETAILS_SECTION_MOTION } from "./details-section-motion-options.ts";
 
 type DetailsSectionMotion = {
   from: { height: number; opacity: string; marginTop: string };
@@ -10,7 +7,6 @@ type DetailsSectionMotion = {
   reduced: boolean;
 };
 
-/** Shared painted transition; each native disclosure retains its choice and lifecycle. */
 export function animateDetailsSection(body: HTMLElement, motion: DetailsSectionMotion) {
   const to = {
     height: `${motion.height}px`,

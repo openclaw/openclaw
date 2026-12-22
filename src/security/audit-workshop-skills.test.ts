@@ -3,12 +3,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
-import { resolveWorkshopSkillsDir } from "../skills/workshop/skills-root.js";
+import { resolveAgentSkillsRoot } from "../skills/loading/skill-paths.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { collectInstalledSkillsCodeSafetyFindings } from "./audit.deep.runtime.js";
+
+const resolveWorkshopSkillsDir = (config: OpenClawConfig, agentId: string) =>
+  resolveAgentSkillsRoot({ config, agentId, dirName: "workshop-skills" });
 
 function withAuditState(
   run: (state: OpenClawTestState & { cfg: OpenClawConfig }) => Promise<void>,
@@ -74,6 +77,11 @@ it.each(["", "group"])("audits hidden Workshop children in %j", async (group) =>
         const root = resolveWorkshopSkillsDir(cfg, agentId);
         await writeSkillDefinition(root, "root-procedure");
         await writeAuditSkill(root, false, "aaa-safe");
+        if (!group && agentId === "alpha") {
+          for (let index = 0; index < 300; index++) {
+            await writeAuditSkill(root, false, `padding-${index}`);
+          }
+        }
         return await writeAuditSkill(path.join(root, group), true);
       }),
     );

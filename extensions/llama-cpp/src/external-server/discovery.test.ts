@@ -3,9 +3,15 @@ import type { ProviderCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
 import { applyProviderAuthConfigPatch } from "openclaw/plugin-sdk/provider-auth";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { expect, it } from "vitest";
-import llamaCppProviderDiscovery from "../../provider-discovery.js";
+import { llamaCppProviderDiscovery } from "../../provider-discovery.js";
+import { LLAMA_APP_SERVER } from "./defaults.js";
 import { discoverLlamaServer } from "./discovery.js";
-import { prepareLlamaServerSetup } from "./setup.js";
+import { modelConfig } from "./external-server.test-support.js";
+import {
+  detectLlamaServerSetup,
+  prepareLlamaServerSetup,
+  validateLlamaServerNonInteractive,
+} from "./setup.js";
 
 function withDiscovery(
   reply: (request: IncomingMessage, response: ServerResponse) => unknown,
@@ -18,7 +24,10 @@ function withDiscovery(
   }, run);
 }
 
-const result = (id: string) => ({ kind: "success", models: [{ config: { id } }] });
+const result = (id: string) => ({
+  kind: "success",
+  models: [{ config: { id, compat: { toolSchemaProfile: "llamacpp" } } }],
+});
 
 it.each([
   ["<!doctype html><html></html>", true],
@@ -67,6 +76,208 @@ it.each([
         ...(body ? ["/v1/models"] : []),
         "/props?model=qwen%2Fmodel%3AQ4_K_M&autoload=false",
       ]);
+    },
+  );
+});
+
+it("keeps an ordinary listener generic while allowing explicit Llama setup on the same server", async () => {
+  await withDiscovery(
+    ({ url }) => (url === "/models" ? { data: [{ id: "local-chat" }] } : {}),
+    async (baseUrl) => {
+      const app = { baseUrl, server: LLAMA_APP_SERVER };
+      await expect(
+        discoverLlamaServer({ ...app, requireAppListener: true }),
+      ).resolves.toMatchObject({ kind: "unreachable" });
+      await expect(discoverLlamaServer(app)).resolves.toMatchObject(result("local-chat"));
+      await expect(discoverLlamaServer({ baseUrl })).resolves.toMatchObject(result("local-chat"));
+    },
+  );
+});
+
+it("keeps Llama and llama.cpp counts on their own ready rows", async () => {
+  await withDiscovery(
+    ({ url }) =>
+      url === "/models"
+        ? {
+            data: [
+              { id: "alpha", meta: { n_params: 596_049_920 } },
+              { id: "alpha-alt", status: { value: "sleeping" }, parameterCount: 8_000_000_000 },
+              { id: "alpha-preview" },
+              { id: "loading", status: { value: "loading" }, meta: { n_params: 99 } },
+              { id: "failed", status: { value: "unloaded", failed: true }, meta: { n_params: 99 } },
+            ],
+          }
+        : {},
+    async (baseUrl) => {
+      for (const server of [undefined, LLAMA_APP_SERVER]) {
+        const listing = await discoverLlamaServer({ baseUrl, server });
+        expect(
+          listing.kind === "success" &&
+            listing.models.map(({ config }) => [config.id, config.parameterCount]),
+        ).toEqual([
+          ["alpha", 596_049_920],
+          ["alpha-alt", 8_000_000_000],
+          ["alpha-preview", undefined],
+          ["loading", undefined],
+          ["failed", undefined],
+        ]);
+      }
+    },
+  );
+});
+
+it.each([false, true])(
+  "separates compatible context fields from active slots (defaults: %s)",
+  async (useRuntimeDefaults) => {
+    const props: string[] = [];
+    await withDiscovery(
+      ({ url }) => {
+        if (url === "/models") {
+          const status = { value: "unloaded" };
+          return {
+            data: [
+              { id: "ready", context_window: 40960, status: { value: "loaded" } },
+              { id: "cold", context_size: 32768, status },
+              { id: "trained", meta: { n_ctx_train: 16384 }, context_window: 4096, status },
+              { id: "native", context_length: 65536, context_size: 8192, status },
+            ],
+          };
+        }
+        if (url?.startsWith("/props?")) {
+          props.push(url);
+          return { n_ctx: 4096 };
+        }
+        return {};
+      },
+      async (baseUrl) => {
+        for (const server of [undefined, LLAMA_APP_SERVER]) {
+          props.length = 0;
+          const listing = await discoverLlamaServer({ baseUrl, server, useRuntimeDefaults });
+          expect(
+            listing.kind === "success" &&
+              Object.fromEntries(
+                listing.models.map(({ config }) => [
+                  config.id,
+                  [config.contextWindow, config.contextTokens],
+                ]),
+              ),
+          ).toEqual({
+            ready: [40960, 4096],
+            cold: [32768, undefined],
+            trained: [16384, undefined],
+            native: [65536, undefined],
+          });
+          expect(props).toEqual(["/props?model=ready&autoload=false"]);
+        }
+      },
+    );
+  },
+);
+
+it.each([false, true])(
+  "uses one ready chat row per Llama route (reversed: %s)",
+  async (reverse) => {
+    const chat = {
+      id: "local",
+      status: { value: "loaded" },
+      model_type: "llm",
+      meta: { n_params: 596_049_920 },
+    };
+    const rows = [
+      { ...chat, model_type: "embedding", meta: { n_params: 70_000_000_000 } },
+      { ...chat, status: { value: "downloading" } },
+      chat,
+      { id: chat.id, status: chat.status, model_type: "llm", parameterCount: 596_049_920 },
+      { ...chat, id: "ambiguous", meta: { n_params: 70_000_000_000 } },
+      { ...chat, id: "ambiguous" },
+      { id: "cold", context_length: 32768, status: { value: "unloaded" } },
+      { ...chat, id: "cold", status: { value: "incomplete" } },
+      { ...chat, id: "cold", object: "collection" },
+    ];
+    const props: string[] = [];
+    await withDiscovery(
+      ({ url }) => {
+        if (url === "/models") {
+          return { data: reverse ? rows.toReversed() : rows };
+        }
+        if (url?.startsWith("/props?")) {
+          props.push(url);
+          return { n_ctx: 8_192 };
+        }
+        return {};
+      },
+      async (baseUrl) => {
+        for (const server of [undefined, LLAMA_APP_SERVER]) {
+          props.length = 0;
+          const listing = await discoverLlamaServer({ baseUrl, server });
+          expect(
+            listing.kind === "success" &&
+              listing.models
+                .toSorted((a, b) => a.config.id.localeCompare(b.config.id))
+                .map(({ config }) => [
+                  config.id,
+                  config.parameterCount,
+                  config.contextTokens,
+                  config.inference?.chat,
+                ]),
+          ).toEqual([
+            ["ambiguous", undefined, 8_192, undefined],
+            ["cold", undefined, undefined, undefined],
+            ["local", 596_049_920, 8_192, undefined],
+          ]);
+          expect(props.toSorted()).toEqual([
+            "/props?model=ambiguous&autoload=false",
+            "/props?model=local&autoload=false",
+          ]);
+        }
+      },
+    );
+  },
+);
+
+it("selects a cold chat model instead of unfinished downloads and non-text router models", async () => {
+  const rows = [
+    ["interrupted", "incomplete", "text"],
+    ["pending", "downloading", "text"],
+    ["judge", "loaded", "decisions"],
+    ["voice", "loaded", "audio"],
+    ["ready", "unloaded", "text"],
+  ].map(([id, value, output]) => ({
+    id,
+    status: { value },
+    architecture: { output_modalities: [output] },
+  }));
+  await withDiscovery(
+    ({ url }) => (url === "/models" ? { data: rows } : {}),
+    async (baseUrl) => {
+      const config = { models: { providers: { "llama-cpp": { baseUrl, models: [] } } } };
+      await expect(detectLlamaServerSetup({ config, env: {} })).resolves.toMatchObject({
+        modelRef: "llama-cpp/ready",
+      });
+      const catalog = await refresh(config);
+      expect(catalog.map(({ id }) => id)).toEqual(["judge", "voice", "ready"]);
+      expect(catalog.slice(0, 2).map(({ inference }) => inference?.chat)).toEqual([false, false]);
+      for (const id of ["judge", "interrupted"]) {
+        await expect(
+          prepareLlamaServerSetup({ config, env: {}, modelRef: `llama-cpp/${id}` }),
+        ).resolves.toBeNull();
+        await expect(
+          validateLlamaServerNonInteractive({
+            authChoice: "llama-cpp-existing-server",
+            config,
+            baseConfig: config,
+            opts: { customModelId: id },
+            resolveApiKey: async () => null,
+            runtime: {
+              log() {},
+              error() {},
+              exit: () => {
+                throw new Error("unexpected exit");
+              },
+            },
+          }),
+        ).rejects.toThrow("Available models: ready");
+      }
     },
   );
 });
@@ -123,6 +334,29 @@ async function refresh(config: ProviderCatalogContext["config"]) {
   return catalog.provider.models;
 }
 
+it("keeps existing configured thinking defaults and transport when a switch is discovered", async () => {
+  const models = [false, true].map((reasoning) =>
+    modelConfig({ id: String(reasoning), reasoning }),
+  );
+  await withDiscovery(
+    ({ url }) =>
+      url === "/models"
+        ? { data: models.map(({ id }) => ({ id })) }
+        : {
+            chat_template: "{% if enable_thinking %}<think>{% endif %}",
+          },
+    async (baseUrl) => {
+      const rows = await refresh({ models: { providers: { "llama-cpp": { baseUrl, models } } } });
+      expect(rows.map(({ reasoning }) => reasoning)).toEqual([false, true]);
+      for (const { compat } of rows) {
+        expect(compat).not.toHaveProperty("defaultThinkingLevel");
+        expect(compat).not.toHaveProperty("thinkingLevels");
+        expect(compat).not.toHaveProperty("thinkingFormat");
+      }
+    },
+  );
+});
+
 const facts = (contextWindow: number, supportsTools: boolean, contextTokens = contextWindow) => ({
   contextWindow,
   contextTokens,
@@ -130,7 +364,7 @@ const facts = (contextWindow: number, supportsTools: boolean, contextTokens = co
 });
 const absentFacts = /"(?:contextWindow|contextTokens|supportsTools)"/u;
 
-it("persists verified router facts and refreshes unknown fields without replacing explicit values", async () => {
+it("seeds verified router facts only in explicit replace mode and refreshes without replacing authored values", async () => {
   let loadedModel = "model-a";
   const propsRequests: string[] = [];
   await withDiscovery(
@@ -144,6 +378,7 @@ it("persists verified router facts and refreshes unknown fields without replacin
           data: ["model-a", "model-b"].map((id) => ({
             id,
             status: { value: id === loadedModel ? "loaded" : "unloaded" },
+            meta: { n_params: id === "model-a" ? 7_000_000_000 : 12_000_000_000 },
           })),
         };
       }
@@ -164,7 +399,7 @@ it("persists verified router facts and refreshes unknown fields without replacin
         models: [],
       };
       const setup = await prepareLlamaServerSetup({
-        config: { models: { providers: { "llama-cpp": configured } } },
+        config: { models: { mode: "replace", providers: { "llama-cpp": configured } } },
         env: {},
         modelRef: "llama-cpp/model-a",
       });
@@ -176,18 +411,26 @@ it("persists verified router facts and refreshes unknown fields without replacin
       expect(provider.models.find((model) => model.id === "model-a")).toMatchObject(
         facts(32768, true),
       );
+      expect(JSON.stringify(saved)).not.toContain('"parameterCount"');
       const unloaded = provider.models.find((model) => model.id === "model-b");
       expect(unloaded).toMatchObject({ id: "model-b" });
       expect(JSON.stringify(unloaded)).not.toMatch(absentFacts);
 
       const refreshModel = async () =>
         (await refresh(saved)).find((model) => model.id === "model-b");
-      expect(await refreshModel()).toMatchObject(facts(128000, false));
+      const cold = await refreshModel();
+      expect(JSON.stringify(cold)).not.toMatch(absentFacts);
+      expect(cold).not.toHaveProperty("parameterCount");
       loadedModel = "model-b";
-      expect(await refreshModel()).toMatchObject(facts(32768, true));
+      expect(await refreshModel()).toMatchObject({
+        ...facts(32768, true),
+        parameterCount: 12_000_000_000,
+      });
 
       const savedModels = provider.models;
       for (const route of [
+        { baseUrl },
+        { baseUrl: `${baseUrl}/v1?pool=other` },
         { baseUrl: `${baseUrl}/other/v1` },
         { api: "openai-responses" as const },
       ]) {
@@ -196,6 +439,7 @@ it("persists verified router facts and refreshes unknown fields without replacin
         );
         const otherRoute = await refreshModel();
         expect(otherRoute).toMatchObject(route);
+        expect(otherRoute).not.toHaveProperty("parameterCount");
         expect(JSON.stringify(otherRoute)).not.toMatch(absentFacts);
       }
       provider.models = savedModels.map((model) =>
@@ -203,7 +447,7 @@ it("persists verified router facts and refreshes unknown fields without replacin
       );
       expect(await refreshModel()).toMatchObject(facts(24000, false, 16000));
       expect(propsRequests).toEqual(
-        ["a", "a", "b", "b", "b", "b"].map((id) => `?model=model-${id}&autoload=false`),
+        ["a", "a", "b", "b", "b", "b", "b", "b"].map((id) => `?model=model-${id}&autoload=false`),
       );
     },
   );

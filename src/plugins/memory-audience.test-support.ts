@@ -1,10 +1,10 @@
-// Fake session generation owner for memory audience tests. Each lease rechecks
-// the captured incarnation against the fake committed rows, as the real owner's
-// publication-updated facts do, without SQLite or worker threads.
 import { ok, type Result } from "@openclaw/normalization-core/result";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 
-export type FakeSessionRow = Partial<SessionEntry> & { sessionId: string; updatedAt: number };
+export type FakeSessionRow = Partial<InternalSessionEntry> & {
+  sessionId: string;
+  updatedAt: number;
+};
 
 export const fakeSessionOwner = {
   rows: new Map<string, FakeSessionRow>(),
@@ -32,17 +32,16 @@ function assertGeneration(input: {
 }) {
   const row = fakeSessionOwner.rows.get(input.sessionKey);
   if (
-    (row?.sessionId ?? null) !== input.sessionId ||
+    Boolean(row) !== (input.sessionId !== null) ||
     (row?.lifecycleRevision ?? null) !== input.lifecycleRevision
   ) {
     throw new FakeRevokedError("The original session generation no longer accepts this delivery.");
   }
 }
 
-/** Module factory for `config/sessions/session-delivery-generation.js`. */
 export const fakeSessionGenerationModule = {
   isSessionDeliveryGenerationRevokedError: (error: unknown) => error instanceof FakeRevokedError,
-  prepareSessionGenerationFacts: async (input: {
+  prepareLeaseFacts: async (input: {
     sessionKey: string;
     sessionId: string | null;
     lifecycleRevision: string | null;
@@ -73,7 +72,6 @@ export const fakeSessionGenerationModule = {
   },
 };
 
-/** Module factory for `config/sessions/session-entry-read-runtime.js`. */
 export const fakeSessionEntryReadModule = {
   withSessionEntryReadOnlyInWorker: async <T>(
     scope: { sessionKey: string },

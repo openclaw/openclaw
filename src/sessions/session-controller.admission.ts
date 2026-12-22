@@ -1,4 +1,8 @@
-import type { ReplyOperation } from "./session-controller.contracts.js";
+import { runOutsideRetiredAsyncWorkScope } from "../shared/async-work-scope.js";
+import type {
+  ReplyOperation,
+  SessionControllerSourceAdapter,
+} from "./session-controller.contracts.js";
 import {
   getCurrentSessionControllerOwner,
   getCurrentSessionControllerClaim,
@@ -27,7 +31,6 @@ import { sessionTargetOwnersMatch } from "./session-controller.target.js";
 
 export type SessionTurnAdmission = {
   sessionKey?: string;
-  /** Absent until guarded row creation. The exact mailbox claim owns preparation. */
   sessionId?: string;
   agentId?: string;
   storePath?: string;
@@ -37,19 +40,16 @@ export type SessionTurnAdmission = {
   replyOperation?: ReplyOperation;
   controllerInput?: SessionControllerInput;
   abortSignal?: AbortSignal;
-  /** Cancellation notification for a source reserved by this admission, before it settles. */
+  projectSessionActive?: false;
+  requester?: SessionControllerSourceAdapter["requester"];
   onCancelled?: (reason?: unknown) => void;
-  /** Source-specific terminal publication after a queued admission is cancelled. */
   onSettled?: () => Promise<void>;
 };
 
-/** One selector before preparation. Nested native work borrows exact async claim custody,
- * never ID equality; only the outer producer completes the adopted operation. */
 export async function withSessionTurn<T>(
   params: SessionTurnAdmission,
   run: (operation: ReplyOperation | undefined, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  // Native callers can have a physical session ID before they have a routable key.
   const sessionKey = params.sessionKey?.trim() || params.sessionId?.trim();
   const storeScope = params.sessionTarget?.storePath ?? params.storePath;
   const target =
@@ -143,7 +143,7 @@ export async function withSessionTurn<T>(
     if (!params.sessionId?.trim()) {
       return undefined;
     }
-    return createReplyOperation({
+    const operation = createReplyOperation({
       sessionKey,
       sessionId: params.sessionId,
       agentId: params.agentId,
@@ -153,6 +153,8 @@ export async function withSessionTurn<T>(
       mailboxClaim: claim,
       target,
     });
+    void operation.ownerSettlement.then(() => releaseSessionControllerClaim(claim));
+    return operation;
   };
   const invoke = async (claim: SessionControllerMailboxClaim) => {
     const operation = materialize(claim);
@@ -160,8 +162,6 @@ export async function withSessionTurn<T>(
     const signal = params.abortSignal
       ? AbortSignal.any([ownerSignal, params.abortSignal])
       : ownerSignal;
-    // A borrowed, initially unbound claim can materialize native work after its
-    // outer producer starts. Its early reply must not release that execution.
     const releaseExecution = operation?.retainExecution();
     try {
       return await withSessionControllerClaim(claim, () =>
@@ -179,19 +179,16 @@ export async function withSessionTurn<T>(
     matches(reservation.mailbox.owner) &&
     ownsInput(reservation)
   ) {
-    return await invoke(reservation);
+    return await runOutsideRetiredAsyncWorkScope(() => invoke(reservation));
   }
   const input = params.controllerInput;
   if (input && !matches(input.mailbox.owner)) {
     throw new Error("Reserved source belongs to a different physical session");
   }
   if (input?.claim && !input.claim.released) {
-    // Only the exact in-band owner above may borrow an executing source.
     throw new Error("Source is already executing under another turn admission");
   }
   let claim: SessionControllerMailboxClaim | undefined;
-  // The reservation already exists, so cancellation must reach it while it waits
-  // for selection, not only after an operation has been materialized.
   const abort = () => {
     if (claim) {
       claim.abortController.abort(params.abortSignal?.reason);
@@ -209,14 +206,15 @@ export async function withSessionTurn<T>(
       : await submitSessionControllerTask(sessionKey, {
           target,
           signal: params.abortSignal,
+          projectSessionActive: params.projectSessionActive,
+          requester: params.requester,
           onCancelled: params.onCancelled,
           onSettled: params.onSettled,
           start: materialize,
         });
-    return await invoke(claim);
+    const admitted = claim;
+    return await runOutsideRetiredAsyncWorkScope(() => invoke(admitted));
   } catch (error) {
-    // Run errors belong to the caller and operation outcome. Source settlement
-    // separately retains failures from registered persistence and cleanup work.
     if (claim?.operation && !claim.operation.result) {
       claim.operation.fail("run_failed", error);
     }

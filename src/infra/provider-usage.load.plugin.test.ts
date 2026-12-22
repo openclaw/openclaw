@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as ProviderRuntime from "../plugins/provider-runtime.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import { loadProviderUsageSummary } from "./provider-usage.load.js";
 import type { ProviderUsageSnapshot } from "./provider-usage.types.js";
 
@@ -36,11 +37,16 @@ const snapshot: ProviderUsageSnapshot = {
   displayName: "OpenAI",
   windows: [{ label: "5h", usedPercent: 9 }],
 };
-const expected = { updatedAt: usageNow, providers: [snapshot] };
+const expected = {
+  updatedAt: usageNow,
+  providers: [{ ...snapshot, authProfileId: "openai:quota" }],
+};
 const env = { HTTP_PROXY: "", HTTPS_PROXY: "http://proxy.test:8080" };
 const url = "https://chatgpt.com/backend-api/wham/usage";
 const options = {
-  auth: [{ provider: "openai", token: "codex-token", accountId: "acc-1" }],
+  auth: [
+    { provider: "openai", token: "codex-token", accountId: "acc-1", authProfileId: "openai:quota" },
+  ],
   env,
 };
 
@@ -55,10 +61,7 @@ beforeEach(() => {
     }),
   );
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 it("routes synthetic usage to the Codex hook with the original OpenAI account context", async () => {
   mocks.resolve.mockResolvedValueOnce(snapshot);
@@ -67,7 +70,10 @@ it("routes synthetic usage to the Codex hook with the original OpenAI account co
     env: {},
     auth: [{ ...auth, hookProvider: "codex" }],
   });
-  expect(result).toEqual(expected);
+  expect(result).toEqual({
+    updatedAt: usageNow,
+    providers: [{ ...snapshot, authProfileId: "openai:work" }],
+  });
   expect(mocks.resolve.mock.calls).toMatchObject([[{ provider: "codex", context: auth }]]);
 });
 

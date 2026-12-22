@@ -8,105 +8,57 @@ read_when:
 title: "Trajectory bundles"
 ---
 
-Trajectory capture is OpenClaw's per-session flight recorder. It records a
-structured timeline for each agent run, then `/export-trajectory` packages the
-current session into a redacted support bundle covering:
+OpenClaw records a timeline of every agent run. `/export-trajectory` packages the
+current session's timeline into a redacted support bundle. It shows:
 
 - The prompt, system prompt, and tools sent to the model
-- Which transcript messages and tool calls led to an answer
-- Whether the run timed out, aborted, compacted, or hit a provider error
-- Which model, plugins, skills, and runtime settings were active
-- Usage and prompt-cache metadata the provider returned
+- The messages and tool calls that led to an answer
+- Timeouts, aborts, compaction, and provider errors
+- The active model, plugins, skills, and runtime settings
+- Usage and prompt-cache data from the provider
 
-For a broad Gateway support report, start with
-[`/diagnostics`](/gateway/diagnostics#chat-command) instead; it collects the
-sanitized Gateway bundle and, for OpenAI Codex harness sessions, can send Codex
-feedback to OpenAI after approval. Use `/export-trajectory` when you need the
-detailed per-session prompt, tool, and transcript timeline.
+For a general Gateway support report, start with
+[`/diagnostics`](/gateway/diagnostics#chat-command) instead.
 
 ## Quick start
 
-Send in the active session (alias `/trajectory`):
+Send this in the session (alias `/trajectory`):
 
 ```text
 /export-trajectory
 ```
 
-OpenClaw writes the bundle under the workspace:
+OpenClaw asks for exec approval, because a bundle can contain prompts, messages,
+tool results, and local paths. Approve it once; do not use allow-all. The bundle is
+written under the workspace:
 
 ```text
 .openclaw/trajectory-exports/openclaw-trajectory-<session>-<timestamp>/
 ```
 
-Pass a relative output directory name to override it:
+To choose the directory name, pass a relative name such as
+`/export-trajectory bug-1234`. Absolute paths and `~` paths are rejected.
 
-```text
-/export-trajectory bug-1234
-```
+In group chats, the approval prompt and the result go to the owner privately. The
+group sees only a status notice.
 
-The name resolves inside `.openclaw/trajectory-exports/`. Absolute paths and
-`~` paths are rejected.
-
-Trajectory bundles can contain prompts, model messages, tool schemas, tool
-results, runtime events, and local paths, so the chat command always runs
-through exec approval. Approve the export once when you intend to create the
-bundle; do not use allow-all. In group chats, OpenClaw sends the approval
-prompt and export result to the owner privately instead of posting trajectory
-details back to the shared room. The room receives only a status notice that
-distinguishes confirmed, pending, and suppressed private delivery.
-
-For local inspection or support workflows, run the underlying CLI command
-directly:
+You can also run the export from the CLI:
 
 ```bash
 openclaw sessions export-trajectory --session-key "agent:main:telegram:direct:123" --workspace .
 ```
 
-Other flags: `--output <path>` (directory name inside
-`.openclaw/trajectory-exports`), `--store <path>` (session store override),
-`--agent <id>` (agent id for store resolution), `--json` (structured output).
+| Flag              | Description                                          |
+| ----------------- | ---------------------------------------------------- |
+| `--output <path>` | Directory name inside `.openclaw/trajectory-exports` |
+| `--store <path>`  | Session store override                               |
+| `--agent <id>`    | Agent id for store resolution                        |
+| `--json`          | Structured output                                    |
 
 ## Access
 
-Trajectory export is an owner command. The sender must pass the normal command
-authorization checks plus the owner check for the channel.
-
-## What gets recorded
-
-Trajectory capture is on by default for OpenClaw agent runs.
-This includes conversations that stay entirely on a CLI backend, such as Claude
-Code: their runtime timeline records the session lifecycle, submitted prompt,
-model completion, and usage without requiring a fallback to another runtime.
-
-Runtime events include:
-
-- `session.started`
-- `trace.metadata`
-- `context.compiled`
-- `prompt.submitted`
-- `tool.call`, with the tool identity and sanitized arguments
-- `tool.result`, with the sanitized result and execution outcome
-- `model.fallback_step`, including the source model, next model, failure reason/detail, chain position, and whether the chain advanced, succeeded, or was exhausted
-- `model.completed`
-- `trace.artifacts`
-- `session.ended`
-
-Native tool results include `success` only for a settled outcome. A tool that is
-still running or has an unknown outcome omits `success`; it is not recorded as a
-successful completion.
-
-Transcript events are reconstructed from the active session branch: user
-messages, assistant messages, tool calls, tool results, compactions, model
-changes, labels, and custom session entries.
-
-Events are written as JSON Lines with this schema marker:
-
-```json
-{
-  "traceSchema": "openclaw-trajectory",
-  "schemaVersion": 1
-}
-```
+Only an owner can export a trajectory. The sender must also pass the channel's
+normal command authorization.
 
 ## Bundle files
 
@@ -121,117 +73,192 @@ Events are written as JSON Lines with this schema marker:
 | `system-prompt.txt`   | Latest compiled system prompt, when captured                                                   |
 | `tools.json`          | Tool definitions sent to the model, when captured                                              |
 
-`manifest.json` lists the files present in a given bundle; some files are
-omitted when the session did not capture the corresponding runtime data.
+A file is left out when the session has no data for it.
+
+## What gets recorded
+
+Capture is on by default for all agent runs, including runs on a CLI backend such
+as Claude Code. Runtime events are:
+
+- `session.started` and `session.ended`
+- `trace.metadata` and `trace.artifacts`
+- `context.compiled`
+- `prompt.submitted`
+- `tool.call` and `tool.result`. A result without `success` means the outcome is not known.
+- `model.fallback_step` (source model, next model, reason, and outcome)
+- `model.completed`
+
+The bundle also includes the session's messages, tool calls and results,
+compactions, model changes, and labels.
+
+Each event is a JSON line with this schema marker:
+
+```json
+{
+  "traceSchema": "openclaw-trajectory",
+  "schemaVersion": 1
+}
+```
+
+## Privacy and limits
+
+Bundles are for support and debugging, not public posting. The export redacts
+credentials, known secret fields, image data, and local state paths. It replaces
+workspace paths with `$WORKSPACE_DIR` and hides home directories where detected.
+
+<Warning>
+Redaction is best-effort and cannot know every secret in your application. Review a
+bundle before you share it outside your team.
+</Warning>
+
+| Limit                           | Value                                       |
+| ------------------------------- | ------------------------------------------- |
+| Runtime events kept per session | Latest 10 MiB                               |
+| Runtime data per export         | 50 MiB                                      |
+| Transcript data per export      | 50 MiB                                      |
+| Runtime events per export       | 200,000                                     |
+| Total exported events           | 250,000                                     |
+| One runtime record              | 256 KiB; larger events are truncated        |
+| One string in a runtime event   | 65,536 characters, then a truncation marker |
+
+Text cut during capture cannot be recovered by exporting again.
 
 ## Capture storage
 
-Runtime trajectory events are stored with the session in the per-agent SQLite
-database. Runtime batches carry the captured JSON bytes to the database worker
-for persistence. Normal turns keep their events together until cleanup drains the
-final batch. Long turns also flush in the background at 32 pending events or when
-the pending queue overflows the session's rolling byte limit. A process crash
-before a flush can lose the pending diagnostic events.
-Queued events follow the same rolling byte limit while the database writer is busy.
-Exporting a trajectory materializes a redacted JSONL support bundle;
-the live runtime capture is not a session-adjacent JSONL sidecar.
+With SQLite, events are stored in a private folder next to the agent database:
+`openclaw-agent.sqlite.trajectories/` for the default store.
 
-Each session keeps a rolling 10 MiB runtime window. Global retention removes
-complete runs older than 14 days, then the oldest remaining runs to target a
-512 MiB total. The session triggering cleanup is protected by its own rolling
-window. Global cleanup begins on first use and hourly thereafter, separately
-from appends. It selects bounded batches without holding the database writer
-and rechecks the selection before each deletion. Cleanup continues through
-bounded batches; concurrent changes defer a stale selection until a later
-append.
+<Warning>
+These files are **not** redacted. Use the export command to inspect or share a
+session.
+</Warning>
 
-Runtime export reads the SQLite capture. Pre-July 2026 `.trajectory.jsonl` and
-`.trajectory-path.json` sidecars are no longer read or followed. Existing files
-can be removed after retaining any needed diagnostic data.
+Runs older than 14 days are removed. After that, the oldest runs are removed until
+the total fits `session.maintenance.trajectoryMaxBytes` (512 MiB by default). A
+Gateway crash can lose the most recent events.
+
+**Backups.** Use the [agent snapshot command](/cli/backup#sqlite-snapshots), Git
+backup, or a full state archive; all of them include these events. To copy by hand,
+stop the Gateway and copy the database and its trajectory folder together. Copying
+or restoring only the database loses or mixes history.
+
+**Rolling back.** Older OpenClaw versions cannot read this folder. Before you
+upgrade, keep a backup made by the older version. To roll back:
+
+1. Stop the Gateway and take an agent snapshot for later recovery.
+2. Export any diagnostics you still need.
+3. Restore the pre-upgrade backup to a fresh location for the older version. It shows history only up to that backup.
+
+Do not open a newer database with an older build unless that build supports its
+schema.
+
+OpenClaw does not read `.trajectory.jsonl` and `.trajectory-path.json` files from
+before July 2026. You can delete them.
 
 ## Disable capture
+
+Set this before starting OpenClaw:
 
 ```bash
 export OPENCLAW_TRAJECTORY=0
 ```
 
-This disables runtime trajectory capture before starting OpenClaw.
-`/export-trajectory` can still export the transcript branch, but runtime-only
-data such as compiled context, provider artifacts, and prompt metadata may be
-missing.
+`/export-trajectory` still exports the transcript, but without compiled context,
+provider artifacts, and prompt metadata.
 
 ## Tune flush timeout
 
-OpenClaw drains any pending runtime trajectory rows during agent cleanup. The
-default cleanup timeout is 10,000 ms. On slow disks or large stores, set
-`OPENCLAW_TRAJECTORY_FLUSH_TIMEOUT_MS` before starting OpenClaw:
+If the log shows an `openclaw-trajectory-flush` timeout, for example on a slow
+disk, raise the limit from its default of 10,000 ms before starting OpenClaw:
 
 ```bash
 export OPENCLAW_TRAJECTORY_FLUSH_TIMEOUT_MS=30000
 ```
 
-This controls when OpenClaw logs an `openclaw-trajectory-flush` timeout and
-continues; it does not change the trajectory size caps. To tune all agent
-cleanup steps that do not pass an explicit timeout, set
-`OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS`.
+`OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS` sets the limit for the other agent cleanup
+steps.
 
-## Privacy and limits
+## Bulk archives
 
-Trajectory bundles are for support and debugging, not public posting. OpenClaw
-redacts sensitive values before writing export files:
+You can export every finished run of an agent, for example to keep traces longer
+than 14 days. This needs an agent with its own local SQLite database.
 
-- credentials and known secret-like payload fields
-- image data
-- local state paths
-- workspace paths, replaced with `$WORKSPACE_DIR`
-- home directory paths, where detected
+<Warning>
+Bulk exports are raw. They can contain prompts, tool results, and other private
+data. Use a private output directory. Listings include session and run IDs.
+</Warning>
 
-The exporter also bounds input size:
+<Steps>
+  <Step title="Protect runs that are not archived yet">
+    Set `session.maintenance.trajectoryArchiveGuard: true` on the Gateway. Automatic
+    cleanup then keeps runs until you acknowledge them. If exports stop, the files can
+    grow past the configured limits, so watch free disk space.
 
-- runtime capture: the live capture is a rolling window capped at 10 MiB, dropping the oldest events to make room for new ones; export accepts the SQLite runtime store up to 50 MiB
-- session (transcript) sources: 50 MiB, whether read from the SQLite transcript store or a session file
-- runtime events per export: 200,000
-- total exported events: 250,000
-- individual runtime event lines are truncated above 256 KiB
+    Do this before the Gateway starts handling traffic if you have older runs to keep.
+    Otherwise, cleanup can delete runs older than 14 days. Pause bulk session deletion
+    until your exports are verified.
 
-Runtime capture preserves structured results within its field limits, including
-explicit truncation markers. If a tool result exceeds the event size limit,
-capture keeps its tool identity and outcome while dropping oversized payload
-fields.
+  </Step>
+  <Step title="Wait for the backfill">
+    Repeat this command until `backfillComplete` is true. Continue while `more` is
+    true. A large store may need many calls.
 
-The source byte limits are checked before parsing events. SQLite sources use
-UTF-8 JSONL size, including separators between rows, regardless of the database
-encoding. SQLite runtime event counts are also checked before loading rows.
-Oversized sources fail with a size error before an export bundle is created.
+    ```bash
+    openclaw sessions export-trajectories --agent main --status --json
+    ```
 
-These are per-source limits, not a bound on total process memory. Parsing,
-projection, redaction, and output serialization can retain additional copies;
-large exports can still require more memory than their source size.
+  </Step>
+  <Step title="Export">
+    ```bash
+    openclaw sessions export-trajectories --agent main --output-dir ./trace-archive --raw --json
+    ```
 
-Review bundles before sharing them outside your team. Redaction is best-effort
-and cannot know every application-specific secret.
+    This writes a Zstandard-compressed JSONL file and a checksum manifest per run. A
+    run is ready two hours after its last event, once its end is recorded. Pass the
+    returned cursor to `--after` to continue.
+
+  </Step>
+  <Step title="Verify, then acknowledge">
+    Upload and verify the files first. Then acknowledge the cursor. Acknowledged
+    runs can be deleted by automatic cleanup, so never acknowledge past a run you
+    have not verified.
+
+    ```bash
+    openclaw sessions export-trajectories --agent main --ack "<cursor>" --json
+    ```
+
+  </Step>
+</Steps>
+
+| Flag                  | Description                                                                                    |
+| --------------------- | ---------------------------------------------------------------------------------------------- |
+| `--status`            | Show backfill and archive progress.                                                            |
+| `--list --raw`        | List pending runs without writing files. A listing does not prove that a run was exported.     |
+| `--output-dir <path>` | Where to write the archive. Export needs this flag and `--raw`.                                |
+| `--after <cursor>`    | Continue after this cursor. After a failed export or upload, retry from the last verified one. |
+| `--limit-runs <n>`    | Limit runs per call, from 1 to 128 (default 128).                                              |
+| `--max-logical-bytes` | Limit bytes per call, up to 128 MB (the default).                                              |
+| `--ack <cursor>`      | Mark runs up to this cursor as archived.                                                       |
+
+The guard does not protect sessions that you delete or incognito runs. Runs with no
+recorded end are kept but not exported. Shared SQLite and PostgreSQL stores do not
+support the guard.
 
 ## Troubleshooting
 
-If the export has no runtime events:
+**The export has no runtime events.** Check that OpenClaw was started without
+`OPENCLAW_TRAJECTORY=0`, send another message, and export again. `manifest.json`
+shows `runtimeEventCount`.
 
-- confirm OpenClaw was started without `OPENCLAW_TRAJECTORY=0`
-- run another message in the session, then export again
-- inspect `manifest.json` for `runtimeEventCount`
+**The output path is rejected.** Use a relative name such as `bug-1234`, not
+`/tmp/...` or `~/...`.
 
-If the command rejects the output path:
-
-- use a relative name like `bug-1234`
-- do not pass `/tmp/...` or `~/...`
-- keep the export inside `.openclaw/trajectory-exports/`
-
-If the export fails with a size error, a transcript or runtime source — the
-SQLite store or a file — exceeded the export safety limits above. Start a new
-session or export a smaller reproduction.
+**The export fails with a size error.** The session exceeds the limits above. Start a
+new session, or reproduce the problem in a smaller one.
 
 ## Related
 
 - [Diffs](/tools/diffs)
 - [Session management](/concepts/session)
 - [Exec tool](/tools/exec)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)

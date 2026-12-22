@@ -1,6 +1,6 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { parseSecretRef, normalizeSecretInputString } from "../../config/types.secrets.js";
-import { isOAuthRefreshFence } from "./oauth-refresh-marker.js";
+import { isFailedOAuthRefreshFence, isOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import type { AuthProfileCredential, OAuthCredential } from "./types.js";
 
 export type AuthCredentialReasonCode =
@@ -9,6 +9,7 @@ export type AuthCredentialReasonCode =
   | "missing_credential"
   | "invalid_expires"
   | "expired"
+  | "refresh_failed"
   | "unresolved_ref"
   | "malformed_api_key";
 
@@ -57,11 +58,21 @@ export function hasUsableOAuthCredential(
     return false;
   }
   const now = opts?.now ?? Date.now();
+  if (credential.refreshExpiresAt !== undefined && credential.refreshExpiresAt <= now) {
+    return false;
+  }
   const refreshMarginMs = Math.max(0, opts?.refreshMarginMs ?? DEFAULT_OAUTH_REFRESH_MARGIN_MS);
   return (
     resolveTokenExpiryState(credential.expires, now, {
       expiringWithinMs: refreshMarginMs,
     }) === "valid"
+  );
+}
+
+export function hasRefreshableOAuthGrant(credential: OAuthCredential, now = Date.now()): boolean {
+  return (
+    normalizeSecretInputString(credential.refresh) !== undefined &&
+    (credential.refreshExpiresAt === undefined || credential.refreshExpiresAt > now)
   );
 }
 
@@ -80,8 +91,6 @@ export function evaluateStoredCredentialEligibility(params: {
   const now = params.now ?? Date.now();
   const credential = params.credential;
 
-  // SecretRef and literal secret strings are both configured credentials;
-  // unresolved refs are classified separately for callers to surface useful copy.
   if (credential.type === "api_key" || credential.type === "token") {
     const hasLiteral =
       normalizeSecretInputString(
@@ -105,7 +114,13 @@ export function evaluateStoredCredentialEligibility(params: {
     return { eligible: true, reasonCode: "ok" };
   }
 
+  if (isFailedOAuthRefreshFence(credential)) {
+    return { eligible: false, reasonCode: "refresh_failed" };
+  }
   if (isOAuthRefreshFence(credential)) {
+    return { eligible: false, reasonCode: "expired" };
+  }
+  if (credential.refreshExpiresAt !== undefined && credential.refreshExpiresAt <= now) {
     return { eligible: false, reasonCode: "expired" };
   }
   if (

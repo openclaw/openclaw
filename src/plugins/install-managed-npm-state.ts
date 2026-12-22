@@ -2,8 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { NpmSpecResolution } from "../infra/install-source-utils.js";
-import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
+import { parseRegistryNpmSpec, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { isNotFoundPathError } from "../infra/path-guards.js";
 import {
   resolvePluginNpmGenerationProjectDir,
@@ -19,11 +18,9 @@ const MANAGED_NPM_PROJECT_QUARANTINE_DIR = "_openclaw-quarantined-npm-projects";
 const MANAGED_NPM_PROJECT_REBUILD_ARTIFACTS = [
   "node_modules",
   "package-lock.json",
-  // Pre-migration projects may retain a root shrinkwrap that npm 11 prefers.
   "npm-shrinkwrap.json",
 ] as const;
 
-/** Preserve npm project policy and relative archive inputs without copying its installed tree. */
 export async function copyManagedNpmProjectInputs(params: {
   npmRoot: string;
   stageDir: string;
@@ -36,7 +33,6 @@ export async function copyManagedNpmProjectInputs(params: {
     "_openclaw-pack-archives",
   ]) {
     try {
-      // Copy bytes, not links that could let npm mutate the original manifest through its stage.
       await fs.cp(path.join(params.npmRoot, name), path.join(params.stageDir, name), {
         recursive: true,
         dereference: true,
@@ -81,7 +77,6 @@ export async function quarantineManagedNpmProjectRebuildArtifacts(params: {
   npmRoot: string;
 }): Promise<ManagedNpmProjectQuarantine> {
   await fs.mkdir(params.npmRoot, { recursive: true });
-  // Keep diagnosed input beside private stages so failed-stage cleanup cannot discard it.
   const quarantineParent = path.join(
     path.dirname(params.npmRoot),
     MANAGED_NPM_PROJECT_QUARANTINE_DIR,
@@ -108,7 +103,6 @@ export async function listManagedNpmRootPackageNames(npmRoot: string): Promise<S
     sortEntries: true,
     includeEntry: (entry, scoped) =>
       (scoped || (entry.name !== ".bin" && entry.name !== "openclaw")) &&
-      // Scope reads must still report malformed directories, including regular files.
       ((!scoped && entry.name.startsWith("@")) || entry.isDirectory() || entry.isSymbolicLink()),
   });
   return new Set(
@@ -203,6 +197,7 @@ export async function resolveManagedNpmInstallPlan(params: {
   packageName: string;
   requestedMode: "install" | "update";
   npmResolution: NpmSpecResolution;
+  forceFreshGeneration?: boolean;
 }): Promise<{
   npmRoot: string;
   installRoot: string;
@@ -237,9 +232,9 @@ export async function resolveManagedNpmInstallPlan(params: {
     useGeneration: generationUse !== "none",
   });
   if (
+    params.forceFreshGeneration ||
     hasRetainedManagedNpmInstallMarker(resolveManagedNpmRootPackageDir(npmRoot, params.packageName))
   ) {
-    // Older processes may still hold lazy imports into the retained tree.
     npmRoot = resolvePluginNpmGenerationProjectDir({
       npmDir: params.npmBaseDir,
       packageName: params.packageName,
@@ -255,10 +250,9 @@ export async function resolveManagedNpmInstallPlan(params: {
           requestedMode: params.requestedMode,
           targetPath: installRoot,
         });
-  // A new artifact directory can still update an installed plugin. Conversely,
-  // reactivating a retained tree requires fresh-install policy, even for --update.
-  const policyMode =
-    generationUse === "update"
+  const policyMode = params.forceFreshGeneration
+    ? params.requestedMode
+    : generationUse === "update"
       ? "update"
       : generationUse === "retained-install"
         ? "install"

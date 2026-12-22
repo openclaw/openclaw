@@ -237,8 +237,6 @@ async function readImportedSourcePageForNotes(
     }
   }
 
-  // Pin the same safe file while reading only its source header and trailing
-  // Notes; large generated source content must not prevent safe pruning.
   const opened = await vault.open(pagePath);
   try {
     const headerBytes = Math.min(MAX_MEMORY_WIKI_SOURCE_PAGE_HEADER_BYTES, opened.stat.size);
@@ -254,8 +252,6 @@ async function readImportedSourcePageForNotes(
       throw new Error("Memory Wiki source content fence is missing from the recovery header");
     }
     const fence = contentFence[1];
-    // Scan from the pinned descriptor so the first complete producer-owned
-    // boundary wins; a similar fence inside later human Notes cannot qualify.
     const notesBoundary = new RegExp(
       `\\r?\\n${fence}\\r?\\n(?:[\\t ]*\\r?\\n)*## Notes\\r?\\n<!-- openclaw:human:start -->(?=\\r?\\n|$)`,
       "u",
@@ -327,8 +323,6 @@ export async function pruneImportedSourceEntries(params: {
     if (entry.group !== params.group || params.activeKeys.has(syncKey)) {
       continue;
     }
-    // Pruning is the first vault mutation when every active source was unchanged.
-    // Activate here so no-change polls keep using the process snapshot.
     await params.prepareWrite?.();
     try {
       vault ??= await fsRoot(params.vaultRoot);
@@ -340,14 +334,11 @@ export async function pruneImportedSourceEntries(params: {
       removedCount += 1;
       continue;
     }
-    // Recover durable Notes before removing an imported source page. The root
-    // handle applies containment and no-follow checks to each operation.
     let pageContent: string | undefined;
     try {
       pageContent = await readImportedSourcePageForNotes(vault, entry.pagePath);
     } catch (error) {
       if (!(error instanceof FsSafeError && error.code === "not-found")) {
-        // Keep pages we cannot decode or read safely: their human Notes are not recovered.
         continue;
       }
     }
@@ -360,7 +351,6 @@ export async function pruneImportedSourceEntries(params: {
         path.join(".salvage", createWikiPageFilename(`${salvageStem}.${contentHash}`, ".notes.md")),
       ];
       let notesSalvaged = false;
-      // Content-addressed retries preserve prior recoveries without growing on failed removes.
       for (const salvagePath of salvagePaths) {
         try {
           await vault.create(salvagePath, notesBlock, { mkdir: true });

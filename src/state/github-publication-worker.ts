@@ -27,6 +27,7 @@ import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.j
 type MutationCommand = SqliteWorkerCommand<
   Pick<
     PublicationWorkerOperations,
+    | "githubPublications.personalRestart"
     | "githubPublications.personal"
     | "githubPublications.repository"
     | "githubPublications.shared"
@@ -41,7 +42,6 @@ export async function readGitHubPublicationInWorker(
   return await executeExistingOpenClawStateRead({}, command, { current: true });
 }
 
-/** A publication execution retains FIFO writes through native settlement. */
 export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerContext) {
   const work = new AsyncWorkScope();
   let tail: Promise<void> = Promise.resolve();
@@ -60,7 +60,6 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
         return operation();
       }),
     );
-    // This lexical owner's observers retain submission order through publication.
     tail = result.then(
       () => undefined,
       () => undefined,
@@ -86,7 +85,9 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
       const expectedKind =
         commandSnapshot.type === "githubPublications.insert"
           ? commandSnapshot.input.kind
-          : commandSnapshot.type.slice("githubPublications.".length);
+          : commandSnapshot.type === "githubPublications.personalRestart"
+            ? "personal"
+            : commandSnapshot.type.slice("githubPublications.".length);
       const readReceipt = (facts: unknown): PublicationMutationReceipt => {
         if (
           !isRecord(facts) ||
@@ -107,7 +108,6 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
           commandSnapshot.input.selection.kind === "orphaned"
         ) {
           const owner = placementAuthorityOwnerFor(context.admission.identity);
-          // A release after this snapshot leaves its receipt for the next recovery pass.
           commandSnapshot.input.selection.localClaims = [...owner.localClaimSessions].flatMap(
             (sessionId) => {
               const claim = owner.placements.get(sessionId)?.placement?.turnClaim;
@@ -151,9 +151,7 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
                       placement.sessionKey !== request.request.sessionKey ||
                       !isPublishedPlacementTurnClaimCurrent(context.admission.identity, claim)
                     ) {
-                      throw new Error(
-                        "GitHub publication turn authority changed before recording.",
-                      );
+                      throw new Error("GitHub publication turn ended. Retry the publication.");
                     }
                   }
                 : undefined,
@@ -222,7 +220,6 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
                   operationContext,
                   (facts) => {
                     receipt = readReceipt(facts);
-                    // Installation precedes observers and is independent of ordinary reply delivery.
                     try {
                       assertSource();
                     } catch {

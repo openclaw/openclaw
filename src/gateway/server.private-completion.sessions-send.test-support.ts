@@ -1,11 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { SessionFollowupCompletion } from "../agents/subagents/completion/session-followup-completion.js";
 import { startSessionsSendReplyFlow } from "../agents/tools/sessions-send-reply-flow.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -75,8 +72,7 @@ export function registerSessionsSendPrivateCompletionTests(
       const childReply = "Synthetic retained sessions_send child result";
       const failure = "synthetic retained parent failure";
       const runId = `announce:sessions-send:${childRunId}:completion`;
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const source = new AbortController();
       const closed = createDeferred<Record<"completions" | "pending", Record<string, unknown>[]>>();
       let completionWork: Promise<unknown> | undefined;
@@ -99,6 +95,9 @@ export function registerSessionsSendPrivateCompletionTests(
             completionWork = Promise.resolve(result);
             return result;
           },
+          runWithRequester<T>(work: () => Promise<T>): Promise<T> {
+            return this.run(work);
+          },
         },
       });
       const close = vi.spyOn(completion, "close");
@@ -114,8 +113,7 @@ export function registerSessionsSendPrivateCompletionTests(
         const inputRecorder = fixture.recorder(input);
         expect(command.runId).toBe(runId);
         await command.onExecutionStarted?.();
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         if (outcome === "provider failed") {
           throw new Error(failure);
         }
@@ -139,18 +137,15 @@ export function registerSessionsSendPrivateCompletionTests(
         () => undefined,
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            finished,
-            "Retained child result ended before private parent admission",
-          ),
+        await gate.waitForEntry(
+          finished,
+          "Retained child result ended before private parent admission",
           signal,
         );
         expect(completion.signal.aborted).toBe(false);
         expect(fixture.completions()).toEqual([]);
         expect(fixture.pending()).toMatchObject([{ run_id: runId, state: "queued" }]);
-        release.resolve();
+        gate.release();
         await withinTest(finished, signal);
         const settled = await withinTest(closed.promise, signal);
         expect(completion.signal.aborted).toBe(true);
@@ -176,7 +171,7 @@ export function registerSessionsSendPrivateCompletionTests(
           expect(settled.pending).toMatchObject([
             {
               run_id: runId,
-              state: "interrupted",
+              state: "cancelled",
               message_json: expect.stringContaining(childReply),
             },
           ]);
@@ -186,7 +181,7 @@ export function registerSessionsSendPrivateCompletionTests(
           });
         }
       } finally {
-        release.resolve();
+        gate.release();
         await finished;
         close.mockRestore();
         completion.close();

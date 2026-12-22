@@ -2,8 +2,8 @@ import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
   resolveDateTimestampMs,
-  resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { readAgentRunAbortCause } from "../agents/run-termination.js";
 import {
   resolveAgentRunExpiresAtMs,
   resolveChatRunExpiresAtMs,
@@ -14,7 +14,9 @@ import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js"
 import { registerAgentRunDeadlineRenewer } from "../infra/agent-run-deadline.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { monotonicNow, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { getSessionControllerSourceIdentity } from "./session-controller.identity.js";
+import { markSessionControllerInputRetiring } from "./session-controller.mailbox-source.js";
 import {
   isSessionControllerSourceQueued,
   retireSessionControllerInput,
@@ -27,28 +29,30 @@ import {
   hasReplyOperationExecutionStarted,
   isCurrentSessionControllerOperation,
   sessionControllers,
+  type SessionControllerEntry,
 } from "./session-controller.state.js";
 import {
   cancelCapturedSessionControllerSource,
   captureSessionControllerStop,
 } from "./session-controller.stop.js";
-import { rpcSourceRemovalByRef, rpcSourcesByRunId } from "./session-controller.storage.js";
+import {
+  rpcSourceRemovalByRef,
+  rpcSourcesByOwner,
+  rpcSourcesByRunId,
+} from "./session-controller.storage.js";
 import type { SessionTarget } from "./session-controller.target.js";
 export type { RpcSourceAdapter, RpcSourceRef } from "./session-controller.rpc-sources.types.js";
 
 export type RpcSourceIdentity = ReturnType<typeof getSessionControllerSourceIdentity>;
 
-/** Reads logical identity from the exact operation, then its captured source target. */
 export function getRpcSourceIdentity(ref: RpcSourceRef): RpcSourceIdentity {
   return getSessionControllerSourceIdentity(ref.input);
 }
 
-/** Reads lifecycle generation from the operation once a turn owns the source. */
 export function getRpcSourceLifecycleGeneration(ref: RpcSourceRef): string | undefined {
   return ref.input.claim?.operation?.lifecycleGeneration ?? ref.adapter.lifecycleGeneration;
 }
 
-/** Updates the controller-owned source identity and its operation, when claimed. */
 export function updateRpcSourceSessionId(ref: RpcSourceRef, sessionId: string): void {
   const normalized = sessionId.trim();
   if (!normalized) {
@@ -66,24 +70,25 @@ function removeRpcSource(runId: string, ref: RpcSourceRef): boolean {
   if (sources.size === 0) {
     rpcSourcesByRunId.delete(runId);
   }
-  notifyGatewayWorkMetricsChanged();
+  const owner = ref.input.mailbox.owner;
+  const ownerSources = rpcSourcesByOwner.get(owner);
+  if (ownerSources?.delete(ref) && ownerSources.size === 0) {
+    rpcSourcesByOwner.delete(owner);
+  }
+  notifyGatewayWorkMetricsChanged(owner.aliases);
   const onRemoved = rpcSourceRemovalByRef.get(ref);
   rpcSourceRemovalByRef.delete(ref);
   try {
     onRemoved?.();
-  } catch {
-    // Removal observers cannot reject controller settlement.
-  }
+  } catch {}
   return true;
 }
 
-/** Resolves the exact controller-owned source registered for a protocol run. */
 export function getRpcSource(runId: string): RpcSourceRef | undefined {
   const sources = rpcSourcesByRunId.get(runId);
   return sources?.size === 1 ? sources.values().next().value : undefined;
 }
 
-/** Signal-owned control selects its exact input even when another Gateway reuses the ID. */
 export function getRpcSourceForSignal(
   runId: string,
   signal: AbortSignal,
@@ -93,7 +98,6 @@ export function getRpcSourceForSignal(
   );
 }
 
-/** Selects the captured Gateway, including explicit unbound ownership, across callbacks. */
 export function getRpcSourceForGateway(
   runId: string,
   resolveGatewayContext: GatewayContextResolver | undefined,
@@ -107,13 +111,11 @@ export function getRpcSourceForGateway(
   return sources.length === 1 ? sources[0] : undefined;
 }
 
-/** Reports whether this exact source remains in the controller-owned index. */
 export function isRpcSourceRegistered(ref: RpcSourceRef): boolean {
   const runId = ref.input.protocolRunId;
   return runId !== undefined && rpcSourcesByRunId.get(runId)?.has(ref) === true;
 }
 
-/** Reports whether this protocol ID is still owned by the source's controller target. */
 export function hasRpcSourceForController(runId: string, ref: RpcSourceRef): boolean {
   const matchesGateway = captureGatewayScopeMatcher(getGatewayContextResolver(ref.input));
   return [...(rpcSourcesByRunId.get(runId) ?? [])].some(
@@ -122,7 +124,6 @@ export function hasRpcSourceForController(runId: string, ref: RpcSourceRef): boo
   );
 }
 
-/** Resolves one pre-registration source; an omitted Gateway inspects the global index. */
 export function getReservedRpcSourceInput(
   runId: string,
   gateway?: { resolveGatewayContext: GatewayContextResolver | undefined },
@@ -154,34 +155,24 @@ export function getReservedRpcSourceInput(
   return match;
 }
 
-/** Reports whether the controller owns a source for a protocol run. */
 export function hasRpcSource(runId: string): boolean {
   return (rpcSourcesByRunId.get(runId)?.size ?? 0) > 0;
 }
 
-/** Reports whether an indexed source can still own the matching protocol attempt. */
 export function hasUnretiredRpcSource(
   runId: string,
-  scope: Partial<RpcSourceIdentity>,
   resolveGatewayContext: GatewayContextResolver | undefined,
 ): boolean {
   const ref = getRpcSourceForGateway(runId, resolveGatewayContext);
-  if (!ref) {
-    return false;
-  }
-  const identity = getRpcSourceIdentity(ref);
   return (
+    ref !== undefined &&
     ref.input.phase !== "consumed" &&
     !ref.input.retirementRequested &&
     !ref.input.custody.cancellationRetired &&
-    !ref.input.abortSignal.aborted &&
-    (scope.sessionId === undefined || identity.sessionId === scope.sessionId) &&
-    (scope.sessionKey === undefined || identity.sessionKey === scope.sessionKey) &&
-    (scope.agentId === undefined || identity.agentId === scope.agentId)
+    !ref.input.abortSignal.aborted
   );
 }
 
-/** Returns a stable snapshot for Gateway projection, shutdown, and abort iteration. */
 export function listRpcSourceEntries(): Array<[runId: string, ref: RpcSourceRef]> {
   const entries: Array<[string, RpcSourceRef]> = [];
   for (const [runId, sources] of rpcSourcesByRunId) {
@@ -192,29 +183,63 @@ export function listRpcSourceEntries(): Array<[runId: string, ref: RpcSourceRef]
   return entries;
 }
 
-/** Returns sources owned by the exact physical controller selected by a captured target. */
+export function forEachRpcSource(visit: (ref: RpcSourceRef, runId: string) => void): void {
+  rpcSourcesByRunId.forEach((sources, runId) => {
+    for (const ref of sources) {
+      visit(ref, runId);
+    }
+  });
+}
+
+export function listRpcSourceEntriesForOwners(
+  owners: Iterable<SessionControllerEntry>,
+): Array<[runId: string, ref: RpcSourceRef]> {
+  const entries: Array<[string, RpcSourceRef]> = [];
+  const seenOwners = new Set<SessionControllerEntry>();
+  for (const owner of owners) {
+    if (seenOwners.has(owner)) {
+      continue;
+    }
+    seenOwners.add(owner);
+    const ownerSources = rpcSourcesByOwner.get(owner);
+    if (!ownerSources) {
+      continue;
+    }
+    for (const [ref, runId] of ownerSources) {
+      if (rpcSourcesByRunId.get(runId)?.has(ref)) {
+        entries.push([runId, ref]);
+      }
+    }
+  }
+  return entries;
+}
+
 export function listRpcSourceEntriesForTarget(
   target: SessionTarget,
 ): Array<[runId: string, ref: RpcSourceRef]> {
-  const owners = new Set(findSessionControllerEntries(target.sessionKey, target));
-  return listRpcSourceEntries().filter(([, source]) => owners.has(source.input.mailbox.owner));
+  return listRpcSourceEntriesForOwners(findSessionControllerEntries(target.sessionKey, target));
 }
 
-/** Registers protocol correlation after the controller has reserved the source input. */
 export function registerRpcSource(runId: string, ref: RpcSourceRef, onRemoved?: () => void): void {
   if (ref.input.protocolRunId !== runId) {
     throw new Error("RPC source protocol ID does not match its index key");
   }
   const sources = rpcSourcesByRunId.get(runId) ?? new Set<RpcSourceRef>();
   const matchesGateway = captureGatewayScopeMatcher(getGatewayContextResolver(ref.input));
-  // Public waits remain runId-only inside one Gateway, across all physical targets.
   if ([...sources].some((source) => matchesGateway(source.input))) {
     throw new Error(`RPC source already registered for run ${runId}`);
   }
   sources.add(ref);
   rpcSourcesByRunId.set(runId, sources);
+  const owner = ref.input.mailbox.owner;
+  let ownerSources = rpcSourcesByOwner.get(owner);
+  if (!ownerSources) {
+    ownerSources = new Map();
+    rpcSourcesByOwner.set(owner, ownerSources);
+  }
+  ownerSources.set(ref, runId);
   ref.input.custody.rpcAccepted = true;
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(owner.aliases);
   if (onRemoved) {
     rpcSourceRemovalByRef.set(ref, onRemoved);
   }
@@ -222,7 +247,6 @@ export function registerRpcSource(runId: string, ref: RpcSourceRef, onRemoved?: 
   void ref.input.settlement.promise.then(settled, settled);
 }
 
-/** Requests retirement; the index leaves only when the exact controller input settles. */
 export function retireRpcSource(runId: string, expected?: RpcSourceRef): boolean {
   const ref = expected ?? getRpcSource(runId);
   if (
@@ -236,12 +260,10 @@ export function retireRpcSource(runId: string, expected?: RpcSourceRef): boolean
     ref.adapter.projectSessionTerminalPending === true &&
     !ref.adapter.projectSessionTerminalPersistence
   ) {
-    ref.input.retirementRequested = true;
+    markSessionControllerInputRetiring(ref.input);
     return true;
   }
   retireSessionControllerInput(ref.input);
-  // Synchronous settlement removes the input from its mailbox. A consumed
-  // input still in the mailbox owns asynchronous cleanup and keeps its RPC ID.
   if (ref.input.phase === "consumed" && !ref.input.mailbox.entries.includes(ref.input)) {
     removeRpcSource(runId, ref);
   }
@@ -257,7 +279,10 @@ export function isRpcSourceQueued(ref: RpcSourceRef | undefined): boolean {
   );
 }
 
-/** Waiting input may be discarded by a committed history cut; producers must settle first. */
+export function isEnqueuedRpcSource(ref: RpcSourceRef): boolean {
+  return ref.input.custody.enqueued === true && isRpcSourceQueued(ref);
+}
+
 export function isRpcSourceWaitingForTurn(ref: RpcSourceRef): boolean {
   return (
     isRpcSourceQueued(ref) &&
@@ -272,7 +297,6 @@ export function isRpcSourceWaitingForTurn(ref: RpcSourceRef): boolean {
   );
 }
 
-/** Projection only: reservations, preparing input and retained receipts are not execution. */
 export function isRpcSourceExecuting(ref: RpcSourceRef | undefined): boolean {
   const claim = ref?.input.claim;
   const operation = claim?.operation;
@@ -292,7 +316,6 @@ export function isRpcSourceActive(ref: RpcSourceRef | undefined): boolean {
   return isRpcSourceExecuting(ref) && getRpcSourceProjectSessionActive(ref) !== false;
 }
 
-/** Registered preparation and queued input stay visible until their exact source settles. */
 export function resolveRpcSourceSessionProgressState(
   ref: RpcSourceRef | undefined,
 ): "queued" | "running" | undefined {
@@ -317,10 +340,11 @@ export function resolveRpcSourceSessionProgressState(
   ) {
     return undefined;
   }
-  return isRpcSourceExecuting(ref) ? "running" : "queued";
+  return ref.input.phase === "waiting" || operation?.phase === "waiting_for_global_lane"
+    ? "queued"
+    : "running";
 }
 
-/** Reads the active-session presentation fact from the exact controller attachment. */
 export function getRpcSourceProjectSessionActive(
   ref: RpcSourceRef | undefined,
 ): boolean | undefined {
@@ -338,7 +362,6 @@ export function getRpcSourceProjectSessionActive(
   return ref?.input.retirementRequested === true ? false : undefined;
 }
 
-/** Updates presentation on the exact operation attachment without creating a second owner. */
 export function setRpcSourceProjectSessionActive(
   ref: RpcSourceRef,
   active: boolean | undefined,
@@ -353,11 +376,25 @@ export function setRpcSourceProjectSessionActive(
   }
   if (entry.attachment?.operation === operation) {
     entry.attachment.projectSessionActive = active;
-    notifyGatewayWorkMetricsChanged();
-    return;
+  } else {
+    entry.attachment = { operation, projectSessionActive: active };
   }
-  entry.attachment = { operation, projectSessionActive: active };
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(entry.aliases);
+}
+
+export function setRpcSourceTerminalProjection(
+  ref: RpcSourceRef,
+  pending: boolean | undefined,
+  persisted = ref.adapter.projectSessionTerminalPersisted,
+): void {
+  const adapter = ref.adapter;
+  const wasTerminal =
+    adapter.projectSessionTerminalPending || adapter.projectSessionTerminalPersisted;
+  adapter.projectSessionTerminalPending = pending;
+  adapter.projectSessionTerminalPersisted = persisted;
+  if (Boolean(wasTerminal) !== Boolean(pending || persisted)) {
+    notifyGatewayWorkMetricsChanged(ref.input.mailbox.owner.aliases);
+  }
 }
 
 export function getRpcSourceStartedAt(ref: RpcSourceRef): number | undefined {
@@ -390,7 +427,6 @@ function canStartRpcSource(ref: RpcSourceRef): boolean {
   );
 }
 
-/** Keeps queue expiry and retry observations on the exact source, without a running timer. */
 export function initializeRpcSourceTiming(
   ref: RpcSourceRef,
   params: {
@@ -423,9 +459,7 @@ export function initializeRpcSourceTiming(
             timeoutMs: params.timeoutMs,
           })
         : (asDateTimestampMs(params.expiresAtMs) ?? 0),
-    queueDeadlineAtMs: params.onQueueTimeout
-      ? (resolveExpiresAtMsFromDurationMs(params.timeoutMs, { nowMs: now }) ?? 0)
-      : undefined,
+    queueDeadlineAtMs: params.onQueueTimeout ? monotonicNow() + params.timeoutMs : undefined,
     timeoutMs: params.timeoutMs,
     cancelQueueDeadline,
     expireQueue() {
@@ -462,16 +496,15 @@ export function initializeRpcSourceTiming(
   };
   ref.input.abortSignal.addEventListener("abort", dispose, { once: true });
   void ref.input.settlement.promise.then(dispose, dispose);
-  if (params.onQueueTimeout && canStartRpcSource(ref)) {
+  if (timing.queueDeadlineAtMs !== undefined && canStartRpcSource(ref)) {
     queueTimer = setTimeout(
       timing.expireQueue,
-      Math.max(0, (timing.queueDeadlineAtMs ?? 0) - Date.now()),
+      Math.max(0, remainingMonotonicMs(timing.queueDeadlineAtMs)),
     );
     queueTimer.unref();
   }
 }
 
-/** Rearms a live agent's full budget once, at the first actual execution boundary. */
 export function markRpcSourceExecutionStarted(ref: RpcSourceRef): boolean {
   const timing = ref.adapter.timing;
   if (!timing || timing.startedAtMs !== undefined || !canStartRpcSource(ref)) {
@@ -480,7 +513,7 @@ export function markRpcSourceExecutionStarted(ref: RpcSourceRef): boolean {
   const now = Date.now();
   if (
     timing.queueDeadlineAtMs !== undefined &&
-    !isFutureDateTimestampMs(timing.queueDeadlineAtMs, { nowMs: now })
+    remainingMonotonicMs(timing.queueDeadlineAtMs) <= 0
   ) {
     timing.expireQueue();
     return false;
@@ -490,24 +523,23 @@ export function markRpcSourceExecutionStarted(ref: RpcSourceRef): boolean {
   if (ref.adapter.kind === "agent" && isFutureDateTimestampMs(timing.expiresAtMs, { nowMs: now })) {
     timing.expiresAtMs = resolveAgentRunExpiresAtMs({ now, timeoutMs: timing.timeoutMs });
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(ref.input.mailbox.owner.aliases);
   return true;
 }
 
-/** Exact owner operation, not a run-ID lookup; controller owns cancellation and settlement. */
 export function requestRpcSourceCancellation(
   ref: RpcSourceRef,
-  reason?: unknown,
+  reason: unknown,
   assertCurrent: () => void = () => {},
 ): boolean {
   const capture = captureSessionControllerStop({ inputs: [ref.input] });
   return cancelCapturedSessionControllerSource(capture, {
     reason,
+    cause: readAgentRunAbortCause(reason),
     assertCurrent,
   }).abortedInputs.includes(ref.input);
 }
 
-/** Capture presentation correlation with exact inputs; no scheduler state is copied. */
 export function listRpcSourceEntriesForSession(params: {
   sessionKeys: Iterable<string>;
   sessionIds?: Iterable<string | undefined>;

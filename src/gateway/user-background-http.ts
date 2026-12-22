@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isNativeAppUiClient } from "../../packages/gateway-protocol/src/client-info.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { getUserBackgroundImage } from "../state/user-background.js";
 import { setControlUiImageCorsHeaders } from "./control-ui-image-cors.js";
@@ -6,13 +7,16 @@ import { parseControlUiUserBackgroundPath } from "./control-ui-user-background-r
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import { sendJson, sendMethodNotAllowed } from "./http-common.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
+import type { GatewayWsClient } from "./server/ws-types.js";
 
-/** Private bytes are never authorized by an asset ID, avatar visibility, or a query token. */
 export async function handleUserBackgroundHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   pathname: string,
-  options: GatewayHttpRequestAuthOptions & { basePath?: string },
+  options: GatewayHttpRequestAuthOptions & {
+    basePath?: string;
+    clients?: ReadonlySet<GatewayWsClient>;
+  },
 ): Promise<boolean> {
   const parsed = parseControlUiUserBackgroundPath(pathname, options.basePath);
   if (!parsed.matched) {
@@ -31,7 +35,10 @@ export async function handleUserBackgroundHttpRequest(
       return true;
     }
     res.setHeader("Access-Control-Allow-Methods", "GET, HEAD");
-    res.setHeader("Access-Control-Allow-Headers", "Authorization");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Authorization, X-OpenClaw-Gateway-Authorization",
+    );
     res.setHeader("Access-Control-Max-Age", "600");
     res.writeHead(204);
     res.end();
@@ -47,31 +54,39 @@ export async function handleUserBackgroundHttpRequest(
     ...options,
     requiredOperatorMethod: "users.background.get",
     allowQueryToken: false,
+    resolveDeviceLogin(identity) {
+      for (const client of options.clients ?? []) {
+        const grant = client.internal?.operatorDeviceTokenIdentity;
+        if (
+          grant?.deviceId === identity.deviceId &&
+          grant.key === identity.key &&
+          !client.invalidated &&
+          isNativeAppUiClient(client.connect.client) &&
+          client.authPolicy?.verifiedIdentity
+        ) {
+          return client.authPolicy.verifiedIdentity;
+        }
+      }
+      return undefined;
+    },
   });
   if (!auth) {
     return true;
   }
-  // CORS is separate from explicit-credential authorization. Reapply the live
-  // origin grant after attribution; revoked browser origins must not inherit ACAO.
   setControlUiImageCorsHeaders(req, res, options.getRuntimeConfig?.() ?? getRuntimeConfig());
   const profileId = auth.authenticatedUserProfile?.profileId;
   if (!profileId || !parsed.assetId) {
-    auth.assertCurrent();
     sendJson(res, 404, { error: { type: "not_found" } });
     return true;
   }
   for (;;) {
     const prepared = await getUserBackgroundImage(profileId, parsed.assetId, {
-      assertCurrent: auth.assertCurrent,
       includeBytes: req.method !== "HEAD",
     });
-    await auth.revalidate();
-    // Credential verification may yield while the image is replaced or removed.
     if (!prepared.isCurrent()) {
       continue;
     }
     setControlUiImageCorsHeaders(req, res, options.getRuntimeConfig?.() ?? getRuntimeConfig());
-    auth.assertCurrent();
     const image = prepared.image;
     if (prepared.byteLength === undefined) {
       sendJson(res, 404, { error: { type: "not_found" } });

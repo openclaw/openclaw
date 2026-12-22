@@ -14,7 +14,7 @@ type PreparedRuntime = Awaited<
 const registries: ReturnType<typeof createEmptyPluginRegistry>[] = [];
 
 afterEach(() => {
-  registries.splice(0).forEach(markPluginRegistryRetired);
+  registries.splice(0).forEach((registry) => markPluginRegistryRetired(registry));
 });
 
 function preparePluginRuntime(generation: number, execute = () => jsonResult({ generation })) {
@@ -91,7 +91,6 @@ it.each(["registry", "hook plugin"] as const)(
     if (retired === "registry") {
       markPluginRegistryRetired(registries[0]);
     } else {
-      // Replacing one plugin leaves its registry retained and unretired.
       await guards[0]?.dispose();
       expect(guards).toHaveLength(1);
     }

@@ -1,4 +1,3 @@
-// Optional status usage probes own credential and provider runtime imports.
 import {
   resolveAmbientOwnerAgentId,
   resolveConfiguredAgentId,
@@ -25,7 +24,6 @@ export type StatusUsageSummaryOptions = {
   agentDir?: string;
 };
 
-/** Loads provider usage for status output from an explicit or ambient system-agent scope. */
 export async function resolveStatusUsageSummary(params: StatusUsageSummaryOptions) {
   const { loadProviderUsageSummary } = await import("../infra/provider-usage.js");
   const rawAgentId = params.agentId?.trim();
@@ -56,6 +54,9 @@ export async function resolveStatusUsageSummary(params: StatusUsageSummaryOption
     agentId: resolvedAgentId,
     allowPluginNormalization: false,
   });
+  if (!configuredDefault) {
+    return usage;
+  }
   const policy = resolveAgentHarnessPolicy({
     config,
     agentId: resolvedAgentId,

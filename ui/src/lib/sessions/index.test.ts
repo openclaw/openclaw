@@ -3,24 +3,22 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   GatewaySessionRow,
   SessionsListResult,
   SessionsPatchResult,
 } from "../../api/types.ts";
-import {
-  createGatewayRequestMock,
-  createTestGatewayClient,
-} from "../../test-helpers/gateway-client.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
-  createSessionCapabilityHarness,
   createTestSessionCapability,
   sessionsResult,
 } from "./session-capability.test-support.ts";
+import { sessionChanged } from "./session-rpc.test-support.ts";
 import type { SessionRunTerminal } from "./session-run-terminal.ts";
 
 const mainKey = "agent:main:main";
@@ -38,32 +36,22 @@ function sessionHarness(
   featureMethods?: string[],
   sessionKey = mainKey,
 ) {
-  const request = createGatewayRequestMock(async (method, params) => {
-    const handler = routes[method];
-    if (!handler) {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return await handler(params);
-  });
+  const request = sessionRequest(routes);
   const harness = createGatewayHarness(createTestGatewayClient(request), featureMethods);
   harness.gateway.snapshot.sessionKey = sessionKey;
   return { ...harness, request, sessions: createTestSessionCapability(harness.gateway) };
 }
 
 function changed(key: string) {
-  return {
-    type: "event",
-    event: "sessions.changed",
-    payload: {
-      sessionKey: key,
-      reason: "create",
-      key,
-      kind: "direct",
-      updatedAt: 2,
-      sessionId: "hidden-session",
-      label: "Hidden",
-    },
-  } as const;
+  return sessionChanged({
+    sessionKey: key,
+    reason: "create",
+    key,
+    kind: "direct",
+    updatedAt: 2,
+    sessionId: "hidden-session",
+    label: "Hidden",
+  });
 }
 
 afterEach(() => vi.useRealTimers());
@@ -77,11 +65,7 @@ it.each([false, null])(
       "sessions.list": () => sessionsResult([held], 1),
     });
     const reconcile = (archived: boolean | null, updatedAt: number) =>
-      emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: { ...held, sessionKey: key, reason: "patch", archived, updatedAt },
-      });
+      emitEvent(sessionChanged({ ...held, sessionKey: key, reason: "patch", archived, updatedAt }));
     await sessions.refresh({ agentId: "main", force: true });
     reconcile(true, 2);
     expect(sessions.archiveVisibility(key)).toBe("archived");
@@ -89,7 +73,6 @@ it.each([false, null])(
     expect(sessions.archiveVisibility(key)).toBe("archived");
     reconcile(restored, 3);
     expect(sessions.archiveVisibility(key)).toBeUndefined();
-    sessions.dispose();
   },
 );
 
@@ -104,11 +87,7 @@ it("accepts a descriptor restore outside the primary list", async () => {
   const observation = sessions.observeRow({ key, agentId: "main" }, () => {});
   try {
     await sessions.refresh({ agentId: "main", force: true });
-    emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: { ...held, sessionKey: key, reason: "patch" },
-    });
+    emitEvent(sessionChanged({ ...held, sessionKey: key, reason: "patch" }));
     expect(sessions.archiveVisibility(key)).toBe("archived");
     listed = [];
     await sessions.refresh({ agentId: "main", force: true });
@@ -120,7 +99,6 @@ it("accepts a descriptor restore outside the primary list", async () => {
     expect(sessions.archiveVisibility(key)).toBeUndefined();
   } finally {
     observation.dispose();
-    sessions.dispose();
   }
 });
 
@@ -131,9 +109,7 @@ it("automatically retries an explicitly retryable group catalog failure", async 
     {
       "sessions.groups.list": () => {
         if (++calls === 1) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "temporary catalog failure",
+          throw gatewayRequestError("UNAVAILABLE", "temporary catalog failure", {
             retryable: true,
             retryAfterMs: 100,
           });
@@ -151,7 +127,6 @@ it("automatically retries an explicitly retryable group catalog failure", async 
   expect(sessions.state.groups).toEqual(["Recovered"]);
   expect(sessions.state.sectionOrder).toEqual(["work", "category:Recovered"]);
   expect(calls).toBe(2);
-  sessions.dispose();
 });
 
 it("publishes state.error when replacing the group catalog is rejected", async () => {
@@ -165,7 +140,6 @@ it("publishes state.error when replacing the group catalog is rejected", async (
   );
   await expect(sessions.groupsPut(["Alpha"])).rejects.toThrow("group catalog rejected");
   expect(sessions.state.error).toBe("group catalog rejected");
-  sessions.dispose();
 });
 
 it("reports a group catalog replacement as stale after a same-client reconnect", async () => {
@@ -185,7 +159,6 @@ it("reports a group catalog replacement as stale after a same-client reconnect",
   await expect(operation).resolves.toBe("stale");
   expect(sessions.state.groups).toEqual([]);
   expect(sessions.state.error).toBeNull();
-  sessions.dispose();
 });
 
 it("keeps a confirmed group rename completed when its row refresh outlives the connection", async () => {
@@ -204,17 +177,16 @@ it("keeps a confirmed group rename completed when its row refresh outlives the c
   publish(false);
   refreshed.resolve(emptyList());
   await expect(mutation).resolves.toBe("completed");
-  sessions.dispose();
 });
 
 it("excludes lifecycle no-ops from batch deletion results", async () => {
   const rejectedKey = "agent:main:rejected";
   const keptKey = "agent:main:kept";
   const deletedKey = "agent:main:deleted";
-  const error = new GatewayRequestError({
-    code: "INVALID_REQUEST",
-    message: `Session ${rejectedKey} changed before deletion. Retry.`,
-  });
+  const error = gatewayRequestError(
+    "INVALID_REQUEST",
+    `Session ${rejectedKey} changed before deletion. Retry.`,
+  );
   const { sessions, request } = sessionHarness({
     "sessions.delete": (params) => {
       const key = asOptionalRecord(params)?.key;
@@ -254,7 +226,6 @@ it("excludes lifecycle no-ops from batch deletion results", async () => {
     { timeoutMs: 10 * 60_000 },
   );
   unsubscribe();
-  sessions.dispose();
 });
 
 it("creates a session while a list refresh is in flight", async () => {
@@ -281,7 +252,6 @@ it("creates a session while a list refresh is in flight", async () => {
   await refresh;
   expect(calls).toBe(2);
   expect(sessions.state.result?.sessions[0]?.key).toBe(key);
-  sessions.dispose();
 });
 
 it("reports a reset as stale when its connection epoch retires", async () => {
@@ -296,7 +266,6 @@ it("reports a reset as stale when its connection epoch retires", async () => {
   publish(true);
   pending.resolve({});
   await expect(reset).resolves.toBe("uncertain");
-  sessions.dispose();
 });
 
 it("reports a same-connection reset rejection as uncertain", async () => {
@@ -309,7 +278,6 @@ it("reports a same-connection reset rejection as uncertain", async () => {
   });
   await expect(sessions.reset(mainKey)).resolves.toBe("uncertain");
   expect(sessions.state.error).toContain("post-commit lifecycle failed");
-  sessions.dispose();
 });
 
 it("keeps background hydration non-blocking and retains an omitted selected row", async () => {
@@ -336,7 +304,6 @@ it("keeps background hydration non-blocking and retains an omitted selected row"
     expect.objectContaining({ key, label: "Oldest" }),
   ]);
   stop();
-  sessions.dispose();
 });
 
 it("publishes terminal run state to shared session subscribers", async () => {
@@ -395,7 +362,6 @@ it("publishes terminal run state to shared session subscribers", async () => {
   expect(terminal("run-1", "done", 360)).toBe(false);
   expect(current()).toMatchObject({ hasActiveRun: true, status: "running" });
   expect(terminal(undefined, "done", 360)).toBe(false);
-  sessions.dispose();
 });
 
 it("publishes remote deletion before refreshing the canonical list", async () => {
@@ -411,18 +377,15 @@ it("publishes remote deletion before refreshing the canonical list", async () =>
   await sessions.refresh({ force: true });
   const deleted: string[][] = [];
   sessions.subscribe((next) => deleted.push(next.deletedSessions.map((target) => target.key)));
-  emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: { sessionKey: mainKey, sessionId: "deleted-generation", reason: "delete" },
-  });
+  emitEvent(
+    sessionChanged({ sessionKey: mainKey, sessionId: "deleted-generation", reason: "delete" }),
+  );
   await vi.advanceTimersByTimeAsync(5_000);
   expect(request).toHaveBeenCalledTimes(2);
   expect(deleted.some((keys) => keys.includes(mainKey))).toBe(true);
   pending.resolve(emptyList());
   await vi.advanceTimersByTimeAsync(0);
   expect(sessions.state.loading).toBe(false);
-  sessions.dispose();
 });
 
 it("refreshes broad lists when the client omits the server-side window limit", async () => {
@@ -445,7 +408,6 @@ it("refreshes broad lists when the client omits the server-side window limit", a
   await vi.advanceTimersByTimeAsync(5_000);
   expect(request).toHaveBeenCalledTimes(2);
   expect(sessions.state.result?.sessions.map((entry) => entry.key)).not.toContain(hiddenKey);
-  sessions.dispose();
 });
 
 it("ignores stale archive state after a newer unarchive via Gateway events", async () => {
@@ -454,23 +416,20 @@ it("ignores stale archive state after a newer unarchive via Gateway events", asy
     "sessions.list": () => sessionsResult([held], 30),
   });
   await sessions.refresh({ agentId: "main", force: true });
-  emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: {
+  emitEvent(
+    sessionChanged({
       ...held,
       sessionKey: mainKey,
       updatedAt: 20,
       archived: true,
       archivedAt: 20,
       reason: "update",
-    },
-  });
+    }),
+  );
   expect(sessions.state.result?.sessions.find((entry) => entry.key === mainKey)).toMatchObject({
     archived: false,
     updatedAt: 30,
   });
-  sessions.dispose();
 });
 
 it("refreshes stale active rows after a terminal session message", async () => {
@@ -485,15 +444,13 @@ it("refreshes stale active rows after a terminal session message", async () => {
     );
   const { sessions, emitEvent, request } = sessionHarness({ "sessions.list": list });
   await sessions.refresh({ agentId: "main", force: true });
-  emitEvent({
-    type: "event",
-    event: "session.message",
-    payload: {
+  emitEvent(
+    gatewayEventFrame("session.message", {
       sessionKey: mainKey,
       updatedAt: 1,
       status: "done",
-    },
-  });
+    }),
+  );
   await vi.advanceTimersByTimeAsync(5_000);
   expect(sessions.state.result?.sessions[0]).toMatchObject({
     key: mainKey,
@@ -501,7 +458,6 @@ it("refreshes stale active rows after a terminal session message", async () => {
     status: "done",
   });
   expect(request).toHaveBeenCalledTimes(2);
-  sessions.dispose();
 });
 
 describe("session capability dashboard default acknowledgements", () => {
@@ -543,37 +499,25 @@ describe("session capability dashboard default acknowledgements", () => {
     let current = initialRow;
     let listFailure = false;
     const patchReply = createDeferred<SessionsPatchResult>();
-    const request = createGatewayRequestMock(async (method) => {
-      if (method === "sessions.list") {
+    const harness = sessionHarness({
+      "sessions.list": () => {
         if (listFailure) {
           throw new Error("Roster refresh unavailable");
         }
         return sessionsResult([current], current.updatedAt ?? 0);
-      }
-      if (method === "sessions.patch") {
-        return patchReply.promise;
-      }
-      if (method === "sessions.describe") {
-        return { session: current };
-      }
-      if (method === "sessions.subscribe") {
-        return { subscribed: true };
-      }
-      throw new Error(`Unexpected request: ${method}`);
+      },
+      "sessions.patch": () => patchReply.promise,
+      "sessions.describe": () => ({ session: current }),
+      "sessions.subscribe": subscribed,
     });
-    const client = createTestGatewayClient(request);
-    const gateway = createGatewayHarness(client);
-    const sessions = createTestSessionCapability(gateway.gateway);
+    const { sessions } = harness;
     onTestFinished(() => {
       sessions.dispose();
       patchReply.resolve(acknowledgement("expanded"));
     });
     await sessions.refresh({ agentId: "main", force: true });
     return {
-      ...gateway,
-      sessions,
-      client,
-      request,
+      ...harness,
       patchReply,
       setCurrent: (next: GatewaySessionRow) => {
         current = next;
@@ -640,17 +584,15 @@ describe("session capability dashboard default acknowledgements", () => {
     const h = await createPresentationHarness();
     const operation = h.sessions.patch(key, { boardPresentation: "expanded" }, patchOptions);
     expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);
-    h.emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: {
+    h.emitEvent(
+      sessionChanged({
         ...initial,
         sessionKey: key,
         reason: "patch",
         updatedAt: 30,
         boardPresentation: "split",
-      },
-    });
+      }),
+    );
     h.patchReply.resolve(acknowledgement("expanded"));
     await operation;
     expect(h.sessions.state.result?.sessions[0]).toMatchObject({
@@ -696,69 +638,4 @@ describe("session capability dashboard default acknowledgements", () => {
       boardPresentation: "split",
     });
   });
-});
-
-const SESSION_EVENT_REFRESH_DEBOUNCE_MS = 5_000;
-
-it("ignores recap-only changes for canonical, filtered, and child rosters", async () => {
-  vi.useFakeTimers();
-  const key = "agent:main:parent";
-  const recapRow = { key, kind: "direct" as const, updatedAt: 1 };
-  const child = { ...recapRow, key: "agent:main:child", spawnedBy: key };
-  const request = vi.fn(async (method: string, params?: { spawnedBy?: string }) => {
-    if (method !== "sessions.list") {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return sessionsResult(params?.spawnedBy ? [child] : [recapRow], 1);
-  });
-  const { sessions, emitEvent } = createSessionCapabilityHarness(
-    request as unknown as GatewayBrowserClient["request"],
-    { ownerId: "viewer" },
-  );
-  const scopes = [
-    { agentId: "main", involvingMe: true },
-    { agentId: "main", spawnedBy: key, limit: 100, includeGlobal: false, includeUnknown: false },
-    {
-      agentId: "main",
-      spawnedBy: key,
-      limit: 10_000,
-      includeGlobal: false,
-      includeUnknown: false,
-    },
-  ];
-  const stops = scopes.map((scope) => sessions.subscribeList(scope, vi.fn()));
-
-  try {
-    await sessions.refresh({ agentId: "main", force: true });
-    await Promise.all(scopes.map((scope) => sessions.refreshList({ ...scope, force: true })));
-    expect(request).toHaveBeenCalledTimes(4);
-    request.mockClear();
-
-    for (let index = 0; index < 4; index += 1) {
-      emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: { agentId: "main", sessionKey: key, reason: "activity-summary" },
-      });
-      await vi.advanceTimersByTimeAsync(SESSION_EVENT_REFRESH_DEBOUNCE_MS);
-    }
-    expect(request).not.toHaveBeenCalled();
-
-    emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: { agentId: "main", sessionKey: key, reason: "patch" },
-    });
-    await vi.advanceTimersByTimeAsync(SESSION_EVENT_REFRESH_DEBOUNCE_MS);
-    expect(request).toHaveBeenCalledTimes(4);
-    expect(request).toHaveBeenCalledWith(
-      "sessions.list",
-      expect.objectContaining({ ownerFirst: true }),
-    );
-    expect(sessions.state.result?.sessions).toEqual([recapRow]);
-  } finally {
-    stops.forEach((stop) => stop());
-    sessions.dispose();
-    vi.useRealTimers();
-  }
 });

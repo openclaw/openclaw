@@ -1,25 +1,25 @@
-// OpenClaw test instance helper spawns isolated OpenClaw processes.
-import { type ChildProcess, type ChildProcessByStdio, spawnSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
-import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { prepareGatewayMatrixProcessOwner } from "../../scripts/lib/code-mode-matrix-process-owner.js";
 import {
   BUILD_STAMP_FILE,
   RUNTIME_POSTBUILD_STAMP_FILE,
 } from "../../scripts/lib/local-build-metadata-paths.mts";
-import {
-  hasUnjoinedWork,
-  finalizeManagedChild,
-  runManagedCommand,
-  loadManagedChildSpawner,
-} from "../../scripts/lib/managed-child-process.mts";
+import { hasUnjoinedWork, runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { formatCliCommand } from "../../src/cli/command-format.js";
 import { hasErrnoCode } from "../../src/infra/errno.js";
+import {
+  registerSealedRuntimeProcessEntrypoints,
+  resolveRuntimeProcessEntrypointUrl,
+} from "../../src/infra/runtime-process-url.js";
+import { runtimeNeedsTypeScriptLoader } from "../../src/infra/runtime-worker-url.js";
 import {
   appendCapturedOutput,
   createCapturedOutputBuffers,
@@ -34,9 +34,15 @@ import {
 import { reserveTestPortListener } from "../../src/test-utils/port-claims.js";
 import { cleanupSessionStateForTest } from "../../src/test-utils/session-state-cleanup.js";
 import { sleep } from "../../src/utils.js";
-import { decodeUtf8Tail } from "./bounded-child-output.js";
+import {
+  appendLogChunk,
+  createBoundedStringLog,
+  formatLogs,
+  readLogBuffer,
+} from "./bounded-child-output.js";
 import { createOpenClawTestProcess, type OpenClawTestProcess } from "./openclaw-test-process.js";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
+import { createTempDirTracker } from "./temp-dir.js";
 import { beginUiE2ePhase } from "./ui-e2e-phase.js";
 
 type OpenClawTestStateOptions = NonNullable<Parameters<typeof createOpenClawTestState>[0]>;
@@ -46,7 +52,6 @@ type OpenClawTestInstanceOptions = {
   cwd?: string;
   entrypoint?: string[];
   port?: number;
-  /** Set false for absent-Gateway diagnostics; cooperative port claims remain held. */
   reserveIdlePort?: boolean;
   gatewayToken?: string;
   hookToken?: string;
@@ -68,8 +73,6 @@ type OpenClawTestInstanceCommandResult = {
   stdout: string;
   stderr: string;
 };
-
-type RawGatewayProcess = ChildProcessByStdio<null, Readable, Readable>;
 
 export class GatewayStartupRefusedError extends Error {
   readonly reason = "legacy-migration-required";
@@ -109,11 +112,9 @@ export type OpenClawTestInstance = {
     options?: { timeoutMs?: number; execPath?: string },
   ) => Promise<OpenClawTestInstanceCommandResult>;
   startGateway: () => Promise<void>;
-  /** Crash only the command; retain descendant custody until stop/cleanup. */
-  crashGateway: () => Promise<void>;
+  crashGateway: (exitSignal?: AbortSignal) => Promise<void>;
   stopGateway: () => Promise<void>;
   logs: () => string;
-  /** Bounded owner/readiness/listener facts for a failure after startup. */
   diagnose: () => Promise<string>;
   cleanup: () => Promise<void>;
 };
@@ -128,10 +129,18 @@ type ReadinessProbe = {
   startupStatus?: "starting" | "started" | "draining";
   failing?: string[];
   omittedFailing?: number;
-  /** Responder's reported server uptime; binds the answer to a process started after spawn. */
   uptimeMs?: number;
-  error?: "timeout" | "child-exit" | "fetch-failed" | "invalid-json" | "body-failed" | "aborted";
+  error?:
+    | "timeout"
+    | "child-exit"
+    | "fetch-failed"
+    | "invalid-json"
+    | "body-failed"
+    | "foreign-responder"
+    | "aborted";
 };
+
+const GATEWAY_READINESS_UPTIME_SKEW_MS = 1_000;
 
 export type GatewayReadinessDiagnostic = {
   probe: "GET /readyz";
@@ -156,7 +165,6 @@ const GATEWAY_START_TIMEOUT_MS = 60_000;
 const GATEWAY_STOP_TIMEOUT_MS = 1_500;
 const GATEWAY_ENTRYPOINT_PREPARE_TIMEOUT_MS = 120_000;
 const COMMAND_TIMEOUT_MS = 30_000;
-const LOG_TAIL_MAX_BYTES = 256 * 1024;
 const GATEWAY_MIGRATION_CONVERGENCE_MAX_RESTARTS = 1;
 const GATEWAY_MIGRATION_CONVERGENCE_REFUSAL_PREFIX =
   "OpenClaw plugin migration inputs changed during startup convergence;";
@@ -164,78 +172,29 @@ const GATEWAY_MIGRATION_CONVERGENCE_RESTART_MARKER =
   "[openclaw-test-instance] restarting gateway after migration convergence refusal\n";
 const entrypointPromises = new Map<string, Promise<string[]>>();
 
-type BoundedStringLog = string[] & {
-  maxBytes?: number;
-  byteLength?: number;
-  truncated?: boolean;
-};
+let gatewayProcessOwner: Promise<void> | undefined;
+
+async function prepareGatewayProcessOwner() {
+  if (process.platform !== "linux") {
+    return;
+  }
+  const anchor = resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor");
+  if (!runtimeNeedsTypeScriptLoader(fileURLToPath(anchor))) {
+    return;
+  }
+  const fixtures = createTempDirTracker();
+  process.once("exit", fixtures.cleanup);
+  const bootstrap = await prepareGatewayMatrixProcessOwner(
+    fileURLToPath(new URL("../../", import.meta.url)),
+    fixtures.make("openclaw-gateway-owner-"),
+  );
+  registerSealedRuntimeProcessEntrypoints("serviceChildRelay", bootstrap);
+}
 
 type OpenClawTestProcessReadiness = Pick<OpenClawTestProcess, "pid" | "exitCode" | "signalCode"> & {
   once: (event: "exit", listener: () => void) => unknown;
   off: (event: "exit", listener: () => void) => unknown;
 };
-type GatewayProcessStopOptions = {
-  runTaskkill?: NonNullable<Parameters<typeof finalizeManagedChild>[2]>["runTaskkill"];
-  forceWindowsTree?: boolean;
-};
-type TaskkillResult = Exclude<
-  ReturnType<NonNullable<GatewayProcessStopOptions["runTaskkill"]>>,
-  undefined
-> & {
-  signal?: NodeJS.Signals | null;
-};
-
-function createBoundedStringLog(maxBytes = LOG_TAIL_MAX_BYTES): string[] {
-  const log = [] as BoundedStringLog;
-  log.maxBytes = Math.max(1, maxBytes);
-  log.byteLength = 0;
-  log.truncated = false;
-  return log;
-}
-
-function appendLogChunk(log: string[], chunk: unknown): void {
-  const chunks = log as BoundedStringLog;
-  const limit = chunks.maxBytes ?? LOG_TAIL_MAX_BYTES;
-  const text = String(chunk);
-  const textBytes = Buffer.byteLength(text);
-  if (textBytes > limit) {
-    const buffer = Buffer.from(text);
-    const tail = decodeUtf8Tail(buffer.subarray(buffer.length - limit));
-    chunks.splice(0, chunks.length, tail);
-    chunks.byteLength = Buffer.byteLength(tail);
-    chunks.truncated = true;
-    return;
-  }
-
-  chunks.push(text);
-  chunks.byteLength = (chunks.byteLength ?? 0) + textBytes;
-  while ((chunks.byteLength ?? 0) > limit && chunks.length > 0) {
-    const first = chunks[0] ?? "";
-    const firstBytes = Buffer.byteLength(first);
-    const overflow = (chunks.byteLength ?? 0) - limit;
-    if (firstBytes <= overflow) {
-      chunks.shift();
-      chunks.byteLength = (chunks.byteLength ?? 0) - firstBytes;
-      chunks.truncated = true;
-      continue;
-    }
-
-    const buffer = Buffer.from(first);
-    // Drop a split prefix instead of expanding it into replacement bytes that can stall trimming.
-    const tail = decodeUtf8Tail(buffer.subarray(overflow));
-    chunks[0] = tail;
-    chunks.byteLength = chunks.reduce((total, entry) => total + Buffer.byteLength(entry), 0);
-    chunks.truncated = true;
-  }
-}
-
-function readLogBuffer(log: string[]): string {
-  const text = log.join("");
-  return (log as BoundedStringLog).truncated
-    ? `[output truncated to last ${(log as BoundedStringLog).maxBytes ?? LOG_TAIL_MAX_BYTES} bytes]\n${text}`
-    : text;
-}
-
 function isGatewayMigrationConvergenceRefusal(
   code: number | null,
   signal: NodeJS.Signals | null,
@@ -261,9 +220,7 @@ async function resolveBuiltGatewayEntrypoint(cwd: string): Promise<string[] | nu
         fs.access(runtimePostBuildStampPath),
       ]);
       return [entrypoint];
-    } catch {
-      // try the next built entrypoint
-    }
+    } catch {}
   }
   return null;
 }
@@ -274,7 +231,6 @@ async function prepareGatewayEntrypoint(cwd: string): Promise<string[]> {
     return builtEntrypoint;
   }
 
-  // Share command ownership so successful preparation cannot retain its deadline.
   const completed = await runCommand({
     args: ["node", "scripts/run-node.mjs", "--help"],
     cwd,
@@ -305,7 +261,6 @@ async function reserveGatewayPort(
   port: number,
   verifyCleanup?: OpenClawTestInstanceOptions["verifyCleanup"],
 ) {
-  // A probe must not retain a connection that can delay release before spawn.
   const server = net.createServer((socket) => socket.destroy());
   const release = () =>
     new Promise<void>((resolve, reject) => {
@@ -375,9 +330,11 @@ async function waitForGatewayReady(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
   record?: (diagnostic: GatewayReadinessDiagnostic) => void,
+  spawnedAtMs?: number,
 ) {
   const finishPhase = beginUiE2ePhase("gateway-readiness");
   const startedAt = Date.now();
+  const childSpawnedAt = spawnedAtMs ?? startedAt;
   const probes: GatewayReadinessDiagnostic["probes"] = [];
   let outcome: GatewayReadinessDiagnostic["outcome"] = "timeout";
   let attempts = 0;
@@ -442,8 +399,6 @@ async function waitForGatewayReady(
         attemptTimeout.unref?.();
       });
       try {
-        // A dead child cannot complete readiness. Race the owner lifecycle against
-        // both HTTP headers and body parsing so a stuck probe never hides its exit.
         const ready = await Promise.race([
           (async () => {
             const response = await fetchImpl(`http://127.0.0.1:${port}/readyz`, {
@@ -461,7 +416,6 @@ async function waitForGatewayReady(
                 probe.uptimeMs = readiness.uptimeMs;
               }
               if (Array.isArray(readiness.failing)) {
-                // Channel IDs and arbitrary startup reasons are private; retain only core categories.
                 probe.failing = readiness.failing.slice(0, 8).map((reason) => {
                   switch (reason) {
                     case "startup-sidecars":
@@ -475,6 +429,13 @@ async function waitForGatewayReady(
                 });
                 probe.omittedFailing = Math.max(0, readiness.failing.length - 8);
               }
+            }
+            if (
+              probe.uptimeMs !== undefined &&
+              probe.uptimeMs > Date.now() - childSpawnedAt + GATEWAY_READINESS_UPTIME_SKEW_MS
+            ) {
+              probe.error = "foreign-responder";
+              return false;
             }
             const agentDatabases =
               isRecord(readiness) && Array.isArray(readiness.agentDatabases)
@@ -511,7 +472,6 @@ async function waitForGatewayReady(
             ) {
               return false;
             }
-            // All configured agents are admitted; also join the startup sidecars.
             probeAbort.signal.throwIfAborted();
             probe.endpoint = "/startupz";
             probe.phase = "headers";
@@ -562,21 +522,18 @@ async function waitForGatewayReady(
             : error instanceof SyntaxError
               ? "invalid-json"
               : "body-failed";
-        // keep polling
       } finally {
-        // A fetch that ignores abort may finish later; keep its mutations out of the retained receipt.
         if (signal?.aborted) {
           probe.error ??= "aborted";
         }
         lastProbe = { ...probe, elapsedMs: Date.now() - attemptStartedAt };
-        // Preserve a completed failure when the budget's final probe stalls. Keep
-        // only scalar categories, never response bodies, headers, or error text.
         if (
           lastProbe.status !== undefined &&
           outcome !== "ready" &&
           (!lastProbe.error ||
             lastProbe.error === "invalid-json" ||
-            lastProbe.error === "body-failed")
+            lastProbe.error === "body-failed" ||
+            lastProbe.error === "foreign-responder")
         ) {
           const { attempt, phase, elapsedMs, status, ready, endpoint, startupStatus, error } =
             lastProbe;
@@ -591,7 +548,6 @@ async function waitForGatewayReady(
             error,
           };
         }
-        // Bound retained diagnostics even when callers extend the startup budget.
         if (probes.length < 8192) {
           probes.push({
             ...lastProbe,
@@ -606,8 +562,6 @@ async function waitForGatewayReady(
         signal?.removeEventListener("abort", abortProbe);
       }
 
-      // Agent-launched fixtures can inherit the secret proxy: a closed listener
-      // must not produce a stream of proxied refusals at a fixed 10ms cadence.
       const delayMs = Math.min(
         10 * 2 ** Math.min(attempts - 1, 6),
         500,
@@ -645,98 +599,6 @@ async function waitForGatewayReady(
   }
 }
 
-async function stopWindowsGatewayProcess(
-  child: RawGatewayProcess,
-  deadline: number,
-  stopTimeoutMs: number,
-  options: GatewayProcessStopOptions = {},
-  stopLog: string[] = [],
-): Promise<boolean> {
-  const platform = "win32";
-  const startedAt = Date.now();
-  const taskkill: Array<{
-    force: boolean;
-    elapsedMs: number;
-    status?: number | null;
-    signal?: NodeJS.Signals | null;
-    errorCode?: string;
-    threw?: boolean;
-  }> = [];
-  // At most the owner's TERM and force attempts; never retain command output or error text.
-  const runTaskkill: NonNullable<GatewayProcessStopOptions["runTaskkill"]> = (...args) => {
-    const attemptStartedAt = Date.now();
-    let result: TaskkillResult | undefined;
-    let threw = false;
-    let error: unknown;
-    try {
-      result = (options.runTaskkill ?? spawnSync)(...args);
-      return result;
-    } catch (cause) {
-      threw = true;
-      error = cause;
-      throw cause;
-    } finally {
-      taskkill.push({
-        force: args[1].includes("/F"),
-        elapsedMs: Date.now() - attemptStartedAt,
-        status: result?.status,
-        signal: result?.signal,
-        errorCode: shutdownErrorCode(result?.error ?? error),
-        ...(threw ? { threw } : {}),
-      });
-    }
-  };
-  const failed = (
-    reason: "termination-indeterminate" | "close-incomplete" | "exception",
-    error?: unknown,
-  ) => {
-    const diagnostic = {
-      reason,
-      pid: child.pid,
-      exitCode: child.exitCode,
-      signalCode: child.signalCode,
-      stdoutClosed: child.stdout.closed,
-      stderrClosed: child.stderr.closed,
-      elapsedMs: Date.now() - startedAt,
-      taskkill,
-      errorCode: shutdownErrorCode(error),
-    };
-    appendLogChunk(
-      stopLog,
-      `[openclaw-test-instance] Windows shutdown ${JSON.stringify(diagnostic)}\n`,
-    );
-    return false;
-  };
-  if (Date.now() >= deadline) {
-    return failed("close-incomplete");
-  }
-  // Taskkill owns its bounded synchronous TERM/force sequence. Node cannot observe
-  // exit or pipe closure until it returns, so charge the existing close allowance afterward.
-  try {
-    const signal =
-      hasChildExited(child) && !options.forceWindowsTree
-        ? undefined
-        : options.forceWindowsTree
-          ? "SIGKILL"
-          : "SIGTERM";
-    await finalizeManagedChild(child, signal, {
-      platform,
-      runTaskkill,
-      forceKillDelayMs: 0,
-      drainTimeoutMs: stopTimeoutMs,
-      retainOutputOnFailure: true,
-    });
-    return true;
-  } catch (error) {
-    failed("exception", error);
-    throw error;
-  }
-}
-
-function shutdownErrorCode(error: unknown): string | undefined {
-  return isRecord(error) && typeof error.code === "string" ? error.code.slice(0, 128) : undefined;
-}
-
 function hasChildExited(child: Pick<OpenClawTestProcess, "exitCode" | "signalCode">) {
   return child.exitCode !== null || child.signalCode !== null;
 }
@@ -756,27 +618,11 @@ function mergeConfig(
   return result;
 }
 
-function formatLogs(stdout: string[], stderr: string[], maxBytes = LOG_TAIL_MAX_BYTES): string {
-  const diagnosticTail = (log: string[]): string => {
-    const tail = createBoundedStringLog(
-      Math.min((log as BoundedStringLog).maxBytes ?? LOG_TAIL_MAX_BYTES, maxBytes),
-    ) as BoundedStringLog;
-    for (const chunk of log) {
-      appendLogChunk(tail, chunk);
-    }
-    tail.truncated ||= (log as BoundedStringLog).truncated;
-    return readLogBuffer(tail);
-  };
-  return `--- stdout ---\n${diagnosticTail(stdout)}\n--- stderr ---\n${diagnosticTail(stderr)}`;
-}
-
 type PortListenerOwner = { pid: number; pgid: number | null; comm: string | null };
 type PortListenerScan = { owners: PortListenerOwner[]; complete: boolean } | "unsupported";
 
-// Failure diagnostics must not consume the test deadline before teardown.
 const PORT_LISTENER_SCAN_BUDGET_MS = 1_000;
 
-/** Linux only: which processes hold a LISTEN socket on the loopback port. */
 async function inspectPortListeners(port: number): Promise<PortListenerScan> {
   if (process.platform !== "linux") {
     return "unsupported";
@@ -786,7 +632,6 @@ async function inspectPortListeners(port: number): Promise<PortListenerScan> {
   for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
     const rows = await fs.readFile(table, "utf8").catch(() => "");
     for (const row of rows.split("\n").slice(1)) {
-      // sl local_address rem_address st ... inode; state 0A is LISTEN.
       const fields = row.trim().split(/\s+/u);
       const localPort = Number.parseInt(fields[1]?.split(":").at(-1) ?? "", 16);
       if (localPort === port && fields[3] === "0A" && fields[9]) {
@@ -813,7 +658,6 @@ async function inspectPortListeners(port: number): Promise<PortListenerScan> {
       const target = await fs.readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
       if (inodes.has(/^socket:\[(\d+)\]$/u.exec(target)?.[1] ?? "")) {
         const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
-        // comm may contain spaces; pgrp is the third field after its closing paren.
         const pgid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
         owners.push({
           pid: Number(pid),
@@ -868,8 +712,6 @@ export async function createOpenClawTestInstance(
   };
   const entrypoint = async () => {
     signal?.throwIfAborted();
-    // Shared preparation remains joined for every borrower; one instance's
-    // cancellation only refuses its own handoff and subsequent spawn.
     const prepared = options.entrypoint ?? (await resolveGatewayEntrypoint(cwd));
     signal?.throwIfAborted();
     return prepared;
@@ -889,7 +731,6 @@ export async function createOpenClawTestInstance(
   signal?.addEventListener("abort", closeAdmission, { once: true });
   try {
     signal?.throwIfAborted();
-    // The lazy sandbox uses port + 1; keep both listeners out of Linux's client-port pool.
     if (options.port !== undefined) {
       port = options.port;
     } else {
@@ -931,8 +772,6 @@ export async function createOpenClawTestInstance(
     }
     signal?.throwIfAborted();
   } catch (error) {
-    // Neither owner is exposed until configuration succeeds; roll both back,
-    // retaining the acquisition error even when a cleanup phase also fails.
     const acquiredState = state;
     try {
       return await runQaGatewayFixture(
@@ -961,7 +800,7 @@ export async function createOpenClawTestInstance(
         ready: boolean;
         spawnedAtMs: number;
         started: Promise<void>;
-        stop: (deadline: number, stopOptions: GatewayProcessStopOptions) => Promise<boolean>;
+        stop: (deadline: number) => Promise<boolean>;
       }
     | undefined;
   let constructionCleanup: Promise<ProcessExtinctionResult> | undefined;
@@ -985,8 +824,6 @@ export async function createOpenClawTestInstance(
     if (operation?.kind === kind) {
       return operation.promise;
     }
-    // Claim ordering before preparation can yield. Teardown joins pending startup,
-    // and another start cannot borrow readiness from a child being stopped.
     const finishQueue = beginUiE2ePhase(kind === "start" ? "gateway-start-queue" : undefined);
     const next = {
       kind,
@@ -1017,54 +854,32 @@ export async function createOpenClawTestInstance(
   };
   const stopTimeoutMs = options.stopTimeoutMs ?? GATEWAY_STOP_TIMEOUT_MS;
   const spawnGatewayProcess = async (
-    spawnManagedChild: Awaited<ReturnType<typeof loadManagedChildSpawner>>,
     args: string[],
     attemptStderr: string[],
+    startDeadline: number,
   ) => {
     const [command = process.execPath, ...prefixArgs] = options.gatewayCommandPrefix ?? [];
     signal?.throwIfAborted();
-    const onError = (error: Error) =>
-      appendLogChunk(stderr, `gateway child startup error: ${error.message}\n`);
-    let owned: {
-      process: OpenClawTestProcess;
-      started: Promise<void>;
-      stop: (deadline: number, stopOptions: GatewayProcessStopOptions) => Promise<boolean>;
+    const owner = await createOpenClawTestProcess({
+      argv: [command, ...prefixArgs, ...args],
+      cwd,
+      env,
+      signal,
+      startDeadline,
+      gracefulShutdownTimeoutMs: options.gracefulShutdownTimeoutMs,
+      onError: (error) => appendLogChunk(stderr, `gateway child startup error: ${error.message}\n`),
+      onSpawnCleanup: (cleanup) => {
+        constructionCleanup = cleanup;
+        void cleanup.catch(() => {
+          acceptingWork = false;
+        });
+      },
+    });
+    const owned = {
+      ...owner,
+      stop: (deadline: number) =>
+        owner.stop(deadline, (message) => appendLogChunk(stderr, `${message}\n`)),
     };
-    if (process.platform === "win32") {
-      const process = spawnManagedChild(command, [...prefixArgs, ...args], {
-        cwd,
-        env,
-        stdio: ["ignore", "pipe", "pipe"],
-        detached: false,
-      });
-      process.once("error", onError);
-      owned = {
-        process,
-        started: Promise.resolve(),
-        stop: (deadline, stopOptions) =>
-          stopWindowsGatewayProcess(process, deadline, stopTimeoutMs, stopOptions, stderr),
-      };
-    } else {
-      const process = await createOpenClawTestProcess({
-        argv: [command, ...prefixArgs, ...args],
-        cwd,
-        env,
-        signal,
-        gracefulShutdownTimeoutMs: options.gracefulShutdownTimeoutMs,
-        onError,
-        onSpawnCleanup: (cleanup) => {
-          constructionCleanup = cleanup;
-          void cleanup.catch(() => {
-            acceptingWork = false;
-          });
-        },
-      });
-      owned = {
-        ...process,
-        stop: (deadline) =>
-          process.stop(deadline, (message) => appendLogChunk(stderr, `${message}\n`)),
-      };
-    }
     const next = owned.process;
     next.stdout.setEncoding("utf8");
     next.stderr.setEncoding("utf8");
@@ -1078,18 +893,17 @@ export async function createOpenClawTestInstance(
   const releaseGatewayChild = async (
     target: OpenClawTestProcess,
     deadline: number,
-    stopOptions: GatewayProcessStopOptions = {},
   ): Promise<boolean> => {
     if (child?.process !== target) {
       throw new Error("Gateway cleanup lost its process owner");
     }
-    const closed = await child.stop(deadline, stopOptions);
+    const closed = await child.stop(deadline);
     if (closed && child?.process === target) {
       child = undefined;
     }
     return closed;
   };
-  const stopGatewayChild = async (stopOptions: GatewayProcessStopOptions = {}) => {
+  const stopGatewayChild = async () => {
     const target = child;
     if (!target) {
       await constructionCleanup;
@@ -1097,13 +911,8 @@ export async function createOpenClawTestInstance(
       await reserveIdlePort();
       return;
     }
-    // A failed stop retains ownership, never the old readiness observation.
     target.ready = false;
-    const closed = await releaseGatewayChild(
-      target.process,
-      Date.now() + stopTimeoutMs * 2,
-      stopOptions,
-    );
+    const closed = await releaseGatewayChild(target.process, Date.now() + stopTimeoutMs * 2);
     if (!closed) {
       throw new Error(
         `gateway process cleanup could not verify termination and output closure\n${formatLogs(stdout, stderr)}`,
@@ -1111,11 +920,11 @@ export async function createOpenClawTestInstance(
     }
     await reserveIdlePort();
   };
-  const stopAllGatewayChildren = async (stopOptions: GatewayProcessStopOptions = {}) => {
+  const stopAllGatewayChildren = async () => {
     await runQaGatewayFixture(
-      () => stopGatewayChild(stopOptions),
+      stopGatewayChild,
       ...[...crashedChildren].map((target) => async () => {
-        if (!(await target.stop(Date.now() + stopTimeoutMs * 2, stopOptions))) {
+        if (!(await target.stop(Date.now() + stopTimeoutMs * 2))) {
           throw new Error("crashed Gateway process cleanup could not verify termination");
         }
         crashedChildren.delete(target);
@@ -1145,8 +954,6 @@ export async function createOpenClawTestInstance(
       if (!acceptingWork) {
         return Promise.reject(new Error("test instance no longer accepts CLI commands"));
       }
-      // Admit the whole operation before preparation yields. Failed process cleanup
-      // retains its completion and closes admission until the instance is retired.
       const command = Promise.resolve().then(async () => {
         signal?.throwIfAborted();
         const commandEntrypoint = await entrypoint();
@@ -1183,7 +990,7 @@ export async function createOpenClawTestInstance(
         }
         readiness.length = 0;
         const commandEntrypoint = await entrypoint();
-        const spawnManagedChild = await loadManagedChildSpawner();
+        await (gatewayProcessOwner ??= prepareGatewayProcessOwner());
         signal?.throwIfAborted();
         const gatewayArgs = [
           ...commandEntrypoint,
@@ -1195,8 +1002,7 @@ export async function createOpenClawTestInstance(
           "--allow-unconfigured",
           ...(options.gatewayArgs ?? []),
         ];
-        await stopGatewayChild({ forceWindowsTree: true });
-        // Parent-side seeds retain leases that the child's startup maintenance must acquire.
+        await stopGatewayChild();
         await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
         signal?.throwIfAborted();
         const deadline = Date.now() + (options.startTimeoutMs ?? GATEWAY_START_TIMEOUT_MS);
@@ -1213,9 +1019,10 @@ export async function createOpenClawTestInstance(
           const attemptStderr = createBoundedStringLog();
           await releasePort();
           signal?.throwIfAborted();
+          const spawnedAtMs = Date.now();
           let spawned: Awaited<ReturnType<typeof spawnGatewayProcess>>;
           try {
-            spawned = await spawnGatewayProcess(spawnManagedChild, gatewayArgs, attemptStderr);
+            spawned = await spawnGatewayProcess(gatewayArgs, attemptStderr, deadline);
           } catch (error) {
             await runQaGatewayFixture(async (): Promise<never> => {
               throw error;
@@ -1223,7 +1030,7 @@ export async function createOpenClawTestInstance(
             return;
           }
           const attempt = spawned.process;
-          const owner = { ...spawned, ready: false, spawnedAtMs: Date.now() };
+          const owner = { ...spawned, ready: false, spawnedAtMs };
           child = owner;
           constructionCleanup = undefined;
           try {
@@ -1233,10 +1040,11 @@ export async function createOpenClawTestInstance(
               stdout,
               stderr,
               port,
-              remainingMs,
+              Math.max(0, deadline - Date.now()),
               fetch,
               signal,
               (diagnostic) => readiness.push(diagnostic),
+              owner.spawnedAtMs,
             );
             signal?.throwIfAborted();
             owner.ready = true;
@@ -1244,18 +1052,11 @@ export async function createOpenClawTestInstance(
           } catch (err) {
             const exitCode = attempt.exitCode;
             const signalCode = attempt.signalCode;
-            // Startup expiry stops retry admission, not ownership cleanup. Use the
-            // same separate shutdown budget as explicit stop, retaining failed owners.
             let closed = false;
             const cleanupErrors: unknown[] = [];
             try {
               await verifyCleanup(async () => {
-                closed = await releaseGatewayChild(attempt, Date.now() + stopTimeoutMs * 2, {
-                  // An exited leader may still have inherited diagnostics to drain.
-                  forceWindowsTree: signal?.aborted === true || !hasChildExited(attempt),
-                });
-                // The optional lifetime must retain failed rollback even if
-                // startup never handed a process to its caller.
+                closed = await releaseGatewayChild(attempt, Date.now() + stopTimeoutMs * 2);
                 if (!closed && options.verifyCleanup) {
                   throw new Error(
                     `gateway process cleanup could not verify termination and output closure\n${formatLogs(stdout, stderr)}`,
@@ -1269,8 +1070,6 @@ export async function createOpenClawTestInstance(
             } catch (cleanupError) {
               cleanupErrors.push(cleanupError);
             }
-            // Exit precedes pipe closure. Capture output after the owner's drain,
-            // including when reclaiming its port failed after successful cleanup.
             if (err instanceof GatewayAgentAdmissionError) {
               err.message += `\n${formatLogs(stdout, stderr)}`;
             }
@@ -1287,12 +1086,8 @@ export async function createOpenClawTestInstance(
                 },
               );
             }
-            // Exit can precede stderr delivery. Classify only this completed
-            // attempt, never the readiness error's snapshot or earlier starts.
             const completedStderr = readLogBuffer(attemptStderr);
             if (closed && !signal?.aborted && exitCode === 78 && signalCode === null) {
-              // Admission after a checkpoint and a refused migration step have
-              // different reports; both must name the source and its repair.
               const admissionRefusal = completedStderr.match(
                 /^(?:Gateway failed to start: )?Legacy session store requires migration: (.+)\. Run "([^"\r\n]+)" against the same state\/config before starting OpenClaw\.\r?$/mu,
               );
@@ -1324,9 +1119,10 @@ export async function createOpenClawTestInstance(
         }
       });
     },
-    crashGateway: () =>
+    crashGateway: (exitSignal = signal) =>
       enqueue("crash", async () => {
         signal?.throwIfAborted();
+        exitSignal?.throwIfAborted();
         const target = child;
         if (
           !acceptingWork ||
@@ -1337,9 +1133,7 @@ export async function createOpenClawTestInstance(
           throw new Error("Running Gateway command is unavailable for crash");
         }
         target.ready = false;
-        // The adapter exposes the command PID, not its relay/anchor. Do not use
-        // target.process.kill(), whose adapter implementation cancels the entire tree.
-        const exited = once(target.process, "exit");
+        const exited = once(target.process, "exit", { signal: exitSignal });
         process.kill(target.process.pid, "SIGKILL");
         await exited;
         crashedChildren.add(target);
@@ -1368,7 +1162,6 @@ export async function createOpenClawTestInstance(
               attempts: ready.attempts,
               elapsedMs: ready.elapsedMs,
               lastProbe: ready.lastProbe,
-              // A responder older than the child cannot be the child.
               childAgeAtLastProbeMs: readyProbe
                 ? readyProbe.startedAtMs - (owner?.spawnedAtMs ?? ready.startedAtMs)
                 : null,
@@ -1385,8 +1178,6 @@ export async function createOpenClawTestInstance(
     cleanup: () => {
       acceptingWork = false;
       signal?.removeEventListener("abort", closeAdmission);
-      // Commands may need the Gateway to finish. Drain them first, still attempt
-      // Gateway shutdown on failure, and never turn an unverified drain into a retry success.
       return (cleanupPromise ??= enqueue("cleanup", async () => {
         await runQaGatewayFixture(
           async () => {
@@ -1404,16 +1195,10 @@ export async function createOpenClawTestInstance(
               );
             }
           },
-          () => {
-            // Terminal cleanup has no graceful-shutdown contract. Force the Windows
-            // tree so inherited pipes cannot outlive the completed test instance.
-            return stopAllGatewayChildren({ forceWindowsTree: true });
-          },
+          stopAllGatewayChildren,
           releasePort,
         );
         await state.cleanup();
-        // Keep the logical claim across the socket handoff, stop/restart, and
-        // failed shutdown. Only verified terminal cleanup releases either port.
         if (releasePortClaims) {
           await verifyCleanup(releasePortClaims);
           releasePortClaims = undefined;
@@ -1449,7 +1234,6 @@ async function runCommand(params: {
       bin: command,
       args,
       cwd: params.cwd,
-      // The fixture environment is complete; never merge credentials from the parent.
       env: params.env,
       stdio: ["ignore", "pipe", "pipe"],
       shell: false,
@@ -1492,9 +1276,5 @@ async function runCommand(params: {
 }
 
 export const testing = {
-  appendLogChunk,
-  createBoundedStringLog,
-  formatLogs,
-  stopWindowsGatewayProcess,
   waitForGatewayReady,
 };

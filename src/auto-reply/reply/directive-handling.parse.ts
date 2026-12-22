@@ -1,5 +1,6 @@
 import { extractModelDirective } from "../model.js";
 import { isSessionDefaultDirectiveValue } from "../thinking.shared.js";
+import type { DirectiveRemoval } from "./directive-parsing.js";
 import {
   extractElevatedDirective,
   extractExecDirective,
@@ -25,10 +26,8 @@ const REPLY_DIRECTIVE_COMMANDS = {
 } as const;
 const SESSION_DIRECTIVE_ENTRIES = Object.entries(REPLY_DIRECTIVE_COMMANDS);
 
-/** Canonical command-registry keys that share the session-directive execution pipeline. */
 type ReplyDirectiveCommand = keyof typeof REPLY_DIRECTIVE_COMMANDS;
 
-/** Resolves a registered command key without inferring directive ownership from slash text. */
 export function resolveReplyDirectiveCommand(
   commandKey: string | undefined,
 ): ReplyDirectiveCommand | undefined {
@@ -37,7 +36,6 @@ export function resolveReplyDirectiveCommand(
     : undefined;
 }
 
-/** Shares the server's directive/prose boundary with browser command admission. */
 export function isModelIndependentDirectiveCommand(
   name: ReplyDirectiveCommand,
   args: string,
@@ -48,18 +46,17 @@ export function isModelIndependentDirectiveCommand(
   return directives.command !== undefined || directives.cleaned.trim() === "";
 }
 
-/** Parses supported inline directives in the same order they are stripped from text. */
 export function parseInlineSessionDirectives(
   body: string,
   options?: {
     modelAliases?: string[];
+    isKnownInlineModel?: (raw: string) => boolean;
     allowStatusDirective?: boolean;
+    onRemove?: DirectiveRemoval;
     command?: { kind: "native" | "text"; name: ReplyDirectiveCommand };
   },
 ) {
   const invocation = options?.command;
-  // Inspect raw exec arguments before sibling directives can remove tokens and
-  // turn an invalid positional argument into a recognized option or state change.
   const textExec =
     invocation?.kind === "text" && invocation.name === "exec"
       ? extractExecDirective(body)
@@ -74,11 +71,11 @@ export function parseInlineSessionDirectives(
   let hasAnyDirective = false;
   const parseScopedDirective = <T extends { cleaned: string; hasDirective: boolean }>(
     commandName: ReplyDirectiveCommand,
-    extract: (value: string, options: { strict: boolean }) => T,
+    extract: (value: string, options: { strict: boolean; onRemove?: DirectiveRemoval }) => T,
   ): T => {
     const parsed =
       !command || command === commandName
-        ? extract(cleaned, { strict: command === commandName })
+        ? extract(cleaned, { strict: command === commandName, onRemove: options?.onRemove })
         : ({ cleaned, hasDirective: false } as T);
     cleaned = parsed.cleaned;
     hasAnyDirective ||= parsed.hasDirective;
@@ -93,17 +90,18 @@ export function parseInlineSessionDirectives(
   const exec = parseScopedDirective("exec", extractExecDirective);
   const allowStatusDirective = options?.allowStatusDirective !== false && !command;
   const { cleaned: statusCleaned, hasDirective: hasStatusDirective } = allowStatusDirective
-    ? extractStatusDirective(cleaned)
+    ? extractStatusDirective(cleaned, options?.onRemove)
     : { cleaned, hasDirective: false };
   cleaned = statusCleaned;
   hasAnyDirective ||= hasStatusDirective;
   const model = parseScopedDirective("model", (value) =>
     extractModelDirective(value, {
       aliases: options?.modelAliases,
+      isKnownInlineModel: options?.isKnownInlineModel,
+      onRemove: options?.onRemove,
     }),
   );
   const queue = parseScopedDirective("queue", extractQueueDirective);
-  // Later directives see text cleaned by earlier directives; preserve that ordering.
   return {
     cleaned,
     ...(command && hasAnyDirective
@@ -170,10 +168,8 @@ export function parseInlineSessionDirectives(
   };
 }
 
-/** Parsed inline directives removed from a user message before agent execution. */
 export type InlineDirectives = ReturnType<typeof parseInlineSessionDirectives>;
 
-/** Status is an inline shortcut, not a session-setting directive. */
 export function hasSessionDirectives(
   directives: InlineDirectives,
   except?: ReplyDirectiveCommand,

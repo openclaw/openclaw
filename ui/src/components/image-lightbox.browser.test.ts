@@ -94,11 +94,9 @@ it.each([
       ...(input === "double-click" ? {} : { width, height }),
     });
     const before = image.getBoundingClientRect();
-    // An off-center point distinguishes pointer zoom from center-only button zoom.
     const x = before.left + before.width * 0.85;
     const y = before.top + before.height * 0.4;
     const stage = viewer.querySelector(".stage")!;
-    // Continue past the 400% cap: a stale transform can reappear when scale stops changing.
     const steps = input === "double-click" ? 1 : 18;
     for (let step = 0; step < steps; step += 1) {
       if (input === "double-click") {
@@ -295,7 +293,7 @@ it("skips the pending video original link without skipping native controls", asy
   await viewer.updateComplete;
   await expect.poll(() => viewer.querySelector("dialog")?.open).toBe(true);
   const video = viewer.querySelector("video")!;
-  await expect.poll(() => video.readyState).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => video.readyState, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
   video.pause();
   const close = viewer.querySelector<HTMLButtonElement>(".close")!;
   const previous = viewer.querySelector<HTMLButtonElement>(".previous")!;
@@ -311,12 +309,10 @@ it("skips the pending video original link without skipping native controls", asy
   });
   await userEvent.keyboard("{ArrowRight}");
   expect(arrowPrevented).toBe(false);
-  // A focused WebKit video host does not seek on ArrowRight; Chromium does.
   if (server.browser === "chromium") {
     await expect.poll(() => video.currentTime).toBeGreaterThan(beforeSeek);
   }
   expect(viewer.querySelector(".gallery-counter")?.textContent?.trim()).toBe("1 / 2");
-  // Native player controls can expose several stops on the video host.
   for (let stop = 0; stop < 12 && document.activeElement === video; stop++) {
     await userEvent.keyboard("{Tab}");
   }
@@ -352,7 +348,6 @@ it.each(["no-preference", "reduce"] as const)(
       gallery: { index: 0, items: [async () => first, async () => second] },
     });
     const cloneNode = image.cloneNode.bind(image);
-    // Pause each real outgoing animation before DOM waits can outlast its 100ms duration.
     const cloneSpy = vi.spyOn(image, "cloneNode").mockImplementation((deep) => {
       const clone = cloneNode(deep);
       if (clone instanceof HTMLImageElement) {

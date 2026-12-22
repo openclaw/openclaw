@@ -1,33 +1,49 @@
 import { performance } from "node:perf_hooks";
-import {
-  createAgentRunRestartAbortError,
-  isAgentRunRestartAbortReason,
-} from "../../agents/run-termination.js";
+import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { lookupSessionGoalOperation } from "../../config/sessions/goals-operations-read.js";
-import type { SessionGoalOperationResult } from "../../config/sessions/goals-operations.js";
+import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
+import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
+import { deriveSessionGoalStartId } from "../../config/sessions/goals-operation-policy.js";
+import {
+  mutateSessionGoal,
+  type SessionGoalOperationResult,
+} from "../../config/sessions/goals-operations.js";
+import { isOwnerOrchestratorSession } from "../../config/sessions/session-entry-provenance.js";
+import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
 import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
-import { logVerbose } from "../../globals.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   emitDiagnosticsTimelineEvent,
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
+import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
-import { createDeferredCore } from "../../shared/deferred.js";
-import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { continueAgentInputRecovery } from "../../state/agent-database-preparation-context.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
+import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
+import {
+  captureChatRunRecoveryStart,
+  captureOrdinaryOperatorRecoverySource,
+} from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import { chatAbortPendingInputEndCause } from "../server-chat-state.js";
+import { deriveGatewaySessionLifecycleSnapshot } from "../session-lifecycle-projection.js";
+import { recordSessionOperatorSource } from "../session-operator-sources.js";
+import { resolveSessionChildController } from "../session-utils-core.js";
 import { invalidateSkillAuthoringForOtherRequester } from "../skill-library-authoring.js";
-import type { RestartSafeChatTerminalState } from "./chat-restart-recovery.js";
+import { finishActiveSteerInput } from "./chat-send-active-steer.js";
 import { startChatDispatch } from "./chat-send-agent-dispatch.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import {
@@ -38,55 +54,57 @@ import { createChatSendDashboardAuthority } from "./chat-send-dashboard-authorit
 import { readChatSendDiagnostics, startChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { handleChatSendSetupError } from "./chat-send-dispatch-errors.js";
 import type { ChatSendExternalAuthorityAdmission } from "./chat-send-external-authority-contract.js";
-import { acknowledgeWorkerGoal } from "./chat-send-goal-ack.js";
-import { createChatSendMessageInjectionStarter } from "./chat-send-message-injection.js";
+import { requiresRuntimeApprovedChatInput } from "./chat-send-local-input.js";
+import {
+  createChatSendMessageInjectionStarter,
+  prepareChatSendSteerDocumentContext,
+} from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
+import { isChatSendTextCommand } from "./chat-send-request.js";
+import {
+  readChatSendRetryComparison,
+  respondRecordedChatSend,
+} from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
+import type { ChatSendStorage } from "./chat-send-storage.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
-import {
-  createChatSendGoalCommitGuard,
-  createChatSendPendingInputAdmission,
-} from "./chat-send-work-admission.js";
+import { createChatSendPendingInputAdmission } from "./chat-send-work-admission.js";
 import { prepareChatSendAckTiming } from "./chat-server-timing.js";
 import { createGatewayChatUserTurnController } from "./chat-user-turn-recorder.js";
-import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
+import { isDirectGatewayChatUserTurn } from "./cron-creator-authority-admission.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { publishCommittedSessionGoalChange } from "./session-goal-change.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-const mediaDocumentContextLoader = createLazyImportLoader(
-  () => import("../../media-understanding/file-context.js"),
-);
-
-/** Owns input custody and ACK timing through the detached dispatch handoff. */
 export async function handleChatSendWithStorage(
   handlerOptions: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,
   externalAuthorityAdmission?: ChatSendExternalAuthorityAdmission,
   options?: ChatSendInternalOptions,
-  storage?: { release(): void; retain(): void },
+  storage?: ChatSendStorage,
 ): Promise<void> {
-  const {
-    req,
-    respond,
-    context,
-    client,
-    hasCurrentClientAuthority,
-    sessionMutationAuthorization,
-    sessionMutationCommitGuard,
-  } = handlerOptions;
-  const releaseSessionAuthorization =
+  const { req, respond, context, client, hasCurrentClientAuthority, sessionMutationCommitGuard } =
+    handlerOptions;
+  const { sessionMutationAuthorization } = handlerOptions;
+  const releaseOperatorSource = client?.internal?.operatorRunAuthority?.retain?.();
+  const releaseSharing =
     sessionMutationAuthorization?.takeRelease?.() ?? sessionMutationAuthorization?.release;
+  const releaseSessionAuthorization = () => {
+    try {
+      releaseSharing?.();
+    } finally {
+      releaseOperatorSource?.();
+    }
+  };
   using diagnostics =
     readChatSendDiagnostics(handlerOptions) ?? startChatSendDiagnostics(context.logGateway);
-  const isDirectExternalUser =
-    externalAuthorityAdmission !== undefined && isDirectGatewayUserClient(client);
   const setup = await prepareAndAdmitChatSend(
     handlerOptions,
     onAdmissionOwned,
-    { ...options, isDirectExternalUser },
+    { ...options, sessionCreate: req.method === "sessions.create" },
     diagnostics,
     storage ? () => storage.release() : undefined,
   ).catch((error: unknown) => {
@@ -99,6 +117,7 @@ export async function handleChatSendWithStorage(
   }
   storage?.retain();
   const { request, session, admission } = setup;
+  const requestAuthority = readGatewayRequestMutationAuthority(handlerOptions);
   admission.setPendingInputCleanup(() => releaseSessionAuthorization?.());
   using admittedCleanup = {
     dispatched: false,
@@ -108,7 +127,7 @@ export async function handleChatSendWithStorage(
       }
     },
   };
-  const { systemInputProvenance, reconnectResumeRequested } = request;
+  const { systemInputProvenance } = request;
   const { clientRunId, cfg, storePath, entry, sessionKey, sessionRoutingChanged, selectedAgent } =
     session;
   const {
@@ -119,9 +138,9 @@ export async function handleChatSendWithStorage(
     interruptedActiveRun,
     lifecycleGeneration,
     messageInjectionTarget,
-    restartSafeAdmission,
+    replaceQuestion,
   } = admission;
-  options?.onSourceAdmitted?.(admission.sourceRef);
+  diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
   const preparedAttachments = await prepareChatSendAttachments({
     ...setup,
@@ -146,7 +165,6 @@ export async function handleChatSendWithStorage(
     }
     return true;
   };
-  // Attachment preparation can suspend; settle cancellation before the synchronous ACK path.
   if (settleInterruptedPreparation()) {
     return;
   }
@@ -156,30 +174,43 @@ export async function handleChatSendWithStorage(
     runId: clientRunId,
     sessionKey,
     spawnedBy: entry?.spawnedBy,
+    isUncontrolledDashboardChild: Boolean(
+      entry?.spawnedBy &&
+      parseAgentSessionKey(sessionKey)?.rest.startsWith("dashboard:") &&
+      !resolveSessionChildController(sessionKey, entry),
+    ),
     client,
-    isCurrent: hasCurrentClientAuthority,
     inputProvenance: systemInputProvenance,
+    grant: admission.operatorAuthority?.grant,
+    operatorAuthority: admission.operatorAuthority,
     hasExplicitOrigin: request.explicitOrigin !== undefined,
     hasRestoredCronContinuation: entry?.cronRunContinuation !== undefined,
     isIncognitoEntry: entry?.incognito === true,
-    isReconnectResume: reconnectResumeRequested,
     isSystemGenerated:
       request.suppressCommandInterpretation || request.systemProvenanceReceipt !== undefined,
     turnKind: request.turnKind,
   };
-  const cronCreatorAuthority = externalAuthorityAdmission?.resolve(externalAdmissionParams);
+  const plainParticipantInput =
+    request.participating &&
+    !request.p.suppressCommandInterpretation &&
+    !request.activeSteer &&
+    !request.systemProvenanceReceipt &&
+    !request.systemInputProvenance;
+  const cronCreatorAuthority = externalAuthorityAdmission?.resolve({
+    ...externalAdmissionParams,
+    isSystemGenerated:
+      (externalAdmissionParams.isSystemGenerated && !plainParticipantInput) ||
+      Boolean(request.activeSteer && externalAdmissionParams.hasRestoredCronContinuation),
+  });
 
   const admissionStartedAt = Date.now();
-  const terminalizeRestartSafeAdmission = (terminalState: RestartSafeChatTerminalState) =>
-    admission.settleTerminal({ ...terminalState, startedAt: admissionStartedAt });
-  // sessions.create invokes chat only after committing a fresh session. Its eligible
-  // initial input transfers custody with the transcript and restart claim, not before.
-  const commitFreshInput =
-    restartSafeAdmission !== undefined && !restartSafeAdmission.retryExpectedState;
-  const commitInitialInput = req.method === "sessions.create" && commitFreshInput;
+  const { commitInitialInput } = admission;
+  let commitFreshInput = admission.localInputAdmission || commitInitialInput;
   let inputAdmissionAttempted = false;
+  let committedInput: Parameters<typeof handleChatSendSetupError>[0]["committedInput"];
   let releaseBeforeDispatch: void | (() => void) = undefined;
   let dashboardAuthority: Awaited<ReturnType<typeof createChatSendDashboardAuthority>> | undefined;
+  let setupFailure: unknown;
   try {
     const assertCustodyLifetimeCurrent = () => {
       admission.assertWorkAdmissionCurrent();
@@ -188,6 +219,14 @@ export async function handleChatSendWithStorage(
       }
     };
     let assertAcceptedInputCurrent: (() => void) | undefined;
+    const pendingAdmission = createChatSendPendingInputAdmission({
+      runId: clientRunId,
+      expectedProfileId: req.expectedProfileId,
+      sessionMutationAuthorization,
+      sessionMutationCommitGuard,
+      assertCustodyLifetimeCurrent,
+      assertClientUploadAllowed: admission.assertClientUploadAllowed,
+    });
     const assertUnacceptedInputCurrent = composeSessionSourceAssertion(
       [sessionMutationCommitGuard],
       (assertSource) => {
@@ -199,41 +238,33 @@ export async function handleChatSendWithStorage(
         assertSource();
       },
     );
-    const assertInputAdmissionCurrent = options?.stageCreatedInput
-      ? createDynamicSessionSourceAssertion(
-          () => assertAcceptedInputCurrent ?? assertUnacceptedInputCurrent,
-          () => {
-            throw new Error("Chat input custody changed before admission");
-          },
-        )
-      : assertUnacceptedInputCurrent;
+    const assertInputAdmissionCurrent = createDynamicSessionSourceAssertion(
+      () => assertAcceptedInputCurrent ?? assertUnacceptedInputCurrent,
+      () => {
+        throw new Error("Chat input custody changed before admission");
+      },
+    );
     assertInputAdmissionCurrent();
-    const goalCommitGuard = request.goalOperation
-      ? createChatSendGoalCommitGuard({
-          admission,
-          session,
-          client,
-          context,
-          sessionMutationAuthorization,
-          sessionMutationCommitGuard,
-        })
-      : undefined;
-    const workerGoalCommitted = admission.workerGoalAdmission ? createDeferredCore() : undefined;
     const userTurn = createGatewayChatUserTurnController({
-      onMessagePersisted: workerGoalCommitted?.resolve,
+      ...(isChatSendTextCommand(request)
+        ? {
+            commandTranscriptInput: {
+              text: await prepareCommandTranscriptInput(request.rawMessage),
+            },
+          }
+        : {}),
       ...setup,
       client,
+      commitInitialInput,
+      recordingRevision: preparedAttachments.value.recordingRevision,
       transcript: options?.transcript,
-      isDirectExternalUser,
       startedAt: admissionStartedAt,
       warn: (message) => context.logGateway.warn(message),
       mentionInbox: context.mentionInbox,
       assertOriginalInputCommit: composeSessionSourceAssertion([
         assertInputAdmissionCurrent,
-        // Ordinary chat can bind a session created after request authorization.
         commitInitialInput ? sessionMutationAuthorization?.assertCurrent : undefined,
       ]),
-      goalCommitGuard,
     });
     const {
       persist: persistUserTurnTranscript,
@@ -241,24 +272,30 @@ export async function handleChatSendWithStorage(
       replyContextFieldsPromise,
     } = userTurn;
     let needsSessionCreationBinding = !entry;
+    let ownerSession: SessionEntry | undefined = admission.admittedSessionEntry;
     const withUserTurnInputPublication = <T>(run: () => Promise<T>) =>
-      admission.withInputCommitPublication(
-        run,
-        entry
-          ? undefined
-          : (source, committedEntry) => {
-              sessionMutationAuthorization?.recordCreatedSession?.({
-                agentId: session.agentId,
-                sessionKey,
-                storePath,
-                sessionId: admittedSessionId,
-                lifecycleRevision: committedEntry.lifecycleRevision,
-                readSource: source,
-                entry: committedEntry,
-              });
-              needsSessionCreationBinding = false;
-            },
-      );
+      admission.withInputCommitPublication(run, (source, committedEntry) => {
+        committedInput = {
+          recorder: userTurnRecorder,
+          sessionId: committedEntry.sessionId,
+          lifecycleRevision: committedEntry.lifecycleRevision,
+        };
+        if (!entry) {
+          sessionMutationAuthorization?.recordCreatedSession?.({
+            agentId: session.agentId,
+            sessionKey,
+            storePath,
+            sessionId: admittedSessionId,
+            lifecycleRevision: committedEntry.lifecycleRevision,
+            readSource: source,
+            entry: committedEntry,
+          });
+          ownerSession = committedEntry;
+          needsSessionCreationBinding = false;
+        }
+        assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
+        admission.bindAcceptedInputAuthority(pendingAdmission.assertAdmittedCurrent);
+      });
     const persistGatewayUserTurnTranscript = (
       ...args: Parameters<typeof persistUserTurnTranscript>
     ) =>
@@ -280,23 +317,40 @@ export async function handleChatSendWithStorage(
       userTurn,
     });
     const { ctx, isInternalTextSlashCommandTurn } = preparedUserTurn;
+    const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
+    commitFreshInput =
+      !queuedInputAdmission &&
+      ((commitInitialInput && !requiresRuntimeApprovedChatInput(client)) ||
+        (admission.localInputAdmission &&
+          request.p.queueMode !== "steer" &&
+          !messageInjectionTarget &&
+          !isInternalTextSlashCommandTurn &&
+          userTurn.baseInput.display !== false &&
+          (!systemInputProvenance || systemInputProvenance.kind === "external_user")));
+    const inputAcceptance = context.dedupe.get(`chat:${clientRunId}`);
     admission.setPendingInputCleanup(async () => {
       try {
         const pending =
           userTurnRecorder.getPendingInputMessage?.() &&
           !userTurnRecorder.isPendingInputConsumed?.();
-        const disposition =
-          activeRunAbort.controller.signal.aborted &&
-          activeRunAbort.entry?.adapter.abortStopReason !== "restart" &&
-          !isAgentRunRestartAbortReason(activeRunAbort.controller.signal.reason)
-            ? "cancelled"
-            : "interrupted";
-        userTurnRecorder.finishPendingInput?.(disposition);
-        if (pending && activeRunAbort.controller.signal.aborted) {
-          const reason = resolveChatAbortDiagnosticReason(
-            activeRunAbort.controller.signal,
-            activeRunAbort.entry?.adapter,
-          );
+        const disposition = "cancelled";
+        const signal = activeRunAbort.controller.signal;
+        const reason = signal.aborted
+          ? resolveChatAbortDiagnosticReason(signal, activeRunAbort.entry?.adapter)
+          : undefined;
+        const abortMarker = signal.aborted
+          ? context.chatRunState.runs.get(clientRunId)?.abortMarker
+          : undefined;
+        await settleUserTurnPendingInput(
+          userTurnRecorder,
+          signal,
+          setupFailure ?? signal.reason,
+          reason === "delete",
+          disposition,
+          inputAcceptance?.effectAccepted === true || queuedInputAdmission !== undefined,
+          chatAbortPendingInputEndCause(abortMarker, session),
+        );
+        if (pending && reason) {
           context.logGateway.info(`chat pending input aborted: ${reason} (${disposition})`, {
             runId: clientRunId,
             sessionKey,
@@ -306,7 +360,6 @@ export async function handleChatSendWithStorage(
             reason,
           });
         }
-        await userTurnRecorder.waitForPendingInputSettlement?.();
       } finally {
         dashboardAuthority?.release();
         releaseSessionAuthorization?.();
@@ -318,60 +371,71 @@ export async function handleChatSendWithStorage(
       }
     });
     phase?.mark("persist");
-    let approvedInput: PersistedUserTurnMessage | undefined;
-    const stageInput =
-      admission.workerGoalAdmission ||
-      Boolean(
-        entry?.sessionId &&
-        (userTurn.baseInput.display !== false || request.restartResume) &&
-        (!systemInputProvenance ||
-          systemInputProvenance.kind === "external_user" ||
-          options?.stageCreatedInput === true) &&
-        !isInternalTextSlashCommandTurn &&
-        !request.goalOperation &&
-        (!restartSafeAdmission || request.restartResume) &&
-        !restartSafeAdmission?.retryExpectedState &&
-        !commitInitialInput,
+    let goalResult: SessionGoalOperationResult | undefined;
+    if (request.goalStart && !admission.initialSessionEntry?.goal) {
+      const started = await mutateSessionGoal({
+        agentId: session.agentId,
+        sessionKey,
+        storePath,
+        expectedSessionId: admittedSessionId,
+        assertCurrent: assertInputAdmissionCurrent,
+        operation: {
+          action: "start",
+          operationId: clientRunId,
+          goalId: deriveSessionGoalStartId(admittedSessionId, clientRunId),
+          ...request.goalStart,
+        },
+      });
+      goalResult = started.result;
+      recordGoalStarter(
+        { sessionKey, goalId: goalResult.goalId },
+        admission.sourceRef.adapter.initiatingPersonalOperator,
       );
+      if (started.sessionEntry) {
+        await publishCommittedSessionGoalChange(context, {
+          sessionKey,
+          agentId: session.agentId,
+          entry: started.sessionEntry,
+          actor: gatewayClientSessionCreator(client),
+          summary: "goal start",
+        });
+      }
+    }
+    let approvedInput: PersistedUserTurnMessage | undefined;
+    const stageInput = Boolean(
+      entry?.sessionId &&
+      userTurn.baseInput.display !== false &&
+      (!systemInputProvenance ||
+        systemInputProvenance.kind === "external_user" ||
+        options?.stageCreatedInput === true) &&
+      !isInternalTextSlashCommandTurn &&
+      !commitFreshInput,
+    );
     if (stageInput) {
-      // ACK transfers input custody. Persist approved source bytes before
-      // dispatch; a validated durable retry already owns its transcript input.
       inputAdmissionAttempted = true;
       using stagePhase = diagnostics.scope("detail.persist.stage");
-      const pendingAdmission = createChatSendPendingInputAdmission({
-        runId: clientRunId,
-        expectedProfileId: req.expectedProfileId,
-        sessionMutationAuthorization,
-        sessionMutationCommitGuard,
-        assertCustodyLifetimeCurrent,
-        assertClientUploadAllowed: admission.assertClientUploadAllowed,
-      });
       const staged = await withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
         userTurnRecorder.stageApproved?.({
           ...pendingAdmission,
-          retryInterrupted: true,
-          ...(request.restartResume ? { lifecycleAdmission: request.restartResume } : {}),
+          recoverySource: client?.internal?.agentToolCaller?.workerMessageOwner
+            ? undefined
+            : captureOrdinaryOperatorRecoverySource(admission.operatorAuthority),
         }),
       );
       stagePhase?.finish();
       if (userTurnRecorder.isPendingInputConsumed?.()) {
+        const comparison = await readChatSendRetryComparison(session);
+        assertInputAdmissionCurrent();
         admission.cleanupAdmittedRun();
         clearAgentRunContext(clientRunId, lifecycleGeneration);
-        respond(true, { runId: clientRunId, status: "ok" }, undefined, {
-          cached: true,
-          runId: clientRunId,
-        });
+        respondRecordedChatSend(respond, clientRunId, comparison);
         return;
       }
       if (!staged) {
         throw new Error("Chat input was not durably admitted; refresh and retry.");
       }
-      if (options?.stageCreatedInput) {
-        // Only committed input custody can outlive the originating tool, while
-        // the retained operator, destination and Gateway authority stay live.
-        assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
-        options.onInputCommitted?.();
-      }
+      assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
+      admission.bindAcceptedInputAuthority(pendingAdmission.assertAdmittedCurrent);
       approvedInput = userTurnRecorder.getPendingInputMessage?.();
       emitSessionsChanged(
         context,
@@ -379,65 +443,55 @@ export async function handleChatSendWithStorage(
         { accessChanged: false },
       );
     }
-    let goalResult: SessionGoalOperationResult | undefined;
-    if (restartSafeAdmission) {
+    if (commitFreshInput) {
       inputAdmissionAttempted = true;
       using transcriptPhase = diagnostics.scope("detail.persist.transcript");
-      const persistedUserTurn = await persistGatewayUserTurnTranscript();
+      const persistedUserTurn = await persistGatewayUserTurnTranscript({
+        sessionLifecyclePatch: isInternalTextSlashCommandTurn
+          ? undefined
+          : {
+              ...deriveGatewaySessionLifecycleSnapshot({
+                event: { runId: clientRunId, ts: admissionStartedAt, data: { phase: "start" } },
+              }),
+              activeWriterRunId: clientRunId,
+              lifecycleRunId: clientRunId,
+              lifecycleRestartScope: resolveRestartResumeScope(),
+              ...((!systemInputProvenance || systemInputProvenance.kind === "external_user") &&
+                captureChatRunRecoveryStart({
+                  runId: clientRunId,
+                  sessionKey,
+                  entry: admission.initialSessionEntry ?? entry,
+                  authority: admission.operatorAuthority,
+                  originatingChannel: ctx.OriginatingChannel,
+                  memoryImport: request.toolBindings?.knowledge_scribe,
+                })),
+              lastRunId: undefined,
+              lastInteractionAt: admissionStartedAt,
+            },
+      });
       transcriptPhase?.finish();
-      if (commitInitialInput || (!request.goalOperation && commitFreshInput)) {
-        approvedInput = persistedUserTurn?.message;
+      approvedInput = persistedUserTurn?.message;
+      if (!persistedUserTurn) {
+        throw new Error("Chat input was not durably admitted; refresh and retry.");
       }
-      const goalOperation = request.goalOperation;
-      if (goalOperation) {
-        const mutation = persistedUserTurn?.sessionTurnMutationResult;
-        goalResult = mutation?.result;
-        if (!goalResult) {
-          goalResult = await lookupSessionGoalOperation({
-            sessionKey,
-            storePath,
-            agentId: session.agentId,
-            expectedSessionId: admittedSessionId,
-            operation: goalOperation,
-          });
-          assertInputAdmissionCurrent();
-          goalCommitGuard?.assertCurrent();
-        }
-        if (goalResult && (!persistedUserTurn || mutation?.replayed)) {
-          admission.cleanupAdmittedRun();
-          clearAgentRunContext(clientRunId, lifecycleGeneration);
-          respond(true, { ...goalResult, replayed: true }, undefined, {
-            cached: true,
-            runId: clientRunId,
-          });
-          return;
-        }
-        if (!goalResult || !persistedUserTurn?.sessionEntry) {
-          throw new Error("Goal and its input were not durably admitted.");
-        }
-        if (admission.initialSessionEntry) {
-          await recordSessionCreated(session.cfg, {
-            sessionKey,
-            agentId: session.agentId,
-            entry: persistedUserTurn.sessionEntry,
-          });
-        }
+      const createdGoal = admission.initialSessionEntry?.goal;
+      if (createdGoal && persistedUserTurn.sessionEntry) {
+        await recordSessionCreated(session.cfg, {
+          sessionKey,
+          agentId: session.agentId,
+          entry: persistedUserTurn.sessionEntry,
+        });
+        recordGoalStarter(
+          { sessionKey, goalId: createdGoal.id },
+          admission.sourceRef.adapter.initiatingPersonalOperator,
+        );
         await publishCommittedSessionGoalChange(context, {
           sessionKey,
           agentId: session.agentId,
           entry: persistedUserTurn.sessionEntry,
           actor: gatewayClientSessionCreator(client),
-          summary: `goal ${goalOperation.action}`,
+          summary: "goal start",
         });
-      }
-      // A matching idempotency row and lifecycle claim commit atomically, so
-      // retries adopt the durable turn without submitting it twice.
-      if (
-        !persistedUserTurn ||
-        persistedUserTurn.sessionEntry?.restartRecoveryDeliveryRunId !== clientRunId ||
-        persistedUserTurn.sessionEntry.restartRecoveryDeliverySourceRunId !== clientRunId
-      ) {
-        throw new Error("chat turn was not durably admitted");
       }
       if (lifecycleGeneration !== getAgentEventLifecycleGeneration()) {
         if (activeRunAbort.entry) {
@@ -446,29 +500,25 @@ export async function handleChatSendWithStorage(
         activeRunAbort.controller.abort(createAgentRunRestartAbortError());
       }
       if (activeRunAbort.controller.signal.aborted) {
-        // No runtime adopted this durable input; retain its same-ID restart retry.
-        if (
-          !(await terminalizeRestartSafeAdmission({
-            retryable: activeRunAbort.entry?.adapter.abortStopReason === "restart",
-            status: "killed",
-          }))
-        ) {
-          throw new Error("chat admission ownership changed before terminalization");
-        }
         finishAbortedChatSend();
         return;
       }
       if (sessionRoutingChanged(context.getRuntimeConfig())) {
-        if (!(await terminalizeRestartSafeAdmission({ retryable: true, status: "failed" }))) {
-          throw new Error("chat admission ownership changed before terminalization");
-        }
         admission.rejectSessionRoutingChanged();
         return;
       }
     }
-    if (approvedInput) {
+    await recordSessionOperatorSource({
+      agentId: session.agentId,
+      sessionKey,
+      storePath,
+      authority: admission.operatorAuthority,
+      log: context.logGateway,
+    });
+    const agentInput = approvedInput ?? (await userTurnRecorder.resolveMessage());
+    if (agentInput) {
       preparedUserTurn.applyApprovedText(
-        extractTextFromChatContent(approvedInput.content, {
+        extractTextFromChatContent(agentInput.content, {
           joinWith: "\n",
           normalizeText: (value) => value,
         }) ?? "",
@@ -481,8 +531,6 @@ export async function handleChatSendWithStorage(
       session,
       client,
       context,
-      hasCurrentClientAuthority,
-      sessionMutationCommitGuard,
       sessionMutationAuthorization,
       externalAuthorityAdmission,
       externalAdmissionParams,
@@ -497,27 +545,12 @@ export async function handleChatSendWithStorage(
         client?.internal?.syntheticClient ? undefined : client?.authenticatedUserProfile?.profileId,
       );
     }
-    // Rendering can fail independently of admission; preserve the raw steer on failure.
-    const steerDocumentContext =
-      messageInjectionTarget && !isInternalTextSlashCommandTurn && ctx.media?.length
-        ? await mediaDocumentContextLoader
-            .load()
-            .then(async (runtime) => ({
-              status: "rendered" as const,
-              ...(await runtime.renderInboundDocumentContext({
-                ctx,
-                cfg: session.cfg,
-              })),
-            }))
-            .catch((err: unknown) => {
-              // A poisoned lazy import must not be served to later steers.
-              mediaDocumentContextLoader.clear();
-              logVerbose(
-                `steer document render failed, injecting raw content: ${formatErrorMessage(err)}`,
-              );
-              return { status: "failed" as const };
-            })
-        : undefined;
+    const steerDocumentContext = await prepareChatSendSteerDocumentContext({
+      steering: Boolean(messageInjectionTarget),
+      isInternalTextSlashCommandTurn,
+      ctx,
+      cfg: session.cfg,
+    });
     if (settleInterruptedPreparation()) {
       return;
     }
@@ -534,6 +567,7 @@ export async function handleChatSendWithStorage(
       imageOrder,
       documentContext: steerDocumentContext,
       userTurnTranscriptRecorder: userTurnRecorder,
+      replaceQuestion,
       logGateway: context.logGateway,
       assertCurrent:
         req.expectedProfileId === undefined &&
@@ -562,13 +596,81 @@ export async function handleChatSendWithStorage(
       });
       assertInputAdmissionCurrent();
     }
+    if (request.activeSteer) {
+      await finishActiveSteerInput(setup, {
+        context,
+        ctx,
+        userTurnRecorder,
+        begin: beginCapturedMessageInjection,
+        persist: persistGatewayUserTurnTranscriptBestEffort,
+        assertCurrent: assertInputAdmissionCurrent,
+        respond,
+      });
+      return;
+    }
     context.addChatRun(clientRunId, {
+      chatSend: true,
       sessionKey,
       agentId: selectedAgent.agentId,
       clientRunId,
       ...(chatSendTiming ? { chatSendTiming } : {}),
+      senderConnId: client?.connId,
     });
-    // Only the recorder can attest transcript placement; custody and a started ACK cannot.
+    const owner = admission.operatorAuthority;
+    const workerSource = client?.internal?.sessionCreation?.workerSource;
+    if (
+      options?.stageCreatedInput &&
+      workerSource &&
+      ownerSession &&
+      owner?.grant.owner &&
+      client?.internal?.agentToolCaller?.workerMessageOwner === owner.profileId
+    ) {
+      admission.sourceRef.adapter.workerAssignment = {
+        profileId: owner.profileId,
+        source: workerSource,
+        target: {
+          agentId: session.agentId,
+          sessionKey,
+          sessionId: ownerSession.sessionId,
+          lifecycleRevision: ownerSession.lifecycleRevision,
+        },
+      };
+    }
+    let bindOwnerSession: ((source: SessionEntry) => void) | undefined;
+    if (
+      context.isSessionOrchestrator?.(session.agentId) &&
+      externalAuthorityAdmission &&
+      owner?.grant.owner &&
+      !owner.participationCeiling &&
+      !isIncognitoSessionKey(sessionKey) &&
+      isDirectGatewayChatUserTurn({
+        ...externalAdmissionParams,
+        resolvedSessionKey: sessionKey,
+        isDirectExternalUser: true,
+        isIncognito: false,
+      })
+    ) {
+      bindOwnerSession = (source) => {
+        if (isOwnerOrchestratorSession(source, owner.profileId)) {
+          admission.sourceRef.adapter.createSessionsAsUser = {
+            profileId: owner.profileId,
+            source: {
+              agentId: session.agentId,
+              sessionKey,
+              sessionId: source.sessionId,
+              lifecycleRevision: source.lifecycleRevision,
+            },
+            assertCurrent: composeSessionSourceAssertion([
+              admission.assertWorkAdmissionCurrent,
+              assertInputAdmissionCurrent,
+            ]),
+          };
+        }
+      };
+      if (ownerSession) {
+        bindOwnerSession(ownerSession);
+      }
+    }
     const receipt = userTurnRecorder.getAdmissionReceipt?.();
     const ackPayload = {
       ...goalResult,
@@ -579,21 +681,21 @@ export async function handleChatSendWithStorage(
       ...(serverTiming ? { serverTiming } : {}),
     };
     emitDiagnosticsTimelineEvent(ackReadyEvent(ackPayload.status), { config: cfg });
-    // After the ACK, dispatch owns the turn: its error lifecycle persists the
-    // user transcript (which references the media) on every path, so a
-    // post-ACK cleanupAdmittedRun must not race that persist with a discard.
     assertInputAdmissionCurrent();
     admission.setDiscardAbandonedPreparedMedia(undefined);
     phase?.mark("response");
-    admission.markInputAccepted();
-    if (!admission.workerGoalAdmission) {
-      respond(true, ackPayload, undefined, { runId: clientRunId });
+    admission.markInputAccepted(!stageInput && !commitFreshInput);
+    getUserTurnTranscriptAdmissionOwner(userTurnRecorder)?.markInputAccepted();
+    assertAcceptedInputCurrent ??= pendingAdmission.assertAdmittedCurrent;
+    if (requestAuthority.family === "worker") {
+      acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
     }
+    respond(true, ackPayload, undefined, { runId: clientRunId });
     phase?.finish();
     diagnostics.acknowledge();
+    using dispatchHandoff = diagnostics.scope("detail.dispatch.accepted_handoff");
     context.recordClientActivity?.(client);
     const chatSendAckedAtMs = chatSendTiming?.ackedAtMs ?? performance.now();
-    // Dispatch owns execution from this point, including deferred and collected turns.
     releaseBeforeDispatch = undefined;
     const dispatch: StartChatDispatchParams = {
       ...setup,
@@ -603,24 +705,17 @@ export async function handleChatSendWithStorage(
       client,
       context,
       toolsAllow: options?.toolsAllow,
-      continuationPolicy: options?.continuationPolicy,
-      onExecutionStarted: options?.onExecutionStarted,
+      readCompletionError: options?.readCompletionError,
+      deferWorkspaceBootstrap: options?.deferWorkspaceBootstrap,
       prepareAssistantTranscriptMessage: options?.prepareAssistantTranscriptMessage,
       skillLibrary: {
         sessionKey,
         owner: {
           client,
           context,
-          sessionMutationCommitGuard: () => {
-            sessionMutationCommitGuard?.();
-            admission.assertWorkAdmissionCurrent();
-          },
+          sessionMutationCommitGuard: assertInputAdmissionCurrent,
         },
-        isHumanTurn:
-          !options &&
-          !systemInputProvenance &&
-          !reconnectResumeRequested &&
-          request.turnKind === "main",
+        grant: admission.operatorAuthority?.grant,
       },
       cronCreatorAuthority,
       assertDashboardReadCurrent,
@@ -629,6 +724,7 @@ export async function handleChatSendWithStorage(
         agentId: session.agentId,
         authorization: sessionMutationAuthorization,
         needsCreationBinding: needsSessionCreationBinding,
+        bindOwnerSession,
         getSessionInitializationOptions: userTurn.getSessionInitializationOptions,
       }),
       externalAuthorityAdmission,
@@ -636,46 +732,40 @@ export async function handleChatSendWithStorage(
         beginCapturedMessageInjection,
         replyContextFieldsPromise,
       },
-      terminalizeRestartSafeAdmission,
       timing: {
         chatSendAckedAtMs,
         chatSendTiming,
       },
       turn: preparedUserTurn,
+      trackTitle: storage?.trackTitle,
       userTurn: {
         ...userTurn,
         persist: persistGatewayUserTurnTranscript,
         persistBestEffort: persistGatewayUserTurnTranscriptBestEffort,
       },
     };
-    // Accepted work retains its source authority; the spawning tool and turn no longer
-    // own reply preparation while the new runtime establishes its own caller context.
-    const dispatched = withoutGatewayToolCallerIdentity(() =>
-      runOutsideOperatorToolGatewayAuthority(() => startChatDispatch(dispatch)),
+    const start = () => startChatDispatch(dispatch);
+    void runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+      withoutGatewayToolCallerIdentity(() =>
+        runOutsideOperatorToolGatewayAuthority(() =>
+          queuedInputAdmission ? continueAgentInputRecovery(sessionKey, start) : start(),
+        ),
+      ),
     );
+    dispatchHandoff?.finish();
     admittedCleanup.dispatched = true;
-    if (workerGoalCommitted) {
-      await acknowledgeWorkerGoal({
-        dispatch,
-        committed: workerGoalCommitted.promise,
-        dispatched,
-        ackPayload,
-        respond,
-      });
-    }
   } catch (err) {
+    setupFailure = err;
     dashboardAuthority?.release();
     releaseBeforeDispatch?.();
     await handleChatSendSetupError({
-      // Uncommitted Goal admissions may retry with their original identity. Committed
-      // outcomes replay from the durable receipt instead of this transient error cache.
-      cacheResult: request.goalOperation === undefined && !inputAdmissionAttempted,
+      cacheResult: !inputAdmissionAttempted,
+      committedInput,
       admission,
       context,
       error: err,
       respond,
       session,
-      terminalizeRestartSafeAdmission,
     });
   }
 }

@@ -58,11 +58,8 @@ describe("SelectionCursor", () => {
 
   it("shows the session picker without its divider or position counter", () => {
     const sessions = Array.from({ length: 12 }, (_, index) => ({ key: `agent:main:s${index}` }));
-    const picker = new FilterableSelectList(
-      buildSessionChoices(sessions),
-      9,
-      filterableSelectListTheme,
-    );
+    const picker = new FilterableSelectList(9, filterableSelectListTheme);
+    picker.setItems(buildSessionChoices(sessions));
     picker.stableWindow = true;
     const wrapper = new SelectionCursor(picker);
     wrapper.focused = true;
@@ -106,13 +103,12 @@ describe("SelectionCursor", () => {
   });
 
   it("keeps a session title arrow and parks the cursor on the selected session", () => {
-    const picker = new FilterableSelectList(
+    const picker = new FilterableSelectList(9, filterableSelectListTheme);
+    picker.setItems(
       buildSessionChoices([
         { key: "agent:main:main" },
         { key: "agent:main:deploy", derivedTitle: "→ Deploy" },
       ]),
-      9,
-      filterableSelectListTheme,
     );
     const wrapper = new SelectionCursor(picker);
     wrapper.focused = true;

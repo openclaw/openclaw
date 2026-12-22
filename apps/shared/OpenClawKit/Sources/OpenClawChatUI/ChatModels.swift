@@ -131,17 +131,125 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     public internal(set) var thinkingSignature: String?
     public let mimeType: String?
     public let fileName: String?
+    private(set) var attachmentErrorCode: String?
     public let artifactId: String?
-    public let url: String?
-    public let openUrl: String?
+    public internal(set) var url: String?
+    public internal(set) var openUrl: String?
     public let alt: String?
     public let width: Int?
     public let height: Int?
     public let sizeBytes: Int?
     public internal(set) var durationSeconds: Double?
     public internal(set) var playback: OpenClawChatPlaybackMode?
-    public internal(set) var content: AnyCodable?
+    #if os(iOS)
+    private(set) var pluginId: String?
+    private(set) var packageName: String?
+    private(set) var displayName: String?
+    private(set) var status: String?
+    private(set) var error: String?
+    #endif
+    private var payload: ContentPayload?
+    public internal(set) var content: AnyCodable? {
+        get { self.payload?.wireValue }
+        set { self.payload = newValue.map(ContentPayload.wire) }
+    }
+
     public internal(set) var preview: OpenClawChatCanvasPreview?
+
+    private enum ContentPayload: Encodable, Hashable, Sendable {
+        case wire(AnyCodable)
+        #if os(iOS)
+        case localImage(Data)
+        case localFile(Data)
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case let (.localImage(a), .localImage(b)), let (.localFile(a), .localFile(b)): a == b
+            case (.localImage, _), (_, .localImage): false
+            default: lhs.wireValue == rhs.wireValue
+            }
+        }
+
+        func hash(into hasher: inout Hasher) {
+            if case let .localImage(bytes) = self {
+                hasher.combine(bytes)
+            } else {
+                hasher.combine(self.wireValue)
+            }
+        }
+        #endif
+
+        var wireValue: AnyCodable {
+            switch self {
+            case let .wire(value): value
+            #if os(iOS)
+            case let .localImage(bytes), let .localFile(bytes): AnyCodable(bytes.base64EncodedString())
+            #endif
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try self.wireValue.encode(to: encoder)
+        }
+    }
+
+    #if os(iOS)
+    var confirmedAlbumPreviewID: String?
+
+    var localImageData: Data? {
+        if case let .localImage(bytes) = self.payload { return bytes }
+        return nil
+    }
+
+    var hasInlineImagePayload: Bool {
+        switch self.payload {
+        case .localImage: true
+        case .localFile: false
+        case let .wire(value): value.stringValue?.isEmpty == false
+        case nil: false
+        }
+    }
+
+    fileprivate mutating func prepareLocalImage() {
+        guard self.mediaKind == .image, OpenClawChatInboundMedia.canonicalSource(self.url) == nil,
+              case let .wire(value) = self.payload, let text = value.stringValue, !text.isEmpty,
+              let bytes = Data(base64Encoded: text)
+        else { return }
+        self.payload = .localImage(bytes)
+    }
+    #endif
+
+    mutating func restorePendingImage(from photo: Self) {
+        if OpenClawChatInboundMedia.canonicalSource(self.url) == nil {
+            self = photo
+        } else if self.payload == nil {
+            self.payload = photo.payload
+        }
+    }
+
+    static func sentAttachment(
+        type: String,
+        mimeType: String,
+        fileName: String,
+        data: Data,
+        durationSeconds: Double?,
+        encoded: String? = nil) -> Self
+    {
+        var block = Self(
+            type: type,
+            mimeType: mimeType,
+            fileName: fileName,
+            sizeBytes: data.count,
+            durationSeconds: durationSeconds)
+        #if os(iOS)
+        if !data.isEmpty {
+            block.payload = block.mediaKind == .image ? .localImage(data) : .localFile(data)
+            return block
+        }
+        #endif
+        block.payload = .wire(AnyCodable(encoded ?? data.base64EncodedString()))
+        return block
+    }
 
     // Tool-call fields (when `type == "toolCall"` or similar)
     public internal(set) var runId: String?
@@ -150,6 +258,24 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     public internal(set) var arguments: AnyCodable?
     public internal(set) var details: AnyCodable?
     public let isError: Bool?
+    /// Exec outcome from the block's own `exitCode`/`exit_code`, else its `details` (web `tool-cards.ts:132-141`).
+    public internal(set) var exitCode: Int?
+    /// The dispatcher call a nested tool row carries (`openclaw.nested-tool.v1`): both record one invocation.
+    public internal(set) var parentToolCallId: String?
+
+    private var kind: String?
+
+    var pluginRecommendation: (id: String, name: String)? {
+        #if os(iOS)
+        guard self.type == "clawhub", self.kind == "plugin", let id, id.hasPrefix("ch_"),
+              (4...512).contains(id.utf8.count), id.utf8.allSatisfy({
+                  (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
+              }), let name, (1...120).contains(name.count) else { return nil }
+        return (id, name)
+        #else
+        return nil
+        #endif
+    }
 
     var isToolCall: Bool {
         ["toolcall", "tool_call", "tooluse", "tool_use"].contains(self.type?.lowercased() ?? "") ||
@@ -163,15 +289,27 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     /// Gateway media and historical file attachments must stay visible in both chat and exports.
     var isInlineAttachment: Bool {
         switch self.type?.lowercased() {
-        case "file", "attachment", "image", "audio", "video":
+        case "file", "attachment", "attachment_error", "image", "audio", "video":
             true
         default:
             false
         }
     }
 
+    var attachmentFailureReason: String? {
+        switch self.attachmentErrorCode {
+        case nil: nil
+        case "file-not-found": String(localized: "File not found")
+        case "file-too-large": String(localized: "File too large")
+        case "unsupported-format": String(localized: "Unsupported format")
+        case "invalid-reference": String(localized: "Invalid path or URL")
+        default: String(localized: "Not sent")
+        }
+    }
+
     var mediaKind: OpenClawChatMediaKind? {
         let normalizedType = self.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedType == "attachment_error" { return nil }
         switch normalizedType {
         case "image": return .image
         case "audio": return .audio
@@ -209,7 +347,8 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         arguments: AnyCodable? = nil,
         details: AnyCodable? = nil,
         isError: Bool? = nil,
-        runId: String? = nil)
+        runId: String? = nil,
+        exitCode: Int? = nil)
     {
         self.runId = runId
         self.type = type
@@ -228,16 +367,18 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         self.sizeBytes = sizeBytes
         self.durationSeconds = durationSeconds
         self.playback = playback
-        self.content = content
+        self.payload = content.map(ContentPayload.wire)
         self.preview = preview
         self.id = id
         self.name = name
         self.arguments = arguments
         self.details = details
         self.isError = isError
+        self.exitCode = exitCode
     }
 
     private struct AttachmentEnvelope: Decodable {
+        let code: String?
         let artifactId: String?
         let label: String?
         let mimeType: String?
@@ -245,8 +386,21 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         let url: String?
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case type, text, textSignature, thinking, thinkingSignature, mimeType, fileName, artifactId, url, openUrl
+        case alt, width, height, sizeBytes, durationSeconds, playback, preview, runId, id, name, arguments, details
+        case isError, exitCode, parentToolCallId, kind, attachmentErrorCode
+        #if os(iOS)
+        case pluginId, packageName, displayName, status, error
+        #endif
+        case payload = "content"
+    }
+
     private enum DecodingKeys: String, CodingKey {
-        case attachment
+        case attachment, kind, attachmentErrorCode
+        #if os(iOS)
+        case pluginId, packageName, displayName, status, error, registryId, iconUrl, official
+        #endif
         case type
         case text
         case textSignature
@@ -269,6 +423,8 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         case id
         case name
         case arguments
+        case args
+        case input
         case runId
         case toolUseId
         case tool_use_id
@@ -277,17 +433,25 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         case details
         case isError
         case is_error
+        case exitCode
+        case exit_code
+        case parentToolCallId
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: DecodingKeys.self)
         self.type = try container.decodeIfPresent(String.self, forKey: .type)
+        self.kind = self.type == "clawhub" ? try? container.decode(String.self, forKey: .kind) : nil
         self.text = try container.decodeIfPresent(String.self, forKey: .text)
         self.textSignature = try container.decodeIfPresent(String.self, forKey: .textSignature)
         self.thinking = try container.decodeIfPresent(String.self, forKey: .thinking)
         self.thinkingSignature = try container.decodeIfPresent(String.self, forKey: .thinkingSignature)
-        let attachment = self.type == "attachment"
+        let attachment = self.type == "attachment" || self.type == "attachment_error"
             ? try container.decodeIfPresent(AttachmentEnvelope.self, forKey: .attachment) : nil
+        if self.type == "attachment_error" {
+            self.attachmentErrorCode = try attachment?.code ?? container.decodeIfPresent(
+                String.self, forKey: .attachmentErrorCode) ?? "delivery-failed"
+        }
         self.mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType) ?? attachment?.mimeType
         self.fileName = try container.decodeIfPresent(String.self, forKey: .fileName) ?? attachment?.label
         let decodedURL = try container.decodeIfPresent(String.self, forKey: .url) ?? attachment?.url
@@ -315,12 +479,52 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
             .first { !$0.isEmpty }
         self.name = try container.decodeIfPresent(String.self, forKey: .name)
         self.arguments = try container.decodeIfPresent(AnyCodable.self, forKey: .arguments)
+            ?? container.decodeIfPresent(AnyCodable.self, forKey: .args)
+            ?? container.decodeIfPresent(AnyCodable.self, forKey: .input)
         self.details = try container.decodeIfPresent(AnyCodable.self, forKey: .details)
         self.isError = try container.decodeIfPresent(Bool.self, forKey: .isError) ??
             container.decodeIfPresent(Bool.self, forKey: .is_error)
+        self.exitCode = (try? container.decodeIfPresent(AnyCodable.self, forKey: .exitCode))?.intValue
+            ?? (try? container.decodeIfPresent(AnyCodable.self, forKey: .exit_code))?.intValue
+            ?? Self.exitCode(in: self.details)
         self.preview = try container.decodeIfPresent(OpenClawChatCanvasPreview.self, forKey: .preview)
+        self.parentToolCallId = ChatPayloadDecoding.trimmedNonEmptyString(
+            try? container.decodeIfPresent(String.self, forKey: .parentToolCallId))
 
-        self.content = try container.decodeIfPresent(AnyCodable.self, forKey: .content)
+        self.payload = try container.decodeIfPresent(AnyCodable.self, forKey: .content).map(ContentPayload.wire)
+        #if os(iOS)
+        if self.type == "template_plugin_install" {
+            try? self.decodeTemplatePlugin(from: container)
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private mutating func decodeTemplatePlugin(from container: KeyedDecodingContainer<DecodingKeys>) throws {
+        func required(_ key: DecodingKeys) throws -> String? {
+            try ChatPayloadDecoding.trimmedNonEmptyString(container.decode(String.self, forKey: key))
+        }
+        let status = try container.decode(String.self, forKey: .status)
+        guard let pluginId = try required(.pluginId), let packageName = try required(.packageName),
+              let name = try required(.displayName),
+              status == "installed" || status == "error" else { return }
+        for key in [DecodingKeys.registryId, .iconUrl] where container.contains(key) {
+            _ = try container.decode(String.self, forKey: key)
+        }
+        if container.contains(.official) { _ = try container.decode(Bool.self, forKey: .official) }
+        let error = container.contains(.error) ? try container.decode(String.self, forKey: .error) : nil
+        self.pluginId = pluginId
+        self.packageName = packageName
+        self.displayName = name
+        self.status = status
+        self.error = ChatPayloadDecoding.trimmedNonEmptyString(error)
+    }
+    #endif
+
+    /// Integer `exitCode`/`exit_code` of a tool result's details record.
+    static func exitCode(in details: AnyCodable?) -> Int? {
+        guard let record = details?.dictionaryValue else { return nil }
+        return (record["exitCode"] ?? record["exit_code"])?.intValue
     }
 
     private static func managedArtifactId(
@@ -364,6 +568,7 @@ public struct OpenClawChatCanvasPreview: Codable, Hashable, Sendable {
     public let url: String?
     public let viewId: String?
     public let sandbox: String?
+    var mcpApp: AnyCodable?
 
     public var inlineWidgetPath: String? {
         guard self.kind == "canvas",
@@ -387,6 +592,8 @@ public struct OpenClawChatInputProvenance: Codable, Hashable, Sendable {
     public let sourceSessionKey: String?
     public let sourceChannel: String?
     public let sourceTool: String?
+    public let jobId: String?
+    public let runId: String?
 
     // periphery:ignore - package tests construct provenance fixtures; app consumers decode this payload.
     public init(
@@ -394,8 +601,12 @@ public struct OpenClawChatInputProvenance: Codable, Hashable, Sendable {
         originSessionId: String? = nil,
         sourceSessionKey: String? = nil,
         sourceChannel: String? = nil,
-        sourceTool: String? = nil)
+        sourceTool: String? = nil,
+        jobId: String? = nil,
+        runId: String? = nil)
     {
+        self.jobId = jobId
+        self.runId = runId
         self.kind = kind
         self.originSessionId = originSessionId
         self.sourceSessionKey = sourceSessionKey
@@ -431,9 +642,9 @@ public struct OpenClawChatStreamFallback: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.source = try? container.decode(String.self, forKey: .source)
-        self.itemId = try? container.decode(String.self, forKey: .itemId)
-        self.runId = try? container.decode(String.self, forKey: .runId)
+        self.source = try? container.decodeIfPresent(String.self, forKey: .source)
+        self.itemId = try? container.decodeIfPresent(String.self, forKey: .itemId)
+        self.runId = try? container.decodeIfPresent(String.self, forKey: .runId)
     }
 }
 
@@ -482,6 +693,14 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let truncated: Bool?
         let tokensBefore: Double?
         let tokensAfter: Double?
+        struct TranscriptPosition: Codable, Hashable, Sendable {
+            let inherited: Bool?
+        }
+
+        var transcriptPosition: TranscriptPosition?
+        var catalogSource: Bool?
+        var catalogTruncated: Bool?
+        var importedFrom: String?
         var senderIdentity: AnyCodable?
         var senderId: String?
         var senderName: String?
@@ -490,40 +709,147 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         var transport: AnyCodable?
         var media: [MediaFact?]?
         var mediaImageLayout: MediaImageLayout?
+        /// Transcript sequence: the fallback history row identity when `id` is absent
+        /// (web `lib/chat/history-message-identity.ts:57-73`).
+        var seq: Int?
+        /// When the Gateway recorded the row; run durations end here (web `chat-turn-presentation.ts:198-249`).
+        var recordTimestampMs: Double?
+        /// What woke a row that resumes this session's own work (web `chat-turn-boundary.ts:91-99`).
+        var continuation: Continuation?
+        /// People this message names, as the sender picked them (`chat.send` `mentions`).
+        var humanMentions: [OpenClawChatHumanMention]?
+        var appContext: [AppContextItem]?
+
+        struct AppContextItem: Codable, Hashable, Sendable {
+            let title: String
+            let icon: String?
+        }
+
+        /// The message this one answers, as `chat.send` recorded it (web `message-normalizer.ts`).
+        var replyToId: String?
+        /// What the Gateway knew about that message when it recorded the reply.
+        var replyToPreview: ReplyPreview?
+
+        struct Continuation: Codable, Hashable, Sendable {
+            let source: String?
+        }
+
+        struct ReplyPreview: Codable, Hashable, Sendable {
+            let text: String?
+            let senderLabel: String?
+        }
     }
 
-    var sourceMetadata: OpenClawMetadata?
+    @dynamicMemberLookup
+    indirect enum SourceMetadata: Hashable, Sendable {
+        case fields(OpenClawMetadata)
+
+        subscript<Value>(dynamicMember path: KeyPath<OpenClawMetadata, Value>) -> Value {
+            switch self {
+            case let .fields(metadata): metadata[keyPath: path]
+            }
+        }
+    }
+
+    let sourceMetadata: SourceMetadata?
+    var isInheritedContext: Bool {
+        self.sourceMetadata?.transcriptPosition?.inherited == true
+    }
+
+    var isCatalogTruncated: Bool {
+        self.sourceMetadata?.catalogSource == true && self.sourceMetadata?.catalogTruncated == true
+    }
+
     var senderLabel: String?
     var senderSession: AnyCodable?
-    public let model: String?
+
+    struct Automation: Codable, Hashable, Sendable {
+        let kind: String
+        let jobId: String
+        let runId: String
+    }
+
+    private(set) var openclawAutomation: Automation?
+    public internal(set) var model: String?
+    /// Which provider and served model answered, as the Gateway recorded them (web isRecordedOpenAIModel).
+    var provider: String?
+    var responseModel: String?
+    private(set) var modelFallback: ChatModelFallback?
+
+    /// Connection-owned display. Encoding always uses the canonical redacted content.
+    var privateCommandRedactedContent: [OpenClawChatMessageContent]?
+
+    var retiringPrivateCommandDisplay: Self {
+        guard let canonical = self.privateCommandRedactedContent else { return self }
+        var result = self
+        result.content = canonical
+        result.privateCommandRedactedContent = nil
+        return result
+    }
 
     // Transient projection fields; deliberately absent from CodingKeys.
+    var presentationHasLiveReview = false
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
     var presentationCompletedReply: Bool?
     var presentationRecordedToolResults: [OpenClawChatMessageContent] = []
+    /// Saved text an older Gateway's stop repeated and this row leaves out.
+    var removedSavedText: [String]?
     public var id: UUID = .init()
     public var transcriptMessageID: String?
     public var activity: [OpenClawAgentActivityItem]?
     public internal(set) var transcriptRunID: String?
+    /// Children a settle receipt recorded as finished (top-level `subagentCompletions`).
+    var subagentCompletions: [ChatSubagentCompletion]?
     public var isTruncated = false
-    public let role: String
+    public internal(set) var role: String
+    #if os(iOS)
+    var installerAutomationReceipt: ChatAutomationReceipt?
+    var createdAutomations: [OpenClawCreatedAutomation]?
+    var presentationMCPConnectActions: [ChatMCPConnectAction] = []
+    private var decodedNestedToolActivity = false
+    #endif
+
+    var isNestedToolActivity: Bool {
+        #if os(iOS)
+        self.role == "custom" && self.decodedNestedToolActivity
+        #else
+        false
+        #endif
+    }
+
     public let phase: String?
-    public let turnBoundary: Bool?
+    public internal(set) var turnBoundary: Bool?
     public let steerTargetRunID: String?
     public let streamFallback: OpenClawChatStreamFallback?
     public internal(set) var content: [OpenClawChatMessageContent]
     public internal(set) var timestamp: Double?
     public internal(set) var idempotencyKey: String?
-    public let toolCallId: String?
-    public let toolName: String?
+    public internal(set) var toolCallId: String?
+    public internal(set) var toolName: String?
     public let usage: OpenClawChatUsage?
     public let stopReason: String?
     public let errorMessage: String?
     public internal(set) var details: AnyCodable?
-    public let isError: Bool?
+    private(set) var runFailureNotice: AnyCodable?
+    #if os(macOS)
+
+    var desktopFailureSummary: String? {
+        guard self.role == "custom",
+              let notice = self.runFailureNotice?.dictionaryValue,
+              ChatPayloadDecoding.trimmedNonEmptyString(notice["runId"]?.stringValue) != nil,
+              ChatPayloadDecoding.trimmedNonEmptyString(notice["summary"]?.stringValue) != nil
+        else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(notice["desktopSummary"]?.stringValue)
+    }
+    #endif
+    public internal(set) var isError: Bool?
     public internal(set) var provenance: OpenClawChatInputProvenance?
     public internal(set) var historyMarker: OpenClawChatHistoryMarker?
+    /// Top-level marker of `role: "custom"` rows, e.g. `run-failed-before-reply`.
+    public internal(set) var customType: String?
+    /// The owner stopped this reply: top-level `openclawAbort.aborted == true` (web `chat-assistant-reply.ts:35-44`).
+    public internal(set) var isOwnerAborted = false
 
     var isToolResult: Bool {
         ["toolresult", "tool_result"].contains(self.role.lowercased())
@@ -554,18 +880,29 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     var streamSegmentID: String? {
-        guard self.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant" else { return nil }
-        return ChatPayloadDecoding.trimmedNonEmptyString(self.streamFallback?.itemId)
+        guard let itemID = self.streamFallback?.itemId,
+              self.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant"
+        else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(itemID)
+    }
+
+    private struct PrivateCommandDisplay: Decodable {
+        let content: [OpenClawChatMessageContent]
     }
 
     enum CodingKeys: String, CodingKey {
         case role
         case model
+        case provider
+        case responseModel
         case senderLabel
         case senderSession
+        case openclawAutomation
+        case subagentCompletions
         case phase
         case activity
         case streamFallback = "openclawStreamFallback"
+        case privateCommand = "openclawPrivateCommand"
         case content
         case timestamp
         case idempotencyKey
@@ -579,8 +916,12 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         case stopReason
         case errorMessage
         case details
+        case runFailureNotice = "openclawRunError"
         case isError
         case is_error
+        case customType
+        case openclawAbort
+        case openclawDeliveryMirror
         case mediaPath = "MediaPath"
         case mediaPaths = "MediaPaths"
         case mediaType = "MediaType"
@@ -610,7 +951,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         turnBoundary: Bool? = nil,
         steerTargetRunID: String? = nil,
         streamFallback: OpenClawChatStreamFallback? = nil,
-        activity: [OpenClawAgentActivityItem]? = nil)
+        activity: [OpenClawAgentActivityItem]? = nil,
+        customType: String? = nil)
     {
         self.id = id
         self.transcriptMessageID = transcriptMessageID
@@ -622,12 +964,13 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.steerTargetRunID = steerTargetRunID
         self.streamFallback = streamFallback
         self.activity = activity
-        self.content = content
+        self.content = Self.preparingLocalImages(content, for: role)
         self.timestamp = timestamp
         self.idempotencyKey = idempotencyKey
         self.toolCallId = toolCallId
         self.toolName = toolName
         self.usage = usage
+        self.sourceMetadata = nil
         self.model = model
         self.stopReason = stopReason
         self.errorMessage = errorMessage
@@ -635,11 +978,18 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.isError = isError
         self.provenance = provenance
         self.historyMarker = historyMarker
+        self.customType = customType
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.role = try container.decode(String.self, forKey: .role)
+        self.privateCommandRedactedContent = try container.decodeIfPresent(
+            PrivateCommandDisplay.self, forKey: .privateCommand)?.content
+        let wireCustomType = try? container.decodeIfPresent(String.self, forKey: .customType)
+        #if os(iOS)
+        self.decodedNestedToolActivity = self.role == "custom" && wireCustomType == "openclaw.nested-tool.v1"
+        #endif
         self.timestamp = try container.decodeIfPresent(Double.self, forKey: .timestamp)
         let decodedOpenClaw = try container.decodeIfPresent(OpenClawMetadata.self, forKey: .openClaw)
         self.idempotencyKey = try decodedOpenClaw?.idempotencyKey ??
@@ -654,23 +1004,39 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.stopReason = try container.decodeIfPresent(String.self, forKey: .stopReason)
         self.errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
         self.details = try container.decodeIfPresent(AnyCodable.self, forKey: .details)
+        self.runFailureNotice = try? container.decode(AnyCodable.self, forKey: .runFailureNotice)
         self.isError = try container.decodeIfPresent(Bool.self, forKey: .isError) ??
             container.decodeIfPresent(Bool.self, forKey: .is_error)
-        self.provenance = try? container.decode(
+        self.provenance = try? container.decodeIfPresent(
             OpenClawChatInputProvenance.self,
             forKey: .provenance)
 
-        self.model = try? container.decode(String.self, forKey: .model)
-        self.senderLabel = try? container.decode(String.self, forKey: .senderLabel)
+        self.model = try? container.decodeIfPresent(String.self, forKey: .model)
+        self.provider = try? container.decodeIfPresent(String.self, forKey: .provider)
+        self.responseModel = try? container.decodeIfPresent(String.self, forKey: .responseModel)
+        self.senderLabel = try? container.decodeIfPresent(String.self, forKey: .senderLabel)
         self.senderSession = try? container.decode(AnyCodable.self, forKey: .senderSession)
-        self.sourceMetadata = decodedOpenClaw
+        self.openclawAutomation = try? container.decode(Automation.self, forKey: .openclawAutomation)
+        self.sourceMetadata = decodedOpenClaw.map(SourceMetadata.fields)
         self.phase = try container.decodeIfPresent(String.self, forKey: .phase)
+        self.customType = ChatPayloadDecoding.trimmedNonEmptyString(wireCustomType)
+        let abort = try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
+        self.isOwnerAborted = (try? abort?.decode(Bool.self, forKey: .aborted)) == true
         self.activity = try? container.decodeIfPresent([OpenClawAgentActivityItem].self, forKey: .activity)
+        let completions = (try? container.decodeIfPresent(
+            [ChatLossySubagentCompletion].self,
+            forKey: .subagentCompletions))?.compactMap(\.value)
+        self.subagentCompletions = completions?.isEmpty == false ? completions : nil
         self.turnBoundary = decodedOpenClaw?.turnBoundary
         self.steerTargetRunID = decodedOpenClaw?.steerTargetRunId
-        self.streamFallback = try? container.decode(OpenClawChatStreamFallback.self, forKey: .streamFallback)
+        self.streamFallback = try? container.decodeIfPresent(OpenClawChatStreamFallback.self, forKey: .streamFallback)
         self.transcriptMessageID = decodedOpenClaw?.id
         self.transcriptRunID = decodedOpenClaw?.runId
+        #if os(iOS)
+        if self.transcriptRunID == nil, self.isOwnerAborted {
+            self.transcriptRunID = try? abort?.decode(String.self, forKey: .runId)
+        }
+        #endif
         self.historyMarker = decodedOpenClaw?.kind.map {
             OpenClawChatHistoryMarker(
                 kind: $0,
@@ -694,12 +1060,12 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         }
 
         let mediaPaths =
-            (try? container.decode([String].self, forKey: .mediaPaths))
-            ?? (try? container.decode(String.self, forKey: .mediaPath)).map { [$0] }
+            (try? container.decodeIfPresent([String].self, forKey: .mediaPaths))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .mediaPath)).map { [$0] }
             ?? []
         let mediaTypes =
-            (try? container.decode([String].self, forKey: .mediaTypes))
-            ?? (try? container.decode(String.self, forKey: .mediaType)).map { [$0] }
+            (try? container.decodeIfPresent([String].self, forKey: .mediaTypes))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .mediaType)).map { [$0] }
             ?? []
         let representedSources = Set(decodedContent.compactMap(\.url))
         let inlineImageCount = decodedContent.filter { $0.mediaKind == .image && $0.url == nil }.count
@@ -729,10 +1095,42 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     mimeType: mimeType,
                     fileName: (mediaPath as NSString).lastPathComponent)
             }
-        self.content = decodedContent + mediaAttachments + audioAttachments
+        #if os(iOS)
+        if self.role == "assistant", self.provider == "openclaw", self.model == "gateway-injected",
+           decodedContent.count == 1, let type = decodedContent.first?.type,
+           ["automation_creation_plan", "automation_creation_result"].contains(type)
+        {
+            self.installerAutomationReceipt = (try? container.decode([ChatAutomationReceipt].self, forKey: .content))?
+                .first
+        }
+        #endif
+        self.content = Self.preparingLocalImages(decodedContent + mediaAttachments + audioAttachments, for: self.role)
+        #if os(iOS)
+        if self.role == "assistant", self.content.count == 1, self.content.first?.type == "text",
+           let notice = try? container.decodeIfPresent(ChatModelFallback.self, forKey: .openclawDeliveryMirror),
+           notice.isValid, self.transcriptRunID == nil || self.transcriptRunID == notice.runId
+        {
+            self.modelFallback = notice
+        }
+        #endif
         self.isTruncated = decodedOpenClaw?.truncated == true || decodedContent.contains { content in
             content.text?.contains(Self.transcriptTruncationMarker) == true
         }
+    }
+
+    private static func preparingLocalImages(
+        _ content: [OpenClawChatMessageContent], for role: String) -> [OpenClawChatMessageContent]
+    {
+        #if os(iOS)
+        if role.lowercased() == "user" {
+            return content.map { item in
+                var item = item
+                item.prepareLocalImage()
+                return item
+            }
+        }
+        #endif
+        return content
     }
 
     static func displayText(
@@ -765,12 +1163,61 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     private static let streamErrorFallbackText = "[assistant turn failed before producing content]"
     private static let transcriptTruncationMarker = "\n...(truncated)..."
 
+    var inlinePreviewID: String? {
+        guard self.isTruncated, self.role.lowercased() == "assistant" else { return nil }
+        if self.presentationBlockIndex != nil,
+           !self.content.contains(where: { $0.text?.hasSuffix(Self.transcriptTruncationMarker) == true })
+        { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.transcriptMessageID)
+    }
+
+    func inlinePreview() -> Self {
+        var preview = self
+        for index in preview.content.indices {
+            if let text = preview.content[index].text, text.hasSuffix(Self.transcriptTruncationMarker) {
+                preview.content[index].text = String(text.dropLast(Self.transcriptTruncationMarker.count))
+            }
+        }
+        return preview
+    }
+
+    func expandingPreview(with full: Self) -> Self? {
+        guard let id = self.inlinePreviewID, full.role.lowercased() == "assistant", !full.isTruncated,
+              full.transcriptMessageID == nil || full.transcriptMessageID == id else { return nil }
+        var expanded = self.inlinePreview()
+        let truncated = self.content.indices.filter {
+            self.content[$0].text?.hasSuffix(Self.transcriptTruncationMarker) == true
+        }
+        if truncated.isEmpty {
+            guard self.streamSegmentID == nil, self.presentationBlockIndex == nil else { return nil }
+            expanded.content = full.content
+        }
+        for index in truncated {
+            guard let prefix = expanded.content[index].text else { return nil }
+            let matches = full.content.filter {
+                ChatMessageVisibleText.isVisibleContentType($0.type, role: full.role) &&
+                    $0.text?.hasPrefix(prefix) == true
+            }
+            guard matches.count == 1, let text = matches.first?.text, text != prefix else { return nil }
+            expanded.content[index].text = text
+        }
+        guard !ChatMessageVisibleText.visibleText(in: expanded).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        expanded.isTruncated = false
+        return expanded
+    }
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.role, forKey: .role)
         try container.encodeIfPresent(self.model, forKey: .model)
+        try container.encodeIfPresent(self.provider, forKey: .provider)
+        try container.encodeIfPresent(self.responseModel, forKey: .responseModel)
+        try container.encodeIfPresent(self.modelFallback, forKey: .openclawDeliveryMirror)
         try container.encodeIfPresent(self.senderLabel, forKey: .senderLabel)
         try container.encodeIfPresent(self.senderSession, forKey: .senderSession)
+        try container.encodeIfPresent(self.openclawAutomation, forKey: .openclawAutomation)
+        try container.encodeIfPresent(self.subagentCompletions, forKey: .subagentCompletions)
         try container.encodeIfPresent(self.phase, forKey: .phase)
         try container.encodeIfPresent(self.activity, forKey: .activity)
         try container.encodeIfPresent(self.streamFallback, forKey: .streamFallback)
@@ -790,12 +1237,23 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     truncated: self.isTruncated ? true : nil,
                     tokensBefore: self.historyMarker?.tokensBefore,
                     tokensAfter: self.historyMarker?.tokensAfter,
+                    transcriptPosition: self.sourceMetadata?.transcriptPosition,
+                    catalogSource: self.sourceMetadata?.catalogSource,
+                    catalogTruncated: self.sourceMetadata?.catalogTruncated,
+                    importedFrom: self.sourceMetadata?.importedFrom,
                     senderIdentity: self.sourceMetadata?.senderIdentity,
                     senderId: self.sourceMetadata?.senderId,
                     senderName: self.sourceMetadata?.senderName,
                     senderUsername: self.sourceMetadata?.senderUsername,
                     senderProfileAvatarUrl: self.sourceMetadata?.senderProfileAvatarUrl,
-                    transport: self.sourceMetadata?.transport),
+                    transport: self.sourceMetadata?.transport,
+                    seq: self.sourceMetadata?.seq,
+                    recordTimestampMs: self.sourceMetadata?.recordTimestampMs,
+                    continuation: self.sourceMetadata?.continuation,
+                    humanMentions: self.sourceMetadata?.humanMentions,
+                    appContext: self.sourceMetadata?.appContext,
+                    replyToId: self.sourceMetadata?.replyToId,
+                    replyToPreview: self.sourceMetadata?.replyToPreview),
                 forKey: .openClaw)
         }
         try container.encodeIfPresent(self.provenance, forKey: .provenance)
@@ -806,8 +1264,31 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         try container.encodeIfPresent(self.stopReason, forKey: .stopReason)
         try container.encodeIfPresent(self.errorMessage, forKey: .errorMessage)
         try container.encodeIfPresent(self.details, forKey: .details)
+        try container.encodeIfPresent(self.runFailureNotice, forKey: .runFailureNotice)
         try container.encodeIfPresent(self.isError, forKey: .isError)
-        try container.encode(self.content, forKey: .content)
+        if self.isNestedToolActivity {
+            try container.encode("openclaw.nested-tool.v1", forKey: .customType)
+        } else if self.role == "custom",
+                  ["run-failed-before-reply", "openclaw.project-move", ChatWorkspaceConflict.customType]
+                      .contains(self.customType)
+        {
+            try container.encodeIfPresent(self.customType, forKey: .customType)
+        }
+        if self.isOwnerAborted {
+            var abort = container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
+            try abort.encode(true, forKey: .aborted)
+        }
+        #if os(iOS)
+        if let receipt = self.installerAutomationReceipt {
+            try container.encode([receipt], forKey: .content)
+            return
+        }
+        #endif
+        try container.encode(self.privateCommandRedactedContent ?? self.content, forKey: .content)
+    }
+
+    private enum AbortKeys: String, CodingKey {
+        case aborted, runId
     }
 }
 
@@ -823,21 +1304,42 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
         self.tokensBefore = try container.decodeIfPresent(Double.self, forKey: .tokensBefore)
         self.tokensAfter = try container.decodeIfPresent(Double.self, forKey: .tokensAfter)
+        self.transcriptPosition = try? container.decodeIfPresent(TranscriptPosition.self, forKey: .transcriptPosition)
+        self.catalogSource = try? container.decodeIfPresent(Bool.self, forKey: .catalogSource)
+        self.catalogTruncated = try? container.decodeIfPresent(Bool.self, forKey: .catalogTruncated)
+        self.importedFrom = try? container.decodeIfPresent(String.self, forKey: .importedFrom)
         self.senderIdentity = try container.decodeIfPresent(AnyCodable.self, forKey: .senderIdentity)
         // Optional attribution must not make an otherwise readable history or cache row fail decoding.
-        self.senderId = try? container.decode(String.self, forKey: .senderId)
-        self.senderName = try? container.decode(String.self, forKey: .senderName)
-        self.senderUsername = try? container.decode(String.self, forKey: .senderUsername)
-        self.senderProfileAvatarUrl = try? container.decode(String.self, forKey: .senderProfileAvatarUrl)
+        self.senderId = try? container.decodeIfPresent(String.self, forKey: .senderId)
+        self.senderName = try? container.decodeIfPresent(String.self, forKey: .senderName)
+        self.senderUsername = try? container.decodeIfPresent(String.self, forKey: .senderUsername)
+        self.senderProfileAvatarUrl = try? container.decodeIfPresent(String.self, forKey: .senderProfileAvatarUrl)
         self.transport = try container.decodeIfPresent(AnyCodable.self, forKey: .transport)
         // Optional media must not invalidate a history/cache row. Keep nil holes
         // so inline-image layout indices still identify the original media facts.
-        self.media = (try? container.decode([AnyCodable].self, forKey: .media))?.map {
+        self.media = (try? container.decodeIfPresent([AnyCodable].self, forKey: .media))?.map {
             try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.MediaFact.self)
         }
-        self.mediaImageLayout = try? container.decode(
+        self.mediaImageLayout = try? container.decodeIfPresent(
             OpenClawChatMessage.MediaImageLayout.self,
             forKey: .mediaImageLayout)
+        self.seq = (try? container.decodeIfPresent(AnyCodable.self, forKey: .seq))?.intValue
+        self.recordTimestampMs = (try? container.decodeIfPresent(AnyCodable.self, forKey: .recordTimestampMs))?
+            .doubleValue
+        self.continuation = try? container.decodeIfPresent(Continuation.self, forKey: .continuation)
+        self.humanMentions = try? container.decodeIfPresent([OpenClawChatHumanMention].self, forKey: .humanMentions)
+        if let items = try? container.decodeIfPresent([AppContextItem].self, forKey: .appContext),
+           (1...16).contains(items.count),
+           items.allSatisfy({
+               !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                   $0.title.utf16.count <= 200 && ($0.icon?.utf16.count ?? 0) <= 8192
+           })
+        {
+            self.appContext = items
+        }
+        self.replyToId = ChatPayloadDecoding.trimmedNonEmptyString(
+            try? container.decodeIfPresent(String.self, forKey: .replyToId))
+        self.replyToPreview = try? container.decodeIfPresent(ReplyPreview.self, forKey: .replyToPreview)
     }
 }
 
@@ -869,6 +1371,14 @@ public struct OpenClawChatSessionInfo: Codable, Sendable {
         self.activeRunIds = activeRunIds
         self.reasoningLevel = nil
     }
+
+    fileprivate init(sessionRow: OpenClawChatSessionEntry) {
+        self.key = sessionRow.key
+        self.agentId = sessionRow.agentId
+        self.hasActiveRun = sessionRow.hasActiveRun
+        self.activeRunIds = sessionRow.activeRunIds
+        self.reasoningLevel = sessionRow.reasoningLevel
+    }
 }
 
 public struct OpenClawAgentActivityItem: Codable, Hashable, Sendable {
@@ -899,6 +1409,32 @@ public struct OpenClawChatHistoryActivity: Codable, Sendable {
 }
 
 public struct OpenClawChatHistoryPayload: Codable, Sendable {
+    private struct PendingInput: Codable, Sendable {
+        let runId: String?
+        let state: String
+        let cancelled: Bool?
+    }
+
+    private struct PendingInputs: Codable, Sendable {
+        let items: [PendingInput]
+    }
+
+    private var pendingInputs: PendingInputs?
+    private var inputReceipts: [PendingInput]?
+
+    /// Display pages can omit older pending inputs. Exact receipts cover the requested outbox IDs.
+    var cancelledInputRunIDs: Set<String> {
+        var ids = Set((self.pendingInputs?.items ?? []).compactMap { $0.state == "cancelled" ? $0.runId : nil })
+        ids.formUnion((self.inputReceipts ?? []).compactMap {
+            $0.state == "pending" && $0.cancelled == true ? $0.runId : nil
+        })
+        return ids
+    }
+
+    func hasInputReceipt(for runID: String) -> Bool {
+        self.inputReceipts?.contains { $0.runId == runID && ($0.state == "pending" || $0.state == "consumed") } == true
+    }
+
     public struct InputConsumption: Codable, Sendable {
         public let runId: String
         public let consumedByEventId: String
@@ -909,9 +1445,17 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     public let messages: [AnyCodable]?
     public let thinkingLevel: String?
     public let sessionInfo: OpenClawChatSessionInfo?
+    /// The same `sessionInfo` object read as a full row, so a chat outside the capped roster keeps its title.
+    public let sessionRow: OpenClawChatSessionEntry?
     public let inFlightRun: OpenClawChatInFlightRun?
     public let inputConsumptions: [InputConsumption]?
     public let activity: [OpenClawChatHistoryActivity]?
+    public let kind: String?
+    public let deltaCursor: String?
+    /// Page cursor for the rows before this page; absent once the session start is loaded.
+    public let olderCursor: String?
+    public let hasMore: Bool?
+    public let windowReset: Bool?
 
     public init(
         sessionKey: String,
@@ -921,16 +1465,61 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         sessionInfo: OpenClawChatSessionInfo? = nil,
         inFlightRun: OpenClawChatInFlightRun? = nil,
         inputConsumptions: [InputConsumption]? = nil,
-        activity: [OpenClawChatHistoryActivity]? = nil)
+        activity: [OpenClawChatHistoryActivity]? = nil,
+        kind: String? = nil,
+        deltaCursor: String? = nil,
+        olderCursor: String? = nil,
+        hasMore: Bool? = nil,
+        windowReset: Bool? = nil)
     {
         self.sessionKey = sessionKey
         self.sessionId = sessionId
         self.messages = messages
         self.thinkingLevel = thinkingLevel
         self.sessionInfo = sessionInfo
+        self.sessionRow = nil
         self.inFlightRun = inFlightRun
         self.inputConsumptions = inputConsumptions
         self.activity = activity
+        self.kind = kind
+        self.deltaCursor = deltaCursor
+        self.olderCursor = olderCursor
+        self.hasMore = hasMore
+        self.windowReset = windowReset
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try values.decodeIfPresent(String.self, forKey: .kind)
+        self.sessionKey = if self.kind == "delta" || self.kind == "reset" {
+            try values.decodeIfPresent(String.self, forKey: .sessionKey) ?? ""
+        } else {
+            try values.decode(String.self, forKey: .sessionKey)
+        }
+        self.sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
+        self.messages = try values.decodeIfPresent([AnyCodable].self, forKey: .messages)
+        self.thinkingLevel = try values.decodeIfPresent(String.self, forKey: .thinkingLevel)
+        self.sessionRow = try? values.decodeIfPresent(OpenClawChatSessionEntry.self, forKey: .sessionInfo)
+        self.sessionInfo = if let sessionRow = self.sessionRow {
+            OpenClawChatSessionInfo(sessionRow: sessionRow)
+        } else {
+            try values.decodeIfPresent(OpenClawChatSessionInfo.self, forKey: .sessionInfo)
+        }
+        self.inFlightRun = try values.decodeIfPresent(OpenClawChatInFlightRun.self, forKey: .inFlightRun)
+        self.inputConsumptions = try values.decodeIfPresent([InputConsumption].self, forKey: .inputConsumptions)
+        self.pendingInputs = try? values.decode(PendingInputs.self, forKey: .pendingInputs)
+        self.inputReceipts = try? values.decode([PendingInput].self, forKey: .inputReceipts)
+        self.activity = try values.decodeIfPresent([OpenClawChatHistoryActivity].self, forKey: .activity)
+        self.deltaCursor = try values.decodeIfPresent(String.self, forKey: .deltaCursor)
+        self.olderCursor = ChatPayloadDecoding.trimmedNonEmptyString(
+            try? values.decode(String.self, forKey: .olderCursor))
+        self.hasMore = try? values.decode(Bool.self, forKey: .hasMore)
+        self.windowReset = try values.decodeIfPresent(Bool.self, forKey: .windowReset)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionKey, sessionId, messages, thinkingLevel, sessionInfo, inFlightRun, inputConsumptions
+        case pendingInputs, inputReceipts, activity, kind, deltaCursor, olderCursor, hasMore, windowReset
     }
 }
 
@@ -980,17 +1569,20 @@ public struct OpenClawChatCreateSessionResponse: Codable, Sendable {
 public struct OpenClawChatEditorAttachment: Codable, Sendable {
     public let mimeType: String
     public let data: String
+    public var fileName: String?
 }
 
 public struct OpenClawChatRewindResponse: Codable, Sendable {
     public let editorText: String?
     public let editorAttachments: [OpenClawChatEditorAttachment]?
+    public var editorAttachmentsIncomplete: Bool?
 }
 
 public struct OpenClawChatForkAtMessageResponse: Codable, Sendable {
     public let sessionKey: String
     public let editorText: String?
     public let editorAttachments: [OpenClawChatEditorAttachment]?
+    public var editorAttachmentsIncomplete: Bool?
 }
 
 public struct OpenClawChatSessionBranch: Codable, Sendable, Equatable, Identifiable {
@@ -1038,12 +1630,24 @@ public struct OpenClawChatEventPayload: Codable, Sendable {
     public let errorMessage: String?
     /// With `state == "status"`: what the run is doing before it produces anything.
     public var phase: String?
+    public var stopReason: String?
     public var retry: Retry?
     public var seq: Int?
+    /// With `state == "error"`: the Gateway's kind for the failure, such as `state_contention`.
+    public var errorKind: String?
+    /// With `state == "error"`: what the provider reported about the failure.
+    public var errorDetail: ErrorDetail?
 
     public struct Retry: Codable, Sendable {
         public let attempt: Int
         public let maxAttempts: Int
+    }
+
+    /// The provider facts of a failed run that the chat acts on; the Gateway sends more.
+    public struct ErrorDetail: Codable, Sendable {
+        public let provider: String?
+        public let httpStatus: Int?
+        public let providerErrorCode: String?
     }
 
     // periphery:ignore - package tests construct transport events; app consumers decode them.
@@ -1166,15 +1770,22 @@ public struct OpenClawChatPendingToolCall: Identifiable, Hashable, Sendable {
         self.toolCallId
     }
 
+    #if os(iOS)
+    /// A projection, never stored in history. Copies updated by tool/item events retain this identity.
+    let presentationID = UUID()
+    #endif
     public let toolCallId: String
     public let name: String
     public let args: AnyCodable?
     public let startedAt: Double?
-    public let isError: Bool?
+    public internal(set) var isError: Bool?
     var diffStat: ChatToolDiffStat?
+    var result: AnyCodable?
+    var approvalReviews: [ChatToolReview] = []
     var activity: OpenClawAgentActivityItem?
     var isComplete: Bool = false
     var runID: String?
+    var parentToolCallID: String?
 }
 
 public struct OpenClawGatewayHealthOK: Codable, Sendable {
@@ -1182,7 +1793,7 @@ public struct OpenClawGatewayHealthOK: Codable, Sendable {
 }
 
 public struct OpenClawPendingAttachment: Identifiable {
-    public let id = UUID()
+    public let id: UUID
     public let url: URL?
     public let data: Data
     public let fileName: String
@@ -1190,6 +1801,7 @@ public struct OpenClawPendingAttachment: Identifiable {
     public let type: String
     public let preview: OpenClawPlatformImage?
     public let durationSeconds: Double?
+    var videoPixelSize: CGSize?
 
     public init(
         url: URL?,
@@ -1198,8 +1810,10 @@ public struct OpenClawPendingAttachment: Identifiable {
         mimeType: String,
         type: String = "file",
         preview: OpenClawPlatformImage?,
-        durationSeconds: Double? = nil)
+        durationSeconds: Double? = nil,
+        id: UUID = UUID())
     {
+        self.id = id
         self.url = url
         self.data = data
         self.fileName = fileName
@@ -1210,13 +1824,35 @@ public struct OpenClawPendingAttachment: Identifiable {
     }
 }
 
+/// A picked item the composer is still reading or processing. Its tile shows a spinner until the staged
+/// attachment, which takes the same id, replaces it in place; a failure stays on the tile until it is
+/// retried or removed.
+public struct OpenClawPreparingAttachment: Identifiable {
+    public let id: UUID
+    public let fileName: String
+    public let mimeType: String
+    public let preview: OpenClawPlatformImage?
+    public let durationSeconds: Double?
+    public internal(set) var failure: String?
+    var failureIsTransient = false
+    var reload: (@MainActor () -> Void)?
+
+    /// Reads the source again after a failure a second read can fix, such as an iCloud download or a file
+    /// that could not be opened. Nil when the source cannot be read again or the failure would repeat.
+    public var retry: (@MainActor () -> Void)? {
+        self.failure != nil && self.failureIsTransient ? self.reload : nil
+    }
+}
+
 public struct OpenClawChatAttachmentPayload: Codable, Sendable, Hashable {
     public let type: String
     public let mimeType: String
     public let fileName: String
     public let content: String
+    public let videoUploadID: String?
 
-    public init(type: String, mimeType: String, fileName: String, content: String) {
+    public init(type: String, mimeType: String, fileName: String, content: String, videoUploadID: String? = nil) {
+        self.videoUploadID = videoUploadID
         self.type = type
         self.mimeType = mimeType
         self.fileName = fileName

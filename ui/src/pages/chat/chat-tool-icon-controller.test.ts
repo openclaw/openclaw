@@ -1,11 +1,13 @@
 import { createRoot, createSignal, flush, untrack } from "solid-js";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import * as iconLoader from "../plugins/icon-loader.ts";
 import { createChatToolIcons } from "./chat-tool-icon-controller.ts";
 
@@ -48,6 +50,10 @@ const catalog: ToolsEffectiveResult = {
   ],
 };
 
+const group = catalog.groups[0]!;
+const branded = plugins.plugins.map((plugin) => ({ ...plugin, hasToolBrandIcon: true }));
+const namedTool = (id: string) => ({ ...group.tools[0]!, id });
+
 function setup() {
   const client = new GatewayBrowserClient({ url: window.location.origin.replace(/^http/u, "ws") });
   const request = vi.spyOn(client, "request").mockImplementation(async (method) => {
@@ -64,6 +70,7 @@ function setup() {
     phase: "connected",
     assistantAgentId: "main",
     sessionKey: "agent:main:main",
+    hello: gatewayHelloForMethods(["plugins.list", "tools.effective"]),
   });
   const context = {
     resourceBasePath: "",
@@ -104,6 +111,13 @@ function setup() {
   flush();
   onTestFinished(dispose);
   return {
+    setInventory: (tools = group.tools, entries = plugins.plugins) => {
+      request.mockImplementation(async (method) =>
+        method === "plugins.list"
+          ? { ...plugins, plugins: entries }
+          : { ...catalog, groups: [{ ...group, tools }] },
+      );
+    },
     icon: (name: string) => untrack(() => icons.get(name)),
     update,
     dispose,
@@ -117,37 +131,48 @@ function setup() {
   };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 describe("chat tool icon ownership", () => {
+  it("keeps fallback icons without broad read access and retires artwork when access changes", async () => {
+    const { icon, context, update, request, fetch } = setup();
+    const setScopes = (scopes: string[]) => {
+      context.gateway.snapshot.hello = gatewayHelloForMethods(
+        ["plugins.list", "tools.effective"],
+        scopes,
+      );
+      update();
+    };
+    setScopes(["operator.sessions.read"]);
+    for (const name of ["meeting_status", "meeting_list", "other"]) {
+      expect(icon(name)).toBeUndefined();
+      await Promise.resolve();
+    }
+    expect(request).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    setScopes(["operator.read"]);
+    await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
+    setScopes(["operator.sessions.read"]);
+    expect(icon("meeting_status")).toBeUndefined();
+    const calls = request.mock.calls.length;
+    icon("new_tool");
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledTimes(calls);
+    setScopes(["operator.read"]);
+    await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
+  });
+
   it("uses third-party logos only for plugin-owned tools and falls back through activity artwork", async () => {
-    const { icon, request, fetch } = setup();
+    const { icon, setInventory, fetch } = setup();
     const logo = vi.spyOn(iconLoader, "fetchPluginIconBlobUrl").mockResolvedValue("blob:brand");
-    request.mockImplementation(async (method) =>
-      method === "plugins.list"
-        ? {
-            ...plugins,
-            plugins: plugins.plugins.map((plugin) =>
-              Object.assign({}, plugin, { hasToolBrandIcon: true }),
-            ),
-          }
-        : {
-            ...catalog,
-            groups: [
-              {
-                ...catalog.groups[0]!,
-                tools: [
-                  ...catalog.groups[0]!.tools.map((tool) =>
-                    tool.id === "meeting_list" ? Object.assign({}, tool, { source: "mcp" }) : tool,
-                  ),
-                  { ...catalog.groups[0]!.tools[0]!, id: "web_search", source: "core" },
-                ],
-              },
-            ],
-          },
+    setInventory(
+      [
+        ...group.tools.map((tool) =>
+          tool.id === "meeting_list" ? { ...tool, source: "mcp" as const } : tool,
+        ),
+        { ...namedTool("web_search"), source: "core" },
+      ],
+      branded,
     );
     icon("meeting_status");
     icon("meeting_list");
@@ -169,50 +194,56 @@ describe("chat tool icon ownership", () => {
   });
 
   it("keeps activity SVGs for canonical tools even when plugin-owned, without treating namespaced tools as core", async () => {
-    const { icon, request, fetch } = setup();
+    const { icon, setInventory, fetch } = setup();
     const logo = vi.spyOn(iconLoader, "fetchPluginIconBlobUrl").mockResolvedValue("blob:brand");
-    request.mockImplementation(async (method) =>
-      method === "plugins.list"
-        ? {
-            ...plugins,
-            plugins: plugins.plugins.map((plugin) =>
-              Object.assign({}, plugin, { hasToolBrandIcon: true }),
-            ),
-          }
-        : {
-            ...catalog,
-            groups: [
-              {
-                ...catalog.groups[0]!,
-                tools: ["browser", "canvas", "web_search", "mcp__notes__browser"].map((id) =>
-                  Object.assign({}, catalog.groups[0]!.tools[0]!, { id }),
-                ),
-              },
-            ],
-          },
+    setInventory(
+      ["browser", "canvas", "web_search", "mcp__notes__browser", "search", "structured_output"].map(
+        namedTool,
+      ),
+      branded,
     );
     for (const name of ["browser", "canvas", "web_search"]) {
       await vi.waitFor(() => expect(icon(name)?.url).toBe("blob:plugin-icon"));
       expect(icon(name)?.branding).toBe(false);
     }
-    await vi.waitFor(() => expect(icon("mcp__notes__browser")?.url).toBe("blob:brand"));
+    for (const name of ["mcp__notes__browser", "search", "structured_output"]) {
+      await vi.waitFor(() => expect(icon(name)?.url).toBe("blob:brand"));
+    }
     expect(logo).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it("uses activity artwork when a third-party logo cannot be fetched", async () => {
-    const { icon, request, fetch } = setup();
-    vi.spyOn(iconLoader, "fetchPluginIconBlobUrl").mockResolvedValue(null);
-    request.mockImplementation(async (method) =>
-      method === "plugins.list"
-        ? {
-            ...plugins,
-            plugins: plugins.plugins.map((plugin) =>
-              Object.assign({}, plugin, { hasToolBrandIcon: true }),
-            ),
-          }
-        : catalog,
+  it("uses an installed MCP wrapper’s icon when it has no activity artwork", async () => {
+    const { icon, setInventory } = setup();
+    const logo = vi.spyOn(iconLoader, "fetchPluginIconBlobUrl").mockResolvedValue("blob:linear");
+    const tool = { ...group.tools[0]!, source: "mcp" as const };
+    setInventory(
+      [
+        { ...tool, id: "linear__list_issues", pluginId: "linear-wrapper" },
+        { ...tool, id: "unowned__list_issues", pluginId: "bundle-mcp" },
+        { ...tool, id: "wrapper_native", pluginId: "linear-wrapper", source: "plugin" },
+        { ...tool, id: "meetings__list", pluginId: "meetings" },
+        { ...tool, id: "web_search", pluginId: "linear-wrapper" },
+      ],
+      [
+        ...plugins.plugins,
+        { ...plugins.plugins[0]!, id: "linear-wrapper", hasActivityIcon: false },
+      ],
     );
+    await vi.waitFor(() => expect(icon("linear__list_issues")?.url).toBe("blob:linear"));
+    expect(logo).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pluginId: "linear-wrapper" }),
+    );
+    expect(icon("unowned__list_issues")).toBeUndefined();
+    expect(icon("wrapper_native")).toBeUndefined();
+    expect(icon("web_search")).toBeUndefined();
+    await vi.waitFor(() => expect(icon("meetings__list")?.branding).toBe(false));
+  });
+
+  it("uses activity artwork when a third-party logo cannot be fetched", async () => {
+    const { icon, setInventory, fetch } = setup();
+    vi.spyOn(iconLoader, "fetchPluginIconBlobUrl").mockResolvedValue(null);
+    setInventory(group.tools, branded);
     await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
     expect(fetch).toHaveBeenCalledOnce();
   });
@@ -250,31 +281,13 @@ describe("chat tool icon ownership", () => {
   });
 
   it("discovers newly visible tools in the same session without downloading their cached icon again", async () => {
-    const { icon, update, request, fetch } = setup();
+    const { icon, update, request, setInventory, fetch } = setup();
     update();
     await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
-    request.mockImplementation(async (method) =>
-      method === "plugins.list"
-        ? plugins
-        : {
-            ...catalog,
-            groups: catalog.groups.map((group) =>
-              Object.assign({}, group, {
-                tools: [
-                  ...group.tools,
-                  ...["meeting_join", "meeting_leave"].map((id) => ({
-                    id,
-                    label: id,
-                    description: "",
-                    rawDescription: "",
-                    source: "plugin",
-                    pluginId: "meetings",
-                  })),
-                ],
-              }),
-            ),
-          },
-    );
+    setInventory([
+      ...group.tools,
+      ...["meeting_join", "meeting_leave"].map((id) => Object.assign(namedTool(id), { label: id })),
+    ]);
     expect(icon("meeting_join")).toBeUndefined();
     expect(icon("meeting_leave")).toBeUndefined();
     expect(icon("unavailable")).toBeUndefined();
@@ -310,28 +323,16 @@ describe("chat tool icon ownership", () => {
   it.each([true])(
     "uses exact per-tool overrides with default availability %s",
     async (defaultAvailable) => {
-      const { icon, update, request, fetch } = setup();
+      const { icon, update, request, setInventory, fetch } = setup();
       const names = ["mcp__meetings__browser", "mcp__meetings__list", "mcp__meetings__cancel"];
-      request.mockImplementation(async (method) =>
-        method === "plugins.list"
-          ? {
-              ...plugins,
-              plugins: plugins.plugins.map((plugin) =>
-                Object.assign({}, plugin, {
-                  hasActivityIcon: defaultAvailable,
-                  activityIconTools: [names[2]!, "browser"],
-                }),
-              ),
-            }
-          : {
-              ...catalog,
-              groups: [
-                {
-                  ...catalog.groups[0]!,
-                  tools: names.map((id) => Object.assign({}, catalog.groups[0]!.tools[0]!, { id })),
-                },
-              ],
-            },
+      setInventory(
+        names.map(namedTool),
+        plugins.plugins.map((plugin) =>
+          Object.assign({}, plugin, {
+            hasActivityIcon: defaultAvailable,
+            activityIconTools: [names[2]!, "browser"],
+          }),
+        ),
       );
       fetch.mockImplementation(async ({ tool }) =>
         tool ? "blob:cancel-glyph" : "blob:default-glyph",

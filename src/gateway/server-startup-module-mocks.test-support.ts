@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import * as updateStartup from "../infra/update-startup.js";
+import * as updateStartup from "../infra/update-startup-scheduler.js";
 import * as startupLog from "./server-startup-log.js";
 import * as updateSentinel from "./server-update-sentinel.js";
 import * as systemCa from "./system-ca-warmup.js";
@@ -8,7 +8,6 @@ type SystemCaWarmup = typeof systemCa.beginMacOSSystemCaWarmupOnce;
 
 const systemCaMock = vi.hoisted(() => ({ current: undefined as SystemCaWarmup | undefined }));
 
-// Bind before startup captures the static import; unmodified fixtures use the real owner.
 vi.mock("./system-ca-warmup.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./system-ca-warmup.js")>();
   return {
@@ -31,7 +30,6 @@ export function installGatewayStartupModuleMocks(
   mocks: GatewayStartupModuleMocks,
   restorers: Array<() => void>,
 ): void {
-  // Existing hoisted mocks are stable across resetModules; never implement a mock with itself.
   if (startupLog.logGatewayStartup !== mocks.logGatewayStartup) {
     const spy = vi.spyOn(startupLog, "logGatewayStartup");
     spy.mockImplementation(async (params) => mocks.logGatewayStartup(params));
@@ -58,7 +56,6 @@ export function installGatewayStartupModuleMocks(
   }
 }
 
-// Gate the actual lazy import; the exported hook factory remains synchronous.
 export async function installGatewayHookModuleLoad(
   waitForLoad: () => Promise<void>,
   restorers: Array<() => void>,

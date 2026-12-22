@@ -24,17 +24,8 @@ const workerReads = vi.hoisted(() => ({ enabled: false, calls: 0, bytes: 0 }));
 vi.mock("openclaw/plugin-sdk/database-engine-runtime", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/database-engine-runtime")>();
-  return {
-    ...actual,
-    runEngineStoreOperation: async (...args: Parameters<typeof actual.runEngineStoreOperation>) => {
-      const result = await actual.runEngineStoreOperation(...args);
-      if (workerReads.enabled) {
-        workerReads.calls += 1;
-        workerReads.bytes += Buffer.byteLength(JSON.stringify(result) ?? "");
-      }
-      return result;
-    },
-  };
+  const { trackWorkerReads } = await import("./reports-data.test-support.js");
+  return { ...actual, runEngineStoreOperation: trackWorkerReads(actual, workerReads) };
 });
 vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
   getPluginRuntimeGatewayRequestScope: runtimeScopeMock,
@@ -60,7 +51,7 @@ function report(period: Period, key: string, partial = false): ReportDocument {
   return reportDocument(
     [
       {
-        ...member("alice", "Alice"),
+        ...member("alice", "Alice &copy; a > b <b>x</b>"),
         github: {
           ...counts,
           items: [
@@ -387,7 +378,7 @@ describe("Team Reports HTTP responses", () => {
     const markdown = await fetchPath(`/reports/${period}/${key}/report.md`);
     expect(markdown.status).toBe(200);
     expect(markdown.headers["content-type"]).toBe("text/markdown; charset=utf-8");
-    expect(markdown.body).toContain(key);
+    expect(markdown.body).toContain("### Alice \\&copy; a \\> b \\<b\\>x\\</b\\> (@alice)\n");
     expect(markdown.body).not.toContain(maliciousTitle);
     expect(markdown.body).toContain("> Model summary unavailable: completion failed\n");
     expect(markdown.body).toBe(renderMarkdown(report(period, key), summary) + markdownSuffix);
@@ -531,6 +522,7 @@ describe("per-member session links through HTTP", () => {
     expect(response.body).toContain('data-work-session-key="agent:writer:dashboard:alice-work"');
     expect(response.body).toContain("not activity from this report period");
     expect(response.body).toContain("?person=alice");
+    expect(response.body).not.toContain('id="report-owned-sessions"');
     expect(workSessions).toHaveBeenCalledExactlyOnceWith(0, 3, "alice-profile");
     expect(dispatchGatewayMethod).toHaveBeenCalledExactlyOnceWith("users.list", {});
   });
@@ -539,6 +531,7 @@ describe("per-member session links through HTTP", () => {
     workSessions.mockResolvedValue({ available: true, sessions: [], nextOffset: 80 });
     const response = await fetchPath("/reports/sessions/?person=ALICE-ALIAS&offset=40");
     expect(response.body).toContain("owned sessions for @alice");
+    expect(response.body).toContain('href="/reports/people/alice/">Back to @alice');
     expect(response.body).toContain("person=alice&offset=80");
     expect(response.body).toContain("person=alice&offset=0");
     expect(workSessions).toHaveBeenCalledExactlyOnceWith(40, 40, "alice-profile");

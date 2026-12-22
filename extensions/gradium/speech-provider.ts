@@ -6,7 +6,10 @@ import type {
   SpeechTelephonySynthesisRequest,
 } from "openclaw/plugin-sdk/speech";
 import {
+  buildGradiumSpeechRequestBody,
   createSpeechDirectiveParser,
+  DEFAULT_GRADIUM_VOICE_ID,
+  resolveGradiumSpeechPlaybackFormat,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
 import {
@@ -16,7 +19,6 @@ import {
 
 const DEFAULT_GRADIUM_BASE_URL = "https://api.gradium.ai";
 const GRADIUM_API_HOSTNAME = "api.gradium.ai";
-const DEFAULT_GRADIUM_VOICE_ID = "YTpq7expH9539ERJ";
 
 const GRADIUM_VOICES = [
   { id: "YTpq7expH9539ERJ", name: "Emma" },
@@ -101,18 +103,17 @@ async function synthesizeGradium(
         "x-api-key": apiKey,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        text,
-        voice_id: voiceId,
-        only_audio: true,
-        output_format: outputFormat,
-        json_config: JSON.stringify({ padding_bonus: 0 }),
-      }),
+      body: JSON.stringify(
+        buildGradiumSpeechRequestBody({
+          text,
+          voiceId,
+          outputFormat,
+        }),
+      ),
     },
     timeoutMs,
+    signal: req.signal,
     requireHttps: true,
-    // Keep the transport boundary independent from config normalization so a
-    // future validator relaxation cannot silently widen credential egress.
     policy: { hostnameAllowlist: [GRADIUM_API_HOSTNAME] },
     auditContext: "gradium.tts",
   });
@@ -141,7 +142,6 @@ function isGradiumProviderConfigured(config: SpeechProviderConfig): boolean {
     normalizeGradiumBaseUrl(trimToUndefined(config.baseUrl));
     return true;
   } catch {
-    // Provider selection is a predicate; synthesis reports the precise URL error.
     return false;
   }
 }
@@ -161,18 +161,16 @@ export function buildGradiumSpeechProvider(): SpeechProviderPlugin {
     resolveConfig: ({ rawConfig }) => normalizeGradiumProviderConfig(rawConfig),
     parseDirectiveToken,
     listVoices: async () => GRADIUM_VOICES.map((v) => ({ id: v.id, name: v.name })),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
-      const wantsVoiceNote = req.target === "voice-note";
-      const outputFormat = wantsVoiceNote ? "opus" : "wav";
+      const outputFormat = resolveGradiumSpeechPlaybackFormat(req.target);
       const audioBuffer = await synthesizeGradium(req, outputFormat);
       return {
         audioBuffer,
         outputFormat,
-        fileExtension: wantsVoiceNote ? ".opus" : ".wav",
-        voiceCompatible: wantsVoiceNote,
+        fileExtension: `.${outputFormat}`,
+        voiceCompatible: outputFormat === "opus",
       };
     },
     synthesizeTelephony: async (req) => ({

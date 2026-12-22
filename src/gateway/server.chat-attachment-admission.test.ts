@@ -1,12 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig, resetConfigRuntimeState } from "../config/config.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { getMediaDir } from "../media/store.js";
@@ -32,23 +29,6 @@ import {
   dispatchInboundMessageMock,
   installGatewayTestHooks,
 } from "./test-helpers.js";
-
-vi.mock(
-  "../agents/main-session-recovery/main-session-restart-recovery.js",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("../agents/main-session-recovery/main-session-restart-recovery.js")
-    >()),
-    // Attachment admission owns these cases; background recovery has no work to perform.
-    scheduleRestartAbortedMainSessionRecoveryAfterOwnerRelease: vi.fn(),
-    retryRestartAbortedMainSessionRecovery: vi.fn(async () => ({
-      started: 0,
-      settled: 0,
-      failed: 1,
-      skipped: 0,
-    })),
-  }),
-);
 
 installGatewayTestHooks({ scope: "suite" });
 const directories = createTempDirTracker();
@@ -95,7 +75,7 @@ test("chat.send keeps duplicate attachment sends retryable until input is admitt
   signal,
 }) => {
   const [dispatchEntered, dispatchRelease] = [createDeferred(), createDeferred()];
-  const catalogEntered = createDeferred();
+  const catalogEntered = createTestCheckpoint();
   let first: Promise<void> | undefined;
   const firstCatalogSnapshot =
     createDeferred<ReturnType<typeof createChatVisionModelCatalogSnapshot>>();
@@ -151,12 +131,9 @@ test("chat.send keeps duplicate attachment sends retryable until input is admitt
     };
     first = Promise.resolve(callSend("first"));
     void first.catch(() => {});
-    await withinTest(
-      awaitGateBeforeSettlement(
-        catalogEntered.promise,
-        first,
-        "chat.send settled before preparing its attachment",
-      ),
+    await catalogEntered.waitBefore(
+      first,
+      "chat.send settled before preparing its attachment",
       signal,
     );
 
@@ -171,7 +148,7 @@ test("chat.send keeps duplicate attachment sends retryable until input is admitt
       {
         id: "first",
         ok: true,
-        payload: { runId: "idem-attachment-race", status: "started" },
+        payload: { runId: "idem-attachment-race", status: "started", messageSeq: 1 },
         error: undefined,
       },
     ]);
@@ -206,8 +183,6 @@ test("chat.send discards prepared inbound media when a hook blocks the turn", as
     const context = createDirectChatContext();
     const inboundDir = path.join(getMediaDir(), "inbound");
     const inboundBaseline = new Set(await fs.readdir(inboundDir).catch(() => []));
-    // A before_agent_run block persists only the redacted reason — no media
-    // markers — so dispatch must discard the prepared refs on settle.
     dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
       replyOptions?.userTurnTranscriptRecorder?.markBlocked();
     });

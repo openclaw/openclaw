@@ -2,9 +2,16 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import type { TranscriptDisplayPosition } from "../chat/transcript-display-position.js";
 import type { SessionTranscriptMessageEvent } from "../config/sessions/session-accessor.sqlite-projection-read.js";
-import { isVisibleTranscriptRecord } from "../sessions/transcript-visible-record.js";
+import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
+import {
+  createTranscriptDisplayPositionFromActivity,
+  createTranscriptDisplaySource,
+} from "../sessions/transcript-display-position.js";
+import { isVisibleTranscriptRecord } from "../sessions/transcript-record-visibility.js";
+import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
 
-/** Attach OpenClaw metadata to a transcript message without dropping existing metadata. */
 export function attachOpenClawTranscriptMeta(
   message: unknown,
   meta: Record<string, unknown>,
@@ -33,10 +40,9 @@ export function sqliteMessageEventWithSeq(
   return projectTranscriptEntryMessage(entry.event, entry.seq, entry.displayPosition);
 }
 
-/** Project one stored transcript entry onto the client-visible chat history shape. */
 export function projectTranscriptEntryMessage(
   entry: unknown,
-  seq: number,
+  seq: number | undefined,
   transcriptPosition?: TranscriptDisplayPosition,
 ): unknown {
   if (!isVisibleTranscriptRecord(entry)) {
@@ -56,7 +62,7 @@ export function projectTranscriptEntryMessage(
       ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
       transcriptPosition,
-      seq,
+      ...(seq !== undefined ? { seq } : {}),
     });
   }
   const parsedTimestamp =
@@ -109,5 +115,45 @@ export function projectTranscriptEntryMessage(
       transcriptPosition,
       seq,
     },
+  };
+}
+
+export function projectCommittedTranscriptMessage(
+  message: unknown,
+  anchor: TranscriptEntryAnchor,
+): { message: unknown; seq: number | undefined; transcriptPosition: TranscriptDisplayPosition } {
+  const backend =
+    isIncognitoSessionKey(anchor.sessionKey) ||
+    resolveExplicitIncognitoAgentSqliteTarget(anchor.storePath, { agentId: anchor.agentId })
+      ? "memory"
+      : "sqlite";
+  const activity = readNestedToolActivity(message)?.details;
+  const afterRawSeq = anchor.activityAfterRawSeq;
+  const transcriptPosition = createTranscriptDisplayPositionFromActivity(
+    createTranscriptDisplaySource([
+      backend,
+      anchor.storePath,
+      anchor.agentId,
+      anchor.sessionId,
+      anchor.generation,
+    ]),
+    anchor.rawSeq,
+    activity,
+    (id) => (id === activity?.afterEntryId && afterRawSeq != null ? afterRawSeq : undefined),
+  );
+  const seq = anchor.displaySeq;
+  return {
+    message: projectTranscriptEntryMessage(
+      {
+        type: "message",
+        id: anchor.entryId,
+        ...(anchor.recordTimestampMs !== undefined ? { timestamp: anchor.recordTimestampMs } : {}),
+        message,
+      },
+      seq,
+      transcriptPosition,
+    ),
+    seq,
+    transcriptPosition,
   };
 }

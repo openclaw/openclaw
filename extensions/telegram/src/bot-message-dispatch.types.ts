@@ -12,7 +12,7 @@ import type {
   TelegramAccountConfig,
 } from "openclaw/plugin-sdk/config-contracts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import type { GetReplyOptions, PreparedAgentRunStart } from "openclaw/plugin-sdk/reply-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type { readLatestAssistantTextByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -45,10 +45,6 @@ export type DispatchTelegramMessageParams = {
   >;
   retryDispatchErrors?: boolean;
   suppressFailureFallback?: boolean;
-  /**
-   * Canonical turn ownership lifecycle from the durable ingress drain
-   * (or a test double). Pre-adoption abort + adopt/defer/abandon.
-   */
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"];
 };
 
@@ -93,7 +89,6 @@ export type TelegramDispatchTurnConfig = DispatchTelegramMessageParams & {
   replyQuotePosition?: number;
   replyQuoteText?: string;
   resolvedReasoningLevel: TelegramReasoningLevel;
-  /** Resolved once per turn by the rich-messages owner; never re-read from telegramCfg. */
   richMessages: boolean;
   statusReactionController: TelegramMessageContext["statusReactionController"];
   tableMode: Parameters<typeof deliverReplies>[0]["tableMode"];
@@ -156,6 +151,7 @@ export type TelegramDeliveryStateSlice = {
   transcriptMirrorSequence: number;
   transcriptMirrorTurnId: string;
   transcriptMirrorRunId?: string;
+  restartResumeTarget?: PreparedAgentRunStart["transcriptStart"];
   implicitQuoteReplyTargetId: string | undefined;
   currentMessageIdForQuoteReply: string | undefined;
 };
@@ -164,6 +160,7 @@ export type TelegramReplyStateSlice = {
   reasoningStepState: TelegramReasoningStepState;
   bufferedFinalSettlement: TelegramBufferedFinalSettlement | undefined;
   sentBlockMediaUrls: Set<string>;
+  sentBlockMediaCopies: Map<string, string[]>;
   splitReasoningOnNextStream: boolean;
 };
 
@@ -172,6 +169,7 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
   TelegramProgressStateSlice &
   TelegramDeliveryStateSlice &
   TelegramReplyStateSlice & {
+    onRestartResumeSaved: (signal?: AbortSignal) => Promise<void>;
     finalDispatchClaimed: boolean;
     finalDeliveryError?: unknown;
     agentRunFailed?: boolean;
@@ -179,6 +177,6 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     noVisibleReplyFallbackEligible: boolean;
     suppressSilentReplyFallback: boolean;
     hadErrorReplyFailureOrSkip: boolean;
-    progressContinuationAdopted?: boolean;
+    finalHandoff?: "progress-continuation" | "delivery-queue";
     dispatchError?: unknown;
   };

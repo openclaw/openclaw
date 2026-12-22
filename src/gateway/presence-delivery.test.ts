@@ -23,6 +23,7 @@ describe("presence wire size", () => {
       return String(delivery.fragment);
     };
     const stringify = vi.spyOn(JSON, "stringify");
+    const bufferFrom = vi.spyOn(Buffer, "from");
     try {
       const firstReset = encode(first, visible, 1);
       const hiddenReset = encode(restricted, hidden, 1);
@@ -31,6 +32,7 @@ describe("presence wire size", () => {
       expect(stringify).toHaveBeenCalledTimes(2);
 
       stringify.mockClear();
+      bufferFrom.mockClear();
       const hiddenDelta = encode(first, hidden, 2);
       const visibleDelta = encode(restricted, visible, 2);
       expect(encode(second, hidden, 2)).toBe(hiddenDelta);
@@ -43,17 +45,20 @@ describe("presence wire size", () => {
         order: source.map(getSystemPresenceKey),
       });
       expect(visibleDelta).toContain('"set":{"watchedSessions":["visible"]}');
-      // Two resets and two distinct baseline/audience deltas, including field comparisons.
       const encoded = stringify.mock.calls.filter(
         ([value]) => value && typeof value === "object" && ("reset" in value || "upsert" in value),
       );
       expect(encoded).toHaveLength(4);
+      expect(bufferFrom.mock.calls.map(([value]) => value)).toEqual([hiddenDelta, visibleDelta]);
 
-      // A dropped recipient must reset even when its audience already has a delta.
       second.presenceSnapshot = undefined;
       const reset = encode(second, hidden, 2);
       expect(JSON.parse(`{${reset.slice(1)}}`).payload).toMatchObject({ reset: true, version: 2 });
-      // Reusing the view with a new source must not retain the old wire keys.
+      expect(bufferFrom.mock.calls.map(([value]) => value)).toEqual([
+        hiddenDelta,
+        visibleDelta,
+        reset,
+      ]);
       upsertPresence("replacement-delivery", { text: "replacement" });
       const replacement = listSystemPresence().filter((row) => row.text === "replacement");
       const changedSource = preparePresenceDelivery({} as GatewayWsClient, replacement, hidden, 2);
@@ -61,6 +66,7 @@ describe("presence wire size", () => {
         replacement.map(getSystemPresenceKey),
       );
     } finally {
+      bufferFrom.mockRestore();
       stringify.mockRestore();
     }
   });
@@ -102,7 +108,6 @@ describe("presence wire size", () => {
     const client = {} as GatewayWsClient;
     const initial = preparePresenceDelivery(client, source, source, 1);
     client.presenceSnapshot = initial.snapshot;
-    // The raw roster has not changed: only this recipient's session visibility changed.
     const projected = source.map((row, index) =>
       index === 0 ? { ...row, watchedSessions: undefined } : row,
     );
@@ -110,7 +115,7 @@ describe("presence wire size", () => {
     let updated: ReturnType<typeof preparePresenceDelivery>;
     try {
       updated = preparePresenceDelivery(client, source, projected, 2);
-      // Immutable fields shared with the prior row need no wire comparison.
+      expect(stringify).not.toHaveBeenCalledWith(expect.objectContaining({ reset: true }));
       expect(stringify).not.toHaveBeenCalledWith(source[0]!.user);
       expect(stringify).not.toHaveBeenCalledWith(source[0]!.scopes);
       expect(stringify).not.toHaveBeenCalledWith(source[0]!.host);
@@ -135,7 +140,6 @@ describe("presence wire size", () => {
     const afterBytes = Buffer.byteLength(JSON.stringify(event(delta)));
     expect(afterBytes).toBeLessThan(500);
     expect(afterBytes).toBeLessThan(beforeBytes / 10);
-    console.info(`24-row presence event: full=${beforeBytes} B delta=${afterBytes} B`);
 
     const small = preparePresenceDelivery(client, source.slice(0, 1), [{ ts: 0, text: "" }], 3);
     expect(JSON.parse(`{${String(small.fragment).slice(1)}}`).payload).toMatchObject({

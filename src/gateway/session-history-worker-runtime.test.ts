@@ -7,6 +7,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import * as sqliteScope from "../config/sessions/session-accessor.sqlite-scope.js";
+import { readSharedClockMs } from "../config/sessions/session-history-read-spans.js";
 import type {
   SessionHistoryWorkerRequest,
   SessionHistoryWorkerResult,
@@ -21,6 +22,16 @@ import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/
 import * as reconcile from "../config/sessions/session-transcript-reconcile.js";
 import type { SessionTranscriptHistoryWorkerInput } from "../config/sessions/session-transcript-worker.types.js";
 import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";
+import {
+  onTrustedInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
+} from "../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import * as stateContext from "../state/openclaw-state-worker-context.js";
 import * as storeSources from "./session-utils-store-sources.js";
@@ -692,7 +703,6 @@ it.each([
     queued[0]!.prepare();
     const cancelled = new Error("caller closed");
     controller.abort(cancelled);
-    // The cancelled callback remains retained by the shared promise until its job settles.
     await expect(readSessionHistoryPageInWorker(request())).rejects.toMatchObject({
       code: "overloaded",
     });
@@ -711,9 +721,10 @@ it.each([
           activity,
           messagesBytes: bytes.byteLength,
           responseHistoryBytes: 1024,
-          omission: { omittedCount: 1, normalizedBytes: 2048 },
+          omission: { omittedCount: 1 },
         };
         reply.page.encodedMessagesDeflate = deflated;
+        reply.page.messageModelIndex = { byteLength: bytes.byteLength, rowCount: 1, ranges: [] };
       }
       queued[0]!.result.resolve(reply);
       const results = await settled;
@@ -728,11 +739,13 @@ it.each([
           result.status === "fulfilled" ? [result.value] : [],
         );
         for (const result of pages) {
-          // A coalesced page transfers its immutable wire buffer only once.
           expect(result.encodedResponse?.messages).toBe(bytes);
           expect(result.encodedResponse?.activity).toBe(activity);
           expect(result.encodedMessagesDeflate).toBe(deflated);
+          expect(result.messageModelIndex).toEqual(reply.page.messageModelIndex);
         }
+        pages[0]!.messageModelIndex!.ranges.push(1, 2);
+        expect(pages[1]!.messageModelIndex!.ranges).toEqual([]);
         pages[0]!.encodedResponse!.omission!.omittedCount = 9;
         expect(pages[1]!.encodedResponse!.omission!.omittedCount).toBe(1);
       }
@@ -759,3 +772,78 @@ it.each([
     }
   },
 );
+
+it("gives joined readers their own waits and marks a read the worker never answered", async () => {
+  const phases: Array<[string, unknown, number]> = [];
+  const stop = onTrustedInternalDiagnosticEvent(
+    markTrustedOtelDiagnosticListener((event: DiagnosticEventPayload) => {
+      if (event.type === "diagnostic.phase.completed") {
+        phases.push([event.name, event.details?.outcome, event.durationMs ?? -1]);
+      }
+    }),
+    { include: ["diagnostic.phase.completed"] },
+  );
+  const read = () =>
+    runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+      readSessionHistoryPageInWorker(request()),
+    );
+  try {
+    const joined = [read(), read()];
+    await waitForReaderAdmission(2);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.prepare()).toMatchObject({ timed: true });
+    const startedAt = readSharedClockMs();
+    runWorker.mock.calls[0]![2]({ startedAt, endedAt: readSharedClockMs() });
+    queued[0]!.result.resolve(page("joined"));
+    await Promise.all(joined);
+    await waitForDiagnosticEventsDrained();
+    expect(phases.map(([name]) => name).toSorted()).toEqual([
+      "session.history.read",
+      "session.history.read",
+      "session.history.wait_after",
+      "session.history.wait_after",
+      "session.history.wait_before",
+      "session.history.wait_before",
+    ]);
+    expect(phases.every(([, outcome, durationMs]) => outcome === "ok" && durationMs >= 0)).toBe(
+      true,
+    );
+
+    phases.length = 0;
+    const untraced = readSessionHistoryPageInWorker(request());
+    const late = read();
+    await waitForReaderAdmission(4);
+    expect(queued).toHaveLength(2);
+    // The first reader isn't traced, so the joining one has to turn the timestamps on.
+    expect(queued[1]!.prepare()).toMatchObject({ timed: true });
+    const lateStartedAt = readSharedClockMs();
+    runWorker.mock.calls[1]![2]({ startedAt: lateStartedAt, endedAt: readSharedClockMs() });
+    queued[1]!.result.resolve(page("late"));
+    expect(await untraced).toEqual(await late);
+    await waitForDiagnosticEventsDrained();
+    expect(phases).toHaveLength(3);
+    expect(phases.every(([, outcome, durationMs]) => outcome === "ok" && durationMs >= 0)).toBe(
+      true,
+    );
+
+    phases.length = 0;
+    const refused = expect(read()).rejects.toThrow("worker task timed out");
+    await waitForReaderAdmission(5);
+    queued[2]!.result.reject(new Error("worker task timed out"));
+    await refused;
+    await waitForDiagnosticEventsDrained();
+    expect(phases).toEqual([["session.history.wait_before", "unanswered", expect.any(Number)]]);
+  } finally {
+    stop();
+  }
+});
+
+it("takes no worker timestamps when nothing listens for traces", async () => {
+  const read = runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+    readSessionHistoryPageInWorker(request()),
+  );
+  await waitForReaderAdmission(1);
+  expect(queued[0]!.prepare()).not.toHaveProperty("timed");
+  queued[0]!.result.resolve(page("unobserved"));
+  await read;
+});

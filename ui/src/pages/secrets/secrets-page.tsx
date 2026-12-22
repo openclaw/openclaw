@@ -10,13 +10,11 @@ import { SecretsStore } from "./view.tsx";
 
 export function SecretsPage() {
   const context = useApplication();
-  // This mount owns one secrets request state; Gateway replacement is bound below.
   const model = new SecretsPageState(context, () => state.publish());
   const state = projectMutableSource(model, (owner) => owner);
   onSettled(() => {
     const release = model.bindGateway(context.gateway);
     const pathname = context.router.getState().location.pathname;
-    // Route intent releases the action before Solid can park the page's cleanup.
     const releaseRoute = context.router.subscribe(() => {
       if (context.router.getState().location.pathname !== pathname) {
         model.retirePresentation();
@@ -53,7 +51,6 @@ export function SecretsPage() {
       if (model.store === view.store) {
         view.setSaving(true);
       }
-      // Retiring the page releases presentation without cancelling an admitted write.
       yield Promise.race([pending, retired]);
     } catch (error) {
       if (model.store === view.store) {
@@ -68,7 +65,6 @@ export function SecretsPage() {
     const pending = operation();
     model.notify();
     if (pending) {
-      // Publish the owner's synchronous admission before joining the action.
       await Promise.resolve();
       await presentMutation(view, pending, retired);
     }

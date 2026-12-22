@@ -156,7 +156,6 @@ describe("assertSandboxPath", () => {
           await expectPathRejection(root, target);
         }
       }
-      // Root admission still checks live metadata; it must not rescan ancestors.
       expect(lstat.mock.calls.filter(([entry]) => entry === parent)).toHaveLength(0);
     });
   });
@@ -331,6 +330,26 @@ describe("resolveSandboxedMediaSource", () => {
       await expectMediaPath(media, () => media);
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "allows managed media spelled through an alias of the config dir",
+    async () => {
+      await withManagedMediaRoot(async ({ stateDir }) => {
+        const media = path.join(stateDir, "media", "tool-file-transfer", "fetched.png");
+        await fs.writeFile(media, "image", "utf8");
+        const alias = `${stateDir}-alias`;
+        await fs.symlink(stateDir, alias);
+        try {
+          await expectMediaPath(
+            path.join(alias, "media", "tool-file-transfer", "fetched.png"),
+            () => media,
+          );
+        } finally {
+          await fs.rm(alias);
+        }
+      });
+    },
+  );
 
   it("does not allow unrelated state media directories as managed media", async () => {
     await withManagedMediaRoot(async ({ stateDir }) => {

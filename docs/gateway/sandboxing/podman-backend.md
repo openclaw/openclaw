@@ -4,113 +4,108 @@ title: "Podman backend"
 read_when: "You are using Podman instead of Docker for sandboxed tool execution."
 ---
 
-Selecting the native Podman CLI as a built-in backend, the Docker settings it reuses, and its rootless user-mapping rules.
-
-This page covers Podman as the sandbox backend for agent tool execution. Running the Gateway itself in a rootless Podman container is a separate setup: see [Podman](/install/podman).
+Run sandboxes with Podman instead of Docker. To run the Gateway itself in Podman, see
+[Podman](/install/podman).
 
 ## Podman backend
 
-Use `sandbox.backend: "podman"` to select the native `podman` CLI directly. This is a built-in backend, not a plugin. It does not check or select Docker, even when the `docker` executable is installed.
+1. On the machine that runs the containers, install Podman and `catatonit`:
 
-Podman reuses the existing `sandbox.docker.*` settings and the active native `podman` CLI context; it adds no separate connection configuration surface.
+   ```bash
+   sudo apt-get install podman catatonit
+   ```
 
-Rootless Podman defaults to `--userns=keep-id` for writable workspace mounts. A long-lived sandbox can reserve subordinate IDs and block unrelated `--userns=auto` workloads; remove it before starting those workloads. Set `sandbox.docker.user` to a nonzero numeric UID or UID:GID to control the container user. Rootless Podman rejects UID or GID 0 because Podman 4.x cannot remap namespace root while preserving workspace bind ownership; bake root-required setup into the image or use rootful Podman. Rootful Podman otherwise uses the workspace owner when available.
+2. Build the image. From a source checkout:
 
-```json5
-{
-  agents: {
-    defaults: {
-      sandbox: {
-        mode: "all",
-        backend: "podman",
-        scope: "session",
-        workspaceAccess: "rw",
-        docker: {
-          image: "openclaw-sandbox:trixie-slim",
-          network: "none",
-          readOnlyRoot: true,
-          capDrop: ["ALL"],
-        },
-      },
-    },
-  },
-}
-```
+   ```bash
+   podman build -t openclaw-sandbox:trixie-slim -f scripts/docker/sandbox/Dockerfile .
+   ```
 
-Build or pull the sandbox image into the selected Podman store before enabling the backend. From a source checkout, build the same sandbox Dockerfile with Podman:
+3. Set `backend: "podman"`:
 
-```bash
-podman build -t openclaw-sandbox:trixie-slim -f scripts/docker/sandbox/Dockerfile .
-```
+   ```json5
+   {
+     agents: {
+       defaults: {
+         sandbox: {
+           mode: "all",
+           backend: "podman",
+           scope: "session",
+           workspaceAccess: "rw",
+           docker: {
+             image: "openclaw-sandbox:trixie-slim",
+             network: "none",
+             readOnlyRoot: true,
+             capDrop: ["ALL"],
+           },
+         },
+       },
+     },
+   }
+   ```
+
+Podman uses the same `sandbox.docker.*` settings as the
+[Docker backend](/gateway/sandboxing/docker-backend) and never uses Docker itself.
+
+Limits:
+
+- The sandboxed browser needs Docker. Keep `sandbox.browser.enabled` off.
+- Local Podman and Podman Machine work. Other remote Podman connections are rejected; use the [SSH backend](/gateway/sandboxing/ssh-backend).
+- With Podman Machine, bound folders must be in your home directory.
+- Do not mount anything over `/run/podman-init`.
+
+### Rootless Podman
+
+- Set `sandbox.docker.user` to a numeric user such as `1000` or `1000:1000` to choose the container user. User or group `0` is rejected. Put setup that needs root in the image, or use rootful Podman.
+- A running sandbox can block other containers that use `--userns=auto`. Remove it before you start them.
+- On Linux, when the Gateway runs as a systemd service, keep `Delegate=yes` and `DelegateSubgroup=gateway` in its unit. The user's systemd session must be running.
 
 ## Changing connections and upgrading existing sandboxes
 
-OpenClaw follows the installed Podman **client** when both environment selectors are set:
-Podman 4.8 and newer prefer a nonempty `CONTAINER_CONNECTION`; Podman 4.7 prefers
-`CONTAINER_HOST` when it is present. The engine's server version does not decide
-this precedence. If OpenClaw cannot identify the client version with both selectors
-set, it refuses the ambiguous selection. Unset the unused selector or repair the
-client's `podman --version` command.
+Restart the Gateway after you change the Podman connection, mode, or executable. Finish active
+runs first.
 
-Each sandbox records its engine URI and, for Podman Machine, its SSH identity.
-Earlier OpenClaw versions could pin `CONTAINER_HOST` even when the client selected
-`CONTAINER_CONNECTION`. After upgrading, those existing sandboxes can report
-"The active Podman connection changed." OpenClaw preserves the old sandbox and
-registry entry rather than removing a container on the newly selected engine.
+Set only one of `CONTAINER_CONNECTION` and `CONTAINER_HOST`. If both are set, Podman 4.8 and
+later use `CONTAINER_CONNECTION`, and 4.7 uses `CONTAINER_HOST`.
 
-Retire the old sandbox through its recorded endpoint before switching:
+Existing sandboxes stay tied to their old connection. After a change, or after an upgrade from
+an older OpenClaw version, they can report "The active Podman connection changed." Remove them
+through the old connection before you switch:
 
-1. Pause runs that use the affected sandbox. Use the same OS user, OpenClaw profile,
-   config, and state directory as the Gateway for the commands below.
-2. Restore the original `CONTAINER_HOST` and, for Podman Machine, the original
-   `CONTAINER_SSHKEY`. Unset `CONTAINER_CONNECTION` in that command environment.
-   The original endpoint must be reachable, and a Podman Machine must be running.
-3. Use the affected sandbox's exact `sessionKey`. While all registered sandboxes
-   use the restored target, `openclaw sandbox list --json` shows that key and the
-   recorded URI and identity in `backendTarget.globalArgs`. Save these values before
-   changing connections. If entries already span engines, the global list can fail;
-   use the previously recorded key with the scoped recreation below. If that key is
-   unknown, preserve the registry and identify the exact scope before continuing.
-4. Preserve any needed data in the container's writable layer, then run
-   `openclaw sandbox recreate --session "<sessionKey>"`. Review the preview before
-   confirming. This removes the selected container; mounted workspace files remain.
-5. Set the intended `CONTAINER_CONNECTION` and unset the unused `CONTAINER_HOST`
-   and `CONTAINER_SSHKEY`. Apply that environment to the Gateway as well. Check that the
-   sandbox image and workspace are available on the selected engine. The next use
-   creates a new sandbox there; it does not transfer the old container's writable layer.
+1. Pause runs that use the sandbox. Run the next commands as the Gateway's user, with the same profile and state directory.
+2. Restore the old `CONTAINER_HOST`, and `CONTAINER_SSHKEY` for Podman Machine. Unset `CONTAINER_CONNECTION`. A Podman Machine must be running.
+3. Run `openclaw sandbox list --json` and note the `sessionKey`. The old connection is in `backendTarget.globalArgs`.
+4. Copy any data you need from inside the container. Then run `openclaw sandbox recreate --session "<sessionKey>"` and check the preview before you confirm. Workspace files stay.
+5. Set the new `CONTAINER_CONNECTION`, unset the old variables, and restart the Gateway. The image must exist on the new engine.
 
-If the original endpoint or identity cannot be restored, keep the registry entry
-and repair that connection first. Do not edit the recorded target or delete the
-registry entry to bypass the check. `recreate --force` only skips confirmation;
-it does not bypass endpoint validation.
+If you cannot restore the old connection, repair it first. Do not edit or delete the
+sandbox's saved entry. `--force` only skips the confirmation.
 
 ## Host init prerequisite
 
-OpenClaw creates Podman sandboxes with `--init` so orphaned tool processes are reaped. The Podman engine host needs its init executable, normally `catatonit`. Installing it only inside the sandbox image does not satisfy this requirement. For Podman Machine, the executable belongs inside the machine, not on the client host.
+`lookup init binary` or `container-init binary not found on the host` means `catatonit` is
+missing on the machine that runs the containers. For Podman Machine, that is inside the
+machine. Install it there, or correct `init_path` or `helper_binaries_dir` in
+`containers.conf`. Installing it in the sandbox image does not help, and `podman info` does not
+detect the problem.
 
-On Debian or Ubuntu, minimal installs using `--no-install-recommends` can omit the helper. Include it explicitly when provisioning the engine host:
+## Key quota errors
+
+`create keyring: Disk quota exceeded` means the host has too many running rootless containers
+for its kernel key limit, not that the disk is full. Raise the limit, and save both values in a
+file under `/etc/sysctl.d/`:
 
 ```bash
-sudo apt-get install podman catatonit
+sudo sysctl -w kernel.keys.maxkeys=2000 kernel.keys.maxbytes=200000
 ```
 
-If sandbox creation reports `lookup init binary` or `container-init binary not found on the host`, install the helper or repair Podman's configured `init_path`/`helper_binaries_dir` in `containers.conf`, then retry. Podman can resolve helpers outside `PATH`; a successful `podman info` does not prove that `--init` works. Keep sandboxing and `--init` enabled rather than bypassing this prerequisite.
+## Gateway in Podman
 
-Podman notes:
+If the Gateway itself runs in Podman, it creates sandboxes next to it:
 
-- Browser sandboxing is not supported by Podman; keep `sandbox.browser.enabled` off, or install Docker and select `backend: "docker"`.
-- Local Podman engines and Podman Machine are supported. Podman Machine bind sources must be under the host home directory, which is its default shared volume. Arbitrary remote Podman connections are rejected; use the SSH backend for remote execution.
-- Custom `tmpfs` or bind mounts must not cover `/run/podman-init`; OpenClaw rejects them so sandbox cleanup continues to work.
+- Mount the state directory and the workspace into the Gateway at the same absolute paths as on the host, and set `workspace` to that path.
+- For Podman Machine, these paths must be in your home directory. Set `HOME` to the host path, and `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_DIR` to the mounted state directory. The image needs a Podman client, its connection and SSH key, and a writable SSH directory.
 
 <Warning>
-**Podman-outside-of-Podman constraints**
-
-A containerized Gateway creates sibling sandboxes through the host's local Podman engine or Podman Machine.
-
-- **Use host paths consistently**: configure `workspace` with its host absolute path, then mount the complete state root and workspace into the Gateway at those same paths. Otherwise the sandbox may mount the workspace while the Gateway cannot write skill-workspace files.
-- **Podman Machine setup**: bind sources must be under the host home directory. Set the Gateway `HOME` to that path and point `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_DIR` at the resolved mounted state root. The image needs a compatible Podman client, its named connection and SSH identity, plus a dedicated writable SSH directory for known-host metadata.
-- **Keep Podman access Gateway-only**: never mount the engine socket, connection material, or SSH identity into agent sandboxes. Arbitrary remote connections are unsupported; use the SSH backend instead.
-
+Never mount the Podman socket, connection files, or SSH key into agent sandboxes.
 </Warning>
-
-Each running rootless Podman container holds a session keyring charged to the engine host user's kernel key quota. Busy hosts can exhaust the default quota and fail with `create keyring: Disk quota exceeded` even with free disk space. On the engine host, use `sudo sysctl -w kernel.keys.maxkeys=2000 kernel.keys.maxbytes=200000` and persist both values in a file under `/etc/sysctl.d/`. OpenClaw retries a quota failure once after stopping at most one least-recently-used inactive sandbox; active contexts, live or uncertain exec processes, and persistent Docker exec custody prevent reclamation. Stopping preserves the writable layer but ends processes and clears `tmpfs`; regular idle and age removal policies are unchanged.

@@ -5,7 +5,6 @@ import {
   waitForSynchronizedFrameRows,
 } from "./tui-pty-harness-fixture-test-support.js";
 
-// Terminal bells that are not OSC/APC terminators.
 function countBells(output: string) {
   // oxlint-disable-next-line eslint/no-control-regex -- Escape sequences are the thing being matched.
   const OSC_OR_APC = new RegExp("\\u001b[\\]_][^\\u0007\\u001b]*(?:\\u0007|\\u001b\\\\)", "gu");
@@ -36,7 +35,9 @@ it(
         20_000,
       );
       const text = rows.join("\n");
-      expect(text).toContain("You: " + message);
+      const prompt = `You: ${message}`;
+      expect(text).toContain(prompt);
+      expect(fixture.run.visibleOutput().split(prompt).length - 1).toBe(1);
       expect(text).toContain("Assistant: ");
       expect(rows.some((row) => row.startsWith("$"))).toBe(true);
       expect(countBells(fixture.run.output())).toBe(1);
@@ -64,7 +65,6 @@ it(
     });
     try {
       await fixture.run.waitForOutput("local ready", 20_000);
-      // Fill the screen so the centered picker lands on rows that hold chat text.
       for (let i = 1; i <= 4; i += 1) {
         await fixture.run.write(`kitties number ${i}.\r`, { delay: false });
         await waitForSynchronizedFrameRows(

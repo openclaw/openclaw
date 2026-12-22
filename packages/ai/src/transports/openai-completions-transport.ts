@@ -6,7 +6,8 @@ import type {
   SimpleStreamOptions,
   StreamFn,
 } from "@openclaw/llm-core";
-import OpenAI from "openai";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
@@ -15,11 +16,17 @@ import {
   reasoningTagTextPolicy,
   type OpenAICompletionsOptions,
 } from "../provider-options.js";
-import { resolveProviderContext } from "../provider-types.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  resolveProviderContext,
+  type ProviderContext,
+} from "../provider-types.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { buildCopilotDynamicHeaders } from "../providers/github-copilot-headers.js";
 import { finalizeOpenAICompletionsToolCalls } from "../providers/openai-completions-tool-calls.js";
-import { createOpenAIProviderClient } from "../providers/openai-provider-client.js";
+import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
+import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import { toOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
@@ -33,7 +40,9 @@ import { createAssistantOutput } from "./assistant-output.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
 import { prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
+import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
+  clearOpenAICompletionsToolFields,
   isNativeOpenAIEndpoint,
   resolveOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
@@ -41,7 +50,17 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
+  assertCompletionsPrewarmable,
+  withPrewarmOutputCap,
 } from "./openai-completions-params.js";
+import {
+  deleteReasoningField,
+  findEchoedReasoningFields,
+  findRejectedReasoningField,
+  observesStreamedReasoning,
+  reasoningEchoRejected,
+  requiresReasoningContentReplay,
+} from "./openai-completions-reasoning-replay.js";
 import {
   processCompletionsStream,
   observeOpenAICompletionsProgress,
@@ -60,7 +79,6 @@ import {
 } from "./openai-transport-params.js";
 import {
   createOpenAIProviderAcceptanceHook,
-  isOpenAICompletionsThinkingEnabled,
   resolveOpenAIClientBaseUrl,
   resolvePromptCacheKey,
   withOpenAIErrorResponseHook,
@@ -73,6 +91,7 @@ import {
 } from "./provider-transport-turn-state.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 import {
+  awaitProviderLifecycleCallback,
   createWritableTransportEventStream,
   failTransportStream,
   finalizeTransportStream,
@@ -96,8 +115,6 @@ function assertOpenAICompletionsPayloadHasConversationTurn(
   );
 }
 
-// Bound provider chunks, not repeated cumulative assistant snapshots. A normal
-// multi-token reasoning response otherwise exhausts the event buffer quadratically.
 const MAX_CONTEXT_BUDGET_BUFFER_CHUNKS = 8_192;
 const MAX_CONTEXT_BUDGET_BUFFER_BYTES = 4 * 1_024 * 1_024;
 type Completion = ChatCompletionChunk | ChatCompletion;
@@ -220,24 +237,29 @@ function createDirectCompletionsEventStream(
   };
 }
 
+const nativeCompletionsPolicy = {
+  reasoningToolsViaResponses: true,
+  applyServiceTierPricing: applyResponsesServiceTierPricing,
+};
+
+function resolveCompletionsPolicy(endpoint: { provider?: string; baseUrl?: string }) {
+  return isNativeOpenAIEndpoint(endpoint) ? nativeCompletionsPolicy : undefined;
+}
+
 export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   const streamResponses = createOpenAIResponsesTransportStreamFn();
   return (model, context, options) => {
     const completionsOptions = options as OpenAICompletionsOptions | undefined;
-    // Official Chat Completions rejects function tools alongside reasoning for
-    // current GPT models; Responses serves the same API-key route and keeps reasoning.
     if (
       model.reasoning &&
       context.tools?.length &&
       supportsModelTools(model) &&
-      isNativeOpenAIEndpoint(model)
+      resolveCompletionsPolicy(model)?.reasoningToolsViaResponses
     ) {
       const toolChoice = completionsOptions?.toolChoice;
       const responsesOptions: SimpleStreamOptions &
         Pick<OpenAIResponsesOptions, "reasoningEffort" | "toolChoice"> = {
         ...options,
-        // Managed Completions defaults an unset selector to high; Responses would
-        // otherwise apply its own model default, which is none for some models.
         ...(completionsOptions?.reasoning === undefined &&
         completionsOptions?.reasoningEffort === undefined
           ? { reasoningEffort: "high" }
@@ -246,10 +268,28 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
           ? { toolChoice: toOpenAIResponsesToolChoice(toolChoice) }
           : {}),
       };
-      return streamResponses(
-        getAiTransportHost().inheritManagedTransport(model, { ...model, api: "openai-responses" }),
+      const redirect = (prepared?: ProviderContext) => {
+        const routedOptions = prepared
+          ? { ...responsesOptions, [PROVIDER_CONTEXT_HANDOFF]: async () => prepared }
+          : responsesOptions;
+        return streamResponses(
+          getAiTransportHost().inheritManagedTransport(model, {
+            ...model,
+            api: "openai-responses",
+          }),
+          context,
+          routedOptions,
+        );
+      };
+      if (!completionsOptions?.[PROVIDER_MODEL_INPUT]?.includes("audio")) {
+        return redirect();
+      }
+      return streamOpenAICompletionsRequest(
+        model as Model<"openai-completions">,
         context,
-        responsesOptions,
+        completionsOptions,
+        "managed",
+        redirect,
       );
     }
     return streamOpenAICompletionsRequest(
@@ -261,12 +301,26 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   };
 }
 
+function withoutToolFields(payload: unknown) {
+  if (!isRecord(payload)) {
+    return payload;
+  }
+  const next = { ...payload };
+  clearOpenAICompletionsToolFields(next);
+  return next;
+}
+
 export function streamOpenAICompletionsRequest(
   model: Model<"openai-completions">,
   context: Context,
   options: OpenAICompletionsOptions | undefined,
-  mode: "direct" | "managed",
+  entry: "direct" | "simple" | "managed",
+  redirectText?: (prepared: ProviderContext) => ReturnType<StreamFn>,
 ) {
+  // Raw provider callers own their explicit wire protocol. Simple requests
+  // keep direct transport defaults but follow the model's tool capability.
+  const mode = entry === "simple" ? "direct" : entry;
+  const noTools = entry !== "direct" && !supportsModelTools(model);
   const { eventStream, stream } = createWritableTransportEventStream();
   void (async () => {
     const output: MutableAssistantOutput = createAssistantOutput(model);
@@ -274,17 +328,28 @@ export function streamOpenAICompletionsRequest(
     let firstEventAbort: ReturnType<typeof createFirstStreamEventAbortController> | undefined;
     try {
       const requestContext = await resolveProviderContext(context, options);
+      if (
+        redirectText &&
+        !requestContext.messages.some(
+          (message) =>
+            message.role === "user" &&
+            Array.isArray(message.content) &&
+            message.content.some((block) => block.type === "audio"),
+        )
+      ) {
+        const redirected = await redirectText(requestContext);
+        for await (const event of redirected) {
+          stream.push(event);
+        }
+        return;
+      }
+      const { default: OpenAI } = await import("openai");
+      const { createOpenAIProviderClient } = await import("../providers/openai-provider-client.js");
       const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
-      const directEmitReasoning = Boolean(
-        mode === "direct" &&
-        model.reasoning &&
-        options?.reasoningEffort &&
-        isOpenAICompletionsThinkingEnabled(options.reasoningEffort),
-      );
       const cacheRetention = resolveCacheRetention(options?.cacheRetention);
       const policy =
         mode === "direct"
-          ? { mode, compat: resolveOpenAICompletionsCompat(model), cacheRetention }
+          ? { mode, compat: resolveOpenAICompletionsCompat(model), cacheRetention, noTools }
           : { mode };
       const { client, sawStreamDONE } =
         policy.mode === "direct"
@@ -331,10 +396,7 @@ export function streamOpenAICompletionsRequest(
                 options,
                 turnState?.headers,
               );
-              // The SDK consumes DONE without yielding it; native tool calls need to distinguish it from EOF.
               const doneDetector = createSseDoneDetector();
-              // The SDK replaces the fetch signal; keep liveness keyed to the exact
-              // caller signal watched by the idle timer.
               const baseFetch = withOpenAIErrorResponseHook(
                 buildGuardedModelFetch(model, undefined, {
                   onSseComment: () => notifyLlmRequestActivity(options?.signal, false),
@@ -375,7 +437,6 @@ export function streamOpenAICompletionsRequest(
               let baseURL = model.baseUrl;
               let isAzureHost = false;
 
-              // Keep invalid configured URLs unchanged so the OpenAI SDK owns their errors.
               const parsed = URL.parse(model.baseUrl);
               if (parsed) {
                 isAzureHost = isAzureOpenAICompatibleHost(parsed.hostname.toLowerCase());
@@ -419,16 +480,23 @@ export function streamOpenAICompletionsRequest(
             })();
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
-      const encodeBody = prepareModelRequestBody(options);
-      const nextParams = await options?.onPayload?.(params, model);
+      // Hooks and request policy can replace or mutate the payload after construction.
+      const encodeBody = prepareModelRequestBody(options, noTools ? withoutToolFields : undefined);
+      const nextParams = await awaitProviderLifecycleCallback(
+        options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
+        options?.signal,
+      );
       if (nextParams !== undefined) {
         params = nextParams as typeof params;
       }
+      if (options?.cachePrewarm) {
+        // Chat Completions has no zero-output request: one output token reads the cached prefix,
+        // which the output cap is not part of. Applied after onPayload, which may replay a limit.
+        assertCompletionsPrewarmable(params, getCompat(model));
+        params = withPrewarmOutputCap(params, getCompat(model).maxTokensField);
+      }
       if (mode === "managed") {
-        if (
-          (options as { openclawCodeModeToolSurface?: unknown } | undefined)
-            ?.openclawCodeModeToolSurface === true
-        ) {
+        if (!noTools && options?.openclawCodeModeToolSurface === true) {
           const visibleToolNames = resolveCodeModeResponsesVisibleToolNames(context);
           enforceCodeModeResponsesToolSurface(
             params,
@@ -443,33 +511,58 @@ export function streamOpenAICompletionsRequest(
         }
       }
       const contextOutputBudget = resolveCompletionsContextOutputBudget(builtParams, params);
-      const emitReasoning =
-        mode === "direct"
-          ? directEmitReasoning
-          : shouldEmitOpenAICompletionsReasoning(model, options);
-      firstEventAbort = createFirstStreamEventAbortController(options?.signal);
-      const requestOptions =
-        mode === "direct"
-          ? {
-              ...(await encodeBody(params)),
-              signal: firstEventAbort.signal,
-              ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
-              maxRetries: 0,
-            }
-          : {
-              ...buildOpenAISdkRequestOptions(model, firstEventAbort.signal, {
-                timeoutMs: options?.timeoutMs,
-              }),
-              ...(await encodeBody(params)),
-            };
-      const request = client.chat.completions.create(
-        params as OpenAI.Chat.Completions.ChatCompletionCreateParams,
-        requestOptions,
-      );
-      const response = await request.asResponse();
+      const emitReasoning = shouldEmitOpenAICompletionsReasoning(model, options, mode);
+      const abort = (firstEventAbort = createFirstStreamEventAbortController(options?.signal));
+      const send = async () => {
+        const requestOptions =
+          mode === "direct"
+            ? {
+                ...(await encodeBody(params)),
+                signal: abort.signal,
+                ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+                maxRetries: 0,
+              }
+            : {
+                ...buildOpenAISdkRequestOptions(model, abort.signal, {
+                  timeoutMs: options?.timeoutMs,
+                }),
+                ...(await encodeBody(params)),
+              };
+        if (URL.parse(client.baseURL)?.origin === "https://api.cortecs.ai") {
+          Object.assign(requestOptions.headers, { "x-cortecs-cost-unit": "USD" });
+        }
+        const request = client.chat.completions.create(
+          params as OpenAI.Chat.Completions.ChatCompletionCreateParams,
+          requestOptions,
+        );
+        return { request, response: await request.asResponse() };
+      };
+      const echoedFields =
+        observesStreamedReasoning(model) &&
+        !getCompat(model).requiresReasoningContentOnAssistantMessages &&
+        !requiresReasoningContentReplay(model.id)
+          ? findEchoedReasoningFields(params.messages)
+          : [];
+      const echoKey = (field: string) =>
+        options?.sessionId
+          ? JSON.stringify([options.sessionId, model.baseUrl, model.provider, model.id, field])
+          : undefined;
+      for (const field of echoedFields) {
+        if (reasoningEchoRejected(echoKey(field))) {
+          deleteReasoningField(params.messages, field);
+        }
+      }
+      let rejectedField: string | undefined;
+      const { request, response } = await send().catch(async (error: unknown) => {
+        rejectedField = findRejectedReasoningField(error, echoedFields);
+        if (!rejectedField || reasoningEchoRejected(echoKey(rejectedField))) {
+          throw error;
+        }
+        deleteReasoningField(params.messages, rejectedField);
+        return send();
+      });
       const responseStream = {
         async *[Symbol.asyncIterator]() {
-          // Parse only after provider acceptance; JSON bodies are consumed here too.
           if (!params.stream) {
             yield (await boundResponseBody(response, {
               maxBytes: 16 * 1024 * 1024,
@@ -542,15 +635,13 @@ export function streamOpenAICompletionsRequest(
                   bufferedBytes += chunkBytes;
                   const chunkFinishReason = chunk?.choices?.[0]?.finish_reason;
                   if (chunkFinishReason) {
-                    finishReason = chunkFinishReason;
+                    finishReason = mapOpenAIStopReason(chunkFinishReason).stopReason;
                   }
                   options?.signal?.throwIfAborted();
                 }
               } catch (error) {
                 failed = true;
                 sourceError = error;
-                // Replay the received prefix into the reducer before surfacing this error,
-                // retaining real provider usage without publishing incomplete candidate tools.
                 void iterator.return?.(undefined).catch(() => undefined);
               }
               const bounded = overflow === undefined;
@@ -607,10 +698,13 @@ export function streamOpenAICompletionsRequest(
                   beforeContentBlock: directEvents.beforeContentBlock,
                 }
               : { mode: "managed" as const }),
+            applyServiceTierPricing: resolveCompletionsPolicy({ baseUrl: client.baseURL })
+              ?.applyServiceTierPricing,
             signal: discardCandidate ? undefined : options?.signal,
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
             sawStreamDONE,
+            cacheWriteTtl: readCompletionsCacheWriteTtl(params, getCompat(model)),
           },
         );
         if (discardCandidate) {
@@ -635,7 +729,13 @@ export function streamOpenAICompletionsRequest(
         directEvents?.finish(false);
         throw error;
       }
+      if (options?.cachePrewarm && output.stopReason === "length") {
+        output.stopReason = "stop";
+      }
       directEvents?.finish(output.stopReason === "toolUse");
+      if (rejectedField && output.stopReason !== "error" && output.stopReason !== "aborted") {
+        reasoningEchoRejected(echoKey(rejectedField), true);
+      }
       finalizeTransportStream({ stream, output, signal: options?.signal });
     } catch (error) {
       if (discardCandidate) {

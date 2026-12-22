@@ -69,13 +69,15 @@ it.runIf(process.platform !== "win32")("rejects an unsupported runner with setup
   expect(result.error).toBeUndefined();
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("::error::Semantic checks require systemd");
-  expect(result.stderr).toContain("https://docs.openclaw.ai/ci");
+  expect(result.stderr).toContain(
+    "https://github.com/openclaw/openclaw/blob/main/contributing/ci.md",
+  );
   expect(result.stderr).not.toContain("unexpected sudo");
 });
 
 it("qualifies tagged source with the workflow-pinned containment script", () => {
   const workflow = parse(readFileSync(".github/workflows/openclaw-npm-preflight.yml", "utf8"));
-  const steps = workflow.jobs.check_openclaw_npm.steps;
+  const steps = workflow.jobs.check_openclaw_npm_stage.steps;
   const source = steps.find((step: { name?: string }) => step.name === "Checkout");
   const harness = steps.find(
     (step: { name?: string }) => step.name === "Checkout trusted package source preflight",

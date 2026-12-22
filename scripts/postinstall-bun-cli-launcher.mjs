@@ -25,8 +25,13 @@ export function installPackageBunCliLauncher(params) {
   ) {
     return;
   }
-  // Reuse preinstall's persistent-Node check; a Bun install with Node keeps its bin.
-  if (!probePackageCliNodeRuntime({ env, cwd: params.packageRoot })?.bunVersion) {
+  if (
+    !probePackageCliNodeRuntime({
+      env,
+      cwd: params.packageRoot,
+      allowUnavailableNodeFallback: true,
+    })?.bunVersion
+  ) {
     return;
   }
   if (
@@ -37,8 +42,6 @@ export function installPackageBunCliLauncher(params) {
   const binDir = resolveBunGlobalBinDir({ bunPath, env, cwd: params.packageRoot });
   const target = { packageRoot: params.packageRoot, bunPath, binDir };
   const inspected = inspectBunCliLauncher(target);
-  // A global symlink to this package is proof of ownership. Local dependency
-  // installs and non-inherited --config paths cannot claim an absent global bin.
   if (inspected.state === "missing" || inspected.state === "conflict") {
     return;
   }

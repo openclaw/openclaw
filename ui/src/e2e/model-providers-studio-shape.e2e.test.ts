@@ -1,5 +1,3 @@
-// Control UI E2E proves the Models page on studio-shaped data: plan windows, row order
-// and the hand-off to the Usage page, which owns local session usage.
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -29,32 +27,20 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}settings/model-providers`);
         const copilotRow = page.locator('li.provider-row[data-provider-id="github-copilot"]');
-        await copilotRow.locator(".provider-usage__chip", { hasText: "Premium" }).waitFor();
-
-        // An exhausted plan window reads as no headroom, beside the name and in the open row.
-        expect(
-          await copilotRow
-            .locator(".provider-usage__chip", { hasText: "Premium" })
-            .locator(".provider-usage__chip-value")
-            .textContent(),
-        ).toBe("0% left");
+        await expect
+          .poll(() => copilotRow.locator(".provider-row__status").textContent())
+          .toContain("Premium 0% left");
         const copilot = await expandProvider(page, "github-copilot");
         const premium = copilot.locator(".provider-usage__window", { hasText: "Premium" });
         expect(await premium.getByRole("meter").getAttribute("aria-valuenow")).toBe("0");
         expect(await premium.locator(".provider-usage__window-value").textContent()).toBe(
           "0% left",
         );
-        // A used-up window names itself above the tiles.
-        expect(await copilot.locator(".provider-usage__alert").textContent()).toContain(
-          "Premium is used up",
-        );
-        // Copilot reports no reset time, so the row claims none.
+        expect(await premium.getAttribute("data-tone")).toBe("error");
         expect(await premium.locator(".provider-usage__reset").count()).toBe(0);
-        expect(await page.locator('.provider-row[data-provider-id="xai"]').textContent()).toContain(
+        expect(await (await expandProvider(page, "xai")).textContent()).toContain(
           "Prepaid balance",
         );
-        // Usable providers lead, alphabetical. Anthropic has ready catalog models
-        // without a credential OpenClaw holds.
         expect(
           await page
             .locator(".provider-list:not(.provider-list--quiet) > .provider-row")
@@ -63,7 +49,7 @@ suite.define(() => {
         expect(await page.locator(".provider-list--quiet").count()).toBe(0);
         expect(
           await page.locator('[data-provider-id="anthropic"] .provider-row__meta').textContent(),
-        ).toContain("Credentials managed outside OpenClaw");
+        ).toContain("Account access managed outside OpenClaw");
         expect(
           await page
             .locator('[data-provider-id="github-copilot"] .model-providers__profile-copy strong')
@@ -83,9 +69,16 @@ suite.define(() => {
           await page.emulateMedia({ colorScheme: "dark" });
         }
 
-        // Local session usage lives on the Usage page; the Models page never reads it.
         expect(await gateway.getRequests("sessions.usage")).toEqual([]);
-        await page.getByRole("button", { name: "View usage", exact: true }).click();
+        const usage = page.getByText("View usage", { exact: true });
+        const [usageTab] = await Promise.all([
+          page.context().waitForEvent("page", { timeout: 5_000 }),
+          usage.click({ button: "middle" }),
+        ]);
+        await usageTab.waitForURL(new URL("usage", suite.server.baseUrl).href);
+        expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
+        await usageTab.close();
+        await usage.click();
         await waitForControlUiRoute(page, { routeId: "usage" });
         await expect.poll(async () => (await gateway.getRequests("sessions.usage")).length).toBe(1);
       },

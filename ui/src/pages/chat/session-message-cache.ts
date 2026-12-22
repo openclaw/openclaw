@@ -5,36 +5,65 @@ import {
 } from "@openclaw/gateway-client/browser";
 import type { MessageReactionSummary, ProgressCard } from "@openclaw/gateway-protocol";
 import { createSignal } from "solid-js";
+import { removePrivateCommandDisplay } from "../../../../src/shared/private-command-display.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
-import { i18n } from "../../i18n/index.ts";
 import type { ChatFastModePresentation } from "../../lib/chat/model-select-state.ts";
-import { readPairingQrContent } from "../../lib/chat/pairing-qr.ts";
-import type { ChatDetailsSnapshot, DetailsSnapshotPatch } from "./chat-details-snapshot.ts";
+import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
+import {
+  chatDisplaySourceKey,
+  chatRowDisplaySchema,
+  boundChatThumbnails,
+  CHAT_ROW_DISPLAY_WINDOW,
+  projectChatRowDisplay,
+  MAX_CHAT_THUMBNAILS,
+  MAX_CHAT_THUMBNAIL_BYTES,
+  type ChatDisplayFacts,
+  type ChatRowDisplayFacts,
+} from "../../lib/chat/row-display-facts.ts";
+import { parseSnapshot } from "../../lib/snapshot-json.ts";
 import type {
   ChatHeaderSharingSnapshot,
   ChatHeaderViewersSnapshot,
 } from "./chat-header-viewers-snapshot.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
+import {
+  chatHistoryTrimOrder,
+  sameChatHistoryPagination,
+  trimmedChatHistoryPagination,
+} from "./chat-history-pagination.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import type { ChatHistoryState, ChatTranscriptMetadata } from "./chat-transcript-metadata.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
-import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
+import {
+  getSessionCacheValue,
+  MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
+  MAX_CACHED_CHAT_WEIGHT,
+  setSessionCacheValue,
+} from "./session-cache.ts";
+import type { ChatDetailsSnapshot } from "./session-details-snapshot-schema.ts";
 import type { SessionSnapshotInvalidationReason } from "./session-snapshot-invalidation-events.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 
 export { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 
-// JSON code-unit weight bounds retained payloads without allocating another
-// UTF-8 buffer on the route-switch path.
-export const MAX_CACHED_CHAT_SNAPSHOT_WEIGHT = 12 * 1024 * 1024;
-export const MAX_CACHED_CHAT_WEIGHT = 24 * 1024 * 1024;
-// History reconciliation replaces changed messages and retains unchanged
-// objects, so serialization weight can follow the same immutable identity.
 const cachedMessageWeights = new WeakMap<object, number>();
 const appendedEventClaims = new WeakMap<ChatMessageCache, WeakSet<object>>();
 
 const transcriptMetadata = new WeakMap<GatewaySessionRow, ChatTranscriptMetadata>();
+const avatarMaps = new WeakMap<Record<string, string | null>, ReadonlyMap<string, string | null>>();
+
+export function projectChatAvatarSources(sources: Record<string, string | null> | undefined) {
+  if (!sources) {
+    return undefined;
+  }
+  let avatars = avatarMaps.get(sources);
+  if (!avatars) {
+    avatars = new Map(Object.entries(sources));
+    avatarMaps.set(sources, avatars);
+  }
+  return avatars;
+}
 
 export function projectChatTranscriptMetadata(row: GatewaySessionRow): ChatTranscriptMetadata {
   const existing = transcriptMetadata.get(row);
@@ -54,13 +83,18 @@ export function projectChatTranscriptMetadata(row: GatewaySessionRow): ChatTrans
     lastRunId: row.lastRunId,
     status: row.status,
     runtimeMs: row.runtimeMs,
+    abortedLastRun: row.abortedLastRun,
     contextTokens: row.contextTokens,
+    sessionId: row.sessionId,
+    archived: row.archived,
+    archivedAt: row.archivedAt,
+    archivedBy: row.archivedBy,
+    archiveReason: row.archiveReason,
   };
   transcriptMetadata.set(row, metadata);
   return metadata;
 }
 
-// Display only: the live catalog and session owners still admit every action.
 export type ChatComposerSnapshot = Pick<
   ModelCatalogEntry,
   "id" | "provider" | "name" | "reasoning"
@@ -69,6 +103,10 @@ export type ChatComposerSnapshot = Pick<
     GatewaySessionRow,
     "thinkingLevel" | "thinkingLevels" | "thinkingDefault" | "permissionMode"
   > & {
+    contextWindowDisplay?: Pick<
+      GatewaySessionRow,
+      "contextWindow" | "contextWindowDefault" | "contextWindows"
+    >;
     defaultPermissionMode?: GatewaySessionRow["permissionMode"];
     speed?: ChatFastModePresentation;
   };
@@ -78,8 +116,9 @@ export type ChatSessionSnapshot = {
   headerViewers?: ChatHeaderViewersSnapshot;
   headerSharing?: ChatHeaderSharingSnapshot | null;
   details?: ChatDetailsSnapshot;
+  rowDisplay?: Record<string, ChatRowDisplayFacts>;
+  avatarSources?: Record<string, string | null>;
   composer?: ChatComposerSnapshot | null;
-  // The board provider validates cached payloads before they can reach a view.
   board?: { snapshot: unknown; receivedAtMs: number } | null;
   widgetHeights?: Record<string, number>;
   transcriptMetadata?: ChatTranscriptMetadata;
@@ -92,6 +131,93 @@ export type ChatSessionSnapshot = {
   pagination: ChatHistoryPagination;
   sessionId: string | null;
 };
+
+export function cacheChatAvatarSource(
+  cache: ChatMessageCache,
+  host: ChatMessageCacheHost,
+  target: ChatMessageCacheTarget,
+  agentId: string,
+  source: string | null,
+): void {
+  const snapshot = readChatSessionSnapshot(cache, host, target);
+  if (!snapshot || agentId.length > 256 || (source && !chatDisplaySourceKey(source))) {
+    return;
+  }
+  if (snapshot.avatarSources?.[agentId] === source) {
+    return;
+  }
+  const sources = new Map(Object.entries(snapshot.avatarSources ?? {}));
+  sources.delete(agentId);
+  sources.set(agentId, source);
+  if (sources.size > 24) {
+    sources.delete(sources.keys().next().value!);
+  }
+  cacheChatSessionSnapshot(cache, host, target, {
+    ...snapshot,
+    avatarSources: Object.fromEntries(sources),
+  });
+}
+
+export function createChatDisplayFacts(
+  cache: ChatMessageCache,
+  host: ChatMessageCacheHost,
+  target: ChatMessageCacheTarget,
+): ChatDisplayFacts {
+  const key = resolveChatSnapshotKey(host, target);
+  let sessionId = cache.get(key)?.snapshot.sessionId;
+  const current = () => {
+    const snapshot = cache.get(key)?.snapshot;
+    if (sessionId === undefined && snapshot) {
+      sessionId = snapshot.sessionId;
+    }
+    return resolveChatSnapshotKey(host, target) === key && snapshot?.sessionId === sessionId
+      ? snapshot
+      : undefined;
+  };
+  return {
+    forRow(messageId) {
+      if (!messageId) {
+        return undefined;
+      }
+      return {
+        read: () => {
+          const snapshot = current();
+          return (
+            snapshot && {
+              scope: JSON.stringify([key, snapshot.sessionId, messageId]),
+              facts: snapshot.rowDisplay?.[messageId],
+            }
+          );
+        },
+        write(update) {
+          const snapshot = current();
+          if (!snapshot) {
+            return;
+          }
+          const previous = snapshot.rowDisplay?.[messageId];
+          const row = parseSnapshot(chatRowDisplaySchema, { ...previous, ...update });
+          if (!row) {
+            return;
+          }
+          if (
+            row.recoveredMessage &&
+            new TextEncoder().encode(JSON.stringify(row.recoveredMessage)).byteLength > 64 * 1024
+          ) {
+            delete row.recoveredMessage;
+          }
+          const { recoveredMessage: _recoveredMessage, ...display } = row;
+          if (JSON.stringify(display).length > 8192) {
+            return;
+          }
+          cacheChatSessionSnapshot(cache, host, target, {
+            ...snapshot,
+            rowDisplay: { ...snapshot.rowDisplay, [messageId]: row },
+          });
+        },
+      };
+    },
+  };
+}
 
 export type ChatWidgetLayout = {
   read: (key: string) => number | undefined;
@@ -115,7 +241,6 @@ export function createChatWidgetLayout() {
     layouts(cache, [resolveChatSnapshotKey(host, target), host.currentSessionId], () => {
       const [rowRevision, setRowRevision] = createSignal(0);
       const cacheKey = resolveChatSnapshotKey(host, target);
-      // Reserve admitted geometry until reload without retaining replaceable message bodies.
       let admitted = captureWidgetLayoutReservation(cache.get(cacheKey)?.snapshot);
       const current = () => {
         const snapshot =
@@ -199,15 +324,15 @@ export function createChatWidgetLayout() {
 
 type CachedChatSessionSnapshot = {
   snapshot: ChatSessionSnapshot;
+  messageItemsWeight: number;
   weight: number;
 };
 
 export type ChatMessageCache = Map<string, CachedChatSessionSnapshot>;
 
-/** Disk snapshots omit pairing secrets; discard only their connection-owned memory copies. */
-export function retireCachedPairingQr(cache: ChatMessageCache | undefined): void {
+export function retireCachedPrivateDisplay(cache: ChatMessageCache | undefined): void {
   for (const [key, cached] of cache ?? []) {
-    if (cached.snapshot.messages.some((message) => readPairingQrContent(message).length > 0)) {
+    if (cached.snapshot.messages.some((message) => hasPrivateChatDisplay(message))) {
       cache?.delete(key);
     }
   }
@@ -223,59 +348,11 @@ const chatCacheObservers = new WeakMap<ChatMessageCache, ChatCacheObserver>();
 type ChatMessageCacheHost = Parameters<typeof resolveChatSnapshotKey>[0];
 type ChatMessageCacheTarget = Parameters<typeof resolveChatSnapshotKey>[1];
 
-type ChatHistoryCursorHost = ChatMessageCacheHost & {
+export type ChatHistoryCursorHost = ChatMessageCacheHost & {
   sessionKey: string;
   currentSessionId?: string | null;
   chatHistoryCursor?: ChatHistoryCursor;
 };
-
-/** Display receipts share the transcript's scope and incarnation, never live read authority. */
-export function captureChatDetailsSnapshot(
-  host: ChatHistoryCursorHost & {
-    chatMessagesBySession: ChatMessageCache;
-    connectionEpoch: number;
-  },
-) {
-  const target = { sessionKey: host.sessionKey };
-  const key = resolveChatSnapshotKey(host, target);
-  const snapshot = readChatSessionSnapshot(host.chatMessagesBySession, host, target);
-  if (!snapshot?.sessionId || snapshot.sessionId !== host.currentSessionId) {
-    return undefined;
-  }
-  const client = host.client;
-  const epoch = host.connectionEpoch;
-  const locale = i18n.getLocale();
-  return {
-    snapshot,
-    details: snapshot.details?.locale === locale ? snapshot.details : undefined,
-    write: (patch: DetailsSnapshotPatch) => {
-      if (
-        !host.connected ||
-        host.client !== client ||
-        host.connectionEpoch !== epoch ||
-        host.currentSessionId !== snapshot.sessionId ||
-        resolveChatSnapshotKey(host, target) !== key ||
-        host.sessionKey !== target.sessionKey ||
-        i18n.getLocale() !== locale
-      ) {
-        return;
-      }
-      const current = readChatSessionSnapshot(host.chatMessagesBySession, host, target);
-      if (!current || current.sessionId !== snapshot.sessionId) {
-        return;
-      }
-      const details = {
-        ...(current.details?.locale === locale ? current.details : {}),
-        ...patch,
-        locale,
-      };
-      if (JSON.stringify(details) === JSON.stringify(current.details)) {
-        return;
-      }
-      cacheChatSessionSnapshot(host.chatMessagesBySession, host, target, { ...current, details });
-    },
-  };
-}
 
 export function readChatHistoryCursor(state: ChatHistoryCursorHost): string | undefined {
   const receipt = state.chatHistoryCursor;
@@ -360,7 +437,7 @@ export function appendChatMessageToCache(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
   target: ChatMessageCacheTarget,
-  message: unknown,
+  incomingMessage: unknown,
   eventClaim?: object,
 ): void {
   const cacheKey = resolveChatSnapshotKey(host, target);
@@ -379,6 +456,7 @@ export function appendChatMessageToCache(
     }
     claims.add(eventClaim);
   }
+  const message = removePrivateCommandDisplay(incomingMessage);
   const messageWeight = serializedArrayItemWeight(message);
   if (messageWeight === null) {
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
@@ -406,10 +484,10 @@ export function appendChatMessageToCache(
   }
   setSessionCacheValue(cache, cacheKey, {
     snapshot,
+    messageItemsWeight: existing.messageItemsWeight + messageWeight,
     weight,
   });
-  trimChatSessionSnapshotCache(cache);
-  chatCacheObservers.get(cache)?.write(cacheKey, snapshot, weight);
+  trimChatSessionSnapshotCache(cache, cacheKey);
 }
 
 export function readChatMessagesFromCache(
@@ -433,46 +511,34 @@ export function cacheChatSessionSnapshot(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
   target: ChatMessageCacheTarget,
-  incoming: ChatSessionSnapshot,
+  incomingSnapshot: ChatSessionSnapshot,
 ): void {
+  const sanitized = incomingSnapshot.messages.map(removePrivateCommandDisplay);
+  const incoming = sanitized.some((message, index) => message !== incomingSnapshot.messages[index])
+    ? { ...incomingSnapshot, messages: sanitized }
+    : incomingSnapshot;
   const cacheKey = resolveChatSnapshotKey(host, target);
   const existing = getSessionCacheValue(cache, cacheKey);
-  // History prefetch owns transcript facts, not the independently refreshed card.
-  const withProgress =
-    incoming.progressCard === undefined &&
-    existing?.snapshot.progressCard !== undefined &&
-    existing.snapshot.sessionId === incoming.sessionId
-      ? { ...incoming, progressCard: existing.snapshot.progressCard }
-      : incoming;
-  const withReactions =
-    withProgress.messageReactions === undefined &&
-    existing?.snapshot.sessionId === incoming.sessionId
-      ? { ...withProgress, messageReactions: existing.snapshot.messageReactions }
-      : withProgress;
-  const withWidgetHeights =
-    withReactions.widgetHeights === undefined && existing?.snapshot.sessionId === incoming.sessionId
-      ? { ...withReactions, widgetHeights: existing.snapshot.widgetHeights }
-      : withReactions;
-  // Boards belong to the scoped conversation key, independently of transcript resets.
-  const withBoard =
-    withWidgetHeights.board === undefined && existing?.snapshot.board !== undefined
-      ? { ...withWidgetHeights, board: existing.snapshot.board }
-      : withWidgetHeights;
-  const snapshot =
-    existing?.snapshot.sessionId === incoming.sessionId
-      ? {
-          ...withBoard,
-          composer:
-            withBoard.composer === undefined ? existing.snapshot.composer : withBoard.composer,
-          details: withBoard.details ?? existing.snapshot.details,
-          headerViewers: withBoard.headerViewers ?? existing.snapshot.headerViewers,
-          headerSharing:
-            withBoard.headerSharing === undefined
-              ? existing.snapshot.headerSharing
-              : withBoard.headerSharing,
-          sessionState: withBoard.sessionState ?? existing.snapshot.sessionState,
-        }
-      : withBoard;
+  const retained =
+    existing?.snapshot.sessionId === incoming.sessionId ? existing.snapshot : undefined;
+  const snapshot = existing
+    ? {
+        ...incoming,
+        sessionState: incoming.sessionState ?? retained?.sessionState,
+        details: incoming.details ?? retained?.details,
+        headerViewers: incoming.headerViewers ?? retained?.headerViewers,
+        headerSharing:
+          incoming.headerSharing === undefined ? retained?.headerSharing : incoming.headerSharing,
+        rowDisplay: incoming.rowDisplay ?? retained?.rowDisplay,
+        avatarSources: incoming.avatarSources ?? retained?.avatarSources,
+        messageReactions: incoming.messageReactions ?? retained?.messageReactions,
+        widgetHeights: incoming.widgetHeights ?? retained?.widgetHeights,
+        progressCard:
+          incoming.progressCard === undefined ? retained?.progressCard : incoming.progressCard,
+        composer: incoming.composer === undefined ? retained?.composer : incoming.composer,
+        board: incoming.board === undefined ? existing.snapshot.board : incoming.board,
+      }
+    : incoming;
   const previousState = existing?.snapshot.sessionState;
   const sessionState = snapshot.sessionState;
   if (
@@ -488,7 +554,10 @@ export function cacheChatSessionSnapshot(
     existing.snapshot.board === snapshot.board &&
     existing.snapshot.composer === snapshot.composer &&
     (previousState === sessionState ||
-      (previousState?.archived === sessionState?.archived &&
+      (previousState?.chrome === sessionState?.chrome &&
+        JSON.stringify(previousState?.contextUsage) ===
+          JSON.stringify(sessionState?.contextUsage) &&
+        previousState?.archived === sessionState?.archived &&
         previousState?.visibility === sessionState?.visibility &&
         previousState?.sharingRole === sessionState?.sharingRole &&
         previousState?.unarchiveAllowed === sessionState?.unarchiveAllowed &&
@@ -496,7 +565,9 @@ export function cacheChatSessionSnapshot(
     existing.snapshot.headerViewers === snapshot.headerViewers &&
     existing.snapshot.headerSharing === snapshot.headerSharing &&
     existing.snapshot.details === snapshot.details &&
-    samePagination(existing.snapshot.pagination, snapshot.pagination)
+    existing.snapshot.rowDisplay === snapshot.rowDisplay &&
+    existing.snapshot.avatarSources === snapshot.avatarSources &&
+    sameChatHistoryPagination(existing.snapshot.pagination, snapshot.pagination)
   ) {
     return;
   }
@@ -512,14 +583,17 @@ export function cacheChatSessionSnapshot(
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
     return;
   }
-  const bounded = boundChatSessionSnapshot(snapshot);
+  const rowDisplay = projectChatRowDisplay(snapshot);
+  const bounded = boundChatSessionSnapshot(
+    rowDisplay === snapshot.rowDisplay ? snapshot : { ...snapshot, rowDisplay },
+    existing,
+  );
   if (!bounded) {
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
     return;
   }
   setSessionCacheValue(cache, cacheKey, bounded);
-  trimChatSessionSnapshotCache(cache);
-  chatCacheObservers.get(cache)?.write(cacheKey, bounded.snapshot, bounded.weight);
+  trimChatSessionSnapshotCache(cache, cacheKey);
 }
 
 export function readChatSessionSnapshot(
@@ -530,53 +604,83 @@ export function readChatSessionSnapshot(
   return getSessionCacheValue(cache, resolveChatSnapshotKey(host, target))?.snapshot ?? null;
 }
 
-function boundChatSessionSnapshot(snapshot: ChatSessionSnapshot): CachedChatSessionSnapshot | null {
-  const messageWeights: number[] = [];
-  for (const message of snapshot.messages) {
-    const weight = serializedArrayItemWeight(message);
-    if (weight === null) {
-      return null;
-    }
-    messageWeights.push(weight);
-  }
-  let retainedMessageWeight = messageWeights.reduce((sum, weight) => sum + weight, 0);
-  let start = 0;
-  while (true) {
-    const pagination =
-      start === 0
-        ? snapshot.pagination
-        : capSnapshotPagination(snapshot.pagination, snapshot.messages, start);
-    if (!pagination) {
-      return null;
-    }
-    const envelope = { ...snapshot, messages: [], pagination };
-    let weight: number | null;
-    try {
-      const envelopeWeight = JSON.stringify(envelope)?.length ?? 0;
-      weight =
-        envelopeWeight + retainedMessageWeight + Math.max(0, messageWeights.length - start - 1);
-    } catch {
-      weight = null;
-    }
-    if (weight !== null && weight <= MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
-      if (start === 0) {
-        return { snapshot, weight };
+function boundChatSessionSnapshot(
+  incoming: ChatSessionSnapshot,
+  existing?: CachedChatSessionSnapshot,
+): CachedChatSessionSnapshot | null {
+  let snapshot = incoming;
+  const retained = existing?.snapshot.messages === snapshot.messages ? existing : undefined;
+  let retainedMessageWeight = retained?.messageItemsWeight ?? 0;
+  let messageWeights: number[] | undefined;
+  if (!retained) {
+    messageWeights = [];
+    for (const message of snapshot.messages) {
+      const weight = serializedArrayItemWeight(message);
+      if (weight === null) {
+        return null;
       }
+      messageWeights.push(weight);
+      retainedMessageWeight += weight;
+    }
+  }
+  const trimmedPagination = trimmedChatHistoryPagination(snapshot.pagination);
+  const lastSharedTrim = snapshot.messages.length - CHAT_ROW_DISPLAY_WINDOW;
+  let sharedEnvelope: ReturnType<typeof measureChatSnapshotEnvelope> | undefined;
+  for (let start = 0; ;) {
+    if (start > 0 && start === snapshot.messages.length) {
+      return null;
+    }
+    const pagination = start === 0 ? snapshot.pagination : trimmedPagination;
+    const shared = start > 0 && start <= lastSharedTrim;
+    const envelope =
+      (shared && sharedEnvelope) || measureChatSnapshotEnvelope(snapshot, start, pagination);
+    if (shared) {
+      sharedEnvelope = envelope;
+    }
+    const { rowDisplay } = envelope;
+    const weight =
+      envelope.weight === null
+        ? null
+        : envelope.weight +
+          retainedMessageWeight +
+          Math.max(0, snapshot.messages.length - start - 1);
+    if (weight !== null && weight <= MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return {
-        snapshot: {
-          ...snapshot,
-          messages: snapshot.messages.slice(start),
-          pagination: { ...pagination },
-        },
+        snapshot:
+          start === 0 && rowDisplay === snapshot.rowDisplay
+            ? snapshot
+            : {
+                ...snapshot,
+                rowDisplay,
+                ...(start > 0
+                  ? { messages: snapshot.messages.slice(start), pagination: { ...pagination } }
+                  : {}),
+              },
+        messageItemsWeight: retainedMessageWeight,
         weight,
       };
     }
     if (start >= snapshot.messages.length) {
       return null;
     }
+    if (start === 0) {
+      const order = chatHistoryTrimOrder(snapshot.messages);
+      if (order) {
+        snapshot = { ...incoming, messages: Array.from(order, (i) => incoming.messages[i]) };
+        const weights = messageWeights;
+        if (weights) {
+          messageWeights = Array.from(order, (index) => weights[index]!);
+        }
+      }
+    }
     const boundarySeq = readSessionMessageSequence(snapshot.messages[start]);
     do {
-      retainedMessageWeight -= messageWeights[start] ?? 0;
+      const droppedWeight =
+        messageWeights?.[start] ?? serializedArrayItemWeight(snapshot.messages[start]);
+      if (droppedWeight === null) {
+        return null;
+      }
+      retainedMessageWeight -= droppedWeight;
       start += 1;
       if (boundarySeq === null) {
         break;
@@ -585,6 +689,20 @@ function boundChatSessionSnapshot(snapshot: ChatSessionSnapshot): CachedChatSess
       start < snapshot.messages.length &&
       readSessionMessageSequence(snapshot.messages[start]) === boundarySeq
     );
+  }
+}
+
+function measureChatSnapshotEnvelope(
+  snapshot: ChatSessionSnapshot,
+  start: number,
+  pagination: ChatHistoryPagination,
+) {
+  const rowDisplay = projectChatRowDisplay(snapshot, start);
+  try {
+    const envelope = { ...snapshot, messages: [], rowDisplay, pagination };
+    return { rowDisplay, weight: JSON.stringify(envelope)?.length ?? 0 };
+  } catch {
+    return { rowDisplay, weight: null };
   }
 }
 
@@ -607,42 +725,7 @@ function serializedArrayItemWeight(value: unknown): number | null {
   }
 }
 
-function capSnapshotPagination(
-  pagination: ChatHistoryPagination,
-  messages: unknown[],
-  start = 0,
-): ChatHistoryPagination | null {
-  const totalMessages = pagination.totalMessages;
-  let oldestSeq: number | null = null;
-  for (let index = start; index < messages.length; index += 1) {
-    oldestSeq = readSessionMessageSequence(messages[index]);
-    if (oldestSeq !== null) {
-      break;
-    }
-  }
-  if (typeof totalMessages !== "number" || oldestSeq === null) {
-    return null;
-  }
-  const retainedDepth = totalMessages - oldestSeq + 1;
-  if (retainedDepth <= 0) {
-    return null;
-  }
-  return oldestSeq > 1
-    ? { hasMore: true, nextOffset: retainedDepth, totalMessages }
-    : { hasMore: false, totalMessages };
-}
-
-function samePagination(left: ChatHistoryPagination, right: ChatHistoryPagination): boolean {
-  if (left.hasMore !== right.hasMore || left.totalMessages !== right.totalMessages) {
-    return false;
-  }
-  if (left.hasMore && right.hasMore) {
-    return left.nextOffset === right.nextOffset;
-  }
-  return !left.hasMore && !right.hasMore && left.completeSnapshot === right.completeSnapshot;
-}
-
-function trimChatSessionSnapshotCache(cache: ChatMessageCache): void {
+function trimChatSessionSnapshotCache(cache: ChatMessageCache, updatedKey: string): void {
   let weight = 0;
   for (const cached of cache.values()) {
     weight += cached.weight;
@@ -654,5 +737,28 @@ function trimChatSessionSnapshotCache(cache: ChatMessageCache): void {
     }
     weight -= cache.get(oldestKey)?.weight ?? 0;
     cache.delete(oldestKey);
+  }
+  if (cache.get(updatedKey)?.snapshot.rowDisplay) {
+    trimChatThumbnails(cache, updatedKey);
+  }
+  const current = cache.get(updatedKey);
+  if (current) {
+    chatCacheObservers.get(cache)?.write(updatedKey, current.snapshot, current.weight);
+  }
+}
+
+function trimChatThumbnails(cache: ChatMessageCache, updatedKey: string): void {
+  const budget = { count: MAX_CHAT_THUMBNAILS, bytes: MAX_CHAT_THUMBNAIL_BYTES };
+  for (const [key, cached] of [...cache].toReversed()) {
+    const snapshot = boundChatThumbnails(cached.snapshot, budget);
+    if (snapshot !== cached.snapshot) {
+      const bounded = boundChatSessionSnapshot(snapshot, cached);
+      if (bounded) {
+        cache.set(key, bounded);
+        if (key !== updatedKey) {
+          chatCacheObservers.get(cache)?.write(key, bounded.snapshot, bounded.weight);
+        }
+      }
+    }
   }
 }

@@ -4,30 +4,23 @@ import {
   ErrorCodes,
   type ErrorShape,
   errorShape,
-  missingScopeErrorShape,
   normalizeSessionColorValue,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
-import {
-  resolveDefaultModelForAgent,
-  resolveSubagentConfiguredModelSelection,
-} from "../agents/model-selection.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
-import {
-  prepareSessionForkFromParent,
-  MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE,
-} from "../auto-reply/reply/session-fork.js";
+import { MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE } from "../auto-reply/reply/session-fork.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import {
   createSessionEntryWithTranscript,
   type SessionEntryCreateWithTranscriptOptions,
 } from "../config/sessions/session-accessor.js";
-import { runWithSessionEntryCreationPublication } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
+import { readSessionEntryCreationDatabaseIdentity } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import { SessionEntryCreationNotCommittedError } from "../config/sessions/session-creation-operation.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import { buildSessionParentLink } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
@@ -38,27 +31,19 @@ import {
   triggerInternalHook,
 } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   isIncognitoSessionKey,
-  isSubagentSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
   resolveAgentIdFromSessionKey,
 } from "../routing/session-key.js";
-import {
-  AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE,
-  isAgentHarnessSessionKey,
-  isAgentHarnessSessionKeyOwnedBy,
-} from "../sessions/agent-harness-session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
-import {
-  isSessionControllerWorkActive,
-  runSessionMutation,
-} from "../sessions/session-controller.lifecycle.js";
+import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../sessions/session-created.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "./operator-role-policy.js";
-import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   prepareSessionCreateFilesystemRoot,
   prepareSessionForkFilesystemRoot,
@@ -67,23 +52,31 @@ import {
   createSessionAccessProgramValidation,
   refreshSessionPatchQueuedSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
-import { completeGatewaySessionCreation } from "./session-create-completion.js";
+import { resolveActiveParentSessionCreate } from "./session-create-active-parent.js";
+import {
+  completeGatewaySessionCreation,
+  projectPendingSessionInitialization,
+  rollbackAtomicGatewaySessionCreation,
+} from "./session-create-completion.js";
 import {
   buildSessionCreateSettingsPatch,
-  existingSessionSelectionWouldChange,
+  prepareSessionCreatePermissionSelection,
+  validateExistingSessionCreateSelection,
   sessionCreatePolicyAdoptionError,
 } from "./session-create-existing-selection.js";
-import { buildForkedGatewaySessionEntry } from "./session-create-fork-entry.js";
+import { prepareGatewaySessionFork } from "./session-create-fork.js";
 import {
   inheritSessionCreateParentFields,
+  isStandaloneSessionCreate,
   prepareSessionCreateParent,
   resolveSessionCreateInheritance,
-  resolveSessionCreateRoot,
-  resolveSessionCreateSpawnPolicy,
+  resolveSpawnPolicy,
 } from "./session-create-inheritance.js";
 import {
+  resolveSessionCreateTrustedOwners,
   validateFreshSessionConstraints,
-  withInitialAssistantTranscript,
+  validateSessionCreateTarget,
+  withInitialSessionTranscript,
 } from "./session-create-initial-assistant.js";
 import { buildDashboardSessionKey, resolveSessionCreateTargetKey } from "./session-create-key.js";
 import { buildSessionCreateLifecycleTargets } from "./session-create-lifecycle-targets.js";
@@ -94,7 +87,6 @@ import {
   prepareSessionCreateModelSelection,
   projectSessionCreateSpawnModelSelection,
   resolveSessionCreateModelInputError,
-  resolveSessionForkMaxTokens,
 } from "./session-create-model-selection.js";
 import { tryResetGatewaySessionForCreation } from "./session-create-reset.js";
 import type {
@@ -120,6 +112,7 @@ import {
   rollbackGatewaySessionPreparation,
 } from "./session-lifecycle-preparation.js";
 import { loadSessionLifecycleRuntime } from "./session-lifecycle-runtime-loader.js";
+import { recordSessionOperatorSource } from "./session-operator-sources.js";
 import { resolvePluginSessionOwnershipError } from "./session-plugin-ownership.js";
 import { prepareSessionPublicShareGrant } from "./session-publication-grant.js";
 import * as sessionAgent from "./session-request-agent.js";
@@ -135,35 +128,69 @@ import {
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
 import { projectSessionsPatchEntry } from "./sessions-patch.js";
 
-export function createGatewaySession(
+export class SessionCreationNotCommittedError extends Error {
+  constructor(cause: unknown) {
+    super("session creation failed before write admission", { cause });
+  }
+}
+
+const log = createSubsystemLogger("gateway/session-create");
+
+export async function createGatewaySession(
   params: CreateGatewaySessionParams,
 ): Promise<CreateGatewaySessionResult> {
-  return withSessionCreateAdmission(params, createGatewaySessionInScope);
+  let storageStarted = false;
+  const catalogInitialization = params.initialCatalogContinuation && params.atomicInitialization;
+  try {
+    const result = await withSessionCreateAdmission(params, (admitted, agentId, generatedKey) =>
+      createGatewaySessionInScope(admitted, agentId, generatedKey, () => {
+        storageStarted = true;
+      }),
+    );
+    return !result.ok && !storageStarted && catalogInitialization
+      ? { ...result, initializationNotCommitted: true }
+      : result;
+  } catch (error) {
+    if (
+      catalogInitialization &&
+      !hasSqliteWorkerOutcomeUnknown(error) &&
+      (!storageStarted || error instanceof SessionEntryCreationNotCommittedError)
+    ) {
+      throw new SessionCreationNotCommittedError(
+        error instanceof SessionEntryCreationNotCommittedError ? error.cause : error,
+      );
+    }
+    throw error;
+  }
 }
 
 async function createGatewaySessionInScope(
   params: CreateGatewaySessionParams,
   agentId: string,
   generatedKey?: string,
+  startStorage?: () => void,
 ): Promise<CreateGatewaySessionResult> {
   const { personalAccountDefaults, onPhase } = params;
   let operatorAuthority: AdmittedRunOperatorAuthority | undefined;
   let assertPreparedTargetCurrent: (() => void) | undefined;
   let creationOperation: SessionEntryCreationOperation | undefined;
   let createdTargetCommitted = false;
+  let assertPermissionDefaultCurrent: (() => void) | undefined;
   let bindPreparedCreation: SessionEntryCreateWithTranscriptOptions["bindCreation"];
   const modelInputError = resolveSessionCreateModelInputError(params);
   if (modelInputError) {
     return { ok: false, error: modelInputError };
   }
-  // Fresh account authority covers title generation and resource preparation,
-  // not just the final row. An inherited parent pin is not a new selection.
   let validateRuntimeSelection: (() => ErrorShape | undefined) | undefined;
+  let validateVisibility: (() => ErrorShape | undefined) | undefined;
   let releaseRuntimeSelection: (() => void) | undefined;
   const commitGuard = resolveSessionCreationCommitGuard(params, {
     readOperatorAuthority: () => operatorAuthority,
     assertPreparedTargetCurrent: () => assertPreparedTargetCurrent?.(),
     validateSelection: () => validateRuntimeSelection?.(),
+    isCreationCommitted: () => createdTargetCommitted,
+    assertPermissionDefaultCurrent: () => assertPermissionDefaultCurrent?.(),
+    validateVisibility: () => validateVisibility?.(),
   });
   commitGuard?.();
   const displayName = truncateUtf16Safe(params.displayName?.trim() ?? "", 500).trimEnd();
@@ -208,30 +235,25 @@ async function createGatewaySessionInScope(
     return invalidSessionRequest("catalog sessions require a generated dashboard key");
   }
 
-  const authorizedHarnessCreation = Boolean(
-    explicitTargetKey &&
-    params.initialEntry &&
-    normalizeOptionalAgentRuntimeId(params.authorizedAgentHarnessId) ===
-      normalizeOptionalAgentRuntimeId(params.initialEntry.agentHarnessId) &&
-    isAgentHarnessSessionKeyOwnedBy(explicitTargetKey, params.authorizedAgentHarnessId),
-  );
-  const authorizedPluginCreation = Boolean(
-    explicitTargetKey &&
-    params.initialEntry?.pluginOwnerId &&
-    params.authorizedPluginId === params.initialEntry.pluginOwnerId,
+  const { authorizedHarnessCreation, authorizedPluginCreation } = resolveSessionCreateTrustedOwners(
+    params,
+    explicitTargetKey,
   );
   if (params.initialEntry?.pluginOwnerId && !authorizedPluginCreation) {
     return invalidSessionRequest("trusted plugin session owner is not authorized");
   }
   const explicitTarget = await readRequestedSessionCreateTarget(params, agentId, explicitTargetKey);
   const initialTargetEntry = explicitTarget?.entry;
-  if (
-    explicitTargetKey &&
-    isAgentHarnessSessionKey(explicitTargetKey) &&
-    !authorizedHarnessCreation &&
-    (!initialTargetEntry || initialTargetEntry.modelSelectionLocked === true)
-  ) {
-    return invalidSessionRequest(AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE);
+  if (params.deferInitialization && initialTargetEntry) {
+    return invalidSessionRequest("deferred initialization requires a new ordinary session");
+  }
+  const initialTargetError = validateSessionCreateTarget(
+    explicitTargetKey,
+    initialTargetEntry,
+    authorizedHarnessCreation,
+  );
+  if (initialTargetError) {
+    return initialTargetError;
   }
 
   const childIntentError = resolveSessionCreateChildIntentError(params, parentSessionKey);
@@ -322,19 +344,16 @@ async function createGatewaySessionInScope(
     return invalidSessionRequest("sessions.create key must differ from parentSessionKey");
   }
   if (explicitTargetKey && !params.initialEntry) {
-    // A trusted initializer holds the lifecycle fence through afterCreate. Waiting
-    // on that fence would deadlock callers that must reject its visible pending row.
     if (initialTargetEntry?.initializationPending === true) {
       return initializingSessionFailure();
     }
   }
-  const { standalone: standaloneRoot, mainParentSessionKey: dashboardParentSessionKey } =
-    resolveSessionCreateRoot(params, {
-      parentSessionKey,
-      incognito,
-      targetSessionKey,
-      mainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId }),
-    });
+  const standaloneRoot = isStandaloneSessionCreate(params, {
+    parentSessionKey,
+    incognito,
+    targetSessionKey,
+    mainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId }),
+  });
 
   const authorityTargets = params.operatorAuthority
     ? [
@@ -395,6 +414,9 @@ async function createGatewaySessionInScope(
   }
 
   let createdContext: CreatedGatewaySession | undefined;
+  let atomicTarget:
+    | { session: CreatedGatewaySession; expectedEntry: InternalSessionEntry }
+    | undefined;
   let createdNewEntry = false;
   let preparedLifecycle: PreparedGatewaySessionLifecycle | undefined;
   let lifecyclePreparationCommitted = false;
@@ -403,7 +425,7 @@ async function createGatewaySessionInScope(
     params.emitCommandHooks === true ||
     params.fork === true ||
     params.authorizedPluginId !== undefined;
-  const spawnToolPolicy = resolveSessionCreateSpawnPolicy(params, canonicalParentSessionKey);
+  const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);
   const createChildSession = async (): Promise<GatewaySessionCommitResult> => {
     commitGuard?.();
     if (preparedCreation) {
@@ -413,6 +435,7 @@ async function createGatewaySessionInScope(
     }
     onPhase?.("entry");
     let currentParentSessionEntry = parentSessionEntry;
+    let emitParentResetHooks = params.emitCommandHooks === true;
     if (canonicalParentSessionKey && parentSessionTarget && holdParentLifecycle) {
       const currentParent = await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: params.cfg,
@@ -446,25 +469,21 @@ async function createGatewaySessionInScope(
       ) {
         return invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
       }
-      const parentHasActiveWork =
-        (params.emitCommandHooks === true || params.fork === true) &&
-        isSessionControllerWorkActive(
-          parentSessionTarget.storePath,
-          [canonicalParentSessionKey, currentParentEntry.sessionId],
-          parentSessionTarget.agentId,
-        );
-      if (
-        parentHasActiveWork &&
-        (params.emitCommandHooks === true ||
-          (params.forkFrom !== "last-completed" && !params.activeParentFork))
-      ) {
+      const activeParent = resolveActiveParentSessionCreate(params, {
+        storePath: parentSessionTarget.storePath,
+        sessionKey: canonicalParentSessionKey,
+        sessionId: currentParentEntry.sessionId,
+        agentId: parentSessionTarget.agentId,
+      });
+      emitParentResetHooks = activeParent.emitParentResetHooks;
+      if (activeParent.blocked) {
         return unavailableSessionRequest(
           `Parent session ${parentSessionKey} is still active; try again in a moment.`,
         );
       }
     }
 
-    if (canonicalParentSessionKey && parentSessionTarget && params.emitCommandHooks === true) {
+    if (canonicalParentSessionKey && parentSessionTarget && emitParentResetHooks) {
       const parentEntry = currentParentSessionEntry;
       const parentAgentId = normalizeAgentId(
         parentSelectedAgentId ?? resolveAgentIdFromSessionKey(canonicalParentSessionKey) ?? agentId,
@@ -494,8 +513,6 @@ async function createGatewaySessionInScope(
       });
     }
 
-    // The locked parent owns delegated isolation, including signed remote callers whose
-    // transport context carries only agent identity and cannot carry creator authority.
     const { creation, ownerAssignment: inheritedSpawnOwner } = resolveSessionCreateInheritance({
       request: params,
       parent: { entry: currentParentSessionEntry, target: parentSessionTarget },
@@ -505,13 +522,31 @@ async function createGatewaySessionInScope(
       target,
       initialTargetEntry?.sessionId,
       targetLifecycleIdentities,
+      operatorAuthority,
     );
     commitGuard?.();
     if (!targetRead.ok) {
       return targetRead;
     }
     const currentTargetEntry = targetRead.value;
-    // Delegated isolation survives changes to the creator's current role.
+    const visibilityAdmission = resolveSessionCreateVisibility(
+      params,
+      currentTargetEntry,
+      currentParentSessionEntry,
+    );
+    if (!visibilityAdmission.ok) {
+      return visibilityAdmission;
+    }
+    const permission = prepareSessionCreatePermissionSelection(params, {
+      agentId: target.agentId,
+      existingEntry: currentTargetEntry,
+      creation,
+      operatorAuthority,
+    });
+    if (!permission.ok) {
+      return permission;
+    }
+    assertPermissionDefaultCurrent = permission.assertCurrent;
     const creationSandbox =
       creation?.sandbox ?? (creation ? resolveCreatorSandbox(params.cfg, creation) : undefined);
     const sandboxRequired =
@@ -529,7 +564,7 @@ async function createGatewaySessionInScope(
       !params.prepareLifecycle &&
       !params.pendingWorktree &&
       !params.pendingProjectGitUrl
-        ? prepareSessionForkFilesystemRoot({
+        ? await prepareSessionForkFilesystemRoot({
             cfg: params.cfg,
             parent: currentParentSessionEntry,
             targetAgentId: target.agentId,
@@ -537,15 +572,14 @@ async function createGatewaySessionInScope(
             sandboxRequired,
           })
         : undefined;
+    commitGuard();
     if (forkWorkspace && !forkWorkspace.ok) {
       return { ok: false, error: forkWorkspace.error };
     }
     const inheritedWorkspace = forkWorkspace?.value;
     const requestedRoot = normalizeOptionalString(params.spawnedCwd ?? params.sessionRoot);
-    // The parent lock has resolved inherited policy; validate direct roots before binding
-    // a child or allowing transcript/baseline preparation to process the selected checkout.
     if (sandboxRequired && requestedRoot && !params.execNode) {
-      const root = prepareSessionCreateFilesystemRoot({
+      const root = await prepareSessionCreateFilesystemRoot({
         cfg: params.cfg,
         enforceSandboxContainment: true,
         sandboxRequired,
@@ -554,6 +588,7 @@ async function createGatewaySessionInScope(
         sessionKey: target.canonicalKey,
         targetAgentId: target.agentId,
       });
+      commitGuard();
       if (!root.ok) {
         return { ok: false, error: root.error };
       }
@@ -604,6 +639,7 @@ async function createGatewaySessionInScope(
     const loadModelCatalog = params.loadGatewayModelCatalogSnapshot;
     let preparedModelCatalog: ModelCatalogSnapshot | undefined;
     onPhase?.("snapshot");
+    startStorage?.();
     const created = await createSessionEntryWithTranscript<ErrorShape>(
       {
         agentId: target.agentId,
@@ -611,26 +647,27 @@ async function createGatewaySessionInScope(
         storePath: target.storePath,
       },
       async ({ existingEntry, targetEntry, labelInUse }) => {
-        // This callback owns generated and explicit keys alike; no existing row
-        // is the canonical signal that this request will actually create one.
         if (!existingEntry) {
           const creationError = authorizeGatewaySessionCreation({
             cfg: params.cfg,
             agentId: target.agentId,
-            ...(params.operatorRoleActor
-              ? { actor: params.operatorRoleActor }
-              : { profileId: params.requestingOperatorProfileId }),
+            ...(operatorAuthority
+              ? { authority: operatorAuthority }
+              : params.operatorRoleActor
+                ? { actor: params.operatorRoleActor }
+                : { profileId: params.requestingOperatorProfileId }),
           });
           if (creationError) {
             return { ok: false, error: creationError };
           }
         }
-        if (
-          isAgentHarnessSessionKey(target.canonicalKey) &&
-          !authorizedHarnessCreation &&
-          (!existingEntry || existingEntry.modelSelectionLocked === true)
-        ) {
-          return invalidSessionRequest(AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE);
+        const targetError = validateSessionCreateTarget(
+          target.canonicalKey,
+          existingEntry,
+          authorizedHarnessCreation,
+        );
+        if (targetError) {
+          return targetError;
         }
         const freshSessionError = validateFreshSessionConstraints({
           params,
@@ -642,51 +679,37 @@ async function createGatewaySessionInScope(
         if (freshSessionError) {
           return freshSessionError;
         }
-        const visibility = resolveSessionCreateVisibility(params, existingEntry);
+        const visibility = resolveSessionCreateVisibility(
+          params,
+          existingEntry,
+          currentParentSessionEntry,
+        );
         if (!visibility.ok) {
           return visibility;
         }
-        // Adoption of an existing key must not stamp provenance or emit a
-        // `created` event; only a genuinely new row is a node creation.
+        if (!existingEntry && visibility.value) {
+          validateVisibility = () => {
+            const current = resolveSessionCreateVisibility(
+              params,
+              undefined,
+              currentParentSessionEntry,
+            );
+            return current.ok ? undefined : current.error;
+          };
+        }
         createdNewEntry = existingEntry === undefined;
         const requestedModel = normalizeOptionalString(params.model);
         const requestedContextWindow = normalizeOptionalString(params.contextWindow);
         const requestedThinkingLevel = normalizeOptionalString(params.thinkingLevel);
         const requestedFastMode = params.fastMode;
         if (existingEntry?.sessionId && params.allowExistingModelSelection !== true) {
-          const gateDefaultModel = resolveDefaultModelForAgent({
-            cfg: params.cfg,
+          const selectionError = await validateExistingSessionCreateSelection(params, {
             agentId: target.agentId,
-          });
-          const sessionSelectionWouldChange = await existingSessionSelectionWouldChange({
-            agentId: target.agentId,
-            cfg: params.cfg,
-            catalogModel,
-            defaultModel: gateDefaultModel.model,
-            defaultProvider: gateDefaultModel.provider,
+            sessionKey: target.canonicalKey,
             existingEntry,
-            loadGatewayModelCatalogSnapshot: params.loadGatewayModelCatalogSnapshot,
-            requestedModel,
-            requestedAgentRuntime: params.agentRuntime,
-            requestedContextWindow,
-            requestedCyberAccessProgram: params.cyberAccessProgram,
-            requestedFastMode,
-            requestedThinkingLevel,
-            subagentModelHint: isSubagentSessionKey(target.canonicalKey)
-              ? resolveSubagentConfiguredModelSelection({
-                  cfg: params.cfg,
-                  agentId: target.agentId,
-                })
-              : undefined,
           });
-          if (sessionSelectionWouldChange) {
-            return {
-              ok: false,
-              error: missingScopeErrorShape({
-                missingScope: ADMIN_SCOPE,
-                requiredScopes: [ADMIN_SCOPE],
-              }),
-            };
+          if (selectionError) {
+            return { ok: false, error: selectionError };
           }
         }
         const patched = await projectSessionsPatchEntry({
@@ -695,16 +718,21 @@ async function createGatewaySessionInScope(
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
+          recordFullAccessConsent:
+            params.recordFullAccessConsent === true && params.permissionMode === "full",
           preparedSessionRoot: sessionRoot,
           preparedAgentRuntime: catalogAgentRuntime,
-          patch: buildSessionCreateSettingsPatch(params, {
-            key: target.canonicalKey,
-            label,
-            model: catalogModel ?? requestedModel,
-            contextWindow: requestedContextWindow,
-            thinkingLevel: requestedThinkingLevel,
-            fastMode: requestedFastMode,
-          }),
+          patch: buildSessionCreateSettingsPatch(
+            { ...params, permissionMode: permission.mode },
+            {
+              key: target.canonicalKey,
+              label,
+              model: catalogModel ?? requestedModel,
+              contextWindow: requestedContextWindow,
+              thinkingLevel: requestedThinkingLevel,
+              fastMode: requestedFastMode,
+            },
+          ),
           loadGatewayModelCatalogSnapshot: loadModelCatalog
             ? async () => {
                 preparedModelCatalog = await loadModelCatalog();
@@ -732,8 +760,6 @@ async function createGatewaySessionInScope(
         const initialAgentHarnessId = params.initialEntry
           ? normalizeOptionalString(params.initialEntry.agentHarnessId)
           : undefined;
-        // Initializers compare their callback snapshot with the stored row during finalization.
-        // Normalize before both so persistence cannot make this creation look like external drift.
         const initialColor = params.initialEntry?.color
           ? normalizeSessionColorValue(params.initialEntry.color)
           : null;
@@ -747,36 +773,49 @@ async function createGatewaySessionInScope(
         const catalogResolvedModel = params.catalogTarget
           ? resolveSessionModelRef(params.cfg, patched.entry, target.agentId)
           : undefined;
+        const projectWorkspace = (entry: InternalSessionEntry) =>
+          projectPreparedSessionWorkspace(existingEntry, {
+            entry,
+            setupDatabaseIdentity:
+              preparedLifecycle?.worktreeSetupSource && creationOperation
+                ? readSessionEntryCreationDatabaseIdentity(creationOperation, {
+                    agentId: target.agentId,
+                    sessionKey: target.canonicalKey,
+                  })
+                : undefined,
+            projectId,
+            pendingProjectGitUrl,
+            pendingWorktree,
+            spawnedCwd,
+            preparedLifecycle,
+          });
+        const pendingForkSetup =
+          params.fork &&
+          createdNewEntry &&
+          pendingWorktree &&
+          preparedLifecycle?.worktreeSetupSource;
         const initializedEntry: InternalSessionEntry = {
           ...patched.entry,
           ...inheritedWorkspace,
           ...(createdNewEntry && displayName ? { displayName } : {}),
+          ...(createdNewEntry && params.firstRunWelcome
+            ? { pendingFirstRunWelcome: params.firstRunWelcome }
+            : {}),
           ...projectSessionCreateSpawnModelSelection({
             entry: patched.entry,
             creation: params.creation,
             requestedModel,
             createdNewEntry,
           }),
-          // New rows must expose the same canonical delivery shape to callbacks
-          // that the SQLite writer persists, or guarded finalization sees its own write as drift.
           ...(existingEntry === undefined && patched.entry.delivery === undefined
             ? { delivery: normalizeSessionDeliveryState() }
             : {}),
-          // Stamp provenance only for genuinely new rows: adopting an existing key
-          // must not restamp write-once node facts (this direct store write bypasses
-          // the merge-level write-once guard), and legacy rows stay "unknown".
           ...(creation && createdNewEntry
             ? buildSessionCreationStamp({ ...creation, sandbox: creationSandbox, incognito })
             : {}),
           ...(createdNewEntry && inheritedSpawnOwner ? { owner: inheritedSpawnOwner } : {}),
           ...(visibility.value && createdNewEntry ? { visibility: visibility.value } : {}),
-          ...projectPreparedSessionWorkspace(existingEntry, {
-            projectId,
-            pendingProjectGitUrl,
-            pendingWorktree,
-            spawnedCwd,
-            preparedLifecycle,
-          }),
+          ...(pendingForkSetup ? {} : projectWorkspace(patched.entry)),
           ...(catalogResolvedModel && catalogAgentRuntime
             ? {
                 providerOverride: catalogResolvedModel.provider,
@@ -812,25 +851,26 @@ async function createGatewaySessionInScope(
           ...(authorizedPluginCreation && params.initialEntry?.modelOverrideRouteResolution
             ? { modelOverrideRouteResolution: params.initialEntry.modelOverrideRouteResolution }
             : {}),
-          // Seeded CLI bindings ride only the plugin-authorized creation path;
-          // harness creations must never smuggle pre-bound CLI session ids.
           ...(authorizedPluginCreation && params.initialEntry?.cliSessionBindings
             ? { cliSessionBindings: structuredClone(params.initialEntry.cliSessionBindings) }
             : {}),
-          ...(params.initialEntry?.initializationPending === true ||
-          params.atomicInitialization === true
-            ? { initializationPending: true }
-            : {}),
+          ...projectPendingSessionInitialization(params),
           ...(params.initialEntry?.modelSelectionLocked === true
             ? { modelSelectionLocked: true }
             : {}),
           ...(params.initialEntry?.pluginExtensions !== undefined
             ? { pluginExtensions: structuredClone(params.initialEntry.pluginExtensions) }
             : {}),
-          // Spawn lineage is declared, never inferred: spawn-owned creations pass
-          // spawnDepth explicitly; everything else (operator chats, forks, harness
-          // and plugin sessions) persists as a depth-0 root. Reused entries keep
-          // their stored depth.
+          ...(createdNewEntry && params.initialCatalogContinuation
+            ? {
+                pluginExtensions: {
+                  ...params.initialEntry?.pluginExtensions,
+                  [params.initialCatalogContinuation.catalogId]: {
+                    catalogContinuation: structuredClone(params.initialCatalogContinuation),
+                  },
+                },
+              }
+            : {}),
           ...(existingEntry === undefined ? { spawnDepth: params.spawnDepth ?? 0 } : {}),
           ...(existingEntry === undefined ? spawnToolPolicy : {}),
           ...(existingEntry === undefined && incognito ? { incognito: true as const } : {}),
@@ -844,12 +884,12 @@ async function createGatewaySessionInScope(
             parent: currentParentSessionEntry,
             overrides: params,
             newExplicitChild: createdNewEntry && Boolean(canonicalParentSessionKey),
-            newDashboardRoot: newStandaloneRoot && Boolean(dashboardParentSessionKey),
+            newStandaloneRoot,
             newOperatorRoot: newStandaloneRoot && creation?.via === "operator",
             selectedModel: initializedEntry.modelOverride,
           }),
           ...buildSessionParentLink({
-            parentSessionKey: explicitParentSessionKey ?? dashboardParentSessionKey,
+            parentSessionKey: explicitParentSessionKey,
             parent: canonicalParentSessionKey ? currentParentSessionEntry : undefined,
             captureSpawnAuthority:
               createdNewEntry && params.creation?.via === "spawn" && Boolean(spawnToolPolicy),
@@ -875,7 +915,6 @@ async function createGatewaySessionInScope(
             validateRuntimeSelection = account.validate;
             commitGuard?.();
             if (account.profileId) {
-              // Pin before the first turn; later default changes must not claim this session.
               entry.authProfileOverride = account.profileId;
               entry.authProfileOverrideSource = "user-link";
               delete entry.authProfileOverrideCompactionCount;
@@ -888,12 +927,9 @@ async function createGatewaySessionInScope(
           validateModelSelection:
             validateAccountModel ?? patched.validateModelSelection ?? modelSelection.validate,
         });
-        const accessError = validateSelection();
-        if (accessError) {
-          return { ok: false, error: accessError };
-        }
         const runtimeSelection = await prepareSessionCreateRuntimeSelection({
           request: params,
+          operatorAuthority,
           agentId: target.agentId,
           sessionKey: target.canonicalKey,
           storePath: target.storePath,
@@ -920,86 +956,50 @@ async function createGatewaySessionInScope(
           entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
         }
         if (params.fork !== true) {
-          return withInitialAssistantTranscript(
-            patched,
-            entry,
-            params.initialAssistantMessage,
-            runtimeCwd,
-          );
+          const prepared = withInitialSessionTranscript(patched, entry, params, {
+            cwd: runtimeCwd,
+            isNew: createdNewEntry,
+          });
+          if (params.beforeCreateCommit) {
+            await params.beforeCreateCommit(prepared.entry, createdNewEntry);
+          }
+          return prepared;
         }
         if (!canonicalParentSessionKey || !currentParentSessionEntry || !parentSessionTarget) {
           return unavailableSessionRequest("failed to resolve parent session for fork");
         }
-        const forkMaxTokens = await resolveSessionForkMaxTokens({
-          cfg: params.cfg,
-          agentId: target.agentId,
-          sessionKey: target.canonicalKey,
+        const forkResult = await prepareGatewaySessionFork({
+          request: params,
+          target,
           entry,
-          loadGatewayModelCatalogSnapshot: params.loadGatewayModelCatalogSnapshot,
+          existingEntry,
+          parent: { entry: currentParentSessionEntry, target: parentSessionTarget },
+          commitGuard,
+          withCommit: preparedLifecycle?.withCommit,
+          creationOperation,
         });
-        // The storage owner selects one source for both size admission and copying,
-        // so an active tail cannot make a smaller stable prefix fail the cap.
-        const forkFromParent = async (assertSourceCurrent?: () => void) =>
-          await prepareSessionForkFromParent({
-            parentEntry: currentParentSessionEntry,
-            agentId: parentSessionTarget.agentId,
-            ...(commitGuard || assertSourceCurrent
-              ? {
-                  commitGuard: () => {
-                    commitGuard?.();
-                    assertSourceCurrent?.();
-                  },
-                }
-              : {}),
-            parentSessionKey: canonicalParentSessionKey,
-            sessionKey: target.canonicalKey,
-            storePath: parentSessionTarget.storePath,
-            ...(forkMaxTokens ? { maxTokens: forkMaxTokens } : {}),
-            // Keep the fork transcript owned by the child store across agent boundaries.
-            targetStorePath: target.storePath,
-            ...(params.forkFrom ? { forkFrom: params.forkFrom } : {}),
-          });
-        const forkWithCreation = (assertSourceCurrent?: () => void) =>
-          creationOperation
-            ? runWithSessionEntryCreationPublication(creationOperation, () =>
-                forkFromParent(assertSourceCurrent),
-              )
-            : forkFromParent(assertSourceCurrent);
-        const forkResult = preparedLifecycle?.withCommit
-          ? await preparedLifecycle.withCommit(forkWithCreation)
-          : await forkWithCreation();
-        if (forkResult.status === "too-large") {
-          return invalidSessionRequest(
-            `parent session is too large to fork (${forkResult.decision.parentTokens}/${forkResult.decision.maxTokens} tokens)`,
-          );
+        if (!forkResult.ok) {
+          return forkResult;
         }
-        if (forkResult.status !== "prepared") {
-          return unavailableSessionRequest("failed to fork parent session transcript");
+        if (pendingForkSetup) {
+          Object.assign(forkResult.entry, projectWorkspace(forkResult.entry));
         }
-        return {
-          ...patched,
-          transcriptEvents: forkResult.events,
-          entry: buildForkedGatewaySessionEntry(
-            entry,
-            forkResult.transcript,
-            {
-              sessionKey: canonicalParentSessionKey,
-              entry: currentParentSessionEntry,
-            },
-            existingEntry,
-          ),
-        };
+        return { ...patched, ...forkResult };
       },
       {
         onPhase,
-        label,
+        ...(params.initialCatalogContinuation && params.atomicInitialization
+          ? { certifyNotCommitted: true as const }
+          : {}),
+        creationOperation: params.creationOperation,
+        label: creation?.via === "spawn" && creation.unclaimedLabel ? undefined : label,
         ...(params.initialEntry
           ? {
               activeSessionKey: target.canonicalKey,
               requireWriteSuccess: true,
             }
           : {}),
-        ...(commitGuard ? { commitGuard } : {}),
+        commitGuard,
         followRegistration,
         ...(bindPreparedCreation || params.bindSharingCreation
           ? {
@@ -1019,9 +1019,21 @@ async function createGatewaySessionInScope(
           : {}),
         afterCommitted: params.afterSessionCommitted,
         onLifecycleCommitted: (entry) => {
-          onPhase?.("publication");
           lifecyclePreparationCommitted = true;
           createdTargetCommitted = true;
+          if (createdNewEntry && params.atomicInitialization) {
+            atomicTarget = {
+              session: {
+                key: target.canonicalKey,
+                agentId: target.agentId,
+                storePath: target.storePath,
+                entry: projectPublicSessionEntry(entry),
+                isNew: true,
+              },
+              expectedEntry: structuredClone(entry),
+            };
+          }
+          onPhase?.("publication");
           if (createdNewEntry) {
             params.onCreatedSessionCommitted?.({
               key: target.canonicalKey,
@@ -1041,7 +1053,10 @@ async function createGatewaySessionInScope(
       throw error;
     });
     if (!created.ok) {
-      return sessionCreationFailure(created);
+      const failure = sessionCreationFailure(created);
+      return params.initialCatalogContinuation && params.atomicInitialization
+        ? { ...failure, initializationNotCommitted: true }
+        : failure;
     }
     onPhase?.("effects");
     createdContext = {
@@ -1056,14 +1071,12 @@ async function createGatewaySessionInScope(
         cfg: params.cfg,
         entry: created.entry,
         patch: { key: target.canonicalKey, agentRuntime: params.agentRuntime, model: params.model },
-        sessionKey: target.canonicalKey,
+        target: lifecycle.child,
         agentId: target.agentId,
         catalog: preparedModelCatalog?.entries,
       });
     }
     if (createdNewEntry) {
-      // The created fact belongs to this row generation; record it before a
-      // same-key delete can acquire the lifecycle fence and purge that state.
       await recordSessionCreated(params.cfg, {
         sessionKey: createdContext.key,
         agentId: createdContext.agentId,
@@ -1075,8 +1088,6 @@ async function createGatewaySessionInScope(
       const parentEntry = currentParentSessionEntry;
       const { emitGatewaySessionEndPluginHook, emitGatewaySessionStartPluginHook } =
         await loadSessionLifecycleRuntime();
-      // Child key shape does not establish lifecycle ownership. The caller owns
-      // that fact; omission keeps the shipped rollover for out-of-tree clients.
       if (params.succeedsParent !== false) {
         emitGatewaySessionEndPluginHook({
           cfg: params.cfg,
@@ -1108,8 +1119,8 @@ async function createGatewaySessionInScope(
       agentId: target.agentId,
       entry: projectPublicSessionEntry(created.entry),
       resolved: {
-        modelProvider: selectedModel.provider,
-        model: selectedModel.model,
+        modelProvider: selectedModel?.provider,
+        model: selectedModel?.model,
       },
       resetExisting: false,
     };
@@ -1121,7 +1132,7 @@ async function createGatewaySessionInScope(
     ...(requestedKey ? [requestedKey] : []),
     ...(initialTargetEntry?.sessionId ? [initialTargetEntry.sessionId] : []),
   ];
-  const lifecycleTargets = buildSessionCreateLifecycleTargets({
+  const lifecycle = buildSessionCreateLifecycleTargets({
     target,
     targetSessionId: initialTargetEntry?.sessionId,
     targetLifecycleIdentities,
@@ -1130,14 +1141,12 @@ async function createGatewaySessionInScope(
     parentSessionTarget,
     holdParentLifecycle,
   });
-  // Generated, keyed, same-store, and cross-agent creations all share the
-  // lifecycle owner's canonical identity order and one active mutation fence.
   onPhase?.("lifecycleAdmission");
   try {
     const result = await runSessionMutation({
       diagnosticLabel: "create",
       policy: "allow-live",
-      targets: lifecycleTargets,
+      targets: lifecycle.targets,
       run: createChildSession,
       finalize: async () => {
         if (!lifecyclePreparationCommitted) {
@@ -1151,10 +1160,33 @@ async function createGatewaySessionInScope(
     if (!result.ok) {
       return result;
     }
+    if (createdContext && !atomicTarget) {
+      await recordSessionOperatorSource({
+        agentId: createdContext.agentId,
+        sessionKey: createdContext.key,
+        storePath: createdContext.storePath,
+        authority: operatorAuthority,
+        log,
+      });
+    }
     onPhase?.("initialTurn");
-    return await completeGatewaySessionCreation(params, result, createdContext, commitGuard);
+    return await completeGatewaySessionCreation(
+      params,
+      result,
+      createdContext,
+      commitGuard,
+      atomicTarget?.expectedEntry,
+    );
+  } catch (error) {
+    if (atomicTarget) {
+      return rollbackAtomicGatewaySessionCreation(
+        atomicTarget.session,
+        atomicTarget.expectedEntry,
+        error,
+      );
+    }
+    throw error;
   } finally {
     releaseRuntimeSelection?.();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

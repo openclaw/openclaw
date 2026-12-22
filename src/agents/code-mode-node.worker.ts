@@ -55,12 +55,10 @@ type NodeCell = {
   progress: CodeModeNodeProgress;
 };
 
-// Each pool owns one cell and keeps its worker until that cell completes or expires.
 let cell: NodeCell | undefined;
 process.on("unhandledRejection", (reason, promise) => cell?.rejections.set(promise, reason));
 process.on("rejectionHandled", (promise) => cell?.rejections.delete(promise));
 
-// Pressure belongs to the isolate, including time between checkpoints and idle GC.
 let gcStartedAt = performance.now();
 let majorCollections = 0;
 let stormStartedAt = gcStartedAt;
@@ -109,13 +107,9 @@ observeGcSamples((samples) => {
   if (elapsedMs < 1_000) {
     return;
   }
-  // Frequent majors can thrash even with a modest GC time share. Sample heap only
-  // after sustained collection; the host deadline still interrupts synchronous loops.
   if (majorCollections >= elapsedMs / 50) {
     const heap = getHeapStatistics();
     if (heap.used_heap_size >= heap.heap_size_limit * 0.85) {
-      // A fatal worker error also retires a parked or warm isolate. Never let the
-      // guest catch this and continue allocating; the host maps the native cause.
       throw Object.assign(
         new Error(
           "Code Mode worker stopped after sustained garbage collection near its JavaScript heap limit",
@@ -150,7 +144,6 @@ function compileController(source: string): Script {
   });
 }
 
-// Compile trusted control scripts once per worker; each cell still owns a fresh context.
 const initializeScript = compileController(
   String.raw`
     (() => {
@@ -220,7 +213,6 @@ function evaluate(current: NodeCell, script: Script): unknown {
   if (remaining <= 0) {
     throw new CodeModeHeadlessTimeoutError();
   }
-  // The host interrupts this Worker; vm.timeout would create a native thread per evaluation.
   return script.runInContext(current.context);
 }
 
@@ -239,7 +231,6 @@ function createCell(
   progress: CodeModeNodeProgress,
   consumed?: () => void,
 ): NodeCell {
-  // Source validation consumes wall time; the separate headless CPU allowance starts here.
   const preparedAt = performance.now();
   const deadline = Math.min(
     startedAt + input.config.timeoutMs,
@@ -279,7 +270,6 @@ function createCell(
       current.admissionError = "too many pending code mode tool calls";
       throw new Error(current.admissionError);
     }
-    // The controller supplies strings; only JSON data and diagnostic stacks cross this bridge.
     if (!isBridgeMethod(method)) {
       throw new Error("unsupported code mode bridge method");
     }
@@ -440,9 +430,7 @@ async function run(input: NodeInput, channel?: WorkerTaskChannel): Promise<NodeR
       if (admissionError) {
         throw new ToolInputError(admissionError);
       }
-      // Native rejection/handled notifications arrive at the end of the turn.
       await setImmediate();
-      // Import rejection crosses Node's loader microtasks before guest catch/await can run.
       if (current.moduleImportRejected) {
         current.moduleImportRejected = false;
         continue;
@@ -452,7 +440,7 @@ async function run(input: NodeInput, channel?: WorkerTaskChannel): Promise<NodeR
       if (pending && current.pendingRequests.length === 0) {
         throw new ToolInputError("code mode promise is pending without host work");
       }
-      if (pending || current.pendingRequests.length > 0) {
+      if (pending || (current.outcome?.ok && current.pendingRequests.length > 0)) {
         const settlementMode = pending
           ? { kind: "awaiting" as const }
           : {
@@ -464,7 +452,6 @@ async function run(input: NodeInput, channel?: WorkerTaskChannel): Promise<NodeR
           canceledRequestIds: current.canceledRequestIds,
           settlementMode,
           output,
-          // Worker-wide V8 allocation is diagnostic, not a per-context memory bound.
           memoryUsedBytes: getHeapStatistics().used_heap_size,
           ...(current.networkContentObserved ? { networkContentObserved: true as const } : {}),
         };
@@ -535,7 +522,6 @@ async function run(input: NodeInput, channel?: WorkerTaskChannel): Promise<NodeR
     }
   } catch (error) {
     const timeout = error instanceof CodeModeHeadlessTimeoutError;
-    // Guest exceptions arrive through the observed outcome; this catch owns worker failures.
     const failurePhase =
       error instanceof ToolInputError ? "input" : timeout && progress.deadline ? "guest" : "host";
     channel?.notify({
@@ -562,7 +548,6 @@ async function run(input: NodeInput, channel?: WorkerTaskChannel): Promise<NodeR
       failurePhase,
     );
   } finally {
-    // Rejected source and failed settlement still release the task's input custody.
     consume();
   }
 }

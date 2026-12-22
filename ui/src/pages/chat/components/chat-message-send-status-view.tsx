@@ -1,18 +1,24 @@
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createTimeout } from "../../../lib/reactive/timers.ts";
+import type { PendingSteer } from "../chat-pending-inputs.ts";
 import { isChatSendReconnecting } from "../chat-send-presentation.ts";
 import type { readPendingSendStatus } from "../chat-thread-items.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
+registerEnglishCatalog(registerChatSessionEnglish);
 
 export type ChatSendStatusActions = {
+  onSteerNow?: (runId: string) => void;
   connected?: boolean;
   onRetryQueuedMessage?: (id: string) => void;
   onDiscardQueuedMessage?: (id: string) => void;
   queuedMessageAction?: {
     id: string;
     label?: string;
+    waitingForPlacement?: boolean;
     onAction?: () => void;
     onDiscard?: () => void;
   };
@@ -38,7 +44,6 @@ function SendStatusAction(props: {
           }
           title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
           onClick={(event: MouseEvent) => {
-            // Chromium may retarget click 2 to the next row after removal.
             if (props.kind === "retry" || event.detail <= 1) {
               props.callback?.(props.id);
             }
@@ -58,19 +63,43 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
     props.actions.queuedMessageAction?.id === props.status?.id
       ? props.actions.queuedMessageAction
       : undefined;
-  const pending = () =>
-    props.status && props.status.state !== "failed" && props.status.state !== "held";
+  const [slow, setSlow] = createSignal(false);
+  createTimeout(
+    () => setSlow(true),
+    () => 350,
+  );
+  const needsReview = () => props.status?.state === "failed" || props.status?.state === "held";
   const reconnecting = () => isChatSendReconnecting(props.status?.state, props.actions.connected);
   const retry = () =>
-    pending() ? undefined : (action()?.onAction ?? props.actions.onRetryQueuedMessage);
+    needsReview() ? (action()?.onAction ?? props.actions.onRetryQueuedMessage) : undefined;
   const discard = () =>
-    props.status
+    needsReview() || reconnecting() || props.status?.state === "submitting"
       ? action()
         ? action()?.onDiscard
         : props.actions.onDiscardQueuedMessage
       : undefined;
+  const label = (state: NonNullable<SendStatus>["state"]) => {
+    switch (state) {
+      case "failed":
+        return t("chat.queue.notSent");
+      case "held":
+        return t("chat.queue.states.needsReview");
+      case "waiting-model":
+      case "submitting":
+      case "waiting-idle":
+      case "sending":
+        return t("chat.queue.states.waitingToSend");
+      case "waiting-reconnect":
+        return t(
+          reconnecting()
+            ? "chat.queue.states.waitingForReconnect"
+            : "chat.queue.states.waitingToSend",
+        );
+    }
+    return state satisfies never;
+  };
   return (
-    <Show when={props.status}>
+    <Show when={(slow() || needsReview() || reconnecting()) && props.status}>
       {(status) => (
         <span
           class="chat-send-status"
@@ -78,16 +107,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
           data-send-state={status().state}
         >
           <span class="chat-send-status__part">
-            <span aria-hidden="true">{"·"}</span>
-            <span>
-              {t(
-                reconnecting()
-                  ? "chat.queue.states.waitingForReconnect"
-                  : status().state === "held"
-                    ? "chat.queue.states.needsReview"
-                    : "chat.queue.notSent",
-              )}
-            </span>
+            <span role="status">{label(status().state)}</span>
           </span>
           <SendStatusAction
             kind="retry"
@@ -98,6 +118,32 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
           <SendStatusAction kind="discard" id={status().id} callback={discard()} />
         </span>
       )}
+    </Show>
+  );
+}
+
+export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
+  return (
+    <Show when={props.input?.sendNow && props.onSend}>
+      <div class="chat-steer-now chat-message-source chat-send-status__part">
+        <button
+          class="chat-send-status__action"
+          type="button"
+          onClick={() => props.onSend?.(props.input!.runId!)}
+        >
+          {t("chat.pendingInputs.sendNow")}
+        </button>
+      </div>
+    </Show>
+  );
+}
+
+export function ChatSteerRow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
+  return (
+    <Show when={props.input?.sendNow && props.onSend}>
+      <div class="chat-message-actions-row chat-message-actions-row--steer">
+        <ChatSteerNow input={props.input} onSend={props.onSend} />
+      </div>
     </Show>
   );
 }

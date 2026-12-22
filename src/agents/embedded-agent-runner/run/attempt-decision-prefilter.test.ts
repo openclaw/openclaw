@@ -6,11 +6,9 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { AgentDefaultsBaseSchema } from "../../../config/zod-schema.agent-defaults-base.js";
-import type {
-  DecisionEvaluation,
-  evaluateDecisionV2InRegistry,
-} from "../../../decisions/runtime.js";
-import type { DecisionAnswerV2, DecisionOutcomeV2 } from "../../../decisions/types-v2.js";
+import type { DecisionOutcomeV2 } from "../../../decisions/host-outcomes.js";
+import type { evaluateDecisionV2InRegistry } from "../../../decisions/runtime.js";
+import type { DecisionAnswerV2 } from "../../../decisions/types-v2.js";
 import type { AssistantMessage, UserMessage, ToolResultMessage } from "../../../llm/types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { makeAgentUserMessage } from "../../test-helpers/agent-message-fixtures.js";
@@ -26,7 +24,6 @@ vi.mock("../../../decisions/runtime.js", () => ({
   ) => ({
     outcome: await mocks.evaluate(...args),
   }),
-  completeDecisionEvaluation: (evaluation: DecisionEvaluation) => evaluation.outcome,
 }));
 vi.mock("../../../plugins/runtime/gateway-request-scope.js", () => ({
   getPluginRegistryForContext: () => null,
@@ -192,6 +189,14 @@ it.each(["missing_request_context", "next_response_needs_tools"])(
 );
 it("retains tools without retry on transport failure", async () => {
   mocks.evaluate.mockResolvedValue({ status: "unavailable", reason: "transport" });
+  expect((await evaluate()).shouldPruneTools).toBe(false);
+  expect(mocks.evaluate).toHaveBeenCalledOnce();
+});
+it("keeps tools when the configured chat profile cannot assess the request", async () => {
+  mocks.evaluate.mockImplementationOnce(async (...args) => {
+    expect(args[7]).toEqual({ onProfileRejection: "unavailable" });
+    return { status: "unavailable", reason: "unsupported-input" };
+  });
   expect((await evaluate()).shouldPruneTools).toBe(false);
   expect(mocks.evaluate).toHaveBeenCalledOnce();
 });

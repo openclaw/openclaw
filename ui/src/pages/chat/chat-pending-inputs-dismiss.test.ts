@@ -6,21 +6,24 @@ import type {
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { t } from "../../i18n/index.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import {
+  captureChatOutboxAdmission,
+  storageTargetForComposer,
+  subscribeStoredChatOutboxChanges,
+} from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
-import { applyChatPendingInputs, buildPendingInputItems } from "./chat-pending-inputs.ts";
+import { applyChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
-import {
-  createTestTranscript,
-  disposeChatView,
-  renderChatInto,
-  renderChatView,
-} from "./chat-view.test-helpers.ts";
+import { createTestTranscript, renderChatInto, renderChatView } from "./chat-view.test-helpers.ts";
+import type { ChatProps } from "./chat-view.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -31,23 +34,18 @@ type PageItem = ChatPendingInputsPage["items"][number];
 
 const sessionKey = "agent:main:retired-inputs";
 const sessionId = "retired-input-session";
-const retained = (
-  id: string,
-  state: PageItem["state"],
-  content: unknown,
-  acceptedAt: number,
-): PageItem => ({
+const cancelledInput = (id: string, content: string, acceptedAt: number): PageItem => ({
   id,
   runId: `${id}-run`,
   acceptedAt,
-  state,
+  state: "cancelled",
   message: { role: "user", content, timestamp: acceptedAt },
 });
 const page: ChatPendingInputsPage = {
   total: 2,
   items: [
-    retained("interrupted-input", "interrupted", "Draft the release notes", 100),
-    retained("cancelled-input", "cancelled", "Rename the staging bucket", 101),
+    cancelledInput("first-input", "Draft the release notes", 100),
+    cancelledInput("cancelled-input", "Rename the staging bucket", 101),
   ],
 };
 const tombstone = (input: PageItem): PageItem => ({
@@ -61,15 +59,28 @@ const dismissed = (ids: string[], missingIds: string[] = []): ChatPendingInputsD
   missingIds,
 });
 
-const containers: HTMLElement[] = [];
+const admitCopy = (
+  host: ReturnType<typeof makeChatHost>,
+  id: string,
+  sendRunId: string,
+  extra: Partial<ChatQueueItem> = {},
+) =>
+  expect(
+    admitQueuedMessageForSession(host, captureChatOutboxAdmission(host, sessionKey), {
+      id,
+      sendRunId,
+      sessionKey,
+      text: id,
+      createdAt: 1,
+      ...extra,
+    }),
+  ).toBe(true);
+
 beforeEach(() => {
   installTranscriptDomMocks();
   vi.stubGlobal("sessionStorage", createStorageMock());
 });
-afterEach(() => {
-  containers.splice(0).forEach(disposeChatView);
-  resetTranscriptTestDom();
-});
+afterEach(resetTranscriptTestDom);
 
 async function setup(
   dismiss: (
@@ -79,64 +90,45 @@ async function setup(
     canSend?: boolean;
     canDismissPendingInputs?: boolean;
     retained?: ChatPendingInputsPage;
+    noticeCount?: number;
   } = {},
 ) {
   const initial = options.retained ?? page;
-  const serverDismissed = new Set<string>();
   const historyState = makeChatHost({
     sessionKey,
     currentSessionId: sessionId,
     requestHandlers: {
-      "chat.pendingInputs.dismiss": async (params: unknown) => {
-        const result = await dismiss(params);
-        result.dismissedIds.forEach((id) => serverDismissed.add(id));
-        return result;
-      },
-      "chat.history": () => ({
-        sessionId,
-        pendingInputs: {
-          ...initial,
-          items: initial.items.map((input) =>
-            serverDismissed.has(input.id) ? tombstone(input) : input,
-          ),
-        },
-      }),
+      "chat.pendingInputs.dismiss": dismiss,
+      "chat.history": () => ({ sessionId, pendingInputs: initial }),
     },
   });
   applyChatPendingInputs(historyState, initial);
   const transcript = createTestTranscript();
-  const overrides = {
+  const overrides: Partial<ChatProps> = {
     transcript,
     historyState,
     sessionKey,
     messages: [{ role: "assistant", content: "Earlier reply", timestamp: 50 }],
-    ...(options.canSend === undefined ? {} : { canSend: options.canSend }),
-    ...(options.canDismissPendingInputs === undefined
-      ? {}
-      : { canDismissPendingInputs: options.canDismissPendingInputs }),
+    canSend: options.canSend ?? true,
+    canDismissPendingInputs: options.canDismissPendingInputs ?? true,
   };
   const container = renderChatView(overrides);
-  containers.push(container);
-  const viewport = transcript.scrollElement!;
+  const viewport = await waitForSolid(() =>
+    expectDefined(transcript.scrollElement, "transcript viewport"),
+  );
   Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 600 });
   for (const observer of resizeObservers) {
     observer.emitTarget(viewport, 800, 600);
   }
-  await vi.dynamicImportSettled();
   await vi.waitFor(() =>
-    expect(container.querySelectorAll(".chat-notice")).toHaveLength(initial.items.length),
+    expect(container.querySelectorAll(".chat-notice")).toHaveLength(
+      options.noticeCount ?? initial.items.length,
+    ),
   );
-  const rerender = () => renderChatInto(container, overrides);
+  const rerender = (messages = overrides.messages) =>
+    renderChatInto(container, { ...overrides, messages, error: historyState.chatError });
   const named = (label: string) =>
     container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-  const admitCopy = (id: string, sendRunId: string, extra: Record<string, unknown> = {}) =>
-    expect(
-      admitQueuedMessageForSession(
-        historyState,
-        captureChatOutboxAdmission(historyState, sessionKey, undefined),
-        { id, sendRunId, sessionKey, text: id, createdAt: 1, ...extra },
-      ),
-    ).toBe(true);
   const expectDismiss = (inputIds: string[]) =>
     expect(historyState.request).toHaveBeenCalledWith("chat.pendingInputs.dismiss", {
       sessionKey,
@@ -153,186 +145,141 @@ async function setup(
     );
   return {
     historyState,
+    container,
     rerender,
     named,
-    admitCopy,
+    admitCopy: (id: string, runId: string) => admitCopy(historyState, id, runId),
     expectDismiss,
     refreshed,
     outboxIds: () => listStoredChatOutboxes(historyState).flatMap((o) => o.queue.map((i) => i.id)),
     text: () => container.textContent ?? "",
     hasRow: (id: string) =>
       container.querySelector(`[data-chat-row-key="pending-input:${id}:state"]`) !== null,
-    dismissButtons: () =>
-      [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
-        (button) => button.textContent?.trim() === "Dismiss",
-      ),
+    dismissButtons: () => container.querySelectorAll(".chat-notice button[aria-label^='Dismiss ']"),
     rowButton: (label: string) => expectDefined(named(label), label),
   };
 }
 
-const dismissAllLabel = "Dismiss all interrupted and cancelled messages shown";
-const interruptedLabel = "Dismiss interrupted message: Draft the release notes";
-const cancelledLabel = "Dismiss cancelled message: Rename the staging bucket";
+const firstLabel = "Dismiss unsent message: Draft the release notes";
+const cancelledLabel = "Dismiss unsent message: Rename the staging bucket";
 
-describe("retired pending input dismissal", () => {
-  it("hides every dismissal control from a viewer who cannot mutate the session", async () => {
-    const view = await setup(() => dismissed([]), { canDismissPendingInputs: false });
-    expect(view.hasRow("interrupted-input")).toBe(true);
-    expect(view.dismissButtons()).toHaveLength(0);
-    expect(view.named(dismissAllLabel)).toBeNull();
-  });
-
-  it("lets a writer dismiss while sending is unavailable", async () => {
-    const view = await setup(() => dismissed([]), { canSend: false });
-    expect(view.dismissButtons()).toHaveLength(2);
-    expect(view.named(interruptedLabel)).not.toBeNull();
-    expect(view.named(cancelledLabel)).not.toBeNull();
-    expect(view.named(dismissAllLabel)?.textContent?.trim()).toBe("Dismiss all");
-  });
-
-  it("names text-less inputs by their attachments or image count", async () => {
-    const view = await setup(() => dismissed([]), {
+describe("cancelled pending input dismissal", () => {
+  it("keeps individual dismissal available to a writer when sending is unavailable", async () => {
+    const writer = await setup(() => dismissed([]), {
+      canSend: false,
+      noticeCount: 2,
       retained: {
-        total: 1,
+        total: page.items.length + 1,
         items: [
-          retained(
-            "image-input",
-            "interrupted",
-            [{ type: "image", source: { type: "url", url: "https://example.com/proof.png" } }],
-            100,
-          ),
+          ...page.items,
+          {
+            ...cancelledInput("user-stopped", "Keep my stopped request", 104),
+            endCause: "user-stop",
+          },
         ],
       },
     });
-    expect(view.named("Dismiss interrupted message: Image (1)")).not.toBeNull();
-  });
-
-  it("marks only visible retired custody as dismissable", () => {
-    const items = buildPendingInputItems(
-      [
-        ...page.items,
-        tombstone(retained("dismissed-input", "cancelled", "Already dismissed", 102)),
-        retained("queued-input", "queued", "Summarize the open pull requests", 103),
-      ],
-      [],
-    );
-    expect(
-      items.flatMap((item) =>
-        item.kind === "notice" && item.retiredPendingInput ? [item.retiredPendingInput] : [],
-      ),
-    ).toEqual([
-      { id: "interrupted-input", status: "interrupted", preview: "Draft the release notes" },
-      { id: "cancelled-input", status: "cancelled", preview: "Rename the staging bucket" },
-    ]);
+    expect(writer.dismissButtons()).toHaveLength(2);
+    expect(writer.text()).toContain("Keep my stopped request");
+    expect(writer.named(firstLabel)).not.toBeNull();
+    expect(writer.text()).not.toContain("Dismiss all");
+    const viewer = await setup(() => dismissed([]), {
+      canSend: false,
+      canDismissPendingInputs: false,
+    });
+    expect(viewer.dismissButtons()).toHaveLength(0);
+    expect(viewer.text()).toContain("Canceled");
+    expect(viewer.text()).not.toMatch(/send it again/i);
   });
 
   it("hides a dismissed row at once and keeps it hidden after the Gateway confirms", async () => {
     const reply = createDeferred<ChatPendingInputsDismissResult>();
-    const view = await setup(() => reply.promise);
-    view.rowButton(interruptedLabel).click();
+    const requested = createDeferred();
+    const view = await setup(() => {
+      requested.resolve();
+      return reply.promise;
+    });
+    view.rowButton(firstLabel).click();
     view.rerender();
-    expect(view.hasRow("interrupted-input")).toBe(false);
+    expect(view.hasRow("first-input")).toBe(false);
     expect(view.hasRow("cancelled-input")).toBe(true);
-    view.expectDismiss(["interrupted-input"]);
-    reply.resolve(dismissed(["interrupted-input"]));
+    await requested.promise;
+    view.expectDismiss(["first-input"]);
+    reply.resolve(dismissed(["first-input"]));
     await view.refreshed();
     applyChatPendingInputs(view.historyState, page);
     view.rerender();
-    expect(view.hasRow("interrupted-input")).toBe(false);
+    expect(view.hasRow("first-input")).toBe(false);
     expect(view.dismissButtons()).toHaveLength(1);
   });
 
-  it("dismisses exactly the displayed rows from the footer", async () => {
-    const view = await setup(() => dismissed(["interrupted-input", "cancelled-input"]));
-    view.rowButton(dismissAllLabel).click();
-    view.rerender();
-    expect(view.hasRow("interrupted-input")).toBe(false);
-    expect(view.hasRow("cancelled-input")).toBe(false);
-    expect(view.named(dismissAllLabel)).toBeNull();
-    view.expectDismiss(["interrupted-input", "cancelled-input"]);
-  });
-
-  it("restores only the rows of the request that failed", async () => {
-    const replies = new Map([
-      ["interrupted-input", createDeferred<ChatPendingInputsDismissResult>()],
-      ["cancelled-input", createDeferred<ChatPendingInputsDismissResult>()],
-    ]);
-    const view = await setup((params) => {
-      const [id] = (params as { inputIds: string[] }).inputIds;
-      return expectDefined(replies.get(id!), "reply").promise;
-    });
-    view.rowButton(interruptedLabel).click();
+  it("restores only the row whose dismissal failed", async () => {
+    const first = createDeferred<ChatPendingInputsDismissResult>();
+    const second = createDeferred<ChatPendingInputsDismissResult>();
+    const view = await setup((params) =>
+      (params as { inputIds: string[] }).inputIds[0] === "first-input"
+        ? first.promise
+        : second.promise,
+    );
+    view.rowButton(firstLabel).click();
     view.rowButton(cancelledLabel).click();
     view.rerender();
     expect(view.dismissButtons()).toHaveLength(0);
-    replies
-      .get("interrupted-input")!
-      .reject(new Error("Only interrupted or cancelled pending inputs can be dismissed"));
+    await vi.waitFor(() => view.expectDismiss(["first-input"]));
+    await vi.waitFor(() => view.expectDismiss(["cancelled-input"]));
+    first.reject(new Error("Dismissal failed"));
     await vi.waitFor(() => {
       view.rerender();
-      expect(view.text()).toContain("Only interrupted or cancelled pending inputs");
+      expect(view.text()).toContain("Dismissal failed");
     });
-    expect(view.hasRow("interrupted-input")).toBe(true);
+    expect(view.hasRow("first-input")).toBe(true);
     expect(view.hasRow("cancelled-input")).toBe(false);
-    replies.get("cancelled-input")!.resolve(dismissed(["cancelled-input"]));
+    second.resolve(dismissed(["cancelled-input"]));
     await view.refreshed();
-    view.rerender();
-    expect(view.hasRow("cancelled-input")).toBe(false);
-    expect(view.dismissButtons()).toHaveLength(1);
-  });
-
-  it("treats an input the Gateway no longer retains as done", async () => {
-    const view = await setup(() => dismissed([], ["cancelled-input"]));
-    view.rowButton(cancelledLabel).click();
-    await view.refreshed();
-    view.rerender();
-    expect(view.hasRow("cancelled-input")).toBe(false);
-    expect(view.text()).not.toContain("Error");
-  });
-
-  it("retires browser copies by the Gateway's run ids even after the view moved on", async () => {
-    const reply = createDeferred<ChatPendingInputsDismissResult>();
-    const view = await setup(() => reply.promise);
-    view.admitCopy("browser-copy", "interrupted-input-run");
-    view.admitCopy("other-device-copy", "cancelled-input-run");
-    view.admitCopy("unrelated", "other-run");
-    view.rowButton(dismissAllLabel).click();
-    view.historyState.sessionKey = "agent:main:another-conversation";
-    reply.resolve(dismissed(["interrupted-input", "cancelled-input"]));
-    await vi.waitFor(() => expect(view.outboxIds()).toEqual(["unrelated"]));
   });
 
   it("does not retire a replacement connection's outbox from a stale dismissal", async () => {
     const reply = createDeferred<ChatPendingInputsDismissResult>();
     const view = await setup(() => reply.promise);
-    view.admitCopy("replacement-copy", "interrupted-input-run");
-    view.rowButton(interruptedLabel).click();
+    view.admitCopy("replacement-copy", "first-input-run");
+    view.rowButton(firstLabel).click();
+    await vi.waitFor(() => view.expectDismiss(["first-input"]));
     view.historyState.client = createTestGatewayClient(view.historyState.request);
-    reply.resolve(dismissed(["interrupted-input"]));
+    reply.resolve(dismissed(["first-input"]));
     await vi.waitFor(() => expect(view.historyState.chatPendingInputs?.dismissing?.size).toBe(0));
     expect(view.outboxIds()).toEqual(["replacement-copy"]);
   });
 
-  it("keeps a pending dismissal through a history refresh that replaces the page", async () => {
-    const reply = createDeferred<ChatPendingInputsDismissResult>();
-    const view = await setup(() => reply.promise);
-    view.admitCopy("browser-copy", "interrupted-input-run");
-    view.rowButton(dismissAllLabel).click();
-    applyChatPendingInputs(view.historyState, {
-      total: 3,
-      items: [
-        ...page.items.map((input) => ({ ...input })),
-        retained("newer-input", "interrupted", "Check the deploy logs", 102),
-      ],
+  it("does not dispatch a dismissal after its connection changes while loading the action", async () => {
+    const view = await setup(() => dismissed(["first-input"]));
+    view.rowButton(firstLabel).click();
+    view.historyState.client = createTestGatewayClient(view.historyState.request);
+    await vi.waitFor(() => expect(view.historyState.chatPendingInputs?.dismissing?.size).toBe(0));
+    expect(
+      view.historyState.request.mock.calls.some(
+        ([method]) => method === "chat.pendingInputs.dismiss",
+      ),
+    ).toBe(false);
+    view.rerender();
+    expect(view.hasRow("first-input")).toBe(true);
+  });
+
+  it("restores the row and shows an action module loading failure", async () => {
+    // mock-isolation: fail the lazy import without evaluating the real request module.
+    vi.doMock("./chat-pending-inputs.runtime.ts", () => {
+      throw new Error("Could not load pending input actions");
     });
-    view.rerender();
-    expect(view.hasRow("interrupted-input")).toBe(false);
-    expect(view.hasRow("cancelled-input")).toBe(false);
-    expect(view.hasRow("newer-input")).toBe(true);
-    reply.resolve(dismissed(["interrupted-input", "cancelled-input"]));
-    await vi.waitFor(() => expect(view.outboxIds()).toEqual([]));
-    view.rerender();
-    expect(view.hasRow("interrupted-input")).toBe(false);
+    try {
+      const view = await setup(() => dismissed(["first-input"]));
+      view.rowButton(firstLabel).click();
+      await vi.waitFor(() => {
+        view.rerender();
+        expect(view.text()).toContain("Could not load pending input actions");
+      });
+      expect(view.hasRow("first-input")).toBe(true);
+    } finally {
+      vi.doUnmock("./chat-pending-inputs.runtime.ts");
+    }
   });
 
   it("does not resend a copy after history confirms another client dismissed it", async () => {
@@ -344,26 +291,138 @@ describe("retired pending input dismissal", () => {
           sessionId,
           messages: [],
           pendingInputs: { total: 1, items: [tombstone(page.items[0]!)] },
-          inputReceipts: [{ runId: "interrupted-input-run", state: "pending", cancelled: true }],
+          inputReceipts: [{ runId: "first-input-run", state: "pending", cancelled: true }],
           sessionInfo: { key: sessionKey, sessionId, status: "done", hasActiveRun: false },
         }),
       },
     });
-    expect(
-      admitQueuedMessageForSession(host, captureChatOutboxAdmission(host, sessionKey), {
-        id: "stale-copy",
-        sendRunId: "interrupted-input-run",
-        sessionKey,
-        sessionId,
-        text: "Draft the release notes",
-        createdAt: 100,
-        sendAttempts: 1,
-        sendState: "waiting-reconnect",
-      }),
-    ).toBe(true);
+    admitCopy(host, "stale-copy", "first-input-run", {
+      sessionId,
+      sendAttempts: 1,
+      sendState: "waiting-reconnect",
+    });
     await loadChatHistory(host);
     await resumeStoredChatOutboxes(host);
     expect(listStoredChatOutboxes(host)).toEqual([]);
     expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
   });
 });
+
+it.each(
+  [false, true].flatMap((navigate) =>
+    [false, true].map((replacement) => ({ navigate, replacement })),
+  ),
+)(
+  "retires a dismissed Matrix copy by its captured stored address (navigation: $navigate, replacement: $replacement)",
+  async ({ navigate, replacement }) => {
+    const route = "agent:main:matrix:direct:alice:thread:$Ab";
+    const requested = createDeferred();
+    const reply = createDeferred<ChatPendingInputsDismissResult>();
+    const host = makeChatHost({
+      sessionKey: route,
+      currentSessionId: sessionId,
+      requestHandlers: {
+        "chat.pendingInputs.dismiss": () => {
+          requested.resolve();
+          return reply.promise;
+        },
+        "chat.history": { sessionId, pendingInputs: { total: 0, items: [] } },
+      },
+    });
+    applyChatPendingInputs(host, page);
+    expect(
+      admitQueuedMessageForSession(host, captureChatOutboxAdmission(host, route, "main"), {
+        id: "dismissed-copy",
+        text: "Retained copy",
+        createdAt: 1,
+        sendRunId: "first-input-run",
+        sessionKey: route,
+        routingSessionKey: route,
+        sessionId: replacement ? "replacement-physical" : sessionId,
+        sendState: "waiting-reconnect",
+        sendAttempts: 1,
+      }),
+    ).toBe(true);
+    expect(listStoredChatOutboxes(host)[0]?.sessionKey).toBe(route.toLowerCase());
+    const action = mutateChatPendingInput(host, { kind: "dismiss", inputId: "first-input" });
+    try {
+      await requested.promise;
+      expect(host.request).toHaveBeenCalledWith("chat.pendingInputs.dismiss", {
+        sessionKey: route,
+        agentId: "main",
+        sessionId,
+        inputIds: ["first-input"],
+      });
+      if (navigate) {
+        host.sessionKey = "agent:main:matrix:direct:alice:thread:$ab";
+        host.currentSessionId = "selected-other-physical";
+      }
+      reply.resolve(dismissed(["first-input"]));
+      await action;
+      expect(
+        listStoredChatOutboxes(host).flatMap((outbox) => outbox.queue.map(({ id }) => id)),
+      ).toEqual(replacement ? ["dismissed-copy"] : []);
+    } finally {
+      reply.resolve(dismissed(["first-input"]));
+      await action;
+    }
+  },
+);
+
+it.each(["read", "write"])(
+  "shows a local storage failure after the Gateway accepts a dismissal (%s)",
+  async (failure) => {
+    const reply = createDeferred<ChatPendingInputsDismissResult>();
+    const view = await setup(() => reply.promise);
+    view.admitCopy("retained-dismissed-copy", "first-input-run");
+    view.rowButton(firstLabel).click();
+    await vi.waitFor(() => view.expectDismiss(["first-input"]));
+    const key = storageTargetForComposer(view.historyState).key;
+    const originalGet = sessionStorage.getItem.bind(sessionStorage);
+    const originalSet = sessionStorage.setItem.bind(sessionStorage);
+    const originalRemove = sessionStorage.removeItem.bind(sessionStorage);
+    const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+      if (target === key && failure === "read") {
+        throw new Error("Storage unavailable");
+      }
+      return originalGet(target);
+    });
+    const set = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+      if (target === key && failure === "write") {
+        throw new Error("Storage unavailable");
+      }
+      originalSet(target, value);
+    });
+    const remove = vi.spyOn(sessionStorage, "removeItem").mockImplementation((target) => {
+      if (target === key && failure === "write") {
+        throw new Error("Storage unavailable");
+      }
+      originalRemove(target);
+    });
+    const stop = subscribeStoredChatOutboxChanges(() => {});
+    if (failure === "read") {
+      const event = new StorageEvent("storage", { key });
+      Object.defineProperty(event, "storageArea", { value: sessionStorage });
+      window.dispatchEvent(event);
+    }
+    try {
+      reply.resolve(dismissed(["first-input"]));
+      await view.refreshed();
+      const error = t("chat.pendingInputs.dismissStorageFailed");
+      expect(error).toContain("Dismissed on the Gateway");
+      expect(error).toContain("Reload, then review your saved messages");
+      expect(view.historyState.chatError).toBe(error);
+      view.rerender();
+      await waitForSolid(() => expect(view.text()).toContain(error));
+      expect(view.hasRow("first-input")).toBe(false);
+      get.mockRestore();
+      expect(view.outboxIds()).toEqual(["retained-dismissed-copy"]);
+    } finally {
+      stop();
+      get.mockRestore();
+      set.mockRestore();
+      remove.mockRestore();
+      reply.resolve(dismissed(["first-input"]));
+    }
+  },
+);

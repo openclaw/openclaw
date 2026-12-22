@@ -132,9 +132,6 @@ export function clawHubIdentityFromEnvironment(env) {
   return identity;
 }
 
-// actions/download-artifact writes a lone `pattern` match straight into `path`
-// instead of `path/<artifact>`, so a one-package matrix must read the flat
-// layout; anything else keeps the per-artifact directory contract.
 export function resolvePackedClawHubArtifactDir({ directory, artifactName, matrixSize }) {
   const nested = join(directory, artifactName);
   if (existsSync(nested) || matrixSize !== 1) {
@@ -162,8 +159,6 @@ export function readPackedClawHubTransaction({ artifactDir, packageName, version
   ) {
     throw new Error("Packed ClawHub package identity mismatch.");
   }
-  // Match ClawHub's hashSkillFiles/buildGitHubFolderContentHash contract:
-  // package-relative regular files, locale-sorted paths, NUL-separated fields.
   const payload = inspected.inventory
     .filter((entry) => entry.type === "file")
     .map((entry) => ({
@@ -318,9 +313,6 @@ function listRunArtifactNames(runId, runGhJson) {
   throw new Error("Incomplete release parent artifact inventory.");
 }
 
-// A completed parent cannot mint another receipt, so recovery names the original
-// child attempt its parent receipt is bound to. Explicit dispatch inputs win;
-// otherwise the parent attempt must own exactly one v2 receipt naming that child.
 function resolveAuthorizedClawHubChild(env, parentRunId, parentRunAttempt, runGhJson) {
   const explicitRunId = env.RECOVERED_CLAWHUB_RUN_ID?.trim() ?? "";
   const explicitRunAttempt = env.RECOVERED_CLAWHUB_RUN_ATTEMPT?.trim() ?? "";
@@ -349,9 +341,6 @@ function resolveAuthorizedClawHubChild(env, parentRunId, parentRunAttempt, runGh
   return { authorizedChildRunId: child[1], authorizedChildRunAttempt: child[2] };
 }
 
-// Mirrors openclaw/clawhub convex/lib/openClawPublishAuthorization.ts RECOVERY_RECEIPT_KEYS /
-// parseRecoveryReceipt / validateRecoveryReceipt: version 2, a human actor, the authorized
-// original child attempt, and an exact receipt within the verifier's 8 KiB file bound.
 export function createClawHubRecoveryApproval(env, runGhJson = api) {
   if (env.GITHUB_REPOSITORY !== REPOSITORY) {
     throw new Error("ClawHub recovery approval repository mismatch.");
@@ -661,8 +650,6 @@ async function main() {
       parent: true,
     });
     validateClawHubWorkflowRun(api(`actions/runs/${identity.runId}`), identity);
-    // Core npm publication and the exact package roster are immutable before
-    // this point; later parent work must not revoke these transactions.
     result = createClawHubParentAuthorization(transactions, "automated-sealed");
     appendFileSync(env.GITHUB_OUTPUT, `artifact_name=${clawHubParentArtifactName(identity)}\n`);
   } else if (positionals[0] === "recovery-approval") {

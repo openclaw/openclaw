@@ -11,7 +11,6 @@ type JsonValidationOptions = {
 };
 
 export function isPlainDecisionRecord(value: unknown): value is Record<string, unknown> {
-  // The shared record guard accepts class instances; decision evidence must exclude them.
   return (
     isRecord(value) &&
     (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
@@ -82,7 +81,6 @@ function finiteJsonUnchecked(
       if (array && key === "length") {
         continue;
       }
-      // Hidden data would disappear from the admitted structured clone.
       if (!descriptor.enumerable || !Object.hasOwn(descriptor, "value")) {
         return false;
       }
@@ -104,7 +102,6 @@ function finiteJsonUnchecked(
   if (tooDeep || nodes > maxNodes || bytes > maxBytes) {
     return "oversized";
   }
-  // Bound encoded escaping/structure as well as string payloads.
   return Buffer.byteLength(JSON.stringify(value)) > maxBytes ? "oversized" : "valid";
 }
 
@@ -148,4 +145,18 @@ export function validDecisionCriteria(type: unknown, criteria: unknown): boolean
           ([key, entry]) => (key === "true" || key === "false") && decisionEntry(entry),
         )))
   );
+}
+
+export function exactKeys(left: object, right: object): boolean {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key))
+  );
+}
+
+export function hasOnlyDecisionFields(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key));
 }

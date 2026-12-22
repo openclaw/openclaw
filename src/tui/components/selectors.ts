@@ -9,16 +9,12 @@ export function createSearchableSelectList(items: SearchableSelectItem[], maxVis
   return new SearchableSelectList(items, maxVisible, searchableSelectListTheme);
 }
 
-// A name like "DeepSeek V4.1 Flash" only restates the id "deepseek-v4.1-flash".
 const comparable = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
-/**
- * Lists the current model and recommended models first; other models of a
- * provider that recommends any wait behind an "All models" row.
- */
 export function modelSelectItems(
   models: readonly TuiModelChoice[],
   currentRef?: string,
+  screenReader = false,
 ): SearchableSelectItem[] {
   const recommendingProviders = new Set(
     models.filter((model) => model.recommended).map((model) => model.provider),
@@ -29,7 +25,10 @@ export function modelSelectItems(
       value: ref,
       label: ref,
       description: [
-        model.name && comparable(model.name) !== comparable(model.id) ? model.name : "",
+        model.name &&
+        (screenReader ? comparable(model.name) !== comparable(model.id) : model.name !== model.id)
+          ? model.name
+          : "",
         model.available === false ? (model.unavailableReason ?? "unavailable") : "",
       ]
         .filter(Boolean)
@@ -51,7 +50,10 @@ export function modelSelectItems(
 }
 
 export function createTuiSettingsList(
-  state: Pick<TuiStateAccess, "toolsExpanded" | "showThinking">,
+  state: Pick<
+    TuiStateAccess,
+    "toolsExpanded" | "showThinking" | "emojiShortcodesEnabled" | "busyEnterMode"
+  >,
   onChange: ConstructorParameters<typeof SettingsList>[3],
   onCancel: ConstructorParameters<typeof SettingsList>[4],
 ) {
@@ -67,6 +69,18 @@ export function createTuiSettingsList(
       label: "Show thinking",
       currentValue: state.showThinking ? "on" : "off",
       values: ["off", "on"],
+    },
+    {
+      id: "emoji",
+      label: "Emoji shortcodes",
+      currentValue: state.emojiShortcodesEnabled === false ? "off" : "on",
+      values: ["on", "off"],
+    },
+    {
+      id: "busyEnter",
+      label: "Busy Enter",
+      currentValue: state.busyEnterMode ?? "auto",
+      values: ["auto", "steer", "queue"],
     },
   ];
   return new SettingsList(items, 7, settingsListTheme, onChange, onCancel);

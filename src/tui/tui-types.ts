@@ -1,12 +1,14 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionProjectionState } from "../../packages/gateway-client/src/session-projection.js";
 import type { AgentSummary as GatewayAgentSummary } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import type { QueueMode } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { SessionRunStatus } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SessionGoal } from "../config/sessions/types.js";
 import type { SessionScope } from "../config/types.base.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayAgentRuntime } from "../shared/session-types.js";
 import type { TuiPendingSubmit } from "./tui-submit-state.js";
 
-/** Exact pre-probed Gateway target and its selection provenance for an in-process handoff. */
 export type TuiBoundGateway = {
   url: string;
   configuredRemote?: boolean;
@@ -28,7 +30,6 @@ export type TuiOptions = {
   timeoutMs?: number;
   historyLimit?: number;
   message?: string;
-  /** Overrides timeoutMs only for the message sent automatically at startup. */
   initialMessageTimeoutMs?: number;
 };
 
@@ -36,6 +37,7 @@ export type TuiGatewayConnectionOptions = Pick<
   TuiOptions,
   "url" | "token" | "password" | "tlsFingerprint"
 > & {
+  config?: OpenClawConfig;
   allowConfiguredAuthForExactTarget?: boolean;
   suppressEnvAuthFallback?: boolean;
 };
@@ -100,7 +102,6 @@ export type SessionMessageEvent = {
   message?: unknown;
   messageId?: string;
   messageSeq?: number;
-  /** Recipient-authorized session row the Gateway attaches to each message. */
   session?: TuiSessionRow;
 };
 
@@ -108,14 +109,13 @@ export type AgentEvent = {
   runId: string;
   stream: string;
   data?: Record<string, unknown>;
-  // Stamped by the gateway on every emitted payload (see infra/agent-events.ts).
-  // Lifecycle events always carry sessionKey, letting the TUI adopt
-  // system-injected runs that never went through the local submit path.
   sessionKey?: string;
   agentId?: string;
 };
 
 type ResponseUsageMode = "on" | "off" | "tokens" | "full";
+
+export type TuiBusyEnterMode = "auto" | "steer" | "queue";
 
 export type SessionInfo = {
   thinkingLevel?: string;
@@ -124,6 +124,7 @@ export type SessionInfo = {
   verboseLevel?: string;
   traceLevel?: string;
   reasoningLevel?: string;
+  effectiveQueueMode?: QueueMode;
   model?: string;
   modelProvider?: string;
   agentRuntime?: GatewayAgentRuntime;
@@ -131,24 +132,20 @@ export type SessionInfo = {
   inputTokens?: number | null;
   outputTokens?: number | null;
   totalTokens?: number | null;
-  /**
-   * True when `totalTokens` is a known-fresh value (e.g. 0 on a brand-new
-   * session) rather than an unknown/stale total. Lets the footer render `0`
-   * instead of `?` for fresh sessions, mirroring the `/status` fix in #93798.
-   */
   totalTokensFresh?: boolean;
   goal?: SessionGoal;
   responseUsage?: ResponseUsageMode;
-  /** Resolved effective usage mode (session override → channel config → default → off). Set by the gateway; the TUI uses this for no-arg toggle cycles so the cycle starts from the effective visible mode rather than the raw session value. */
   effectiveResponseUsage?: ResponseUsageMode;
   updatedAt?: number | null;
   displayName?: string;
 };
 
-/** Session row the Gateway lists, describes and attaches to session messages. */
 export type TuiSessionRow = Omit<SessionInfo, "effectiveResponseUsage"> & {
   key: string;
   sessionId?: string;
+  status?: SessionRunStatus;
+  hasActiveRun?: boolean;
+  hasActiveSubagentRun?: boolean;
   archived?: boolean;
   incognito?: boolean;
   sendPolicy?: string;
@@ -173,7 +170,7 @@ export type TuiSessionRow = Omit<SessionInfo, "effectiveResponseUsage"> & {
 
 export type { SessionScope } from "../config/types.base.js";
 
-export type AgentSummary = Pick<GatewayAgentSummary, "id" | "kind" | "name">;
+type AgentSummary = Pick<GatewayAgentSummary, "id" | "kind" | "name">;
 
 export type GatewayStatusSummary = {
   runtimeVersion?: string | null;
@@ -233,6 +230,8 @@ export type TuiStateAccess = {
   autoMessageSent: boolean;
   toolsExpanded: boolean;
   showThinking: boolean;
+  emojiShortcodesEnabled?: boolean;
+  busyEnterMode?: TuiBusyEnterMode;
   connectionStatus: string;
   activityStatus: string;
   statusTimeout: ReturnType<typeof setTimeout> | null;

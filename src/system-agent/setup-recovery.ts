@@ -1,4 +1,3 @@
-// Machine-local onboarding recovery owns receipt identity and completion validation.
 import path from "node:path";
 import { listAgentEntries, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveSystemAgentOnboardingTarget } from "../commands/onboard-agent-target.js";
@@ -15,7 +14,6 @@ import { resolveUserPath } from "../utils.js";
 
 type SetupConfigSnapshot = Awaited<ReturnType<typeof readConfigFileSnapshot>>;
 
-/** A team receipt owns the complete preset under its root, not just the coordinator. */
 export async function matchesLocalSetupWorkspace(
   config: OpenClawConfig,
   workspace: string,
@@ -57,7 +55,6 @@ export async function matchesLocalSetupWorkspace(
   );
 }
 
-/** Keep canonical config mutations excluded until the SQLite ownership CAS commits. */
 export async function completeLocalSetupRecovery(params: {
   owner: LocalOnboardingState;
   appliedConfigPath: string;
@@ -92,7 +89,6 @@ export async function completeLocalSetupRecovery(params: {
   });
 }
 
-/** Adopt only a valid, local, same-workspace onboarding receipt. */
 export async function loadLocalSetupRecovery(requestedWorkspace?: string) {
   const snapshot = await readConfigFileSnapshot();
   const recorded =
@@ -133,7 +129,6 @@ export async function loadLocalSetupRecovery(requestedWorkspace?: string) {
       ? {
           applyOptions: {
             resume: true as const,
-            // The pending receipt already owns the approved workspace, even with a partial roster.
             allowWorkspaceChange: true as const,
             assertCommitPreconditions: assertOwner,
             ...(teamCoordinatorId ? { teamCoordinatorId } : {}),

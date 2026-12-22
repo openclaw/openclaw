@@ -1,4 +1,4 @@
-import type { ReplyOperation } from "../../sessions/session-controller.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
   getSessionControllerEntry,
   getSessionControllerEntryForOperation,
@@ -13,17 +13,14 @@ import type { OpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-d
 
 type ReplyRotationSource = ReplyRunAdmissionSource & { fromBarrier: boolean };
 
-/** Retains invocation-local lineage evidence; the admission owner decides whether work may start. */
 export function createReplyTurnRotationEvidence(params: {
   sessionKey: string;
   controller?: SessionControllerEntry;
-  /** Observed predecessors, from oldest to newest. */
   expectedActiveOperations?: readonly ReplyOperation[];
   activeAtAdmission?: ReplyOperation;
 }) {
   const controller = params.controller ?? getSessionControllerEntry(params.sessionKey);
   const waitedRotations = new Map<ReplyRotationSource["databaseIdentity"], ReplyRotationSource>();
-  // Barrier snapshots retain their source lane after rekeying; active owners do not.
   const isCurrent = (source: ReplyRotationSource) =>
     !isReplyOperationAbortedForRestart(source.operation) &&
     (source.fromBarrier ||
@@ -34,7 +31,6 @@ export function createReplyTurnRotationEvidence(params: {
         (source.operation === controller.active || source.operation.result !== null)));
   const mergeWaitedRotation = (source: ReplyRotationSource) => {
     const previous = waitedRotations.get(source.databaseIdentity);
-    // Candidate joins must not mutate history or acquire IDs from later rekeys.
     return mergeReplyRunAdmissionSource(
       source,
       previous && isCurrent(previous)

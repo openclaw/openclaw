@@ -4,12 +4,15 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
+import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
 import type { NodeHostConfig, NodeHostGatewayConfig } from "../node-host/config.js";
-import { encodePairingSetupCode } from "../pairing/setup-code.js";
+import { encodePairingSetupCode } from "../pairing/setup-code-payload.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { registerConnectCli } from "./connect-cli.js";
 
 const mocks = vi.hoisted(() => ({
   runNodeHost: vi.fn(),
+  runNodeJoin: vi.fn(),
   loadResumableNodeHostGateway: vi.fn<() => Promise<NodeHostGatewayConfig | undefined>>(
     async () => undefined,
   ),
@@ -27,6 +30,8 @@ vi.mock("../node-host/runner.js", () => ({
   loadResumableNodeHostGateway: mocks.loadResumableNodeHostGateway,
   runNodeHost: mocks.runNodeHost,
 }));
+// mock-isolation: Node enrollment is owned separately; never redeem real invitations here.
+vi.mock("../node-host/openclaw-id-join.js", () => ({ runNodeJoin: mocks.runNodeJoin }));
 vi.mock("../node-host/config.js", () => ({ loadNodeHostConfig: mocks.loadNodeHostConfig }));
 // mock-isolation: Connect fixtures capture config mutations without reading or writing operator state.
 vi.mock("../config/config.js", () => ({
@@ -56,7 +61,7 @@ function setupCode(): string {
   return encodePairingSetupCode(payload);
 }
 
-function joinResponse(contentType = "application/json", finalUrl?: string) {
+function joinResponse(contentType: string, finalUrl?: string) {
   const release = vi.fn().mockResolvedValue(undefined);
   mocks.fetchWithSsrFGuard.mockResolvedValueOnce({
     response: new Response(JSON.stringify(payload), { headers: { "content-type": contentType } }),
@@ -66,8 +71,17 @@ function joinResponse(contentType = "application/json", finalUrl?: string) {
   return release;
 }
 
+function failureOutput(): string {
+  return mocks.runtime.error.mock.calls.map((call) => String(call[0])).join("\n");
+}
+
 function expectFailure(message: unknown) {
-  expect(mocks.runtime.error).toHaveBeenCalledWith(message);
+  expect(mocks.runNodeJoin).not.toHaveBeenCalled();
+  if (typeof message === "string") {
+    expect(failureOutput()).toContain(message);
+  } else {
+    expect(failureOutput()).toEqual(message);
+  }
   expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
   expect(mocks.runNodeHost).not.toHaveBeenCalled();
   expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
@@ -114,6 +128,68 @@ describe("connect cli", () => {
     mocks.runtime.exit.mockImplementation(() => {});
   });
 
+  it.each([
+    [[], false, undefined, undefined],
+    [
+      ["--service", "--commands", "fixture.read,fixture.list"],
+      true,
+      ["fixture.list", "fixture.read"],
+      undefined,
+    ],
+    [["--all-commands"], false, undefined, true],
+  ] as const)(
+    "routes node invitations with flags %j",
+    async (flags, service, commands, allCommands) => {
+      const link = "openclaw-node://join#synthetic-invitation";
+      await runConnect([
+        link,
+        ...flags,
+        "--discovery-url",
+        "https://discovery.example",
+        "--display-name",
+        "Build Node",
+      ]);
+      expect(mocks.runNodeJoin).toHaveBeenCalledWith(link, {
+        service,
+        discoveryUrl: "https://discovery.example",
+        displayName: "Build Node",
+        commands,
+        allCommands,
+      });
+      expect(mocks.loadNodeHostConfig).not.toHaveBeenCalled();
+      expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
+      expect(mocks.runNodeHost).not.toHaveBeenCalled();
+      expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+      expect(mocks.runtime.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["--ephemeral", "--session-host"])("rejects node invitation %s", async (flag) => {
+    await runConnect(["openclaw-node://join#synthetic-invitation", flag]);
+    expectFailure("OpenClaw ID node invitations do not support --ephemeral or --session-host.");
+  });
+
+  it("rejects conflicting command selections before redeeming a node invitation", async () => {
+    await expect(
+      runConnect(["openclaw-node://join", "--commands", "fixture.read", "--all-commands"]),
+    ).rejects.toThrow(/--all-commands.*--commands/);
+    expect(mocks.runNodeJoin).not.toHaveBeenCalled();
+  });
+
+  it("reports node enrollment errors without falling back to bootstrap pairing", async () => {
+    mocks.runNodeJoin.mockRejectedValueOnce(new Error("Node invitation expired."));
+    await runConnect(["openclaw-node://join#synthetic-invitation"]);
+    expect(failureOutput()).toContain("Reason: Node invitation expired.");
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
+  });
+
+  it("rejects Discovery routing on legacy setup targets", async () => {
+    await runConnect([setupCode(), "--discovery-url", "https://discovery.example"]);
+    expectFailure("--discovery-url requires an openclaw-node invitation link.");
+  });
+
   it.each(["text/html", "application/json-seq"])(
     "rejects join media type %s",
     async (contentType) => {
@@ -132,6 +208,7 @@ describe("connect cli", () => {
 
     expect(mocks.runNodeHost).toHaveBeenCalledWith({
       gatewayHost: "192.168.1.20",
+      targetConsumed: true,
       gatewayPort: 8443,
       gatewayTls: true,
       gatewayTlsFingerprint: "ab".repeat(32),
@@ -155,6 +232,61 @@ describe("connect cli", () => {
     expect(mocks.fetchWithSsrFGuard.mock.calls[0]?.[0]).not.toHaveProperty("init");
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
+
+  it.each(["before", "headers", "body", "release"])(
+    "settles join lookup interrupted during %s without entering the node runtime",
+    async (phase) => {
+      const scope = new AsyncWorkScope();
+      const release = vi.fn(async () => {
+        if (phase === "release") {
+          scope.beginClose();
+        }
+      });
+      const bodyCanceled = vi.fn();
+      if (phase === "before") {
+        scope.beginClose();
+      } else {
+        mocks.fetchWithSsrFGuard.mockImplementationOnce(async ({ signal }: GuardedFetchOptions) => {
+          if (phase === "headers") {
+            scope.beginClose();
+            signal?.throwIfAborted();
+          }
+          const response =
+            phase === "body"
+              ? new Response(
+                  new ReadableStream(
+                    {
+                      pull() {
+                        scope.beginClose();
+                      },
+                      cancel: bodyCanceled,
+                    },
+                    { highWaterMark: 0 },
+                  ),
+                  { headers: { "content-type": "application/json" } },
+                )
+              : new Response(JSON.stringify(payload), {
+                  headers: { "content-type": "application/json" },
+                });
+          return { response, release };
+        });
+      }
+
+      const flags = phase === "release" ? ["--service", "--session-host"] : [];
+      await scope.run(() => runConnect([`https://gateway.example/j/${"a".repeat(22)}`, ...flags]));
+
+      expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
+      expect(release).toHaveBeenCalledTimes(phase === "before" || phase === "headers" ? 0 : 1);
+      if (phase === "body") {
+        expect(bodyCanceled).toHaveBeenCalledOnce();
+      }
+      expect(mocks.runtime.error).not.toHaveBeenCalled();
+      expect(mocks.runtime.exit).not.toHaveBeenCalled();
+      expect(mocks.runNodeHost).not.toHaveBeenCalled();
+      expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
+      expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     {
@@ -225,7 +357,7 @@ describe("connect cli", () => {
       await runConnect(["--target-file", targetFile, "--ephemeral"]);
 
       expect(mocks.runNodeHost).toHaveBeenCalledWith(
-        expect.objectContaining({ gatewayPort: 8443, forceWorkerRuns: true }),
+        expect.objectContaining({ gatewayPort: 8443, forceWorkerRuns: true, targetConsumed: true }),
       );
       await expect(fs.stat(targetFile)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.readFile(neighbor, "utf8")).resolves.toBe("unrelated target");
@@ -328,7 +460,26 @@ describe("connect cli", () => {
 
     expectBootstrap();
     expect(mocks.mutateConfigFileWithRetry).toHaveBeenCalledTimes(mutationCalls);
-    expect(mocks.runtime.error).toHaveBeenCalledWith(error);
+    expect(failureOutput()).toContain(error);
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { mode: "plain", args: [], env: undefined, debug: false },
+    { mode: "--debug", args: ["--debug"], env: undefined, debug: true },
+    { mode: "OPENCLAW_DEBUG", args: [], env: "1", debug: true },
+  ])("reports startup failures in $mode mode", async ({ args, env, debug }) => {
+    vi.stubEnv("OPENCLAW_DEBUG", env);
+    mocks.runNodeHost.mockRejectedValueOnce(
+      new Error("bootstrap failed", { cause: new Error("socket hang up") }),
+    );
+    await runConnect([setupCode(), "--service", "--session-host", ...args]);
+
+    const output = failureOutput();
+    expect(output).toContain("Reason: bootstrap failed");
+    expect(output.includes("socket hang up")).toBe(debug);
+    expect(output.includes("Stack:")).toBe(debug);
     expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
@@ -369,7 +520,7 @@ describe("connect cli", () => {
     await runConnect([`http://127.0.0.1/j/${"a".repeat(22)}`]);
 
     expectFailure("Cloudflare Access credentials require an HTTPS join URL.");
-    expect(String(mocks.runtime.error.mock.calls[0]?.[0])).not.toContain(clientSecret);
+    expect(failureOutput()).not.toContain(clientSecret);
     expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
   });
 });

@@ -4,32 +4,45 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../../auto-reply/reply/session-event-handoff.js";
-import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { shouldLogVerbose } from "../../globals.js";
+import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   resolveEventSessionKeyForPolicy,
   resolveEventSessionRoutingPolicy,
 } from "../../infra/event-session-routing.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
-import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
+import type { CliBackendConfig, CliBackendInputImage } from "../../plugins/cli-backend.types.js";
 import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process/exec-output.js";
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { RunExit } from "../../process/supervisor/types.js";
 import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
-import type { CliOutput, CliTerminalInterruption } from "../cli-output-contracts.js";
+import type {
+  CliNativeReplyCallbacks,
+  CliOutput,
+  CliTerminalInterruption,
+} from "../cli-output-contracts.js";
+import {
+  isClaudeForegroundAgentToolName,
+  isClaudeStreamJsonDialect,
+  normalizeClaudeObservedModel,
+} from "../cli-output-records.js";
 import { transformCliResultText } from "../cli-output-results.js";
+import { CLI_STREAM_JSON_OUTPUT_LIMITS } from "../cli-output-stream-limits.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "../embedded-agent-runner/run/lane-runtime.js";
 import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
+import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
+import { cliNativeReplyKey } from "./assistant-identity.js";
+import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
@@ -38,10 +51,14 @@ import { attachCliReplyBackend } from "./execution-target.js";
 import {
   createCliExitFailoverError,
   createCliFailoverError,
+  createCliStreamRefusalError,
+  markCliReusedProcessAuthFailure,
   resolveCliResumeAtError,
 } from "./exit-error.js";
+import { withCliExitUsage } from "./exit-usage.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
+import { rememberNativeReplyPrompt } from "./native-session-system-prompt.js";
 import {
   createCliTimeoutError,
   resolveCliNoOutputTimeoutDecision,
@@ -52,13 +69,12 @@ import type { NodeClaudePlacement, PreparedCliRunContext } from "./types.js";
 const CLI_RUNNER_OUTPUT_PARSE_BYTES = 1024 * 1024;
 const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
 
-type ExecuteCliProcessOptions = {
+type ExecuteCliProcessOptions = CliNativeReplyCallbacks & {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
 };
 
 export async function executeCliProcess(params: {
   context: PreparedCliRunContext;
-  assertCurrent: SessionSourceAssertion;
   backend: CliBackendConfig;
   events: CliEventHandlers;
   toolTracking: CliToolTracking;
@@ -78,14 +94,18 @@ export async function executeCliProcess(params: {
   resolveExecutionArgs: () => string[];
   env: Record<string, string>;
   prompt: string;
+  images: readonly CliBackendInputImage[];
   promptContext?: PreparedCliRunContext["promptContext"];
   argsPrompt?: string;
   stdin?: string;
+  /** Called when the prompt is handed to the backend transport. */
+  onPromptSubmitted?: () => void;
   noOutputTimeoutMs: number;
   outputMode: CliBackendConfig["output"];
   logOutputText: boolean;
   cliTurnStartedAt: number;
   observeForkSuccessor: (sessionId: string) => void;
+  onNativeReplySession?: (sessionId: string) => void;
   options?: ExecuteCliProcessOptions;
 }): Promise<CliOutput> {
   const context = params.context;
@@ -101,7 +121,17 @@ export async function executeCliProcess(params: {
     runId: runParams.runId,
     classifyErrorCode: context.backendResolved.classifyErrorCode,
   };
-  // buildCliArgs emits this option only for an actual checkpointed resume.
+  const refuseStream = (
+    errorText: string,
+    output: CliOutput | null | undefined,
+    options?: Parameters<typeof createCliStreamRefusalError>[3],
+  ) =>
+    createCliStreamRefusalError(
+      errorText,
+      failoverContext,
+      output && { ...output, finalPromptText: params.prompt },
+      options,
+    );
   const resumeAtArg =
     params.useResume && runParams.cliSessionResumeAt ? params.backend.resumeAtArg : undefined;
   const resumeCheckpointId = params.useResume ? runParams.cliSessionResumeAt : undefined;
@@ -109,9 +139,6 @@ export async function executeCliProcess(params: {
     if (!output.errorText) {
       return undefined;
     }
-    // The CLI can report a rejected resume checkpoint as a structured result
-    // error instead of a process exit failure; classify it before the generic
-    // provider-reason mapping so recovery sees the invalidated session.
     const resumeAtError = resolveCliResumeAtError(
       output.errorText,
       { resumeCheckpointId },
@@ -125,8 +152,6 @@ export async function executeCliProcess(params: {
       sessionId: outputErrorContext.sessionId,
     });
     const terminalFailure = output.terminalFailure?.reason;
-    // Record terminal facts before provider hooks can throw or reclassify them;
-    // losing a max-turn stop here could replay tools in another model attempt.
     const reason = terminalFailure
       ? terminalFailure === "synthetic_no_response"
         ? "format"
@@ -149,6 +174,25 @@ export async function executeCliProcess(params: {
     });
   };
   const hasJsonlOutput = params.outputMode === "jsonl";
+  const webSearch = runParams.onWebSearchResults;
+  let searchCalls = 0;
+  let searchReceipts = 0;
+  let searchFailed = false;
+  let searchResultChars = 0;
+  const searchResults: Parameters<NonNullable<typeof webSearch>>[0] = [];
+  if (
+    webSearch &&
+    (!runParams.isolatedCompletion ||
+      context.backendResolved.id !== "claude-cli" ||
+      !hasJsonlOutput)
+  ) {
+    throw new Error("Structured web search requires an isolated Claude CLI stream.");
+  }
+  const requiredLiveGeneration = params.cliSessionIdToUse
+    ? context.requiredClaudeLiveSessionGeneration
+    : undefined;
+  let reusedLiveProcess = false;
+  let sawNativeReply = false;
   const eventDelivery =
     runParams.sourceReplyDeliveryMode === "message_tool_only" ||
     getAgentRunContext(runParams.runId)?.sessionEventDelivery === false
@@ -177,28 +221,85 @@ export async function executeCliProcess(params: {
     try {
       eventTarget = await captureSessionEventTargetForHost(eventAgentId, eventSessionKey, {
         producerPolicy: context.sessionEventSourcePolicy,
-        assertCaptureCurrent: params.assertCurrent,
       });
     } catch (error) {
       cliBackendLog.warn(`CLI watchdog follow-up unavailable: ${formatErrorMessage(error)}`);
     }
-    params.assertCurrent();
   }
+  const runContext = getAgentRunContext(runParams.runId);
+  let publishedModel: string | undefined;
+  const observeBackendModel = runContext
+    ? (model: unknown) => {
+        const observed = normalizeClaudeObservedModel(model);
+        if (!observed || observed === publishedModel) {
+          return;
+        }
+        publishedModel = observed;
+        emitAgentEventForRunContext(
+          {
+            runId: runParams.runId,
+            ...(runParams.sessionKey ? { sessionKey: runParams.sessionKey } : {}),
+            ...(runParams.sessionId ? { sessionId: runParams.sessionId } : {}),
+            ...(runParams.agentId ? { agentId: runParams.agentId } : {}),
+            stream: "lifecycle",
+            data: { phase: "model", provider: context.backendResolved.id, model: observed },
+          },
+          runContext,
+        );
+      }
+    : undefined;
 
+  await using contextPublisher =
+    hasJsonlOutput &&
+    runParams.publishContext &&
+    !runParams.sessionManager &&
+    !runParams.isolatedCompletion &&
+    runParams.executionMode !== "side-question"
+      ? createCliContextPublisher(runParams.publishContext)
+      : undefined;
+  const manualCompaction =
+    runParams.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
+  const compactionValidator = hasJsonlOutput
+    ? manualCompaction?.createJsonlValidator?.()
+    : undefined;
   const streamingParser = hasJsonlOutput
     ? createCliJsonlStreamingParser({
         backend: params.backend,
         providerId: context.backendResolved.id,
+        captureWebSearch: Boolean(webSearch),
+        omitPreToolText: runParams.omitPreToolText,
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
+        onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
         onAssistantDelta: params.events.emitCliAssistantDelta,
         onCompletedReply: params.events.emitCliCompletedReply,
         onThinkingDelta: params.events.emitCliThinkingDelta,
         onThinkingProgress: params.events.emitCliThinkingProgress,
         onCompaction: params.events.emitCliCompaction,
-        onToolUseStart: params.events.emitParsedToolUseStart,
+        onToolUseStart: (tool) => {
+          if (webSearch) {
+            searchCalls += 1;
+            searchFailed ||= tool.name !== "WebSearch";
+          }
+          params.events.emitParsedToolUseStart(tool);
+        },
         onToolInputDelta: params.events.emitCliToolInputDelta,
-        onToolResult: params.events.emitParsedToolResult,
+        onToolResult: (tool) => {
+          if (webSearch) {
+            searchReceipts += 1;
+            searchFailed ||= tool.isError || tool.name !== "WebSearch" || !tool.webSearchResults;
+            if (tool.webSearchResults) {
+              for (const hit of tool.webSearchResults) {
+                searchResultChars += JSON.stringify(hit).length;
+                searchFailed ||= searchResultChars > CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars;
+                if (!searchFailed) {
+                  searchResults.push(hit);
+                }
+              }
+            }
+          }
+          params.events.emitParsedToolResult(tool);
+        },
         onDisplayToolUseStart: params.events.emitCliDisplayToolUseStart,
         onDisplayToolResult: params.events.emitCliDisplayToolResult,
         onCommentaryText:
@@ -206,19 +307,58 @@ export async function executeCliProcess(params: {
             ? params.events.emitCliCommentaryText
             : undefined,
         onSessionId: params.observeForkSuccessor,
-        onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
-        onAssistantMessage: params.diagnostics?.observeAssistantMessage,
+        onNativeTools: params.toolTracking.onNativeTools,
+        onAssistantMessage: (message) => {
+          params.toolTracking.onAssistantRecord();
+          params.diagnostics?.observeAssistantMessage(message);
+        },
+        onNativeReplyStreamed: (externalId, cliSessionId, end) => {
+          if (
+            params.events.emitLiveEvents &&
+            !params.toolTracking.shouldSuppressAssistantOutput()
+          ) {
+            (params.events.assistantSource.nativeReplies ??= new Map()).set(externalId, {
+              key: cliNativeReplyKey({ cliSessionId, externalId }),
+              end,
+            });
+          }
+        },
+        onNativeReplyRejected: (externalId) => {
+          params.events.assistantSource.nativeReplies?.delete(externalId);
+          params.options?.onNativeReplyRejected?.(externalId);
+        },
+        onNativeReplyPhase: params.options?.onNativeReplyPhase,
+        onNativeReply: (reply) => {
+          sawNativeReply = true;
+          if (!params.nodePlacement && !runParams.controlOperation) {
+            // The native model already replied even if delivery is buffered or suppressed.
+            params.onNativeReplySession?.(reply.cliSessionId);
+            rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
+          }
+          if (!params.toolTracking.shouldSuppressAssistantOutput()) {
+            params.options?.onNativeReply?.({
+              ...reply,
+              text: applyPluginTextReplacements(
+                reply.text,
+                context.backendResolved.textTransforms?.output,
+              ),
+            });
+          }
+        },
+        onObservedModel: observeBackendModel,
         onUsage: params.diagnostics?.observeUsage,
+        onContextTokens: contextPublisher?.observe,
         onAttributedSubagentProgress: (parentToolUseId) => {
           if (!params.events.isActiveForegroundAgentTool(parentToolUseId)) {
             return;
           }
-          // Raw stdout stays transport-only while a tool is active. Only a
-          // semantic record for this Agent call may move the recovery clock.
           backendActivity?.observeAttributedAgentProgress(parentToolUseId);
         },
       })
     : null;
+  if (streamingParser) {
+    params.diagnostics?.bindUsageReader(streamingParser.getDiagnosticUsage);
+  }
   let stdoutTail = "";
   const stdoutCapture = createCapturedOutputBuffers();
   let stdoutBytes = 0;
@@ -227,8 +367,6 @@ export async function executeCliProcess(params: {
   const stderrCapture = createCapturedOutputBuffers();
   let stderrBytes = 0;
   const stderrHash = crypto.createHash("sha256");
-  // Only the core lifecycle owner may publish recovery facts. Plugin records
-  // carry output, never the authority or deadline used to protect its execution.
   const reportStreamProgress = createModelCallStreamProgressReporter({
     recordProgress: () => backendActivity?.observeOutput(false) ?? false,
     target: {
@@ -245,8 +383,6 @@ export async function executeCliProcess(params: {
       if (params.events.activeParsedToolCount() === 0) {
         reportStreamProgress();
       } else {
-        // Tool chatter renews the transport's quiet allowance, not the separate
-        // blocked-tool progress clock.
         backendActivity?.observeOutput(false);
       }
     }
@@ -271,21 +407,36 @@ export async function executeCliProcess(params: {
     }
   };
 
-  runParams.onExecutionPhase?.({
-    phase: "process_spawned",
-    provider: runParams.provider,
-    model: context.modelId,
-    backend: context.backendResolved.id,
-  });
+  const signalSpawn = () =>
+    runParams.onExecutionPhase?.({
+      phase: "process_spawned",
+      provider: runParams.provider,
+      model: context.modelId,
+      backend: context.backendResolved.id,
+    });
+  const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
+  const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
+  if (!onLaunch) {
+    signalSpawn();
+  }
+  const interruptedOutput = () => {
+    streamingParser?.finish();
+    const output = streamingParser?.getOutput();
+    if (output?.partialOutputRejected && output.errorText) {
+      throw refuseStream(output.errorText, output, {
+        code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
+      });
+    }
+    return output;
+  };
   let managedRunPid: number | undefined;
   let nodeRunAbortSignal: AbortSignal | undefined;
   let nodeRunTruncated = false;
   const pluginTimeout: { error?: FailoverError } = {};
+  let pluginResponded = false;
   let terminalInterruption: CliTerminalInterruption | undefined;
   let result: RunExit;
-  runParams.assertCurrent?.();
   params.diagnostics?.observeRequestPayload(params.stdin ?? params.argsPrompt ?? "");
-  params.assertCurrent();
   runParams.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
     Date.now() + runParams.timeoutMs + EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
   );
@@ -293,13 +444,16 @@ export async function executeCliProcess(params: {
     ? beginDiagnosticBackendActivity({
         owner: runParams.diagnosticOwner,
         noOutputTimeoutMs: params.noOutputTimeoutMs,
-        assertCurrent: params.assertCurrent,
+        assertCurrent: () => runParams.abortSignal?.throwIfAborted(),
       })
     : undefined;
   try {
     if (params.nodePlacement) {
+      await context.preparedBackend.prepareCredentialUse?.();
       const nodeRun = await executeNodeClaudeRun({
         context,
+        onDispatch: onLaunch,
+        onDispatched: params.onPromptSubmitted,
         nodePlacement: params.nodePlacement,
         executionArgs: params.resolveExecutionArgs(),
         stdinPayload: params.stdin ?? "",
@@ -316,25 +470,44 @@ export async function executeCliProcess(params: {
       nodeRunAbortSignal = nodeRun.nodeRunAbortSignal;
       nodeRunTruncated = nodeRun.nodeRunTruncated;
     } else if (context.executionTarget.kind === "plugin") {
+      const { execute } = context.executionTarget;
+      const getClaudeTerminalCount = isClaudeStreamJsonDialect({
+        backend: params.backend,
+        providerId: context.backendResolved.id,
+      })
+        ? streamingParser?.getTerminalResultCount
+        : undefined;
       result = await executePluginOwnedProcess({
         context,
-        execute: context.executionTarget.execute,
+        execute: (request) => {
+          request.abortSignal?.throwIfAborted();
+          assertLaunchCurrent?.();
+          onLaunch?.();
+          return execute(request);
+        },
         executionCommand: params.executionCommand,
         executionArgv0: params.executionArgv0,
         executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
         env: params.env,
         prompt: params.prompt,
+        images: params.images,
         ...(params.promptContext ? { promptContext: params.promptContext } : {}),
         useResume: params.useResume,
         forceNewSession:
           params.cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined,
         sessionId: params.resolvedSessionId,
         noOutputTimeoutMs: params.noOutputTimeoutMs,
+        parsedTerminalCount: getClaudeTerminalCount,
         consumeStdout: (chunk) => {
+          // The backend's first record shows the prompt reached it.
+          if (!pluginResponded) {
+            pluginResponded = true;
+            params.onPromptSubmitted?.();
+          }
           consumeStdout(chunk);
           const errorText = streamingParser?.getErrorText();
           if (errorText) {
-            throw createCliFailoverError(errorText, "format", failoverContext);
+            throw refuseStream(errorText, streamingParser?.getOutput());
           }
         },
         onOutstandingWorkChange: backendActivity?.setOutstandingWork,
@@ -348,13 +521,7 @@ export async function executeCliProcess(params: {
           pluginTimeout.error = error;
         },
         onInterrupted: (reason) => {
-          streamingParser?.finish();
-          const partialOutput = streamingParser?.getOutput();
-          if (partialOutput?.partialOutputRejected && partialOutput.errorText) {
-            throw createCliFailoverError(partialOutput.errorText, "format", failoverContext, {
-              code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
-            });
-          }
+          const partialOutput = interruptedOutput();
           if (
             !partialOutput?.text.trim() ||
             partialOutput.errorText ||
@@ -370,18 +537,19 @@ export async function executeCliProcess(params: {
           beginCapture: params.toolTracking.beginGatewayCapture,
           registerTurnInterrupt: params.toolTracking.registerTurnInterrupt,
           waitForTurnInterrupt: params.toolTracking.waitForTurnInterrupt,
+          onInputSubmitted: params.toolTracking.onInputSubmitted,
         },
         ...(params.useManagedClaudeLiveSession
           ? {
               liveSession: {
-                requiredGeneration: params.cliSessionIdToUse
-                  ? context.requiredClaudeLiveSessionGeneration
-                  : undefined,
+                requiredGeneration: requiredLiveGeneration,
+                onProcessReused: () => {
+                  reusedLiveProcess = true;
+                },
               },
             }
           : {}),
       }).catch((error: unknown) => {
-        runParams.assertCurrent?.();
         if (runParams.abortSignal?.aborted || params.events.hasObservedCliActivity()) {
           throw error;
         }
@@ -395,15 +563,12 @@ export async function executeCliProcess(params: {
         cliSessionId: params.useResume ? params.resolvedSessionId : undefined,
       });
       if (runParams.abortSignal?.aborted) {
-        throw createCliAbortError();
+        throw createCliAbortError(runParams.abortSignal);
       }
-      // Startup can wait behind another scoped run. Reserve cancellation under
-      // the caller's run id before awaiting the child or replacement fence.
       let processCancelled = false;
       const assertProcessCurrent = () => {
-        params.assertCurrent();
         if (processCancelled) {
-          throw new Error("CLI process authority is no longer active");
+          throw new Error("The CLI process was stopped. Start a new turn to retry.");
         }
       };
       const abortManagedRun = () => {
@@ -416,44 +581,54 @@ export async function executeCliProcess(params: {
           params.initialGatewayCaptureKey,
           assertProcessCurrent,
         );
-        const managedRun = await runWithAgentToolSourceExecutionScope(params.assertCurrent, () =>
-          withChildProcessOperation("agent.cli", () =>
-            supervisor.spawn({
-              assertCurrent: params.assertCurrent,
-              prepareSpawn: params.argsPrompt
-                ? context.cliHistoryWriter?.assertReadable
-                : undefined,
-              prepareInput: params.stdin ? context.cliHistoryWriter?.assertReadable : undefined,
-              runId: runParams.runId,
-              scopeKey,
-              replaceExistingScope: Boolean(params.useResume && scopeKey),
-              mode: "child",
-              argv: [params.executionCommand, ...params.executionLeadingArgv],
-              resolveArgs: params.resolveExecutionArgs,
-              argv0: params.executionArgv0,
-              timeoutMs: runParams.timeoutMs,
-              noOutputTimeoutMs: params.noOutputTimeoutMs,
-              onCancel: () => {
-                processCancelled = true;
-              },
-              cwd: context.cwd ?? context.workspaceDir,
-              env: params.env,
-              input: params.stdin ?? "",
-              secretInput: runParams.nativeAuthOnly
-                ? undefined
-                : context.preparedBackend.secretInput,
-              captureOutput: false,
-              onStdout: consumeStdout,
-              onStderr: consumeStderr,
-            }),
-          ),
+        const { prepareCredentialUse } = context.preparedBackend;
+        const beforePrompt = scheduledNoticePrompt(runParams.runId);
+        const prepareInput = beforePrompt
+          ? async () => {
+              if (params.stdin) {
+                await prepareCredentialUse?.();
+              }
+              await beforePrompt("transport");
+            }
+          : params.stdin
+            ? prepareCredentialUse
+            : undefined;
+        const managedRun = await withChildProcessOperation("agent.cli", () =>
+          supervisor.spawn({
+            prepareTargetSpawn: prepareCredentialUse,
+            prepareInput,
+            onInputSubmitted: () => {
+              onLaunch?.();
+              params.events.signalModelCallStarted();
+              params.onPromptSubmitted?.();
+            },
+            assertCurrent: assertLaunchCurrent,
+            runId: runParams.runId,
+            scopeKey,
+            replaceExistingScope: Boolean(params.useResume && scopeKey),
+            mode: "child",
+            argv: [params.executionCommand, ...params.executionLeadingArgv],
+            resolveArgs: params.resolveExecutionArgs,
+            argv0: params.executionArgv0,
+            timeoutMs: runParams.timeoutMs,
+            noOutputTimeoutMs: params.noOutputTimeoutMs,
+            onCancel: () => {
+              processCancelled = true;
+            },
+            cwd: context.cwd ?? context.workspaceDir,
+            env: params.env,
+            input: params.stdin ?? "",
+            secretInput: context.preparedBackend.secretInput,
+            captureOutput: false,
+            onStdout: consumeStdout,
+            onStderr: consumeStderr,
+          }),
         );
         managedRunPid = managedRun.pid;
         stopForParserRefusal = () => {
           processCancelled = true;
           managedRun.cancel("manual-cancel");
         };
-        // Output can arrive before the managed run handle is available.
         if (streamingParser?.getErrorText()) {
           stopForParserRefusal();
         }
@@ -476,16 +651,15 @@ export async function executeCliProcess(params: {
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
-    throw createCliAbortError();
+    interruptedOutput();
+    throw createCliAbortError(runParams.abortSignal);
   }
   params.options?.onPhase?.("resolve");
   streamingParser?.finish();
   const streamingParserErrorText = streamingParser?.getErrorText();
   if (streamingParserErrorText) {
-    throw createCliFailoverError(streamingParserErrorText, "format", failoverContext);
+    throw refuseStream(streamingParserErrorText, streamingParser?.getOutput());
   }
-  // The node re-injects the terminal result after truncation. If even that is
-  // missing, the turn outcome is unknowable and cannot pass as a clean exit.
   if (
     nodeRunTruncated &&
     result.exitCode === 0 &&
@@ -500,7 +674,6 @@ export async function executeCliProcess(params: {
   }
 
   let stdout: string | undefined;
-  // Preserve replacement characters when the byte limit clips a UTF-8 sequence.
   const readStdout = () =>
     (stdout ??= Buffer.concat(stdoutCapture.chunks, stdoutCapture.bytes).toString("utf8").trim());
   const stdoutDiagnostic = stdoutTail.trim();
@@ -542,16 +715,51 @@ export async function executeCliProcess(params: {
   const parsedStructuredOutput =
     streamedJsonlOutput ??
     (params.outputMode === "json" && stdoutCapture.truncatedBytes === 0 ? parseOutput() : null);
-  // A completed terminal record is authoritative even if the CLI hangs
-  // afterward. Reclassifying it as a timeout could replay completed tools.
+  const withRejectedUsage = (error: FailoverError) =>
+    result.reason === "exit" &&
+    result.exitCode !== 0 &&
+    parsedStructuredOutput?.diagnosticUsage &&
+    !parsedStructuredOutput.childRuns?.runs.length &&
+    !(
+      isClaudeStreamJsonDialect({
+        backend: params.backend,
+        providerId: context.backendResolved.id,
+      }) && params.events.getToolSummary().tools.some(isClaudeForegroundAgentToolName)
+    )
+      ? withCliExitUsage(error, parsedStructuredOutput.diagnosticUsage)
+      : error;
+  const completeSearch =
+    webSearch &&
+    !searchFailed &&
+    searchCalls > 0 &&
+    searchReceipts === searchCalls &&
+    streamingParser?.getTerminalResultCount() === 1 &&
+    !terminalInterruption &&
+    !nodeRunTruncated &&
+    !result.timedOut &&
+    !result.noOutputTimedOut &&
+    !result.exitSignal;
+  const acceptedSearchStop =
+    completeSearch &&
+    parsedStructuredOutput?.terminalFailure?.reason === "max_turns" &&
+    result.reason === "exit" &&
+    (result.exitCode === 0 || result.exitCode === 1);
+  if (acceptedSearchStop && parsedStructuredOutput) {
+    delete parsedStructuredOutput.terminalFailure;
+    delete parsedStructuredOutput.errorText;
+  }
   if (parsedStructuredOutput?.terminalFailure) {
     const terminalError = createOutputFailoverError(parsedStructuredOutput);
     if (terminalError) {
-      throw terminalError;
+      throw withRejectedUsage(terminalError);
     }
   }
 
-  if (!terminalInterruption && (result.exitCode !== 0 || result.reason !== "exit")) {
+  if (
+    !terminalInterruption &&
+    !acceptedSearchStop &&
+    (result.exitCode !== 0 || result.reason !== "exit")
+  ) {
     params.options?.onPhase?.("send");
     if (result.reason === "no-output-timeout" || result.noOutputTimedOut) {
       const timeoutSeconds = Math.round(params.noOutputTimeoutMs / 1000);
@@ -628,19 +836,19 @@ export async function executeCliProcess(params: {
     }
     const retryEmptyFailure = result.reason === "exit" && !params.events.hasObservedCliActivity();
     const stderr = Buffer.concat(stderrCapture.chunks, stderrCapture.bytes).toString("utf8").trim();
-    throw createCliExitFailoverError({
-      context: failoverContext,
-      classifyErrorCode: context.backendResolved.classifyErrorCode,
-      candidates: [stderr, readStdout(), stderrDiagnostic, stdoutDiagnostic],
-      retryEmptyFailure,
-      resumeAtArg: retryEmptyFailure ? resumeAtArg : undefined,
-      // The checkpoint guard names the exact uuid this run sent, so it stays
-      // safe after observed CLI activity (a rejection result record counts).
-      resumeCheckpointId,
-    });
+    throw withRejectedUsage(
+      createCliExitFailoverError({
+        context: failoverContext,
+        classifyErrorCode: context.backendResolved.classifyErrorCode,
+        candidates: [stderr, readStdout(), stderrDiagnostic, stdoutDiagnostic],
+        retryEmptyFailure,
+        resumeAtArg: retryEmptyFailure ? resumeAtArg : undefined,
+        resumeCheckpointId,
+      }),
+    );
   }
 
-  if (stdoutCapture.truncatedBytes > 0 && !streamedJsonlOutput) {
+  if (stdoutCapture.truncatedBytes > 0 && !streamedJsonlOutput && !compactionValidator) {
     throw createCliFailoverError(
       `CLI stdout exceeded ${CLI_RUNNER_OUTPUT_PARSE_BYTES} bytes; refusing to parse truncated output.`,
       "format",
@@ -648,19 +856,23 @@ export async function executeCliProcess(params: {
     );
   }
   if (runParams.controlOperation === "compact") {
-    const manualCompaction = context.backendResolved.manualCompaction;
     if (!manualCompaction) {
       throw new Error(
         `CLI backend ${context.backendResolved.id} does not support manual compaction`,
       );
     }
-    const validation = manualCompaction.validateOutput(readStdout());
+    const validation =
+      compactionValidator?.finish() ?? manualCompaction.validateOutput(readStdout());
     if (!validation.ok) {
       throw createCliFailoverError(validation.reason, "unknown", failoverContext);
     }
     return {
       text: "",
       rawText: "",
+      sessionId: parsedStructuredOutput?.sessionId,
+      ...(validation.compacted === false
+        ? { nativeCompaction: { compactionCount: 0, compactionSkipReason: validation.reason } }
+        : { resumeCheckpointId: validation.resumeCheckpointId }),
       diagnostics: { process: processDiagnostics },
       finalPromptText: params.prompt,
     };
@@ -668,7 +880,28 @@ export async function executeCliProcess(params: {
   const parsed = parsedStructuredOutput ?? parseOutput();
   const parsedError = createOutputFailoverError(parsed);
   if (parsedError) {
+    if (
+      parsedError.reason === "auth" &&
+      reusedLiveProcess &&
+      !requiredLiveGeneration &&
+      params.useResume &&
+      !sawNativeReply &&
+      params.events.getToolSummary().calls === 0 &&
+      !params.events.hasObservedCliActivity()
+    ) {
+      markCliReusedProcessAuthFailure(parsedError);
+    }
     throw parsedError;
+  }
+  if (webSearch) {
+    if (!completeSearch) {
+      throw createCliFailoverError(
+        "Claude CLI returned no complete structured WebSearch result.",
+        "format",
+        failoverContext,
+      );
+    }
+    webSearch(searchResults);
   }
   const rawText = parsed.text;
   cliBackendLog.info(

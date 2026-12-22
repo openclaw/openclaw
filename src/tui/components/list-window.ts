@@ -1,8 +1,3 @@
-/**
- * Start of the visible window for a scrolling list. The first render centers the selection;
- * after that the window moves only when the selection leaves it, so arrowing repaints one row
- * pair instead of every visible row (a screen reader announces each repainted row).
- */
 export function stableWindowStart(
   previous: number | undefined,
   selected: number,

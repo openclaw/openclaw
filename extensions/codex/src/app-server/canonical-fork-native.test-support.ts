@@ -9,9 +9,16 @@ import { CodexAppServerClient } from "./client.js";
 import { createCodexDesktopGenerationOwner } from "./desktop-generation-owner.js";
 import * as desktopGenerationRuntime from "./desktop-generation.js";
 import * as managedBinary from "./managed-binary.js";
-import { appInfo } from "./plugin-inventory.test-helpers.js";
+import {
+  appInfo,
+  appSummary,
+  pluginDetail,
+  pluginInstalled,
+  pluginSummary,
+} from "./plugin-inventory.test-helpers.js";
 import {
   isJsonObject,
+  type CodexAppServerRequestParams,
   type CodexThread,
   type CodexTurn,
   type JsonObject,
@@ -20,7 +27,6 @@ import {
 import { codexForkTurn, forkResponse } from "./upstream-session-fork.test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-/** External transport/discovery is synthetic; clients, metadata, handshakes and leases are real. */
 export async function createCanonicalForkNativeFixture(
   home: string,
   cwd: string,
@@ -38,9 +44,11 @@ export async function createCanonicalForkNativeFixture(
     developerInstructions?: string;
   };
   const threads = new Map<string, NativeThread>();
+  const effectiveConfig: JsonObject = {};
   const calls: Array<{ client: number; method: string; params: Record<string, unknown> }> = [];
   const clients: CodexAppServerClient[] = [];
   const subscriptions = new Set<string>();
+  const writers = new Map<string, number>();
   let ignoreCut = false;
   let competingSubscriber = false;
   let failUnsubscribe = false;
@@ -134,6 +142,23 @@ export async function createCanonicalForkNativeFixture(
     const stderr = new PassThrough();
     const process = new EventEmitter();
     const send = (value: unknown) => stdout.write(JSON.stringify(value) + "\n");
+    const closedAfterUnsubscribe = new Set<string>();
+    const load = (id: string) => {
+      const writer = writers.get(id);
+      if (writer !== undefined && writer !== clientIndex) {
+        throw Object.assign(new Error(`thread ${id} already has an active writer`), {
+          code: -32600,
+        });
+      }
+      writers.set(id, clientIndex);
+      loaded.add(id);
+    };
+    const unload = (id: string) => {
+      loaded.delete(id);
+      if (writers.get(id) === clientIndex) {
+        writers.delete(id);
+      }
+    };
     const response = (value: NativeThread) => ({
       ...forkResponse(value.thread.id),
       model: value.model,
@@ -154,7 +179,7 @@ export async function createCanonicalForkNativeFixture(
       },
     });
     const subscribe = (value: NativeThread) => {
-      loaded.add(value.thread.id);
+      load(value.thread.id);
       subscriptions.add(`${clientIndex}:${value.thread.id}`);
     };
     const request = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
@@ -170,12 +195,37 @@ export async function createCanonicalForkNativeFixture(
           return { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}`, codexHome: home };
         case "initialized":
           return {};
+        case "plugin/installed":
+          return pluginInstalled([pluginSummary("synthetic", { installed: true, enabled: true })]);
+        case "plugin/read":
+          return pluginDetail("synthetic", [appSummary("synthetic-app")]);
+        case "mcpServerStatus/list":
+          return {
+            data: [
+              {
+                name: "codex_apps",
+                tools: {
+                  "synthetic.lookup": {
+                    title: "lookup",
+                    annotations: { readOnlyHint: true },
+                    _meta: {
+                      connector_id: "synthetic-app",
+                      _codex_apps: { resource_uri: "/synthetic-app/link/lookup" },
+                    },
+                  },
+                },
+              },
+            ],
+            nextCursor: null,
+          };
         case "skills/list":
           return { data: [] };
         case "configRequirements/read":
           return { requirements: null };
         case "config/read":
-          return { config: {}, origins: {}, layers: [] };
+          return { config: effectiveConfig, origins: {}, layers: [] };
+        case "account/read":
+          return { account: { type: "apiKey" }, requiresOpenaiAuth: true };
         case "modelProvider/capabilities/read":
           return { webSearch: true };
       }
@@ -185,12 +235,26 @@ export async function createCanonicalForkNativeFixture(
         }
         const apps = threads.get(String(params.threadId))?.config?.apps;
         const app = isJsonObject(apps) ? apps["synthetic-app"] : undefined;
-        return codexAppInventoryResponse(method, [
-          {
-            ...appInfo("synthetic-app", true, isJsonObject(app) && app.enabled === true),
-            name: "Synthetic App",
-          },
-        ]);
+        return codexAppInventoryResponse(
+          method,
+          [
+            {
+              ...appInfo("synthetic-app", true, isJsonObject(app) && app.enabled === true),
+              name: "Synthetic App",
+              toolSummaries: [
+                {
+                  name: "lookup",
+                  title: null,
+                  description: "",
+                  isReadOnly: true,
+                  isEnabled: true,
+                  disabledReason: null,
+                },
+              ],
+            },
+          ],
+          params as CodexAppServerRequestParams<typeof method>,
+        );
       }
       if (method === "thread/list") {
         return {
@@ -217,10 +281,20 @@ export async function createCanonicalForkNativeFixture(
           ? { ...result, thread: { ...result.thread, turns: value.thread.turns } }
           : result;
       }
-      if (method === "thread/turns/list") {
-        const turns = [...(value.thread.turns ?? [])];
+      if (method === "thread/turns/list" || method === "thread/items/list") {
+        const turns = value.thread.turns ?? [];
+        const rows =
+          method === "thread/items/list"
+            ? turns
+                .filter((turn) => params.turnId == null || params.turnId === turn.id)
+                .flatMap((turn) => turn.items.map((item) => ({ turnId: turn.id, item })))
+            : turns.map((turn) =>
+                params.itemsView === "notLoaded"
+                  ? { id: turn.id, status: turn.status, itemsView: "notLoaded", items: [] }
+                  : turn,
+              );
         if (params.sortDirection === "desc") {
-          turns.reverse();
+          rows.reverse();
         }
         const offset = typeof params.cursor === "string" ? Number(params.cursor) : 0;
         const limit =
@@ -228,24 +302,25 @@ export async function createCanonicalForkNativeFixture(
             ? 1
             : typeof params.limit === "number"
               ? params.limit
-              : turns.length;
+              : rows.length;
         return {
-          data: turns.slice(offset, offset + limit),
-          nextCursor: offset + limit < turns.length ? String(offset + limit) : null,
+          data: rows.slice(offset, offset + limit),
+          nextCursor: offset + limit < rows.length ? String(offset + limit) : null,
         };
       }
       if (method === "thread/resume") {
         if (loaded.has(id) && !subscriptions.has(`${clientIndex}:${id}`) && !competingSubscriber) {
-          loaded.delete(id);
+          unload(id);
           send({
             method: "thread/status/changed",
             params: { threadId: id, status: { type: "notLoaded" } },
           });
         }
         if (!loaded.has(id)) {
+          load(id);
           configure(value, params);
         }
-        subscribe(value);
+        subscriptions.add(`${clientIndex}:${id}`);
         return response(value);
       }
       if (method === "thread/fork") {
@@ -303,12 +378,16 @@ export async function createCanonicalForkNativeFixture(
           throw new Error("Native unsubscribe fault");
         }
         subscriptions.delete(`${clientIndex}:${id}`);
+        if (value.config?.thread_unload_delay_secs === 0) {
+          unload(id);
+          closedAfterUnsubscribe.add(id);
+        }
         return { status: "unsubscribed" };
       }
       if (method === "thread/archive") {
         threads.delete(id);
         subscriptions.delete(`${clientIndex}:${id}`);
-        loaded.delete(id);
+        unload(id);
         return {};
       }
       if (method === "turn/start") {
@@ -331,6 +410,13 @@ export async function createCanonicalForkNativeFixture(
           (result) => {
             if (message.id !== undefined) {
               send({ id: message.id, result });
+              const threadId = message.params?.threadId;
+              if (
+                message.method === "thread/unsubscribe" &&
+                closedAfterUnsubscribe.delete(threadId)
+              ) {
+                send({ method: "thread/closed", params: { threadId } });
+              }
               if (message.method === "thread/archive") {
                 const notify = () =>
                   send({
@@ -366,6 +452,11 @@ export async function createCanonicalForkNativeFixture(
       exitCode: null as number | null,
       kill: () => {},
     });
+    process.on("exit", () => {
+      for (const id of loaded) {
+        unload(id);
+      }
+    });
     stdin.on("close", () => {
       transport.exitCode = 0;
       for (const key of subscriptions) {
@@ -375,13 +466,14 @@ export async function createCanonicalForkNativeFixture(
       }
       process.emit("exit", 0, null);
     });
-    const client = CodexAppServerClient.fromTransportForTests(transport);
+    const client = CodexAppServerClient.fromTransport(transport);
     clients.push(client);
     return Promise.resolve(client);
   });
   return {
     home,
     sessionsRoot,
+    effectiveConfig,
     source,
     threads,
     calls,

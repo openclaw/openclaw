@@ -1,19 +1,22 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionCatalogPullRequestSummary } from "../../../../packages/gateway-protocol/src/schema/sessions-catalog.js";
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../../src/gateway/control-ui-contract.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { SessionsListResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { type SelectedAgentSource, watchSelectedAgent } from "../agents/watch-selected-agent.ts";
-import { formatUiError } from "../format-error.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
 import { isSessionRunStateActive } from "../session-run-state.ts";
 import type { SessionCreateOutcome } from "./create.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { captureBootRoster } from "./session-boot-roster.ts";
 import { createSessionBootSnapshot } from "./session-boot-snapshot.ts";
 import {
   createSessionState,
   type SessionCacheOptions,
   type SessionCapability,
+  type SessionConnectionScope,
   type SessionGateway,
   type SessionState,
 } from "./session-capability.ts";
@@ -22,9 +25,12 @@ import { createSessionEventSubscriptionOwner } from "./session-event-subscriptio
 import { createSessionGitHubPublication } from "./session-github-publication.ts";
 import { createSessionGroupCatalog } from "./session-group-catalog.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "./session-key.ts";
-import { isPrimarySessionListQuery } from "./session-list-query.ts";
+import {
+  agentActivityKeys,
+  isPrimarySessionListQuery,
+  isSessionListInvalidation,
+} from "./session-list-query.ts";
 import { createSessionMutations } from "./session-mutations.ts";
-import { optimisticSessionRowFields } from "./session-pending-rows.ts";
 import { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import { createSessionReconciliation } from "./session-reconciliation.ts";
 import { sessionRetryDelayMs } from "./session-retry.ts";
@@ -33,7 +39,6 @@ import { sanitizeSessionRow } from "./session-row-reconcile.ts";
 import type { SessionRunTerminal } from "./session-run-terminal.ts";
 import { createSessionScopedOperations } from "./session-scoped-operations.ts";
 import { createSessionThinkingClaims } from "./session-thinking-claims.ts";
-import { SwarmActivityTracker } from "./swarm-activity.ts";
 
 export type { SessionArchivedFilter } from "./navigation.ts";
 export type {
@@ -88,7 +93,6 @@ export function createSessionCapability(
   const cacheLifecycle = createSessionBootSnapshot(gateway, agentSelection, cacheOptions, {
     readState: () => state,
     publish: (next) => {
-      // Cache admission and retirement already own credential/profile boundaries.
       roster.retireWarmLists();
       retirePresentation();
       if (next.resultCached) {
@@ -112,21 +116,39 @@ export function createSessionCapability(
         await task();
       }
     };
-    await (cacheOptions.connectionBootstrap?.run(key, run, { background: true }) ?? run());
+    if (cacheOptions.connectionBootstrap) {
+      await cacheOptions.connectionBootstrap.run(key, run, { background: "startup" });
+      return;
+    }
+    if (!scope) {
+      return;
+    }
+    while (connection.isCurrent(scope)) {
+      const reply = pendingReconnectReply(scope.client);
+      if (!reply) {
+        break;
+      }
+      if (!(await reply)) {
+        return;
+      }
+    }
+    await run();
   };
   const githubPublication = createSessionGitHubPublication({
     connection,
     snapshot: () => gateway.snapshot,
     deletionState: (row) => deletions.deletionState(row.key, row.agentId, row.sessionId),
   });
-  const swarmActivity = new SwarmActivityTracker();
   const pullRequestSummaries = new Map<string, SessionCatalogPullRequestSummary>();
   const pullRequestEpochs = new Map<string, object>();
   const listeners = new Set<(next: SessionState) => void>();
   const createdListeners = new Set<(key: string) => void>();
   const thinkingClaims = createSessionThinkingClaims(gateway, () => roster.requestRevision);
   let publicationRevision = 0;
+  /** Moves when a per-row fact outside the rows changes: see sidebarFactsRevision. */
+  let sidebarFacts = { key: "", revision: 0 };
   let canonicalListRevision = 0;
+  let canonicalListScopeKey: number | undefined;
   let hydratedClient: SessionGateway["snapshot"]["client"] = null;
   let hydratedSelfUserId: string | null = null;
   let connectionClient = gateway.snapshot.client;
@@ -136,7 +158,7 @@ export function createSessionCapability(
   const notifySubscribers = () => {
     publicationRevision += 1;
     for (const listener of listeners) {
-      listener(state);
+      deliverToSessionListener(() => listener(state));
     }
   };
 
@@ -169,29 +191,58 @@ export function createSessionCapability(
     pullRequestSummaries.delete(normalizedKey);
   };
 
-  // Canonical Gateway rows are the source of truth for everything except the
-  // UI-owned facts the capability keeps beside them, so every published result
-  // passes through the same overlay: swarm notes, then in-flight row intents.
   const decorateRows = (
     result: SessionsListResult | null,
     owner = roster.primaryList(),
   ): SessionsListResult | null => {
-    // Row selection cannot undo a newer field fact; pending local choices apply last.
     const projected = permissions.apply(
       result,
       roster.observations.rowRevision,
       owner.scope.agentId,
     );
-    const annotated = swarmActivity.decorate(projected);
-    // Preserve receipts before a pending intent makes another tracked copy.
-    roster.observations.inherit(annotated, projected);
-    const decorated = deletions.apply(mutations.applyRows(annotated, owner.scope.agentId), owner);
+    let decorated = deletions.apply(mutations.applyRows(projected, owner.scope.agentId), owner);
+    if (decorated?.agentActivity) {
+      const previous = decorated.activityExclusions;
+      const excluded = new Map<string, "hidden" | "removed">();
+      for (const item of decorated.agentActivity) {
+        const { agentId } = item;
+        for (const key of agentActivityKeys(item)) {
+          if (!key || excluded.has(key)) {
+            continue;
+          }
+          const involvement = owner.scope.involvingMe && mutations.pendingInvolvement(key, agentId);
+          if (involvement ? involvement.next : previous?.get(key) === "hidden") {
+            excluded.set(key, "hidden");
+          } else if (deletions.deletionState(key, agentId) || mutations.archiveVisibility(key)) {
+            excluded.set(key, "removed");
+          }
+        }
+      }
+      if (
+        (previous?.size ?? 0) !== excluded.size ||
+        ![...excluded].every(([key, reason]) => previous?.get(key) === reason)
+      ) {
+        decorated = { ...decorated, activityExclusions: excluded };
+      }
+    }
     roster.observations.inherit(decorated, result);
     return decorated;
   };
 
+  const scheduleSessionEventSubscription = (
+    scope: SessionConnectionScope,
+    task: () => Promise<void>,
+  ) =>
+    pendingReconnectReply(scope.client)
+      ? background(scope, async () => {
+          if (connection.isCurrent(scope)) {
+            await task();
+          }
+        })
+      : task();
   const sessionEventSubscription = createSessionEventSubscriptionOwner({
     isCurrent: connection.isCurrent,
+    schedule: scheduleSessionEventSubscription,
     retryDelayMs: sessionRetryDelayMs,
     onError: (scope, error) => {
       if (!connection.isCurrent(scope)) {
@@ -209,11 +260,9 @@ export function createSessionCapability(
       } else if (error === null && observerOwnsVisibleError) {
         publish({ ...state, error: null });
       } else if (previousError !== error) {
-        // Query and operation errors must not hide observer transitions from other views.
         notifySubscribers();
       }
       if (previousError !== null && error === null) {
-        // Observer outages do not replay events; every held query must close the gap.
         githubPublication.invalidate();
         void roster.refreshAutomatic({
           ...roster.lastOptions(),
@@ -228,6 +277,7 @@ export function createSessionCapability(
   const permissions = createSessionPermissionProjection(gateway, () => roster);
 
   const roster = createSessionRosterRefresh({
+    initialRosterVisible: cacheOptions.initialRosterVisible,
     background,
     connection,
     snapshot: () => gateway.snapshot,
@@ -241,26 +291,20 @@ export function createSessionCapability(
     },
     observerError: () => sessionEventSubscriptionError,
     decorate: decorateRows,
-    reconcileList: (result, revision, agentId) => {
+    reconcileList: (result, revision, agentId, archived = false) => {
       const admitted = deletions.reconcileList(
         result ? { ...result, sessions: result.sessions.map(sanitizeSessionRow) } : result,
         revision,
         agentId,
       );
-      roster.observations.observeReadRows(admitted?.sessions ?? [], revision, agentId);
+      roster.observations.observeReadRows(admitted?.sessions ?? [], revision, agentId, archived);
       for (const row of admitted?.sessions ?? []) {
         mutations.observeArchiveRead(row);
       }
       const projected = permissions.reconcileList(admitted, revision, agentId);
       roster.observations.inherit(projected, admitted);
       for (const row of admitted?.sessions ?? []) {
-        mutations.observePendingFields(
-          row,
-          row.rowMode
-            ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
-            : optimisticSessionRowFields,
-          agentId,
-        );
+        mutations.observePendingFields(row, agentId);
       }
       return projected;
     },
@@ -271,11 +315,13 @@ export function createSessionCapability(
         thinkingClaims.settle(row, requestRevision, agentId);
       }
       canonicalListRevision += 1;
+      canonicalListScopeKey = gatewayPresentationScope(gateway).key;
     },
   });
 
   const groups = createSessionGroupCatalog({
     connection,
+    notify: notifySubscribers,
     snapshot: () => gateway.snapshot,
     readState: () => state,
     publish,
@@ -292,8 +338,6 @@ export function createSessionCapability(
   };
 
   const publishMutation: typeof publish = (next, errorSource) => {
-    // A local mutation can complete without an event or successful refresh.
-    // Retire inactive windows before exposing its publication to selection.
     roster.retireWarmLists();
     roster.observations.descriptions.clear();
     publish(next, errorSource);
@@ -303,7 +347,6 @@ export function createSessionCapability(
     roster.observations.publishedRow(matches) ??
     presentation.result?.sessions.find((row) => matches(row, presentation.agentId));
   const redecorateLists = () => {
-    // Save retained rows before the live list publishes its filtered projection.
     const result = deletions.applyRetained(
       mutations.applyRows(presentation.result, presentation.agentId),
       presentation.agentId,
@@ -360,8 +403,6 @@ export function createSessionCapability(
     connection,
     gateway,
     reconcileMutation: roster.reconcileMutation,
-    notifyCreated,
-    reportError: (error) => publish({ ...state, error: formatUiError(error) }, "operation"),
   });
 
   const capturePullRequestEpoch = (key: string): object => {
@@ -409,10 +450,12 @@ export function createSessionCapability(
       publishReconciledState({ ...state, result });
     }
     notify();
+    if (terminal.runId && !isSessionRunStateActive(terminal)) {
+      cacheOptions.connectionBootstrap?.completeReply(terminal.sessionKeys, terminal.runId);
+    }
     return changed;
   };
 
-  // Gateway receipts retire shared session state; first-client adoption preserves the admitted boot roster.
   const stopGateway = gateway.subscribe((next) => {
     const previousClient = connectionClient;
     const connected = next.phase === "connected";
@@ -440,7 +483,6 @@ export function createSessionCapability(
     } else if (!connected && !next.client) {
       retirePresentation();
     } else if (!connected && presentation.result && reconnectListRevision === null) {
-      // Keep the paired presentation through partial startup reads until the canonical list lands.
       reconnectListRevision = canonicalListRevision + 1;
     }
     roster.observeGateway(next, connectionChanged);
@@ -462,11 +504,9 @@ export function createSessionCapability(
         retireConnection(previousClient);
       }
       groups.invalidate();
-      swarmActivity.clear();
       mutations.retireConnection(retainDeferredIntents);
       pullRequestSummaries.clear();
       pullRequestEpochs.clear();
-      // Only queued desired-state changes retain presentation across a replacement client.
       if (identityChanged && !retainDeferredIntents) {
         hydratedClient = null;
         hydratedSelfUserId = null;
@@ -474,7 +514,6 @@ export function createSessionCapability(
         retirePresentation();
         publish({ ...createSessionState(), resultCached: false, startupPending: false });
       }
-      // Client replacement needs a publish; disconnect publishes cleared state below.
       if ((hadPullRequestSummaries || hadSubscriptionError) && connected && next.client) {
         publish({ ...state });
       }
@@ -502,25 +541,20 @@ export function createSessionCapability(
       hydratedClient = scope.client;
       hydratedSelfUserId = selfUserId;
       if (!hydrateConnection) {
-        // Identity updates refresh the current roster without displacing queued picker intent.
         roster.scheduleEvent();
         return;
       }
-      // Register events before delaying bulk metadata; its later read reconciles
-      // anything observed while the selected transcript was loading.
-      void sessionEventSubscription.ensure(scope);
+      void scheduleSessionEventSubscription(scope, () => sessionEventSubscription.ensure(scope));
       void roster
-        .bootstrap({
-          ...roster.lastOptions(), // Keep visible roster filters through reconnect hydration.
-          agentId: agentSelection.state.selectedId ?? undefined,
-          includeDerivedTitles: true,
-          includeLastMessage: true,
-          backgroundHydrate: true,
-          force: true,
-        })
+        .bootstrap(
+          {
+            ...roster.lastOptions(),
+            agentId: agentSelection.state.selectedId ?? undefined,
+          },
+          canonicalListScopeKey === presentationScope.key,
+        )
         .then(() => {
           if (connection.isCurrent(scope)) {
-            // Child jobs own their own slots; never wait for them inside a scheduler slot.
             void roster.refreshManagedLists();
           }
         })
@@ -531,8 +565,6 @@ export function createSessionCapability(
   const stopSelection = watchSelectedAgent(agentSelection, (nextAgentId, foreground) => {
     retirePresentation();
     notifySubscribers();
-    // Selection publishes before Gateway hydration. A new connection bootstraps
-    // the current selection; route changes on a hydrated connection replace its roster.
     if (nextAgentId && hydratedClient === gateway.snapshot.client) {
       void roster.refreshSelection(() => agentSelection.state.selectedId, foreground);
     }
@@ -543,12 +575,12 @@ export function createSessionCapability(
       githubPublication.observePullRequests(event.payload);
       return;
     }
-    if (event.event === "config.changed" || event.event === "chat.metadata.changed") {
+    const listInvalidated = isSessionListInvalidation(event);
+    if (event.event === "chat.metadata.changed" || listInvalidated) {
       roster.observations.descriptions.clear();
-    }
-    if (event.event === "config.changed") {
-      // Config can change configured-agent membership even with no chat pane mounted.
-      roster.scheduleEvent();
+      if (listInvalidated) {
+        roster.scheduleEvent();
+      }
       return;
     }
     if (event.event !== "sessions.changed" && event.event !== "session.message") {
@@ -560,19 +592,14 @@ export function createSessionCapability(
       reason?: unknown;
       session?: unknown;
     } | null;
-    // Recaps are opt-in Activity data; shared session queries never include them.
     if (event.event === "sessions.changed" && payload?.reason === "activity-summary") {
       roster.observations.captureEventDelivery(connection.capture()).deliver(event);
       return;
     }
     const canApplySnapshot = roster.canApplyPrimarySnapshot(event.payload);
     const eventObservation = roster.captureEvent(event.payload);
-    const swarmChanged = swarmActivity.observe(event.payload);
     const { eventInfo, reconciled, claimChanged, notifyManaged, notifyEvent } =
-      reconcileChangedEvent(event.payload, eventObservation, {
-        resultAgentId: state.agentId,
-        archivedFilter: roster.lastOptions().archivedFilter,
-      });
+      reconcileChangedEvent(event.payload, eventObservation, roster.lastOptions().archivedFilter);
     if (eventObservation.scope && !connection.isCurrent(eventObservation.scope)) {
       return;
     }
@@ -582,7 +609,6 @@ export function createSessionCapability(
     const primarySnapshotApplied = reconciled.applied && canApplySnapshot;
     if (
       claimChanged ||
-      swarmChanged ||
       (eventInfo?.archived !== null && !isTerminalMessage) ||
       (!isTerminalMessage &&
         reconciled.applied &&
@@ -606,6 +632,7 @@ export function createSessionCapability(
       notifyEvent?.(event);
       return;
     }
+    const session = asOptionalRecord(payload?.session);
     roster.scheduleEvent({
       agentId:
         eventInfo?.agentId ??
@@ -614,6 +641,12 @@ export function createSessionCapability(
       primarySnapshotApplied,
       affectsPrimary: eventObservation.affectsPrimary,
       affectedLists: eventObservation.lists,
+      readAt:
+        session?.unread === false &&
+        payload?.reason === "patch" &&
+        typeof session.lastReadAt === "number"
+          ? session.lastReadAt
+          : undefined,
     });
     notifyEvent?.(event);
   });
@@ -621,6 +654,21 @@ export function createSessionCapability(
   return {
     get revision() {
       return publicationRevision;
+    },
+    get sidebarFactsRevision() {
+      const factsKey = [
+        ...[...pullRequestSummaries].map(
+          ([key, summary]) => `pr\0${key}\0${summary.state}\0${summary.numbers.join(",")}`,
+        ),
+        ...mutations.sidebarFacts(),
+        ...deletions.facts(),
+      ]
+        .toSorted()
+        .join("\n");
+      if (factsKey !== sidebarFacts.key) {
+        sidebarFacts = { key: factsKey, revision: sidebarFacts.revision + 1 };
+      }
+      return sidebarFacts.revision;
     },
     get state() {
       return state;
@@ -659,18 +707,26 @@ export function createSessionCapability(
     list: roster.list,
     observeList: roster.observeList,
     listSnapshot: roster.listSnapshot,
-    subscribeList: (scope, listener) =>
-      roster.isPrimaryList(scope)
-        ? registerListener(listeners, () => listener(roster.listSnapshot(scope)))
-        : roster.subscribeList(scope, listener),
+    setNavigationRosterVisible: roster.setNavigationRosterVisible,
+    subscribeList: (scope, listener) => {
+      if (!roster.isPrimaryList(scope)) {
+        return roster.subscribeList(scope, listener);
+      }
+      const notify = () => listener(roster.listSnapshot(scope));
+      const stop = registerListener(listeners, notify);
+      roster.setPrimaryDemand(notify, true);
+      return () => {
+        stop();
+        roster.setPrimaryDemand(notify, false);
+      };
+    },
     refreshList: roster.refreshList,
+    wakeList: roster.wakeList,
     reconcile,
     captureReconcile,
     observeRow,
     inheritRow: roster.observations.inheritRow,
     projectRows: roster.observations.projectRows,
-    // Answer/finishing progress can precede the final stream tail. Only the
-    // shared run owner settles roster activity, including passive sessions.
     isRunVisuallyActive: isSessionRunStateActive,
     reconcileRunTerminal,
     refresh: roster.refresh,
@@ -682,11 +738,14 @@ export function createSessionCapability(
     create: mutations.create,
     ...operations,
     patch: mutations.patch,
+    sidebarRootPreview: mutations.sidebarRootPreview,
     patchMany: mutations.patchMany,
     acknowledgeHiddenRuns: mutations.acknowledgeHiddenRuns,
     archiveVisibility: mutations.archiveVisibility,
     beginArchive: mutations.beginArchive,
     assignOwner: mutations.assignOwner,
+    setInvolvement: mutations.setInvolvement,
+    isModelPatchPending: mutations.isModelPatchPending,
     retireModelOverride: mutations.retireModelOverride,
     think: thinkingClaims.get,
     settingsPreview: mutations.settingsPreview,
@@ -714,8 +773,12 @@ export function createSessionCapability(
     deletionState: deletions.deletionState,
     reset: mutations.reset,
     groupsLoad: groups.load,
+    get pendingSectionOrder() {
+      return groups.pendingSectionOrder;
+    },
     groupsStatus: groups.status,
     groupsInvalidate: groups.invalidate,
+    groupsCreate: groups.create,
     groupsPut: groups.put,
     groupsRename: groups.rename,
     groupsUpdate: groups.update,
@@ -735,7 +798,6 @@ export function createSessionCapability(
       mutations.dispose();
       permissions.clear();
       deletions.clear();
-      swarmActivity.clear();
       pullRequestSummaries.clear();
       pullRequestEpochs.clear();
       sessionEventSubscription.dispose();

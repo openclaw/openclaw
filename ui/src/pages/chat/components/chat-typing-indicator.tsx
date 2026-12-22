@@ -1,13 +1,15 @@
 import { createMemo, For, Show } from "solid-js";
-import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
+import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { getLocale, t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { ChatAvatar } from "../chat-avatar.ts";
 import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-presence.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
+import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 
-registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionSharingEnglish);
 
 let listFormatter: Intl.ListFormat | undefined;
 let listLocale: string | undefined;
@@ -35,7 +37,6 @@ function typingSentence(names: readonly string[]) {
   );
   const key =
     names.length === 1 ? "chat.sessionSuggestions.typing" : "chat.sessionSuggestions.typingMany";
-  // Translate around a trusted marker; user names stay text and never become markup.
   const marker = "\u0001";
   const template = t(key, { name: marker, names: marker });
   return {
@@ -56,7 +57,6 @@ function typingSentence(names: readonly string[]) {
 type AvatarPlacement = "gutter" | "footer" | "none";
 
 function TypingRow(props: { actor: ChatTypingActorView; avatarPlacement: AvatarPlacement }) {
-  // session.typing actors are authenticated Gateway profiles, like sent user turns.
   const sender = () => ({
     id: props.actor.id,
     name: props.actor.label,
@@ -97,6 +97,7 @@ function TypingRow(props: { actor: ChatTypingActorView; avatarPlacement: AvatarP
                   }
                 >
                   <span
+                    ref={elementRef(registerChatSearchTextBlock)}
                     class="chat-text agent-chat__typing-preview-text"
                     dir="auto"
                     data-paused={props.actor.paused ? "" : undefined}
@@ -121,7 +122,10 @@ function TypingRow(props: { actor: ChatTypingActorView; avatarPlacement: AvatarP
                 {props.actor.label}
               </span>
               <span
-                class="agent-chat__typing-state agent-chat__typing-text"
+                class={[
+                  "agent-chat__typing-state agent-chat__typing-text",
+                  { "text-shimmer": !props.actor.paused },
+                ]}
                 data-typing={props.actor.paused ? undefined : ""}
               >
                 {t(
@@ -214,7 +218,7 @@ export function ChatTypingIndicator(props: {
                   </span>
                 </Show>
                 <span class="agent-chat__typing-summary">
-                  <span class="agent-chat__typing-text" data-typing="">
+                  <span class="agent-chat__typing-text text-shimmer" data-typing="">
                     {groupLabel()?.content}
                   </span>
                 </span>

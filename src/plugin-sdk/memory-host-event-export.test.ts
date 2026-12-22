@@ -104,7 +104,6 @@ describe("memory host event export recovery", () => {
       const createRoot = fsSafe.root;
       vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
         const root = await createRoot(...args);
-        // Preserve real file I/O while modeling the dependency's platform identity receipt.
         const open = root.open.bind(root);
         vi.spyOn(root, "open").mockImplementation(async (relativePath, options) => {
           const opened = await open(relativePath, options);
@@ -134,7 +133,6 @@ describe("memory host event export recovery", () => {
         fileDev: String(identity.dev),
         fileIno: String(identity.ino),
       });
-      // The released v3 writer stringified number stats, after any rounding.
       const ownerContent = `${JSON.stringify({
         ...marker,
         schemaVersion: version,
@@ -147,7 +145,6 @@ describe("memory host event export recovery", () => {
       })}\n`;
       await fs.writeFile(ownerPath, ownerContent);
       if (writable) {
-        // Even an unchanged export upgrades the marker to the exact observation.
         expect(await listArtifacts()).toContainEqual(artifact);
         expect(JSON.parse(await fs.readFile(ownerPath, "utf8"))).toMatchObject({
           schemaVersion: 4,

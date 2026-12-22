@@ -24,7 +24,7 @@ const assistantTexts = async (page: Page) =>
   );
 const terminalMessage = (text: string, displayContent: ReturnType<typeof textContent> = []) =>
   chatMessage("assistant", text, { openclawDisplayContent: displayContent });
-const stopButton = (page: Page) => page.getByRole("button", { name: "Stop generating" });
+const stopButton = (page: Page) => page.getByRole("button", { name: "Stop", exact: true });
 type Gateway = Awaited<ReturnType<typeof installMockGateway>>;
 const savedAnswer = (runId: string, text: string, id = "answer", seq = 2) => ({
   ...chatMessage("assistant", text),
@@ -111,6 +111,68 @@ async function openRun(runId: string, options: Parameters<typeof installMockGate
 }
 
 suite.define(() => {
+  it("does not replay imported Claude tool updates in the active reply", async () => {
+    const runId = "claude-tool-turn";
+    const first = "I will check the two review points.";
+    const second = "The type check passed.";
+    const startedAt = Date.now() - 75_000;
+    const imported = (id: string, content: unknown[], offset: number) => ({
+      role: "assistant",
+      provider: "claude-cli",
+      api: "anthropic-messages",
+      timestamp: startedAt + offset,
+      __openclaw: { id, importedFrom: "claude-cli", cliSessionId: "native-turn", externalId: id },
+      content,
+    });
+    const call = (id: string) => [{ type: "toolcall", id, name: "exec", arguments: {} }];
+    const buffer = first + "\n\n" + second;
+    const { page, events } = await openRun(runId, {
+      historyMessages: [
+        savedUser(runId, "Check the review."),
+        imported("first", textContent(first), 1_010),
+        imported("check", call("check"), 1_020),
+        imported("second", textContent(second), 1_030),
+        imported("test", call("test"), 1_040),
+      ],
+      inFlightRun: {
+        ...activeRun(runId, buffer, startedAt),
+        events: ["check", "test"].flatMap((toolCallId, index) => {
+          const seq = index * 2 + 1;
+          const ts = startedAt + (index ? 1_040 : 1_020);
+          const result = toolResult(runId, toolCallId, "exec", "Passed.", seq + 1);
+          return [
+            {
+              ...result,
+              seq,
+              ts,
+              data: {
+                phase: "start",
+                name: "exec",
+                toolCallId,
+                bufferEnd: index ? buffer.length : first.length,
+              },
+            },
+            { ...result, ts: ts + 1 },
+          ];
+        }),
+      },
+    });
+    const thread = page.locator(".chat-thread");
+    const visibleSteps = () =>
+      thread
+        .locator(
+          ".chat-group.assistant .chat-text p:visible, .chat-tool-msg-summary:visible, .chat-activity-group__summary:visible",
+        )
+        .evaluateAll((rows) =>
+          rows.map((row) => (row.matches("p") ? row.textContent?.trim() : "tool")),
+        );
+    const savedSteps = [first, "tool", second, "tool"];
+    await expect.poll(visibleSteps).toEqual(savedSteps);
+    const deltaText = "\n\n" + first;
+    await events.chat("delta", chatMessage("assistant", buffer + deltaText), { seq: 5, deltaText });
+    await expect.poll(visibleSteps).toEqual([...savedSteps, first]);
+  });
+
   it("recovers a retired final when its session message was missed", async () => {
     const runId = "missed-terminal-publication";
     const answer = "Review complete. The verified fix is ready.";
@@ -118,7 +180,6 @@ suite.define(() => {
     const { page, gateway, events } = await openRun(runId, { historyMessages: [user] });
     await page.getByText("Finalize the review.", { exact: true }).waitFor();
     const initialReads = (await gateway.getRequests("chat.history")).length;
-    // Persistence succeeded, but this client missed the session.message publication.
     await gateway.setHistoryMessages([user, { ...savedAnswer(runId, answer), stopReason: "stop" }]);
     await events.final(answer);
     await stopButton(page).waitFor({ state: "hidden" });
@@ -209,7 +270,6 @@ suite.define(() => {
     const startupCount = await reconnect(gateway);
     if (order !== "after hydration") {
       await events.persist(message);
-      // A commit during the in-flight read retires it; the Gateway answers one fresh read.
       await gateway.deferNext("chat.startup");
     }
     await gateway.resolveDeferred("chat.startup", snapshot);
@@ -238,6 +298,51 @@ suite.define(() => {
     if (tool) {
       expect(await page.locator(".chat-tool-msg-summary").count()).toBe(1);
     }
+  });
+
+  it("shows live commentary once when older history brings in its saved copy", async () => {
+    const runId = "paged-review";
+    const sessionId = "review-session";
+    const prompt = "Check the latest review and verify the changes.";
+    const texts = [
+      "I’ll check the latest review.",
+      "I’ll verify the changes against the test results.",
+    ];
+    const startedAt = Date.now() - 30_000;
+    const { events, messages } = commentaryFixture(runId, texts, startedAt, 2);
+    const { page, gateway } = await openRun(runId, {
+      deferredMethods: ["chat.history"],
+      methodResponses: {
+        "chat.startup": {
+          sessionId,
+          sessionInfo: { ...activeSession(runId), sessionId },
+          inFlightRun: { ...activeRun(runId, "", startedAt), events },
+          messages: [
+            {
+              role: "toolResult",
+              toolCallId: "review",
+              toolName: "read",
+              content: textContent("Review found."),
+              __openclaw: { id: "result", seq: 3, runId },
+            },
+          ],
+          hasMore: true,
+          olderCursor: "older-review",
+          totalMessages: 3,
+        },
+        "chat.history": {
+          sessionId,
+          messages: [savedUser(runId, prompt), messages[0]],
+          hasMore: false,
+          totalMessages: 3,
+        },
+      },
+    });
+    await expect.poll(() => assistantTexts(page)).toEqual(texts);
+    await gateway.waitForRequest("chat.history");
+    await gateway.resolveDeferred("chat.history");
+    await page.locator(".chat-text").getByText(prompt, { exact: true }).waitFor();
+    await expect.poll(() => assistantTexts(page)).toEqual(texts);
   });
 
   it("reconciles distinct commentary items once across reconnect", async () => {
@@ -312,10 +417,8 @@ suite.define(() => {
       await emitDelta(partial, partial);
       await page.locator(".chat-bubble.streaming", { hasText: partial }).waitFor();
     }
-    // Hold background refreshes so only the live message/delta boundary can repair the view.
     await gateway.deferNext("chat.history");
     if (persistence === "after partial streaming") {
-      // The Gateway retires committed text before publishing its durable row.
       await emitDelta("", "", true);
     }
     await events.persist(savedAnswer(runId, text, "workspace-answer"), {
@@ -342,14 +445,12 @@ suite.define(() => {
     await page.locator(".chat-working-indicator").waitFor({ state: "hidden" });
     if (terminal === "error") {
       const failure = page.locator(".chat-error").filter({ hasText: errorMessage });
-      await failure
-        .locator("summary strong")
-        .getByText("Couldn't finish this reply. Check the conversation before trying again.")
-        .waitFor();
-      await failure.locator("summary").click();
-      const details = failure.getByLabel("Error details", { exact: true });
-      await details.waitFor();
-      expect(await details.textContent()).toContain(errorMessage);
+      await failure.locator(".app-toast__message").waitFor();
+      expect(await failure.locator(".app-toast__message").textContent()).toContain(errorMessage);
+      expect(await failure.locator(".app-toast__description").count()).toBe(0);
+      expect(await failure.getByRole("button", { name: "Show details", exact: true }).count()).toBe(
+        0,
+      );
     }
     await emitDelta(text, text.slice(partial.length));
     await expect.poll(() => page.locator(".chat-bubble.streaming").count()).toBe(0);

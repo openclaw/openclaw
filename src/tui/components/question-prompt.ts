@@ -1,4 +1,3 @@
-// Interactive question input keeps answer drafts out of the chat composer and history.
 import {
   CURSOR_MARKER,
   Input,
@@ -16,8 +15,6 @@ import { hasTerminalControl } from "../../../packages/terminal-core/src/safe-tex
 import { tuiTheme as theme } from "../theme/theme.js";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
 
-// Screen reader mode: a ticking countdown would be read out every second. A clock time stays
-// put and changes once, as the warning, when little time is left.
 export function describeQuestionExpiry(expiresAtMs: number): string {
   const clock = `at ${new Date(expiresAtMs).toLocaleTimeString()}`;
   return expiresAtMs - Date.now() <= 30_000 ? `${clock}, under 30 seconds left` : clock;
@@ -29,7 +26,6 @@ function safeText(value: string): string {
   );
 }
 
-/** A secret editor has no undo/kill ring and never passes its value to a renderer. */
 class MaskedQuestionInput {
   private characters: string[] = [];
   private cursor = 0;
@@ -98,7 +94,6 @@ type PromptRow =
   | { kind: "option"; index: number; label: string }
   | { kind: "other" | "confirm" | "skip" | "back"; label: string };
 
-/** One step at a time, with a separate masked editor for secret answers. */
 export class QuestionPrompt implements Component, Focusable {
   focused = false;
   private step = 0;
@@ -239,8 +234,6 @@ export class QuestionPrompt implements Component, Focusable {
     if (this.closed || isKeyRelease(data)) {
       return;
     }
-    // A paste may arrive in several terminal reads. Its newlines and escape bytes
-    // are text, never submit/collapse shortcuts.
     if (this.editing && (this.pasteBuffer !== null || data.includes("\x1b[200~"))) {
       this.pasteBuffer = (this.pasteBuffer ?? "") + data.replace("\x1b[200~", "");
       const end = this.pasteBuffer.indexOf("\x1b[201~");
@@ -338,6 +331,9 @@ export class QuestionPrompt implements Component, Focusable {
       theme.header(
         `Question ${this.step + 1}/${this.record.questions.length} · ${safeText(question.header)}`,
       ),
+      ...(this.record.message && this.record.message !== question.question
+        ? [safeText(this.record.message)]
+        : []),
       safeText(question.question),
       theme.dim(
         this.screenReader
@@ -401,8 +397,6 @@ export class QuestionPrompt implements Component, Focusable {
     if (this.message) {
       appendText(theme.error(this.message));
     }
-    // Screen reader mode parks the real cursor on the selected row; the "›" cue would be
-    // repainted on every arrow press.
     if (this.screenReader && this.focused && cursorRow >= 0) {
       rendered[cursorRow] = CURSOR_MARKER + rendered[cursorRow];
     }

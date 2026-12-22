@@ -8,7 +8,6 @@ import {
 import type { OutboundDeliverySnapshot } from "./delivery-queue-storage.types.js";
 import type { QueuedDelivery, QueuedDeliveryPayload } from "./delivery-queue-types.js";
 
-/** Copies shared send options without transferring queue custody or process-local callbacks. */
 export function projectQueuedDeliveryOptions(params: QueuedDeliveryPayload) {
   return {
     channel: params.channel,
@@ -23,6 +22,7 @@ export function projectQueuedDeliveryOptions(params: QueuedDeliveryPayload) {
     forceDocument: params.forceDocument,
     silent: params.silent,
     session: params.session,
+    transcriptProvenance: params.transcriptProvenance,
     gatewayClientScopes: params.gatewayClientScopes,
     preparedMessageId: params.preparedMessageId,
   };

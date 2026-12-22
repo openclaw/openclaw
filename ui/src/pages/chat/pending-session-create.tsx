@@ -1,26 +1,26 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
-import { buildAgentOnboardingGreeting } from "../../../../src/shared/agent-onboarding.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
 import type { GatewayStatusProps } from "../../components/gateway-status.ts";
+import { ImageLightboxItemView } from "../../components/image-lightbox.tsx";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
+import { Icon } from "../../components/solid/icon.tsx";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
+import { isSessionTitlePending, resolveSessionDisplayName } from "../../lib/session-display.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { defineSolidBridge } from "../../lib/solid-bridge.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { CreationComposer } from "../new-session/creation-composer-render.tsx";
 import { NewSessionBody } from "../new-session/draft-body.solid.tsx";
-import { ChatAvatar } from "./chat-avatar-view.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatComposer, resetChatComposerState } from "./components/chat-composer.tsx";
-import { ChatImageLightbox } from "./components/chat-image-lightbox-view.tsx";
-import { MessageMarkdown } from "./components/chat-message-text-view.tsx";
 import { ChatPaneHeader } from "./components/chat-pane-header.tsx";
 import type { ChatPaneHeaderProps } from "./components/chat-pane-header.types.ts";
+import { ChatPaneMobileHeader } from "./components/chat-pane-mobile-header.tsx";
 import { ChatWorkingIndicator } from "./components/chat-working-indicator.tsx";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
@@ -35,7 +35,6 @@ type PendingSessionCreateProps = {
   gatewayStatus?: GatewayStatusProps | null;
 };
 
-/** Draft-owned input stays local; real pane controllers mount after acceptance. */
 function PendingSessionCreateContent(
   props: PendingSessionCreateProps,
   context: ApplicationContext,
@@ -47,6 +46,7 @@ function PendingSessionCreateContent(
     projectOwner(context.placementStartup, (owner) => owner),
     projectOwner(context.theme, (owner) => owner),
     projectOwner(context.agents, (owner) => owner.state),
+    projectOwner(context.sessions, (owner) => owner.state),
     projectSource(context.chatSubmissions, {
       read: (owner) => owner,
       subscribe: (owner, notify) => owner.subscribeCreate(notify),
@@ -62,7 +62,6 @@ function PendingSessionCreateContent(
   };
   const closeImage = () => openImage(null);
   onSettled(() => {
-    // These events revoke image custody synchronously, even between render commits.
     const stopGateway = context.gateway.subscribe(closeImage);
     const stopCreate = context.chatSubmissions.subscribeCreate(closeImage);
     return () => {
@@ -86,12 +85,15 @@ function PendingSessionCreateContent(
     const submissions = context.chatSubmissions;
     const identity = snapshot.selfUser?.identity;
     const startup = readDeletedSessionStartup(context, props.sessionKey);
-    const failed = startup?.phase === "failed";
+    const pendingCreate = submissions.readCreateFor(props.sessionKey);
+    const failure = pendingCreate?.failure;
+    const failed = startup?.phase === "failed" || failure !== undefined;
     const cancelled = startup?.phase === "cancelled";
     const submitting = !failed && !cancelled;
     const turn = startup?.initialTurn;
-    const errorAction =
-      failed && startup
+    const errorAction = failure
+      ? { label: t("newSession.tryAgain"), onClick: failure.retry }
+      : failed && startup
         ? startup.discardAndReload
           ? {
               label: t("newSession.discardUnsavedAndReload"),
@@ -116,24 +118,21 @@ function PendingSessionCreateContent(
         )
       : submissions.readCreateMessage(props.sessionKey);
     const creationComposer = composerProjection()?.read();
-    const pendingCreate = submissions.readCreate();
-    const displayName =
-      pendingCreate?.creation.sessionKey === props.sessionKey
-        ? pendingCreate.displayName
-        : undefined;
+    const displayName = pendingCreate?.displayName;
+    const row = context.sessions.state.result?.sessions.find(
+      (candidate) => candidate.key === props.sessionKey,
+    );
     const agentId = parseAgentSessionKey(props.sessionKey)?.agentId ?? "";
     const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
     const creatingAgent =
-      pendingCreate?.creation.sessionKey === props.sessionKey &&
-      context.agents.state.pendingAgent?.id === agentId;
+      pendingCreate !== undefined && context.agents.state.pendingAgent?.id === agentId;
+    const background = pendingCreate !== undefined && pendingCreate !== submissions.readCreate();
     const statusLabel =
       snapshot.phase !== "connected"
         ? t("connection.reconnecting")
         : creatingAgent
           ? t("agentChip.creatingAgent")
           : (chatStartupStatusLabel(null, startup) ?? t("newSession.starting"));
-    // Reuse the chat chrome without mounting session controllers or granting
-    // mutation access to an identity that the Gateway has not admitted yet.
     const noAction = () => {};
     return {
       submitting,
@@ -142,10 +141,14 @@ function PendingSessionCreateContent(
         presented: false,
         narrow: props.narrow,
         mergedChrome: props.mergedChrome,
-        navDrawerOpen: props.navDrawerOpen,
         gatewayStatus: props.gatewayStatus,
-        title: submissions.readCreate()?.displayName ?? t("newSession.title"),
-        titlePending: submitting && !submissions.readCreate()?.displayName,
+        title:
+          displayName ??
+          (row ? resolveSessionDisplayName(props.sessionKey, row) : t("newSession.title")),
+        titlePending:
+          submitting &&
+          !displayName &&
+          (row ? isSessionTitlePending(props.sessionKey, row) : !background),
         session: undefined,
         incognito: isIncognitoSessionKey(props.sessionKey),
         catalog: false,
@@ -172,11 +175,13 @@ function PendingSessionCreateContent(
       } satisfies ChatPaneHeaderProps,
       body: {
         inChat: true,
-        error: failed ? (startup.error ?? t("newSession.createFailed")) : null,
+        error: failed ? (failure?.error ?? startup?.error ?? t("newSession.createFailed")) : null,
         errorAction: errorAction
           ? {
               ...errorAction,
-              disabled: snapshot.phase !== "connected" || !snapshot.client?.recoveryScopeReady,
+              disabled:
+                snapshot.phase !== "connected" ||
+                (!failure && !snapshot.client?.recoveryScopeReady),
             }
           : undefined,
         pendingMessage,
@@ -192,29 +197,6 @@ function PendingSessionCreateContent(
             : undefined,
         renderDraft: () => (
           <div class="new-session-page__starting chat-thread-inner">
-            <Show when={creatingAgent}>
-              {/* The shared greeting is a presentation preview; only the Gateway persists it. */}
-              <div class="chat-group assistant">
-                <ChatAvatar
-                  role="assistant"
-                  assistant={{
-                    agentId,
-                    name: displayName ?? t("agentChip.newAgent"),
-                    avatar: null,
-                  }}
-                />
-                <div class="chat-group-messages">
-                  <div class="chat-bubble chat-bubble--first">
-                    <MessageMarkdown
-                      markdown={buildAgentOnboardingGreeting(displayName)}
-                      messageKey={`${composerId}-greeting`}
-                      options={{ role: "assistant", isStreaming: false }}
-                      markdownOptions={{ codeBlockChrome: "none" }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </Show>
             <div class="chat-group assistant chat-group--working">
               <div class="chat-group-messages">
                 <ChatWorkingIndicator
@@ -231,6 +213,7 @@ function PendingSessionCreateContent(
       composer: {
         paneId: composerId,
         sessionKey: props.sessionKey,
+        incognito: isIncognitoSessionKey(props.sessionKey),
         currentAgentId: agentId,
         assistantName:
           displayName ?? agent?.identity?.name ?? agent?.name ?? t("agentChip.newAgent"),
@@ -258,7 +241,34 @@ function PendingSessionCreateContent(
     <>
       <div class="sidebar-region">
         <div class="sidebar-region__header">
-          <ChatPaneHeader {...view().header} />
+          {}
+          <Show when={props.mergedChrome} fallback={<ChatPaneHeader {...view().header} />}>
+            <ChatPaneMobileHeader
+              title={view().header.title}
+              titlePending={view().header.titlePending}
+              incognito={view().header.incognito}
+              navDrawerOpen={props.navDrawerOpen}
+              notice={
+                props.gatewayStatus?.kind && props.gatewayStatus.kind !== "connected"
+                  ? {
+                      kind: "gateway",
+                      status: props.gatewayStatus.kind,
+                      onRetry: props.gatewayStatus.onRetry,
+                    }
+                  : undefined
+              }
+              actions={
+                <button
+                  type="button"
+                  class="mobile-header__control"
+                  disabled
+                  aria-label={t("chat.sidebar.sessionMenu", { session: view().header.title })}
+                >
+                  <Icon name="moreHorizontal" />
+                </button>
+              }
+            />
+          </Show>
         </div>
         <section class="chat" data-region="main" aria-busy={view().submitting ? "true" : "false"}>
           <div class="chat-main__conversation-frame">
@@ -283,7 +293,7 @@ function PendingSessionCreateContent(
           </div>
         </section>
       </div>
-      <ChatImageLightbox
+      <ImageLightboxItemView
         item={(() => {
           imageRevision();
           return image;

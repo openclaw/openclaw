@@ -23,6 +23,7 @@ import type {
   AcpReplayAppendInput,
   AcpReplayStartInput,
   AcpReplayReadInput,
+  AcpReplayWorkerOperations,
 } from "./event-ledger.worker-contract.js";
 
 const MAX_SESSIONS = 200;
@@ -256,7 +257,6 @@ function createSqliteLedgerQueries(db: EngineConnection) {
   };
 }
 
-// Native statements and their invalidation remain owned by the shared executor cache.
 const getSqliteLedgerQueries = createSqliteQueryCache(createSqliteLedgerQueries);
 
 function sqliteRowToLedgerEvent(row: {
@@ -326,7 +326,6 @@ function upsertSqliteSession(
   if (params.reset) {
     getSqliteLedgerQueries(db).deleteEvents(params.sessionId);
   }
-  // Missing sessions have no events; reset deletes them in this same transaction.
   const rowBytes = estimateAcpSessionRowBytes(params);
   getSqliteLedgerQueries(db).upsertSession({
     sessionId: params.sessionId,
@@ -341,10 +340,6 @@ function upsertSqliteSession(
   return 1;
 }
 
-// Session rows carry a running footprint aggregate (row overhead plus their
-// event rows), maintained at insert/trim time. The budget check therefore
-// sums over at most maxSessions rows instead of scanning every event per
-// append, which was O(events) per message and quadratic while trimming.
 function estimateSqliteLedgerBytes(db: EngineConnection): number {
   const row = getSqliteLedgerQueries(db).readTotalBytes().rows[0];
   return normalizeSqliteInteger(row?.total ?? 0);
@@ -352,7 +347,6 @@ function estimateSqliteLedgerBytes(db: EngineConnection): number {
 
 const LEDGER_TRIM_EVENT_BATCH = 64;
 
-// Keep the session's byte aggregate in sync with the deletion in the same transaction.
 function deleteOldestSqliteEvents(
   db: EngineConnection,
   sessionId: string,
@@ -369,8 +363,6 @@ function deleteOldestSqliteEvents(
 }
 
 function trimSqliteLedger(db: EngineConnection): void {
-  // Indexed sequence endpoints bound the count even when retained sequences have
-  // gaps. Only histories that could exceed the cap need an exact count.
   const queries = getSqliteLedgerQueries(db);
   const eventCapCandidates = queries.readEventCapCandidates(MAX_EVENTS_PER_SESSION).rows;
   for (const row of eventCapCandidates) {
@@ -385,9 +377,6 @@ function trimSqliteLedger(db: EngineConnection): void {
     queries.deleteSession(session.session_id);
   }
 
-  // Byte budget: evict from the least-recently-updated session in bounded
-  // batches, dropping the session row itself once its events are exhausted.
-  // The writer owns the aggregates and eviction order for this transaction.
   let serializedBytes = estimateSqliteLedgerBytes(db);
   if (serializedBytes <= MAX_SERIALIZED_BYTES) {
     return;
@@ -408,7 +397,6 @@ function trimSqliteLedger(db: EngineConnection): void {
         serializedBytes -= sessionBytes;
         break;
       }
-      // Match the stored clamp; older aggregates can understate deleted bytes.
       const remaining = Math.max(0, sessionBytes - freed);
       serializedBytes -= sessionBytes - remaining;
       sessionBytes = remaining;
@@ -471,8 +459,6 @@ function readSqliteReplay(db: EngineConnection, input: AcpReplayReadInput): AcpE
       selected = selected.where("session_key", "=", input.sessionKey);
     }
   }
-  // Eligibility and payload share one statement's snapshot; incomplete sessions
-  // never join their history, and empty complete sessions retain their identity.
   const rows = executeSqliteQuerySync(
     db,
     query
@@ -540,4 +526,25 @@ export const acpReplayOperations = {
       { operationLabel: "acp.replay.incomplete" },
     ),
   "acpReplay.read": (input: AcpReplayReadInput, { open }) => readSqliteReplay(open().db, input),
+  "acpReplay.binding": (
+    lookup: AcpReplayWorkerOperations["acpReplay.binding"]["input"],
+    { open },
+  ) => {
+    const db = open().db;
+    const query = getNodeSqliteKysely<AcpLedgerDatabase>(db)
+      .selectFrom("acp_replay_sessions")
+      .select(["session_id as sessionId", "session_key as sessionKey"]);
+    const selected =
+      "sessionId" in lookup
+        ? query.where("session_id", "=", lookup.sessionId)
+        : query
+            .where((eb) =>
+              eb.or([eb("session_id", "=", lookup.handle), eb("session_key", "=", lookup.handle)]),
+            )
+            .orderBy((eb) => eb("session_id", "=", lookup.handle), "desc")
+            .orderBy("complete", "desc")
+            .orderBy("updated_at", "desc")
+            .orderBy("session_id", "asc");
+    return executeSqliteQuerySync(db, selected.limit(1)).rows[0];
+  },
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

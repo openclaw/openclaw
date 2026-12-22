@@ -1,4 +1,3 @@
-// Register process and coordinator mocks before the boundary imports their owners.
 // oxfmt-ignore
 import { useManagedServiceHandoffLifecycleFixture } from "./update-managed-service-handoff-fixture.test-support.js";
 import { describe, expect, it } from "vitest";
@@ -84,4 +83,17 @@ describe("managed service update handoff", () => {
   });
 
   registerManagedLaunchdTeardownTests(runManagedServiceManagerBoundary, itUnix, expect);
+
+  itUnix(
+    "rejects a changed launchd lease generation after inspection without native mutation",
+    async () => {
+      const { commands, parentSignal, state } = await runManagedServiceManagerBoundary("launchd", {
+        replaceLaunchdLeaseAfterInspection: true,
+      });
+
+      expect(commands).toEqual(["print gui/501/ai.openclaw.gateway"]);
+      expect(parentSignal).toBeNull();
+      expect(state).toEqual({});
+    },
+  );
 });

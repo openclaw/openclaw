@@ -1,4 +1,4 @@
-import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
+import { createOpenClawCodingToolsAsync } from "openclaw/plugin-sdk/agent-harness";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createTestRegistry,
@@ -20,7 +20,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return {
     ...actual,
-    // Keep the real guarded fetch; only send it at the loopback origin.
     fetchWithSsrFGuard: async (...args: Parameters<typeof actual.fetchWithSsrFGuard>) => {
       const [params] = args;
       return await actual.fetchWithSsrFGuard({
@@ -77,6 +76,7 @@ describe("session-derived Google Chat delivery", () => {
       loopback.baseUrl = baseUrl;
       await withOpenClawTestState({ prefix: "googlechat-session-target-" }, async (state) => {
         const config: OpenClawConfig = {
+          plugins: { allow: ["googlechat"] },
           agents: { entries: { main: { workspace: state.workspaceDir } } },
           channels: {
             googlechat: {
@@ -91,7 +91,6 @@ describe("session-derived Google Chat delivery", () => {
         };
         setRuntimeConfigSnapshot(config);
 
-        // The session recorded its canonical destination on the inbound turn.
         await upsertSessionEntry({
           agentId: "main",
           env: process.env,
@@ -116,9 +115,14 @@ describe("session-derived Google Chat delivery", () => {
 
         requests.length = 0;
 
-        // The ambient surface is webchat; the destination exists only in the folded session
-        // key and in the session's stored delivery metadata.
-        const tools = createOpenClawCodingTools({
+        const tools = await createOpenClawCodingToolsAsync({
+          toolConstructionPlan: {
+            includeBaseCodingTools: false,
+            includeShellTools: false,
+            includeChannelTools: true,
+            includeOpenClawTools: true,
+            includePluginTools: false,
+          },
           config,
           agentId: "main",
           sessionKey: SESSION_KEY,
@@ -129,7 +133,6 @@ describe("session-derived Google Chat delivery", () => {
         const tool = tools.find((entry) => entry.name === "message");
         expect(tool, "message tool present in the harness tool list").toBeDefined();
 
-        // No explicit target: the tool must derive the destination from the session.
         const result = await tool!.execute("proof-1", {
           action: "send",
           message: "session-derived reply",

@@ -162,7 +162,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "TalkRealtimeWebRTC")
     private static let consultToolName = "openclaw_agent_consult"
     private static let controlToolName = "openclaw_agent_control"
-    private static let defaultOfferURL = "https://api.openai.com/v1/realtime/calls"
     private static let mediaStreamID = "openclaw-ios-realtime"
     private static let audioTrackID = "openclaw-ios-audio"
     private static let dataChannelLabel = "oai-events"
@@ -187,15 +186,24 @@ final class TalkRealtimeWebRTCSession: NSObject {
 
     private var factory: RTCPeerConnectionFactory?
     private var peerConnection: RTCPeerConnection?
+    private var localAudioTrack: RTCAudioTrack?
+    private var camera: TalkRealtimeCamera?
+    private(set) var cameraSharingReported = false
+    private var isMicrophoneMuted = false
+    private var isChimeInputGated = false
     private var dataChannel: RTCDataChannel?
     private var liveCaptionBuffer = TalkRealtimeLiveCaptionBuffer()
+    private var transcriptOrder = TalkRealtimeTranscriptOrder()
+    private var transcriptHoldTask: Task<Void, Never>?
+    private var transcriptHoldTurn: Int?
+    private let transcriptHoldTimeoutSeconds: Double
+    private let transcriptHoldSleep: @MainActor (UInt64) async throws -> Void
     private var session: TalkRealtimeClientSession?
     private var toolBuffers: [String: ToolBuffer] = [:]
     private var activeToolTasks: [String: Task<Void, Never>] = [:]
     private typealias ConsultRun = (id: String, target: OpenClawChatSessionTarget)
     private var activeToolRuns: [String: ConsultRun] = [:]
     private var stopped = false
-    private var preserveRunsOnStop = false
     private var peerReady = false
     private var readinessWaiter: CheckedContinuation<Void, Error>?
     private var readinessTimeout: Task<Void, Never>?
@@ -224,8 +232,14 @@ final class TalkRealtimeWebRTCSession: NSObject {
         sessionKey: String,
         voiceSessionId: String? = nil,
         transcriptStore: TalkRealtimeTranscriptStore,
+        transcriptHoldTimeoutSeconds: Double = 5,
+        transcriptHoldSleep: @escaping @MainActor (UInt64) async throws -> Void = {
+            try await Task.sleep(nanoseconds: $0)
+        },
         delegate: TalkRealtimeWebRTCSessionDelegate)
     {
+        self.transcriptHoldSleep = transcriptHoldSleep
+        self.transcriptHoldTimeoutSeconds = transcriptHoldTimeoutSeconds
         self.gateway = gateway
         self.gatewayRoute = gatewayRoute
         self.sessionKey = sessionKey
@@ -251,14 +265,17 @@ final class TalkRealtimeWebRTCSession: NSObject {
         voice: String?,
         supportsVoiceSelection: Bool,
         voiceChangeID: String? = nil,
+        videoEnabled: Bool = false,
         prefetchedSession: TalkRealtimeClientSession? = nil) async throws
     {
         self.assistantAudioActive = false
         self.assistantAudioFinishTask?.cancel()
         self.assistantAudioFinishTask = nil
         self.stopped = false
+        self.cameraSharingReported = false
         self.peerReady = false
         self.liveCaptionBuffer.reset()
+        self.resetTranscriptOrder()
         self.delegate?.realtimeSession(self, didChangeStatus: "Connecting")
         let session: TalkRealtimeClientSession = if let prefetchedSession {
             prefetchedSession
@@ -268,7 +285,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 model: model,
                 voice: voice,
                 supportsVoiceSelection: supportsVoiceSelection,
-                voiceChangeID: voiceChangeID)
+                voiceChangeID: voiceChangeID,
+                videoEnabled: videoEnabled)
         }
         guard let returnedVoiceSessionId = session.voiceSessionId else {
             throw Self.failure(11, "Gateway did not return a realtime voice session")
@@ -309,7 +327,12 @@ final class TalkRealtimeWebRTCSession: NSObject {
 
         let audioSource = factory.audioSource(with: constraints)
         let audioTrack = factory.audioTrack(with: audioSource, trackId: Self.audioTrackID)
+        audioTrack.isEnabled = !self.isMicrophoneMuted && !self.isChimeInputGated
+        self.localAudioTrack = audioTrack
         peer.add(audioTrack, streamIds: [Self.mediaStreamID])
+        if videoEnabled {
+            self.camera = try TalkRealtimeCamera(factory: factory, peer: peer)
+        }
 
         let channelConfig = RTCDataChannelConfiguration()
         let channel = peer.dataChannel(forLabel: Self.dataChannelLabel, configuration: channelConfig)
@@ -325,35 +348,114 @@ final class TalkRealtimeWebRTCSession: NSObject {
         let answer = RTCSessionDescription(type: .answer, sdp: answerSDP)
         try await peer.setRemoteDescription(answer)
         try self.checkNotStopped()
+        try self.camera?.validateNegotiation()
         self.delegate?.realtimeSession(self, didChangeStatus: "Listening")
         self.startAudioLevelPolling()
         self.observeReadiness()
     }
 
-    func stop(preserveRuns: Bool = false) {
-        let shouldNotify = !self.stopped
+    /// Ends the call only; accepted consult runs keep going and answer in chat.
+    func stop() {
+        self.stopMedia()
+        self.closeTransport()
+    }
+
+    /// Silence both directions synchronously. Keep the transport available for an intentional
+    /// Gateway hangup so that the provider does not interpret local teardown as connection loss.
+    func stopMedia() {
+        guard !self.stopped else { return }
         self.stopped = true
-        self.preserveRunsOnStop = self.preserveRunsOnStop || preserveRuns
         self.peerReady = false
         self.finishReadiness(error: CancellationError())
         self.liveCaptionBuffer.reset()
+        // Finished turns still persist; only stalled predecessors give up their place.
+        self.recordFinalTranscripts(self.transcriptOrder.releaseHeld())
+        self.resetTranscriptOrder()
         self.audioLevelPollTask?.cancel()
         self.audioLevelPollTask = nil
-        self.cancelActiveToolCalls(preserveRuns: self.preserveRunsOnStop)
+        for task in self.activeToolTasks.values {
+            task.cancel()
+        }
+        self.activeToolTasks.removeAll()
+        self.activeToolRuns.removeAll()
         self.toolBuffers.removeAll()
-        self.dataChannel?.close()
-        self.dataChannel = nil
-        self.peerConnection?.close()
-        self.peerConnection = nil
-        self.factory = nil
+        self.camera?.stop()
+        self.camera = nil
+        self.cameraSharingReported = false
+        self.localAudioTrack?.isEnabled = false
+        if let peer = self.peerConnection {
+            for sender in peer.senders where sender.track?.kind == "audio" {
+                sender.track = nil
+            }
+            for receiver in peer.receivers {
+                receiver.track?.isEnabled = false
+            }
+        }
+        self.localAudioTrack = nil
         self.releaseAudioSessionActivation()
         self.session = nil
         self.assistantAudioActive = false
         self.assistantAudioFinishTask?.cancel()
         self.assistantAudioFinishTask = nil
-        if shouldNotify {
-            self.delegate?.realtimeSessionDidFinish(self)
+        self.delegate?.realtimeSessionDidFinish(self)
+    }
+
+    func closeTransport() {
+        self.dataChannel?.close()
+        self.dataChannel = nil
+        self.peerConnection?.close()
+        self.peerConnection = nil
+        self.factory = nil
+    }
+
+    var supportsCameraSharing: Bool {
+        self.camera != nil
+    }
+
+    var cameraVideoTrack: RTCVideoTrack? {
+        self.camera?.track
+    }
+
+    func startCamera(front: Bool, isCurrent: @escaping @MainActor () -> Bool) async throws {
+        guard let camera, !self.stopped else { throw CancellationError() }
+        try await self.waitUntilReady()
+        try self.checkNotStopped()
+        try await camera.start(front: front, isCurrent: isCurrent)
+        self.reportCameraSharing(true)
+    }
+
+    func stopCamera() {
+        self.camera?.stop()
+        self.reportCameraSharing(false)
+    }
+
+    private func reportCameraSharing(_ sharing: Bool) {
+        guard self.cameraSharingReported != sharing else { return }
+        self.cameraSharingReported = sharing
+        let content = if sharing {
+            "The caller is sharing the camera. Use new frames to describe the current view. "
+                + "Don’t announce this change."
+        } else {
+            "The camera is off. Treat earlier images as history. You have no live view. "
+                + "Don’t announce this change."
         }
+        self.sendRealtimeEvent([
+            "type": "session.instructions.append",
+            "event_id": UUID().uuidString,
+            "delegation_id": NSNull(),
+            "content": content,
+        ])
+    }
+
+    func setMicrophoneMuted(_ muted: Bool) {
+        self.isMicrophoneMuted = muted
+        // Disable only the outgoing track. The peer, received audio, and tool calls remain live.
+        self.localAudioTrack?.isEnabled = !muted && !self.isChimeInputGated
+    }
+
+    func setChimeInputGated(_ gated: Bool) {
+        self.isChimeInputGated = gated
+        self.setMicrophoneMuted(self.isMicrophoneMuted)
     }
 
     func applyAudioRoutePreferenceChanged() throws {
@@ -379,18 +481,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private func checkNotStopped() throws {
         if self.stopped {
             throw CancellationError()
-        }
-    }
-
-    private func cancelActiveToolCalls(preserveRuns: Bool = false) {
-        let runs = Array(activeToolRuns.values)
-        for task in self.activeToolTasks.values {
-            task.cancel()
-        }
-        self.activeToolTasks.removeAll()
-        self.activeToolRuns.removeAll()
-        for run in runs where !preserveRuns {
-            _ = Self.abortChatRun(gateway: self.gateway, run: run)
         }
     }
 
@@ -426,18 +516,34 @@ final class TalkRealtimeWebRTCSession: NSObject {
     }
 
     #if DEBUG
+    func _test_attachPeer(_ peer: RTCPeerConnection, microphone: RTCAudioTrack) {
+        self.peerConnection = peer
+        self.localAudioTrack = microphone
+    }
+
+    func _test_reportCameraSharing(_ sharing: Bool) {
+        self.reportCameraSharing(sharing)
+    }
+
     func _test_reportTranscriptPersistenceFailure(entryId: String, error: Error) {
         self.reportTranscriptPersistenceFailure(entryId: entryId, error: error)
     }
     #endif
 
     func flushTranscriptWrites() async {
+        // Give the current blocker its remaining grace period, not every later turn.
+        if let hold = self.transcriptHoldTask {
+            await hold.value
+        }
+        self.recordFinalTranscripts(self.transcriptOrder.releaseHeld())
         guard let voiceSessionId = self.voiceSessionId else { return }
         await self.transcriptStore.flush(voiceSessionId: voiceSessionId)
     }
 
     private func handleRealtimeEvent(_ event: TalkRealtimeServerEvent) {
         guard !self.stopped else { return }
+        // Reserve conversation order before audio-state handling consumes commit events.
+        self.recordFinalTranscripts(self.transcriptOrder.observe(event))
         if self.handleRealtimeAudioStateEvent(event) {
             return
         }
@@ -602,16 +708,24 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 params["voiceSessionId"] = voiceSessionId
             }
             let json = try String(bytes: JSONSerialization.data(withJSONObject: params), encoding: .utf8)!
-            let stream = await gateway.subscribeServerEvents(bufferingNewest: 200)
+            // The Gateway can emit the terminal event before it acknowledges the run ID.
+            let completion = await gateway.makeServerEventSubscription(matching: {
+                GatewayPush.event($0).isTerminalChatEvent
+            })
+            defer { completion.cancel() }
             try Task.checkCancellation()
             try self.checkNotStopped()
-            // Retain the bounded acknowledgement after Stop so its exact run can be aborted.
-            let res = try await Task { [gateway] in
-                try await gateway.request(
-                    method: "talk.client.toolCall",
-                    paramsJSON: json,
-                    timeoutSeconds: Self.toolCallTimeoutSeconds)
-            }.value
+            // End Talk keeps an acknowledged run going, so the request is not tied to this task.
+            let res = try await withTaskCancellationHandler {
+                try await Task { [gateway] in
+                    try await gateway.request(
+                        method: "talk.client.toolCall",
+                        paramsJSON: json,
+                        timeoutSeconds: Self.toolCallTimeoutSeconds)
+                }.value
+            } onCancel: {
+                completion.cancel()
+            }
             let response = try JSONDecoder().decode(TalkRealtimeToolCallResponse.self, from: res)
             guard let runId = response.runId ?? response.idempotencyKey else {
                 throw Self.failure(8, "Gateway did not return a realtime tool run id")
@@ -621,15 +735,12 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 sessionKey: response.agentSessionKey ?? self.sessionKey,
                 agentID: response.agentId))
             if Task.isCancelled || self.stopped {
-                if !self.preserveRunsOnStop {
-                    await Self.abortChatRun(gateway: self.gateway, run: run).value
-                }
                 return
             }
             self.activeToolRuns[callId] = run
             let result = try await waitForChatResult(
                 run: run,
-                stream: stream,
+                stream: completion.events,
                 timeoutSeconds: Self.toolResultTimeoutSeconds)
             if Task.isCancelled || self.stopped {
                 return
@@ -769,14 +880,15 @@ final class TalkRealtimeWebRTCSession: NSObject {
         return try await withThrowingTaskGroup(of: String.self) { group in
             group.addTask { [runId, target] in
                 for await evt in stream {
-                    guard evt.event == "chat", let payload = evt.payload else { continue }
+                    guard let payload = evt.payload,
+                          payload.dictionaryValue?["runId"]?.stringValue == runId
+                    else { continue }
                     guard let chatEvent = try? GatewayPayloadDecoding.decode(
                         payload,
                         as: OpenClawChatEventPayload.self)
                     else {
                         continue
                     }
-                    guard chatEvent.runId == runId else { continue }
                     if let eventSessionKey = chatEvent.sessionKey,
                        !OpenClawChatSessionKey.matchesIncludingDefaultMainAlias(eventSessionKey, target.sessionKey)
                     {
@@ -1063,7 +1175,8 @@ extension TalkRealtimeWebRTCSession {
         model: String?,
         voice: String?,
         supportsVoiceSelection: Bool,
-        voiceChangeID: String?) async throws -> TalkRealtimeClientSession
+        voiceChangeID: String?,
+        videoEnabled: Bool) async throws -> TalkRealtimeClientSession
     {
         let params = TalkRealtimeClientCreateParams(
             sessionKey: self.sessionKey,
@@ -1072,7 +1185,8 @@ extension TalkRealtimeWebRTCSession {
             model: model,
             voice: voice,
             voiceChangeId: voiceChangeID,
-            capabilities: supportsVoiceSelection ? ["voice-transcript", "voice-selection"] : ["voice-transcript"])
+            capabilities: (supportsVoiceSelection ? ["voice-transcript", "voice-selection"] : ["voice-transcript"])
+                + (videoEnabled ? ["camera-frame"] : []))
         let data = try JSONEncoder().encode(params)
         let json = String(data: data, encoding: .utf8)
         let res = try await gateway.request(
@@ -1104,33 +1218,10 @@ extension TalkRealtimeWebRTCSession {
     }
 
     private func exchangeOffer(_ sdp: String, session: TalkRealtimeClientSession) async throws -> String {
-        let rawURL = session.offerUrl ?? Self.defaultOfferURL
-        guard let url = await gateway.resolveGatewayHTTPURL(rawURL) else {
-            throw Self.failure(4, "Invalid OpenAI realtime offer URL")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(session.clientSecret)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")
-        request.httpBody = sdp.data(using: .utf8)
-        for (key, value) in session.offerHeaders ?? [:] {
-            request.setValue(value, forHTTPHeaderField: key)
-        }
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw Self.failure(5, "OpenAI realtime offer returned a non-HTTP response")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            let body = String(data: data, encoding: .utf8) ?? ""
-            throw Self.failure(http.statusCode, "OpenAI realtime offer failed: \(http.statusCode) \(body)")
-        }
-        guard let answer = String(data: data, encoding: .utf8),
-              !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            throw Self.failure(6, "OpenAI realtime offer returned an empty SDP answer")
-        }
-        return answer
+        guard let route = await self.gateway.currentRoute(),
+              self.gatewayRoute == nil || self.gatewayRoute == route
+        else { throw CancellationError() }
+        return try await TalkRealtimeOfferClient.exchange(sdp, session: session, gateway: self.gateway, route: route)
     }
 }
 
@@ -1157,7 +1248,8 @@ extension TalkRealtimeWebRTCSession {
             self.deliverTranscript(event.delta ?? event.transcript, role: .user)
         case "conversation.input_transcript.done",
              "conversation.item.input_audio_transcription.completed":
-            self.deliverTranscript(event.transcript ?? event.text, role: .user, persist: true)
+            self.deliverTranscript(
+                event.transcript ?? event.text, role: .user, persist: true, itemId: event.resolvedItemId)
         case "conversation.output_transcript.delta",
              "response.output_text.delta",
              "response.audio_transcript.delta",
@@ -1167,7 +1259,8 @@ extension TalkRealtimeWebRTCSession {
              "response.output_text.done",
              "response.audio_transcript.done",
              "response.output_audio_transcript.done":
-            self.deliverTranscript(event.transcript ?? event.text, role: .assistant, persist: true)
+            self.deliverTranscript(
+                event.transcript ?? event.text, role: .assistant, persist: true, itemId: event.resolvedItemId)
         default:
             return false
         }
@@ -1176,25 +1269,62 @@ extension TalkRealtimeWebRTCSession {
 
     private func handleFramelessTurnDone(_ turn: TalkRealtimeServerTurn?) {
         guard let turn else { return }
-        if let text = turn.transcript, !text.isEmpty,
-           let role = turn.role.flatMap(TalkRealtimeTranscriptRole.init(rawValue:))
-        {
-            self.deliverTranscript(text, role: role, persist: true)
+        if let role = turn.role.flatMap(TalkRealtimeTranscriptRole.init(rawValue:)) {
+            if let text = turn.transcript, !text.isEmpty {
+                self.deliverTranscript(text, role: role, persist: true)
+            } else {
+                self.recordFinalTranscripts(self.transcriptOrder.settle(role: role, text: "", itemId: nil))
+            }
         }
         if turn.role == "assistant" {
             self.scheduleAssistantAudioFinished()
         }
     }
 
-    private func deliverTranscript(_ text: String?, role: TalkRealtimeTranscriptRole, persist: Bool = false) {
+    private func deliverTranscript(
+        _ text: String?,
+        role: TalkRealtimeTranscriptRole,
+        persist: Bool = false,
+        itemId: String? = nil)
+    {
         guard let text else { return }
         switch role {
         case .user: self.delegate?.realtimeSession(self, didReceiveUserTranscript: text)
         case .assistant: self.delegate?.realtimeSession(self, didReceiveAssistantTranscript: text)
         }
         if persist {
-            self.recordFinalTranscript(role: role, text: text)
+            self.recordFinalTranscripts(self.transcriptOrder.settle(role: role, text: text, itemId: itemId))
         }
+    }
+
+    /// Persists finals in conversation order, never waiting indefinitely on a stalled turn.
+    private func recordFinalTranscripts(_ entries: [TalkRealtimeTranscriptOrder.Entry]) {
+        for entry in entries {
+            self.recordFinalTranscript(role: entry.role, text: entry.text)
+        }
+        let holdingTurn = self.transcriptOrder.holdingTurn
+        // Each stalled turn gets the full grace period, measured from when it started blocking.
+        guard holdingTurn != self.transcriptHoldTurn else { return }
+        self.transcriptHoldTask?.cancel()
+        self.transcriptHoldTask = nil
+        self.transcriptHoldTurn = holdingTurn
+        guard holdingTurn != nil else { return }
+        let timeout = UInt64(self.transcriptHoldTimeoutSeconds * 1_000_000_000)
+        let sleep = self.transcriptHoldSleep
+        self.transcriptHoldTask = Task { @MainActor [weak self] in
+            try? await sleep(timeout)
+            guard let self, !Task.isCancelled else { return }
+            self.transcriptHoldTask = nil
+            self.transcriptHoldTurn = nil
+            self.recordFinalTranscripts(self.transcriptOrder.expireHoldingTurn())
+        }
+    }
+
+    private func resetTranscriptOrder() {
+        self.transcriptHoldTask?.cancel()
+        self.transcriptHoldTask = nil
+        self.transcriptHoldTurn = nil
+        self.transcriptOrder.reset()
     }
 }
 
@@ -1229,6 +1359,7 @@ extension TalkRealtimeWebRTCSession: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_: RTCPeerConnection, didRemove _: [RTCIceCandidate]) {}
     nonisolated func peerConnection(_: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         Task { @MainActor in
+            guard !self.stopped else { return }
             self.dataChannel = dataChannel
             dataChannel.delegate = self
         }

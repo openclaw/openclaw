@@ -30,9 +30,6 @@ function normalizedKind(payload: ClickClackItemEventPayload): string {
 }
 
 function progressText(payload: ClickClackItemEventPayload): string {
-  if (payload.kind !== "preamble" && payload.title) {
-    return payload.title;
-  }
   const line = buildChannelProgressDraftLine({
     ...payload,
     event: "item",
@@ -173,9 +170,6 @@ export function createClickClackAgentProgressPublisher(params: {
   const enqueueLine = (lineId: string, payload: Record<string, unknown>): void => {
     const queued = queuedLines.get(lineId);
     if (queued) {
-      // Preserve an initial append while the request is in flight, but keep
-      // only the newest line contents. A completion must still win so the
-      // client can mark the line finalized when both arrive in one window.
       const op =
         payload.op === "finalize"
           ? "finalize"
@@ -274,9 +268,6 @@ export function createClickClackAgentProgressPublisher(params: {
         () => false,
       );
       if (!drained) {
-        // Once the durable reply has been sent and the grace period expires,
-        // stale detail frames no longer help the user. Keep only control frames
-        // so the background queue reaches the best-effort clear promptly.
         discardQueuedLines();
       }
     },

@@ -1,4 +1,3 @@
-// Mattermost tests cover directory plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listMattermostDirectoryGroups, listMattermostDirectoryPeers } from "./directory.js";
 
@@ -23,8 +22,9 @@ vi.mock("./accounts.js", () => {
   };
 });
 
-vi.mock("./client.js", () => {
+vi.mock("./client.js", async (orig) => {
   return {
+    ...(await orig<typeof import("./client.js")>()),
     createMattermostClient: createMattermostClientMock,
     fetchMattermostMe: fetchMattermostMeMock,
   };
@@ -101,7 +101,7 @@ describe("mattermost directory", () => {
       token: "token-a",
       request: vi.fn().mockResolvedValueOnce([
         { id: "chan-1", type: "O", name: "alerts", display_name: "Alerts" },
-        { id: "chan-2", type: "P", name: "ops", display_name: "Ops" },
+        { id: "chan-2", type: "P", name: "ops", display_name: "O\u0308ps" },
         { id: "chan-3", type: "D", name: "dm", display_name: "Direct" },
       ]),
     };
@@ -112,7 +112,7 @@ describe("mattermost directory", () => {
     const clientC = {
       token: "token-c",
       request: vi.fn().mockResolvedValueOnce([
-        { id: "chan-2", type: "P", name: "ops", display_name: "Ops" },
+        { id: "chan-2", type: "P", name: "ops", display_name: "O\u0308ps" },
         { id: "chan-4", type: "O", name: "infra", display_name: "Infra" },
       ]),
     };
@@ -139,14 +139,12 @@ describe("mattermost directory", () => {
       listMattermostDirectoryGroups({
         cfg: {} as never,
         runtime: {} as never,
-        query: "  op  ",
+        query: "  ÖP  ",
       }),
-    ).resolves.toEqual([{ kind: "group", id: "channel:chan-2", name: "ops", handle: "Ops" }]);
+    ).resolves.toEqual([{ kind: "group", id: "channel:chan-2", name: "ops", handle: "O\u0308ps" }]);
   });
 
   it("labels public O channels as channel and private P channels as group (#95646)", async () => {
-    // A public `O` channel must NOT be keyed as `group`, otherwise a name-resolved
-    // public channel forks a phantom `group:<id>` session on outbound routing.
     const client = {
       token: "token-default",
       request: vi.fn().mockResolvedValueOnce([
@@ -166,6 +164,17 @@ describe("mattermost directory", () => {
       { kind: "channel", id: "channel:pub-1", name: "general", handle: "General" },
       { kind: "group", id: "channel:priv-1", name: "secret", handle: "Secret" },
     ]);
+  });
+
+  it.each(["a", ""])("aggregates peers across teams for query '%s'", async (query) => {
+    mockDefaultAccount();
+    fetchMattermostMeMock.mockResolvedValue({ id: "me" });
+    const u = (...xs: string[]) => xs.map((id) => ({ id, user_id: id }));
+    const q = [u("e", "x", "s"), u("me", "a"), null, u("a", "z"), u("a", "z")];
+    const req = vi.fn(async () => q.shift() ?? Promise.reject(new Error("Mattermost API 403")));
+    createMattermostClientMock.mockReturnValue({ request: req });
+    const res = await listMattermostDirectoryPeers({ cfg: {}, runtime: {} as never, query });
+    expect(res.map((p) => p.id)).toEqual(["user:a", "user:z"]);
   });
 
   it("paginates team members before resolving peer directory users in batches", async () => {
@@ -233,14 +242,14 @@ describe("mattermost directory", () => {
       listMattermostDirectoryPeers({
         cfg: {} as never,
         runtime: {} as never,
-        query: "  ali  ",
+        query: "  A\u0301LI  ",
         limit: 1,
       }),
     ).resolves.toEqual([{ kind: "user", id: "user:user-1", name: "alice", handle: "Alice Ng" }]);
 
     expect(client.request).toHaveBeenNthCalledWith(2, "/users/search", {
       method: "POST",
-      body: JSON.stringify({ term: "ali", team_id: "team-1" }),
+      body: JSON.stringify({ term: "a\u0301li", team_id: "team-1" }),
     });
   });
 });

@@ -1,4 +1,3 @@
-/** Bounded internal diagnostic labels, independent of execution policy triggers. */
 export type IsolatedCompletionPurpose =
   | "isolated-completion"
   | "session-activity-summary"
@@ -7,4 +6,6 @@ export type IsolatedCompletionPurpose =
   | "composer-prediction"
   | "progress-narration"
   | "transcript-summary"
-  | "plugin-completion";
+  | "skill-diet"
+  | "plugin-completion"
+  | "notification-summary";

@@ -1,3 +1,4 @@
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import type { GatewayService, GatewayServiceState } from "../../daemon/service-types.js";
 import { VERSION } from "../../version.js";
 import type { CliRuntimeStatus, ServiceRuntimeIntentStatus } from "./status.runtime-intent.js";
@@ -8,7 +9,6 @@ type CliStatusSummary = {
   runtime?: CliRuntimeStatus;
 };
 
-/** Fast status has only process-local identity; deep status admits the runtime inspection graph. */
 export async function projectDaemonRuntimeStatus(params: {
   deep?: boolean;
   service: GatewayService;
@@ -33,7 +33,7 @@ export async function projectDaemonRuntimeStatus(params: {
     service: params.service,
     command,
     env,
-    serviceEnv: { ...env, ...command?.environment },
+    serviceEnv: mergeGatewayServiceEnv(env, command),
     inspectionKnown: loadState.status !== "unknown" && !inspectionFailed && !inspectionReason,
   });
   return { cli: { ...cli, runtime: await inspectCliRuntime() }, runtimeIntent };

@@ -1,4 +1,3 @@
-// Loads hosted official catalogs while preserving feed authority and snapshot freshness.
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -72,8 +71,6 @@ function parseHostedCatalogContentLength(raw: string | null): void {
 async function readHostedCatalogResponseText(response: Response): Promise<string> {
   parseHostedCatalogContentLength(response.headers.get("content-length"));
   const streamless = !response.body || typeof response.body.getReader !== "function";
-  // Hosted remote feeds are untrusted input, so fail closed when Fetch cannot
-  // provide a streaming body instead of trusting Content-Length before read.
   if (streamless) {
     throw new Error("hosted catalog feed streaming response body unavailable");
   }
@@ -470,8 +467,6 @@ export async function loadHostedOfficialExternalPluginCatalogEntries(params?: {
                   allowExpired: true,
                   allowMissingExpiry: true,
                 }).catch((err: unknown) => {
-                  // Only an authenticated invalid-timestamp payload is repairable. Signature
-                  // and trust failures must remain fail-closed so rollback checks cannot be bypassed.
                   if (err instanceof HostedCatalogFeedTimestampError) {
                     return { feed: { sequence: err.sequence } };
                   }

@@ -20,9 +20,13 @@ it("loads storage operations without host database engine lifecycle", async () =
   expect(operations.history).toBeTypeOf("function");
 });
 
-it.each(["registry", "storage"])(
-  "starts the %s worker with its host-selected SDK",
-  async (name) => {
+it.each([
+  ["registry", false],
+  ["storage", false],
+  ["storage", true],
+] as const)(
+  "starts the %s worker with its host-selected SDK (deferred store: %s)",
+  async (name, deferred) => {
     const root = tempDirs.make("knowledge-worker-entry-");
     const entry = path.join(root, `${name}-worker.mjs`);
     await build({
@@ -36,7 +40,6 @@ it.each(["registry", "storage"])(
     });
     const sdk = path.join(root, "host SDK #.mjs");
     await writeFile(sdk, 'export const marker = "host-selected-sdk";');
-    // The lazy host boundary consumes an alias absent from node_modules and an ordinary builtin.
     await writeFile(
       path.join(root, `${name}-host.js`),
       `import { marker } from "openclaw/plugin-sdk/worker-fixture";
@@ -57,11 +60,12 @@ const worker = new Worker(new URL(${JSON.stringify(pathToFileURL(entry).href)}),
     sdk: { "openclaw/plugin-sdk/worker-fixture": ${JSON.stringify(pathToFileURL(sdk).href)} },
     files: { root: ${JSON.stringify(root)}, extension: ".js" },
     stateRoot: "/synthetic-state",
-    config: { root: "/synthetic-state" },
+    ...(${deferred} ? {} : { config: { root: "/synthetic-state" } }),
     signal: new SharedArrayBuffer(8),
   },
 });
 try {
+  if (${deferred}) worker.postMessage({ config: { root: "/synthetic-state" }, signal: new SharedArrayBuffer(8), watch: false });
   const [message] = await once(worker, "message");
   console.log(JSON.stringify(message));
 } finally {

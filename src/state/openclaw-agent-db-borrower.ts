@@ -6,7 +6,7 @@ import {
   assertAgentCreationClaimAliases,
 } from "./agent-creation-claim.js";
 import {
-  assertAgentDatabaseAdmitted,
+  AgentDatabaseAdmissionError,
   readAgentDatabaseAdmissionRefusal,
   readAgentDatabaseReadAdmissionRefusal,
 } from "./agent-database-admission.js";
@@ -25,8 +25,6 @@ import {
 } from "./openclaw-agent-db.paths.js";
 import { observeOpenClawDatabaseMaintenanceResource } from "./openclaw-state-maintenance-context.js";
 
-// The writable lifecycle alone publishes handles/failures and installs or disposes timers.
-// Readers share its pins and activity without importing opening, migration, or close machinery.
 type AgentDatabaseBorrowers = {
   databases: Map<string, OpenClawAgentDatabase>;
   borrowers: WeakMap<EngineConnection, Set<object>>;
@@ -60,19 +58,17 @@ export function retainAgentDatabase(db: EngineConnection): () => void {
   };
 }
 
-/** Return the matching live cache entry without materializing a database. */
 export function getOpenClawAgentDatabaseIfOpen(
   options: OpenClawAgentDatabaseOptions,
 ): OpenClawAgentDatabase | undefined {
   const agentId = normalizeAgentId(options.agentId);
-  // Early readers must open a read-only handle, never borrow the preparing writer.
-  if (
-    readAgentDatabaseAdmissionRefusal(agentId, { env: options.env }) &&
-    !readAgentDatabaseReadAdmissionRefusal(agentId, { env: options.env })
-  ) {
+  const refusal = readAgentDatabaseAdmissionRefusal(agentId, options);
+  if (refusal) {
+    if (readAgentDatabaseReadAdmissionRefusal(agentId, options)) {
+      throw new AgentDatabaseAdmissionError(refusal);
+    }
     return undefined;
   }
-  assertAgentDatabaseAdmitted(agentId, { env: options.env });
   const pathname = resolveOpenClawAgentSqlitePath({ ...options, agentId });
   const database = cache.databases.get(pathname);
   if (!database?.db.isOpen) {
@@ -95,7 +91,6 @@ export function getOpenClawAgentDatabaseIfOpen(
   return database;
 }
 
-/** Commit receipts invalidate every current handle of the captured physical database. */
 export function invalidateOpenClawAgentWritableProjections(
   databaseIdentity: string,
   invalidate: (database: EngineConnection) => void,

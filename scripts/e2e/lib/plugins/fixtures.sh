@@ -43,7 +43,7 @@ openclaw_plugins_cleanup_fixture_servers() {
   done
 }
 
-# Use explicit statuses: Bash 5.2 bare returns inside EXIT cleanup reuse the original failure.
+
 openclaw_plugins_signal_fixture_process() {
   local pid="$1"
   local signal="$2"
@@ -152,7 +152,7 @@ pack_fixture_archive() {
   tar -czf "$output_tgz" -C "$pack_dir" package
 }
 
-# Frozen corrupt-update scenarios are mounted onto the current harness.
+
 pack_fixture_plugin() {
   pack_fixture_archive plugin "$1" "$2" "$3" "$4" "$5" "$6"
 }
@@ -218,7 +218,7 @@ start_npm_fixture_registry() {
   local readiness_status=$?
   [ "$readiness_status" -eq 0 ] || return "$readiness_status"
   export NPM_CONFIG_REGISTRY="http://127.0.0.1:$(cat "$server_port_file")"
-  # Override both spellings so an inherited prerelease registry cannot win in npm.
+
   export npm_config_registry="$NPM_CONFIG_REGISTRY"
   return 0
 }

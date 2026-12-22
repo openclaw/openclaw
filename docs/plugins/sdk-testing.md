@@ -8,8 +8,9 @@ read_when:
   - You want to understand contract tests for bundled plugins
 ---
 
-Reference for test utilities, patterns, and lint enforcement for OpenClaw
-plugins.
+Reference for plugin test utilities, patterns, and import rules. The test
+utilities work only inside the OpenClaw repository; the
+[testing patterns](#testing-patterns) apply to any plugin.
 
 <Tip>
   **Looking for test examples?** The how-to guides include worked test examples:
@@ -17,11 +18,27 @@ plugins.
   [Provider plugin tests](/plugins/sdk-provider-plugins#step-6-test).
 </Tip>
 
+## Memory provider contracts
+
+Copy the [standalone search assertion](https://github.com/openclaw/openclaw/blob/main/src/plugin-sdk/test-helpers/memory-provider-contract.ts) into your test suite. It uses Node assertions and the published `MemoryPluginCapability` type. Seed an isolated store with records whose expected references and order you know. Include a match below your score threshold and at least two above it. When your ranking can put a low-scoring record first, include that case.
+
+```typescript
+import { assertMemorySearchContract } from "./memory-provider-contract.js";
+
+await assertMemorySearchContract(provider, {
+  query: "orchid deployment",
+  minScore: 0.6,
+  expected: [deploymentReference, rollbackReference],
+});
+```
+
+For plugins with native write tools, also test a caller who can save but cannot read. If your plugin supports corrections, check that a verified revision replaces the original across a fresh session and that a stale revision leaves the current record intact. See [Knowledge's write-only prompt tests](https://github.com/openclaw/openclaw/blob/main/extensions/knowledge/src/memory-prompt.test.ts) and [correction tests](https://github.com/openclaw/openclaw/blob/main/extensions/knowledge/src/lifecycle.test.ts).
+
 ## Test utilities
 
-These subpaths are repo-local source entrypoints for OpenClaw's own bundled
-plugin tests. They are not published `package.json` exports for third-party
-plugins, and they may import Vitest or other repo-only test dependencies.
+These subpaths are for OpenClaw's own bundled plugin tests. They are not
+published package exports, and they may import Vitest or other repo-only test
+dependencies.
 
 ```typescript
 import { AUTH_PROFILE_RUNTIME_CONTRACT } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
@@ -30,7 +47,6 @@ import {
   shouldAckReaction,
   removeAckReactionAfterReply,
 } from "openclaw/plugin-sdk/channel-feedback";
-import { installCommonResolveTargetErrorCases } from "openclaw/plugin-sdk/channel-target-testing";
 import { createStartAccountContext } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { describePluginRegistrationContract } from "openclaw/plugin-sdk/plugin-test-contracts";
@@ -50,135 +66,98 @@ import { mockNodeBuiltinModule } from "openclaw/plugin-sdk/test-node-mocks";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 ```
 
-Use these focused subpaths for bundled plugin tests. The former
-`openclaw/plugin-sdk/testing` barrel was repo-local, excluded from shipped
-packages, and has been removed. The former `openclaw/plugin-sdk/test-utils`
-alias was removed with it. `pnpm run lint:plugins:no-extension-test-core-imports`
-(`scripts/check-no-extension-test-core-imports.ts`) keeps extension tests on
-the focused test subpaths above.
-
-Bundled channel integration tests can use `agent-runtime-test-contracts` for
-real session and subscriber fixtures, `reply-payload-testing` for payload
-construction and delivery settlement, and `plugin-test-runtime` for hook
-runners and registries. These helpers reuse their core owners; register the
-session fixture lifecycle explicitly. Use published runtime subpaths when
-they already expose the needed operation.
-
-After closing retained plugin runtime handles, call `resetPluginRuntimeStateForTest()`
-and await `waitForPluginCacheRetirement(true)` from `plugin-test-runtime` to include
-borrowed cache generations. Assert that
-its `failures` array is empty before deleting fixture files or restoring the
-environment. A rejected or failed retirement must leave the fixture intact.
-
-Await `listChannelIngressQueueAccountIdsForTests` from
-`channel-ingress-test-runtime` or `plugin-state-test-runtime`. It uses the shared
-read-only worker and leaves missing state uncreated. Join asynchronous database
-cleanup before removing a fixture's state directory.
-
-For direct worker fixtures, pair `resolveRuntimeWorkerUrl` from `process-runtime`
-with `resolveRuntimeWorkerThreadExecArgv` from `test-env`. This keeps source and
-built workers on the runtime owner's startup arguments.
-
-When a test or hook lazily loads a compiled-subprocess declaration, preload it
-at collection with `import "openclaw/plugin-sdk/compiled-subprocess-testing";`.
-This repo-local, non-production subpath has no exports and keeps worker
-preparation outside test deadlines without binding the subject before its mocks
-or module resets. Use it only in tests that already load a declaration.
+- After closing plugin runtime handles, call `resetPluginRuntimeStateForTest()` and await `waitForPluginCacheRetirement(true)` from `plugin-test-runtime`. Check that its `failures` array is empty before deleting fixture files or restoring the environment.
+- Await `listChannelIngressQueueAccountIdsForTests` from `channel-ingress-test-runtime` or `plugin-state-test-runtime`, and finish database cleanup before removing a fixture's state directory.
+- For direct worker fixtures, pair `resolveRuntimeWorkerUrl` from `process-runtime` with `resolveRuntimeWorkerThreadExecArgv` from `test-env`.
+- For compiled subprocesses, import `compiled-subprocess-testing`; see [test fixtures](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/fixtures.md).
+- Use `reply-payload-testing` for reply payload construction and delivery settlement.
 
 ### Available exports
 
-| Export                                                                    | Purpose                                                                                                                                     |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `createTestPluginApi`                                                     | Build a minimal plugin API mock for direct registration unit tests. Import from `plugin-sdk/plugin-test-api`                                |
-| `AUTH_PROFILE_RUNTIME_CONTRACT`                                           | Shared auth-profile contract fixture for native agent runtime adapters. Import from `plugin-sdk/agent-runtime-test-contracts`               |
-| `DELIVERY_NO_REPLY_RUNTIME_CONTRACT`                                      | Shared delivery suppression contract fixture for native agent runtime adapters. Import from `plugin-sdk/agent-runtime-test-contracts`       |
-| `OUTCOME_FALLBACK_RUNTIME_CONTRACT`                                       | Shared fallback-classification contract fixture for native agent runtime adapters. Import from `plugin-sdk/agent-runtime-test-contracts`    |
-| `createParameterFreeTool`                                                 | Build dynamic-tool schema fixtures for native runtime contract tests. Import from `plugin-sdk/agent-runtime-test-contracts`                 |
-| `expectChannelInboundContextContract`                                     | Assert channel inbound context shape. Import from `plugin-sdk/channel-contract-testing`                                                     |
-| `installChannelOutboundPayloadContractSuite`                              | Install channel outbound payload contract cases. Import from `plugin-sdk/channel-contract-testing`                                          |
-| `createStartAccountContext`                                               | Build channel account lifecycle contexts. Import from `plugin-sdk/channel-test-helpers`                                                     |
-| `installChannelActionsContractSuite`                                      | Install generic channel message-action contract cases. Import from `plugin-sdk/channel-test-helpers`                                        |
-| `installChannelSetupContractSuite`                                        | Install generic channel setup contract cases. Import from `plugin-sdk/channel-test-helpers`                                                 |
-| `installChannelStatusContractSuite`                                       | Install generic channel status contract cases. Import from `plugin-sdk/channel-test-helpers`                                                |
-| `expectDirectoryIds`                                                      | Assert channel directory ids from a directory-list function. Import from `plugin-sdk/channel-test-helpers`                                  |
-| `formatEnvelopeTimestamp`                                                 | Format envelope timestamps consistently. Import from `plugin-sdk/channel-test-helpers`                                                      |
-| `expectPairingReplyText`                                                  | Assert channel pairing reply text and extract its code. Import from `plugin-sdk/channel-test-helpers`                                       |
-| `describePluginRegistrationContract`                                      | Install plugin registration contract checks. Import from `plugin-sdk/plugin-test-contracts`                                                 |
-| `registerSingleProviderPlugin`                                            | Register one provider plugin in loader smoke tests. Import from `plugin-sdk/plugin-test-runtime`                                            |
-| `registerProviderPlugin`                                                  | Capture all provider kinds from one plugin. Import from `plugin-sdk/plugin-test-runtime`                                                    |
-| `registerProviderPlugins`                                                 | Capture provider registrations across multiple plugins. Import from `plugin-sdk/plugin-test-runtime`                                        |
-| `requireRegisteredProvider`                                               | Assert that a provider collection contains an id. Import from `plugin-sdk/plugin-test-runtime`                                              |
-| `createRuntimeEnv`                                                        | Build a mocked CLI/plugin runtime environment. Import from `plugin-sdk/plugin-test-runtime`                                                 |
-| `createPluginRuntimeMock`                                                 | Build a mocked plugin runtime surface. Import from `plugin-sdk/plugin-test-runtime`                                                         |
-| `createPluginSetupWizardStatus`                                           | Build setup status helpers for channel plugins. Import from `plugin-sdk/plugin-test-runtime`                                                |
-| `createTestWizardPrompter`                                                | Build a mocked setup wizard prompter. Import from `plugin-sdk/plugin-test-runtime`                                                          |
-| `runInHarnessToolAuthorityForTest`                                        | Run a harness attempt inside its admitted turn and core tool-authority boundary. Import from `plugin-sdk/plugin-test-runtime`               |
-| `withAdmittedSessionTurnForTest`                                          | Admit a session turn through the real session controller. Import from `plugin-sdk/plugin-test-runtime`                                      |
-| `runProviderCatalog`                                                      | Execute a provider catalog hook with test dependencies. Import from `plugin-sdk/plugin-test-runtime`                                        |
-| `resolveProviderModelPickerEntries`                                       | Resolve provider model-picker entries in contract tests. Import from `plugin-sdk/plugin-test-runtime`                                       |
-| `buildProviderPluginMethodChoice`                                         | Build provider wizard choice ids for assertions. Import from `plugin-sdk/plugin-test-runtime`                                               |
-| `describeOpenAIProviderRuntimeContract`                                   | Install provider-family runtime contract checks. Import from `plugin-sdk/provider-test-contracts`                                           |
-| `expectPassthroughReplayPolicy`                                           | Assert provider replay policies pass through provider-owned tools and metadata. Import from `plugin-sdk/provider-test-contracts`            |
-| `runRealtimeSttLiveTest`                                                  | Run a live realtime STT provider test with shared audio fixtures. Import from `plugin-sdk/provider-test-contracts`                          |
-| `normalizeTranscriptForMatch`                                             | Normalize live transcript output before fuzzy assertions. Import from `plugin-sdk/provider-test-contracts`                                  |
-| `expectExplicitVideoGenerationCapabilities`                               | Assert video providers declare explicit generation mode capabilities. Import from `plugin-sdk/provider-test-contracts`                      |
-| `expectExplicitMusicGenerationCapabilities`                               | Assert music providers declare explicit generation/edit capabilities. Import from `plugin-sdk/provider-test-contracts`                      |
-| `mockSuccessfulDashscopeVideoTask`                                        | Install a successful DashScope-compatible video task response. Import from `plugin-sdk/provider-test-contracts`                             |
-| `getProviderHttpMocks`                                                    | Access opt-in provider HTTP/auth Vitest mocks. Import from `plugin-sdk/provider-http-test-mocks`                                            |
-| `installProviderHttpMockCleanup`                                          | Reset provider HTTP/auth mocks after each test. Import from `plugin-sdk/provider-http-test-mocks`                                           |
-| `createOpenClawTestState` / `withOpenClawTestState` / `OpenClawTestState` | Create and clean up isolated OpenClaw state, config, workspace, environment, and auth-profile fixtures. Import from `plugin-sdk/test-state` |
-| `installCommonResolveTargetErrorCases`                                    | Shared test cases for target resolution error handling. Import from `plugin-sdk/channel-target-testing`                                     |
-| `shouldAckReaction`                                                       | Check whether a channel should add an ack reaction. Import from `plugin-sdk/channel-feedback`                                               |
-| `removeAckReactionAfterReply`                                             | Remove ack reaction after reply delivery. Import from `plugin-sdk/channel-feedback`                                                         |
-| `createTestRegistry`                                                      | Build a channel plugin registry fixture. Import from `plugin-sdk/plugin-test-runtime` or `plugin-sdk/channel-test-helpers`                  |
-| `createEmptyPluginRegistry`                                               | Build an empty plugin registry fixture. Import from `plugin-sdk/plugin-test-runtime` or `plugin-sdk/channel-test-helpers`                   |
-| `createPluginMetadataSnapshotFixture`                                     | Build a complete metadata snapshot with aligned manifest and installed-plugin views. Import from `plugin-sdk/plugin-test-runtime`           |
-| `setActivePluginRegistry`                                                 | Install a registry fixture for plugin runtime tests. Import from `plugin-sdk/plugin-test-runtime` or `plugin-sdk/channel-test-helpers`      |
-| `clearActivePluginRegistry`                                               | Clear the active registry fixture and wait for retired registries to finish cleanup. Import from `plugin-sdk/plugin-test-runtime`           |
-| `waitForPluginRegistryRetirement`                                         | Observe cleanup already started for a replaced registry without clearing the active fixture. Import from `plugin-sdk/plugin-test-runtime`   |
-| `createRequestCaptureJsonFetch`                                           | Capture JSON fetch requests in media helper tests. Import from `plugin-sdk/test-media-understanding`                                        |
-| `isLiveTestEnabled`                                                       | Gate opt-in live provider tests. Import from `plugin-sdk/test-live`                                                                         |
-| `collectProviderApiKeys`                                                  | Discover credentials for live provider tests. Import from `plugin-sdk/test-live-auth`                                                       |
-| `parseProviderModelMap`                                                   | Parse music/video live-test model overrides. Import from `plugin-sdk/test-media-generation`                                                 |
-| `withServer`                                                              | Run tests against a disposable local HTTP server. Import from `plugin-sdk/test-env`                                                         |
-| `createMockIncomingRequest`                                               | Build a minimal incoming HTTP request object. Import from `plugin-sdk/test-env`                                                             |
-| `withFetchPreconnect`                                                     | Run fetch tests with preconnect hooks installed. Import from `plugin-sdk/test-env`                                                          |
-| `withEnv` / `withEnvAsync`                                                | Temporarily patch environment variables. Import from `plugin-sdk/test-env`                                                                  |
-| `createTempHomeEnv` / `withTempHome` / `withTempDir`                      | Create isolated filesystem test fixtures. Import from `plugin-sdk/test-env`                                                                 |
-| `createStagedInputOwnershipFixture`                                       | Create owner-staged attachment files and unowned lookalikes. Import from `plugin-sdk/test-env`                                              |
-| `createMockServerResponse`                                                | Create a minimal HTTP server response mock. Import from `plugin-sdk/test-env`                                                               |
-| `createProviderUsageFetch`                                                | Build provider usage fetch fixtures. Import from `plugin-sdk/test-env`                                                                      |
-| `useFrozenTime` / `useRealTime`                                           | Freeze and restore timers for time-sensitive tests. Import from `plugin-sdk/test-env`                                                       |
-| `createCliRuntimeCapture`                                                 | Capture CLI runtime output in tests. Import from `plugin-sdk/test-fixtures`                                                                 |
-| `findSourceImportBackedges`                                               | Asynchronously inspect repository-source static import closures for forbidden dependencies. Import from `plugin-sdk/test-fixtures`          |
-| `runDirectImportSmoke`                                                    | Run a plugin public-surface import in an isolated Node process. Import from `plugin-sdk/test-fixtures`                                      |
-| `importFreshModule`                                                       | Import an ESM module with a fresh query token to bypass module cache. Import from `plugin-sdk/test-fixtures`                                |
-| `bundledPluginRoot` / `bundledPluginFile`                                 | Resolve bundled plugin source or dist fixture paths. Import from `plugin-sdk/test-fixtures`                                                 |
-| `mockNodeBuiltinModule`                                                   | Install narrow Node builtin Vitest mocks. Import from `plugin-sdk/test-node-mocks`                                                          |
-| `createSandboxTestContext`                                                | Build sandbox test contexts. Import from `plugin-sdk/test-fixtures`                                                                         |
-| `writeSkill`                                                              | Write skill fixtures. Import from `plugin-sdk/test-fixtures`                                                                                |
-| `makeAgentAssistantMessage`                                               | Build agent transcript message fixtures. Import from `plugin-sdk/test-fixtures`                                                             |
-| `peekSystemEvents` / `resetSystemEventsForTest`                           | Inspect and reset system event fixtures. Import from `plugin-sdk/test-fixtures`                                                             |
-| `sanitizeTerminalText`                                                    | Sanitize terminal output for assertions. Import from `plugin-sdk/test-fixtures`                                                             |
-| `countLines` / `hasBalancedFences`                                        | Assert chunking output shape. Import from `plugin-sdk/test-fixtures`                                                                        |
-| `typedCases`                                                              | Preserve literal types for table-driven tests. Import from `plugin-sdk/test-fixtures`                                                       |
+Each subpath below is under `openclaw/plugin-sdk/`.
 
-Bundled-plugin contract suites also use these SDK testing subpaths for
-test-only registry, manifest, public-artifact, and runtime fixture helpers.
-Core-only suites that depend on bundled OpenClaw inventory stay under
-`src/plugins/contracts` instead.
+| Export                                                                    | Subpath                                         | Purpose                                                                                                |
+| ------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `createTestPluginApi`                                                     | `plugin-test-api`                               | Build a minimal plugin API mock for direct registration unit tests                                     |
+| `AUTH_PROFILE_RUNTIME_CONTRACT`                                           | `agent-runtime-test-contracts`                  | Shared auth-profile contract fixture for native agent runtime adapters                                 |
+| `DELIVERY_NO_REPLY_RUNTIME_CONTRACT`                                      | `agent-runtime-test-contracts`                  | Shared delivery suppression contract fixture for native agent runtime adapters                         |
+| `OUTCOME_FALLBACK_RUNTIME_CONTRACT`                                       | `agent-runtime-test-contracts`                  | Shared fallback-classification contract fixture for native agent runtime adapters                      |
+| `createParameterFreeTool`                                                 | `agent-runtime-test-contracts`                  | Build dynamic-tool schema fixtures for native runtime contract tests                                   |
+| `expectChannelInboundContextContract`                                     | `channel-contract-testing`                      | Assert channel inbound context shape                                                                   |
+| `installChannelOutboundPayloadContractSuite`                              | `channel-contract-testing`                      | Install channel outbound payload contract cases                                                        |
+| `createStartAccountContext`                                               | `channel-test-helpers`                          | Build channel account lifecycle contexts                                                               |
+| `installChannelActionsContractSuite`                                      | `channel-test-helpers`                          | Install generic channel message-action contract cases                                                  |
+| `installChannelSetupContractSuite`                                        | `channel-test-helpers`                          | Install generic channel setup contract cases                                                           |
+| `installChannelStatusContractSuite`                                       | `channel-test-helpers`                          | Install generic channel status contract cases                                                          |
+| `expectDirectoryIds`                                                      | `channel-test-helpers`                          | Assert channel directory ids from a directory-list function                                            |
+| `formatEnvelopeTimestamp`                                                 | `channel-test-helpers`                          | Format envelope timestamps consistently                                                                |
+| `expectPairingReplyText`                                                  | `channel-test-helpers`                          | Assert channel pairing reply text and extract its code                                                 |
+| `describePluginRegistrationContract`                                      | `plugin-test-contracts`                         | Install plugin registration contract checks                                                            |
+| `registerSingleProviderPlugin`                                            | `plugin-test-runtime`                           | Register one provider plugin in loader smoke tests                                                     |
+| `registerProviderPlugin`                                                  | `plugin-test-runtime`                           | Capture all provider kinds from one plugin                                                             |
+| `registerProviderPlugins`                                                 | `plugin-test-runtime`                           | Capture provider registrations across multiple plugins                                                 |
+| `requireRegisteredProvider`                                               | `plugin-test-runtime`                           | Assert that a provider collection contains an id                                                       |
+| `createRuntimeEnv`                                                        | `plugin-test-runtime`                           | Build a mocked CLI/plugin runtime environment                                                          |
+| `createPluginRuntimeMock`                                                 | `plugin-test-runtime`                           | Build a mocked plugin runtime surface                                                                  |
+| `createPluginSetupWizardStatus`                                           | `plugin-test-runtime`                           | Build setup status helpers for channel plugins                                                         |
+| `createTestWizardPrompter`                                                | `plugin-test-runtime`                           | Build a mocked setup wizard prompter                                                                   |
+| `runInHarnessToolAuthorityForTest`                                        | `plugin-test-runtime`                           | Run a harness attempt inside its admitted turn and core tool-authority boundary                        |
+| `withAdmittedSessionTurnForTest`                                          | `plugin-test-runtime`                           | Admit a session turn through the real session controller                                               |
+| `runProviderCatalog`                                                      | `plugin-test-runtime`                           | Execute a provider catalog hook with test dependencies                                                 |
+| `resolveProviderModelPickerEntries`                                       | `plugin-test-runtime`                           | Resolve provider model-picker entries in contract tests                                                |
+| `buildProviderPluginMethodChoice`                                         | `plugin-test-runtime`                           | Build provider wizard choice ids for assertions                                                        |
+| `describeOpenAIProviderRuntimeContract`                                   | `provider-test-contracts`                       | Install provider-family runtime contract checks                                                        |
+| `expectPassthroughReplayPolicy`                                           | `provider-test-contracts`                       | Assert provider replay policies pass through provider-owned tools and metadata                         |
+| `runRealtimeSttLiveTest`                                                  | `provider-test-contracts`                       | Run a live realtime STT provider test with shared audio fixtures                                       |
+| `normalizeTranscriptForMatch`                                             | `provider-test-contracts`                       | Normalize live transcript output before fuzzy assertions                                               |
+| `expectExplicitVideoGenerationCapabilities`                               | `provider-test-contracts`                       | Assert video providers declare explicit generation mode capabilities                                   |
+| `expectExplicitMusicGenerationCapabilities`                               | `provider-test-contracts`                       | Assert music providers declare explicit generation/edit capabilities                                   |
+| `mockSuccessfulDashscopeVideoTask`                                        | `provider-test-contracts`                       | Install a successful DashScope-compatible video task response                                          |
+| `getProviderHttpMocks`                                                    | `provider-http-test-mocks`                      | Access opt-in provider HTTP/auth Vitest mocks                                                          |
+| `installProviderHttpMockCleanup`                                          | `provider-http-test-mocks`                      | Reset provider HTTP/auth mocks after each test                                                         |
+| `createOpenClawTestState` / `withOpenClawTestState` / `OpenClawTestState` | `test-state`                                    | Create and clean up isolated OpenClaw state, config, workspace, environment, and auth-profile fixtures |
+| `shouldAckReaction`                                                       | `channel-feedback`                              | Check whether a channel should add an ack reaction                                                     |
+| `removeAckReactionAfterReply`                                             | `channel-feedback`                              | Remove ack reaction after reply delivery                                                               |
+| `createTestRegistry`                                                      | `plugin-test-runtime` or `channel-test-helpers` | Build a channel plugin registry fixture                                                                |
+| `createEmptyPluginRegistry`                                               | `plugin-test-runtime` or `channel-test-helpers` | Build an empty plugin registry fixture                                                                 |
+| `createPluginMetadataSnapshotFixture`                                     | `plugin-test-runtime`                           | Build a complete metadata snapshot with aligned manifest and installed-plugin views                    |
+| `setActivePluginRegistry`                                                 | `plugin-test-runtime` or `channel-test-helpers` | Install a registry fixture for plugin runtime tests                                                    |
+| `clearActivePluginRegistry`                                               | `plugin-test-runtime`                           | Clear the active registry fixture and wait for retired registries to finish cleanup                    |
+| `waitForPluginRegistryRetirement`                                         | `plugin-test-runtime`                           | Observe cleanup already started for a replaced registry without clearing the active fixture            |
+| `createRequestCaptureJsonFetch`                                           | `test-media-understanding`                      | Capture JSON fetch requests in media helper tests                                                      |
+| `isLiveTestEnabled`                                                       | `test-live`                                     | Gate opt-in live provider tests                                                                        |
+| `collectProviderApiKeys`                                                  | `test-live-auth`                                | Discover credentials for live provider tests                                                           |
+| `parseProviderModelMap`                                                   | `test-media-generation`                         | Parse music/video live-test model overrides                                                            |
+| `withServer`                                                              | `test-env`                                      | Run tests against a disposable local HTTP server                                                       |
+| `createMockIncomingRequest`                                               | `test-env`                                      | Build a minimal incoming HTTP request object                                                           |
+| `withFetchPreconnect`                                                     | `test-env`                                      | Run fetch tests with preconnect hooks installed                                                        |
+| `withEnv` / `withEnvAsync`                                                | `test-env`                                      | Temporarily patch environment variables                                                                |
+| `createTempHomeEnv` / `withTempHome` / `withTempDir`                      | `test-env`                                      | Create isolated filesystem test fixtures                                                               |
+| `createStagedInputOwnershipFixture`                                       | `test-env`                                      | Create owner-staged attachment files and unowned lookalikes                                            |
+| `createMockServerResponse`                                                | `test-env`                                      | Create a minimal HTTP server response mock                                                             |
+| `createProviderUsageFetch`                                                | `test-env`                                      | Build provider usage fetch fixtures                                                                    |
+| `useFrozenTime` / `useRealTime`                                           | `test-env`                                      | Freeze and restore timers for time-sensitive tests                                                     |
+| `createCliRuntimeCapture`                                                 | `test-fixtures`                                 | Capture CLI runtime output in tests                                                                    |
+| `findSourceImportBackedges`                                               | `test-fixtures`                                 | Asynchronously inspect repository-source static import closures for forbidden dependencies             |
+| `runDirectImportSmoke`                                                    | `test-fixtures`                                 | Run a plugin public-surface import in an isolated Node process                                         |
+| `importFreshModule`                                                       | `test-fixtures`                                 | Import an ESM module with a fresh query token to bypass module cache                                   |
+| `bundledPluginRoot` / `bundledPluginFile`                                 | `test-fixtures`                                 | Resolve bundled plugin source or dist fixture paths                                                    |
+| `mockNodeBuiltinModule`                                                   | `test-node-mocks`                               | Install narrow Node builtin Vitest mocks                                                               |
+| `createSandboxTestContext`                                                | `test-fixtures`                                 | Build sandbox test contexts                                                                            |
+| `writeSkill`                                                              | `test-fixtures`                                 | Write skill fixtures                                                                                   |
+| `makeAgentAssistantMessage`                                               | `test-fixtures`                                 | Build agent transcript message fixtures                                                                |
+| `peekSystemEvents` / `resetSystemEventsForTest`                           | `test-fixtures`                                 | Inspect and reset system event fixtures                                                                |
+| `sanitizeTerminalText`                                                    | `test-fixtures`                                 | Sanitize terminal output for assertions                                                                |
+| `countLines` / `hasBalancedFences`                                        | `test-fixtures`                                 | Assert chunking output shape                                                                           |
+| `typedCases`                                                              | `test-fixtures`                                 | Preserve literal types for table-driven tests                                                          |
+
+`createZeroUsageFixture()` from `test-fixtures` returns fresh zero-usage and cost
+objects.
 
 For channel account-policy tests, `createAccountPolicyInheritanceCases()` from
-`openclaw/plugin-sdk/channel-test-helpers` returns four literal inheritance rows
-with fresh objects and arrays on each call, preserving omitted policy fields.
-Use it alongside `validateTestChannelConfig(channelId, channelConfig)`, which
-validates schema-parsed channel data through the host config boundary. Each
-plugin test still owns its schema parsing, account resolver, and assertions,
-including checks that omitted account policies remain absent.
-
-For complete zero-usage inputs, `createZeroUsageFixture()` from
-`openclaw/plugin-sdk/test-fixtures` returns fresh usage and nested cost objects
-without optional telemetry fields. Keep expected usage values explicit.
+`channel-test-helpers` returns four inheritance cases with omitted fields
+preserved. Use it with `validateTestChannelConfig(channelId, channelConfig)`,
+which validates channel config through the host.
 
 ### Types
 
@@ -195,49 +174,28 @@ import type { MockFn, PluginRuntime, RuntimeEnv } from "openclaw/plugin-sdk/plug
 
 ## Testing target resolution
 
-Use `installCommonResolveTargetErrorCases` to add standard error cases for
-channel target resolution:
-
-```typescript
-import { installCommonResolveTargetErrorCases } from "openclaw/plugin-sdk/channel-target-testing";
-import { describe } from "vitest";
-
-describe("my-channel target resolution", () => {
-  installCommonResolveTargetErrorCases({
-    resolveTarget: ({ to, mode, allowFrom }) => {
-      // Your channel's target resolution logic
-      return myChannelResolveTarget({ to, mode, allowFrom });
-    },
-    implicitAllowFrom: ["user1", "user2"],
-  });
-
-  // Add channel-specific test cases
-  it("should resolve @username targets", () => {
-    // ...
-  });
-});
-```
+Test the channel's resolver directly. Cover missing and whitespace-only targets,
+failed normalization, and explicit versus implicit resolution with the channel's
+allowlist policy. Assert the returned target or error.
 
 ## Testing patterns
 
 ### Testing registration contracts
 
 Unit tests that pass a hand-written `api` mock to `register(api)` do not
-exercise OpenClaw's loader acceptance gates. Add at least one loader-backed
-smoke test for each registration surface your plugin depends on, especially
-hooks and exclusive capabilities such as memory.
+exercise OpenClaw's loader checks. Add at least one loader-backed smoke test for
+each registration surface your plugin depends on, especially hooks and exclusive
+capabilities such as memory.
 
-The real loader fails plugin registration when required metadata is missing or
-a plugin calls a capability API it does not own. For example,
-`api.registerHook(...)` requires a hook name, and
+The real loader rejects a plugin with missing metadata or a capability it does
+not own. For example, `api.registerHook(...)` requires a hook name, and
 `api.registerMemoryCapability(...)` requires the plugin manifest or exported
 entry to declare `kind: "memory"`.
 
 ### Testing runtime config access
 
 Prefer the shared plugin runtime mock from
-`openclaw/plugin-sdk/plugin-test-runtime`. Its runtime config helpers model the
-current snapshot and mutation APIs.
+`openclaw/plugin-sdk/plugin-test-runtime`.
 
 ### Unit testing a channel plugin
 
@@ -279,15 +237,11 @@ describe("my-channel plugin", () => {
 
 For bundled catalog tests that resolve provider endpoint capabilities, call
 `useProviderCatalogMetadata(new URL(".", import.meta.url))` from
-`openclaw/plugin-sdk/plugin-test-runtime` at file or suite scope. It prepares
-the plugin's manifest metadata once, installs and clears that snapshot around
-each test, and rejects Jiti loading during assertions. This keeps cold runtime
-discovery out of catalog test deadlines without changing provider behavior.
-
-Pass additional manifest roots when a case exercises another provider's endpoints,
-for example `useProviderCatalogMetadata(new URL(".", import.meta.url), new URL("../google/", import.meta.url))`.
-Assert the endpoint class in route-specific cases so missing metadata cannot turn
-a provider route into an unintended custom-endpoint case.
+`openclaw/plugin-sdk/plugin-test-runtime` at file or suite scope. Pass additional
+manifest roots when a case uses another provider's endpoints, for example
+`useProviderCatalogMetadata(new URL(".", import.meta.url), new URL("../google/", import.meta.url))`.
+Assert the endpoint class in route-specific cases, so missing metadata does not go
+unnoticed.
 
 ```typescript
 import { describe, it, expect } from "vitest";
@@ -363,18 +317,12 @@ client.sendMessage = vi.fn().mockResolvedValue({ id: "msg-1" });
 
 ## Contract tests (in-repo plugins)
 
-Bundled plugins have contract tests that verify registration ownership:
+Bundled plugins have contract tests that check which plugins register which
+providers, and that registrations have the correct shape:
 
 ```bash
 pnpm test src/plugins/contracts/
 ```
-
-These tests assert:
-
-- Which plugins register which providers
-- Which plugins register which speech providers
-- Registration shape correctness
-- Runtime contract compliance
 
 ### Running scoped tests
 
@@ -384,18 +332,9 @@ For a specific plugin:
 pnpm test <bundled-plugin-root>/my-channel/
 ```
 
-For contract tests only:
-
-```bash
-pnpm test src/plugins/contracts/shape.contract.test.ts
-pnpm test src/plugins/contracts/auth-choice.contract.test.ts
-pnpm test src/plugins/contracts/runtime-seams.contract.test.ts
-```
-
 ## Lint enforcement (in-repo plugins)
 
-`scripts/run-additional-boundary-checks.mts` runs a set of `lint:plugins:*`
-import-boundary checks in CI; each can also be run standalone locally:
+Run these import checks locally before you push:
 
 | Command                                                        | Enforces                                                                                     |
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -403,12 +342,12 @@ import-boundary checks in CI; each can also be run standalone locally:
 | `pnpm run lint:plugins:no-extension-src-imports`               | Production extension files cannot import the repo `src/**` tree directly (`../../src/...`).  |
 | `pnpm run lint:plugins:no-extension-test-core-imports`         | Extension test files cannot import removed SDK test aliases or other core-only test helpers. |
 
-External plugins are not subject to these lint rules, but following the same
-patterns is recommended.
+External plugins are not subject to these rules, but following the same patterns
+is recommended.
 
 ## Test configuration
 
-OpenClaw uses Vitest 5 with informational V8 coverage reporting. For plugin tests:
+OpenClaw uses Vitest 5. For plugin tests:
 
 ```bash
 # Run all tests

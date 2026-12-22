@@ -1,6 +1,3 @@
-/**
- * Tests QA Lab SDK facades and private runtime loading behavior.
- */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const loadBundledPluginPublicSurfaceModuleSyncCore = vi.hoisted(() => vi.fn());

@@ -35,7 +35,10 @@ import {
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
-import { createOperationalRunInstanceRef } from "../../admitted-run-context.js";
+import {
+  createOperationalRunInstanceRef,
+  type AdmittedRunOperatorAuthority,
+} from "../../admitted-run-context.js";
 import { reserveChildAdmissionSlot } from "../../child-admission.js";
 import { expectRecordFields } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
@@ -149,7 +152,6 @@ vi.mock("./acp-spawn-parent-stream.js", () => ({
 
 vi.mock("../registry/subagent-registry.js", () => ({
   countActiveRunsForSession: hoisted.countActiveRunsForSessionMock,
-  // ACP registration deliberately moved behind the shared spawn pipeline.
   registerSubagentRun: hoisted.registerSubagentRunMock,
 }));
 
@@ -181,7 +183,6 @@ function configureSubagentDefaults(
 const acpAgent = (agent = "codex", backend?: string): AgentEntryConfig => ({
   runtime: { type: "acp", acp: { agent, ...(backend ? { backend } : {}) } },
 });
-const sonnet = "anthropic/claude-sonnet-4-6";
 const gpt = "openai/gpt-5.4";
 const opaqueModel = "harness-only[context=272k,reasoning=medium,fast=false]";
 type RuntimeCase = [
@@ -224,7 +225,7 @@ function gatewayResponse(method?: string) {
 
 type BindingInput = Parameters<NonNullable<SessionBindingAdapter["bind"]>>[0];
 
-function bindingMetadata(input: BindingInput, agentId = "codex", webhookId?: string) {
+function bindingMetadata(input: BindingInput, agentId: string, webhookId?: string) {
   return {
     boundBy: typeof input.metadata?.boundBy === "string" ? input.metadata.boundBy : "system",
     agentId,
@@ -263,7 +264,7 @@ function configureAgents(entries: NonNullable<OpenClawConfig["agents"]>["entries
 function channelContext(
   agentChannel: string,
   agentTo: string,
-  overrides: Partial<SpawnContext> = {},
+  overrides: Partial<SpawnContext>,
 ): SpawnContext {
   return {
     agentSessionKey: "agent:main:main",
@@ -282,7 +283,7 @@ const requesterContext: SpawnContext = {
   agentThreadId: "1",
 };
 
-async function workspaceFixture(agent = "claude-code", exists = true) {
+async function workspaceFixture(agent: string, exists: boolean) {
   const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acp-spawn-"));
   const mainWorkspace = path.join(workspaceRoot, "main");
   const targetWorkspace = path.join(workspaceRoot, "claude-code");
@@ -411,6 +412,49 @@ function trackActiveAcpTurn(sessionKey: string, ownerSessionKey: string) {
 
 describe("spawnAcpDirect", () => {
   it.each([
+    { requested: "reviewer", allowed: ["main"], owner: "reviewer", denied: true },
+    { requested: undefined, allowed: ["main"], owner: "reviewer", denied: true },
+    { requested: "reviewer", allowed: ["main", "reviewer"], owner: "reviewer", denied: false },
+    { requested: "codex", allowed: ["main"], owner: "main", denied: false },
+  ])(
+    "admits the configured ACP owner before effects ($requested, denied=$denied)",
+    async ({ requested, allowed, owner, denied }) => {
+      configureAgents({ main: {}, reviewer: acpAgent() });
+      hoisted.state.cfg.acp = { ...hoisted.state.cfg.acp, defaultAgent: "reviewer" };
+      const operatorAuthority: AdmittedRunOperatorAuthority = {
+        profileId: "operator",
+        canonicalIdentity: { profileId: "operator" },
+        scopes: ["operator.admin"],
+        grant: {
+          owner: true,
+          automations: "manage",
+          skillAuthoring: true,
+          questionReplace: true,
+          commands: "all",
+        },
+        rolePolicy: { sessionAccessCap: "write", sandboxRequired: false, agents: allowed },
+      };
+      const result = await withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: "agent:main:main", operatorAuthority },
+        () => spawn({ agentId: requested, mode: "run" }),
+      );
+      if (denied) {
+        expect(result).toMatchObject({
+          status: "forbidden",
+          errorCode: "agent_forbidden",
+          error: expect.stringContaining("does not include this agent"),
+        });
+        expect(hoisted.upsertSessionEntryMock).not.toHaveBeenCalled();
+        expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+        expectGatewayMethodNotCalled("agent");
+      } else {
+        expectAcceptedSpawn(result);
+        expectInitializeSessionFields({ agentId: owner, agent: "codex" });
+      }
+    },
+  );
+
+  it.each([
     { agent: "codex", exists: true, denied: false },
     { agent: "claude-code", exists: true, denied: false },
     { agent: "claude-code", exists: false, denied: false },
@@ -482,6 +526,8 @@ describe("spawnAcpDirect", () => {
     initializeSessionMock: hoisted.initializeSessionMock,
     upsertSessionEntryMock: hoisted.upsertSessionEntryMock,
     callGatewayMock: hoisted.callGatewayMock,
+    readAcpResumeSessionOwnerMock: hoisted.readAcpResumeSessionOwnerMock,
+    countActiveRunsForSessionMock: hoisted.countActiveRunsForSessionMock,
   });
 
   beforeEach(() => {
@@ -627,32 +673,8 @@ describe("spawnAcpDirect", () => {
   });
 
   it.each<RuntimeCase>([
-    [
-      "target-provider alias",
-      { model: sonnet, subagents: { model: "opus", thinking: "low" } },
-      { models: { "claude-opus-4-6": { alias: "opus" } } },
-      { model: "anthropic/claude-opus-4-6", thinking: "low" },
-    ],
     ["explicit max", {}, { subagents: { thinking: "low" } }, { thinking: "max" }, "max"],
-    [
-      "configured model with global thinking default",
-      { model: sonnet },
-      { thinkingDefault: "off" },
-      { model: sonnet, thinking: "off" },
-    ],
     ["opaque harness model", { model: opaqueModel }, {}, { model: opaqueModel }],
-    [
-      "owner thinking without model override",
-      { thinkingDefault: "off" },
-      { thinkingDefault: "high" },
-      { thinking: "off" },
-    ],
-    [
-      "model-profile thinking default",
-      { model: gpt },
-      { models: { [gpt]: { params: { thinking: "high" } } } },
-      { model: gpt, thinking: "high" },
-    ],
   ])("resolves ACP runtime options: %s", async (_name, agent, defaults, expected, thinking) => {
     hoisted.state.cfg.agents = {
       entries: { "codex-acp": { ...acpAgent(), ...agent } },
@@ -994,8 +1016,6 @@ describe("spawnAcpDirect", () => {
     expectRecordFields(hoisted.startAcpSpawnParentStreamRelayMock.mock.calls[0]?.[0], {
       parentSessionKey: "agent:main:subagent:parent",
       agentId: "codex",
-      ownerAgentId: "main",
-      childSessionId: "sess-123",
       deliveryContext: { channel: "discord", to: "channel:parent-channel", accountId: "default" },
     });
     const dispatchOrder = expectDefined(

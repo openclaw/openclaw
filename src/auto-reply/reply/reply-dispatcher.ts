@@ -1,7 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { TypingCallbacks } from "../../channels/typing.js";
 import type { HumanDelayConfig } from "../../config/types.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   isDeliveryRecoveryOwnedRetry,
   isRetryableDeliveryNotSentError,
@@ -9,11 +7,11 @@ import {
 } from "../../infra/delivery-recovery.shared.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
-import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { generateSecureInt } from "../../infra/secure-random.js";
+import { pluginInvocationContext } from "../../plugins/plugin-instance-scope.js";
+import { runWithAsyncStore } from "../../shared/async-store.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { sleep } from "../../utils.js";
 import { getGroupThreadParticipant } from "../group-thread-context.js";
 import {
@@ -24,11 +22,7 @@ import {
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import { registerDispatcher } from "./dispatcher-registry.js";
-import {
-  normalizeReplyPayloadOutcome,
-  type NormalizeReplyOutcome,
-  type NormalizeReplySkipReason,
-} from "./normalize-reply.js";
+import { normalizeReplyPayloadOutcome, type NormalizeReplyOutcome } from "./normalize-reply.js";
 import {
   composeReplyDispatchBeforeDeliver,
   DEFAULT_BEFORE_DELIVER_TIMEOUT_MS,
@@ -47,18 +41,18 @@ import {
 import {
   mapReplyDispatchCounts,
   type ReplyDispatchBeforeDeliver,
-  type ReplyDispatchBeforeDeliverOptions,
   type ReplyDispatchKind,
   type ReplyDispatchOperation,
   type ReplyDispatchReceipt,
   type ReplyDispatchRuntimeInfo,
   type ReplyDispatcher,
-  type ReplyFollowupAdmissionBarrierTimeoutPolicy,
+  type ReplyDispatcherOptions,
+  type ReplyDispatcherWithTypingOptions,
 } from "./reply-dispatcher.types.js";
-import type { ResponsePrefixContext } from "./response-prefix-template.js";
 import type { TypingController } from "./typing.js";
 
 export type { ReplyDispatchDeliveryOutcome };
+export type { ReplyDispatcherOptions } from "./reply-dispatcher.types.js";
 
 const DEFAULT_RANGE = { min: 800, max: 2500 };
 
@@ -90,9 +84,9 @@ type ReplyDispatchDeliveryOutcomeTracker = {
   tracked: boolean;
   pending: boolean;
   deliveredPayload?: ReplyPayload;
+  attemptedPayload?: ReplyPayload;
 };
 
-/** Invoke immediately without letting observer failures interrupt delivery bookkeeping. */
 function invokeReplyDispatcherObserver(
   observer: () => unknown,
   onError: (error: unknown) => void = () => undefined,
@@ -100,7 +94,6 @@ function invokeReplyDispatcherObserver(
   try {
     return Promise.resolve(observer()).catch(onError);
   } catch (error) {
-    // Error reporting itself can throw synchronously, before returning a promise.
     onError(error);
     return Promise.resolve();
   }
@@ -127,7 +120,6 @@ const { deliveryOutcomeTrackers, undeliveredFallbacks, conversationContextsByDis
     conversationContextsByDispatcher: new WeakMap<ReplyDispatcher, string>(),
   }));
 
-/** Associate this turn's finalized prompt with its exact dispatcher without changing the SDK. */
 export function bindReplyDispatcherConversationContext(
   dispatcher: ReplyDispatcher,
   conversationContext: string,
@@ -135,15 +127,13 @@ export function bindReplyDispatcherConversationContext(
   conversationContextsByDispatcher.set(dispatcher, conversationContext);
 }
 
-/** Capture one core-dispatcher delivery outcome without changing send* return types. */
 export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
   promise: Promise<ReplyDispatchDeliveryOutcome>;
   isTracked: () => boolean;
   hasPendingDelivery: () => boolean;
   getDeliveredPayload: () => ReplyPayload | undefined;
+  getAttemptedPayload: () => ReplyPayload | undefined;
 } {
-  // Nested dispatch observers share the next enqueue's receipt. Enqueue consumes
-  // it so a later send of the same payload owns a separate settlement.
   let tracker = deliveryOutcomeTrackers.get(payload);
   if (!tracker) {
     tracker = {
@@ -158,10 +148,10 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
     isTracked: () => tracker.tracked,
     hasPendingDelivery: () => tracker.pending,
     getDeliveredPayload: () => tracker.deliveredPayload,
+    getAttemptedPayload: () => tracker.attemptedPayload,
   };
 }
 
-/** Attach a text alternative that is delivered only when the primary payload is proven unsent. */
 export function attachReplyDispatchUndeliveredFallback(
   payload: ReplyPayload,
   fallback: ReplyPayload,
@@ -182,73 +172,13 @@ function buildReplyDispatchRuntimeInfo(
   };
 }
 
-export type ReplyDispatcherOptions = {
-  deliver: (payload: ReplyPayload, info: ReplyDispatchRuntimeInfo) => Promise<unknown>;
-  /**
-   * Receives a fresh plan after normalization and modifiers. When omitted, prepared
-   * sends fall back to deliver(payload, info), retaining that adapter's raw contract.
-   */
-  deliverPrepared?: (plan: OutboundPayloadPlan, info: ReplyDispatchRuntimeInfo) => Promise<unknown>;
-  /** The delivery callback admits custody before external I/O and owns failure settlement. */
-  pendingFinalDeliveryAdmission?: "deliver";
-  silentReplyContext?: {
-    cfg?: OpenClawConfig;
-    sessionKey?: string;
-    surface?: string;
-    conversationType?: SilentReplyConversationType;
-  };
-  responsePrefix?: string;
-  transformReplyPayload?: (payload: ReplyPayload) => ReplyPayload | null;
-  responsePrefixContext?: ResponsePrefixContext;
-  /** Dynamic context provider for response prefix template interpolation.
-   * Called at normalization time, after model selection is complete. */
-  responsePrefixContextProvider?: () => ResponsePrefixContext;
-  onHeartbeatStrip?: () => void;
-  onIdle?: () => Promise<void> | void;
-  onError?: (err: unknown, info: ReplyDispatchRuntimeInfo) => Promise<void> | void;
-  /** Let ingress retry proven-unsent work only when outbound recovery holds no delivery. */
-  propagateRetryableNoSendFailure?: boolean;
-  /** Lets channels detect silent/empty drops for their empty-response fallback. */
-  onSkip?: (
-    payload: ReplyPayload,
-    info: ReplyDispatchRuntimeInfo & { reason: NormalizeReplySkipReason },
-  ) => void;
-  humanDelay?: HumanDelayConfig;
-  beforeDeliver?: ReplyDispatchBeforeDeliver;
-  /** Owner-declared deadline for the constructor before-delivery callback. */
-  beforeDeliverOptions?: ReplyDispatchBeforeDeliverOptions;
-  onBeforeDeliverCancelled?: (
-    payload: ReplyPayload,
-    info: ReplyDispatchRuntimeInfo,
-  ) => Promise<void> | void;
-  /** Observe each queued payload settling, including cancellation and delivery failure. */
-  onDeliverySettled?: (info: ReplyDispatchRuntimeInfo) => void;
-  /** Resolve an owner activity policy for holding queued follow-ups behind delivery. */
-  resolveFollowupAdmissionBarrierTimeoutPolicy?: (context: {
-    queuedCounts: Readonly<Record<ReplyDispatchKind, number>>;
-    humanDelayBudgetMs: number;
-  }) => ReplyFollowupAdmissionBarrierTimeoutPolicy | undefined;
-};
-
-export type ReplyDispatcherWithTypingOptions = Omit<ReplyDispatcherOptions, "onIdle"> & {
-  typingCallbacks?: TypingCallbacks;
-  onReplyStart?: () => Promise<void> | void;
-  onIdle?: () => Promise<void> | void;
-  onSettled?: () => unknown;
-  onFreshSettledDelivery?: () => unknown;
-  /** Called when the typing controller is cleaned up (e.g., on NO_REPLY). */
-  onCleanup?: () => void;
-};
-
 type ReplyDispatcherWithTypingResult = {
   dispatcher: ReturnType<typeof createReplyDispatcher>;
   replyOptions: Pick<GetReplyOptions, "onReplyStart" | "onTypingController" | "onTypingCleanup">;
   markDispatchIdle: () => void;
-  /** Signal that the model run is complete so the typing controller can stop. */
   markRunComplete: () => void;
 };
 
-/** Normalize through a dispatcher's exact owner before TTS or other visible side effects. */
 export function prepareReplyPayloadForDispatcher(
   dispatcher: ReplyDispatcher,
   kind: ReplyDispatchKind,
@@ -262,19 +192,19 @@ export function prepareReplyPayloadForDispatcher(
 export function createReplyDispatcher(
   options: ReplyDispatcherOptions,
 ): ReplyDispatcher & Required<Pick<ReplyDispatcher, "sendPreparedReply">> {
+  const invocationContext = pluginInvocationContext.getStore();
+  const runInDispatcherContext = <T>(run: () => T): T =>
+    invocationContext
+      ? runWithAsyncStore(pluginInvocationContext, invocationContext, run)
+      : pluginInvocationContext.exit(run);
   let beforeDeliver = composeReplyDispatchBeforeDeliver(
     options.beforeDeliver
       ? { hook: options.beforeDeliver, options: options.beforeDeliverOptions }
       : undefined,
   );
-  // Track in-flight deliveries so we can emit a reliable "idle" signal.
-  // Start with pending=1 as a "reservation" to prevent premature gateway restart.
-  // This is decremented when markComplete() is called to signal no more replies will come.
-  let pending = 1;
+  const pendingState = { pending: 1 };
   let completeCalled = false;
-  // Track whether we've sent a block reply (for human delay - skip delay on first block).
   let sentFirstBlock = false;
-  // Serialize outbound replies to preserve tool/block/final order.
   const queuedCounts: Record<ReplyDispatchKind, number> = {
     tool: 0,
     block: 0,
@@ -293,16 +223,17 @@ export function createReplyDispatcher(
       return;
     }
     idleNotified = true;
-    void invokeReplyDispatcherObserver(() => options.onIdle?.());
+    void runInDispatcherContext(() => invokeReplyDispatcherObserver(() => options.onIdle?.()));
   };
-  const scheduleDelivery = <T>(run: () => Promise<T>): Promise<T> => {
-    idleNotified = false;
-    const delivery = sendChain.then(run);
-    sendChain = delivery.then(ignoreResult, ignoreResult);
-    const drained = sendChain;
-    void drained.then(() => drained === sendChain && pendingFinalizations > 0 && notifyIdle());
-    return delivery;
-  };
+  const scheduleDelivery = <T>(run: () => Promise<T>): Promise<T> =>
+    runInDispatcherContext(() => {
+      idleNotified = false;
+      const delivery = sendChain.then(run);
+      sendChain = delivery.then(ignoreResult, ignoreResult);
+      const drained = sendChain;
+      void drained.then(() => drained === sendChain && pendingFinalizations > 0 && notifyIdle());
+      return delivery;
+    });
   const waitForIdle = async () => {
     let sent: Promise<void>;
     let settled: Promise<void>;
@@ -313,13 +244,13 @@ export function createReplyDispatcher(
     } while (sent !== sendChain || settled !== settlementChain);
   };
 
-  const unregister = registerDispatcher(() => pending);
+  const unregister = registerDispatcher(pendingState);
   const releasePending = () => {
-    pending -= 1;
-    if (pending === 1 && completeCalled) {
-      pending -= 1;
+    pendingState.pending -= 1;
+    if (pendingState.pending === 1 && completeCalled) {
+      pendingState.pending -= 1;
     }
-    if (pending === 0) {
+    if (pendingState.pending === 0) {
       unregister();
       notifyIdle();
     }
@@ -335,19 +266,25 @@ export function createReplyDispatcher(
     notifySkip: boolean,
   ) =>
     normalizeReplyPayloadOutcome(payload, {
-      responsePrefix: options.responsePrefix,
-      responsePrefixContext:
-        options.responsePrefixContextProvider?.() ?? options.responsePrefixContext,
-      transformReplyPayload: options.transformReplyPayload,
-      conversationContext: conversationContextsByDispatcher.get(dispatcher),
-      onHeartbeatStrip: options.onHeartbeatStrip,
-      onSkip: notifySkip
-        ? (reason) =>
-            options.onSkip?.(payload, {
-              ...buildReplyDispatchRuntimeInfo(payload, kind),
-              reason,
-            })
-        : undefined,
+      preserveLeadingSourceBoundary:
+        kind === "block" && getReplyPayloadMetadata(payload)?.streamedSourceBoundary === true,
+      ...(getReplyPayloadMetadata(payload)?.replyDispatcherNormalizationOwner === dispatcher
+        ? { prepared: true }
+        : {
+            responsePrefix: options.responsePrefix,
+            responsePrefixContext:
+              options.responsePrefixContextProvider?.() ?? options.responsePrefixContext,
+            transformReplyPayload: options.transformReplyPayload,
+            conversationContext: conversationContextsByDispatcher.get(dispatcher),
+            onHeartbeatStrip: options.onHeartbeatStrip,
+            onSkip: notifySkip
+              ? (reason) =>
+                  options.onSkip?.(payload, {
+                    ...buildReplyDispatchRuntimeInfo(payload, kind),
+                    reason,
+                  })
+              : undefined,
+          }),
     });
 
   const notifyBeforeDeliverCancelled = async (
@@ -405,9 +342,12 @@ export function createReplyDispatcher(
           !retryableNoSend &&
           resolveDeliveryNotSentRetryability(error) !== false);
       hasPendingDelivery ||= pendingDelivery;
-      const outcome = deliveryStarted
-        ? resolveReplyDispatchErrorOutcome(error)
-        : "failed-before-deliver";
+      const rejectedBlock =
+        info.kind === "block" && resolveDeliveryNotSentRetryability(error) === false;
+      const outcome =
+        deliveryStarted && !rejectedBlock
+          ? resolveReplyDispatchErrorOutcome(error)
+          : "failed-before-deliver";
       if (retryableNoSend) {
         retryableNoSendError ??= toErrorObject(error, "reply delivery failed before dispatch");
       }
@@ -417,8 +357,6 @@ export function createReplyDispatcher(
         !queueHeld &&
         options.pendingFinalDeliveryAdmission !== "deliver"
       ) {
-        // Proven no-send restores replayable custody, including after direct
-        // admission marked it unknown. An external queue keeps its own marker.
         await settleCustody(
           outcome === "failed-deliver" ? "unknown" : "prepared",
           outcome === "failed-deliver" ? ["queued"] : ["queued", "unknown"],
@@ -436,7 +374,6 @@ export function createReplyDispatcher(
           await notifyBeforeDeliverCancelled(payload, info);
           throw error;
         }
-        // Rewritten text is a new snapshot, not a continuation of the old preview.
         if (deliverPayload?.textMode === "delta" && deliverPayload.text !== originalText) {
           const { textMode: _textMode, ...snapshot } = deliverPayload;
           deliverPayload = snapshot;
@@ -445,15 +382,10 @@ export function createReplyDispatcher(
           ? replaceDispatchPayload(input, copyReplyPayloadMetadata(payload, deliverPayload))
           : null;
         if (!deliveryInput && settleCustody) {
-          // Record the intentional non-delivery before observers run so a
-          // restart during observer work cannot replay a suppressed final.
           await settleCustody("suppressed", ["prepared"]);
         }
       }
       if (deliveryInput && settleCustody && options.pendingFinalDeliveryAdmission !== "deliver") {
-        // Claim direct-send custody before provider I/O; a non-prepared marker
-        // means another owner already delivered, suppressed, or superseded this
-        // final, so repeating the send would duplicate it.
         const claim = await settleCustody("queued", ["prepared"]);
         if (claim?.state !== "queued") {
           deliveryInput = null;
@@ -507,7 +439,6 @@ export function createReplyDispatcher(
             );
             return outcome;
           } catch (error) {
-            // The channel lifecycle owns deferred error observers; custody uses the same rules.
             return await settleFailure(error);
           } finally {
             pendingFinalizations -= finalization ? 1 : 0;
@@ -517,7 +448,16 @@ export function createReplyDispatcher(
     } catch (error) {
       const outcome = await settleFailure(error);
       await invokeReplyDispatcherObserver(() => options.onError?.(error, info));
-      return { settlement: Promise.resolve(outcome), pendingDelivery };
+      return {
+        payload:
+          deliveryStarted && deliveryInput
+            ? deliveryInput.kind === "prepared"
+              ? deliveryInput.plan.payload
+              : deliveryInput.payload
+            : undefined,
+        settlement: Promise.resolve(outcome),
+        pendingDelivery,
+      };
     }
   };
 
@@ -527,10 +467,7 @@ export function createReplyDispatcher(
     deliveryOutcomeTrackers.delete(payload);
     const fallback = undeliveredFallbacks.get(payload);
     undeliveredFallbacks.delete(payload);
-    const normalizedPrimary =
-      getReplyPayloadMetadata(payload)?.replyDispatcherNormalizationOwner === dispatcher
-        ? ({ kind: "deliver", payload } as const)
-        : normalizeForDispatch(kind, payload, true);
+    const normalizedPrimary = normalizeForDispatch(kind, payload, true);
     const normalizedFallback =
       fallback &&
       !(normalizedPrimary.kind === "suppress" && normalizedPrimary.reason === "channel_transform")
@@ -551,7 +488,7 @@ export function createReplyDispatcher(
         ? replaceDispatchPayload(input, normalizedFallback.payload)
         : null;
     queuedCounts[kind] += 1;
-    pending += 1;
+    pendingState.pending += 1;
     if (deliveryOutcomeTracker) {
       deliveryOutcomeTracker.tracked = true;
     }
@@ -585,42 +522,42 @@ export function createReplyDispatcher(
       }
       return attempt;
     });
-    settlementChain = settlementChain.then(async () => {
-      let attempt: Awaited<typeof delivery> | undefined;
-      try {
-        attempt = await delivery;
-        deliveryOutcome = await attempt.settlement;
-        if (
-          deliveryFallback &&
-          !attempt.pendingDelivery &&
-          shouldRetryReplyDispatch(deliveryOutcome)
-        ) {
-          // Deferred providers may need the admitted batch to drain before their
-          // finalization can prove no-send; those alternatives join the next batch.
-          const fallbackInput = deliveryFallback;
-          attempt = await scheduleDelivery(() => deliverOnce(fallbackInput, dispatchInfo));
+    settlementChain = runInDispatcherContext(() =>
+      settlementChain.then(async () => {
+        let attempt: Awaited<typeof delivery> | undefined;
+        try {
+          attempt = await delivery;
           deliveryOutcome = await attempt.settlement;
+          if (
+            deliveryFallback &&
+            !attempt.pendingDelivery &&
+            shouldRetryReplyDispatch(deliveryOutcome)
+          ) {
+            const fallbackInput = deliveryFallback;
+            attempt = await scheduleDelivery(() => deliverOnce(fallbackInput, dispatchInfo));
+            deliveryOutcome = await attempt.settlement;
+          }
+          settledCounts[kind][REPLY_DISPATCH_OUTCOME_COUNTS[deliveryOutcome]] += 1;
+        } catch (err: unknown) {
+          settledCounts[kind].failedBeforeSend += 1;
+          await invokeReplyDispatcherObserver(() => options.onError?.(err, dispatchInfo));
+          deliveryOutcome = "failed-before-deliver";
+        } finally {
+          if (deliveryOutcomeTracker) {
+            deliveryOutcomeTracker.pending = attempt?.pendingDelivery === true;
+            deliveryOutcomeTracker.attemptedPayload = attempt?.payload;
+            deliveryOutcomeTracker.deliveredPayload =
+              deliveryOutcome === "delivered" ? attempt?.payload : undefined;
+            deliveryOutcomeTracker.resolve(deliveryOutcome);
+          }
+          void invokeReplyDispatcherObserver(
+            () => options.onDeliverySettled?.(dispatchInfo),
+            (error) => reportObserverError(error, dispatchInfo),
+          );
+          releasePending();
         }
-        settledCounts[kind][REPLY_DISPATCH_OUTCOME_COUNTS[deliveryOutcome]] += 1;
-      } catch (err: unknown) {
-        settledCounts[kind].failedBeforeSend += 1;
-        await invokeReplyDispatcherObserver(() => options.onError?.(err, dispatchInfo));
-        deliveryOutcome = "failed-before-deliver";
-      } finally {
-        if (deliveryOutcomeTracker) {
-          // Publish pending state before block/final observers consume this exact enqueue's outcome.
-          deliveryOutcomeTracker.pending = attempt?.pendingDelivery === true;
-          deliveryOutcomeTracker.deliveredPayload =
-            deliveryOutcome === "delivered" ? attempt?.payload : undefined;
-          deliveryOutcomeTracker.resolve(deliveryOutcome);
-        }
-        void invokeReplyDispatcherObserver(
-          () => options.onDeliverySettled?.(dispatchInfo),
-          (error) => reportObserverError(error, dispatchInfo),
-        );
-        releasePending();
-      }
-    });
+      }),
+    );
     return true;
   };
 
@@ -629,7 +566,7 @@ export function createReplyDispatcher(
       return;
     }
     completeCalled = true;
-    if (pending === 1) {
+    if (pendingState.pending === 1) {
       releasePending();
     }
   };

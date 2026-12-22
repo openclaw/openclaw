@@ -1,17 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import { VERSION } from "../version.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 
 export function writeFeaturePluginScaffold(params: {
   rootDir: string;
   id: string;
   name: string;
+  reloadGuidance: string;
 }): void {
   if (!/^[a-z][a-z0-9-]*$/u.test(params.id)) {
-    throw new Error(
+    throwExpectedCliError(
       "Feature plugin ids must start with a lowercase letter and contain lowercase letters, digits, or hyphens.",
     );
   }
+  fs.mkdirSync(path.join(params.rootDir, "src"), { recursive: true });
   const literal = JSON.stringify;
   const toolName = `${params.id.replaceAll("-", "_")}_analyze`;
   const description = `Analyze drafts with ${params.name} tools and native UI.`;
@@ -168,6 +171,7 @@ export default defineControlUiPlugin({
         description,
         version: "0.1.0",
         configSchema: { type: "object", properties: {}, additionalProperties: false },
+        reload: { turnHandover: true },
         activation: { onStartup: true },
         contracts: { tools: [toolName] },
       },
@@ -177,6 +181,8 @@ export default defineControlUiPlugin({
     "README.md": `# ${params.name}
 
 This OpenClaw feature plugin includes a typed draft-analysis operation, a model tool, a native page, and a composer replacement. The browser entry owns its DOM and uses the host's standard draft and send operations.
+
+${params.reloadGuidance}
 
 ## Build and install
 

@@ -25,6 +25,7 @@ function createShellSupervisor(
     spawn,
     cancel: vi.fn<ProcessSupervisor["cancel"]>(),
     cancelScope,
+    release: vi.fn<ProcessSupervisor["release"]>(async () => undefined),
     acquireScopeCleanup: vi.fn<ProcessSupervisor["acquireScopeCleanup"]>((scopeKey) => async () => {
       cancelScope(scopeKey);
       await cleanupScope(scopeKey);
@@ -56,7 +57,7 @@ function createShellHarness(params?: {
   const closeOverlay = vi.fn();
   const { supervisor, cleanupScope } = params?.supervisor ?? createShellSupervisor(params?.spawn);
   vi.mocked(getProcessSupervisor).mockReturnValue(supervisor);
-  const { runLocalShellLine, shutdown } = createLocalShellRunner({
+  const { ensureLocalExecAllowed, runLocalShellLine, shutdown } = createLocalShellRunner({
     chatLog: { addSystem: (line) => void messages.push(line) },
     tui: { requestRender: vi.fn() },
     openOverlay,
@@ -80,6 +81,7 @@ function createShellHarness(params?: {
     closeOverlay,
     supervisor,
     cleanupScope,
+    ensureLocalExecAllowed,
     runLocalShellLine: run,
     approve: (line: string, value = "yes") => {
       const pending = run(line);
@@ -129,6 +131,19 @@ describe("createLocalShellRunner", () => {
     expect(harness.openOverlay).toHaveBeenCalledTimes(1);
     expect(harness.supervisor.spawn).not.toHaveBeenCalled();
     expect(harness.closeOverlay).toHaveBeenCalledWith(harness.overlayHandle);
+  });
+
+  it("asks once for a queued line and reuses the answer when it runs", async () => {
+    const harness = createShellHarness({ spawn: createSettlingSpawn({ stdout: ["ran"] }) });
+    const consent = harness.ensureLocalExecAllowed();
+    expect(harness.supervisor.spawn).not.toHaveBeenCalled();
+    harness.getLastSelector()?.onSelect?.({ value: "yes", label: "yes" });
+
+    await expect(consent).resolves.toBe(true);
+    expect(harness.supervisor.spawn).not.toHaveBeenCalled();
+    await harness.runLocalShellLine("!queued");
+    expect(harness.openOverlay).toHaveBeenCalledTimes(1);
+    expect(harness.supervisor.spawn).toHaveBeenCalledTimes(1);
   });
 
   it.each([

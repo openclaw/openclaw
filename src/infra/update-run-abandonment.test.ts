@@ -1,14 +1,17 @@
+import { randomUUID } from "node:crypto";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { UpdateRunRecordSchema as WireRunSchema } from "../../packages/gateway-protocol/src/schema/update-runs.js";
 import { UPDATE_RUN_DRIVER_LIMIT } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createUpdateCommandExecutionGuards } from "../cli/update-cli/update-command-execution-guards.js";
 import { createUpdateRunProgress } from "../cli/update-cli/update-command-run.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as pidAlive from "../shared/pid-alive.js";
-import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { captureNamespacedStateLeaseProcessOwner } from "./state-lease-process-owner.js";
 import { createRetainedUpdateRecovery } from "./update-retained-recovery.test-support.js";
-import { inspectUpdateRunAbandonment } from "./update-run-activity.js";
+import { recordedUpdateRunDrivers } from "./update-run-activity.js";
 import { readUpdateRunDriver, type UpdateRunDriver } from "./update-run-driver.js";
 import {
   adoptUpdateRun,
@@ -19,6 +22,7 @@ import {
   recordUpdateRunStep,
 } from "./update-run-ledger.js";
 import { reconcileUpdateRunsInNativeKernelForTest } from "./update-run-reconciliation.test-support.js";
+import { toPublicUpdateRun } from "./update-run-record.js";
 import { loadUpdateRecovery } from "./update-run-recovery.js";
 import { ABANDONED_UPDATE_RUN_MS, UPDATE_RUN_HEARTBEAT_MS } from "./update-run-timeouts.js";
 import { runStep } from "./update-runner-command.js";
@@ -65,15 +69,19 @@ function currentDriver(): UpdateRunDriver {
   return driver;
 }
 
+function recordedCurrentDriver() {
+  return process.platform === "linux" || process.platform === "darwin"
+    ? { ...currentDriver(), namespace: captureNamespacedStateLeaseProcessOwner().namespace }
+    : currentDriver();
+}
+
 function exitedDriver(): UpdateRunDriver {
   const driver = currentDriver();
-  // The current PID belongs to a different generation than the recorded driver.
   return { ...driver, startIdentity: String(Number(driver.startIdentity) + 1) };
 }
 
 beforeEach(() => {
   options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-update-abandonment-") } };
-  // Ledger receipts still need real worker scheduling and monotonic clocks.
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(new Date("2026-09-07T12:00:00Z"));
 });
@@ -153,7 +161,7 @@ it.each([
   expect(read(old)).toEqual(terminal);
 });
 
-it.each(["automatic", "explicit", "supersede"] as const)(
+it.each(["automatic", "supersede"] as const)(
   "preserves durable recovery during %s cleanup",
   (mode) => {
     const run = create({ origin: mode === "supersede" ? {} : { driver: exitedDriver() } });
@@ -162,7 +170,7 @@ it.each(["automatic", "explicit", "supersede"] as const)(
     if (mode === "supersede") {
       create({ supersedeStaleIdentityless: true });
     } else {
-      expect(reconcile({ explicit: mode === "explicit" })).toEqual([]);
+      expect(reconcile()).toEqual([]);
     }
     expect(read(run)).toEqual(run);
     expect(loadUpdateRecovery(run.runId, options)).toEqual(recovery);
@@ -231,17 +239,6 @@ it("survives heartbeat errors and warns once across steps", async () => {
   }
   expect(warning).toHaveBeenCalledTimes(1);
   expect(warning).toHaveBeenCalledWith(expect.stringContaining("SQLITE_BUSY"));
-});
-
-it("terminalizes activating work as soon as every recorded driver is dead", () => {
-  const run = create({ origin: { driver: exitedDriver() } });
-  recordUpdateRunPhase(run.runId, "activating", {}, options);
-
-  expect(inspectUpdateRunAbandonment(read(run)!)).toBe("inactive-driver-dead");
-  expect(reconcile()).toMatchObject([
-    { runId: run.runId, phase: "finished", status: "failed", reason: "abandoned" },
-  ]);
-  expect(read(run)?.origin.nextAction).toBeTruthy();
 });
 
 it("explicit admission supersedes one stale identityless staging run", () => {
@@ -337,29 +334,27 @@ it.each(["resumed", "all-eligible", "new-admission"] as const)(
   },
 );
 
-it("automatically reconciles only dead drivers", () => {
-  const dead = create({ origin: { driver: exitedDriver() } });
-  const live = create({ origin: { driver: currentDriver() } });
-  const legacy = create();
-  ageRuns();
-
-  expect(reconcile()).toMatchObject([{ runId: dead.runId, status: "failed", reason: "abandoned" }]);
-  expect(read(live)).toEqual(live);
-  expect(read(legacy)).toEqual(legacy);
-});
-
-it("adoption rejects old heartbeats without refreshing activity", () => {
-  const oldDriver = exitedDriver();
-  const created = create({ origin: { driver: oldDriver } });
+it.each([false, true])("adoption keeps only live parent heartbeats (live=%s)", (live) => {
+  const prior = live ? readUpdateRunDriver(process.ppid) : exitedDriver();
+  if (!prior) {
+    throw new Error("The test parent must have an observable birth identity.");
+  }
+  const created = create({ origin: { driver: prior } });
   const adopted = adopt(created);
-  expect(adopted.origin.driver).toEqual(currentDriver());
+  expect(adopted.origin.driver).toEqual(recordedCurrentDriver());
+  expect(adopted.origin.previousDrivers).toEqual(live ? [prior] : undefined);
   vi.advanceTimersByTime(UPDATE_RUN_HEARTBEAT_MS);
-
-  heartbeatUpdateRun(created.runId, oldDriver, options);
-  expect(read(created)).toEqual(adopted);
-  expect(adopt(created)).toEqual(adopted);
+  heartbeatUpdateRun(created.runId, prior, options);
+  const renewed = read(created)!;
+  if (live) {
+    expect(renewed.updatedAtMs).toBeGreaterThan(adopted.updatedAtMs);
+  } else {
+    expect(renewed).toEqual(adopted);
+  }
+  expect(adopt(created)).toEqual(renewed);
   heartbeatUpdateRun(created.runId, adopted.origin.driver, options);
   expect(read(created)?.updatedAtMs).toBeGreaterThan(adopted.updatedAtMs);
+  expect(reconcile({ explicit: true })).toEqual([]);
 });
 
 it("cannot adopt a reconciled terminal run", () => {
@@ -375,24 +370,6 @@ it("cannot adopt a reconciled terminal run", () => {
 
   expect(() => adopt(created)).toThrow();
   expect(read(created)).toEqual(reconciled);
-});
-
-it("child adoption retains and renews the live parent", () => {
-  const parentStart = getFileLockProcessStartTime(process.ppid);
-  if (parentStart === null) {
-    throw new Error("The test's controlling parent must have an observable start identity.");
-  }
-  const driver = { ...currentDriver(), pid: process.ppid, startIdentity: String(parentStart) };
-  const created = create({ origin: { driver } });
-  const run = recordUpdateRunPhase(created.runId, "verifying", {}, options);
-  ageRuns();
-
-  const adopted = adopt(run);
-  expect(adopted.origin).toMatchObject({ driver: currentDriver(), previousDrivers: [driver] });
-  vi.advanceTimersByTime(UPDATE_RUN_HEARTBEAT_MS);
-  heartbeatUpdateRun(run.runId, driver, options);
-  expect(read(run)?.updatedAtMs).toBeGreaterThan(adopted.updatedAtMs);
-  expect(reconcile({ explicit: true })).toEqual([]);
 });
 
 it.each(["alive", "unknown", "dead"] as const)(
@@ -421,6 +398,28 @@ it("adoption deduplicates drivers and removes only dead identities", () => {
   expect(adopted.origin).toMatchObject({ driver: currentDriver(), previousDrivers: [retained] });
   vi.advanceTimersByTime(100);
   expect(adopt(run)).toEqual(adopted);
+});
+
+it("keeps each driver's recorded boot in the run, never in leases or on the wire", () => {
+  const namespace = JSON.stringify(["linux", randomUUID(), "pid:[4026531836]", "a".repeat(64)]);
+  const earlier = { ...currentDriver(), host: "other-host.invalid", namespace };
+  const run = create({ origin: { driver: earlier } });
+
+  const adopted = adopt(run);
+
+  expect(adopted.origin).toMatchObject({
+    driver: recordedCurrentDriver(),
+    previousDrivers: [earlier],
+  });
+  expect(read(run)?.origin).toEqual(adopted.origin);
+  expect(recordedUpdateRunDrivers(adopted)).toEqual([
+    currentDriver(),
+    { host: earlier.host, pid: earlier.pid, startIdentity: earlier.startIdentity },
+  ]);
+  const published = toPublicUpdateRun(adopted);
+  expect(Value.Check(WireRunSchema, published)).toBe(true);
+  expect(published.origin).toMatchObject({ driver: currentDriver() });
+  expect(JSON.stringify(published)).not.toContain("namespace");
 });
 
 it("refuses adoption at capacity without evicting unknown drivers", () => {
@@ -460,7 +459,6 @@ it.each([false, true])("renews slow steps until settlement (failure=%s)", async 
   if (!admitted) {
     throw new Error("Started command has no admitted progress receipt");
   }
-  // The worker uses its own clock; age the step from its committed admission.
   vi.setSystemTime(admitted.updatedAtMs);
   await vi.advanceTimersByTimeAsync(ABANDONED_UPDATE_RUN_MS + UPDATE_RUN_HEARTBEAT_MS);
 

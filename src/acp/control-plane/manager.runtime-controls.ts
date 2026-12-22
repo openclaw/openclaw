@@ -93,22 +93,23 @@ function isUnsupportedOptionalTimeoutConfigRejection(key: string, error: unknown
   );
 }
 
-function isRejectedThinkingConfigOption(key: string, error: unknown): boolean {
-  if (!isThinkingConfigKey(key)) {
-    return false;
-  }
-  if (isUnsupportedControlRejection(error)) {
-    return true;
-  }
+export function isRejectedConfigOptionValue(error: unknown, key?: string): boolean {
   const description = describeConfigOptionRejection(error);
   const describesConfigOption =
     description.includes("session/set_config_option") ||
     (description.includes("config option") &&
-      description.includes(normalizeLowercaseStringOrEmpty(key)));
+      (!key || description.includes(normalizeLowercaseStringOrEmpty(key))));
   return (
     describesConfigOption &&
     ACP_CONFIG_REJECTION_CODE_RE.test(description) &&
     CONFIG_OPTION_REJECTION_RE.test(description)
+  );
+}
+
+function isRejectedThinkingConfigOption(key: string, error: unknown): boolean {
+  return (
+    isThinkingConfigKey(key) &&
+    (isUnsupportedControlRejection(error) || isRejectedConfigOptionValue(error, key))
   );
 }
 
@@ -154,9 +155,6 @@ export async function resolveManagerRuntimeCapabilities(params: {
       if (isAcpOwnerRepairRequired(error)) {
         throw error;
       }
-      // Status-derived option keys are an optional refinement. Keep the
-      // capability result usable for runtimes that expose controls but cannot
-      // answer status before a turn.
     }
   }
   return {
@@ -165,7 +163,6 @@ export async function resolveManagerRuntimeCapabilities(params: {
   };
 }
 
-/** Applies persisted runtime options to a live handle once per unique option signature. */
 export async function applyManagerRuntimeControls(params: {
   sessionKey: string;
   runtime: AcpRuntime;
@@ -228,7 +225,6 @@ export async function applyManagerRuntimeControls(params: {
         }
         for (const [key, requestedValue] of configOptions) {
           assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
-          // Model changes can clamp or remove unsupported thinking before its turn in the replay.
           const value = key === thinkingConfigKey ? options.thinking : requestedValue;
           if (value === undefined) {
             continue;
@@ -243,13 +239,16 @@ export async function applyManagerRuntimeControls(params: {
             );
           }
           try {
+            const modelKey =
+              key === resolveRuntimeConfigOptionKey("model", capabilities.configOptionKeys);
             const result = await params.runtime.setConfigOption({
               handle: params.handle,
               key,
               value,
+              ...(modelKey && { retainConnection: true }),
             });
             assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
-            if (key === resolveRuntimeConfigOptionKey("model", capabilities.configOptionKeys)) {
+            if (modelKey) {
               const applied = result?.configOptions.find((option) => option.id === key);
               params.onModelApplied?.(
                 result
@@ -265,7 +264,6 @@ export async function applyManagerRuntimeControls(params: {
               normalizeLowercaseStringOrEmpty(key) === "model" ? options.thinking : undefined,
             );
             if (!runtimeOptionsEqual(options, accepted)) {
-              // Persist each accepted change even if a later control fails.
               await params.onOptionsChanged(accepted);
               assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
               options = accepted;

@@ -1,7 +1,6 @@
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { isStaleLifecycleEventForSession } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
-import { deriveSessionUnread } from "../shared/session-unread.js";
 import { deriveGatewaySessionLifecycleProjectionPatch } from "./session-lifecycle-projection.js";
 import type { GatewaySessionRow } from "./session-utils.js";
 
@@ -9,7 +8,9 @@ export function buildGatewaySessionSnapshot(params: {
   sessionRow: GatewaySessionRow | null | undefined;
   agentId?: string;
   lifecycle?: boolean;
+  includeLegacyPins?: boolean;
   event?: AgentEventRuntimePayload;
+  withholdEventFailure?: boolean;
   lifecycleRunId?: string;
   label?: string;
   displayName?: string;
@@ -36,9 +37,16 @@ export function buildGatewaySessionSnapshot(params: {
     })
       ? deriveGatewaySessionLifecycleProjectionPatch({ entry: lifecycleRow, event })
       : {};
+  if (event?.preserveSessionActivity) {
+    delete patch.updatedAt;
+  }
+  if (patch.lastRunError && params.withholdEventFailure) {
+    patch.lastRunError = undefined;
+  }
   const sessionRow = { ...storedRow, ...patch };
-  if (Object.hasOwn(patch, "lastActivityAt")) {
-    sessionRow.unread = deriveSessionUnread(sessionRow);
+  if (!params.includeLegacyPins) {
+    delete sessionRow.pinned;
+    delete sessionRow.pinnedAt;
   }
   for (const key of ["thinkingLevels", "thinkingOptions", "thinkingDefault"] as const) {
     delete sessionRow[key];
@@ -49,20 +57,14 @@ export function buildGatewaySessionSnapshot(params: {
     delete sessionRow.contextTokens;
     delete sessionRow.estimatedCostUsd;
   }
-  // Accepted terminal events outrank retained cleanup liveness; otherwise the
-  // active owner, not a stale persisted row, supplies current run status.
   const activeStatus = params.activeRunState?.active
     ? (params.activeRunState.status ?? "running")
     : undefined;
   const status = params.status ?? patch.status ?? activeStatus;
-  // Picker metadata belongs to catalog-backed list/patch responses; emitting a
-  // reconstructed subset here would replace richer client state. Null tombstones
-  // and false flags clear subscribed metadata during reconciliation.
   const omitUnscopedGlobalGoal = sessionRow.key === "global" && !params.agentId;
   const omitUnscopedSwarm =
     (sessionRow.key === "global" || sessionRow.key === "unknown") && !params.agentId;
   const eventFields: Record<string, unknown> = {
-    // Reserve wire order; attach the row after copying defined event fields into it.
     session: undefined,
     updatedAt: sessionRow.updatedAt ?? undefined,
     sessionId: sessionRow.sessionId,
@@ -82,9 +84,10 @@ export function buildGatewaySessionSnapshot(params: {
     archivedAt: sessionRow.archivedAt ?? null,
     archivedBy: sessionRow.archivedBy ?? null,
     archiveReason: sessionRow.archiveReason ?? null,
-    pinned: sessionRow.pinned ?? false,
+    pinned: params.includeLegacyPins ? (sessionRow.pinned ?? false) : undefined,
     sidebarRoot: sessionRow.sidebarRoot ?? false,
-    pinnedAt: sessionRow.pinnedAt ?? null,
+    sidebarParentKey: sessionRow.sidebarParentKey ?? null,
+    pinnedAt: params.includeLegacyPins ? (sessionRow.pinnedAt ?? null) : undefined,
     snoozedUntil: sessionRow.snoozedUntil ?? null,
     snoozedAt: sessionRow.snoozedAt ?? null,
     unread: sessionRow.unread ?? false,
@@ -153,8 +156,6 @@ export function buildGatewaySessionSnapshot(params: {
     sendPolicy: sessionRow.sendPolicy,
     systemSent: sessionRow.systemSent,
     abortedLastRun: sessionRow.abortedLastRun,
-    restartRecoveryStatus: sessionRow.restartRecoveryStatus ?? null,
-    restartRecoveryCycleId: sessionRow.restartRecoveryCycleId ?? null,
     inputTokens: sessionRow.inputTokens,
     outputTokens: sessionRow.outputTokens,
     usageReport: sessionRow.usageReport,
@@ -168,10 +169,12 @@ export function buildGatewaySessionSnapshot(params: {
     contextTokens: sessionRow.contextTokens,
     contextBudgetStatus: sessionRow.contextBudgetStatus ?? null,
     estimatedCostUsd: sessionRow.estimatedCostUsd,
+    promptCacheExpiresAt: sessionRow.promptCacheExpiresAt ?? null,
     responseUsage: sessionRow.responseUsage,
     effectiveResponseUsage: sessionRow.effectiveResponseUsage,
     modelProvider: sessionRow.modelProvider,
     model: sessionRow.model,
+    modelDisplayName: sessionRow.modelDisplayName ?? null,
     activeModelProvider: sessionRow.activeModelProvider ?? null,
     activeModel: sessionRow.activeModel ?? null,
     modelOverrideSource: sessionRow.modelOverrideSource,
@@ -183,11 +186,13 @@ export function buildGatewaySessionSnapshot(params: {
     providerReview: sessionRow.providerReview ?? null,
     lastRunId: sessionRow.lastRunId ?? null,
     hasAutomation: sessionRow.hasAutomation ?? false,
+    backgroundProcessCount: sessionRow.backgroundProcessCount ?? null,
+    waitingForBackgroundProcess: sessionRow.waitingForBackgroundProcess ?? null,
+    yieldWaitReasons: sessionRow.yieldWaitReasons ?? null,
     ...(params.activeRunState == null
       ? {}
       : {
           hasActiveRun: params.activeRunState.active,
-          // Presence means an exact set; null clears IDs when only liveness is known.
           activeRunIds: params.activeRunState.runIds ?? null,
         }),
     startedAt: sessionRow.startedAt,
@@ -196,10 +201,10 @@ export function buildGatewaySessionSnapshot(params: {
     pluginExtensions: sessionRow.pluginExtensions,
   };
   if (params.lifecycle) {
-    // Lifecycle snapshots cannot replace selection metadata or clear an active fallback.
     for (const field of [
       "modelProvider",
       "model",
+      "modelDisplayName",
       "activeModelProvider",
       "activeModel",
       "modelOverrideSource",
@@ -219,6 +224,7 @@ export function buildGatewaySessionSnapshot(params: {
   }
   if (sessionRow.key === "global" && !params.agentId) {
     delete session.goal;
+    delete session.goalRunState;
   }
   if ((sessionRow.key === "global" || sessionRow.key === "unknown") && !params.agentId) {
     delete session.swarm;

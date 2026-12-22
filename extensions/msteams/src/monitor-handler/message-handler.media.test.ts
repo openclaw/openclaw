@@ -4,7 +4,7 @@ import { resolveMSTeamsRequestTimeoutMs } from "../request-timeout.js";
 import { getMSTeamsRuntime } from "../runtime.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 type GetTeamDetails = NonNullable<MSTeamsTurnContext["getTeamDetails"]>;
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { getRuntimeApiMockState } from "./message-handler-mock-support.test-support.js";
 
@@ -115,7 +115,6 @@ describe("Teams inbound media recovery", () => {
       channelData: {},
       replyToId: "dm-parent",
       attachments: html('<div><attachment id="attachment-1"></attachment></div>'),
-      entities: [],
     });
     expect(botFrameworkMedia).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -171,7 +170,6 @@ describe("Teams inbound media recovery", () => {
           };
       const transferMs = 45_000;
       vi.useFakeTimers();
-      // Mirror a guarded fetch: the per-request timeout comes from the deadline it was handed.
       media.mockImplementation(async ({ deadline }) => {
         if (resolveMSTeamsRequestTimeoutMs(deadline) < transferMs) {
           throw new Error("request timed out");

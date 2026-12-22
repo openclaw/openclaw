@@ -1,5 +1,3 @@
-/** Owns approved, connection-bound Codex exec-server processes on paired nodes. */
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -7,7 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { stripVTControlCharacters } from "node:util";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawPluginNodeHostCommandIo } from "openclaw/plugin-sdk/node-host";
-import { killProcessTree } from "openclaw/plugin-sdk/process-runtime";
+import { createBoundedLineFramer, killProcessTree } from "openclaw/plugin-sdk/process-runtime";
 import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -20,13 +18,12 @@ import {
   resolveManagedCodexAppServerStartOptions,
   resolveManagedCodexNativeCommand,
 } from "./app-server/managed-binary.js";
+import type { CodexStdioChild } from "./app-server/stdio-worker.js";
 import { createStdioTransport } from "./app-server/transport-stdio.js";
 import { closeCodexAppServerTransportAndWait } from "./app-server/transport.js";
 
 const MAX_CODEX_EXEC_SERVER_MESSAGE_BYTES = 64 * 1024 * 1024;
 const MAX_CODEX_EXEC_SERVER_STDERR_BYTES = 4 * 1024;
-// Pinned Codex 0.154.0 transport.rs:149 emits this before reading the one-shot
-// initialize request. Its package integration test guards this internal contract.
 const CODEX_EXEC_SERVER_READY_LINE =
   "codex_exec_server::server::transport: codex-exec-server listening on stdio";
 const CODEX_EXEC_SERVER_TERMINATION_GRACE_MS = 1_000;
@@ -67,7 +64,7 @@ function nodeExecServerAbortError(signal: AbortSignal): Error {
 }
 
 function writeNodeExecServerMessage(
-  child: ChildProcessWithoutNullStreams,
+  child: CodexStdioChild,
   message: Buffer,
   signal: AbortSignal,
 ): Promise<void> | void {
@@ -81,59 +78,28 @@ function writeNodeExecServerMessage(
 }
 
 async function relayNodeExecServerOutput(
-  child: ChildProcessWithoutNullStreams,
+  child: CodexStdioChild,
   send: (message: Uint8Array) => Promise<void>,
 ): Promise<void> {
-  let fragments: Buffer[] = [];
-  let pendingBytes = 0;
+  const overflow = "Codex exec-server stdout message exceeds its 64 MiB limit.";
+  const framer = createBoundedLineFramer(MAX_CODEX_EXEC_SERVER_MESSAGE_BYTES + 1, overflow);
   for await (const rawChunk of child.stdout) {
     const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-    let offset = 0;
-    while (offset < chunk.byteLength) {
-      const newline = chunk.indexOf(0x0a, offset);
-      const fragment = chunk.subarray(offset, newline === -1 ? chunk.byteLength : newline);
-      const nextLength = pendingBytes + fragment.byteLength;
-      if (nextLength > MAX_CODEX_EXEC_SERVER_MESSAGE_BYTES + 1) {
-        throw new Error("Codex exec-server stdout message exceeds its 64 MiB limit.");
-      }
-      if (fragment.byteLength > 0) {
-        fragments.push(fragment);
-      }
-      pendingBytes = nextLength;
-      if (newline === -1) {
-        if (
-          pendingBytes > MAX_CODEX_EXEC_SERVER_MESSAGE_BYTES &&
-          fragment[fragment.byteLength - 1] !== 0x0d
-        ) {
-          throw new Error("Codex exec-server stdout message exceeds its 64 MiB limit.");
-        }
-        break;
-      }
-      const trailing = fragments.at(-1);
-      if (trailing?.[trailing.byteLength - 1] === 0x0d) {
-        pendingBytes -= 1;
-        if (trailing.byteLength === 1) {
-          fragments.pop();
-        } else {
-          fragments[fragments.length - 1] = trailing.subarray(0, trailing.byteLength - 1);
-        }
-      }
-      const pending =
-        fragments.length === 1 ? fragments[0]! : Buffer.concat(fragments, pendingBytes);
-      const message = validateNodeExecServerMessage(pending);
-      fragments = [];
-      pendingBytes = 0;
-      await send(message);
-      offset = newline + 1;
+    for (const line of framer.push(chunk)) {
+      const message = line.at(-1) === 0x0d ? line.subarray(0, -1) : line;
+      await send(validateNodeExecServerMessage(message));
+    }
+    if (framer.pendingByteLength > MAX_CODEX_EXEC_SERVER_MESSAGE_BYTES && chunk.at(-1) !== 0x0d) {
+      throw new Error(overflow);
     }
   }
-  if (pendingBytes > 0) {
+  if (framer.pendingByteLength > 0) {
     throw new Error("Codex exec-server stdout ended with an unterminated JSON-RPC message.");
   }
 }
 
 function createNodeExecServerProcessOwner(
-  child: ChildProcessWithoutNullStreams,
+  child: CodexStdioChild,
   closed: Promise<{ code: number | null; signal: NodeJS.Signals | null }>,
   releaseResources: () => Promise<void>,
   activeProcesses: Set<() => Promise<void>>,
@@ -142,7 +108,6 @@ function createNodeExecServerProcessOwner(
   let hasClosed = false;
   const settled = closed.then(async () => {
     hasClosed = true;
-    // Root closure can precede the transport's in-flight containment result.
     await termination?.catch(() => {});
     await releaseResources();
     activeProcesses.delete(terminate);
@@ -151,8 +116,6 @@ function createNodeExecServerProcessOwner(
   const terminate = async (): Promise<void> => {
     if (!hasClosed) {
       await (termination ??= (async () => {
-        // The shared transport closes only the root on Windows; taskkill /T
-        // owns its descendants before that root can disappear.
         if (process.platform === "win32" && child.pid) {
           killProcessTree(child.pid, { graceMs: CODEX_EXEC_SERVER_TERMINATION_GRACE_MS });
         }
@@ -171,10 +134,11 @@ function createNodeExecServerProcessOwner(
   return terminate;
 }
 
-/** Runs the one-connection paired-node exec-server after lightweight command admission. */
 export async function runCodexNodeExecServer(params: {
   assertExecAuthorized: () => void;
-  workspace: { workspaceDir: string; homeDir?: string; release: () => void };
+  workspace: import("openclaw/plugin-sdk/node-host").OpenClawPluginNodeWorkspaceLease & {
+    repositoryReadiness?: { wait(signal: AbortSignal): Promise<void>; assertCurrent(): void };
+  };
   io: OpenClawPluginNodeHostCommandIo;
   activeProcesses: Set<() => Promise<void>>;
 }): Promise<string> {
@@ -215,7 +179,6 @@ export async function runCodexNodeExecServer(params: {
     });
     const { dir } = temporaryHome;
     const codexHome = path.join(dir, ".codex");
-    // Codex canonicalizes CODEX_HOME during startup and rejects missing directories.
     await mkdir(codexHome, { recursive: true, mode: 0o700 });
     const resolved = await resolveManagedCodexAppServerStartOptions(
       {
@@ -232,8 +195,6 @@ export async function runCodexNodeExecServer(params: {
     if (!native || isManagedCodexDesktopCommand(resolved.command)) {
       throw new Error("Codex node exec-server requires the pinned managed package binary.");
     }
-    // The exec-server needs platform/locale basics, never provider, forge,
-    // cloud, SSH-agent, XDG, or runtime-injection state from its node host.
     const baseEnv = sanitizeEnvVars(process.env, {
       strictMode: true,
       customAllowedPatterns: [NODE_EXEC_SERVER_PLATFORM_ENVIRONMENT],
@@ -241,8 +202,9 @@ export async function runCodexNodeExecServer(params: {
     if (io.signal.aborted) {
       throw nodeExecServerAbortError(io.signal);
     }
-    // Awaited setup is complete; policy and invocation closure win at spawn.
+    const processEnv = workspace.processEnvironment?.prepare(baseEnv) ?? baseEnv;
     params.assertExecAuthorized();
+    workspace.processEnvironment?.assertCurrent();
     const nativeReady = createDeferred<void>();
     const exit = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
     let stderr = Buffer.alloc(0);
@@ -265,16 +227,15 @@ export async function runCodexNodeExecServer(params: {
         },
         clearEnv: ["NODE_OPTIONS"],
       },
-      baseEnv,
+      processEnv,
       () => {
         if (io.signal.aborted) {
           throw nodeExecServerAbortError(io.signal);
         }
         params.assertExecAuthorized();
+        workspace.processEnvironment?.assertCurrent();
       },
       (spawned) => {
-        // Observe before process registration yields: a fast child can emit
-        // readiness or exit before createStdioTransport returns.
         spawned.once("close", (code, signal) => exit.resolve({ code, signal }));
         close = createNodeExecServerProcessOwner(
           spawned,
@@ -282,7 +243,15 @@ export async function runCodexNodeExecServer(params: {
           releaseResources,
           params.activeProcesses,
         );
-        output = relayNodeExecServerOutput(spawned, frames.send.bind(frames));
+        output = relayNodeExecServerOutput(spawned, async (message) => {
+          await frames.send(
+            workspace.processEnvironment
+              ? Buffer.from(
+                  workspace.processEnvironment.redactOutput(Buffer.from(message).toString("utf8")),
+                )
+              : message,
+          );
+        });
         void output.catch((error: unknown) => {
           rejectDisconnected(error instanceof Error ? error : new Error(String(error)));
         });
@@ -294,8 +263,6 @@ export async function runCodexNodeExecServer(params: {
             stderr,
             next.subarray(-MAX_CODEX_EXEC_SERVER_STDERR_BYTES),
           ]).subarray(-MAX_CODEX_EXEC_SERVER_STDERR_BYTES);
-          // The byte tail may split a multi-byte UTF-8 sequence; walk past its
-          // continuation bytes so the diagnostic decodes without a leading U+FFFD.
           let start = 0;
           while (start < stderr.length && (stderr[start]! & 0xc0) === 0x80) {
             start++;
@@ -326,7 +293,10 @@ export async function runCodexNodeExecServer(params: {
     );
     const closed = exit.promise;
     const stopped = closed.then((outcome) => {
-      const diagnostic = stderr.toString("utf8").trim();
+      const diagnostic = (
+        workspace.processEnvironment?.redactOutput(stderr.toString("utf8")) ??
+        stderr.toString("utf8")
+      ).trim();
       throw new Error(
         `Codex node exec-server exited (code ${outcome.code ?? "none"}, signal ${outcome.signal ?? "none"})${diagnostic ? `: ${diagnostic}` : "."}`,
       );
@@ -339,13 +309,14 @@ export async function runCodexNodeExecServer(params: {
       await stopped;
     }
     params.assertExecAuthorized();
-    // Framed readiness starts Codex's initialize budget. Native startup
-    // belongs to this cancellable launch, before that handshake begins.
-    unsubscribe = frames.onMessage((message) => {
-      const encoded = validateNodeExecServerMessage(message);
-      const operation = writes
-        ? writes.then(() => writeNodeExecServerMessage(child, encoded, io.signal))
-        : writeNodeExecServerMessage(child, encoded, io.signal);
+    const writeInput = (encoded: Buffer) => {
+      const write = () => {
+        io.signal.throwIfAborted();
+        params.assertExecAuthorized();
+        workspace.processEnvironment?.assertCurrent();
+        return writeNodeExecServerMessage(child, encoded, io.signal);
+      };
+      const operation = writes ? writes.then(write) : write();
       if (!operation) {
         return undefined;
       }
@@ -357,6 +328,53 @@ export async function runCodexNodeExecServer(params: {
         }
       });
       return operation;
+    };
+    unsubscribe = frames.onMessage((message) => {
+      const encoded = validateNodeExecServerMessage(message);
+      if (!workspace.repositoryReadiness) {
+        return writeInput(encoded);
+      }
+      const readiness = workspace.repositoryReadiness;
+      const request: unknown = JSON.parse(encoded.toString("utf8"));
+      const needsResources =
+        isRecord(request) &&
+        typeof request.method === "string" &&
+        (request.method === "process/start" || request.method.startsWith("fs/"));
+      if (!needsResources) {
+        return writeInput(encoded);
+      }
+      return (async () => {
+        try {
+          if (
+            request.method === "fs/getMetadata" ||
+            request.method === "fs/getMetadataBatch" ||
+            request.method === "fs/canonicalize"
+          ) {
+            readiness.assertCurrent();
+          }
+          await readiness.wait(io.signal);
+          readiness.assertCurrent();
+        } catch {
+          io.signal.throwIfAborted();
+          params.assertExecAuthorized();
+          workspace.processEnvironment?.assertCurrent();
+          await frames.send(
+            Buffer.from(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: request.id,
+                error: {
+                  code: -32001,
+                  message:
+                    "Private resource preparation is unavailable; this operation did not run.",
+                },
+              }),
+            ),
+          );
+          return;
+        }
+        return writeInput(encoded);
+      })();
     });
     return await Promise.race([stopped, disconnected]);
   } finally {

@@ -1,19 +1,33 @@
 import { expect, it, vi } from "vitest";
+import { buildDashscopeVideoGenerationProvider } from "../plugin-sdk/video-generation.js";
 import {
   DASHSCOPE_WAN_VIDEO_CAPABILITIES,
   DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
 } from "./dashscope-compatible.js";
+import type { VideoGenerationProvider } from "./provider-types.js";
 import { generateVideo, type GenerateVideoParams } from "./runtime.js";
-import type {
-  VideoGenerationProvider,
-  VideoGenerationProviderCapabilities as Capabilities,
-} from "./types.js";
+import type { VideoGenerationProviderCapabilities as Capabilities } from "./types.js";
 
 const inputImages = [{ url: "https://example.com/reference.png" }];
 
+function dashscopeRuntime(model: string) {
+  const provider = buildDashscopeVideoGenerationProvider({
+    providerId: "video-plugin",
+    label: "Video plugin",
+    taskLabel: "Video generation",
+    defaultBaseUrl: "https://example.com",
+  });
+  return overlayRuntime(
+    DASHSCOPE_WAN_VIDEO_CAPABILITIES,
+    provider.resolveModelCapabilities ?? {},
+    model,
+    DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
+  );
+}
+
 function overlayRuntime(
   base: Capabilities,
-  overlay: Capabilities,
+  overlay: Capabilities | NonNullable<VideoGenerationProvider["resolveModelCapabilities"]>,
   model = "model",
   catalogByModel?: VideoGenerationProvider["catalogByModel"],
 ) {
@@ -24,7 +38,7 @@ function overlayRuntime(
     id: "video-plugin",
     capabilities: base,
     catalogByModel,
-    resolveModelCapabilities: async () => overlay,
+    resolveModelCapabilities: typeof overlay === "function" ? overlay : async () => overlay,
     generateVideo: dispatch,
   };
   return {
@@ -94,6 +108,43 @@ it.each(["provider", "generate", "imageToVideo"] as const)("clears %s options", 
       ...(scope === "imageToVideo" ? { inputImages } : {}),
     }),
   ).rejects.toThrow(/does not accept providerOptions/u);
+  expect(runtime.dispatch).not.toHaveBeenCalled();
+});
+
+it.each([
+  {
+    model: "wan2.7-r2v",
+    inputImages: [
+      { url: "https://example.com/first.png", role: "first_frame" },
+      { url: "https://example.com/reference.png", role: "reference_image" },
+    ],
+  },
+  ...["wan2.7-r2v", "wan2.7-r2v-2026-06-12"].map((model) => ({
+    model,
+    inputImages: [{ url: "https://example.com/first.png", role: "first_frame" }],
+    inputVideos: [{ url: "https://example.com/reference.mp4", role: "reference_video" }],
+  })),
+  {
+    model: "custom-r2v",
+    inputImages: [{ url: "https://example.com/reference.png", role: "reference_image" }],
+  },
+  {
+    model: "custom",
+    inputImages: [{ url: "https://example.com/first.png", role: "first_frame" }],
+  },
+])("preserves serializer-supported image roles for $model %#", async ({ model, ...request }) => {
+  const runtime = dashscopeRuntime(model);
+  await runtime.run(request);
+  expect(runtime.dispatch).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ model, ...request }),
+  );
+});
+
+it("refuses a first frame when an unlisted Wan route serializes only references", async () => {
+  const runtime = dashscopeRuntime("custom-r2v");
+  await expect(
+    runtime.run({ inputImages: [{ ...inputImages[0], role: "first_frame" }] }),
+  ).rejects.toThrow(/does not support image role first_frame/u);
   expect(runtime.dispatch).not.toHaveBeenCalled();
 });
 

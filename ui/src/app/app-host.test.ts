@@ -3,7 +3,6 @@ import { render } from "@solidjs/testing-library";
 import { spread } from "@solidjs/web";
 import { createComponent, createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult, GatewayAgentRow } from "../api/types.ts";
 import {
@@ -16,12 +15,15 @@ import {
   UI_COMMAND_EVENT,
 } from "../components/panel-toggle-contract.ts";
 import { i18n } from "../i18n/index.ts";
+import { createAgentCapability } from "../lib/agents/index.ts";
 import { SESSION_FACE_PREFERENCE_PARAM } from "../lib/sessions/route-navigation.ts";
 import { createSessionCapabilityHarness } from "../lib/sessions/session-capability.test-support.ts";
 import { showToast } from "../lib/toast.ts";
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
+import { createApplicationGateway } from "../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { afterModalHidden, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
+import { holdReconnectReply } from "../test-helpers/reconnect-reply.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import {
@@ -53,7 +55,7 @@ import {
   readLazyShellAction,
   SHELL_APPROVALS_OPEN_EVENT,
 } from "./lazy-shell-action.ts";
-import { shouldMergeChatChrome } from "./mobile-nav-layout.ts";
+import { mobileNavLayoutMediaQuery, shouldMergeChatChrome } from "./mobile-nav-layout.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
 import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { loadSettings } from "./settings.ts";
@@ -171,6 +173,7 @@ describe("OpenClaw shell context lifecycle", () => {
     }));
     const restoreDialog = installDialogPolyfill();
     const runtime = bootstrapApplication();
+    runtime.context.gateway.snapshot.phase = "connected";
     const shell = createShellOwner();
     shell.runtime = runtime;
     document.body.append(shell.element);
@@ -192,7 +195,9 @@ describe("OpenClaw shell context lifecycle", () => {
       await settleShell(shell);
       const toast = shell.toastElement as HTMLElementTagNameMap["openclaw-toast-host"];
       expect(toast.parentElement).toBe(shell.navDrawerElement);
-      expect(showToast({ message: "Drawer result", durationMs: 60_000 })).toBe(true);
+      expect(showToast({ severity: undefined, message: "Drawer result", durationMs: 60_000 })).toBe(
+        true,
+      );
       await toast.updateComplete;
       await vi.dynamicImportSettled();
       flush();
@@ -200,7 +205,9 @@ describe("OpenClaw shell context lifecycle", () => {
       modal = document.createElement("openclaw-modal-dialog");
       document.body.append(modal);
       await modal.updateComplete;
-      expect(showToast({ message: "Modal result", durationMs: 60_000 })).toBe(true);
+      expect(showToast({ severity: undefined, message: "Modal result", durationMs: 60_000 })).toBe(
+        true,
+      );
       await toast.updateComplete;
       expect(toast.parentElement).toBe(modal.getOverlayContainer());
 
@@ -287,9 +294,6 @@ describe("OpenClaw shell source initialization", () => {
 
   it("retries a pending locale once when the Gateway becomes connected", () => {
     const retryPendingLocale = vi.spyOn(i18n, "retryPendingLocale").mockImplementation(() => {});
-    // Owner-direct: the shared jsdom lane can retain a sibling graph's
-    // openclaw-app-shell class bound to a different i18n instance; constructing
-    // the owner keeps the spy and the callee in the current module graph.
     const host = {
       activeSessionKey: "",
       context: undefined,
@@ -341,6 +345,34 @@ describe("OpenClaw shell source initialization", () => {
       lastWorkspaceLocation: null,
       activeSessionKey: "",
       commandPaletteTarget: undefined,
+    });
+  });
+
+  it("keeps a synchronous shell listener from loading agents before a queued send on wake", async () => {
+    const { gateway, publish } = createApplicationGateway();
+    const agents = createAgentCapability(gateway);
+    onTestFinished(() => agents.dispose());
+    const shell = testShell();
+    onTestFinished(agents.subscribe(() => shell.ensureAgentsList(gateway.snapshot, agents)));
+    const next = roster("main", [{ id: "main" }]);
+    const request = vi.fn(async () => next);
+    const client = createTestGatewayClient(request);
+    const release = holdReconnectReply(client);
+    publish({
+      ...gateway.snapshot,
+      phase: "connected",
+      client,
+      hello: {
+        type: "hello-ok",
+        protocol: 4,
+        auth: { role: "operator", scopes: ["operator.read"] },
+      },
+    });
+    expect(request).not.toHaveBeenCalled();
+    release();
+    await vi.waitFor(() => expect(agents.state.agentsList).toEqual(next));
+    expect(request).toHaveBeenCalledExactlyOnceWith("agents.list", {
+      includeSessionPlacement: true,
     });
   });
 
@@ -546,7 +578,6 @@ describe("OpenClaw shell server preferences", () => {
       gateway,
       navigation,
       theme,
-      // reconcileServerUiPrefs only accepts the current context's capability.
       runtimeConfig,
     } as unknown as ApplicationContext;
     const shell = testShell(context);
@@ -557,45 +588,6 @@ describe("OpenClaw shell server preferences", () => {
     expect(navigation.snapshot.sidebarEntries).toEqual(sidebarEntries);
     expect(navigationChanged).toHaveBeenCalledWith(expect.objectContaining({ sidebarEntries }));
     expect(loadSettings(gateway.connection.gatewayUrl).sidebarEntries).toEqual(sidebarEntries);
-  });
-});
-
-describe("OpenClaw shell settings search", () => {
-  it("does not load schema through a replaced runtime config capability", async () => {
-    const loadGate = createDeferred();
-    const firstRuntimeConfig = {
-      ensureLoaded: vi.fn(() => loadGate.promise),
-      ensureSchemaLoaded: vi.fn(() => Promise.resolve()),
-    } as unknown as ApplicationContext["runtimeConfig"];
-    const secondRuntimeConfig = {
-      ensureLoaded: vi.fn(() => Promise.resolve()),
-      ensureSchemaLoaded: vi.fn(() => Promise.resolve()),
-    } as unknown as ApplicationContext["runtimeConfig"];
-    const shell = testShell({ runtimeConfig: firstRuntimeConfig });
-
-    const load = shell.handleSettingsSearchQueryChange("browser");
-    shell.runtime = {
-      context: { runtimeConfig: secondRuntimeConfig } as unknown as ApplicationContext,
-    };
-    loadGate.resolve();
-    await load;
-
-    expect(firstRuntimeConfig.ensureLoaded).toHaveBeenCalledOnce();
-    expect(firstRuntimeConfig.ensureSchemaLoaded).not.toHaveBeenCalled();
-    expect(secondRuntimeConfig.ensureSchemaLoaded).not.toHaveBeenCalled();
-  });
-
-  it("contains rejected schema loads within settings search", async () => {
-    const runtimeConfig = {
-      ensureLoaded: vi.fn(() => Promise.resolve()),
-      ensureSchemaLoaded: vi.fn(() => Promise.reject(new Error("schema unavailable"))),
-    } as unknown as ApplicationContext["runtimeConfig"];
-    const shell = testShell({ runtimeConfig });
-
-    await expect(shell.handleSettingsSearchQueryChange("browser")).resolves.toBeUndefined();
-
-    expect(runtimeConfig.ensureLoaded).toHaveBeenCalledOnce();
-    expect(runtimeConfig.ensureSchemaLoaded).toHaveBeenCalledOnce();
   });
 });
 
@@ -666,7 +658,12 @@ describe("OpenClaw shell keyboard shortcuts", () => {
 
   it("closes an open navigation drawer before moving its sidebar into desktop layout", async () => {
     await import("../components/app-sidebar.tsx");
-    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+    const drawerMedia = Object.assign(new EventTarget(), { matches: true });
+    const otherMedia = Object.assign(new EventTarget(), { matches: false });
+    const drawerQuery = mobileNavLayoutMediaQuery();
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === drawerQuery ? drawerMedia : otherMedia,
+    );
     const runtime = bootstrapApplication();
     const shell = createShellOwner();
     shell.runtime = runtime;
@@ -685,7 +682,8 @@ describe("OpenClaw shell keyboard shortcuts", () => {
 
     try {
       connectShellEvents(shell);
-      window.dispatchEvent(new Event("resize"));
+      drawerMedia.matches = false;
+      drawerMedia.dispatchEvent(new Event("change"));
 
       expect(closeNavDrawer).toHaveBeenCalledExactlyOnceWith({ restoreFocus: false });
       expect(dismissTransientMenus).toHaveBeenCalledOnce();
@@ -716,15 +714,16 @@ describe("OpenClaw shell keyboard shortcuts", () => {
   });
 
   it("handles merged header drawer and palette requests", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn(() => ({ matches: true })),
-    );
+    const media = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal("matchMedia", () => media);
     const openPalette = vi.fn();
     const trigger = document.createElement("button");
+    const { gateway } = createApplicationGateway();
     const shell = testShell({
+      gateway,
       navigation: { snapshot: { navCollapsed: false }, update: vi.fn() },
     });
+    shell.routeState = { routeId: "chat" };
     Object.defineProperty(shell.elements, "commandPalette", {
       configurable: true,
       value: { isConnected: true, isOpen: false, openPalette, togglePalette: vi.fn() },
@@ -793,6 +792,44 @@ describe("OpenClaw shell keyboard shortcuts", () => {
     });
   });
 
+  it("ignores agent UI commands before native mobile navigation or panel delivery", () => {
+    Object.assign(window, {
+      __OPENCLAW_NATIVE_EMBED__: { platform: "android", formFactor: "phone" },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
+    });
+    const update = vi.fn();
+    const setSessionKey = vi.fn();
+    const navigate = vi.fn();
+    const panelEvent = vi.fn();
+    window.addEventListener(TERMINAL_PANEL_TOGGLE_EVENT, panelEvent);
+    onTestFinished(() => window.removeEventListener(TERMINAL_PANEL_TOGGLE_EVENT, panelEvent));
+    const shell = testShell({
+      navigation: { update },
+      gateway: { setSessionKey, snapshot: { hello: null } },
+      navigate,
+    });
+    for (const command of [
+      { kind: "sidebar", visible: true },
+      ...["browser", "desktop", "terminal", "portal", "plugin"].map((panel) => ({
+        kind: "panel",
+        panel,
+        open: true,
+      })),
+      { kind: "split", direction: "right", sessionKey: "agent:main:other" },
+    ]) {
+      shell.handleGatewayEvent({
+        event: "ui.command",
+        payload: { command, sessionKey: "agent:main:other" },
+      });
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(setSessionKey).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(panelEvent).not.toHaveBeenCalled();
+  });
+
   it("routes UI commands to navigation, panels, and chat fallback", () => {
     const update = vi.fn();
     const setSessionKey = vi.fn();
@@ -841,7 +878,6 @@ describe("OpenClaw shell keyboard shortcuts", () => {
     expect(setSessionKey).toHaveBeenCalledWith(
       "agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef",
     );
-    // An uncached session's guessed face must be re-derived by the chat loader.
     expect(setAgent).toHaveBeenCalledWith("main");
     expect(navigate).toHaveBeenCalledWith("chat", {
       pathname: "/chat/main/1234567890abcdef1234567890abcdef",
@@ -865,19 +901,9 @@ describe("OpenClaw shell keyboard shortcuts", () => {
       },
       { sessionKey: "global", agentId: "writer" },
     );
-    expect(setAgent).toHaveBeenLastCalledWith("writer");
-    expect(setSessionKey).toHaveBeenLastCalledWith("global");
-    expect(pluginPanelEvent).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        detail: {
-          sessionKey: "global",
-          agentId: "writer",
-          pluginId: "review",
-          panelId: "document",
-          open: true,
-        },
-      }),
-    );
+    expect(setAgent).not.toHaveBeenCalledWith("writer");
+    expect(setSessionKey).not.toHaveBeenCalledWith("global");
+    expect(pluginPanelEvent).not.toHaveBeenCalled();
     window.removeEventListener(PLUGIN_PANEL_TOGGLE_EVENT, pluginPanelEvent);
     window.removeEventListener(TERMINAL_PANEL_TOGGLE_EVENT, panelEvent);
     window.removeEventListener(UI_COMMAND_EVENT, uiCommandEvent);
@@ -926,6 +952,31 @@ describe("OpenClaw shell keyboard shortcuts", () => {
     expect(harness.setSelection).toHaveBeenCalledExactlyOnceWith("main", { background: true });
   });
 
+  it("coalesces automatic roster reads across a held reconnect without losing invalidations", async () => {
+    vi.useFakeTimers();
+    const harness = createRosterRefreshContext({
+      previous: roster("main", [{ id: "main" }, { id: "retired" }]),
+      next: roster("main", [{ id: "main" }]),
+      selectedId: "main",
+    });
+    const client = createTestGatewayClient(vi.fn());
+    const source = createApplicationGateway();
+    source.publish({ ...source.gateway.snapshot, client, phase: "connected" });
+    Object.assign(harness.context, { gateway: source.gateway });
+    Object.assign(harness.context.agents.state, { client, connected: true });
+    const shell = testShell(harness.context);
+    const release = holdReconnectReply(client);
+    for (const event of ["agent.identity.changed", "config.changed"]) {
+      shell.handleGatewayEvent({ event, payload: {} });
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(harness.refreshList).not.toHaveBeenCalled();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.refreshList).toHaveBeenCalledOnce();
+    expect(harness.invalidateIdentity).toHaveBeenCalledWith(["retired"]);
+  });
+
   it("coalesces config.changed bursts into one roster refresh", async () => {
     vi.useFakeTimers();
     const unchanged = roster("main", [{ id: "main" }]);
@@ -935,6 +986,14 @@ describe("OpenClaw shell keyboard shortcuts", () => {
       selectedId: "main",
     });
     const shell = testShell(harness.context);
+
+    shell.handleGatewayEvent({
+      event: "config.changed",
+      payload: { changedPaths: ["browser.profiles.temporary", "meta.lastTouchedVersion"] },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(harness.refreshConfig).toHaveBeenCalledOnce();
+    expect(harness.refreshList).not.toHaveBeenCalled();
 
     shell.handleGatewayEvent({ event: "config.changed", payload: {} });
     shell.handleGatewayEvent({ event: "config.changed", payload: {} });

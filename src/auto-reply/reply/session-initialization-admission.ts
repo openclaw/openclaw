@@ -2,9 +2,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
+import { assertAgentInitializationComplete } from "../../config/sessions/agent-initialization.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadReplySessionInitializationSnapshot } from "../../config/sessions/session-accessor.reset.js";
+import type { SessionAdmissionTransition } from "../../config/sessions/session-admission-transition.types.js";
 import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
@@ -14,7 +16,10 @@ import { isPluginOwnedSessionBindingRecord } from "../../plugins/conversation-bi
 import { isAcpSessionKey, normalizeMainKey } from "../../routing/session-key.js";
 import { resolveAgentHarnessSessionContextError } from "../../sessions/agent-harness-session-key.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
+import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { shouldBypassAcpDispatchForCommand } from "./dispatch-acp-command-bypass.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -33,6 +38,8 @@ export type InitSessionStateParams = {
   ctx: FinalizedRuntimeMsgContext;
   expectedExistingSessionId?: string;
   recordedSessionActivity?: InternalGetReplyOptions["recordedSessionActivity"];
+  pinnedMainDmRouteSessionKey?: string;
+  inputOwnedByRecorder?: boolean;
   pinExpectedExistingSession?: boolean;
   newlyCreatedSessionId?: string;
   requestedSessionId?: string;
@@ -54,16 +61,46 @@ export type InitSessionStateAttemptContext = {
   storePath: string;
 };
 
+export async function loadReplySessionInitializationForAttempt(
+  target: Parameters<typeof loadReplySessionInitializationSnapshot>[0],
+  params: InitSessionStateParams,
+  attemptContext: InitSessionStateAttemptContext,
+  mainSessionKey: string,
+) {
+  const snapshot = await loadReplySessionInitializationSnapshot(target, {
+    reader: resolveInitializationSessionReader(params, attemptContext),
+    includeLifecycle: true,
+    assertCurrent: () => params.signal?.throwIfAborted(),
+  });
+  assertAgentInitializationComplete(snapshot.readEntry(mainSessionKey));
+  return snapshot;
+}
+
+export function acknowledgeCommittedReplyInitialization(
+  params: Pick<InitSessionStateParams, "replyOperation" | "inputOwnedByRecorder">,
+  target: Pick<InitSessionStateAttemptContext, "agentId" | "storePath" | "sessionKey">,
+  transition: SessionAdmissionTransition,
+  isUserInput: boolean,
+) {
+  if (isUserInput && !params.inputOwnedByRecorder) {
+    cancelSelfSnooze(target);
+  }
+  return acknowledgeReplySessionTransition(
+    params.replyOperation,
+    transition,
+    captureSessionTarget({ ...target, storeScope: target.storePath }),
+  );
+}
+
 export function assertReplySessionInitializationAllowed(
   sessionKey: string,
   entry: Parameters<typeof resolveSessionWorkStartBlock>[1],
-  options: {
-    allowRestartTombstoneReplacement: boolean;
-    providerReviewAcknowledgment: InitSessionStateParams["providerReviewAcknowledgment"];
-  },
+  params: Pick<InitSessionStateParams, "providerReviewAcknowledgment">,
+  resetTriggered: boolean,
 ) {
   const error = resolveSessionWorkStartBlock(sessionKey, entry, {
-    ...options,
+    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+    ...(resetTriggered ? { purpose: "lifecycle-reset" as const } : {}),
     allowPendingWorkspace: captureAgentWorkspaceReadiness(sessionKey) ? true : undefined,
   });
   if (error) {
@@ -82,8 +119,6 @@ export async function resolveInitSessionStateAttemptContext(
     commandTargetSessionKey,
     conversationBinding,
   } = await resolveSessionConversationBinding({ cfg, ctx, mode });
-  // Escaped ACP commands run under the source model owner. Their handlers resolve
-  // the bound target separately; initialization must not mix that key with the source owner.
   const boundSessionKey =
     conversationBinding &&
     !isPluginOwnedSessionBindingRecord(conversationBinding) &&
@@ -131,19 +166,17 @@ export async function resolveInitSessionStateAttemptContext(
   };
 }
 
-export function resolveInitializationSessionReader(
+function resolveInitializationSessionReader(
   params: InitSessionStateParams,
   attemptContext: InitSessionStateAttemptContext,
 ) {
   const reader = getReplyOperationSessionReader(params.replyOperation);
-  // A bound or command target has its own owner; never redirect the source borrow.
   if (attemptContext.retargetedSession && reader?.sessionKey !== attemptContext.sessionKey) {
     return undefined;
   }
   return reader;
 }
 
-/** Reset hooks and parent forks require hot transcripts before taking the writer lane. */
 export async function prepareReplySessionInitialization(
   params: InitSessionStateParams,
   attemptContext: InitSessionStateAttemptContext,
@@ -164,6 +197,7 @@ export async function prepareReplySessionInitialization(
     {
       reader,
       includeColdMetadata: true,
+      readerSnapshotFields: [],
       assertCurrent,
     },
   );
@@ -203,6 +237,8 @@ export function resolveReplySessionInitializationOptions(
     providerReviewAcknowledgment: opts?.providerReviewAcknowledgment,
     replyOperation: opts?.replyOperation,
     recordedSessionActivity: opts?.recordedSessionActivity,
+    pinnedMainDmRouteSessionKey: opts?.pinnedMainDmRouteSessionKey,
+    inputOwnedByRecorder: opts?.userTurnTranscriptRecorder !== undefined,
     ...(opts?.expectedExistingSessionId
       ? { expectedExistingSessionId: opts.expectedExistingSessionId }
       : {}),
@@ -217,7 +253,6 @@ export function resolveReplySessionInitializationOptions(
   };
 }
 
-/** Resolves durable ownership before utility preprocessing can invoke another model. */
 export async function resolveReplySessionPreprocessingState(
   params: Pick<InitSessionStateParams, "cfg" | "ctx">,
 ): Promise<ReplySessionPreprocessingState> {

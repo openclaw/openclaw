@@ -25,11 +25,9 @@ describe("modelSelectItems", () => {
     expect(items[4]?.label).toBe("All models (1)");
   });
 
-  it("drops a name that only restates the id", () => {
-    const items = modelSelectItems([
-      { provider: "go", id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
-      { provider: "go", id: "glm-5.3-air", name: "GLM 5.3" },
-    ]);
-    expect(items.map((item) => item.description)).toEqual(["", "GLM 5.3"]);
+  it("omits a spoken name that restates the model ID only in screen reader mode", () => {
+    const models = [{ provider: "go", id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" }];
+    expect(modelSelectItems(models)[0]?.description).toBe("DeepSeek V4.1 Flash");
+    expect(modelSelectItems(models, undefined, true)[0]?.description).toBe("");
   });
 });

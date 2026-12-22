@@ -2,9 +2,10 @@ import {
   buildManifestModelProviderConfig,
   readManifestProviderDefaultModelRef,
 } from "openclaw/plugin-sdk/provider-catalog-shared";
-import type {
-  ModelCompatConfig,
-  ModelDefinitionConfig,
+import {
+  resolveDefaultModelMaxTokens,
+  type ModelCompatConfig,
+  type ModelDefinitionConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   asNonArrayRecord,
@@ -13,7 +14,10 @@ import {
   filterStringEntries,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { BASETEN_BINARY_TEMPLATE_DEFAULT_THINKING_LEVEL } from "./model-profiles/binary-template.generated.js";
+import { BASETEN_GLM_52_DEFAULT_THINKING_LEVEL } from "./model-profiles/glm-5-2.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+import { BASETEN_GLM_52_MODEL_IDS, BASETEN_NEMOTRON_ID } from "./provider-policy-api.js";
 
 const declaredCatalog = manifest.modelCatalog.providers.baseten;
 export const BASETEN_DECISION_MODEL_IDS = new Set(
@@ -21,7 +25,6 @@ export const BASETEN_DECISION_MODEL_IDS = new Set(
     .filter((model) => model.inference?.chat === false)
     .map((model) => model.id),
 );
-// Decision-only rows have no conversational token budget or chat transport.
 const BASETEN_MANIFEST_CATALOG = {
   ...declaredCatalog,
   models: declaredCatalog.models.filter((model) => model.inference?.chat !== false),
@@ -33,16 +36,25 @@ const BASETEN_MODEL_COMPAT = new Map(
   }).models.map(({ id, compat }) => [id, compat]),
 );
 const DEFAULT_CONTEXT_WINDOW = 128_000;
-const DEFAULT_MAX_TOKENS = 8_192;
 
-const CHAT_TEMPLATE_THINKING_MODEL_IDS = new Set([
+// Account-only template IDs share the transport default. Only the exact
+// bundled Nemotron ID also has profile ownership during model selection.
+const BINARY_TEMPLATE_MODEL_IDS = new Set([
   "zai-org/glm-4.7",
-  "zai-org/glm-5.2",
-  "zai-org/glm-5.2-fast",
   "moonshotai/kimi-k2.6",
   "moonshotai/kimi-k2.7-code",
-  "nvidia/nvidia-nemotron-3-ultra-550b-a55b",
+  BASETEN_NEMOTRON_ID.toLowerCase(),
 ]);
+
+const GLM_52_IDS = new Set(BASETEN_GLM_52_MODEL_IDS.map((id) => id.toLowerCase()));
+const BINARY_PROFILE = {
+  levels: [{ id: "off" }, { id: "low", label: "on" }],
+  defaultLevel: BASETEN_BINARY_TEMPLATE_DEFAULT_THINKING_LEVEL,
+} as const;
+const GLM_52_PROFILE = {
+  levels: [{ id: "off" }, { id: "high" }, { id: "max" }],
+  defaultLevel: BASETEN_GLM_52_DEFAULT_THINKING_LEVEL,
+} as const;
 
 const BASE_COMPAT: ModelCompatConfig = {
   supportsStore: false,
@@ -59,8 +71,16 @@ export const BASETEN_DEFAULT_MODEL_ID = BASETEN_MANIFEST_CATALOG.defaultModel;
 export const BASETEN_DEFAULT_MODEL_REF = readManifestProviderDefaultModelRef(manifest, "baseten")!;
 export const BASETEN_MODEL_CATALOG = BASETEN_MANIFEST_CATALOG.models;
 
+export function basetenChatTemplateProfile(modelId: string) {
+  const id = modelId.trim().toLowerCase();
+  if (GLM_52_IDS.has(id)) {
+    return GLM_52_PROFILE;
+  }
+  return BINARY_TEMPLATE_MODEL_IDS.has(id) ? BINARY_PROFILE : undefined;
+}
+
 export function usesBasetenChatTemplateThinking(modelId: string): boolean {
-  return CHAT_TEMPLATE_THINKING_MODEL_IDS.has(modelId.trim().toLowerCase());
+  return basetenChatTemplateProfile(modelId) !== undefined;
 }
 
 export function buildBasetenModelCompat(modelId: string): ModelCompatConfig {
@@ -105,7 +125,10 @@ function projectLiveModel(
   const inputPrice = readPerTokenPrice(pricing.prompt);
   const outputPrice = readPerTokenPrice(pricing.completion);
   const cacheReadPrice = readPerTokenPrice(pricing.input_cache_read);
-  // These current DeepSeek rows omit feature flags documented by Baseten's serving API.
+  const contextWindow =
+    asPositiveSafeInteger(Number(row.context_length)) ??
+    fallback?.contextWindow ??
+    DEFAULT_CONTEXT_WINDOW;
   const hasDocumentedSparseFeatures =
     ["deepseek-ai/DeepSeek-V4.1-Flash", "deepseek-ai/DeepSeek-V4-Pro-0813"].includes(id) &&
     ["tools", "reasoning", "json_mode", "structured_outputs"].every((feature) =>
@@ -141,19 +164,15 @@ function projectLiveModel(
       cacheRead: cacheReadPrice ?? fallback?.cost.cacheRead ?? 0,
       cacheWrite: fallback?.cost.cacheWrite ?? 0,
     },
-    contextWindow:
-      asPositiveSafeInteger(Number(row.context_length)) ??
-      fallback?.contextWindow ??
-      DEFAULT_CONTEXT_WINDOW,
+    contextWindow,
     maxTokens:
       asPositiveSafeInteger(Number(row.max_completion_tokens)) ??
       fallback?.maxTokens ??
-      DEFAULT_MAX_TOKENS,
+      resolveDefaultModelMaxTokens(contextWindow),
     compat,
   };
 }
 
-/** Projects Baseten's authenticated `/models` response into OpenClaw model rows. */
 export function projectBasetenLiveModels(rows: readonly unknown[]): ModelDefinitionConfig[] {
   const fallbacks = new Map(buildStaticBasetenModels().map((model) => [model.id, model]));
   const seen = new Set<string>();
@@ -173,7 +192,6 @@ export function projectBasetenLiveModels(rows: readonly unknown[]): ModelDefinit
   return models;
 }
 
-/** Resolves a forward-compatible Baseten model id not yet in the bundled catalog. */
 export function resolveBasetenDynamicModel(modelId: string) {
   const id = modelId.trim();
   if (
@@ -193,7 +211,7 @@ export function resolveBasetenDynamicModel(modelId: string) {
     input: ["text"] as Array<"text" | "image">,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: DEFAULT_CONTEXT_WINDOW,
-    maxTokens: DEFAULT_MAX_TOKENS,
+    maxTokens: resolveDefaultModelMaxTokens(DEFAULT_CONTEXT_WINDOW),
     compat: buildBasetenModelCompat(id),
   };
 }

@@ -1,17 +1,11 @@
 import { CURSOR_MARKER, type Component, type Focusable } from "@earendil-works/pi-tui";
 
-// Pickers mark the selection with "→" in column 0; an arrow further in is label text.
 const SELECTED_ROW = /^→ /u;
-// Unselected option rows hold the two-column cue slot; prompt text and blank lines do not.
 const OPTION_ROW = /^ {2}\S/u;
-// A column gap is two or more spaces followed by text; trailing padding is not one.
 const COLUMN_GAP = / {2,}(?=\S)/gu;
 
 const gapEnds = (row: string) => [...row.matchAll(COLUMN_GAP)].map((m) => m.index + m[0].length);
 
-// Picker rows pad label and description into columns; a reader hears that padding as dead air.
-// Join the two columns with a comma instead. Aligned lists share one description column, so a
-// double space inside a label is left alone; unaligned lists split at their first gap.
 function tidyColumns(rows: string[]): string[] {
   const ends = rows.map((row) => gapEnds(row.slice(2)));
   const split = ends
@@ -27,7 +21,6 @@ function tidyColumns(rows: string[]): string[] {
   });
 }
 
-/** Screen reader mode: parks the real cursor on the selected row so readers follow selection. */
 export class SelectionCursor implements Component, Focusable {
   handleMouse: Component["handleMouse"];
 
@@ -35,7 +28,6 @@ export class SelectionCursor implements Component, Focusable {
     this.handleMouse = inner.handleMouse?.bind(inner);
   }
 
-  // Kept here: pi-tui lists such as SettingsList have no focused field of their own.
   private isFocused = false;
 
   get focused() {
@@ -55,16 +47,10 @@ export class SelectionCursor implements Component, Focusable {
 
   render(width: number): string[] {
     const lines = this.inner.render(width);
-    // Last match: text above the choices may itself start with an arrow.
     const selected = this.focused ? lines.findLastIndex((line) => SELECTED_ROW.test(line)) : -1;
     if (selected < 0) {
       return lines;
     }
-    // Rows stay byte-identical while you arrow: only the selected row's "→" cue is blanked and
-    // only the zero-width cursor marker moves, so a reader announces the selected row once
-    // instead of every repainted row. The inner component's own marker (search box) would
-    // compete for it. Only the option rows around the selection are tidied; titles, details and
-    // hints keep their text.
     const rows = lines.map((line) => line.split(CURSOR_MARKER).join(""));
     rows[selected] = `  ${rows[selected]?.slice(2)}`;
     let start = selected;

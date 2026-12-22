@@ -1,9 +1,10 @@
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { t } from "../../../i18n/index.ts";
 import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import {
   createSubscriptionHydrationHarness,
   sessionsResult,
@@ -78,10 +79,7 @@ async function ready(element: HTMLElementTagNameMap["openclaw-session-progress-w
   );
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("shows admitted loading, retries a failed read, and retains accepted progress on refresh failure", async () => {
   const requests = Array.from({ length: 3 }, () => createDeferred<{ card: typeof card }>());
@@ -227,7 +225,9 @@ it("uses the exact target's live status even when it is outside the roster", asy
   );
 
   owner.disconnect();
-  await vi.waitFor(() => expect(runtime()).toContain(t("sessionProgressCard.runtime.offline")));
+  await vi.waitFor(() =>
+    expect(runtime()).toContain("Not connected to the Gateway. Activity may be out of date."),
+  );
   expect(owner.subscriptions()[0]).toBe(0);
   unavailable = true;
   owner.connect();
@@ -311,7 +311,6 @@ it("follows a replacement session generation at the same dashboard target", asyn
     },
   });
   await vi.waitFor(() => expect(runtime()).toContain(t("sessionProgressCard.runtime.working")));
-  // The retained plan predates this run, so only the runtime line becomes active.
   expect(element.querySelector(".session-run-spinner")).toBeNull();
   expect(owner.subscriptions()).toEqual([1, 2]);
   element.remove();

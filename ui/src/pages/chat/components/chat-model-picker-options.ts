@@ -1,37 +1,49 @@
-import {
-  formatRawProviderLabel,
-  providerDisplayLabel,
-} from "../../../components/provider-icon-data.ts";
-import { t } from "../../../i18n/index.ts";
-import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
-import { formatContextTokenCapacity } from "../../../lib/format.ts";
-import type { ModelRuntimeEntry } from "../../../lib/model-runtime-choice.ts";
-
-registerModelControlsEnglish();
+import type { ModelCatalogEntry } from "../../../api/types.ts";
+import type { ProviderPresentation } from "../../../components/provider-icon-data.ts";
+import { compactModelName } from "../../../lib/model-compact-name.ts";
+import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
 
 export type ChatModelPickerOption = {
+  catalogBacked?: true;
+  catalogName?: string;
+  presentation?: ProviderPresentation;
+  /** The model's maker (modelMakerIconHint), for its icon when the provider has none. Presentation only. */
+  family?: string;
   agentRuntimeId?: string;
-  /** Null is an unknown configured base; undefined is an ordinary model-only row. Both clear a prior pin. */
   agentRuntime?: string | null;
-  /** Only explicit alternatives pin a runtime; configured base rows follow current routing. */
   runtimeOverride?: string;
   commitValue: string;
   contextTokens?: number;
   contextWindow?: number;
   disabled?: boolean;
-  unavailableReason?: ModelRuntimeEntry["unavailableReason"];
+  unavailableReason?: ModelCatalogEntry["unavailableReason"];
+  unavailableUntil?: number;
   isDefault: boolean;
+  resetsHiddenModel?: boolean;
   label: string;
   provider: string;
-  /** Hosted-catalog recommendation; the rest of its provider collapses under "All models". */
   recommended?: boolean;
+  supportsAudio?: boolean;
   supportsTools?: boolean;
   value: string;
 };
 
+export function modelCooldownDeadline(
+  options: readonly ChatModelPickerOption[],
+): number | undefined {
+  return options.reduce<number | undefined>((soonest, option) => {
+    const until = option.unavailableUntil;
+    return until === undefined ? soonest : Math.min(soonest ?? until, until);
+  }, undefined);
+}
+
 export function modelPickerOptionKey(option: ChatModelPickerOption): string {
   return JSON.stringify([option.value, option.agentRuntime ?? null]);
 }
+
+export const FAVORITES_GROUP = "$favorites";
+export const modelRowKey = (option: ChatModelPickerOption, provider: string) =>
+  `${provider === FAVORITES_GROUP ? "favorite:" : ""}${modelPickerOptionKey(option)}`;
 
 export function isModelPickerOptionSelected(
   option: ChatModelPickerOption,
@@ -44,55 +56,39 @@ export function isModelPickerOptionSelected(
   );
 }
 
-export function formatModelContextMeta(
-  option: ChatModelPickerOption,
-  translate: typeof t = t,
-): string {
-  const active = option.contextTokens;
-  const maximum = option.contextWindow;
-  if (active && maximum && active < maximum) {
-    return translate("chat.modelControls.contextActiveAndMax", {
-      active: formatContextTokenCapacity(active),
-      maximum: formatContextTokenCapacity(maximum),
-    });
-  }
-  const capacity = active || maximum;
-  return capacity ? formatContextTokenCapacity(capacity) : "";
-}
-
-/** Owners omit completed empty groups; a published group has rows or an active receipt. */
 export type ChatModelPickerTargetGroup = {
   errorLabel: string;
   id: string;
   label: string;
-  /** Accepted rows stay synchronous for search, shortcuts, and account offsets. */
   options: readonly { label: string; value: string }[];
-  /** The box keys the boundary without unwrapping its promise outside Loading. */
   completion: { promise: Promise<ChatModelPickerTargetGroup["options"]> };
 };
 
-export function formatModelLabel(
-  option: Pick<ChatModelPickerOption, "label" | "provider">,
-): string {
-  const prefixes = [
-    formatRawProviderLabel(option.provider),
-    providerDisplayLabel(option.provider),
-  ].toSorted((left, right) => right.length - left.length);
-  for (const prefix of prefixes) {
-    if (option.label.toLowerCase().startsWith(`${prefix.toLowerCase()} `)) {
-      return option.label.slice(prefix.length + 1);
-    }
-    // Grouped rows already carry the provider as the section heading, so a
-    // catalog name that repeats it as a trailing "(Provider)" reads twice.
-    const suffix = ` (${prefix.toLowerCase()})`;
-    if (option.label.toLowerCase().endsWith(suffix)) {
-      return option.label.slice(0, option.label.length - suffix.length);
-    }
-  }
-  return option.label;
+export function hasModelPickerOptions(params: {
+  modelOptions: readonly ChatModelPickerOption[];
+  targetGroups?: readonly ChatModelPickerTargetGroup[];
+}): boolean {
+  return params.modelOptions.length > 0 || Boolean(params.targetGroups?.length);
 }
 
 export type ChatModelPickerOptionProps = {
+  rowKey?: string;
+  groupLabel?: string;
+  favorite?: { selected: boolean; disabled: boolean; onToggle: (event: MouseEvent) => void };
+  reorder?: {
+    disabled: boolean;
+    dragging: boolean;
+    indicator?: "before" | "after";
+    onDragStart: (event: DragEvent) => void;
+    onDragEnd: () => void;
+    onDragOver: (event: DragEvent & { currentTarget: HTMLElement }) => void;
+    onDragLeave: (event: DragEvent) => void;
+    onDrop: (event: DragEvent & { currentTarget: HTMLElement }) => void;
+    onMove: (offset: number) => void;
+  };
+  contextWindow?: ChatContextWindowControlParams;
+  hideCooldown?: boolean;
+  sessionKey?: string;
   disabled: boolean;
   entry: ChatModelPickerOption;
   index: number;
@@ -100,7 +96,6 @@ export type ChatModelPickerOptionProps = {
   selectedAgentRuntime?: string;
   sessionModelPinned: boolean;
   onSelect: (entry: ChatModelPickerOption, event: MouseEvent) => void;
-  onModelSetup?: () => void;
 };
 
 export type ChatModelPickerTargetOptionProps = {
@@ -111,3 +106,13 @@ export type ChatModelPickerTargetOptionProps = {
   index: number;
   onSelect: (groupId: string, value: string, event: MouseEvent) => void;
 };
+
+export const modelProviderId = (option: ChatModelPickerOption) =>
+  option.provider === "claude-cli" ? "anthropic" : option.provider;
+
+const modelMaker = (option: ChatModelPickerOption) =>
+  option.presentation?.providerIcon ? undefined : modelProviderId(option);
+
+export function compactModelOptionName(option: ChatModelPickerOption, label: string) {
+  return compactModelName(label, option.value, modelMaker(option));
+}

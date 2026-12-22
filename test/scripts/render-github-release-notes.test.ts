@@ -118,6 +118,35 @@ describe("GitHub release-note rendering", () => {
     );
   });
 
+  it("renders the signed source even when the publisher has an exact audit for a new release", () => {
+    const candidate = releaseRepo();
+    const publisher = releaseRepo();
+    writeFileSync(join(candidate.rootDir, "CHANGELOG.md"), changelogFor("- Stale record."));
+    const target = candidate.commit();
+    const provenance = formatContributionRecordProvenance({
+      base: "v2026.6.11",
+      target,
+      inRangePullRequests: 1,
+      retainedSeedOnlyPullRequests: 0,
+      uniquePullRequests: 1,
+    });
+    writeFileSync(
+      join(publisher.rootDir, "CHANGELOG.md"),
+      changelogFor(
+        provenance + "\n\n#### Pull requests\n\n- **PR #123** " + "record ".repeat(20_000),
+      ),
+    );
+    splitChangelog({ rootDir: publisher.rootDir });
+    publisher.commit();
+    const args = ["--publication-tooling-root", publisher.rootDir];
+    const body = candidate.render(target, `v${version}`, args);
+    expect(body).toContain("Stale record.");
+    expect(body).not.toContain("record record record");
+    const bodyPath = join(candidate.rootDir, "release-body.md");
+    writeFileSync(bodyPath, body);
+    expect(candidate.render(target, `v${version}`, [...args, "--verify-body", bodyPath])).toBe("");
+  });
+
   it("renders and verifies a pinned beta delta instead of cumulative stable notes", () => {
     const { rootDir, commit, render } = releaseRepo();
     const delta = `## ${tag.slice(1)}\n\n### Fixes\n\n- New beta-only fix.`;
@@ -191,6 +220,17 @@ describe("GitHub release-note rendering", () => {
     expect(() => renderNotes(changelog, options)).toThrow(
       "regular stable version must be a string",
     );
+  });
+
+  it("identifies an explicitly approved retired line without claiming current maintenance", () => {
+    const rendered = renderNotes("## 2026.9.37\n\n- Fix.", {
+      version: "2026.9.37",
+      tag: "v2026.9.37",
+      regularStableVersion: "2026.11.2",
+      retiredLineReason: "Approved named release",
+    });
+    expect(rendered.body).toContain("retired maintenance line by explicit maintainer decision");
+    expect(rendered.body).not.toContain("long-term support");
   });
 
   it("uses the full form at exactly 125,000 bytes and compacts at 125,001", () => {

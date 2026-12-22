@@ -13,7 +13,6 @@ export type MermaidTheme = {
   darkMode: boolean;
 };
 
-// Native hosts must not retain engine failures in their permanent failure cache.
 export class MermaidTransientError extends Error {}
 
 const MAX_SOURCE_LENGTH = 20_000;
@@ -21,6 +20,7 @@ const MAX_EDGES = 200;
 const MAX_SVG_LENGTH = 1_000_000;
 const MAX_SVG_ELEMENTS = 5_000;
 const RENDER_TIMEOUT_MS = 15_000;
+const SANDBOX_SCRIPT_HASHES_META = "openclaw-sandbox-script-hashes";
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const LOCAL_REFERENCE = /^url\(["']?(#[^\s"'()]+)["']?\)$/u;
 const SVG_TAGS = [
@@ -132,7 +132,6 @@ function sanitizeMermaidSvg(source: string, backgroundColor: string): string {
   if (source.length > MAX_SVG_LENGTH) {
     throw new Error("Mermaid diagram output is too large.");
   }
-  // This instance must not inherit the generic Markdown sanitizer's link hooks.
   const purifier = createDOMPurify(window);
   const fragment = purifier.sanitize(source, {
     ALLOWED_TAGS: SVG_TAGS,
@@ -165,15 +164,12 @@ function sanitizeMermaidSvg(source: string, backgroundColor: string): string {
       if (!value || value === "none" || LOCAL_REFERENCE.test(value)) {
         continue;
       }
-      // Canvas accepts CSS colors, never paint URLs or unresolved CSS variables.
       colorParser.fillStyle = "#000000";
       colorParser.fillStyle = value;
       element.setAttribute(attribute, colorParser.fillStyle);
     }
   }
   svg.setAttribute("xmlns", SVG_NAMESPACE);
-  // The image also opens over the lightbox backdrop. Paint its own theme
-  // background so labels and edges stay readable outside the chat card.
   const background = document.createElementNS(SVG_NAMESPACE, "rect");
   const bounds = svg.viewBox.baseVal;
   background.setAttribute("x", String(bounds.x));
@@ -210,6 +206,7 @@ function createMermaidFrame(): MermaidFrame {
   let loaded = false;
   let disposed = false;
   let timeout: number;
+  const scriptRequests = new AbortController();
   const instance: MermaidFrame = {
     frame,
     ready,
@@ -219,6 +216,7 @@ function createMermaidFrame(): MermaidFrame {
       }
       disposed = true;
       window.clearTimeout(timeout);
+      scriptRequests.abort();
       channel.port1.close();
       channel.port2.close();
       frame.remove();
@@ -284,8 +282,6 @@ function createMermaidFrame(): MermaidFrame {
       return;
     }
     loaded = true;
-    // The frame has an opaque origin. Only this exact window receives the port;
-    // all subsequent diagram data travels on that private channel.
     frame.contentWindow?.postMessage(
       { type: "openclaw:mermaid-init", presentationAttributes: SVG_PRESENTATION_ATTRIBUTES },
       "*",
@@ -300,23 +296,54 @@ function createMermaidFrame(): MermaidFrame {
   frame.style.cssText =
     "position:fixed;left:-10000px;top:0;width:1024px;height:768px;border:0;visibility:hidden;pointer-events:none";
   const scripts = [peleScriptUrl, frameScriptUrl].map((url) => new URL(url, location.href).href);
-  const policy = `default-src 'none'; script-src ${scripts.join(" ")}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`;
-  const page = document.implementation.createHTMLDocument("");
-  const meta = page.createElement("meta");
-  meta.httpEquiv = "Content-Security-Policy";
-  meta.content = policy;
-  page.head.append(meta);
-  for (const url of scripts) {
-    const script = page.createElement("script");
-    script.src = url;
-    page.head.append(script);
-  }
-  frame.srcdoc = `<!doctype html>${page.documentElement.outerHTML}`;
+  const hashes =
+    document
+      .querySelector<HTMLMetaElement>(`meta[name="${SANDBOX_SCRIPT_HASHES_META}"]`)
+      ?.content.split(" ") ?? [];
+  const attach = (sources?: string[]) => {
+    const policy = `default-src 'none'; script-src ${sources ? hashes.map((hash) => `'${hash}'`).join(" ") : scripts.join(" ")}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`;
+    const page = document.implementation.createHTMLDocument("");
+    const meta = page.createElement("meta");
+    meta.httpEquiv = "Content-Security-Policy";
+    meta.content = policy;
+    page.head.append(meta);
+    for (const [index, url] of scripts.entries()) {
+      const script = page.createElement("script");
+      const source = sources?.[index];
+      if (source === undefined) {
+        script.src = url;
+      } else {
+        script.textContent = source;
+      }
+      page.head.append(script);
+    }
+    frame.srcdoc = `<!doctype html>${page.documentElement.outerHTML}`;
+    document.body.append(frame);
+  };
   timeout = window.setTimeout(
     () => instance.dispose(new MermaidTransientError("Mermaid renderer could not be loaded.")),
     RENDER_TIMEOUT_MS,
   );
-  document.body.append(frame);
+  if (hashes.length === 0) {
+    attach();
+    return instance;
+  }
+  void Promise.all(
+    scripts.map(async (url) => {
+      const response = await fetch(url, { signal: scriptRequests.signal });
+      if (!response.ok) {
+        throw new Error(`Mermaid renderer script ${url} returned ${response.status}.`);
+      }
+      return response.text();
+    }),
+  ).then(
+    (sources) => {
+      if (!disposed) {
+        attach(sources);
+      }
+    },
+    () => instance.dispose(new MermaidTransientError("Mermaid renderer could not be loaded.")),
+  );
   return instance;
 }
 
@@ -326,8 +353,6 @@ export function renderMermaidSvg(source: string, theme: MermaidTheme): Promise<s
       new Error(`Mermaid diagrams must contain 1–${MAX_SOURCE_LENGTH} characters.`),
     );
   }
-  // Web and native hosts share one serialized sandbox, including after a failed
-  // render or theme change. The native adapter also serializes image decoding.
   const result = renderQueue.then(async () => {
     if (renderer && !renderer.frame.isConnected) {
       renderer.dispose(new MermaidTransientError("Mermaid renderer was removed."));

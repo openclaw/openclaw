@@ -1,170 +1,128 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SessionsCreateParams } from "../../../packages/gateway-protocol/src/schema/sessions-create.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
+import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
+import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
+import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
-  assertAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
-} from "../admitted-run-context.js";
-import { gateAgentToolExecution } from "../agent-tool-availability.js";
-import {
-  jsonResult,
-  readToolStringParam,
-  ToolAuthorizationError,
-  ToolInputError,
-  type AnyAgentTool,
-} from "./common.js";
-import {
-  captureGatewayToolCallerAssertion,
-  getGatewayToolCallerIdentity,
-  resolveGatewayToolOperatorSelection,
-  withGatewayPersonalToolUser,
-} from "./gateway-caller-context.js";
-import {
-  bindAgentToolGatewayRequest,
+  callInProcessGatewayToolWithCreation,
   getInProcessGatewayToolContext,
 } from "./in-process-gateway.js";
-import { SessionsCreateToolSchema } from "./sessions-create-tool-schema.js";
-import { hasSessionWriteAuthority } from "./sessions-operator-authority.js";
+import { asUserRefusal, captureOrchestratorGrant } from "./session-orchestrator-grant.js";
+import { SessionsCreateToolSchema, WorkerCreateSchema } from "./sessions-create-tool-schema.js";
+import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
+import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
+import { summarizeVisibleSessionSpawnError } from "./sessions-spawn-visible-cleanup.js";
 
-/** The existing creation owner grants access; model input only selects destination settings. */
-async function createSessionFromTool(
-  params: Record<string, unknown>,
-  toolCallId: string,
-  signal?: AbortSignal,
-) {
-  const caller = getGatewayToolCallerIdentity();
-  const assertCallerCurrent = captureGatewayToolCallerAssertion("sessions.create");
-  const selection = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
-  const authority = selection.operatorAuthority;
-  if (
-    !caller?.operationalRunInstance ||
-    !assertCallerCurrent ||
-    !authority ||
-    !getInProcessGatewayToolContext()
-  ) {
-    throw new ToolAuthorizationError(
-      "Session creation requires its live admitted operator and in-process Gateway",
-    );
-  }
-  signal?.throwIfAborted();
-  assertAdmittedRunOperatorAuthority(authority);
-  selection.assertCurrent();
-  assertCallerCurrent("sessions.create");
-  if (!operatorScopeSatisfied("operator.sessions.write", authority.scopes)) {
-    throw new ToolAuthorizationError("Session creation requires current session write authority");
-  }
-  const unknown = Object.keys(params).filter(
-    (key) => !Object.hasOwn(SessionsCreateToolSchema.properties, key),
-  );
-  if (unknown.length) {
-    throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
-  }
-  const readOption = (key: string) =>
-    params[key] === undefined ? undefined : readToolStringParam(params, key, { required: true });
-  const message =
-    params.message === undefined
-      ? undefined
-      : readToolStringParam(params, "message", { required: true, trim: false });
-  if (message !== undefined && !message.trim()) {
-    throw new ToolInputError("message must not be blank");
-  }
-  const permissionMode = readOption("permissionMode");
-  if (
-    permissionMode !== undefined &&
-    permissionMode !== "read-only" &&
-    permissionMode !== "guarded" &&
-    permissionMode !== "workspace" &&
-    permissionMode !== "full"
-  ) {
-    throw new ToolInputError("Invalid permissionMode");
-  }
-  const request: SessionsCreateParams = {
-    agentId: readOption("agentId") ?? caller.agentId,
-    ...(message !== undefined ? { message } : {}),
-    label: readOption("label"),
-    cwd: readOption("cwd"),
-    category: readOption("group"),
-    model: readOption("model"),
-    permissionMode,
-    // Same admitted run/tool call reconciles against the backend's bounded retry cache.
-    idempotencyKey:
-      "sessions-create:" +
-      createHash("sha256")
-        .update(JSON.stringify([caller.operationalRunInstance.instanceId, toolCallId]))
-        .digest("hex"),
-  };
-  const gatewayRequest = bindAgentToolGatewayRequest({ revalidateOnCompletion: false });
-  const result = await gatewayRequest<{
-    key: string;
-    sessionId: string;
-    runStarted: boolean;
-    runId?: string;
-    runError?: { code: string; message: string };
-  }>({
-    method: "sessions.create",
-    // Creation can commit before kickoff settles; keep waiting for its receipt.
-    timeoutMs: null,
-    params: request,
-    sessionCreation: {
-      via: "operator",
-      actor: { type: "human", source: "profile", id: authority.profileId },
-      requesterSessionKey: caller.sessionKey,
-    },
-    agentToolCaller: {
-      agentId: caller.agentId,
-      sessionKey: caller.sessionKey,
-      executionIdentityToken: caller.executionIdentityToken,
-      requesterOrigin: selection.requesterOrigin,
-      assertCurrent: composeSessionSourceAssertion(
-        [selection.assertCurrent, assertCallerCurrent],
-        (assertSource) => {
-          signal?.throwIfAborted();
-          assertSource();
-        },
-      ),
-    },
-  });
+function sessionCreated(sessionKey: unknown, created: Record<string, unknown>) {
   return jsonResult({
-    sessionKey: result.key,
-    sessionId: result.sessionId,
-    runStarted: result.runStarted,
-    ...(result.runId ? { runId: result.runId } : {}),
-    ...(result.runError
-      ? { runError: { code: result.runError.code, message: result.runError.message } }
-      : {}),
+    sessionKey,
+    sessionId: created.sessionId,
+    runStarted: created.runStarted,
+    ...(created.runId ? { runId: created.runId } : {}),
+    ...(created.runError ? { runError: summarizeVisibleSessionSpawnError(created.runError) } : {}),
   });
 }
 
-export function createSessionsCreateTool(
-  opts: {
-    sessionControlAuthority?: AdmittedRunOperatorAuthority;
-  } = {},
-): AnyAgentTool {
-  const tool: AnyAgentTool = {
+export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAgentTool {
+  const spawn = createSessionsSpawnTool({ ...opts, independent: true });
+  const agentId = opts?.requesterAgentIdOverride;
+  const gateway = agentId ? getInProcessGatewayToolContext() : undefined;
+  const orchestrator = agentId && gateway?.startupRequiredAgentId === agentId;
+  const grant =
+    orchestrator && gateway?.isSessionOrchestrator?.(agentId) && opts
+      ? captureOrchestratorGrant(opts, gateway)
+      : undefined;
+  return {
     label: "New session",
     name: "sessions_create",
-    description:
-      "Use only when the user explicitly requests a new independent session or task. Ordinary helper delegation and unrequested follow-ups do not authorize independent creation. Create a normal independent persistent visible session, optionally starting work with message. Omit message for an idle session. Uses destination defaults, not a supervised child or transcript fork. Returns sessionKey, sessionId, and runStarted, plus runId or runError when available. Creation and initial-run acceptance are separate; a startup failure leaves the session available. No child completion event or yield expectation.",
-    parameters: SessionsCreateToolSchema,
+    description: orchestrator
+      ? "Start a top-level worker session as the owner with the worker's own permissions. Omit user. If owner authorization is unavailable, creation is refused."
+      : spawn.description,
+    parameters: orchestrator ? WorkerCreateSchema : SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {
       const params = asOptionalRecord(rawArgs);
       if (!params) {
         throw new ToolInputError("sessions_create requires an object");
       }
-      // The creation owner fences selection through COMMIT/input acceptance. Its
-      // receipt remains valid if that turn ends or gains a participant afterward.
-      return await withGatewayPersonalToolUser(readToolStringParam(params, "user"), () =>
-        createSessionFromTool(params, toolCallId, signal),
+      const unknown = Object.keys(params).filter(
+        (key) => !Object.hasOwn(SessionsCreateToolSchema.properties, key),
       );
+      if (unknown.length) {
+        throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
+      }
+      for (const key of ["label", "agentId", "cwd", "group", "model"]) {
+        if (params[key] !== undefined) {
+          readToolStringParam(params, key, { required: true });
+        }
+      }
+      const message =
+        params.message === undefined
+          ? undefined
+          : readToolStringParam(params, "message", { required: true, trim: false });
+      if (message !== undefined && !message.trim()) {
+        throw new ToolInputError("message must not be blank");
+      }
+      const caller = getGatewayToolCallerIdentity();
+      if (orchestrator) {
+        const run = caller?.operationalRunInstance;
+        if (
+          !grant ||
+          !opts ||
+          !run ||
+          !grant.matchesCaller(caller) ||
+          !grant.isEligibleInput() ||
+          params.user !== undefined
+        ) {
+          return jsonResult({ status: "forbidden", error: asUserRefusal });
+        }
+        const assertActive = grant.commitGuard(run.runId, signal);
+        const created = await runWithAgentToolSourceExecutionScope(assertActive, () =>
+          callInProcessGatewayToolWithCreation(
+            "sessions.create",
+            {
+              idempotencyKey: sha256Hex(JSON.stringify([run.instanceId, toolCallId])),
+              agentId: params.agentId ?? grant.agentId,
+              ...(params.label ? { label: params.label } : {}),
+              ...(params.group ? { category: params.group } : {}),
+              ...(params.model ? { model: params.model } : {}),
+              ...(params.cwd ? { cwd: params.cwd } : {}),
+              ...(message ? { message } : {}),
+            },
+            {
+              via: "operator",
+              actor: { type: "human", source: "profile", id: grant.profileId },
+              requesterSessionKey: opts.agentSessionKey,
+              ...(message && { workerSource: grant.workerSource }),
+              applyAgentPermissionDefault: true,
+            },
+            { requesterCommitGuard: assertActive },
+          ),
+        );
+        return sessionCreated(created.key, created);
+      }
+      const { message: _message, ...destination } = params;
+      const unlinkedRequester = readAdmittedUnlinkedChannelRequester(
+        caller?.operationalRunInstance,
+      );
+      if (
+        readToolStringParam(params, "user") !== undefined &&
+        !caller?.operatorAuthority &&
+        unlinkedRequester
+      ) {
+        unlinkedRequester();
+        delete destination.user;
+      }
+      const result = await spawn.execute(
+        toolCallId,
+        { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },
+        signal,
+      );
+      const created = asOptionalRecord(result.details);
+      if (created?.status !== "created") {
+        return result;
+      }
+      return sessionCreated(created.childSessionKey, created);
     },
   };
-  // Turn authority gates execution, never the session's catalog definition.
-  return hasSessionWriteAuthority(opts.sessionControlAuthority)
-    ? tool
-    : gateAgentToolExecution(
-        tool,
-        "sessions_create requires current session write authority. Ask the user to request the new session from an authorized client.",
-      );
 }

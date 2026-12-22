@@ -16,12 +16,17 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
+import { generateVideo as generateVideoRuntime } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { testVideoGenerationDeadlines } from "../test-support/video-generation-deadline.test-support.js";
 import plugin from "./index.js";
 
-const { postJsonRequestMock, fetchWithTimeoutMock, resolveProviderHttpRequestConfigMock } =
-  getProviderHttpMocks();
+const {
+  postJsonRequestMock,
+  fetchWithTimeoutMock,
+  pollProviderOperationJsonMock,
+  resolveProviderHttpRequestConfigMock,
+} = getProviderHttpMocks();
 const prompt = "a tiny lobster DJ under neon lights";
 const defaults = { provider: "runway", model: "gen4.5", prompt };
 const outputUrl = "https://example.com/out.mp4";
@@ -42,8 +47,13 @@ function mockSubmission(reply = Response.json({ id: "task-1" })) {
   return release;
 }
 
-function mockTaskResponse(payload: unknown) {
-  const release = mockSubmission();
+function mockTaskResponse(payload: unknown, pendingStatuses: string[] = []) {
+  const release = mockSubmission(
+    Response.json({ id: "task-1", status: "FAILED", failure: "ignored submit status" }),
+  );
+  for (const status of pendingStatuses) {
+    fetchWithTimeoutMock.mockResolvedValueOnce(Response.json({ status }));
+  }
   fetchWithTimeoutMock.mockResolvedValueOnce(Response.json(payload));
   return release;
 }
@@ -51,8 +61,14 @@ function mockTaskResponse(payload: unknown) {
 const response = (body: string, mimeType = "video/mp4") =>
   new Response(body, { headers: { "content-type": mimeType } });
 
-function mockSuccessfulTask(video = response("mp4-bytes", "video/webm")) {
-  const release = mockTaskResponse({ status: "SUCCEEDED", output: [outputUrl] });
+function mockSuccessfulTask(
+  pendingStatuses: string[] = [],
+  video = response("mp4-bytes", "video/webm"),
+) {
+  const release = mockTaskResponse(
+    { status: " SUCCEEDED ", output: [outputUrl], failure: "ignored success failure" },
+    pendingStatuses,
+  );
   fetchWithTimeoutMock.mockResolvedValueOnce(video);
   return release;
 }
@@ -61,6 +77,141 @@ type ApiKey = string | { source: "file"; provider: string; id: string };
 function providerConfig(apiKey: ApiKey): OpenClawConfig {
   return { models: { providers: { runway: { baseUrl: "", models: [], apiKey } } } };
 }
+
+it("lists text and image for Gen-4.5, image only for Turbo, and video only for Aleph", () => {
+  const catalog = provider.catalogByModel;
+  expect(catalog?.["gen4.5"]?.modes).toEqual(["generate", "imageToVideo"]);
+  expect(catalog?.["gen4.5"]?.capabilities).not.toHaveProperty("videoToVideo");
+  expect(catalog?.gen4_turbo).toEqual({
+    modes: ["imageToVideo"],
+    capabilities: { imageToVideo: expect.objectContaining({ enabled: true, maxInputImages: 1 }) },
+  });
+  expect(catalog?.aleph2).toEqual({
+    modes: ["videoToVideo"],
+    capabilities: { videoToVideo: expect.objectContaining({ enabled: true, maxInputVideos: 1 }) },
+  });
+});
+
+it.each([
+  ["gen4.5", "generate", 10],
+  ["gen4.5", "imageToVideo", 10],
+  ["gen4_turbo", "imageToVideo", 10],
+  ["veo3.1", "generate", 8],
+  ["veo3.1", "imageToVideo", 8],
+  ["veo3.1_fast", "generate", 8],
+  ["veo3.1_fast", "imageToVideo", 8],
+  ["veo3", "generate", 8],
+  ["veo3", "imageToVideo", 8],
+] as const)("submits %s %s at its advertised maximum", async (model, mode, expectedDuration) => {
+  const durationSeconds =
+    provider.catalogByModel?.[model]?.capabilities?.[mode]?.maxDurationSeconds;
+  assert(durationSeconds);
+  mockSuccessfulTask();
+  await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: `runway/${model}`,
+      durationSeconds,
+      ...(mode === "imageToVideo"
+        ? { inputImages: [{ url: "https://example.com/frame.png" }] }
+        : {}),
+    },
+    { getProvider: () => provider, listProviders: () => [provider], getProviderEnvVars: () => [] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+    model,
+    duration: expectedDuration,
+  });
+});
+
+it.each([
+  ["veo3.1", "imageToVideo", false, false],
+  ["veo3.1_fast", "imageToVideo", false, false],
+  ["veo3.1", "generate", false, false],
+  ["veo3.1_fast", "generate", false, false],
+  ["veo3.1", "generate", true, true],
+  ["veo3.1_fast", "imageToVideo", undefined, undefined],
+  ["veo3", "imageToVideo", false, undefined],
+  ["gen4.5", "imageToVideo", false, undefined],
+] as const)("submits %s %s with audio %s", async (model, mode, audio, expectedAudio) => {
+  mockSuccessfulTask();
+  const result = await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: `runway/${model}`,
+      durationSeconds: model === "veo3" ? 8 : 4,
+      audio,
+      ...(mode === "imageToVideo"
+        ? { inputImages: [{ url: "https://example.com/frame.png" }] }
+        : {}),
+    },
+    { getProvider: () => provider, listProviders: () => [provider], getProviderEnvVars: () => [] },
+  );
+  const { body } = requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway");
+  if (expectedAudio === undefined) {
+    expect(body).not.toHaveProperty("audio");
+  } else {
+    expect(body).toMatchObject({ audio: expectedAudio });
+  }
+  expect(result.ignoredOverrides).toEqual(
+    audio !== undefined && expectedAudio === undefined ? [{ key: "audio", value: audio }] : [],
+  );
+});
+
+it.each([
+  ["gen4.5", true, 1],
+  ["gen4_turbo", true, 1],
+  ["gen4.5", false, 1],
+  ["gen4.5", true, 1.2],
+  ["gen4.5", true, 2],
+] as const)(
+  "reports the submitted duration for %s (image: %s, requested: %ss)",
+  async (model, image, durationSeconds) => {
+    mockSuccessfulTask();
+    const result = await generateVideoRuntime(
+      {
+        cfg: {},
+        prompt,
+        modelOverride: `runway/${model}`,
+        durationSeconds,
+        ...(image ? { inputImages: [{ url: "https://example.com/frame.png" }] } : {}),
+      },
+      { getProvider: () => provider, listProviders: () => [provider] },
+    );
+    expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+      duration: 2,
+    });
+    expect(result.normalization?.durationSeconds).toEqual(
+      durationSeconds === 2 ? undefined : { requested: durationSeconds, applied: 2 },
+    );
+    if (durationSeconds !== 2) {
+      expect(result.metadata).toMatchObject({
+        requestedDurationSeconds: durationSeconds,
+        normalizedDurationSeconds: 2,
+      });
+    }
+  },
+);
+
+it("reports the requested duration as ignored for Aleph 2 edits", async () => {
+  mockSuccessfulTask();
+  const result = await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: "runway/aleph2",
+      inputVideos: [{ url: "https://example.com/input.mp4" }],
+      durationSeconds: 3,
+    },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).not.toHaveProperty(
+    "duration",
+  );
+  expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 3 }]);
+});
 
 it("registers media-only API-key onboarding alongside video generation", async () => {
   expect(captured.modelCatalogProviders).toEqual([]);
@@ -117,25 +268,104 @@ it.each<[string, Request, Record<string, unknown>]>([
   [
     "video_to_video",
     {
-      model: "gen4_aleph",
+      model: "aleph2",
       inputVideos: [{ url: "https://example.com/input.mp4" }],
       aspectRatio: "1:1",
     },
-    { model: "gen4_aleph", videoUri: "https://example.com/input.mp4", ratio: "960:960" },
+    { model: "aleph2", videoUri: "https://example.com/input.mp4", targetAspectRatio: "1:1" },
   ],
 ])("submits %s, polls, and downloads the output", async (endpoint, request, body) => {
+  vi.useFakeTimers();
+  try {
+    mockSuccessfulTask([" PENDING ", " RUNNING ", " THROTTLED "]);
+    const pending = generateVideo(request);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchWithTimeoutMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(fetchWithTimeoutMock).toHaveBeenCalledTimes(5);
+    const result = await pending;
+    expect(postJsonRequestMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        url: `https://api.dev.runwayml.com/v1/${endpoint}`,
+        body: endpoint === "text_to_video" ? body : expect.objectContaining(body),
+      }),
+    );
+    expect(result).toMatchObject({
+      videos: [{ fileName: "video-1.webm", buffer: Buffer.from("mp4-bytes") }],
+      metadata: { taskId: "task-1", status: "SUCCEEDED", endpoint: `/v1/${endpoint}` },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["veo3.1", 4],
+  ["veo3.1_fast", 4],
+  ["veo3", 8],
+  ["gen4.5", 5],
+  ["gen4_turbo", 5],
+] as const)("defaults %s image requests to %i seconds", async (model, duration) => {
   mockSuccessfulTask();
-  const result = await generateVideo(request);
-  expect(postJsonRequestMock).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      url: `https://api.dev.runwayml.com/v1/${endpoint}`,
-      body: endpoint === "text_to_video" ? body : expect.objectContaining(body),
-    }),
-  );
-  expect(result).toMatchObject({
-    videos: [{ fileName: "video-1.webm", buffer: Buffer.from("mp4-bytes") }],
-    metadata: { taskId: "task-1", status: "SUCCEEDED", endpoint: `/v1/${endpoint}` },
+  await generateVideo({
+    model,
+    inputImages: [{ buffer: Buffer.from("png-bytes"), mimeType: "image/png" }],
   });
+  const request = requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway");
+  expect(request.body).toMatchObject({ model, duration });
+});
+
+it.each([
+  ["veo3.1", undefined, 4],
+  ["veo3.1", 4, 4],
+  ["veo3.1", 6, 6],
+  ["veo3.1", 5.9, 6],
+  ["veo3.1_fast", 5.9, 6],
+  ["veo3.1", 8, 8],
+  ["veo3", undefined, 8],
+  ["veo3", 8, 8],
+  ["veo3", 7.9, 8],
+] as const)(
+  "submits %s text duration %s as %i seconds",
+  async (model, durationSeconds, duration) => {
+    mockSuccessfulTask();
+    await generateVideo({ model, durationSeconds });
+    expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+      model,
+      duration,
+    });
+  },
+);
+
+it.each(["veo3.1", "veo3.1_fast", "veo3"])(
+  "rejects square image requests for %s before egress but preserves HD portrait",
+  async (model) => {
+    const inputImages = [{ url: "https://example.com/frame.png" }];
+    mockSuccessfulTask();
+    await expect(generateVideo({ model, inputImages, aspectRatio: "1:1" })).rejects.toThrow(
+      "16:9 or 9:16",
+    );
+    expect(postJsonRequestMock).not.toHaveBeenCalled();
+    await generateVideo({ model, inputImages, size: "1080:1920" });
+    expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+      ratio: "1080:1920",
+    });
+  },
+);
+
+it.each([3, 5, 7, 9, 4.5])(
+  "rejects unsupported Veo duration %s before egress",
+  async (durationSeconds) => {
+    await expect(generateVideo({ model: "veo3.1", durationSeconds })).rejects.toThrow("4, 6, or 8");
+    expect(postJsonRequestMock).not.toHaveBeenCalled();
+    expect(fetchWithTimeoutMock).not.toHaveBeenCalled();
+  },
+);
+
+it.each([4, 6])("rejects %i seconds for legacy veo3 before egress", async (durationSeconds) => {
+  await expect(generateVideo({ model: "veo3", durationSeconds })).rejects.toThrow("to be 8");
+  expect(postJsonRequestMock).not.toHaveBeenCalled();
+  expect(fetchWithTimeoutMock).not.toHaveBeenCalled();
 });
 
 it("authenticates video generation with a resolved file SecretRef provider overlay", async () => {
@@ -182,36 +412,66 @@ it("keeps the resolved proxy and private-network route while polling", async () 
   );
 });
 
-const failures: Record<string, [Request, (() => ReturnType<typeof mockSubmission>)?]> = {
+it.each([
+  ["non-object", [], "failed: malformed JSON response"],
+  ["numeric ID", { id: 42 }, "response missing task id"],
+  ["blank ID", { id: " " }, "response missing task id"],
+] as const)("rejects a submit response with %s before polling", async (_name, payload, error) => {
+  const release = mockSubmission(Response.json(payload));
+
+  await expect(generateVideo()).rejects.toMatchObject({
+    message: `Runway video generation ${error}`,
+  });
+  expect(release).toHaveBeenCalledOnce();
+  expect(pollProviderOperationJsonMock).not.toHaveBeenCalled();
+});
+
+it("returns the hosted video above the configured media cap", async () => {
+  mockSuccessfulTask([], response("too-large"));
+  await expect(
+    generateVideo({ cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } }),
+  ).resolves.toMatchObject({ videos: [{ url: outputUrl }] });
+});
+
+type FailureSetup = () => ReturnType<typeof mockSubmission>;
+const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],
-  "Runway video-to-video currently requires model gen4_aleph.": [
-    { inputVideos: [{ url: "https://example.com/input.mp4" }] },
+  "Runway video-to-video currently requires model aleph2.": [
+    { model: "gen4_aleph", inputVideos: [{ url: "https://example.com/input.mp4" }] },
   ],
-  "Runway video generation failed: malformed JSON response": [
-    {},
-    () => mockSubmission(response("{ not json", "application/json")),
-  ],
-  "Runway video status response missing task status": [{}, () => mockTaskResponse({})],
-  "Runway video generation completed with malformed output URLs": [
-    {},
-    () => mockTaskResponse({ status: "SUCCEEDED", output: outputUrl }),
-  ],
-  "Runway generated video download: malformed video response": [
-    {},
-    () => mockSuccessfulTask(response("")),
-  ],
-  "Runway generated video download exceeds 1 bytes": [
-    { cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } },
-    () => mockSuccessfulTask(response("too-large")),
-  ],
+  "Runway video generation failed: malformed JSON response": () =>
+    mockSubmission(response("{ not json", "application/json")),
+  "Runway video status response missing task status": () => mockTaskResponse({}),
+  "Runway video status response returned unknown task status: UNKNOWN": () =>
+    mockTaskResponse({ status: " UNKNOWN " }),
+  "Runway video status response returned unknown task status: succeeded": () =>
+    mockTaskResponse({ status: "succeeded", output: [outputUrl] }),
+  "trimmed string failure": () =>
+    mockTaskResponse({ status: " FAILED ", failure: "  trimmed string failure  " }),
+  "trimmed object failure": () =>
+    mockTaskResponse({ status: " CANCELLED ", failure: { message: "  trimmed object failure  " } }),
+  "Runway video generation failed": () => mockTaskResponse({ status: "FAILED", failure: " " }),
+  "Runway video generation cancelled": () =>
+    mockTaskResponse({ status: "CANCELLED", failure: { message: 42 } }),
+  "Runway video generation response missing task id": () =>
+    mockSubmission(Response.json({ status: "FAILED", failure: "must validate id first" })),
+  "Runway video generation completed with malformed output URLs": () =>
+    mockTaskResponse({ status: "SUCCEEDED", output: outputUrl }),
+  "Runway generated video download: malformed video response": () =>
+    mockSuccessfulTask([], response("")),
 };
-it.each(Object.entries(failures))("rejects: %s", async (error, [request, setup]) => {
+it.each(Object.entries(failures))("rejects: %s", async (error, testCase) => {
+  const [request, setup]: [Request, FailureSetup?] =
+    typeof testCase === "function" ? [{}, testCase] : testCase;
   const release = setup?.();
   await expect(generateVideo(request)).rejects.toThrow(error);
   if (release) {
     expect(release).toHaveBeenCalledOnce();
   } else {
     expect(postJsonRequestMock).not.toHaveBeenCalled();
+  }
+  if (error === "Runway video generation response missing task id") {
+    expect(fetchWithTimeoutMock).not.toHaveBeenCalled();
   }
 });
 

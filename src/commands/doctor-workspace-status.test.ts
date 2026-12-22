@@ -1,15 +1,19 @@
-// Doctor workspace status tests cover workspace inspection and status output.
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { recordPluginSdkDeprecatedImport } from "../plugins/sdk-deprecated-imports.js";
+import { buildPluginSdkDeprecationNotices } from "../plugins/sdk-deprecation-notices.js";
+import { recordPluginSdkDeprecationUsage } from "../plugins/sdk-deprecation-usage.js";
 import { createPluginLoadResult, createPluginRecord } from "../plugins/status.test-fixtures.js";
 import { collectWorkspaceStatusHealthFindings } from "./doctor-workspace-status.js";
+
+const hookNotice = { pluginId: "legacy-plugin", code: "hook-only", message: "is hook-only" };
 
 const mocks = vi.hoisted(() => ({
   listAgentIds: vi.fn<(_cfg: OpenClawConfig) => string[]>(() => ["default"]),
   resolveAgentWorkspaceDir: vi.fn(),
   buildPluginRegistrySnapshotReport: vi.fn(),
-  buildPluginCompatibilityWarnings: vi.fn(),
+  buildPluginCompatibilityNotices: vi.fn(),
 }));
 
 vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
@@ -18,11 +22,12 @@ vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
   resolveAgentWorkspaceDir: (...args: unknown[]) => mocks.resolveAgentWorkspaceDir(...args),
 }));
 
-vi.mock("../plugins/status.js", () => ({
+vi.mock("../plugins/status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/status.js")>()),
   buildPluginRegistrySnapshotReport: (...args: unknown[]) =>
     mocks.buildPluginRegistrySnapshotReport(...args),
-  buildPluginCompatibilityWarnings: (...args: unknown[]) =>
-    mocks.buildPluginCompatibilityWarnings(...args),
+  buildPluginCompatibilityNotices: (...args: unknown[]) =>
+    mocks.buildPluginCompatibilityNotices(...args),
 }));
 
 describe("collectWorkspaceStatusHealthFindings", () => {
@@ -51,17 +56,25 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         ...createPluginLoadResult({ plugins: [], diagnostics: [diagnostic] }),
       };
     });
-    mocks.buildPluginCompatibilityWarnings.mockImplementation(({ workspaceDir }) => {
-      expect(activeWorkspace).toBe(workspaceDir);
-      return ["legacy-plugin is hook-only"];
+    const pluginId = "sdk-fixture";
+    recordPluginSdkDeprecatedImport(pluginId, "openclaw/plugin-sdk/agent-runtime");
+    recordPluginSdkDeprecationUsage(pluginId, "earlier", "earlier", "current", "2026-12-31");
+    mocks.buildPluginCompatibilityNotices.mockImplementation(({ report }) => {
+      expect(activeWorkspace).toBe(report.workspaceDir);
+      const [notice] = buildPluginSdkDeprecationNotices(pluginId);
+      return [hookNotice, { ...notice, pluginId }];
     });
 
     const findings = collectWorkspaceStatusHealthFindings({}, { runWithPluginMetadataSnapshot });
     expect(findings.map((finding) => finding.message)).toEqual([
       'Agent "alpha": legacy-plugin is hook-only',
+      "Plugin sdk-fixture uses older OpenClaw APIs. Migration date: 2026-12-31.",
       'Agent "alpha": board widget registration has invalid kind',
       'Agent "beta": legacy-plugin is hook-only',
     ]);
+    expect(findings[1]?.fixHint).toBe(
+      "Check for a plugin update. If the plugin still fails, contact its maintainer.",
+    );
     expect(findings.filter((finding) => finding.target === "broken-fixture")).toHaveLength(1);
     expect(activeWorkspace).toBeUndefined();
   });
@@ -78,7 +91,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         ],
       }),
     });
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue([]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
     expect(collectWorkspaceStatusHealthFindings({})).toEqual([
       expect.objectContaining({
         target: "broken",
@@ -94,7 +107,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       workspaceDir: "/workspace",
       ...createPluginLoadResult({ plugins: [] }),
     });
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue([]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
 
     const findings = collectWorkspaceStatusHealthFindings(
       {
@@ -137,7 +150,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       workspaceDir: "/workspace",
       ...createPluginLoadResult({ plugins: [] }),
     });
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue([]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
 
     const findings = collectWorkspaceStatusHealthFindings(
       { plugins: { entries: { brave: { enabled: true } } } },
@@ -175,7 +188,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       }),
     ]);
     expect(findings[0]?.fixHint).not.toContain("openclaw plugins update");
-    expect(findings[0]?.fixHint).not.toContain("openclaw gateway restart");
+    expect(findings[0]?.fixHint).not.toContain("openclaw gateway stop");
   });
 
   it("collects compatibility warnings and plugin diagnostics", async () => {
@@ -193,10 +206,17 @@ describe("collectWorkspaceStatusHealthFindings", () => {
             code: "channel-setup-failure",
           },
           { level: "info", pluginId: "selected", message: "explicit plugin source selected" },
+          {
+            level: "warn",
+            pluginId: "bundled-demo",
+            code: "plugin-install-path-missing",
+            message: "The saved install path is missing.",
+            source: "/old/bundled-demo",
+          },
         ],
       }),
     });
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue(["legacy-plugin is hook-only"]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([hookNotice]);
     const findings = collectWorkspaceStatusHealthFindings({});
 
     expect(findings).toEqual([
@@ -224,7 +244,15 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         target: "selected",
         message: "explicit plugin source selected",
       }),
+      expect.objectContaining({
+        target: "bundled-demo",
+        source: "/old/bundled-demo",
+        category: "fix-now",
+      }),
     ]);
+    expect(findings.find((finding) => finding.target === "bundled-demo")).not.toHaveProperty(
+      "path",
+    );
   });
 
   it("labels workspace diagnostics for the affected secondary agent", () => {
@@ -241,7 +269,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
             : [],
       }),
     }));
-    mocks.buildPluginCompatibilityWarnings.mockReturnValue([]);
+    mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
 
     const findings = collectWorkspaceStatusHealthFindings({});
 

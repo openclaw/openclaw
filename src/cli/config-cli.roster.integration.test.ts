@@ -1,4 +1,3 @@
-// Real config CLI coverage for legacy roster input, canonical writes, and ownership.
 import fs from "node:fs";
 import path from "node:path";
 import JSON5 from "json5";
@@ -14,19 +13,16 @@ import { useConfigCliIntegrationHarness } from "./config-cli.integration.test-ha
 
 const cronOwnerRefusal = await import("../config/io.cron-owner-refusal.js");
 const {
-  registeredRuntimeLogs: logs,
-  registeredRuntimeErrors: errors,
+  logs,
+  errors,
   runRegisteredConfigCommand: invoke,
-  withConfigFileHarness: withFile,
+  set,
+  reject,
+  withConfig,
 } = useConfigCliIntegrationHarness();
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const load = (file: string) => JSON5.parse(read(file));
-const set = (...args: string[]) => invoke(["config", "set", ...args]);
-const reject = (result: Promise<unknown>) =>
-  expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 });
-const withConfig = (raw: string, visit: Parameters<typeof withFile>[2]) =>
-  withFile("config-cli-", raw, visit);
 
 describe("config cli roster integration", () => {
   it("preserves a shorthand subagent primary through an indexed roster edit", async () => {
@@ -47,6 +43,96 @@ describe("config cli roster integration", () => {
       expect(saved.agents).not.toHaveProperty("list");
       expect(read(`${configPath}.bak`)).toBe(raw);
       expect(errors).toEqual([]);
+    });
+  });
+
+  it("addresses a mixed-case stored agents.entries key by its normalized id", async () => {
+    const raw = JSON.stringify({
+      agents: { ownership: "explicit", entries: { main: {}, Work: { name: "Work Agent" } } },
+    });
+    await withConfig(raw, async ({ configPath }) => {
+      await set("agents.entries.work.name", '"Renamed"', "--strict-json");
+      const saved = load(configPath);
+      expect(saved.agents.entries.Work).toEqual({ name: "Renamed" });
+      expect(Object.keys(saved.agents.entries)).toEqual(["main", "Work"]);
+
+      logs.length = 0;
+      await invoke(["config", "get", "agents.entries.work.name"]);
+      expect(logs.join("\n")).toContain("Renamed");
+
+      await invoke(["config", "unset", "agents.entries.work.name"]);
+      const unsetSaved = load(configPath);
+      expect(unsetSaved.agents.entries.Work).toEqual({});
+      expect(Object.keys(unsetSaved.agents.entries)).toEqual(["main", "Work"]);
+
+      await set(
+        "--batch-json",
+        JSON.stringify([
+          { path: "agents.entries.Work.name", value: "First" },
+          { path: "agents.entries.work.name", value: "Second" },
+        ]),
+      );
+      expect(load(configPath).agents.entries).toEqual({ main: {}, Work: { name: "Second" } });
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("keeps distinct patch keys literal while resolving a single agent spelling", async () => {
+    const raw = JSON.stringify({
+      agents: { ownership: "explicit", entries: { main: {}, Work: { name: "Original" } } },
+    });
+    await withConfig(raw, async ({ configPath, tempDir }) => {
+      const patchPath = path.join(tempDir, "patch.json");
+      const patch = async (entries: Record<string, unknown>) => {
+        writeFixtureJsonSync(patchPath, { agents: { entries } });
+        await invoke(["config", "patch", "--file", patchPath]);
+        return load(configPath).agents.entries;
+      };
+      expect(await patch({ Work: { name: "Updated" }, work: null })).toEqual({
+        main: {},
+        Work: { name: "Updated" },
+      });
+      expect(await patch({ work: { name: "Normalized" } })).toEqual({
+        main: {},
+        Work: { name: "Normalized" },
+      });
+      expect(await patch({ Work: null, work: { name: "Renamed" } })).toEqual({
+        main: {},
+        work: { name: "Renamed" },
+      });
+    });
+  });
+
+  it("rejects conditional writes redirected by mixed-case key resolution", async () => {
+    const raw = JSON.stringify({
+      agents: { ownership: "explicit", entries: { main: {}, Work: { name: "Work Agent" } } },
+    });
+    await withConfig(raw, async ({ configPath }) => {
+      await reject(
+        set(
+          "agents.entries.work.name",
+          '"Renamed"',
+          "--strict-json",
+          "--expect-current-json",
+          '"Work Agent"',
+        ),
+      );
+      expect(read(configPath)).toBe(raw);
+    });
+  });
+
+  it("never matches agents.entries ids that differ beyond casing", async () => {
+    const raw = JSON.stringify({
+      agents: {
+        ownership: "explicit",
+        entries: { main: { name: "Main" }, work: { name: "Lower" } },
+      },
+    });
+    await withConfig(raw, async ({ configPath }) => {
+      await reject(invoke(["config", "unset", 'agents.entries["!!!"].name']));
+      expect(read(configPath)).toBe(raw);
+      await reject(invoke(["config", "unset", "agents.entries.work!.name"]));
+      expect(read(configPath)).toBe(raw);
     });
   });
 
@@ -390,7 +476,7 @@ describe("config cli roster integration", () => {
   });
 
   it.each([
-    { name: "entry recreated", removed: { main: null }, main: { name: "changed-main" } },
+    { name: "recreated", removed: { main: null, worker: null }, main: { name: "changed-main" } },
     { name: "leaf remains deleted", removed: { main: { name: null } }, main: {} },
   ])("honors mixed patch ordering when $name", async ({ removed, main }) => {
     const raw = JSON.stringify({ agents: { ownership: "explicit", entries: originalEntries } });
@@ -401,7 +487,7 @@ describe("config cli roster integration", () => {
           entries: removed,
           list: [
             { id: "main", ...main },
-            { id: "worker", name: "original-worker" },
+            { id: "worker" in removed ? "replacement" : "worker", name: "original-worker" },
           ],
         },
       });
@@ -411,7 +497,7 @@ describe("config cli roster integration", () => {
       await invoke(args);
       expect(load(configPath).agents.entries).toEqual({
         main,
-        worker: originalEntries.worker,
+        ["worker" in removed ? "replacement" : "worker"]: originalEntries.worker,
       });
     });
   });

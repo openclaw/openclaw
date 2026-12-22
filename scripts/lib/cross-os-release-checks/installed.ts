@@ -84,6 +84,9 @@ export function resolveInstalledCliInvocation(
     platform: process.platform,
   },
 ) {
+  if (/\.mjs$/iu.test(cliPath)) {
+    return { command: process.execPath, args: [cliPath, ...args], shell: false };
+  }
   const platform = options.platform ?? process.platform;
   if (platform !== "win32") {
     return { command: cliPath, args, shell: false };
@@ -136,7 +139,7 @@ export function buildInstallerSmokeScript(
   const requestTimeoutSeconds = options.requestTimeoutSeconds ?? INSTALLER_REQUEST_TIMEOUT_SECONDS;
   if ((params.platform ?? process.platform) === "win32") {
     return `
-$installerPath = Join-Path ([System.IO.Path]::GetTempPath()) ("openclaw-installer-" + [guid]::NewGuid().ToString("N") + ".ps1")
+$installerPath = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "openclaw-installer-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
   & curl.exe -fsSL --connect-timeout ${connectTimeoutSeconds} --max-time ${requestTimeoutSeconds} -o $installerPath '${powerShellSingleQuote(params.installerUrl)}'
   if ($LASTEXITCODE -ne 0) {
@@ -145,12 +148,15 @@ try {
   $content = [System.IO.File]::ReadAllText($installerPath, [System.Text.Encoding]::UTF8)
   & ([scriptblock]::Create($content)) -Tag '${powerShellSingleQuote(params.installTarget)}' -NoOnboard
 } finally {
-  Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+  try {
+    [System.IO.File]::Delete($installerPath)
+  } catch {
+    Microsoft.PowerShell.Management\\Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+  }
 }
 `;
   }
 
-  // Execute only a complete installer: a timed-out response may still contain an executable prefix.
   return [
     "set -euo pipefail",
     'installer_path="$(mktemp "${TMPDIR:-/tmp}/openclaw-installer-XXXXXX")"',
@@ -168,18 +174,20 @@ export async function runInstallerSmoke(params: {
   logPath: string;
 }) {
   const script = buildInstallerSmokeScript(params);
-  const runScript = process.platform === "win32" ? runPowerShellScript : runPosixShellScript;
-  await runScript(script, {
+  const options = {
     cwd: params.lane.homeDir,
     env: params.env,
     logPath: params.logPath,
     timeoutMs: installTimeoutMs(),
-  });
+  };
+  if (process.platform === "win32") {
+    await runPowerShellScript(script, options);
+  } else {
+    await runCommand("/bin/bash", ["-c", script], options);
+  }
 }
 
 function buildWindowsPathBootstrapScript() {
-  // setup-node provisions the supported runtime in the current process PATH. Keep it ahead of
-  // stale runner image entries while still merging newly persisted user and machine paths.
   return `
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -371,8 +379,6 @@ export async function resolveInstalledGatewayStopArgs(params: {
     cwd: params.cwd,
     env: params.env,
     logPath: params.logPath,
-    // Help takes about 2s on Windows runners but exceeded 15s on an overloaded one;
-    // share the installed-CLI budget so a capability probe cannot fail the lane.
     timeoutMs: 2 * 60 * 1000,
   });
   return buildGatewayStopArgsFromHelpText(`${help.stdout}\n${help.stderr}`);
@@ -393,9 +399,6 @@ export async function ensureDevUpdateGitInstall(params: {
     env: params.env,
     logPath: join(params.logsDir, "dev-update-status.log"),
   });
-  // The dev-update lane must prove that `openclaw update --channel dev` landed on
-  // the expected git checkout. Falling back to a manual repair here would hide
-  // updater regressions and turn the suite into a false green.
   verifyDevUpdateStatus(updateStatus.stdout, { ref: params.requestedRef });
   return { cliPath: params.cliPath };
 }

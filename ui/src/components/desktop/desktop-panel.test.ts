@@ -138,7 +138,7 @@ describe("embedded desktop panel presentation", () => {
 
   it.each([
     { reason: "control-taken:林 🦞", notice: "林 🦞 took control" },
-    { reason: "control-taken", notice: "Another operator took control" },
+    { reason: "control-taken", notice: "Someone else took control" },
   ])("identifies a takeover ($reason) and reconnects view-only", async ({ reason, notice }) => {
     const request = desktopRequest(workerInventory);
     const connect = connected();
@@ -210,7 +210,7 @@ describe("embedded desktop panel presentation", () => {
       expect(rpcCalls(request, "sessions.describe")).toHaveLength(0);
       expect(rpcCalls(request, "environments.list")).toHaveLength(0);
       expect(panel.querySelector(".desktop-picker")).toBeNull();
-      expect(panel.textContent).toContain("The requested desktop is unavailable");
+      expect(panel.textContent).toContain("This desktop is unavailable");
     });
   });
 
@@ -591,7 +591,6 @@ describe("embedded desktop panel presentation", () => {
           focus: { kind: "desktop", source: selected.id, control: true },
         });
 
-      // A document URL selects its own source even after the user chose another viewer.
       const connections = connect.mock.calls.length;
       updatePanel(panel, { sessionKey: null, requestedSource: desktopEnvironment.id });
       await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(connections + 1));
@@ -760,8 +759,7 @@ describe("embedded desktop panel presentation", () => {
       const disconnectReasons: Record<string, string> = {
         "transport failure": "desktop stream closed",
         "transport close code": "connection closed with code 1006",
-        "unclean disconnect":
-          "Reconnect. If it fails again, check the browser console and desktop service logs.",
+        "unclean disconnect": "Reconnect to the desktop to try again.",
       };
       const disconnectReason = disconnectReasons[outcome];
       if (outcome === "clean disconnect") {
@@ -790,6 +788,33 @@ describe("embedded desktop panel presentation", () => {
       await unmountPanel(panel);
       await panel.updateComplete;
     }
+  });
+
+  it("opens each new required desktop request view-only without resetting the same pending request", async () => {
+    const v = viewer(workerInventory);
+    const panel = await mount(v.gateway.client, v.connect);
+    const open = (requestId: string) =>
+      panel.handleToggleRequest(
+        new CustomEvent("openclaw:desktop-toggle", {
+          detail: { open: true, environmentId: desktopEnvironment.id, requestId },
+        }),
+      );
+    open("required-step-one");
+    await waitForSolid(() => expect(rpcCalls(v.request, "desktop.observe")).toHaveLength(1));
+    expectObserve(v.request, desktopEnvironment.id, false);
+    await waitForSolid(() =>
+      expect(panel.querySelector(".desktop-stage__take-control")).not.toBeNull(),
+    );
+    clickPanelButton(panel, ".desktop-stage__take-control");
+    await waitForSolid(() => expect(rpcCalls(v.request, "desktop.observe")).toHaveLength(2));
+    expectObserve(v.request, desktopEnvironment.id, true);
+    open("required-step-one");
+    await panel.updateComplete;
+    expect(rpcCalls(v.request, "desktop.observe")).toHaveLength(2);
+    open("required-step-two");
+    await waitForSolid(() => expect(rpcCalls(v.request, "desktop.observe")).toHaveLength(3));
+    expectObserve(v.request, desktopEnvironment.id, false);
+    expect(rpcCalls(v.request, "question.resolve")).toHaveLength(0);
   });
 
   it("keeps a hidden embedded mount dormant even when the standalone dock was open", async () => {

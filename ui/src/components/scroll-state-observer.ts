@@ -1,3 +1,4 @@
+import { i18n } from "../i18n/lib/translate.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
 import { observeFontLoading } from "../lib/reactive/font-loading.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -13,6 +14,7 @@ const observations = new Map<
   { entries: Set<Observation>; stopScroll: () => void; stopFonts?: () => void }
 >();
 let resizeObserver: ResizeObserver | undefined;
+let stopLocale: (() => void) | undefined;
 
 function schedule(element: HTMLElement): void {
   scheduleLayout(element, () => {
@@ -26,7 +28,11 @@ function schedule(element: HTMLElement): void {
       if (!state) {
         const size = entry.horizontal ? element.scrollWidth : element.scrollHeight;
         const viewport = entry.horizontal ? element.clientWidth : element.clientHeight;
-        const position = entry.horizontal ? element.scrollLeft : element.scrollTop;
+        const position = entry.horizontal
+          ? getComputedStyle(element).direction === "rtl"
+            ? size - viewport + element.scrollLeft
+            : element.scrollLeft
+          : element.scrollTop;
         const scrollable = size > viewport + 1;
         state = {
           scrollable,
@@ -57,7 +63,6 @@ function onScroll(event: Event): void {
   }
 }
 
-/** One observer and one frame batch serve component and sidebar scroll state. */
 export function observeScrollState(
   element: HTMLElement,
   publish: (state: ScrollState) => void,
@@ -71,14 +76,18 @@ export function observeScrollState(
       stopScroll: listen(element, "scroll", onScroll, { passive: true }),
     };
     observations.set(element, group);
-    // Refs can still belong to the inert template document before adoption.
+    stopLocale ??= i18n.subscribe(() => {
+      for (const [target, current] of observations) {
+        if ([...current.entries].some((entry) => entry.horizontal)) {
+          schedule(target);
+        }
+      }
+    });
     const fonts = document.fonts;
     if (fonts) {
-      // Font metrics can change the overflow without resizing the viewport.
-      // The initial frame covers loaded fonts without forcing style through fonts.ready.
       group.stopFonts = observeFontLoading(fonts, () => schedule(element));
     }
-    if (!resizeObserver && typeof ResizeObserver !== "undefined") {
+    if (!resizeObserver) {
       resizeObserver = new ResizeObserver((resized) => {
         for (const { target } of resized) {
           if (target instanceof HTMLElement) {
@@ -87,7 +96,7 @@ export function observeScrollState(
         }
       });
     }
-    resizeObserver?.observe(element);
+    resizeObserver.observe(element);
   }
   const { entries, stopScroll } = group;
   const entry = { horizontal, trackScroll, publish };
@@ -106,6 +115,8 @@ export function observeScrollState(
         if (observations.size === 0) {
           resizeObserver?.disconnect();
           resizeObserver = undefined;
+          stopLocale?.();
+          stopLocale = undefined;
         }
       }
     },

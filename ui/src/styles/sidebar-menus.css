@@ -1,23 +1,30 @@
-/* Interaction-only menu content follows its existing lazy renderer imports. */
-/* Keep search available while scrolling the complete directory. */
 .people-menu__search {
   position: sticky;
   top: 0;
-  z-index: 1;
-  padding: 6px 8px;
+  z-index: 2;
+  margin-block-end: 4px;
+  padding: 6px 8px 0;
   background: var(--popover);
 }
 
-.people-menu__search input {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--menu-item-radius);
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
+.oc-menu > .people-menu__search:first-child {
+  top: calc(-1 * var(--menu-padding));
+  margin-block-start: calc(-1 * var(--menu-padding));
+  margin-inline: calc(-1 * var(--menu-padding));
+  padding-block-start: calc(6px + var(--menu-padding));
+  padding-inline: calc(8px + var(--menu-padding));
+}
+
+.people-menu__search > .header-search {
+  --header-search-icon-slot: 24px;
+  --header-search-gap: 6px;
+
+  margin-block-end: 0;
+  padding-inline-start: 0;
+}
+
+.session-menu__group-search > .header-search {
+  --header-search-icon-slot: 14px;
 }
 
 .people-menu__status {
@@ -26,11 +33,18 @@
   font-size: 11px;
 }
 
-.people-menu__submenu + .oc-menu {
-  width: min(320px, calc(100vw - 24px));
-  max-height: min(420px, 60vh);
+.session-menu__list-submenu + .oc-menu {
+  max-height: min(366px, 60vh);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.session-menu__list-submenu + .oc-menu::-webkit-scrollbar-track {
+  margin-block: calc(var(--menu-radius) / 2);
+}
+
+.people-menu__submenu + .oc-menu {
+  width: min(320px, calc(100vw - 24px));
 }
 
 .session-menu__advanced + .oc-menu {
@@ -41,11 +55,8 @@
   padding: 2px 8px;
 }
 
-.session-menu__communication-heading {
-  margin: 4px 0 2px;
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  font-weight: var(--control-ui-font-weight-semibold);
+.oc-menu-heading.session-menu__communication-heading {
+  padding-inline: 0;
 }
 
 .session-menu__communication-row {
@@ -99,11 +110,7 @@
 .session-menu__snooze-picker {
   width: 300px;
   padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
   color: var(--text);
-  box-shadow: var(--shadow-lg);
 }
 
 .session-menu__snooze-picker .field {
@@ -136,22 +143,20 @@
   min-width: 0;
   max-width: calc(100dvw - 20px);
   padding: 4px;
-  border-radius: 16px;
+  border-radius: var(--menu-radius);
   background: var(--popover);
-  corner-shape: round;
 }
 
 .chat-header-session-menu--mobile.session-menu .oc-menu .oc-menu {
   width: 236px;
 }
 
-/* Keep the mobile touch geometry above the shared compact-menu rule. */
 .chat-header-session-menu--mobile.session-menu .session-menu__item {
   flex: 0 0 auto;
   min-height: 40px;
   gap: 10px;
   padding: 5px 12px;
-  border-radius: 12px;
+  border-radius: var(--menu-item-radius);
   font-size: var(--control-ui-text-md);
   line-height: calc(20px * var(--control-ui-text-scale));
 }
@@ -240,7 +245,7 @@
   gap: 10px;
   padding: 10px 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--menu-item-radius);
   background: transparent;
   color: var(--text);
   text-align: start;
@@ -268,7 +273,7 @@
   opacity: 0.5;
 }
 
-.session-actions-page__row > span:not(.session-menu__icon) {
+.session-actions-page__row > span:not(.session-menu__icon, .session-menu__avatar) {
   flex: 1;
 }
 
@@ -290,7 +295,7 @@
   gap: 8px;
   min-height: 44px;
   padding: 0 12px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--bg-hover);
   color: var(--muted);
 }
@@ -315,7 +320,7 @@
 
 .session-actions-page__group {
   overflow: hidden;
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   background: var(--bg-hover);
 }
 
@@ -353,7 +358,7 @@
 .session-actions-page .session-menu__color-choice {
   min-height: 44px;
   width: 100%;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
 }
 
@@ -377,33 +382,8 @@
 }
 
 .session-actions-page--advanced .session-actions-page__row > .session-actions-page__switch {
-  position: relative;
-  flex: 0 0 30px;
-  width: 30px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--border-strong);
-}
-
-.session-actions-page__switch::after {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--text);
-  content: "";
-}
-
-.session-actions-page--advanced
-  .session-actions-page__row
-  > .session-actions-page__switch[data-checked="true"] {
-  background: var(--accent);
-}
-
-.session-actions-page__switch[data-checked="true"]::after {
-  transform: translateX(12px);
+  display: inline-flex;
+  flex: none;
 }
 
 .session-actions-page__communication .session-menu__communication {
@@ -478,14 +458,9 @@
   height: 26px;
 }
 
-.session-menu__appearance--mobile .session-menu__icon-section-label {
-  text-transform: none;
-  letter-spacing: normal;
-  margin: 0 12px 8px;
-  padding: 0;
-  font-size: var(--control-ui-text-xs);
-  font-weight: 400;
-  color: var(--muted);
+.session-menu__appearance--mobile .oc-menu-heading.session-menu__icon-section-label {
+  margin-inline: 12px;
+  padding-inline: 0;
 }
 
 .session-actions-page .session-menu__appearance--mobile .session-menu__colors,
@@ -578,36 +553,17 @@
 .oc-menu.sidebar-customize-menu {
   position: fixed;
   z-index: 120;
-  min-width: 224px;
+  min-width: 220px;
   max-width: 264px;
   max-height: 420px;
   overflow-y: auto;
-  padding: var(--menu-padding);
-  border: 1px solid var(--overlay-border);
-  border-radius: var(--menu-radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--overlay-shadow);
 }
 
-.sidebar-customize-menu__title {
-  padding: 6px 8px 8px;
-  font-size: var(--control-ui-text-xs);
-  font-weight: 650;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-/* Keep expanded state separate from :hover so hover media scoping preserves
-   the parent highlight for keyboard and touch navigation too. */
 .sidebar-customize-menu__item:hover,
 .sidebar-customize-menu__item[aria-expanded="true"] {
   background: var(--bg-hover);
 }
 
-/* One leading column for the whole menu family: command glyphs centre inside
-   the agent avatar's box (.agent-select__option .agent-select__avatar) so
-   avatar rows and icon rows share a gutter and their labels start on one x. */
 .sidebar-customize-menu .nav-item__icon {
   width: 24px;
 }
@@ -621,7 +577,6 @@
   text-decoration: none;
 }
 
-/* Agent rows use an avatar ring; command rows have no checked state. */
 .sidebar-agent-menu .oc-menu-item__check {
   display: none;
 }
@@ -634,20 +589,6 @@
   text-overflow: ellipsis;
 }
 
-.sidebar-customize-menu__separator {
-  margin: 6px 4px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-}
-
-.sidebar-session-sort-menu__title {
-  padding: 4px 8px 2px;
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
 .session-menu__info {
   padding: 4px 8px 6px;
   color: var(--muted);
@@ -655,8 +596,9 @@
 }
 
 .session-menu__separator {
+  height: 1px;
   margin: 4px 8px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--border);
 }
 
 .session-menu__appearance {
@@ -679,7 +621,6 @@
 .session-menu__color-choice {
   display: grid;
   place-items: center;
-  box-sizing: border-box;
   width: 28px;
   height: 28px;
   padding: 2px;
@@ -733,18 +674,11 @@
   gap: 3px;
 }
 
-.session-menu__icon-section-label {
-  padding: 4px 4px 2px;
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  line-height: 1;
-  text-transform: uppercase;
+.oc-menu-heading.session-menu__icon-section-label {
+  padding-inline: 4px;
 }
 
 .session-menu__icon-choice {
-  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -808,7 +742,6 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* Keep both views in the same track so More and Back preserve menu geometry. */
 .session-menu__icon-panel > .session-menu__icon-options,
 .session-menu__icon-panel > .session-menu__icon-custom-entry {
   grid-area: 1 / 1;
@@ -911,7 +844,7 @@
 .sidebar-agent-menu__agent-switch,
 .sidebar-agent-menu__create {
   flex: none;
-  min-height: 44px;
+  min-height: 36px;
   min-width: 0;
   padding: 0 !important;
   color: var(--muted) !important;
@@ -931,14 +864,22 @@
   color: var(--text-strong) !important;
 }
 
+.oc-menu-item.sidebar-agent-menu__agent-switch--active {
+  background: var(--menu-selected);
+}
+
+.oc-menu-item.sidebar-agent-menu__agent-switch--active:is(:hover, :focus-visible) {
+  background: var(--surface-selected-hover) !important;
+}
+
 .sidebar-agent-menu__agent-row {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
   min-width: 0;
-  min-height: 44px;
-  padding: 8px;
+  min-height: 36px;
+  padding: 6px 8px;
 }
 
 .sidebar-agent-menu__agent-avatar {
@@ -1120,10 +1061,9 @@
   gap: 6px;
 }
 
-/* Only the switcher list shrinks and scrolls; the action rows stay visible. */
 .sidebar-agent-menu {
-  --agent-avatar-size: 28px;
-  --agent-avatar-glyph-size: 18px;
+  --agent-avatar-size: 24px;
+  --agent-avatar-glyph-size: 16px;
 }
 
 .oc-menu.sidebar-agent-menu {
@@ -1137,7 +1077,7 @@
 }
 
 .sidebar-agent-menu > .sidebar-customize-menu__item,
-.sidebar-agent-menu > .sidebar-customize-menu__title {
+.sidebar-agent-menu > .oc-menu-heading {
   flex: none;
 }
 
@@ -1149,25 +1089,25 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-color: color-mix(in srgb, var(--border) 72%, transparent) transparent;
-  scrollbar-width: thin;
 }
 
 .oc-menu.sidebar-identity-menu {
-  min-width: max(224px, var(--sidebar-identity-menu-min-width, 224px));
-  border-color: transparent;
-  border-radius: var(--radius-md);
-  box-shadow:
-    0 0 0 1px var(--overlay-border),
-    var(--overlay-shadow);
+  width: max(304px, var(--sidebar-identity-menu-min-width, 304px));
+  min-width: 0;
+  max-width: calc(100dvw - 16px);
+  max-height: calc(100dvh - 16px);
+}
+
+@media (pointer: coarse) {
+  .oc-menu.sidebar-identity-menu {
+    --menu-item-height: 36px;
+  }
 }
 
 .sidebar-identity-menu__avatar {
   display: inline-grid;
-  width: 20px;
   height: 26px;
   place-items: center;
-  overflow: visible;
 }
 
 .sidebar-identity-menu__avatar .viewer-avatar--footer {
@@ -1186,7 +1126,6 @@
 
 .sidebar-identity-menu__name {
   color: var(--text);
-  font-size: calc(13px * var(--control-ui-text-scale));
   font-weight: 500;
 }
 
@@ -1198,34 +1137,23 @@
 
 .sidebar-identity-menu .sidebar-customize-menu__text {
   color: var(--text);
-  font-size: calc(13px * var(--control-ui-text-scale));
 }
 
-.sidebar-identity-menu .sidebar-customize-menu__item {
-  padding-inline: 4px;
-}
-
-.sidebar-identity-menu .sidebar-customize-menu__separator {
-  margin-block: 4px;
-}
-
-.sidebar-identity-menu .nav-item__icon,
-.sidebar-identity-menu .sidebar-gateway-health-slot {
-  width: 20px;
-  height: 20px;
+.sidebar-identity-menu
+  :is(.nav-item__icon, .sidebar-gateway-health-slot, .sidebar-identity-menu__avatar) {
+  flex: 0 0 26px;
+  width: 26px;
 }
 
 .sidebar-gateway-health-slot {
   display: flex;
-  flex: none;
   align-items: center;
   justify-content: center;
 }
 
-.sidebar-identity-menu__help .oc-menu-item__submenu-icon {
-  inset-inline-end: 4px;
-  width: 16px;
-  height: 16px;
+.sidebar-identity-menu__space {
+  flex: none;
+  height: 10px;
 }
 
 .sidebar-identity-menu__footer {
@@ -1234,7 +1162,7 @@
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  padding: 2px 4px;
+  padding: 2px 8px;
 }
 
 .sidebar-identity-menu__update-badge {
@@ -1246,12 +1174,13 @@
   border: 0;
 }
 
-.sidebar-agent-menu__settings {
+.sidebar-agent-menu__action {
   display: grid;
   place-items: center;
   flex: none;
   width: 28px;
   height: 28px;
+  margin-block: -2px;
   padding: 6px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -1260,24 +1189,23 @@
   opacity: 0;
 }
 
-.sidebar-agent-menu__agent-switch:hover .sidebar-agent-menu__settings,
-.sidebar-agent-menu__settings:focus-visible {
+.sidebar-agent-menu__agent-switch:hover .sidebar-agent-menu__action,
+.sidebar-agent-menu__action:focus-visible {
   opacity: 1;
 }
 
 @media (hover: none) {
-  .sidebar-agent-menu__settings {
+  .sidebar-agent-menu__action {
     opacity: 1;
   }
 }
 
-.sidebar-agent-menu__settings:hover,
-.sidebar-agent-menu__settings:focus-visible {
-  background: var(--bg-hover);
+.sidebar-agent-menu__action:hover,
+.sidebar-agent-menu__action:focus-visible {
   color: var(--text-strong);
 }
 
-.sidebar-agent-menu__settings:focus-visible {
+.sidebar-agent-menu__action:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -1303,7 +1231,6 @@
 }
 
 .sidebar-session-sort-menu.oc-menu {
-  box-sizing: border-box;
   width: min(220px, calc(100dvw - 16px));
 }
 
@@ -1327,12 +1254,6 @@
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-}
-
-.session-menu__shortcut.sidebar-session-owner-count {
-  min-width: 0;
-  margin-inline-end: -2px;
-  text-align: right;
 }
 
 .session-menu__shortcut.sidebar-session-owner-selection {
@@ -1363,9 +1284,6 @@
   white-space: nowrap;
 }
 
-/* One column for every row: headers, dividers, and row hover surfaces share
-   the panel inset; each row pads its content by the same inset, so labels,
-   boxed controls, switch tracks, and chevrons line up on both edges. */
 .sidebar-session-sort-menu .sidebar-session-filter-panel {
   --sidebar-filter-row-height: calc(var(--settings-control-height) + var(--space-1));
   --sidebar-filter-row-inset: var(--space-2);
@@ -1374,13 +1292,10 @@
   max-width: calc(100dvw - var(--space-6));
   max-height: min(calc(100dvh - var(--space-6)), var(--auto-size-available-height, 100dvh));
   padding: var(--menu-padding);
-  border: 1px solid var(--overlay-border);
-  box-shadow: var(--overlay-shadow);
   font-size: calc((var(--control-ui-text-sm) + var(--control-ui-text-md)) / 2);
   line-height: 1.55;
 }
 
-/* People has text-only submenu rows, not the wider Sessions form controls. */
 .sidebar-people-filter-menu .sidebar-session-filter-panel {
   width: max-content;
 }
@@ -1389,36 +1304,19 @@
   display: grid;
 }
 
-.sidebar-session-menu-section + .sidebar-session-menu-section,
-.sidebar-session-menu-footer {
-  margin-block-start: var(--space-2);
-  padding-block-start: var(--space-2);
-  border-block-start: 1px solid var(--border);
-}
-
-/* The header keeps its height with or without Reset, so its label never moves. */
-.sidebar-session-menu-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  box-sizing: border-box;
-  min-height: var(--sidebar-filter-row-height);
-  padding: 0 var(--sidebar-filter-row-inset);
-}
-
-.sidebar-session-menu-heading h3 {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  font-weight: var(--control-ui-font-weight-semibold);
-  text-transform: uppercase;
+.sidebar-session-menu-section + .sidebar-session-menu-section::before,
+.sidebar-session-menu-footer::before {
+  content: var(--sidebar-filter-divider, "");
+  display: block;
+  height: 1px;
+  margin: var(--space-1) var(--sidebar-filter-row-inset);
+  background: var(--border);
 }
 
 .sidebar-session-menu-row,
 .sidebar-session-menu-switch,
 .sidebar-session-filter-footer,
 .sidebar-session-filter-panel .picker-select--submenu .picker-select__trigger {
-  box-sizing: border-box;
   min-height: var(--sidebar-filter-row-height);
   padding: 0 var(--sidebar-filter-row-inset);
   border-radius: var(--menu-item-radius);
@@ -1426,16 +1324,6 @@
 
 .sidebar-session-filter-panel .picker-select--submenu .picker-select__trigger {
   border: 0;
-}
-
-/* Boxed-control rows pin the label to the control's line so an inline owner
-   list can grow below it on the mobile sheet. */
-.sidebar-session-menu-row {
-  display: grid;
-  grid-template-columns: calc(var(--space-6) * 4) minmax(0, 1fr);
-  align-items: start;
-  gap: var(--space-2);
-  padding-block: calc((var(--sidebar-filter-row-height) - var(--settings-control-height)) / 2);
 }
 
 .sidebar-session-menu-row > :is(label, span) {
@@ -1447,19 +1335,19 @@
   white-space: nowrap;
 }
 
-/* Segments sit beside their label while every option fits; longer translations
-   move the whole control onto its own full-width line instead of clipping. */
 .sidebar-session-menu-row--segmented {
   display: flex;
+  align-items: start;
   flex-wrap: wrap;
-  row-gap: var(--space-1);
+  gap: var(--space-1) var(--space-2);
+  padding-block: calc((var(--sidebar-filter-row-height) - var(--settings-control-height)) / 2);
 }
 
 .sidebar-session-menu-row--segmented > span {
   flex: 0 0 calc(var(--space-6) * 4);
 }
 
-.sidebar-session-menu-segmented {
+.settings-segmented.sidebar-session-menu-segmented {
   display: flex;
   flex: 1 1 auto;
   flex-wrap: nowrap;
@@ -1468,21 +1356,12 @@
   height: var(--settings-control-height);
 }
 
-.sidebar-session-menu-segmented > .settings-segmented__btn {
+.settings-segmented.sidebar-session-menu-segmented > .settings-segmented__btn {
   flex: 1 1 auto;
   justify-content: center;
   min-height: calc(var(--settings-control-height) - var(--space-1) * 1.5);
   padding-inline: var(--space-1);
   font-size: var(--control-ui-text-xs);
-}
-
-.sidebar-session-menu-row .picker-select__trigger {
-  height: var(--settings-control-height);
-  padding-inline: var(--space-2);
-}
-
-.sidebar-session-menu-row .picker-select__label {
-  font-weight: var(--control-ui-font-weight-normal);
 }
 
 .sidebar-session-filter-panel :is(.picker-select, .picker-select__trigger, .picker-select__option) {
@@ -1491,8 +1370,7 @@
 }
 
 .sidebar-session-menu-switch,
-.sidebar-session-filter-footer,
-.sidebar-session-menu-reset {
+.sidebar-session-filter-footer {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -1506,18 +1384,15 @@
 }
 
 .sidebar-session-menu-switch:hover,
-.sidebar-session-filter-footer:hover,
-.sidebar-session-menu-reset:hover {
+.sidebar-session-filter-footer:hover {
   background: var(--bg-hover);
 }
 
-.sidebar-session-filter-panel :is(button, a, input):focus-visible {
+.sidebar-session-filter-panel :is(button:not(.picker-select__trigger), a, input):focus-visible {
   outline: var(--control-ui-focus-ring);
   outline-offset: var(--control-ui-focus-ring-offset);
 }
 
-/* Accent rings are reserved for keyboard focus: an open trigger keeps its
-   resting border, and a pointer-opened search field and active row stay plain. */
 .sidebar-session-filter-panel .picker-select__trigger[aria-expanded="true"]:not(:focus-visible),
 .sidebar-session-filter-panel .picker-select > :not([data-keyboard]) .picker-select__search {
   outline: none;
@@ -1525,47 +1400,13 @@
   box-shadow: none;
 }
 
-.sidebar-session-filter-panel
-  .picker-select
-  > :not([data-keyboard])
-  .picker-select__option[data-active] {
-  outline: none;
-}
-
-/* Choice lists read like the session menus: plain left-aligned rows, the
-   neutral hover background, and a trailing accent check for the selection. */
-.sidebar-session-filter-panel .picker-select__menu {
-  padding: var(--menu-padding);
-}
-
 .sidebar-session-filter-panel .picker-select__option {
   min-height: var(--menu-item-height);
-  padding: 0 8px;
-  border-radius: var(--menu-item-radius);
-}
-
-.sidebar-session-filter-panel .picker-select__option[aria-selected="true"] {
-  background: transparent;
-  box-shadow: none;
-}
-
-.sidebar-session-filter-panel
-  :is(.picker-select__option:hover, [data-keyboard] .picker-select__option[data-active]) {
-  background: var(--bg-hover);
+  padding: 5px 8px;
 }
 
 .sidebar-session-filter-panel .picker-select__option .picker-select__copy {
   flex: 1 1 auto;
-}
-
-.sidebar-session-filter-panel .picker-select__option .picker-select__label {
-  font-weight: var(--control-ui-font-weight-normal);
-}
-
-.sidebar-session-filter-panel .picker-select__check {
-  flex-basis: 14px;
-  width: 14px;
-  color: var(--accent);
 }
 
 .sidebar-session-menu-switch > span:first-child {
@@ -1574,16 +1415,6 @@
 
 .sidebar-session-menu-switch .settings-toggle {
   pointer-events: none;
-}
-
-/* Reset's text ends on the controls' edge; its padded hover surface extends past it. */
-.sidebar-session-menu-reset {
-  width: auto;
-  min-height: 0;
-  margin-inline-end: calc(-1.5 * var(--space-1));
-  padding: var(--space-1) calc(1.5 * var(--space-1));
-  border-radius: var(--menu-item-radius);
-  font-size: var(--control-ui-text-xs);
 }
 
 .sidebar-session-filter-footer > span {
@@ -1597,8 +1428,6 @@
   height: var(--space-4);
 }
 
-/* Mobile bottom sheets (sidebar issues, session filters) share the backdrop,
-   grabber, and entrance motion; each sheet keeps its own frame. */
 .sidebar-issues-panel__backdrop,
 .sidebar-issues-panel__grabber,
 .sidebar-session-filter-panel__backdrop,
@@ -1615,11 +1444,12 @@
   height: 100%;
   padding: 0;
   border: 0;
-  background: color-mix(in srgb, black 42%, transparent);
-  animation: fade-in 140ms var(--ease-out);
+  background: var(--overlay-modal-backdrop);
+  animation: fade-in var(--motion-sheet);
 }
 
 .shell--mobile-nav :is(.sidebar-issues-panel__grabber, .sidebar-session-filter-panel__grabber) {
+  position: relative;
   display: block;
   width: 36px;
   height: 4px;
@@ -1628,6 +1458,13 @@
   margin-block: 8px 2px;
   border-radius: var(--radius-full);
   background: var(--border-strong);
+  touch-action: none;
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -12px -64px;
+  }
 }
 
 @keyframes sidebar-sheet-in {
@@ -1646,21 +1483,49 @@
   width: auto;
   max-width: none;
   max-height: calc(var(--shell-canvas-height) - var(--safe-area-top) - var(--space-7));
-  /* Rows and headers keep the issues sheet's side inset. */
   padding-inline: var(--chat-mobile-edge-inset);
   padding-block-end: calc(var(--menu-padding) + var(--shell-safe-area-bottom));
   border-width: 1px 0 0;
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  animation: sidebar-sheet-in 240ms cubic-bezier(0.32, 0.72, 0, 1);
+  border-radius: var(--overlay-modal-radius) var(--overlay-modal-radius) 0 0;
+  animation: sidebar-sheet-in var(--motion-sheet);
 }
 
 .shell--mobile-nav .sidebar-session-filter-panel__grabber {
   margin-inline: auto;
 }
 
-/* An open choice page owns scrolling until Back returns to the sheet. */
 .sidebar-session-filter-panel:has(.picker-select--sheet [aria-expanded="true"]) {
+  --sidebar-filter-divider: none;
+
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
+
+  .sidebar-session-menu-section {
+    display: contents;
+
+    & > :not(.picker-select--sheet:has([aria-expanded="true"])) {
+      display: none;
+    }
+  }
+
+  .picker-select--sheet {
+    &,
+    & > div {
+      display: contents;
+    }
+  }
+
+  .sidebar-session-menu-footer,
+  .picker-select__trigger {
+    display: none;
+  }
+
+  .picker-select__menu {
+    position: static;
+    min-height: 0;
+    padding: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1695,8 +1560,264 @@
   display: none;
 }
 
-.sidebar-customize-menu__trigger {
+.sidebar-openclaw-id__initial {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--bg-accent);
+  color: var(--text);
+  font-size: var(--control-ui-text-xs);
+  font-weight: 600;
+}
+
+.oc-menu.sidebar-identity-menu .sidebar-openclaw-id__card {
+  flex: none;
+  margin-block: 4px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+  font-size: var(--control-ui-text-sm);
+  overflow: hidden;
+  transition: background 140ms ease;
+
+  &:hover,
+  &.oc-menu-item:hover {
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+
+  &:active,
+  &.oc-menu-item:active {
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+  }
+
+  & .oc-menu-item__details {
+    color: var(--muted);
+    transition: color 140ms ease;
+  }
+
+  &:hover .oc-menu-item__details {
+    color: var(--text-strong);
+  }
+
+  & .oc-menu-item__details svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+.oc-menu.sidebar-identity-menu .sidebar-openclaw-id__card:is(:hover, :active) .oc-menu-item {
+  background: transparent;
+}
+
+.sidebar-openclaw-id__card .sidebar-customize-menu__item {
+  min-height: 36px;
+  font-weight: 500;
+}
+
+.sidebar-identity-menu .sidebar-openclaw-id__status {
   display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 9px 14px 10px;
+
+  & > .nav-item__icon {
+    flex: 0 0 15px;
+    width: 15px;
+  }
+}
+
+.sidebar-openclaw-id__lines {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+  line-height: 18px;
+}
+
+.sidebar-openclaw-id__detail {
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+  line-height: 16px;
+}
+
+.sidebar-openclaw-id__pill {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  line-height: 18px;
+}
+
+.sidebar-openclaw-id__pill::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+  content: "";
+}
+
+.sidebar-openclaw-id__pill[data-online="true"]::before {
+  background: var(--ok);
+  box-shadow: none;
+}
+
+.sidebar-openclaw-id__linked.oc-menu-item {
+  padding: 9px 14px 10px;
+  font-weight: 500;
+  letter-spacing: inherit;
+
+  & .sidebar-openclaw-id__linked-content {
+    display: grid;
+    grid-template-columns: 15px minmax(0, 1fr) auto;
+    gap: 3px 12px;
+    align-items: center;
+    width: 100%;
+  }
+
+  & .nav-item__icon {
+    width: 15px;
+    height: 18px;
+    color: var(--muted);
+  }
+
+  & .sidebar-openclaw-id__detail {
+    grid-column: 2 / 4;
+    font-weight: 400;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.sidebar-openclaw-id__label {
+  color: var(--text-strong);
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-openclaw-id__trailing {
+  display: grid;
+  justify-items: end;
+  align-items: center;
+
+  & > * {
+    grid-area: 1 / 1;
+    transition: opacity 140ms ease;
+  }
+
+  & .sidebar-openclaw-id__pill {
+    font-weight: 400;
+  }
+}
+
+.sidebar-openclaw-id__copy {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  opacity: 0;
+  transition:
+    opacity 140ms ease,
+    color 140ms ease;
+
+  & svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+@media (hover: hover) {
+  .sidebar-openclaw-id__linked:is(:hover, :focus-visible, [data-copied="true"])
+    .sidebar-openclaw-id__pill {
+    opacity: 0;
+  }
+}
+
+.sidebar-openclaw-id__linked:is(:hover, :focus-visible, [data-copied="true"]) {
+  & .sidebar-openclaw-id__copy {
+    opacity: 1;
+  }
+}
+
+.sidebar-openclaw-id__linked:hover .sidebar-openclaw-id__copy {
+  color: var(--text-strong);
+}
+
+.sidebar-openclaw-id__copy-a,
+.sidebar-openclaw-id__copy-b {
+  display: grid;
+  place-items: center;
+  grid-area: 1 / 1;
+  transition:
+    opacity 160ms ease,
+    scale 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.sidebar-openclaw-id__copy-b {
+  opacity: 0;
+  scale: 0.6;
+  color: var(--ok);
+}
+
+.sidebar-openclaw-id__linked[data-copied="true"] {
+  & .sidebar-openclaw-id__copy-a {
+    opacity: 0;
+    scale: 0.6;
+  }
+
+  & .sidebar-openclaw-id__copy-b {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-identity-menu .sidebar-openclaw-id__card,
+  .sidebar-identity-menu .sidebar-openclaw-id__card * {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-delay: 0.01ms !important;
+  }
+}
+
+@media (hover: none) {
+  .sidebar-openclaw-id__trailing {
+    grid-auto-flow: column;
+    column-gap: 10px;
+
+    & > * {
+      grid-area: auto;
+    }
+  }
+
+  .sidebar-openclaw-id__linked .sidebar-openclaw-id__pill,
+  .sidebar-openclaw-id__linked .sidebar-openclaw-id__copy {
+    opacity: 1;
+  }
+}
+
+.sidebar-openclaw-id__sign-in.oc-menu-item {
+  margin-bottom: 0;
+  font-weight: 500;
+  letter-spacing: inherit;
+
+  & .sidebar-openclaw-id__detail {
+    padding-bottom: 1px;
+    text-wrap: pretty;
+  }
+}
+
+.sidebar-openclaw-id__sign-in:disabled {
+  color: var(--muted);
+  font-weight: 400;
+  opacity: 1;
 }

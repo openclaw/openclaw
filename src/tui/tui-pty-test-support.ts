@@ -1,4 +1,3 @@
-// Provides PTY harness helpers for TUI end-to-end tests.
 import { appendFileSync } from "node:fs";
 import * as nodePty from "@lydell/node-pty";
 import type { IPty } from "@lydell/node-pty";
@@ -10,10 +9,8 @@ import { signalProcessTree, signalPtySessionTree } from "../process/kill-tree.js
 import { spawnTerminalPty, type TerminalPtyHandle } from "../process/terminal-pty.js";
 import { sleep } from "../utils/sleep.js";
 
-// Shared PTY harness utilities for fake-backend and local TUI smoke tests.
 type PtyExitEvent = Parameters<Parameters<IPty["onExit"]>[0]>[0];
 
-/** Handle returned by PTY tests for input, output waits, and cleanup. */
 export type PtyRun = {
   cols: number;
   exited: Promise<PtyExitEvent>;
@@ -25,7 +22,6 @@ export type PtyRun = {
   write: (data: string, opts?: { delay?: boolean }) => Promise<void>;
   waitForOutput: (needle: string, timeoutMs?: number) => Promise<string>;
   waitForExit: (timeoutMs?: number) => Promise<PtyExitEvent>;
-  /** Ends behavior-complete PTY scenarios without exercising graceful TUI shutdown. */
   forceKill: () => Promise<void>;
   dispose: () => Promise<void>;
 };
@@ -35,7 +31,6 @@ type PtyTestCell = { authenticated: boolean; text: string; linkTarget?: string }
 
 const MAX_TEST_TERMINAL_DIMENSION = 1_000;
 
-/** Minimal bounded terminal state used only to authenticate PTY test evidence. */
 export class PtyTestScreen {
   readonly cells: PtyTestCell[][];
   readonly cols: number;
@@ -58,7 +53,6 @@ export class PtyTestScreen {
   }
 
   write(text: string, authenticated: boolean, linkTarget?: string) {
-    // A bell does not move the cursor or change any cell.
     for (const part of text.replaceAll("\u0007", "").split(/([\b\r\n\t])/u)) {
       if (part === "\r") {
         this.col = 0;
@@ -201,7 +195,6 @@ export class PtyTestScreen {
 
 const PTY_EXIT_SETTLE_MS = 25;
 
-/** Polls until a reader returns a value or the timeout expires. */
 export function waitFor<T>(params: {
   timeoutMs: number;
   read: () => T | null;
@@ -252,7 +245,6 @@ async function writePtyInput(
     return;
   }
   const chunkSize = readPositiveIntegerEnv("OPENCLAW_TUI_PTY_TYPE_CHUNK_SIZE", env) ?? 1;
-  // Chunk by Unicode characters so stress typing never sends half of a surrogate pair.
   const characters = Array.from(data);
   for (let idx = 0; idx < characters.length; idx += chunkSize) {
     pty.write(characters.slice(idx, idx + chunkSize).join(""));
@@ -303,7 +295,6 @@ function asSubscription(value: PtySubscription | void): PtySubscription {
   return value ?? { dispose() {} };
 }
 
-/** Starts a PTY process and exposes deterministic output/exit wait helpers. */
 export function startPty(command: string, args: string[], opts: PtyStartOptions) {
   const { cols, env, rows } = resolvePtyStartOptions(opts);
   const pty = nodePty.spawn(command, args, {
@@ -320,7 +311,6 @@ export function startPty(command: string, args: string[], opts: PtyStartOptions)
   });
 }
 
-/** Uses OpenClaw's runtime PTY adapter so Bun exercises the Node sidecar it ships with. */
 export async function startRuntimePty(
   command: string,
   args: string[],
@@ -339,7 +329,6 @@ export async function startRuntimePty(
     rows,
   });
   return createPtyRun(pty, opts, { cols, env, rows }, async () => {
-    // Keep harness cleanup independent of Node-sidecar IPC delivery.
     signalPtySessionTree(pty.pid, "SIGKILL");
     pty.kill("SIGKILL");
   });
@@ -362,7 +351,6 @@ function createPtyRun(
   const dataSubscription = asSubscription(
     pty.onData((data) => {
       output += data;
-      // PTY line wrapping and ANSI chunks must not hide visible text from behavior checks.
       const visibleChunk = ansiStripper.write(data).replace(/\s+/gu, " ");
       visibleOutput +=
         visibleOutput.endsWith(" ") && visibleChunk.startsWith(" ")
@@ -424,9 +412,7 @@ function createPtyRun(
 
   const forceKillPty = async () => {
     if (!exitEvent) {
-      // The PTY owns a process group; killing only its shell can leave the TUI child alive.
       await forceKillTree();
-      // Native PTY backends do not consistently emit onExit after a forced tree kill.
       await sleep(PTY_EXIT_SETTLE_MS);
       exitEvent ??= { exitCode: 137, signal: 9 };
       exited.resolve(exitEvent);
@@ -471,12 +457,9 @@ function createPtyRun(
               pty.kill("SIGTERM");
               await waitForExit();
             } catch {
-              // Failure cleanup must not strand the PTY tree or replace the primary test error.
               await forceKillPty();
             }
           }
-          // node-pty releases its native exit callback after onExit returns.
-          // Give that release a turn before Vitest tears down the worker.
           await sleep(PTY_EXIT_SETTLE_MS);
         } finally {
           disposeSubscriptions();

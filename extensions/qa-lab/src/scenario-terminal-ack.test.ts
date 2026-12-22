@@ -44,7 +44,6 @@ async function startPublicCase(
   let parentSend: Promise<void> | undefined;
   const result = runLoadedScenarioFlow(scenario.id, {
     state,
-    // Public assertions stop before the independent private/restart scenarios.
     flow: flow([
       ...step.actions.slice(0, step.actions.indexOf(guarded)),
       ...actions.slice(0, publicIndex + 1),
@@ -128,7 +127,6 @@ async function startPublicCase(
       },
     },
   });
-  // Observe failures immediately while the test coordinates the held send.
   const outcome = result.then(
     (value) => ({ value }),
     (error: unknown) => ({ error }),
@@ -249,8 +247,8 @@ async function replayPrivateKickoff(text: string, fault?: string) {
 describe("terminal private kickoff progress oracle", () => {
   it.each([
     "<b>Working</b>",
-    "<b>Working</b>\nSub-agent: running",
-    "<b>Working</b>\nLast activity: Sub-agent",
+    "<b>Working</b>\n🤖 <b>Sub-agent</b> <i>running</i>",
+    "<b>Working</b>\n🤖 <b>Sub-agent</b>",
   ])("accepts the public spawn status %s", async (text) => {
     await expect(replayPrivateKickoff(text)).resolves.toMatchObject({ status: "pass" });
   });
@@ -260,8 +258,8 @@ describe("terminal private kickoff progress oracle", () => {
     "<b>Working</b>\nQA-PARENT-PRIVATE-CHILD1-0123456789ABCDEF0123456789ABCDEF",
     "<b>Working</b>\nMEDIA:qa-private-result.png",
     "<b>Working</b>\nNO_REPLY",
-    "<b>Working</b>\nExec: running",
-    "<b>Working</b>\nLast activity: Sub-agent\nprivate child prose",
+    "<b>Working</b>\n🛠️ <b>Exec</b> <i>running</i>",
+    "<b>Working</b>\n🤖 <b>Sub-agent</b>\nprivate child prose",
     "<b>Working</b>\nqa-terminal-private-first: completed",
   ])("rejects non-fixture status %s", async (text) => {
     await expect(replayPrivateKickoff(text)).rejects.toThrow(
@@ -273,7 +271,7 @@ describe("terminal private kickoff progress oracle", () => {
     "does not relax the %s boundary for accepted public text",
     async (fault) => {
       await expect(
-        replayPrivateKickoff("<b>Working</b>\nLast activity: Sub-agent", fault),
+        replayPrivateKickoff("<b>Working</b>\n🤖 <b>Sub-agent</b>", fault),
       ).rejects.toThrow(
         fault === "transient"
           ? "private completion leaked a transient"

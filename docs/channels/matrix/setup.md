@@ -8,8 +8,6 @@ title: "Matrix setup"
 sidebarTitle: "Setup"
 ---
 
-Install the Matrix plugin, point it at a homeserver, and choose how invites, allowlists, and credentials are handled.
-
 ## Install
 
 ```bash
@@ -18,12 +16,10 @@ openclaw plugins install @openclaw/matrix
 
 `@openclaw/matrix` installs from ClawHub by default. Use `npm:@openclaw/matrix` to install directly from npm. From a local checkout: `openclaw plugins install ./path/to/local/matrix-plugin`.
 
-`plugins install` registers and enables the plugin; no separate `enable` step is needed. The channel still does nothing until configured below. See [Plugins](/tools/plugin) for general install rules.
-
 ## Setup
 
 1. Create a Matrix account on your homeserver.
-2. Configure `channels.matrix` with `homeserver` + `accessToken`, or `homeserver` + `userId` + `password`. Create the access token in your Matrix client or homeserver admin UI; password auth mints and caches one for you on first login.
+2. Configure `channels.matrix` with `homeserver` + `accessToken`, or `homeserver` + `userId` + `password`. Create the access token in your Matrix client or homeserver admin UI; password auth creates and saves one on first login.
 3. Check `openclaw channels status --probe`; start the Gateway if it is offline. Config changes follow [hot reload](/gateway/configuration/hot-reload).
 4. Start a DM with the bot, or invite it to a room. Fresh invites only land when [`autoJoin`](#auto-join) allows them.
 
@@ -34,7 +30,7 @@ openclaw channels add
 openclaw configure --section channels
 ```
 
-The wizard asks for homeserver URL, auth method (token or password), user ID (password auth only), optional device name, whether to enable E2EE, and room access/auto-join. If matching `MATRIX_*` env vars already exist and the account has no saved auth, the wizard offers an env-var shortcut. Resolve room names before saving an allowlist with `openclaw channels resolve --channel matrix "Project Room"`. Enabling E2EE in the wizard runs the same bootstrap as [`openclaw matrix encryption setup`](/channels/matrix/encryption#encryption-and-verification).
+The wizard asks for the homeserver, credentials, E2EE, room access, and auto-join. It can use existing `MATRIX_*` env vars. To find a room ID for an allowlist, run `openclaw channels resolve --channel matrix "Project Room"`.
 
 ### Minimal config
 
@@ -53,7 +49,7 @@ Token-based:
 }
 ```
 
-Password-based (token is cached after first login):
+Password-based:
 
 ```json5
 {
@@ -69,16 +65,16 @@ Password-based (token is cached after first login):
 }
 ```
 
-Token and password SecretRefs follow the shared [source-specific provider-alias rules](/gateway/secrets#provider-config), including for named accounts. An explicit matching `env` provider still enforces its allowlist; an empty allowlist denies all variables.
+`accessToken` and `password` also accept [SecretRefs](/gateway/secrets#provider-config).
 
 ### Auto-join
 
-`channels.matrix.autoJoin` defaults to `"off"`: the bot will not appear in new rooms or DMs from fresh invites until you join manually. OpenClaw cannot tell at invite time whether an invite is a DM or a group, so every invite goes through `autoJoin` first; `dm.policy` only applies later, after the bot has joined and the room is classified.
+`channels.matrix.autoJoin` defaults to `"off"`: the bot ignores new invites, including DMs, until you join manually. `dm.policy` applies only after the bot has joined.
 
 <Warning>
 Set `autoJoin: "allowlist"` plus `autoJoinAllowlist` to restrict accepted invites, or `autoJoin: "always"` to accept every invite.
 
-`autoJoinAllowlist` accepts only a literal room ID (`!roomId:server`, or the suffixless `!roomId` form used by [room version 12](https://spec.matrix.org/latest/rooms/v12/) and later), `#alias:server`, or `*`. Plain room names and Matrix user IDs (`@user:server`) are not room targets: the setup wizard rejects them, and the runtime logs a warning naming any such saved entry while ignoring it. Authorize senders with `dm.allowFrom` or `groupAllowFrom` instead. Aliases resolve against the homeserver, not against state the invited room claims.
+`autoJoinAllowlist` accepts room IDs, `#alias:server`, or `*`. Room names and user IDs are ignored with a warning. Allow senders with `dm.allowFrom` or `groupAllowFrom` instead.
 </Warning>
 
 ```json5
@@ -95,36 +91,24 @@ Set `autoJoin: "allowlist"` plus `autoJoinAllowlist` to restrict accepted invite
 }
 ```
 
-When an account stops or reloads, Matrix stops waiting for background tasks after
-30 seconds without task progress. A delayed task from the retired monitor cannot
-start a join or send through a client that is still serving another monitor.
-
 ### Group join introductions
 
-When the bot joins an allowed group room, it posts one introduction grounded in
-the room name, topic, and up to 100 readable recent room messages. If reading
-history fails, the introduction uses only available metadata and does not invent
-room activity.
-
-Introductions are enabled by default. Set `channels.matrix.joinIntro: false` to
-disable them, or use `channels.matrix.accounts.<accountId>.joinIntro` to override
-one account. Direct rooms never receive introductions. Only an actual join
-transition triggers one: an unaccepted invite, a startup snapshot of an existing
-room, or a profile update while already joined does not. This does not change
-[`autoJoin`](#auto-join), which defaults to `"off"`.
-
-See [group join introductions](/channels#group-join-introductions) for room
-admission, once-per-room behavior, and the no-tools turn that treats room content
-as untrusted.
+When the bot joins an allowed group room, it posts one introduction. Set
+`channels.matrix.joinIntro: false` (or `channels.matrix.accounts.<accountId>.joinIntro`)
+to disable it. See [group join introductions](/channels#group-join-introductions).
 
 ### Allowlist target formats
 
-Matrix user IDs are case-sensitive. Copy the exact `@user:server` value Matrix reports for every allowlist, approver, and approval-target field. If an existing config used different casing, update it manually; OpenClaw cannot safely infer or rewrite the intended account because case-distinct IDs can identify different users.
+| Setting                                                 | Format                                                                   |
+| ------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `dm.allowFrom`, `groupAllowFrom`, `groups.<room>.users` | `@user:server`                                                           |
+| `approvals.exec.targets[].to` with `channel: "matrix"`  | `user:@user:server`                                                      |
+| `groups` keys                                           | `!room:server` (`!room` on room version 12 and later) or `#alias:server` |
+| `autoJoinAllowlist`                                     | Same as `groups` keys, or `*`                                            |
 
-- DMs (`dm.allowFrom`, `groupAllowFrom`, `groups.<room>.users`): use `@user:server`. Display names are ignored by default (mutable); set `dangerouslyAllowNameMatching: true` only for explicit display-name compatibility.
-- Approval forwarding (`approvals.exec.targets[].to` with `channel: "matrix"`): use `user:@user:server` with the exact Matrix casing.
-- Room allowlist keys (`groups`, legacy alias `rooms`): use `!room:server` (or the suffixless `!room` form on room version 12+) or `#alias:server`. Plain names are ignored unless `dangerouslyAllowNameMatching: true`.
-- Invite allowlists (`autoJoinAllowlist`): use `!room:server` (or suffixless `!room` on room version 12+), `#alias:server`, or `*`. Plain names and user IDs cannot match a room; the runtime warns about and ignores them, so use `dm.allowFrom` for sender matching.
+Matrix user IDs are case-sensitive. Copy the exact value from Matrix.
+
+`dangerouslyAllowNameMatching: true` also accepts display names and room names in `dm.allowFrom`, `groupAllowFrom`, `users`, and `groups`. Other people can change those names, so prefer IDs.
 
 ### Account ID normalization
 
@@ -132,11 +116,11 @@ The wizard converts a friendly name into a normalized account ID (`Ops Bot` -> `
 
 ### Cached credentials
 
-Matrix caches account credentials in the shared `state/openclaw.sqlite` plugin state. When cached credentials exist, OpenClaw treats Matrix as configured even without an `accessToken` in the config file - this covers setup, `openclaw doctor`, and channel-status checks. Upgrades import the retired `~/.openclaw/credentials/matrix/credentials*.json` files through `openclaw doctor --fix`, verify the SQLite rows, then archive the files.
+OpenClaw saves the Matrix login in its database, so Matrix can count as configured even without an `accessToken` in the config file. To clear a saved login, run `openclaw channels remove --channel matrix --account <id> --delete`. The account's encrypted room state is kept.
 
 ### Environment variables
 
-Config-key-backed env vars, used when the equivalent config key is unset. The default account uses unprefixed names; named accounts insert the account token before the suffix (see [normalization](#account-id-normalization)).
+These apply when the matching config key is unset. For `<ID>`, see [Account ID normalization](#account-id-normalization).
 
 | Default account       | Named account (`<ID>` = account token) |
 | --------------------- | -------------------------------------- |
@@ -147,11 +131,9 @@ Config-key-backed env vars, used when the equivalent config key is unset. The de
 | `MATRIX_DEVICE_ID`    | `MATRIX_<ID>_DEVICE_ID`                |
 | `MATRIX_DEVICE_NAME`  | `MATRIX_<ID>_DEVICE_NAME`              |
 
-For account `ops`, names become `MATRIX_OPS_HOMESERVER`, `MATRIX_OPS_ACCESS_TOKEN`, and so on. `MATRIX_HOMESERVER` (and any `*_HOMESERVER` scoped variant) cannot be set from a workspace `.env`; see [Workspace `.env` files](/gateway/security).
+The `*_HOMESERVER` variables cannot be set from a workspace `.env`; see [Workspace `.env` files](/gateway/security).
 
-<Note>
-The recovery key is not a config-backed env var: OpenClaw never reads it from the environment itself. CLI guidance text suggests piping it through a shell variable named `MATRIX_RECOVERY_KEY` for the default account, or `MATRIX_RECOVERY_KEY_<ID>` (plain uppercased account ID, no hex-escaping) for a named account - see [Verify this device with a recovery key](/channels/matrix/encryption#verify-this-device-with-a-recovery-key).
-</Note>
+OpenClaw does not read a recovery key from the environment. Pipe it to the command; see [Verify this device with a recovery key](/channels/matrix/encryption#verify-this-device-with-a-recovery-key).
 
 ## Configuration example
 

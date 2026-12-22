@@ -1,17 +1,19 @@
-import { readFile as readFileCallback } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { readFile as readFileCallback, readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import os from "node:os";
-import { promisify } from "node:util";
 import { hasErrnoCode } from "../infra/errno.js";
+import { readCgroupV2MemoryLimits } from "../infra/host-memory.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { readSmallKernelFile, supportsKernelReadBuffer } from "./small-kernel-file.js";
 
 const rssField = Buffer.from("\nVmRSS:");
 const swapField = Buffer.from("\nVmSwap:");
+const pssField = Buffer.from("\nPss:");
+const swapPssField = Buffer.from("\nSwapPss:");
 
-// Avoid fs/promises' extra promise layers for every tiny procfs read.
-const readFile = promisify(readFileCallback);
-
-function readKilobytes(buffer: Buffer, field: Buffer): number {
-  // status starts with Name, so memory fields always follow a newline.
+function readStatusNumber(buffer: Buffer, field: Buffer): number {
   const start = buffer.indexOf(field);
   if (start < 0) {
     return 0;
@@ -30,64 +32,246 @@ function readKilobytes(buffer: Buffer, field: Buffer): number {
   }
 }
 
-/** Host exec budgets physical memory, not V8/Go's virtual address reservations. */
-export function resolveHostExecMemoryLimit(): number | undefined {
+export type HostExecMemoryBudget = { memoryBytes: number; swapBytes: number };
+export type HostExecMemoryUsage = HostExecMemoryBudget;
+
+function constrainToCgroupAncestors(capacity: HostExecMemoryBudget): void {
+  const limits = readCgroupV2MemoryLimits(["memory.max", "memory.high", "memory.swap.max"]);
+  for (const [file, value] of Object.entries(limits)) {
+    const dimension = file === "memory.swap.max" ? "swapBytes" : "memoryBytes";
+    capacity[dimension] = Math.min(capacity[dimension], value);
+  }
+}
+
+function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
   if (process.platform !== "linux") {
     return undefined;
   }
   const constrained = process.constrainedMemory();
-  const total = constrained > 0 ? Math.min(os.totalmem(), constrained) : os.totalmem();
-  return Math.max(1, Math.floor(Math.min(total / 4, (total - process.memoryUsage.rss()) / 2)));
+  const capacity = {
+    memoryBytes: constrained > 0 ? Math.min(os.totalmem(), constrained) : os.totalmem(),
+    swapBytes: 0,
+  };
+  try {
+    capacity.swapBytes =
+      Number(/^SwapTotal:\s+(\d+)/mu.exec(readFileSync("/proc/meminfo", "utf8"))?.[1] ?? 0) * 1024;
+  } catch {}
+  constrainToCgroupAncestors(capacity);
+  const total = capacity.memoryBytes;
+  const gatewayRss = process.memoryUsage.rss();
+  const hostReserve = Math.max(256 * 1024 ** 2, total / 8);
+  const gatewayReserve = Math.max(total / 8, gatewayRss * 1.5);
+  const singleCommandAllowance = Math.min(total / 4, (total - gatewayRss) / 2);
+  const memoryBytes = Math.max(
+    1,
+    Math.floor(Math.max(total - hostReserve - gatewayReserve, singleCommandAllowance)),
+  );
+  return {
+    memoryBytes:
+      memoryBytes < 1024 ** 2 ? memoryBytes : Math.floor(memoryBytes / 1024 ** 2) * 1024 ** 2,
+    swapBytes: Math.floor(Math.min(capacity.swapBytes, total / 4)),
+  };
 }
 
-function formatChildMemoryLimit(limitBytes: number, observedBytes: number): string {
-  return `Command killed for exceeding its host memory bound (${Math.ceil(observedBytes / 1024 ** 2)} MiB observed; ${Math.ceil(limitBytes / 1024 ** 2)} MiB limit). Reduce command concurrency or input size, split the work, or use a separately resource-limited worker.`;
+type SampledMemory = HostExecMemoryUsage & { exact?: boolean };
+type Census = {
+  memory: (pid: number) => Promise<SampledMemory>;
+  children: (pid: number) => Promise<number[]>;
+};
+type Snapshot = { pids: ReadonlyMap<number, SampledMemory>; extra: HostExecMemoryUsage };
+const emptySnapshot: Snapshot = { pids: new Map(), extra: { memoryBytes: 0, swapBytes: 0 } };
+type Watch = {
+  due: number;
+  snapshot: Snapshot;
+  usage: HostExecMemoryUsage;
+  cancelling: boolean;
+  confirmFailed?: boolean;
+  sample: (census: Census, preserveDue?: number) => Promise<void>;
+  limit: (observed: HostExecMemoryUsage, budget: HostExecMemoryBudget) => Promise<void>;
+};
+const owner = resolveGlobalSingleton(
+  Symbol.for("openclaw.hostExecMemory"),
+  (): {
+    budget?: HostExecMemoryBudget;
+    watches: Set<Watch>;
+    pidWatches: Map<number, Set<Watch>>;
+    total: HostExecMemoryUsage;
+    timer?: NodeJS.Timeout;
+    timerDue?: number;
+    sampling: boolean;
+    assessmentPending: boolean;
+  } => ({
+    watches: new Set(),
+    pidWatches: new Map(),
+    total: { memoryBytes: 0, swapBytes: 0 },
+    sampling: false,
+    assessmentPending: false,
+  }),
+);
+
+export function getHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
+  return (owner.budget = resolveHostExecMemoryBudget());
 }
 
-/** Follow every thread's children: native worker threads can spawn subprocesses too. */
+function formatLimit(observed: HostExecMemoryUsage, budget: HostExecMemoryBudget): string {
+  const mib = (bytes: number) => Math.ceil(bytes / 1024 ** 2);
+  return `Command killed because the shared host exec memory budget was exceeded (RAM ${mib(observed.memoryBytes)}/${mib(budget.memoryBytes)} MiB; swap ${mib(observed.swapBytes)}/${mib(budget.swapBytes)} MiB). Reduce concurrent work or input size. Check completed side effects before retrying; commands are never automatically replayed.`;
+}
+
+function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Promise<T> {
+  const reads = new Map<number, Promise<T>>();
+  return (pid) => {
+    let pending = reads.get(pid);
+    if (!pending) {
+      pending = read(pid);
+      reads.set(pid, pending);
+    }
+    return pending;
+  };
+}
+
+function createCensus(forceExact = false): Census {
+  const readStatus = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
+    const status = await readSmallKernelFile(`/proc/${pid}/status`);
+    if (!status.includes(rssField)) {
+      return undefined;
+    }
+    return {
+      memoryBytes: readStatusNumber(status, rssField) * 1024,
+      swapBytes: readStatusNumber(status, swapField) * 1024,
+      exact: false,
+    };
+  });
+  const readRollup = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
+    try {
+      const rollup = await readSmallKernelFile(`/proc/${pid}/smaps_rollup`);
+      if (rollup.includes(pssField)) {
+        return {
+          memoryBytes: readStatusNumber(rollup, pssField) * 1024,
+          swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
+          exact: true,
+        };
+      }
+    } catch {}
+    return undefined;
+  });
+  const exactMemory = shareReads(async (pid: number): Promise<SampledMemory> => {
+    const rollup = await readRollup(pid);
+    if (rollup) {
+      return rollup;
+    }
+    const status = await readStatus(pid);
+    return status ? { ...status, exact: true } : { memoryBytes: 0, swapBytes: 0, exact: true };
+  });
+  const memory = shareReads(async (pid: number): Promise<SampledMemory> => {
+    const budget = owner.budget;
+    if (!forceExact && budget && !nearBudget(owner.total, budget)) {
+      try {
+        const status = await readStatus(pid);
+        if (status && !nearBudget(status, budget)) {
+          return status;
+        }
+        return await exactMemory(pid);
+      } catch (statusError) {
+        const rollup = await readRollup(pid);
+        if (rollup) {
+          return rollup;
+        }
+        throw statusError;
+      }
+    }
+    return await exactMemory(pid);
+  });
+  return { memory, children: shareReads(readChildren) };
+}
+
+export async function readCgroupMemoryUsage(directory: string): Promise<HostExecMemoryUsage> {
+  const [memory, swap] = await Promise.all([
+    readSmallKernelFile(`${directory}/memory.current`),
+    readSmallKernelFile(`${directory}/memory.swap.current`),
+  ]);
+  const memoryBytes = Number(memory.toString().trim());
+  const swapBytes = Number(swap.toString().trim());
+  if (
+    !Number.isFinite(memoryBytes) ||
+    memoryBytes < 0 ||
+    !Number.isFinite(swapBytes) ||
+    swapBytes < 0
+  ) {
+    throw new Error("Host exec cgroup memory usage is unavailable");
+  }
+  return { memoryBytes, swapBytes };
+}
+
+async function readChildren(pid: number): Promise<number[]> {
+  const taskDirectory = `/proc/${pid}/task`;
+  const tids = await readdir(taskDirectory);
+  const options = supportsKernelReadBuffer ? { buffer: Buffer.allocUnsafe(4096) } : undefined;
+  const pids: number[] = [];
+  return new Promise((resolve, reject) => {
+    let index = 0;
+    let file: string;
+    const onRead = (error: NodeJS.ErrnoException | null, children: Buffer) => {
+      if (error) {
+        if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
+          reject(error);
+          return;
+        }
+      } else {
+        let childPid = 0;
+        for (let offset = 0; offset <= children.length; offset++) {
+          const digit = children[offset];
+          if (digit !== undefined && digit >= 48 && digit <= 57) {
+            childPid = childPid * 10 + digit - 48;
+          } else if (childPid > 0) {
+            pids.push(childPid);
+            childPid = 0;
+          }
+        }
+      }
+      next();
+    };
+    const onBufferedRead: typeof onRead = (error, children) => {
+      if (hasErrnoCode(error, "ERR_INVALID_ARG_VALUE")) {
+        readFileCallback(file, onRead);
+      } else {
+        onRead(error, children);
+      }
+    };
+    const next = () => {
+      if (index === tids.length) {
+        resolve(pids);
+        return;
+      }
+      file = `${taskDirectory}/${tids[index++]}/children`;
+      if (options) {
+        readFileCallback(file, options, onBufferedRead);
+      } else {
+        readFileCallback(file, undefined, onRead);
+      }
+    };
+    next();
+  });
+}
+
 async function readTreeMemory(
   rootPid: number,
-  limitBytes: number,
-  isStopped: () => boolean,
-): Promise<{ bytes: number; pids: Set<number> }> {
-  const pending = [rootPid];
-  const seen = new Set(pending);
-  let bytes = 0;
-  for (const pid of pending) {
-    if (isStopped()) {
-      return { bytes, pids: seen };
+  stopped: () => boolean,
+  census: Census,
+): Promise<Snapshot> {
+  const pids = new Map<number, SampledMemory>();
+  const seen = new Set([rootPid]);
+  for (const pid of seen) {
+    if (stopped()) {
+      break;
     }
     try {
-      const status = await readFile(`/proc/${pid}/status`);
-      // Include swapped private pages so swapping cannot hide a runaway allocation.
-      bytes += (readKilobytes(status, rssField) + readKilobytes(status, swapField)) * 1024;
-      if (bytes > limitBytes) {
-        return { bytes, pids: seen };
+      pids.set(pid, await census.memory(pid));
+      if (stopped()) {
+        break;
       }
-      for (const tid of await readdir(`/proc/${pid}/task`)) {
-        if (isStopped()) {
-          return { bytes, pids: seen };
-        }
-        try {
-          const children = await readFile(`/proc/${pid}/task/${tid}/children`);
-          let childPid = 0;
-          for (let offset = 0; offset <= children.length; offset++) {
-            const digit = children[offset];
-            if (digit !== undefined && digit >= 48 && digit <= 57) {
-              childPid = childPid * 10 + digit - 48;
-            } else {
-              if (childPid > 0 && !seen.has(childPid)) {
-                seen.add(childPid);
-                pending.push(childPid);
-              }
-              childPid = 0;
-            }
-          }
-        } catch (error) {
-          if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
-            throw error;
-          }
-        }
+      for (const child of await census.children(pid)) {
+        seen.add(child);
       }
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
@@ -95,58 +279,341 @@ async function readTreeMemory(
       }
     }
   }
-  return { bytes, pids: seen };
+  return { pids, extra: emptySnapshot.extra };
 }
 
-/** Nonoverlapping samples: every second near the bound or after discovering descendants. */
-export function watchChildMemory(params: {
-  pid?: number;
-  limitBytes?: number;
-  onLimit: (observedBytes: number) => void;
-  onDiagnostic: (text: string) => void;
-}): () => void {
-  const { pid, limitBytes } = params;
-  if (process.platform !== "linux" || !pid || !limitBytes) {
-    return () => {};
+function updatePidCharge(
+  watch: Watch,
+  pid: number,
+  previous: HostExecMemoryUsage | undefined,
+  next: HostExecMemoryUsage | undefined,
+) {
+  if (previous?.memoryBytes === next?.memoryBytes && previous?.swapBytes === next?.swapBytes) {
+    return;
   }
-  let stopped = false;
-  let warned = false;
-  let previousPids = new Set([pid]);
-  let timer: NodeJS.Timeout | undefined;
-  const sample = async () => {
-    let intervalMs = 1000;
-    try {
-      const { bytes, pids } = await readTreeMemory(pid, limitBytes, () => stopped);
-      intervalMs = bytes < limitBytes / 2 ? 5000 : 1000;
-      for (const childPid of pids) {
-        if (!previousPids.has(childPid)) {
-          intervalMs = 1000;
-        }
-      }
-      previousPids = pids;
-      if (!stopped && bytes > limitBytes) {
-        stopped = true;
-        params.onLimit(bytes);
-        params.onDiagnostic(`\n${formatChildMemoryLimit(limitBytes, bytes)}\n`);
-      }
-    } catch {
-      if (!stopped && !warned) {
-        warned = true;
-        params.onDiagnostic(
-          "\nWarning: OpenClaw could not read child memory usage; memory protection is degraded. Check procfs permissions.\n",
-        );
-      }
-    } finally {
-      if (!stopped) {
-        timer = setTimeout(() => void sample(), intervalMs);
-        timer.unref();
+  const pidWatches = owner.pidWatches.get(pid);
+  let memoryBytes = 0;
+  let swapBytes = 0;
+  if (pidWatches) {
+    for (const peer of pidWatches) {
+      if (peer !== watch) {
+        const usage = peer.snapshot.pids.get(pid)!;
+        memoryBytes = Math.max(memoryBytes, usage.memoryBytes);
+        swapBytes = Math.max(swapBytes, usage.swapBytes);
       }
     }
+  }
+  owner.total.memoryBytes +=
+    Math.max(memoryBytes, next?.memoryBytes ?? 0) -
+    Math.max(memoryBytes, previous?.memoryBytes ?? 0);
+  owner.total.swapBytes +=
+    Math.max(swapBytes, next?.swapBytes ?? 0) - Math.max(swapBytes, previous?.swapBytes ?? 0);
+  if (!next) {
+    pidWatches?.delete(watch);
+    if (!pidWatches?.size) {
+      owner.pidWatches.delete(pid);
+    }
+  } else if (!previous) {
+    if (pidWatches) {
+      pidWatches.add(watch);
+    } else {
+      owner.pidWatches.set(pid, new Set([watch]));
+    }
+  }
+}
+
+function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): boolean {
+  const previous = watch.snapshot;
+  owner.total.memoryBytes += snapshot.extra.memoryBytes - previous.extra.memoryBytes;
+  owner.total.swapBytes += snapshot.extra.swapBytes - previous.extra.swapBytes;
+  for (const pid of previous.pids.keys()) {
+    if (!snapshot.pids.has(pid)) {
+      updatePidCharge(watch, pid, previous.pids.get(pid), undefined);
+    }
+  }
+  const { usage } = watch;
+  usage.memoryBytes = snapshot.extra.memoryBytes;
+  usage.swapBytes = snapshot.extra.swapBytes;
+  let newDescendant = false;
+  for (const [pid, charge] of snapshot.pids) {
+    const oldCharge = previous.pids.get(pid);
+    newDescendant ||= !oldCharge && pid !== rootPid;
+    usage.memoryBytes += charge.memoryBytes;
+    usage.swapBytes += charge.swapBytes;
+    updatePidCharge(watch, pid, oldCharge, charge);
+  }
+  watch.snapshot = snapshot;
+  return newDescendant;
+}
+
+function nearBudget(usage: HostExecMemoryUsage, budget: HostExecMemoryBudget): boolean {
+  return (
+    usage.memoryBytes >= budget.memoryBytes / 2 ||
+    (usage.swapBytes > 0 && usage.swapBytes >= budget.swapBytes / 2)
+  );
+}
+
+function assess() {
+  if (owner.assessmentPending) {
+    return;
+  }
+  owner.assessmentPending = true;
+  queueMicrotask(() => {
+    owner.assessmentPending = false;
+    const budget = owner.budget;
+    if (!budget) {
+      return;
+    }
+    const { total } = owner;
+    if (!nearBudget(total, budget)) {
+      return;
+    }
+    const isApproximateWatch = (watch: Watch) => {
+      for (const usage of watch.snapshot.pids.values()) {
+        if (usage.exact === false) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const approximateWatches = Array.from(owner.watches).filter(isApproximateWatch);
+    const confirmApproximate = (targets: Watch[]) => {
+      if (targets.length === 0) {
+        return;
+      }
+      const exactCensus = createCensus(true);
+      for (const watch of targets) {
+        const previousDue = watch.due;
+        watch.due = Infinity;
+        void watch.sample(exactCensus, previousDue).catch(() => {});
+      }
+    };
+    let dimension: keyof HostExecMemoryUsage | undefined =
+      total.memoryBytes > budget.memoryBytes
+        ? "memoryBytes"
+        : total.swapBytes > budget.swapBytes
+          ? "swapBytes"
+          : undefined;
+    for (const watch of owner.watches) {
+      if (Number.isFinite(watch.due)) {
+        watch.due = Math.min(watch.due, performance.now() + 1000);
+      }
+    }
+    schedule();
+    if (!dimension) {
+      return;
+    }
+    const confirmedWatchCharge = (watch: Watch, dim: keyof HostExecMemoryUsage) => {
+      let bytes = watch.snapshot.extra[dim];
+      for (const usage of watch.snapshot.pids.values()) {
+        if (usage.exact !== false) {
+          bytes += usage[dim];
+        }
+      }
+      return bytes;
+    };
+    let confirmedOnly = false;
+    let reportedTotal: HostExecMemoryUsage = total;
+    if (approximateWatches.length > 0) {
+      const confirmedMemoryPids = new Map<number, number>();
+      const confirmedSwapPids = new Map<number, number>();
+      let provenMemory = 0;
+      let provenSwap = 0;
+      for (const watch of owner.watches) {
+        provenMemory += watch.snapshot.extra.memoryBytes;
+        provenSwap += watch.snapshot.extra.swapBytes;
+        for (const [pid, usage] of watch.snapshot.pids) {
+          if (usage.exact === false) {
+            continue;
+          }
+          confirmedMemoryPids.set(
+            pid,
+            Math.max(confirmedMemoryPids.get(pid) ?? 0, usage.memoryBytes),
+          );
+          confirmedSwapPids.set(pid, Math.max(confirmedSwapPids.get(pid) ?? 0, usage.swapBytes));
+        }
+      }
+      for (const bytes of confirmedMemoryPids.values()) {
+        provenMemory += bytes;
+      }
+      for (const bytes of confirmedSwapPids.values()) {
+        provenSwap += bytes;
+      }
+      const confirmedDimension: keyof HostExecMemoryUsage | undefined =
+        provenMemory > budget.memoryBytes
+          ? "memoryBytes"
+          : provenSwap > budget.swapBytes
+            ? "swapBytes"
+            : undefined;
+      const idleApproximate = approximateWatches.filter(
+        (watch) => Number.isFinite(watch.due) && !watch.confirmFailed,
+      );
+      let needsRankConfirmation = false;
+      if (confirmedDimension && idleApproximate.length > 0) {
+        let confirmedWinner: Watch | undefined;
+        let confirmedLargest = 0;
+        for (const watch of owner.watches) {
+          const charge = confirmedWatchCharge(watch, confirmedDimension);
+          if (charge > confirmedLargest) {
+            confirmedLargest = charge;
+            confirmedWinner = watch;
+          }
+        }
+        needsRankConfirmation = idleApproximate.some(
+          (watch) =>
+            watch !== confirmedWinner && watch.usage[confirmedDimension] > confirmedLargest,
+        );
+      }
+      if (!confirmedDimension || needsRankConfirmation) {
+        confirmApproximate(idleApproximate);
+        return;
+      }
+      dimension = confirmedDimension;
+      confirmedOnly = true;
+      reportedTotal = { memoryBytes: provenMemory, swapBytes: provenSwap };
+    }
+    let victim: Watch | undefined;
+    let largest = 0;
+    for (const watch of owner.watches) {
+      if (watch.cancelling) {
+        return;
+      }
+      const bytes = confirmedOnly ? confirmedWatchCharge(watch, dimension) : watch.usage[dimension];
+      if (bytes > largest) {
+        largest = bytes;
+        victim = watch;
+      }
+    }
+    if (victim) {
+      const selected = victim;
+      selected.cancelling = true;
+      void selected.limit(reportedTotal, budget).catch(() => {
+        selected.cancelling = false;
+        process.emitWarning(
+          "Host exec memory cancellation failed; shared memory protection is degraded",
+        );
+      });
+    }
+  });
+}
+
+function nextDue() {
+  let due = Infinity;
+  for (const watch of owner.watches) {
+    due = Math.min(due, watch.due);
+  }
+  return due;
+}
+
+function schedule(addedDue?: number) {
+  if (owner.sampling) {
+    return;
+  }
+  // A new deadline can only move an armed timer earlier. Rescan after a batch,
+  // a budget change or removal of the earliest watch.
+  const due = addedDue === undefined ? nextDue() : Math.min(addedDue, owner.timerDue ?? Infinity);
+  if (due === owner.timerDue) {
+    return;
+  }
+  clearTimeout(owner.timer);
+  owner.timer = undefined;
+  owner.timerDue = undefined;
+  if (!Number.isFinite(due)) {
+    return;
+  }
+  owner.timer = runInDetachedAsyncContext(() =>
+    setTimeout(() => sample(), Math.max(0, Math.ceil(due - performance.now()))),
+  );
+  owner.timerDue = due;
+  owner.timer.unref();
+}
+
+function sample() {
+  owner.timer = undefined;
+  owner.timerDue = undefined;
+  owner.sampling = true;
+  const due = Array.from(owner.watches).filter((watch) => watch.due <= performance.now() + 999);
+  const census = createCensus(false);
+  for (const watch of due) {
+    watch.due = Infinity;
+    void watch.sample(census).catch(() => {});
+  }
+  owner.sampling = false;
+  schedule();
+}
+
+export function watchHostExecMemory(
+  params: (
+    | { pid: number; readUsage?: never }
+    | {
+        pid?: never;
+        readUsage: () => Promise<HostExecMemoryUsage>;
+      }
+  ) & {
+    onLimit: () => void | Promise<void>;
+    onDiagnostic: (text: string) => void;
+  },
+): () => void {
+  if (!getHostExecMemoryBudget()) {
+    return () => {};
+  }
+  let warned = false;
+  const watch: Watch = {
+    due: performance.now() + 1000,
+    snapshot: emptySnapshot,
+    usage: { memoryBytes: 0, swapBytes: 0 },
+    cancelling: false,
+    limit: AsyncLocalStorage.bind(async (observed, budget) => {
+      try {
+        params.onDiagnostic(`\n${formatLimit(observed, budget)}\n`);
+      } finally {
+        await params.onLimit();
+      }
+    }),
+    sample: AsyncLocalStorage.bind(async (census, preserveDue) => {
+      if (!owner.watches.has(watch)) {
+        return;
+      }
+      let intervalMs = 1000;
+      try {
+        const snapshot = params.readUsage
+          ? { pids: emptySnapshot.pids, extra: await params.readUsage() }
+          : await readTreeMemory(params.pid, () => !owner.watches.has(watch), census);
+        if (!owner.watches.has(watch)) {
+          return;
+        }
+        watch.confirmFailed = false;
+        intervalMs = replaceSnapshot(watch, snapshot, params.pid) ? 1000 : 5000;
+        assess();
+      } catch {
+        if (preserveDue !== undefined && owner.watches.has(watch)) {
+          watch.confirmFailed = true;
+          assess();
+        }
+        if (owner.watches.has(watch) && !warned) {
+          warned = true;
+          params.onDiagnostic(
+            "\nWarning: OpenClaw could not read workload memory usage; shared memory protection is degraded. Check procfs and cgroup permissions.\n",
+          );
+        }
+      } finally {
+        if (owner.watches.has(watch)) {
+          const scheduledDue = performance.now() + intervalMs;
+          watch.due =
+            preserveDue !== undefined ? Math.min(preserveDue, scheduledDue) : scheduledDue;
+          schedule(watch.due);
+        }
+      }
+    }),
   };
-  timer = setTimeout(() => void sample(), 1000);
-  timer.unref();
+  owner.watches.add(watch);
+  schedule(watch.due);
   return () => {
-    stopped = true;
-    clearTimeout(timer);
+    if (owner.watches.delete(watch)) {
+      replaceSnapshot(watch, emptySnapshot);
+      if (watch.due === owner.timerDue || !owner.watches.size) {
+        schedule();
+      }
+    }
   };
 }

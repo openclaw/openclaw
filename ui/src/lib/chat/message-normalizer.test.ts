@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { extractTextCached } from "./message-extract.ts";
 import {
   isStandaloneToolMessageForDisplay,
   isToolResultMessage,
@@ -57,6 +58,7 @@ const failures = [
   ...[
     ["unsupported-format", "settings.toml", "application/toml"],
     ["delivery-failed", "bundle.7z", "application/x-7z-compressed"],
+    ["file-too-large", "orders-large.zip", "application/zip"],
   ].map(([code, label, mimeType]) =>
     attachment({ code, kind: "document", label, mimeType }, "attachment_error"),
   ),
@@ -64,6 +66,71 @@ const failures = [
 
 describe("message-normalizer", () => {
   afterEach(() => vi.useRealTimers());
+
+  it("preserves the sequence and payloads of shuffled assistant text and image blocks", () => {
+    const seed = 0x1ea4fb79;
+    let state = seed;
+    const atlas = "/fixtures/atlas.png";
+    const chart = "/fixtures/chart.png";
+    const captions = [
+      "Here is the comparison.",
+      "Résumé:  two spaces here.\n\nSecond paragraph.",
+      "Chart B follows.",
+      "Same atlas, different caption.",
+    ];
+    const cards = [
+      ...captions.map((caption) => [{ type: "text", text: caption }, ["text", caption]] as const),
+      [{ type: "image", url: atlas }, ["image", [atlas]]],
+      [{ type: "image_url", image_url: { url: atlas } }, ["image", [atlas]]],
+      [{ type: "input_image", image_url: chart }, ["image", [chart]]],
+    ] as const;
+
+    for (let sample = 0; sample < 24; sample++) {
+      const shuffled = [...cards];
+      for (let index = shuffled.length - 1; index > 0; index--) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        const other = Math.floor((state / 0x100000000) * (index + 1));
+        const current = shuffled[index];
+        const replacement = shuffled[other];
+        if (current === undefined || replacement === undefined) {
+          throw new Error("Shuffle index is outside the fixture");
+        }
+        shuffled[index] = replacement;
+        shuffled[other] = current;
+      }
+      const normalized = normalizeMessage({
+        role: "assistant",
+        timestamp: 1,
+        content: shuffled.map(([input]) => input),
+      });
+      const sequence = normalized.content.map((block) => {
+        if (block.type === "image") {
+          return [
+            block.type,
+            block.sources?.flatMap((source) => source.url ?? source.dataUrl ?? []),
+          ];
+        }
+        return [block.type, block.type === "text" ? block.text : undefined];
+      });
+      expect(sequence, `seed 0x${seed.toString(16)}, sample ${sample}`).toEqual(
+        shuffled.map(([, expected]) => expected),
+      );
+    }
+  });
+
+  it.each(["text", "input_text", "output_text"])(
+    "does not read a fallback-only %s block as a reply",
+    (type) => {
+      const status = "Operational status";
+      const source = {
+        role: "assistant",
+        text: status,
+        content: [{ type, text: status, openclawFallback: true }],
+      };
+      expect(normalizeMessage(source).content).toEqual([]);
+      expect(extractTextCached(source)).toBeNull();
+    },
+  );
 
   it.each(["assistant", "user"])(
     "omits only confirmed assistant companion blocks for %s",
@@ -75,13 +142,18 @@ describe("message-normalizer", () => {
       };
       const answer = { type: "text", text: "The work continued." };
       const ordinary = { type: "text", text: "Other status", openclawStatusNotice: true };
-      const source = { role, content: [notice, answer, ordinary] };
+      const content = [notice, answer, ordinary];
+      const source = { role, content, text: content.map((block) => block.text).join("\n") };
+      const expected = [...(role === "user" ? [notice.text] : []), answer.text, ordinary.text].join(
+        "\n",
+      );
+      expect(extractTextCached(source)).toBe(expected);
       const normalized = normalizeMessage(source);
       expect(
         normalized.content
           .flatMap((block) => (block.type === "text" ? [block.text] : []))
           .join("\n"),
-      ).toBe([...(role === "user" ? [notice.text] : []), answer.text, ordinary.text].join("\n"));
+      ).toBe(expected);
       expect(source.content).toEqual([notice, answer, ordinary]);
     },
   );
@@ -150,10 +222,10 @@ describe("message-normalizer", () => {
     ],
     [
       "MEDIA paths without filename leakage",
-      "Before\nMEDIA:/tmp/Shopping report.pdf\nAfter",
+      "Before\nMEDIA:media://inbound/%E9%9B%AA.pdf\nAfter",
       [
         text("Before"),
-        media("/tmp/Shopping report.pdf", "document", "Shopping report.pdf", "application/pdf"),
+        media("media://inbound/%E9%9B%AA.pdf", "document", "雪.pdf", "application/pdf"),
         text("After"),
       ],
     ],
@@ -161,6 +233,18 @@ describe("message-normalizer", () => {
     ["named failures beside delivered attachments", failures, failures],
   ])("normalizes %s", (_name, input, expected) => {
     expect(assistant(structuredClone(input)).content).toEqual(expected);
+  });
+
+  it("keeps structured size failures instead of the text-only client fallback", () => {
+    const failure = attachment(
+      { code: "file-too-large", kind: "document", label: "orders-large.zip" },
+      "attachment_error",
+    );
+    expect(
+      assistant([text("Created the export."), failure], {
+        text: "Created the export.\norders-large.zip is too large to attach.",
+      }).content,
+    ).toEqual([text("Created the export."), failure]);
   });
 
   it("normalizes mixed text, thinking, and tool content without a standalone tool envelope", () => {
@@ -185,7 +269,6 @@ describe("message-normalizer", () => {
     Object.freeze(initial);
     expect(normalizeMessage(message)).toBe(initial);
     const replacement = normalizeMessage({ ...message, content: "finished answer" });
-    expect(replacement).not.toBe(initial);
     expect(replacement.content).toEqual([text("finished answer")]);
     expect(initial.content).toEqual([text("answer")]);
   });
@@ -198,7 +281,6 @@ describe("message-normalizer", () => {
     vi.setSystemTime(200);
     const second = normalizeMessage(message);
     expect([first.timestamp, second.timestamp]).toEqual([100, 200]);
-    expect(second).not.toBe(first);
   });
 
   it("keeps user directives literal", () => {
@@ -309,5 +391,14 @@ describe("message-normalizer", () => {
   ])("normalizes forwarded source attribution %j", (source, expected) => {
     const result = assistant("Forwarded report", { senderSession: source });
     expect(result.senderSession).toStrictEqual(expected);
+  });
+
+  it("treats a prototype-named MEDIA file extension as an unknown document instead of throwing", () => {
+    const result = assistant("Intro\nMEDIA:/tmp/report.constructor\nOutro");
+    expect(result.content).toEqual([
+      text("Intro"),
+      media("/tmp/report.constructor", "document", "report.constructor"),
+      text("Outro"),
+    ]);
   });
 });

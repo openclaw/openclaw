@@ -99,15 +99,14 @@ vi.mock("../hooks/loader.js", () => ({
   prepareInternalHooks: async () => ({ loadedCount: 0, commit: () => true }),
 }));
 vi.mock("../hooks/internal-hooks.js", () => ({ hasInternalHookListeners: () => false }));
-vi.mock("../agents/main-session-recovery/main-session-restart-recovery-marking.js", () => ({
-  markStartupOrphanedMainSessionsForRecovery: async () => ({ marked: 0, skipped: 0 }),
-}));
 vi.mock("./server-startup-model-runtime.js", () => ({
   publishConfiguredModelRuntimeSnapshots: async () => {},
   hydrateConfiguredExternalCliAuth: async () => ({}),
 }));
-vi.mock("../auto-reply/reply/dispatch-from-config.runtime-loaders.js", () => ({
-  loadGetReplyFromConfigRuntime: async () => ({ prewarmConfigDrivenReplyRuntime: async () => {} }),
+// mock-isolation: Restart-sentinel setup prepares runtimes without executing agent turns.
+vi.mock("../auto-reply/reply/get-reply-run-helpers.js", () => ({
+  loadEmbeddedAgentRuntime: async () => {},
+  loadSessionUpdatesRuntime: async () => {},
 }));
 const { startGatewaySidecars } = await import("./server-startup-sidecars.js");
 const sessionWorker = await vi.importActual<typeof SessionWorker>(
@@ -356,7 +355,6 @@ it.each(["queued", "running", "admission"] as const)(
         stopped = true;
       });
       if (phase === "running") {
-        // The initial startup timer has settled; only this retry can hold stop open.
         for (let turn = 0; turn < 5; turn += 1) {
           await Promise.resolve();
         }
@@ -421,6 +419,28 @@ it.each([
   },
 );
 
+it("keeps a requested channel delivery after a config restart", async () => {
+  const state = statePair();
+  await state.write(
+    restartPayload({
+      kind: "config-patch",
+      message: "Settings saved",
+      stats: { mode: "config.patch", requiresRestart: true },
+    }),
+  );
+
+  await wake({ startupStartedAt: 124 });
+
+  expect(mocks.sendDurableMessageBatchCore).toHaveBeenCalledWith(
+    expect.objectContaining({
+      payloads: [expect.objectContaining({ text: expect.stringContaining("Settings saved") })],
+    }),
+    undefined,
+    expect.anything(),
+  );
+  expect(await state.read()).toBeNull();
+});
+
 it.each([false, true])(
   "consumes only the captured restart sentinel after preparation changes state root (newer=%s)",
   async (replaceOriginal) => {
@@ -461,7 +481,10 @@ it.each(["continuation", "other-handoff", "other-run", "restart", "stopped"] as 
   async (replacement) => {
     const state = statePair();
     const { env, context } = state;
-    const run = createUpdateRun({ trigger: "cli", origin: { sessionKey } }, { env });
+    const run = createUpdateRun(
+      { trigger: "cli", origin: { sessionKey, requester: { channel: "matrix" } } },
+      { env },
+    );
     const payload = {
       ...pendingPayload(run.runId, { handoffId: "synthetic-update-handoff" }),
       deliveryContext,
@@ -469,7 +492,6 @@ it.each(["continuation", "other-handoff", "other-run", "restart", "stopped"] as 
     await state.write(payload);
     const unrelated = await state.other.write(unrelatedPayload);
     let retained: Sentinel = null;
-    let terminalRevision = 0;
     let shouldRun = true;
     const readSnapshot = restartSentinel.readRestartSentinel;
     vi.spyOn(restartSentinel, "readRestartSentinel").mockImplementationOnce(async (readEnv) => {
@@ -491,7 +513,6 @@ it.each(["continuation", "other-handoff", "other-run", "restart", "stopped"] as 
               },
             },
       );
-      terminalRevision = retained.revision;
       finishUpdateRun(run.runId, { status: "succeeded" }, { env: state.env });
       setTestEnvValue("OPENCLAW_STATE_DIR", state.other.root);
       shouldRun = replacement !== "stopped";
@@ -509,16 +530,9 @@ it.each(["continuation", "other-handoff", "other-run", "restart", "stopped"] as 
       replacement === "stopped" ? null : "completed",
     );
     if (replacement === "continuation") {
-      expect(mocks.dispatchAssembledChannelTurn).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          ctxPayload: expect.objectContaining({
-            Body: "Continue after this update.",
-            MessageSid: `restart-sentinel:agent:main:main:agentTurn:${terminalRevision}`,
-          }),
-        }),
-      );
+      expect(mocks.dispatchAssembledChannelTurn).not.toHaveBeenCalled();
       await wake({ context });
-      expect(mocks.dispatchAssembledChannelTurn).toHaveBeenCalledOnce();
+      expect(mocks.dispatchAssembledChannelTurn).not.toHaveBeenCalled();
     }
   },
 );
@@ -547,7 +561,10 @@ it.each(["verifying", "terminal-before-marker", "replaced-handoff", "replaced-ki
         },
       );
     }
-    const run = createUpdateRun({ trigger: "cli", origin: { sessionKey } }, { env });
+    const run = createUpdateRun(
+      { trigger: "cli", origin: { sessionKey, requester: { channel: "matrix" } } },
+      { env },
+    );
     if (phase === "verifying") {
       recordUpdateRunPhase(run.runId, "verifying", {}, { env });
     }

@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -21,7 +22,7 @@ import {
 } from "../../scripts/lib/local-build-metadata.mts";
 import { hasUnjoinedWork } from "../../scripts/lib/managed-child-process.mts";
 import { writeUpdateCompatibilityChunks } from "../../scripts/lib/update-compat-chunks.mts";
-import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-process-env.mts";
+import { resolveNodeCompilerArgs } from "../../scripts/lib/vitest-node-args.mts";
 import { listCoreRuntimePostBuildOutputs } from "../../scripts/runtime-postbuild.mts";
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mts";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
@@ -30,7 +31,8 @@ import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../helpers/fixture-receipts.js";
-import { isProcessAlive } from "../helpers/process-wait.js";
+import { launcherFixtureModules } from "../helpers/openclaw-launcher-fixture.js";
+import { isProcessAlive, waitForDead } from "../helpers/process-wait.js";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
 import { runNodeScript } from "../helpers/run-node-script.js";
@@ -56,8 +58,6 @@ async function fixturePidBeforeSettlement(
   signal: AbortSignal,
   message: string,
 ): Promise<number> {
-  // The fixture commits the PID before its receipt. The command may settle first
-  // on the independent process channel; its durable record decides that race.
   const settled = command.then((result) => {
     if (!existsSync(pidPath) || !(Number(readFileSync(pidPath, "utf8")) > 0)) {
       throw new Error(`${message}: ${formatShimResult(result)}`);
@@ -67,28 +67,6 @@ async function fixturePidBeforeSettlement(
   const pid = Number(readFileSync(pidPath, "utf8"));
   expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
   return pid;
-}
-
-async function waitForFixtureExit(pids: number[], signal: AbortSignal): Promise<void> {
-  // Native owner death can orphan escaped workers, so no retained ChildProcess
-  // can join them. Only test cancellation bounds this foreign-PID observation.
-  let tick: ReturnType<typeof setTimeout> | undefined;
-  try {
-    while (pids.some(isProcessAlive)) {
-      await withinTest(
-        new Promise<void>((resolve) => {
-          tick = setTimeout(resolve, 5);
-        }),
-        signal,
-      ).catch((cause: unknown) => {
-        throw new Error(`process still alive: ${pids.filter(isProcessAlive).join(", ")}`, {
-          cause,
-        });
-      });
-    }
-  } finally {
-    clearTimeout(tick);
-  }
 }
 
 const sourceRunnerServiceFixtureUrl = new URL(
@@ -110,7 +88,6 @@ const preparedRunnerModules = [
 function prepareRunnerEnv(env: NodeJS.ProcessEnv, implementations: string[] = []) {
   const modules: Array<readonly [URL, URL]> = [...preparedRunnerModules];
   for (const implementation of implementations) {
-    // These generated fixtures are already JavaScript; prepare their bytes before the guard.
     const prepared = `${implementation}.mjs`;
     copyFileSync(implementation, prepared);
     modules.push([pathToFileURL(implementation), pathToFileURL(prepared)]);
@@ -137,6 +114,64 @@ function writePrebuiltRuntime(root: string) {
   writeBuildStamp({ cwd: root });
   writeRuntimePostBuildStamp({ cwd: root });
 }
+
+it.for([false, true])(
+  "explains unwritable source artifacts without repairing an immutable release (immutable: %s)",
+  async (immutable, { skip }) => {
+    if (!immutable && (process.platform === "win32" || process.getuid?.() === 0)) {
+      skip("requires a non-root POSIX mode-bit denial");
+    }
+    await withShimFixture("scripts/run-node.mjs", async ({ checkoutRoot, runNode }) => {
+      const artifacts = path.join(checkoutRoot, ".artifacts");
+      const dist = path.join(checkoutRoot, "dist");
+      expect(existsSync(dist)).toBe(false);
+      if (immutable) {
+        expect(existsSync(artifacts)).toBe(false);
+        writeFileSync(
+          path.join(checkoutRoot, "deployment.json"),
+          JSON.stringify({ kind: "git", sourceHead: "a".repeat(40) }),
+        );
+      } else {
+        mkdirSync(artifacts, { mode: 0o555 });
+      }
+      try {
+        const result = await runNode(
+          [path.resolve("scripts/run-node.mjs"), "users", "list", "--json"],
+          prepareRunnerEnv({
+            ...process.env,
+            OPENCLAW_RUNNER_LOG: "0",
+            OPENCLAW_RUN_NODE_OUTPUT_LOG: "",
+            OPENCLAW_BUILD_PRIVATE_QA: "0",
+            OPENCLAW_FORCE_BUILD: "0",
+          }),
+          checkoutRoot,
+        );
+        expect(result.error, formatShimResult(result)).toBeUndefined();
+        expect(result.status, formatShimResult(result)).toBe(1);
+        expect(result.stdout).toBe("");
+        if (immutable) {
+          expect(result.stderr).toContain(
+            "Cannot regenerate build artifacts in an immutable deployment (build stamp missing)",
+          );
+          expect(result.stderr).not.toContain("Cannot prepare source-runner artifacts");
+          expect(existsSync(artifacts)).toBe(false);
+        } else {
+          expect(result.stderr).toContain("Cannot prepare source-runner artifacts (EACCES)");
+          expect(result.stderr).toContain("The CLI command has not run.");
+          expect(result.stderr).toContain("writable checkout");
+        }
+        expect(result.stderr).toContain("installed `openclaw` command");
+        expect(result.stderr).toContain("node openclaw.mjs");
+        expect(existsSync(path.join(artifacts, "run-node-build.lock"))).toBe(false);
+        expect(existsSync(dist)).toBe(false);
+      } finally {
+        if (!immutable) {
+          chmodSync(artifacts, 0o755);
+        }
+      }
+    });
+  },
+);
 
 it.runIf(process.platform !== "win32").for(["runner", "shim"] as const)(
   "preserves %s interruption while waiting for cleanup custody release",
@@ -220,7 +255,6 @@ process.kill(process.pid, "SIGKILL");
               frames += chunk;
               if (!releaseObserved && /(?:^|\n)release [^\n]+\n/u.test(frames)) {
                 releaseObserved = true;
-                // Hold the real acknowledgement before the normal owner writes it.
                 channel.cork();
                 releasePending.resolve();
               }
@@ -266,7 +300,7 @@ process.kill(process.pid, "SIGKILL");
 it.runIf(process.platform !== "win32")(
   "preserves gateway watch signal loss across compile-cache process replacement",
   async ({ signal }) => {
-    const nodeArgs = resolveVitestNodeArgs();
+    const nodeArgs = resolveNodeCompilerArgs();
     await withShimFixture("scripts/run-node.mjs", async (fixture) => {
       const { checkoutRoot, fixtureRoot, implementationPath } = fixture;
       const childPidPath = path.join(fixtureRoot, "child.pid");
@@ -274,24 +308,7 @@ it.runIf(process.platform !== "win32")(
       const launcherPidPath = path.join(fixtureRoot, "launcher.pid");
       const invocationsPath = path.join(fixtureRoot, "invocations.jsonl");
       const releasePath = path.join(fixtureRoot, "release");
-      for (const filename of [
-        "openclaw.mjs",
-        "cli-invocation.mjs",
-        "node-host-launcher.mjs",
-        "node-compile-cache.mjs",
-        "node-version.mjs",
-        "node-runtime-update.mjs",
-        "node-runtime-recovery.mjs",
-        "cli-parent-lifetime.mjs",
-        "node-runtime-env.mjs",
-        "cli-root-options.mjs",
-        "gateway-run-argv.mjs",
-        "gateway-shutdown-budget.mjs",
-        "node-sqlite.mjs",
-        "node-sqlite-capabilities.mjs",
-        "runtime-process-bootstrap.generated.mjs",
-        "runtime-process-scripts.generated.mjs",
-      ]) {
+      for (const filename of launcherFixtureModules) {
         copyFileSync(filename, path.join(checkoutRoot, filename));
       }
       mkdirSync(path.join(checkoutRoot, "src"));
@@ -375,8 +392,6 @@ else process.exit(outcome);
         PNPM_CONFIG_MODULES_DIR: path.dirname(
           path.dirname(createRequire(import.meta.url).resolve("tsx/package.json")),
         ),
-        // The copied shim runs from a fixture cwd with no tsconfig; pin this
-        // checkout so run-node.mts's profile graph resolves workspace imports.
         TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
       };
       delete env.NODE_OPTIONS;
@@ -429,7 +444,6 @@ else process.exit(outcome);
           expect(readFileSync(invocationsPath, "utf8")).toBe('["gateway"]\n');
         },
         async () => {
-          // Release even a late-starting child, then join the inherited pipes and outer group.
           writeFileSync(releasePath, "release");
           const result = await command;
           if (result.error) {
@@ -441,7 +455,6 @@ else process.exit(outcome);
         const failure = toErrorObject(error, "Gateway watch fixture failed");
         failure.message += `\nGateway watch command:\n${formatShimResult(result)}`;
         if (hasUnjoinedWork(failure)) {
-          // The shim fixture needs this marker at the top level to retain unjoined inputs.
           Object.assign(failure, { processTreeState: "indeterminate" });
         }
         throw failure;
@@ -510,8 +523,6 @@ it.runIf(process.platform !== "win32").for(["runner", "watch"] as const)(
         writeFileSync(path.join(root, "terminate"), "terminate");
         const result = await withinTest(command, signal);
         expect(result.error, formatShimResult(result)).toBeUndefined();
-        // The managed test command converts the actual OS signal to its shell
-        // status. The old runner returns1; the old watch/doctor path returns0.
         expect(result.status, formatShimResult(result)).toBe(137);
         expect(observedExit).toEqual({ code: null, signal: "SIGKILL" });
         expect(existsSync(path.join(root, "doctor-started"))).toBe(false);
@@ -524,14 +535,12 @@ it.runIf(process.platform !== "win32").for(["runner", "watch"] as const)(
         );
       },
       async () => {
-        // This private release is independent of the native cleanup under test.
-        // It also stops fixtures created while an early failure is unwinding.
         writeFileSync(path.join(root, "release"), "release");
         await command;
       },
       ...pidPaths.map((pidPath) => async () => {
         if (existsSync(pidPath)) {
-          await waitForFixtureExit([Number(readFileSync(pidPath, "utf8"))], signal);
+          await waitForDead(Number(readFileSync(pidPath, "utf8")), signal, "reject");
         }
       }),
       () => {
@@ -554,7 +563,6 @@ it.runIf(process.platform !== "win32")(
   async ({ signal }) => {
     await withShimFixture("scripts/run-node.mjs", async (fixture) => {
       const { checkoutRoot, fixtureRoot, implementationPath, wrapperPath, runNode } = fixture;
-      mkdirSync(path.join(checkoutRoot, ".git"));
       const childPidPath = path.join(fixtureRoot, "child.pid");
       const wrapperPidPath = path.join(fixtureRoot, "wrapper.pid");
       const childPath = path.join(fixtureRoot, "resistant-child.mjs");
@@ -598,8 +606,6 @@ else process.exit(outcome);
         PNPM_CONFIG_MODULES_DIR: path.dirname(
           path.dirname(createRequire(import.meta.url).resolve("tsx/package.json")),
         ),
-        // The copied shim runs from a fixture cwd with no tsconfig; pin this
-        // checkout so run-node.mts's profile graph resolves workspace imports.
         TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
       };
       delete env.NODE_OPTIONS;
@@ -608,33 +614,45 @@ else process.exit(outcome);
         prepareRunnerEnv(env, [implementationPath]),
         checkoutRoot,
       );
-      try {
-        const childPid = await fixturePidBeforeSettlement(
-          childPidPath,
-          command,
-          signal,
-          "Dev runner exited before its child started",
-        );
-        // The implementation records its wrapper before runNodeMain can spawn the child.
-        const wrapperPid = Number(readFileSync(wrapperPidPath, "utf8"));
-        process.kill(wrapperPid, "SIGTERM");
-        const result = await withinTest(command, signal);
-        expect(result.error, formatShimResult(result)).toBeUndefined();
-        expect(isProcessAlive(childPid), "the stopped runner still owns a live child").toBe(false);
-        expect(result.status).not.toBe(0);
-      } finally {
-        // Negative controls can orphan a separate process group; the test owns its cleanup.
-        if (existsSync(childPidPath)) {
-          const childPid = Number(readFileSync(childPidPath, "utf8"));
-          if (isProcessAlive(childPid)) {
-            process.kill(-childPid, "SIGKILL");
+      await runQaGatewayFixture(
+        async () => {
+          const childPid = await fixturePidBeforeSettlement(
+            childPidPath,
+            command,
+            signal,
+            "Dev runner exited before its child started",
+          );
+          const wrapperPid = Number(readFileSync(wrapperPidPath, "utf8"));
+          process.kill(wrapperPid, "SIGTERM");
+          const result = await withinTest(command, signal);
+          expect(result.error, formatShimResult(result)).toBeUndefined();
+          expect(isProcessAlive(childPid), "the stopped runner still owns a live child").toBe(
+            false,
+          );
+          expect(result.status).not.toBe(0);
+        },
+        async () => {
+          if (existsSync(childPidPath)) {
+            try {
+              const childPid = Number(readFileSync(childPidPath, "utf8"));
+              if (!Number.isSafeInteger(childPid) || childPid <= 1) {
+                throw new Error("Invalid resistant-child PID; cleanup custody unverified");
+              }
+              if (isProcessAlive(childPid)) {
+                process.kill(-childPid, "SIGKILL");
+              }
+              await command;
+              await waitForDead(childPid, signal, "reject");
+            } catch (error) {
+              throw Object.assign(toErrorObject(error, "Resistant-child cleanup failed"), {
+                processTreeState: "indeterminate",
+              });
+            }
+          } else {
+            await command;
           }
-          await command;
-          await waitForFixtureExit([childPid], signal);
-        } else {
-          await command;
-        }
-      }
+        },
+      );
     });
   },
 );

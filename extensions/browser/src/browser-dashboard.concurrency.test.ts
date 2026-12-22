@@ -31,7 +31,7 @@ vi.mock("./browser/cdp.helpers.js", () => ({
 }));
 vi.mock("./browser/pw-session-page-target.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./browser/pw-session-page-target.js")>()),
-  isConnectionScopedPage: () => false,
+  pageCloseClosesConnection: () => false,
 }));
 vi.mock("./browser/pw-session-connection.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./browser/pw-session-connection.js")>()),
@@ -138,8 +138,8 @@ describe("Browser dashboard operation ordering", () => {
       const cdpUrl = "http://127.0.0.1:9222";
       const closePage = () =>
         identity === "known"
-          ? closePageByTargetIdViaPlaywright({ cdpUrl, targetId: "target-1" })
-          : closePageViaPlaywright({ cdpUrl });
+          ? closePageByTargetIdViaPlaywright({ cdpUrl, cdpPolicy: {}, targetId: "target-1" })
+          : closePageViaPlaywright({ cdpUrl, cdpPolicy: {} });
       let closing: Promise<void> | undefined;
       let opened = false;
       const opening = requestBrowserDashboard(request).then((result) => {

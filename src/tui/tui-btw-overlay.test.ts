@@ -1,11 +1,12 @@
 import type { OverlayHandle } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 import { createBtwPresenter } from "./tui-btw-overlay.js";
 
 const setup = () => {
   const handles: OverlayHandle[] = [];
   const openOverlay = vi.fn(() => {
-    const handle = { hide: vi.fn() } as unknown as OverlayHandle;
+    const handle = createOverlayHandle();
     handles.push(handle);
     return handle;
   });
@@ -102,7 +103,7 @@ describe("createBtwPresenter", () => {
         vi.advanceTimersByTime(60_000);
         expect(chatLog.addSystem).toHaveBeenCalledTimes(2);
         expect(chatLog.addSystem).toHaveBeenLastCalledWith(
-          "btw failed: no answer received. Check the model, then try again.",
+          "Still waiting for a side answer.",
         );
       } finally {
         vi.useRealTimers();
@@ -139,14 +140,14 @@ describe("createBtwPresenter", () => {
       }
     });
 
-    it("reports a failure when no answer arrives in time", () => {
+    it("reports a wait rather than declaring a slow side question failed", () => {
       vi.useFakeTimers();
       try {
         const { presenter, chatLog } = setup();
         presenter.noteRunId("r1");
         vi.advanceTimersByTime(60_000);
         expect(chatLog.addSystem).toHaveBeenLastCalledWith(
-          "btw failed: no answer received. Check the model, then try again.",
+          "Still waiting for a side answer.",
         );
       } finally {
         vi.useRealTimers();

@@ -1,6 +1,8 @@
-// Appearance-only controls operate on the canonical outbox; startup does not load them.
 import type { BackgroundPreference } from "../../../packages/gateway-protocol/src/schema/background-preferences.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { t } from "../i18n/index.ts";
+import { registerPreferencesEnglish } from "../i18n/locales/en-preferences.ts";
+import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { readConfirmedPrefs, publishConfirmedPrefs } from "./server-prefs-confirmation.ts";
 import { requestServerUiPrefIntent } from "./server-prefs-intent.ts";
 import {
@@ -21,7 +23,7 @@ import {
 import {
   PENDING_KEY,
   parseStoredPrefs,
-  readRetainedLocalKeys,
+  readRetainedLocalPrefs,
   readStorage,
 } from "./server-prefs-storage.ts";
 import { serverUiPrefsOutbox as outbox } from "./server-prefs.ts";
@@ -30,7 +32,8 @@ import { loadSettings, patchSettings } from "./settings.ts";
 import type { ThemeName } from "./theme.ts";
 import { invalidateUserPreferences } from "./user-prefs-cache.ts";
 
-/** Transport failures stay attached to the exact pending intent, never a newer edit. */
+registerEnglishCatalog(registerPreferencesEnglish);
+
 export function resolveServerUiPrefWriteStatus(
   key: SyncedPrefKey,
   scope: string,
@@ -53,17 +56,12 @@ export function resolveServerUiPrefWriteStatus(
   if (pending && Object.hasOwn(pending, key)) {
     return { status: "pending" };
   }
-  if (readRetainedLocalKeys(effectiveScope).has(key)) {
-    return { status: "error", error: "This preference is saved only on this device." };
+  if (readRetainedLocalPrefs(effectiveScope).has(key)) {
+    return { status: "error", error: t("quickSettings.personal.deviceOnly") };
   }
   return { status: "saved" };
 }
 
-/**
- * Adopt a users.background mutation receipt without enqueueing users.prefs.set.
- * The caller captures expectedPreference before dispatch and owns request/connection
- * currency through isCurrent. Upload/removal must wait for background status "saved".
- */
 export function adoptCommittedBackgroundPreference(options: {
   client: GatewayBrowserClient;
   profileId: string;
@@ -95,7 +93,6 @@ export function adoptCommittedBackgroundPreference(options: {
     (!prefValuesEqual(current, options.expectedPreference ?? undefined) &&
       !prefValuesEqual(current, background))
   ) {
-    // A delayed receipt must not cancel or overwrite newer local intent.
     return false;
   }
   invalidateProfileAppearanceReads();
@@ -122,7 +119,6 @@ export function adoptCommittedBackgroundPreference(options: {
   return true;
 }
 
-/** Retry current intent through the adopted writer, retaining its target and commit hooks. */
 export function retryServerUiPrefWrite(
   key: SyncedPrefKey,
   scope: string,
@@ -160,9 +156,8 @@ export function retryServerUiPrefWrite(
     (retryValue !== null && !prefValuesEqual(retryValue, value)) ||
     (!hasPending &&
       !(failure?.retained && prefValuesEqual(failure.value, retryValue)) &&
-      !readRetainedLocalKeys(effectiveScope).has(key))
+      !readRetainedLocalPrefs(effectiveScope).has(key))
   ) {
-    // A sibling cancellation or newer edit is not permission to resurrect old intent.
     return false;
   }
   outbox.preferenceWriteFailures.get(effectiveScope)?.delete(key);
@@ -185,7 +180,6 @@ export function resetServerUiPref<K extends ResettableServerUiPrefKey>(
     key === "theme" && patch.theme !== undefined
       ? selectThemeSettings(patch.theme)
       : patchSettings(patch);
-  // Disconnected clients retain their last known profile for local cancellation.
   const activeProfile = isAppearancePref(key)
     ? (profileId ?? resolveProfileAppearanceProfileId(scope))
     : null;
@@ -204,7 +198,6 @@ export function resetServerUiPref<K extends ResettableServerUiPrefKey>(
         ? [key, "accent", "fontUi", "fontChat"]
         : [key];
     outbox.cancelPendingKeys(effectiveScope, keys);
-    // Edits made after disconnect lose the profile and queue in the Gateway scope.
     if (effectiveScope !== scope) {
       outbox.cancelPendingKeys(scope, keys);
     }
@@ -215,12 +208,9 @@ export function resetServerUiPref<K extends ResettableServerUiPrefKey>(
     return applyReset(patch);
   }
   requestServerUiPrefIntent(key, "server");
-  // The resolved state owns the reset target, including the Gateway fallback
-  // while the profile is still loading. Config preferences use product defaults.
   return applyReset(write(state?.resetValue));
 }
 
-/** Explicit user selection only; incoming snapshots and mode changes never reset design choices. */
 export function selectThemeSettings(
   theme: ThemeName,
   patch: Pick<Partial<UiSettings>, "customTheme"> = {},
@@ -228,10 +218,6 @@ export function selectThemeSettings(
   if (theme === loadSettings().theme) {
     return patchSettings({ ...patch, theme });
   }
-  // Clear even unresolved profile values: a missing boot mirror is not evidence
-  // that the server has no font override. Send these with the theme in one batch.
-  // Carry the whole selection intent even if another tab already mirrors this
-  // marker, so a read-only selection can cancel every older queued design edit.
   requestServerUiPrefIntent("accent", "write");
   requestServerUiPrefIntent("fontUi", "server");
   requestServerUiPrefIntent("fontChat", "server");

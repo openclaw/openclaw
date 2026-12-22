@@ -4,7 +4,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { transitionMainSessionRecovery } from "../agents/main-session-recovery/main-session-recovery-state.js";
 import * as termination from "../agents/run-termination.js";
 import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
@@ -15,6 +14,7 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   emitAgentEvent,
@@ -46,15 +46,19 @@ import { createAgentAdmissionController } from "./agent-turn/agent-admission-con
 import { createAgentDedupeLifecycle } from "./agent-turn/agent-dedupe-lifecycle.js";
 import { waitForChatAbortControllerRemoval } from "./chat-abort-lifecycle-internal.js";
 import { registerChatAbortController } from "./chat-abort.js";
+import { createGatewayBroadcaster } from "./server-broadcast.js";
+import { makeClient } from "./server-broadcast.test-helpers.js";
 import { createChatRunState, createSessionEventSubscriberRegistry } from "./server-chat-state.js";
 import { chatHistoryHandlers } from "./server-methods/chat-history-handler.js";
 import { resolveVisibleActiveSessionRunState } from "./server-methods/session-active-runs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { startGatewayEventSubscriptions } from "./server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "./server-runtime-subscriptions.test-support.js";
+import { GatewayClientRegistry } from "./server/client-registry.js";
 import * as lifecycleState from "./session-lifecycle-state.js";
 import * as projection from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
+import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
 const tempDirs = useSessionStoreTempDirs(afterAll, "openclaw-restart-terminal-");
 
@@ -125,60 +129,89 @@ async function stopSubscriptions(subscriptions: Subscriptions | undefined) {
   subscriptions?.lifecycleUnsub();
 }
 
-it.each([
-  ["restart", "interrupted", "recoverable", undefined],
-  ["aborted", "killed", "inactive", undefined],
-  ["restart", "timeout", "inactive", "provider"],
-] as const)(
-  "retains %s cancellation as %s after reopening a store without a shutdown marker",
-  async (stopReason, status, recovery, timeoutPhase) => {
-    const target = createTarget("agent:main:restart-terminal");
-    const runId = "interrupted-run";
+it("does not warn or broadcast an unowned terminal in a multi-agent gateway", async () => {
+  setRuntimeConfigSnapshot({ agents: { ownership: "explicit", entries: { ops: {}, work: {} } } });
+  const fixture = createSubscriptionTestFixture();
+  const params = fixture.createParams();
+  const subscriptions = startGatewayEventSubscriptions(params);
+  try {
+    for (const phase of ["error", "end"]) {
+      emitAgentEvent({ runId: `unowned-${phase}`, stream: "lifecycle", data: { phase } });
+    }
+  } finally {
+    await stopSubscriptions(subscriptions);
+  }
+  expect(fixture.warn).not.toHaveBeenCalled();
+  expect(params.broadcast).not.toHaveBeenCalledWith("agent", expect.anything(), expect.anything());
+});
+
+it.each(["unowned", "scoped", "sole", "fixed"] as const)(
+  "routes run status with %s ownership",
+  async (owner) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: owner === "sole" ? { ops: {} } : { ops: {}, work: {} },
+        ...(owner === "fixed" ? { defaults: { sessionStore: { agentId: "ops" } } } : {}),
+      },
+      ...(owner === "fixed" ? { session: { store: "/synthetic/agent-events.sqlite" } } : {}),
+    };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    const runId = `status-${owner}`;
+    const key = "agent:ops:status";
+    const rows = createSessionRowProjectionFixture({
+      cfg,
+      modelCatalog: [],
+      store: { [key]: { sessionId: runId, updatedAt: 1 } },
+    });
+    const lookup = vi.spyOn(rows, "findBySessionId");
+    const fixture = createSubscriptionTestFixture();
+    const params = fixture.createParams();
+    const reader = makeClient("reader", "operator", ["operator.read"]);
+    const scoped = makeClient("scoped", "operator", ["operator.read"]);
+    scoped.client.connect.caps = ["session-scoped-events"];
+    params.sessionMessageSubscribers.subscribe(scoped.client.connId, key);
+    const { broadcast, broadcastToConnIds } = createGatewayBroadcaster({
+      clients: new GatewayClientRegistry([reader.client, scoped.client]),
+      sessionMessageSubscribers: params.sessionMessageSubscribers,
+    });
+    const subscriptions = startGatewayEventSubscriptions({
+      ...params,
+      broadcast,
+      broadcastToConnIds,
+      getSessionRowProjection: () => rows,
+    });
+    const events = [1, 2];
     try {
-      await replaceSessionEntry(target, {
-        sessionId: "restart-terminal-session",
-        lifecycleRunId: runId,
-        startedAt: 1_000,
-        updatedAt: 1_000,
-      });
-      // The bulk shutdown marker failed; cancellation is the remaining durable writer.
-      await lifecycleState.persistGatewaySessionLifecycleEvent({
-        sessionKey: target.sessionKey,
-        event: {
+      for (const seq of events) {
+        emitAgentEvent({
           runId,
-          sessionId: "restart-terminal-session",
-          lifecycleGeneration: getAgentEventLifecycleGeneration(),
-          ts: 2_000,
-          data: { phase: "error", aborted: true, stopReason, timeoutPhase, endedAt: 2_000 },
-        },
-      });
-      await closeStore(path.dirname(target.storePath));
-      const restored = loadSessionEntry({ ...target, readConsistency: "latest" });
-      expect(restored?.status).toBe(status);
-      if (recovery === "recoverable") {
-        expect(restored).toMatchObject({
-          abortedLastRun: true,
-          endedAt: 2_000,
-          runtimeMs: 1_000,
-          lastRunError: "Run interrupted by a Gateway restart.",
-          restartRecoveryForceSafeTools: true,
-          restartRecoveryRuns: [{ runId, lifecycleGeneration: getAgentEventLifecycleGeneration() }],
+          stream: "run_status",
+          data: { tick: seq },
+          ...(owner === "scoped" ? { agentId: "ops" } : {}),
         });
       }
-      if (!restored) {
-        throw new Error("session did not survive store reopen");
-      }
-      const observed = transitionMainSessionRecovery(restored, {
-        kind: "observe",
-        cycleId: "next-recovery-cycle",
-        lifecycleGeneration: "next-gateway-generation",
-        sessionKey: target.sessionKey,
-      });
-      expect(observed).toMatchObject({ kind: "observed", view: { status: recovery } });
     } finally {
-      routing.loadSessionEntry.mockReset();
-      await closeStore(path.dirname(target.storePath));
+      await stopSubscriptions(subscriptions);
+      rows.dispose();
     }
+    const owned = owner !== "unowned";
+    expect.soft(fixture.warn).not.toHaveBeenCalled();
+    expect.soft(lookup).toHaveBeenCalledTimes(owned ? events.length : 0);
+    expect(reader.socket.send.mock.calls.map(([raw]) => JSON.parse(raw).payload)).toEqual(
+      events.map((seq) => ({
+        runId,
+        stream: "run_status",
+        seq,
+        ts: expect.any(Number),
+        data: { tick: seq },
+        ...(owned ? { sessionKey: key } : {}),
+        ...(owner === "scoped" ? { agentId: "ops" } : {}),
+      })),
+    );
+    expect(scoped.socket.events).toEqual(owned ? ["agent", "agent"] : []);
+    expect(params.nodeSendToSession).toHaveBeenCalledTimes(owned ? events.length : 0);
+    expect(params.agentRunSeq.get(runId)).toBe(owned ? events.at(-1) : undefined);
   },
 );
 
@@ -374,7 +407,6 @@ it.each(["success", "failed-write"])(
     let persistenceSpy:
       | MockInstance<typeof lifecycleState.prepareGatewaySessionLifecycleEvent>
       | undefined;
-    const restartRecoveryCandidates = new Map();
     const [writerStarted, releaseWriter] = [createDeferred(), createDeferred()] as const;
     let heldWriter: Promise<unknown> | undefined;
     let subscriptions: Subscriptions | undefined;
@@ -421,7 +453,6 @@ it.each(["success", "failed-write"])(
         broadcast,
         broadcastToConnIds,
         sessionEventSubscribers,
-        restartRecoveryCandidates,
       });
       const prepareLifecycleEvent = lifecycleState.prepareGatewaySessionLifecycleEvent;
       persistenceSpy = vi
@@ -437,7 +468,6 @@ it.each(["success", "failed-write"])(
           };
         });
       emitLifecycle({ phase: "start", startedAt: 1_000 });
-      // Join the real commit across lazy handler loading, not a polling deadline.
       await startPersisted.promise;
       expect(loadSessionEntry(target)?.status).toBeUndefined();
       expect(await readSessionInfo()).toMatchObject({
@@ -458,7 +488,7 @@ it.each(["success", "failed-write"])(
       interruption = startSessionControllerInterruption({
         scope: target.storePath,
         identities: [target.sessionKey, sessionId],
-        reason: termination.createAgentRunDirectAbortError(),
+        reason: termination.createAgentRunDirectAbortError("rpc"),
       });
       expect(registration.controller.signal.aborted).toBe(true);
       emitLifecycle({
@@ -503,10 +533,6 @@ it.each(["success", "failed-write"])(
         });
         await expect(interruption.released).rejects.toThrow("Source cleanup failed");
         expect(await removed).toBe(false);
-        expect(restartRecoveryCandidates.get(runId)).toMatchObject({
-          sessionId,
-          observedAt: 2_000,
-        });
         expect(entry.adapter.projectSessionTerminalPersisted).toBe(false);
         expect(loadSessionEntry(target)?.status).toBeUndefined();
         return;
@@ -540,7 +566,7 @@ it.each(["success", "failed-write"])(
         expect.objectContaining({ runId, status: "killed", hasActiveRun: false, runtimeMs: 1_000 }),
         new Set(["session-observer"]),
         {
-          dropIfSlow: true,
+          dropIfSlow: false,
           sessionEventSubscriptionKeys: [target.sessionKey],
           prepareSessionProjection: expect.any(Function),
         },
@@ -554,7 +580,6 @@ it.each(["success", "failed-write"])(
         runtimeMs: 1_000,
       });
       expect(restored?.lifecycleRunId).toBeUndefined();
-      expect(restored?.restartRecoveryForceSafeTools).toBeUndefined();
     } finally {
       releaseProducer();
       admission.release();
@@ -579,7 +604,6 @@ it.each(["success", "failed-write"])(
 
 const ownerClaimFixture = createFixtureLifetime();
 afterEach(async () => {
-  // Vitest may finish its timeout wrapper before the body retires its owners.
   await ownerClaimFixture.cleanup();
 });
 
@@ -654,7 +678,6 @@ it.for([
         expect(ownerStatus()).toBe("active");
         releaseWriter.resolve();
         await heldWriter;
-        // Failed runs also persist a transcript receipt after the row update.
         expect(await racePromiseWithAbortSignal(clearRequested.promise, signal)).toBe(
           terminalClaimId,
         );
@@ -665,7 +688,7 @@ it.for([
             expect.objectContaining({
               type: "custom_message",
               customType: "run-failed-before-reply",
-              content: "Your request couldn't be completed: Preparation failed",
+              content: "Your request couldn't be completed.",
               display: true,
               details: { runId, error: "Preparation failed" },
             }),
