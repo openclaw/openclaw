@@ -27,7 +27,7 @@ function renderBareShellToken(value: string): string {
     : shellEscapeSingleArg(value);
 }
 
-function hasUnquotedShellExpansionSource(value: string): boolean {
+export function hasUnquotedShellExpansionSource(value: string): boolean {
   let quote: "single" | "double" | "ansi" | null = null;
   let escaped = false;
   let atWordStart = true;

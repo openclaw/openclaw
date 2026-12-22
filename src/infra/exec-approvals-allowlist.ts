@@ -1200,6 +1200,7 @@ export async function evaluateShellAllowlistWithAuthorization(
   params: {
     command: string;
     shellArgv?: readonly string[];
+    unknownInheritedEnv?: boolean;
     env?: NodeJS.ProcessEnv;
   } & ExecAllowlistContext,
 ): Promise<ExecAllowlistAnalysis> {

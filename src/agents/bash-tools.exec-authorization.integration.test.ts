@@ -352,8 +352,12 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     },
   );
 
-  it.each(["RANDOM=2 && node -e 0", "HOME=${missing:-$(node -e 0)}; true"])(
-    "requires strict inline approval inside a wrapper with a special assignment (%s)",
+  it.each([
+    "RANDOM=2 && node -e 0",
+    "HOME=${missing:-$(node -e 0)}; true",
+    "x=${missing:-$(node -e 0)}; true",
+  ])(
+    "requires strict inline approval inside a wrapper with an assignment (%s)",
     async (payload) => {
       saveExecApprovals({
         version: 1,

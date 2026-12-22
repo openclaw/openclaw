@@ -104,6 +104,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["bash +a -c 'ZDOTDIR=fixture; true'", { ZDOTDIR: "prior" }],
     ["bash -ac 'LD_PRELOAD=fixture; true'", {}],
     ["bash -ac 'DYLD_LIBRARY_PATH=fixture; true'", {}],
+    ["bash -ac 'GIT_SSH_COMMAND=fixture; true'", {}],
+    ["GIT_SSH_COMMAND=fixture; true", { GIT_SSH_COMMAND: "" }],
+    ["bash -ac 'PHPRC=fixture; true'", {}],
     ["PATH=bin\n/bin/sh task.sh", {}],
   ] as const)("requires independent approval for %s", async (command, env) => {
     const result = await evaluate(command, {
@@ -125,6 +128,12 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "bash -oo errexit allexport +o allexport -c 'ZDOTDIR=local; true'",
     "bash -c 'ZDOTDIR=local; true'",
     "bash -c 'RANDOM=2; true'",
+    "bash -c 'OPTIND=2; true'",
+    "bash -c 'HISTCMD=2; true'",
+    "bash -c 'SRANDOM=2; true'",
+    "bash -xc 'PS4=label; true'",
+    "bash -c 'GIT_SSH_COMMAND=local; true'",
+    "bash -ac 'HISTFILE=local; true'",
     "dash -xc 'PS4=label; true'",
     "bash -o allexport +oo errexit allexport -c 'BASH_ENV=local; true'",
     "bash -ac 'fruit=apple; true'",

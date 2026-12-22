@@ -5,7 +5,7 @@ export type ExecCommandSegment = {
   argv: string[];
   sourceArgv?: string[];
   inspection?: ExecCommandSegment[];
-  shellBinding?: "parsed" | "changed-path";
+  shellBinding?: "parsed" | "changed-path" | "unverified";
   resolution: CommandResolution | null;
 };
 

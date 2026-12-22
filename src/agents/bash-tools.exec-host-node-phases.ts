@@ -464,6 +464,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       safeBins: new Set(),
       cwd,
       env: analysisEnv,
+      unknownInheritedEnv: params.hostSecurity === "allowlist",
       platform: params.target.platform,
       remoteAbsolutePaths,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,

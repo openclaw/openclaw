@@ -279,11 +279,47 @@ describe("mutable file operand binding", () => {
 
   afterEach(() => vi.restoreAllMocks());
   it.runIf(process.platform !== "win32")(
+    "refuses incomplete script bindings after standalone assignments",
+    async () => {
+      await withTempDir("approval-inputs-", async (cwd) => {
+        await fsp.mkdir(path.join(cwd, "~"));
+        for (const file of ["task.sh", "~/task.sh", "main.cjs", "extra.cjs"]) {
+          await fsp.writeFile(path.join(cwd, file), "true\n");
+        }
+        for (const text of [
+          "bash -ac 'NODE_OPTIONS=--require=./extra.cjs; " + process.execPath + " main.cjs'",
+          "bash -c 'HOME=profile; /bin/sh ~/task.sh'",
+          "HOME=profile\n/bin/sh ~/task.sh",
+          "bash -c 'RANDOM=2+1; exec /bin/sh task.sh' && true",
+        ]) {
+          const result = await prepareSystemRunMutableFileBinding({
+            command: { kind: "shell", text },
+            cwd,
+          });
+          expect(result.ok, text).toBe(false);
+        }
+        const quoted = await bind(
+          { kind: "shell", text: "bash -c 'HOME=profile; /bin/sh \"~/task.sh\"'" },
+          cwd,
+        );
+        expect(scriptPaths(quoted)).toEqual([path.join(cwd, "~", "task.sh")]);
+      });
+    },
+  );
+  it.runIf(process.platform !== "win32")(
     "binds an explicit script interpreter after a search path change and refuses an uncertain lookup",
     async () => {
       await withTempDir("approval-path-", async (cwd) => {
         const file = path.join(cwd, "task.sh");
         await fsp.writeFile(file, "true\n");
+        const unresolved = await prepareSystemRunMutableFileBinding({
+          command: { kind: "shell", text: "PATH=bin\nonly-in-new-search-path" },
+          cwd,
+        });
+        expect(unresolved).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("absolute paths"),
+        });
         for (const command of [
           "bash -c 'PATH=bin\nsh task.sh'",
           "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",

@@ -1673,6 +1673,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     { args: ["-ac"], name: "BASH_ENV" },
     { args: ["-oo", "errexit", "allexport", "-c"], name: "ENV" },
     { args: ["-ac"], name: "ZDOTDIR" },
+    { args: ["-ac"], name: "GIT_SSH_COMMAND" },
   ])("checks automatic export on the transport shell ($name)", async ({ args, name }) => {
     approvalsStore.saveExecApprovals(allowlistPolicy());
     const invoke = await runLocal({
@@ -1690,7 +1691,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "HOME=other; node -e 0",
       "HOME=${PWD}; node -e 0",
       "HOME=${missing:-$(node -e 0)}; true",
-    ])("keeps wrapped inline programs visible after a special assignment (%s)", async (value) => {
+      "x=${missing:-$(node -e 0)}; true",
+    ])("keeps wrapped inline programs visible after an assignment (%s)", async (value) => {
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
     approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
     const invoke = await runLocal({

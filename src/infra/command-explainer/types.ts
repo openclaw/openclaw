@@ -35,8 +35,8 @@ export type CommandStep = {
   span: SourceSpan;
   executableSpan: SourceSpan;
   argvSpans?: SourceSpan[];
-  assignment?: "reusable" | "bindable" | "opaque";
-  afterPathChange?: boolean;
+  assignment?: "inert" | "effect" | "opaque";
+  afterAssignment?: "inert" | "effect" | "path" | "external";
 };
 
 export type CommandOperatorKind =

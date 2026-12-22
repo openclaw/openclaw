@@ -13,6 +13,7 @@ import {
   resolveCommandResolutionFromArgv,
   type ShellChainOperator,
 } from "./exec-approvals-analysis.js";
+import { hasUnquotedShellExpansionSource } from "./exec-authorization-render.js";
 import {
   findUnanalyzableRisk,
   hasBlockingRisk,
@@ -120,13 +121,23 @@ export async function commandSegmentFromStep(
 ): Promise<ExecCommandSegment> {
   const segment = await commandSegmentFromArgv(step.argv, context);
   segment.raw = step.text;
-  if (
-    step.afterPathChange &&
-    !resolveExecWrapperTrustPlan(step.argv).dispatchChain?.every(([executable]) =>
-      executable?.startsWith("/"),
-    )
-  ) {
-    segment.shellBinding = "changed-path";
+  if (step.assignment) {
+    segment.shellBinding = "unverified";
+  }
+  if (step.afterAssignment) {
+    const chain = resolveExecWrapperTrustPlan(step.argv).dispatchChain;
+    if (
+      step.afterAssignment === "path" &&
+      !chain?.every(([executable]) => executable?.startsWith("/"))
+    ) {
+      segment.shellBinding = "changed-path";
+    } else if (
+      step.afterAssignment === "external" ||
+      !chain ||
+      hasUnquotedShellExpansionSource(step.text)
+    ) {
+      segment.shellBinding = "unverified";
+    }
   }
   return segment;
 }
@@ -211,7 +222,7 @@ function wrapperPrefixForStep(step: CommandStep): string {
 }
 
 function hasCommandPrelude(step: CommandStep): boolean {
-  if (step.context === "top-level" && step.afterPathChange) {
+  if (step.context === "top-level" && step.afterAssignment && step.afterAssignment !== "inert") {
     return true;
   }
   return /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.test(wrapperPrefixForStep(step).trimStart());
@@ -424,15 +435,17 @@ async function wrapperPayloadPlan(params: {
   const child = nestedStepsForWrapper[0];
   if (wrapper.step.assignment) {
     if (
+      params.topLevelSteps.length !== 1 ||
       !child ||
       carriedSteps ||
       params.nestedSteps.length !== 1 ||
+      child.segment.shellBinding ||
       hasCommandPrelude(child.step)
     ) {
       return null;
     }
     wrapper.segment.shellBinding = "parsed";
-    if (wrapper.step.assignment !== "reusable") {
+    if (wrapper.step.assignment !== "inert") {
       return null;
     }
   }
@@ -443,7 +456,7 @@ async function wrapperPayloadPlan(params: {
   ) {
     return null;
   }
-  if (child && wrapper.step.assignment === "reusable") {
+  if (child && wrapper.step.assignment === "inert") {
     wrapper.segment.inspection = undefined;
     child.segment.inspection = [wrapper.segment];
   }
@@ -498,10 +511,13 @@ async function planFromExplanation(params: {
 }): Promise<ExecAuthorizationPlan> {
   const topLevelSteps: CommandStepWithSegment[] = [];
   const wrappers = new Map<string, ExecCommandSegment>();
+  const inspectSubstitutions = params.explanation.nestedCommands.some(
+    (step) => step.context === "command-substitution" || step.context === "process-substitution",
+  );
   for (const step of params.explanation.topLevelCommands) {
     const segment = await commandSegmentFromStep(step, params.context);
     topLevelSteps.push({ step, segment });
-    if (step.assignment && step.id) {
+    if (step.id && (step.assignment || inspectSubstitutions)) {
       wrappers.set(step.id, segment);
     }
   }
@@ -579,6 +595,7 @@ async function planFromExplanation(params: {
 export async function planShellAuthorization(params: {
   command: string;
   shellArgv?: readonly string[];
+  unknownInheritedEnv?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: string | null;

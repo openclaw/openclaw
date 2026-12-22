@@ -46,6 +46,10 @@ export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
 export const APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE =
   "approval cannot safely bind executable lookup after PATH changes. Remove the PATH change or use absolute paths for every executable in the chain.";
+const UNBOUND_LOOKUP = {
+  ok: false,
+  message: "SYSTEM_RUN_DENIED: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
+} as const;
 const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind this command";
 const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
@@ -347,6 +351,9 @@ async function prepareMutableFileBindingsForSegments(params: {
   }
   const ordinaryCommands: string[][] = [];
   const segments = segmentsForInspection(params.segments);
+  if (segments.some((segment) => segment.shellBinding === "changed-path")) {
+    return UNBOUND_LOOKUP;
+  }
   for (const [index, segment] of segments.entries()) {
     const effectiveArgv = unwrapSystemRunMutableFileOperandArgv(segment.argv);
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
@@ -387,6 +394,9 @@ async function prepareMutableFileBindingsForSegments(params: {
         ok: false,
         message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
       };
+    }
+    if (segment.shellBinding === "unverified") {
+      return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
     }
     if (segment.shellBinding === "parsed") {
       const shell = await resolveSystemRunMutableFileOperandTarget({
@@ -437,10 +447,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   for (const segment of params.segments) {
     if (segment.shellBinding === "changed-path") {
-      return {
-        ok: false,
-        message: "SYSTEM_RUN_DENIED: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
-      };
+      return UNBOUND_LOOKUP;
     }
     const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];
     const plan = resolveExecWrapperTrustPlan(segment.sourceArgv ?? segment.argv);

@@ -8,7 +8,11 @@ import {
 } from "../command-analysis/risks.js";
 import { SOURCE_EXECUTABLES } from "../command-carriers.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
-import { isDangerousHostEnvVarName } from "../host-env-security.js";
+import {
+  isDangerousHostEnvVarName,
+  isDangerousHostEnvOverrideVarName,
+  isDangerousHostInheritedEnvVarName,
+} from "../host-env-security.js";
 import { hasPosixAutoExportBeforeInlineCommand } from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
@@ -68,7 +72,8 @@ type WalkState = {
   shellArgv: readonly string[];
   env?: NodeJS.ProcessEnv;
   outerWrapper?: RecordedCommandStep;
-  afterPathChange?: boolean;
+  afterAssignment?: RecordedCommandStep["afterAssignment"];
+  unknownInheritedEnv?: boolean;
   parentCommandId?: string;
 };
 
@@ -303,27 +308,44 @@ const ZSH_SPECIAL_TARGETS = new Set([
   "TRY_BLOCK_ERROR",
   "TRY_BLOCK_INTERRUPT",
   "UID",
-  "path",
 ]);
 
-function isSpecialAssignmentTarget(name: string, { shellArgv: argv, env }: WalkState): boolean {
-  if (name === "PS4" || name === "PATH" || name === "HOME") {
-    return true;
+const EXECUTION_OVERRIDES = new Set([
+  "GIT_SSH",
+  "GIT_SSH_COMMAND",
+  "GIT_PROXY_COMMAND",
+  "GIT_ASKPASS",
+  "SSH_ASKPASS",
+  "PHPRC",
+  "PHP_INI_SCAN_DIR",
+  "PYTHONSTARTUP",
+  "ZDOTDIR",
+]);
+
+function assignmentEffect(name: string, state: WalkState): RecordedCommandStep["afterAssignment"] {
+  const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
+  if (name === "PATH" || (name === "path" && shell !== "bash" && shell !== "dash")) {
+    return "path";
   }
   if (
-    (name === "ZDOTDIR" || isDangerousHostEnvVarName(name)) &&
-    (env?.[name] !== undefined || hasPosixAutoExportBeforeInlineCommand(argv))
+    name === "HOME" ||
+    name === "PS4" ||
+    (shell !== "dash" &&
+      ((shell !== "zsh" && BASH_INTEGER_TARGETS.has(name)) ||
+        (shell !== "bash" && ZSH_SPECIAL_TARGETS.has(name))))
   ) {
-    return true;
+    return "effect";
   }
-  const shell = normalizeExecutableToken(argv[0] ?? "");
-  if (shell === "dash") {
-    return false;
+  if (
+    (isDangerousHostEnvVarName(name) ||
+      (EXECUTION_OVERRIDES.has(name) && isDangerousHostEnvOverrideVarName(name))) &&
+    (state.env?.[name] !== undefined ||
+      (state.unknownInheritedEnv && !isDangerousHostInheritedEnvVarName(name)) ||
+      hasPosixAutoExportBeforeInlineCommand(state.shellArgv))
+  ) {
+    return "external";
   }
-  return (
-    (shell !== "zsh" && BASH_INTEGER_TARGETS.has(name)) ||
-    (shell !== "bash" && ZSH_SPECIAL_TARGETS.has(name))
-  );
+  return undefined;
 }
 
 function recordStandaloneAssignment(
@@ -347,7 +369,8 @@ function recordStandaloneAssignment(
   if (dynamic) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
-  if (!target || !isSpecialAssignmentTarget(target, state)) {
+  const effect = target && assignmentEffect(target, state);
+  if (!target || !effect) {
     return;
   }
   const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
@@ -360,17 +383,17 @@ function recordStandaloneAssignment(
     node.parent.namedChildCount === 2 &&
     node.nextNamedSibling?.type === "command" &&
     state.wrapperPayloadDepth <= 1;
-  const literal =
+  const inert =
     parsed &&
-    ((shell === "bash" && target === "RANDOM" && /^[0-9]+$/u.test(word.value)) ||
-      (shell === "dash" && target === "PS4" && /^[A-Za-z0-9_ .:-]*$/u.test(word.value)));
-  const lookup = target === "PATH" || target === "path";
-  if (lookup) {
-    state.afterPathChange = true;
-  }
+    ((shell === "bash" && BASH_INTEGER_TARGETS.has(target) && /^[0-9]+$/u.test(word.value)) ||
+      ((shell === "bash" || shell === "dash") &&
+        target === "PS4" &&
+        /^[A-Za-z0-9_ .:-]*$/u.test(word.value)));
+  state.afterAssignment = inert ? "inert" : effect;
   if (state.outerWrapper) {
-    state.outerWrapper.assignment = literal ? "reusable" : parsed ? "bindable" : "opaque";
-  } else if (!dynamic && !literal && !(parsed && lookup)) {
+    state.outerWrapper.assignment =
+      !parsed || effect === "external" ? "opaque" : inert ? "inert" : "effect";
+  } else if (!parsed && !dynamic) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
 }
@@ -672,8 +695,8 @@ function visitNode(
           ...parsed.arguments.map((argument) => argument.span),
         ];
       }
-      if (state.afterPathChange) {
-        step.afterPathChange = true;
+      if (state.afterAssignment) {
+        step.afterAssignment = state.afterAssignment;
       }
       if (state.parentCommandId) {
         step.parentCommandId = state.parentCommandId;
@@ -784,10 +807,12 @@ export async function explainShellCommand(
     allowLiteralControlArguments = true,
     shellArgv = [],
     env,
+    unknownInheritedEnv,
   }: {
     allowLiteralControlArguments?: boolean;
     shellArgv?: readonly string[];
     env?: NodeJS.ProcessEnv;
+    unknownInheritedEnv?: boolean;
   } = {},
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
@@ -807,6 +832,7 @@ export async function explainShellCommand(
       parse,
       shellArgv,
       env,
+      unknownInheritedEnv,
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });
