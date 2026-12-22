@@ -24,7 +24,12 @@ import { getActivePluginRegistryWorkspaceDirFromState } from "../plugins/runtime
 import { dedupeByKey, indexFirstByKey } from "../shared/dedupe-by-key.js";
 import { resolveAgentConfig, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveConfiguredProviderFallback } from "./configured-provider-fallback.js";
-import { hasExactConfiguredProviderModelRef } from "./configured-provider-model.js";
+import {
+  type ExactConfiguredProviderRefParts,
+  findExactConfiguredProviderRefParts,
+  hasConfiguredProviderModelRef,
+  resolveConfiguredSelfPrefixedModelId,
+} from "./configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { configuredModelCatalogEntry } from "./model-catalog-entry.js";
 import { findModelCatalogEntry, findModelInCatalog } from "./model-catalog-lookup.js";
@@ -37,6 +42,7 @@ import {
   normalizeConfiguredProviderCatalogModelId,
   type ModelManifestNormalizationContext,
   type ModelRef,
+  type ModelRefNormalizeOptions,
   modelKey,
   normalizeModelRef,
   normalizeProviderId,
@@ -63,7 +69,7 @@ export { resolvePrimaryStringValue as normalizeModelSelection } from "@openclaw/
 // inference, and configured catalog rows used by CLI and runtime selectors.
 const OPENROUTER_COMPAT_FREE_ALIAS = "openrouter:free";
 type ModelManifestPlugins = ModelManifestNormalizationContext["manifestPlugins"];
-type ModelSelectionParams = NonNullable<Parameters<typeof normalizeModelRef>[2]> & {
+type ModelSelectionParams = ModelRefNormalizeOptions & {
   cfg?: OpenClawConfig;
   agentId?: string;
   defaultProvider: string;
@@ -99,11 +105,6 @@ function isStaticDefaultProviderAliasCandidate(
     !findExactConfiguredProviderRefParts({ cfg, raw })
   );
 }
-
-type ExactConfiguredProviderRefParts = {
-  configuredProvider: string;
-  modelRaw: string;
-};
 
 function resolveManifestPluginsForModelIdNormalization(
   params: {
@@ -213,6 +214,7 @@ function buildEffectiveModelAliases(
       allowManifestNormalization: useStaticDefaultProviderAliases
         ? false
         : params.allowManifestNormalization,
+      allowShortenedConfiguredRef: false,
       allowPluginNormalization: useStaticDefaultProviderAliases
         ? false
         : params.allowPluginNormalization,
@@ -410,16 +412,9 @@ function resolveConfiguredOpenRouterCompatAlias(params: ParseModelRefParams): Mo
   });
 }
 
-function parseModelRefWithCompatAlias(params: ParseModelRefParams): ModelRef | null {
-  // A configured provider-prefixed ID is literal, even on providers without an API override.
-  const slash = params.raw.indexOf("/");
-  if (slash > 0 && hasExactConfiguredProviderModelRef(params.cfg, params.raw)) {
-    const provider = normalizeProviderId(params.raw.slice(0, slash));
-    const model = params.raw.slice(slash + 1).trim();
-    if (modelKey(provider, model) === model) {
-      return { provider, model };
-    }
-  }
+function parseModelRefWithCompatAlias(
+  params: ParseModelRefParams & { allowShortenedConfiguredRef?: boolean },
+): ModelRef | null {
   const exactConfiguredProviderRef = resolveExactConfiguredProviderRef(params);
   const exactDefaultProviderRef = params.raw.includes("/")
     ? null
@@ -435,39 +430,11 @@ function parseModelRefWithCompatAlias(params: ParseModelRefParams): ModelRef | n
   );
 }
 
-function findExactConfiguredProviderRefParts(params: {
-  cfg?: OpenClawConfig;
-  raw: string;
-}): ExactConfiguredProviderRefParts | null {
-  const slash = params.raw.indexOf("/");
-  if (slash <= 0 || !params.cfg?.models?.providers) {
-    return null;
-  }
-  const providerRaw = params.raw.slice(0, slash).trim();
-  const modelRaw = params.raw.slice(slash + 1).trim();
-  if (!providerRaw || !modelRaw) {
-    return null;
-  }
-  const providerKey = normalizeLowercaseStringOrEmpty(providerRaw);
-  const exactConfigured = Object.entries(params.cfg.models.providers).find(
-    ([key]) => normalizeLowercaseStringOrEmpty(key) === providerKey,
-  );
-  if (!exactConfigured) {
-    return null;
-  }
-  const [configuredProvider, providerConfig] = exactConfigured;
-  const normalizedConfiguredProvider = normalizeProviderId(configuredProvider);
-  const apiOwner =
-    typeof providerConfig?.api === "string" ? normalizeProviderId(providerConfig.api) : "";
-  if (!apiOwner || apiOwner === normalizedConfiguredProvider) {
-    return null;
-  }
-  return { configuredProvider, modelRaw };
-}
-
 function normalizeExactConfiguredProviderRef(
   parts: ExactConfiguredProviderRefParts,
   params: {
+    cfg?: OpenClawConfig;
+    allowShortenedConfiguredRef?: boolean;
     allowManifestNormalization?: boolean;
   } & ModelManifestNormalizationContext,
 ): ModelRef {
@@ -475,7 +442,13 @@ function normalizeExactConfiguredProviderRef(
   const provider = normalizeLowercaseStringOrEmpty(configuredProvider);
   return {
     provider,
-    model: normalizeConfiguredProviderCatalogModelId(provider, modelRaw.trim(), params),
+    model:
+      resolveConfiguredSelfPrefixedModelId({
+        cfg: params.cfg,
+        provider,
+        model: modelRaw,
+        allowShortened: params.allowShortenedConfiguredRef,
+      }) ?? normalizeConfiguredProviderCatalogModelId(provider, modelRaw, params),
   };
 }
 
@@ -483,6 +456,7 @@ function resolveExactConfiguredProviderRef(
   params: {
     cfg?: OpenClawConfig;
     raw: string;
+    allowShortenedConfiguredRef?: boolean;
     allowManifestNormalization?: boolean;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
@@ -555,12 +529,19 @@ function applyModelCatalogMetadata(params: {
 export function resolveModelRefFromString(
   params: ParseModelRefParams & { aliasIndex?: ModelAliasIndex },
 ): { ref: ModelRef; alias?: string } | null {
+  return resolveSelectedModelRef(params, true);
+}
+
+function resolveSelectedModelRef(
+  params: ParseModelRefParams & { aliasIndex?: ModelAliasIndex },
+  allowShortenedConfiguredRef: boolean,
+): { ref: ModelRef; alias?: string } | null {
   const { model } = splitTrailingAuthProfile(params.raw);
   if (!model) {
     return null;
   }
   const slash = model.indexOf("/");
-  const aliasIndex = hasExactConfiguredProviderModelRef(params.cfg, model)
+  const aliasIndex = hasConfiguredProviderModelRef(params.cfg, model, allowShortenedConfiguredRef)
     ? undefined
     : params.aliasIndex;
   const aliasKey = normalizeLowercaseStringOrEmpty(model);
@@ -579,6 +560,7 @@ export function resolveModelRefFromString(
   }
   const parsed = parseModelRefWithCompatAlias({
     ...params,
+    allowShortenedConfiguredRef,
     raw: model,
   });
   return parsed ? { ref: parsed } : null;
@@ -664,7 +646,7 @@ export function resolveConfiguredModelRef(
       ].map(normalizeLowercaseStringOrEmpty),
     );
     const hasPossibleAlias =
-      !hasExactConfiguredProviderModelRef(params.cfg, modelWithoutProfile) &&
+      !hasConfiguredProviderModelRef(params.cfg, modelWithoutProfile, true) &&
       listModelAliasCandidates(params.cfg, params.agentId).some((candidate) =>
         aliasKeys.has(normalizeLowercaseStringOrEmpty(candidate.alias)),
       );
@@ -706,6 +688,8 @@ export function resolveConfiguredModelRef(
     });
     if (exactConfiguredPrimary) {
       return normalizeExactConfiguredProviderRef(exactConfiguredPrimary, {
+        cfg: params.cfg,
+        allowShortenedConfiguredRef: true,
         allowManifestNormalization: params.allowManifestNormalization,
         manifestPlugins: manifestPluginContext.get(),
       });
@@ -921,12 +905,11 @@ function buildAllowedModelSetFromPrepared(
           manifestPlugins: params.manifestPlugins,
         })
       : params.defaultProvider;
-    return resolveModelRefFromString({
-      ...params,
-      raw,
-      defaultProvider,
-      aliasIndex: policyAliasIndex,
-    })?.ref;
+    // Exact policy keys must not silently allow a different configured route.
+    return resolveSelectedModelRef(
+      { ...params, raw, defaultProvider, aliasIndex: policyAliasIndex },
+      false,
+    )?.ref;
   };
   if (allowAny) {
     const allowedKeys = new Set(catalog.map((entry) => modelKey(entry.provider, entry.id)));
@@ -1359,6 +1342,7 @@ export function createModelVisibilityPolicyWithFallbacks(
     input: string | ModelRef | null | undefined,
     retained: boolean,
     aliasIndex: ModelAliasIndex,
+    allowShortenedConfiguredRef = true,
   ): ModelRef | undefined => {
     if (
       !input ||
@@ -1368,7 +1352,10 @@ export function createModelVisibilityPolicyWithFallbacks(
     }
     const ref =
       typeof input === "string"
-        ? resolveModelRefFromString({ ...params, raw: input, aliasIndex })?.ref
+        ? resolveSelectedModelRef(
+            { ...params, raw: input, aliasIndex },
+            allowShortenedConfiguredRef,
+          )?.ref
         : input;
     if (!ref) {
       return undefined;
@@ -1385,7 +1372,7 @@ export function createModelVisibilityPolicyWithFallbacks(
   };
   const exactConfiguredKeys = new Set<string>();
   for (const raw of visibility.exactModelRefs) {
-    const resolved = addConfiguredRef(raw, false, policyAliasIndex);
+    const resolved = addConfiguredRef(raw, false, policyAliasIndex, false);
     if (resolved) {
       exactConfiguredKeys.add(modelKey(resolved.provider, resolved.model));
     }
@@ -1439,6 +1426,7 @@ export function createModelVisibilityPolicyWithFallbacks(
               manifestPlugins: params.manifestPlugins,
             }) ??
             normalizeModelRef(ref.provider, ref.model, {
+              cfg: params.cfg,
               allowManifestNormalization: params.allowManifestNormalization,
               allowPluginNormalization: params.allowPluginNormalization,
               manifestPlugins: params.manifestPlugins,

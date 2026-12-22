@@ -12,11 +12,13 @@ import {
   stripSelfProviderModelPrefix,
 } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveManifestModelIdNormalizationPolicies,
   type ManifestModelIdNormalizationSource,
 } from "../plugins/manifest-model-id-normalization.js";
 import { modelKey } from "../shared/model-key.js";
+import { resolveConfiguredSelfPrefixedModelId } from "./configured-provider-model.js";
 import { normalizeProviderModelIdWithRuntime } from "./provider-model-normalization.runtime.js";
 export {
   findNormalizedProviderKey,
@@ -126,10 +128,20 @@ function normalizeProviderModelId(
 export function normalizeModelRef(
   provider: string,
   model: string,
-  options?: ModelRefNormalizeOptions,
+  options?: ModelRefNormalizeOptions & {
+    cfg?: OpenClawConfig;
+    allowShortenedConfiguredRef?: boolean;
+  },
 ): ModelRef {
   const normalizedProvider = normalizeProviderId(provider);
-  const normalizedModel = normalizeProviderModelId(normalizedProvider, model.trim(), options);
+  const id = model.trim();
+  const normalizedModel =
+    resolveConfiguredSelfPrefixedModelId({
+      cfg: options?.cfg,
+      provider: normalizedProvider,
+      model: id,
+      allowShortened: options?.allowShortenedConfiguredRef,
+    }) ?? normalizeProviderModelId(normalizedProvider, id, options);
   return { provider: normalizedProvider, model: normalizedModel };
 }
 

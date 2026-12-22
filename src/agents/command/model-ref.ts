@@ -33,6 +33,8 @@ export function normalizeAgentCommandModelRef(
 ) {
   return normalizeModelRef(provider, model, {
     ...modelManifestContext,
+    cfg,
+    allowShortenedConfiguredRef: true,
     allowPluginNormalization: allowsPluginModelNormalization({ cfg, provider, model }),
   });
 }

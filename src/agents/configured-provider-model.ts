@@ -3,6 +3,8 @@ import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { modelKey } from "../shared/model-key.js";
@@ -11,6 +13,10 @@ type ConfiguredProviderModelParams = {
   cfg?: OpenClawConfig;
   provider: string;
   model: string;
+};
+
+type ConfiguredModelIdLookup = ConfiguredProviderModelParams & {
+  allowShortened?: boolean;
 };
 
 /** Find the first configured provider without rediscovering its normalized key. */
@@ -47,19 +53,49 @@ export function configuredModelKey(
     : key;
 }
 
-export function hasExactConfiguredProviderModelRef(
+export function hasConfiguredProviderModelRef(
   cfg: OpenClawConfig | undefined,
   modelRef: string,
+  allowShortened?: boolean,
 ): boolean {
   const slash = modelRef.indexOf("/");
   return (
     slash > 0 &&
-    hasExactConfiguredProviderModel({
+    findConfiguredModelId({
       cfg,
-      provider: modelRef.slice(0, slash),
-      model: modelRef.slice(slash + 1),
-    })
+      provider: normalizeProviderId(modelRef.slice(0, slash)),
+      model: modelRef.slice(slash + 1).trim(),
+      allowShortened,
+    }) !== undefined
   );
+}
+
+function findConfiguredModelId({ cfg, provider, model, allowShortened }: ConfiguredModelIdLookup) {
+  if (!model) {
+    return undefined;
+  }
+  let shortenedMatch: string | undefined;
+  for (const entry of findConfiguredModelProvider(cfg, provider)?.models ?? []) {
+    const id = entry.id.trim();
+    if (id === model) {
+      return id;
+    }
+    // models list may omit the outer provider when the literal ID starts with it.
+    if (
+      allowShortened &&
+      shortenedMatch === undefined &&
+      stripSelfProviderModelPrefix(provider, id) === model
+    ) {
+      shortenedMatch = id;
+    }
+  }
+  return shortenedMatch;
+}
+
+/** A configured self-prefixed ID must survive both legacy prefix and provider alias normalization. */
+export function resolveConfiguredSelfPrefixedModelId(params: ConfiguredModelIdLookup) {
+  const id = findConfiguredModelId(params);
+  return id?.toLowerCase().startsWith(params.provider + "/") ? id : undefined;
 }
 
 /** Authored API routes and exact model rows own their IDs before runtime aliases. */
@@ -76,4 +112,39 @@ export function allowsPluginModelNormalization(params: ConfiguredProviderModelPa
   }
   const model = params.model.trim();
   return !model || !(provider.models ?? []).some((entry) => entry.id.trim() === model);
+}
+
+export type ExactConfiguredProviderRefParts = {
+  configuredProvider: string;
+  modelRaw: string;
+};
+
+export function findExactConfiguredProviderRefParts(params: {
+  cfg?: OpenClawConfig;
+  raw: string;
+}): ExactConfiguredProviderRefParts | null {
+  const slash = params.raw.indexOf("/");
+  if (slash <= 0 || !params.cfg?.models?.providers) {
+    return null;
+  }
+  const providerRaw = params.raw.slice(0, slash).trim();
+  const modelRaw = params.raw.slice(slash + 1).trim();
+  if (!providerRaw || !modelRaw) {
+    return null;
+  }
+  const providerKey = normalizeLowercaseStringOrEmpty(providerRaw);
+  const exactConfigured = Object.entries(params.cfg.models.providers).find(
+    ([key]) => normalizeLowercaseStringOrEmpty(key) === providerKey,
+  );
+  if (!exactConfigured) {
+    return null;
+  }
+  const [configuredProvider, providerConfig] = exactConfigured;
+  const normalizedConfiguredProvider = normalizeProviderId(configuredProvider);
+  const apiOwner =
+    typeof providerConfig?.api === "string" ? normalizeProviderId(providerConfig.api) : "";
+  if (!apiOwner || apiOwner === normalizedConfiguredProvider) {
+    return null;
+  }
+  return { configuredProvider, modelRaw };
 }

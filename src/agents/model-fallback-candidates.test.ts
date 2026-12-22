@@ -452,3 +452,36 @@ describe("fallback candidates across provider generations", () => {
     ]);
   });
 });
+
+it("keeps distinct proxy model IDs in the requested route and configured fallbacks", () => {
+  const model = "openai/gpt-5.5";
+  const fallback = "openai/openai/gpt-5.5";
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { model: { fallbacks: ["openai/" + fallback] } } },
+    models: {
+      providers: {
+        openai: {
+          api: "openai-responses",
+          baseUrl: "https://proxy.example/v1",
+          models: [model, fallback].map((id) => ({
+            id,
+            name: id,
+            reasoning: false,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 4_096,
+          })),
+        },
+      },
+    },
+  };
+  expect(
+    resolveModelCandidateChain({ cfg, provider: "openai", model, manifestPlugins: [] }).map(
+      ({ provider, model }) => ({ provider, model }),
+    ),
+  ).toEqual([
+    { provider: "openai", model },
+    { provider: "openai", model: fallback },
+  ]);
+});
