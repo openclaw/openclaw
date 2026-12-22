@@ -7,6 +7,7 @@ import type {
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
+import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   type ExecutableResolution,
   isPosixScriptShell,
@@ -14,6 +15,7 @@ import {
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
 } from "./exec-command-resolution.js";
+import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import {
@@ -37,7 +39,10 @@ import {
   normalizeStringArray,
   readNonBlankString,
 } from "./system-run-normalize.js";
-import { hasPosixShellStartupEnvironment } from "./system-run-shell-file-operand.js";
+import {
+  hasPosixShellStartupEnvironment,
+  resolvePosixShellScriptOperand,
+} from "./system-run-shell-file-operand.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
@@ -346,13 +351,19 @@ async function prepareMutableFileBindingsForSegments(params: {
   const ordinaryCommands: string[][] = [];
   for (const [index, segment] of params.segments.entries()) {
     const effective = segment.resolution?.effectiveArgv;
-    const scriptArgv =
+    const scriptShell =
       params.shellCommand !== false &&
       effective &&
       !segment.resolution?.policyBlocked &&
-      isPosixScriptShell(effective[0] ?? "")
-        ? effective
-        : segment.argv;
+      isPosixScriptShell(effective[0] ?? "");
+    const scriptArgv = scriptShell ? effective : segment.argv;
+    if (scriptShell && hasUnquotedShellExpansionSource(segment.raw)) {
+      const shell = normalizeExecutableToken(scriptArgv[0] ?? "");
+      const operand = resolvePosixShellScriptOperand(scriptArgv, shell);
+      if (operand && /[*?[{~]/u.test(scriptArgv[operand.index] ?? "")) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      }
+    }
     const effectiveArgv = unwrapSystemRunMutableFileOperandArgv(scriptArgv);
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
     const executable = effectiveArgv[executableIndex]?.trim() ?? "";

@@ -421,6 +421,38 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "binds literal script operands without treating shell expansion as a file",
+    async () => {
+      await withTempDir("openclaw-script-expansion-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "-x[1]");
+        fs.writeFileSync(script, "# initial");
+        fs.writeFileSync(path.join(cwd, "-x1"), "# sibling");
+        const mapped = 'bash -c "' + '\\"'.repeat(8) + 'sh - FILE report"';
+        for (const command of ["sh - FILE report", "command sh - FILE report", mapped]) {
+          const text = command.replace("FILE", "-x[1]");
+          expect(
+            (await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }))
+              .ok,
+          ).toBe(false);
+          const binding = await bind(
+            { kind: "shell", text: command.replace("FILE", "'-x[1]'") },
+            cwd,
+          );
+          expect(scriptPaths(binding)).toEqual([script]);
+          fs.writeFileSync(script, "# changed");
+          await expectRevalidation(binding, cwd, false);
+          fs.writeFileSync(script, "# initial");
+          await expectRevalidation(binding, cwd);
+        }
+        expect(
+          scriptPaths(await bind({ kind: "argv", argv: ["sh", "-", "-x[1]", "report"] }, cwd)),
+        ).toEqual([script]);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")("refuses ambiguous shell script snapshots", async () => {
     await withTempDir("openclaw-shell-operand-", async (cwd) => {
       fs.writeFileSync(path.join(cwd, "-x"), "");

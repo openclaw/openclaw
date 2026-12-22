@@ -36,7 +36,7 @@ import {
   planShellAuthorization,
   type ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
-import { hasArgumentShellExpansionSource } from "./exec-authorization-risks.js";
+import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
   resolveExecutableRealPath,
@@ -761,7 +761,7 @@ async function evaluateAuthorizationPlan(params: {
             ? candidate.transport.wrapperArgv
             : undefined,
       });
-      shellLaunch.blocksScript ||= hasArgumentShellExpansionSource(candidate.sourceStep);
+      shellLaunch.blocksScript ||= hasUnquotedShellExpansionSource(segment.raw);
       segment = { ...segment, resolution: { ...resolution, shellLaunch } };
       result.segments[index] = segment;
     }
