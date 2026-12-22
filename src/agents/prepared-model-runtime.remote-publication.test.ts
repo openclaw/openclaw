@@ -36,6 +36,7 @@ import { scopePreparedModelRuntimeLease } from "./prepared-model-runtime-generat
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime as acquireRun,
+  acquireReadOnlyPreparedModelRuntime as acquireReadOnly,
   acquirePublishedPreparedModelRuntime as acquirePublished,
   advancePreparedModelRuntimeConfig,
   applyRemoteModelCatalogUpdate,
@@ -106,6 +107,28 @@ async function setup(options: { allowGatewaySubagentBinding?: true } = {}, runti
   });
   stored.mockReturnValue(bundle(300));
 }
+it("rebuilds read-only inventory when the accepted catalog changes during preparation", async () => {
+  await setup();
+  const gate = createEnteredGate();
+  mocks.prepareStaticCatalog.mockImplementationOnce(async () => {
+    await gate.wait();
+    return { entries: [] };
+  });
+  const admission = acquireReadOnly(
+    { agentDir: fixture.state.agentDir("inventory"), config, loadRuntimePlugins: true },
+    { catalogMode: "static" },
+  );
+  try {
+    await gate.entered;
+    expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
+  } finally {
+    gate.release();
+  }
+  await using lease = await admission;
+  expect(lease.pluginGeneration.remoteCatalog?.generatedAt).toBe(300);
+  expect(lease.snapshot.isCurrent()).toBe(true);
+});
+
 async function listModels(
   refreshFullCatalog: boolean,
   afterRead?: () => Promise<void>,
