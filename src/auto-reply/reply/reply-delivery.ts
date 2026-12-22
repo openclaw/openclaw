@@ -1,5 +1,7 @@
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
+import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { trimTextPreservingCode } from "../../shared/text/text-projection.js";
 import {
   addReplyPayloadMediaFailures,
@@ -24,6 +26,18 @@ import {
   shouldRetryReplyDispatch,
 } from "./reply-dispatch-outcome.js";
 import type { TypingSignaler } from "./typing-mode.js";
+
+const replyPayloadsDedupeRuntimeLoader = createLazyImportLoader(
+  () => import("./reply-payloads-dedupe.js"),
+);
+
+export type BlockReplyMessagingToolDedupeContext = {
+  config?: OpenClawConfig;
+  messageProvider?: string;
+  originatingTo?: string;
+  originatingThreadId?: string | number;
+  accountId?: string;
+};
 
 export type DirectBlockDelivery = Awaited<ReturnType<typeof deliverBlockReply>> & {
   payload: ReplyPayload;
@@ -103,6 +117,7 @@ export function createBlockReplyDeliveryHandler(params: {
   normalizeStreamingText: (payload: ReplyPayload) => { text?: string; skip: boolean };
   applyReplyToMode: (payload: ReplyPayload) => ReplyPayload;
   normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
+  messagingToolDedupe?: BlockReplyMessagingToolDedupeContext;
   typingSignals: TypingSignaler;
   reasoningPayloadsEnabled?: boolean;
   commentaryPayloadsEnabled?: boolean;
@@ -208,11 +223,34 @@ export function createBlockReplyDeliveryHandler(params: {
       return undefined;
     }
 
-    const mediaNormalizedPayload = params.normalizeMediaPaths
+    let mediaNormalizedPayload = params.normalizeMediaPaths
       ? await params.normalizeMediaPaths(normalizedPayload)
       : normalizedPayload;
     if (isSilent) {
       mediaNormalizedPayload.text = undefined;
+    }
+    if (
+      params.messagingToolDedupe &&
+      (mediaNormalizedPayload.mediaUrl || mediaNormalizedPayload.mediaUrls?.length) &&
+      (options?.messagingToolSentMediaUrls?.length || options?.messagingToolSentTargets?.length)
+    ) {
+      const dedupeRuntime = await replyPayloadsDedupeRuntimeLoader.load();
+      const filtered = await dedupeRuntime.filterMessagingToolReplyPayload({
+        ...params.messagingToolDedupe,
+        payload: mediaNormalizedPayload,
+        sentMediaUrls: options.messagingToolSentMediaUrls,
+        messagingToolSentTargets: options.messagingToolSentTargets,
+        normalizeSentMediaUrls: (sentMediaUrls) =>
+          dedupeRuntime.normalizeSentMediaUrlsForDedupe({
+            sentMediaUrls,
+            normalizeMediaPaths: params.normalizeMediaPaths,
+          }),
+      });
+      const nextPayload = filtered[0];
+      if (!nextPayload) {
+        return undefined;
+      }
+      mediaNormalizedPayload = nextPayload;
     }
     const blockPayload = copyReplyPayloadMetadata(
       payload,

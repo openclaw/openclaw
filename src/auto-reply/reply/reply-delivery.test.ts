@@ -490,3 +490,89 @@ it("retains deferred-tail recovery after multiple completed CLI replies", async 
     payload: { text: "[" },
   });
 });
+
+it("suppresses duplicate direct block media after same-target messaging-tool sends while preserving different targets", async () => {
+  const sent: ReplyPayload[] = [];
+  const stagedPath = "/tmp/staged/report.txt";
+  const normalizeMediaPaths = async (payload: ReplyPayload): Promise<ReplyPayload> => {
+    const urls = payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : undefined);
+    if (!urls?.length) {
+      return payload;
+    }
+    const mapped = urls.map((url) => (url.endsWith("report.txt") ? stagedPath : url));
+    return {
+      ...payload,
+      mediaUrl: mapped[0],
+      mediaUrls: mapped,
+      attachments: mapped.map((url) => ({ path: url, name: "report.txt" })),
+    };
+  };
+  const { handler, final } = deliveryFixture({
+    onBlockReply: async (payload) => {
+      sent.push(payload);
+    },
+    normalizeMediaPaths,
+    messagingToolDedupe: {
+      messageProvider: "telegram",
+      originatingTo: "42",
+    },
+    blockStreamingEnabled: false,
+  });
+
+  // Same-target non-final tool send + relative MEDIA follow-up: block does not re-upload, final keeps Remaining text.
+  const sameTargetEvidence = {
+    messagingToolSentMediaUrls: ["/remote/workspace/media/outbound/report.txt"],
+    messagingToolSentTargets: [
+      {
+        tool: "message",
+        provider: "telegram",
+        to: "42",
+        mediaUrls: ["/remote/workspace/media/outbound/report.txt"],
+      },
+    ],
+  };
+  await handler(
+    { text: "Remaining text", mediaUrls: ["media/outbound/report.txt"] },
+    sameTargetEvidence,
+  );
+  await handler({ mediaUrls: ["media/outbound/report.txt"] }, sameTargetEvidence);
+  expect(sent).toEqual([]);
+
+  const { replyPayloads } = await final(
+    [{ text: "Remaining text", mediaUrls: ["media/outbound/report.txt"] }],
+    {
+      blockStreamingEnabled: false,
+      normalizeMediaPaths,
+      messageProvider: "telegram",
+      originatingTo: "42",
+      messagingToolSentMediaUrls: sameTargetEvidence.messagingToolSentMediaUrls,
+      messagingToolSentTargets: sameTargetEvidence.messagingToolSentTargets,
+    },
+  );
+  expect(replyPayloads).toEqual([
+    expect.objectContaining({
+      text: "Remaining text",
+      mediaUrl: undefined,
+      mediaUrls: undefined,
+      attachments: undefined,
+    }),
+  ]);
+
+  // Different-target tool send: direct block delivery still uploads to current chat.
+  await handler(
+    { text: "Remaining text", mediaUrls: ["media/outbound/report.txt"] },
+    {
+      messagingToolSentMediaUrls: ["/remote/workspace/media/outbound/report.txt"],
+      messagingToolSentTargets: [
+        {
+          tool: "message",
+          provider: "telegram",
+          to: "99",
+          mediaUrls: ["/remote/workspace/media/outbound/report.txt"],
+        },
+      ],
+    },
+  );
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ text: "Remaining text", mediaUrl: stagedPath });
+});

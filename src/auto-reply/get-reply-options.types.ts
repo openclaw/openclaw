@@ -1,5 +1,6 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.js";
+import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import type { OutboundReplyFacts } from "../channels/message/types.js";
 import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
@@ -74,6 +75,10 @@ export type BlockReplyContext = {
   assistantMessageIndex?: number;
   /** @internal Stable durable outbound intent owned by the producing runtime. */
   deliveryIntentId?: string;
+  /** @internal Committed same-turn messaging-tool media sends observed before this block. */
+  messagingToolSentMediaUrls?: string[];
+  /** @internal Committed same-turn messaging-tool targets observed before this block. */
+  messagingToolSentTargets?: MessagingToolSend[];
 };
 
 export type TypingPolicy = "auto" | "user_message" | "system_event" | "internal_webchat";

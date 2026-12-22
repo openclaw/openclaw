@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import {
   currentMessagingToolText,
   getProgressPost,
@@ -13,6 +14,7 @@ import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { logVerbose } from "../../globals.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import {
@@ -45,6 +47,38 @@ type MessagingToolDedupeRouteParams = {
   accountId?: string;
 };
 
+export async function normalizeSentMediaUrlsForDedupe(params: {
+  sentMediaUrls: string[];
+  normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
+}): Promise<string[]> {
+  if (params.sentMediaUrls.length === 0 || !params.normalizeMediaPaths) {
+    return params.sentMediaUrls;
+  }
+
+  const normalizedUrls = new Set<string>();
+  for (const raw of params.sentMediaUrls) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    normalizedUrls.add(trimmed);
+    try {
+      const normalized = await params.normalizeMediaPaths({
+        mediaUrl: trimmed,
+        mediaUrls: [trimmed],
+      });
+      const normalizedMediaUrls = resolveSendableOutboundReplyParts(normalized).mediaUrls;
+      for (const mediaUrl of normalizedMediaUrls) {
+        normalizedUrls.add(mediaUrl);
+      }
+    } catch (err) {
+      logVerbose(`messaging tool sent-media normalization failed: ${String(err)}`);
+    }
+  }
+
+  return Array.from(normalizedUrls);
+}
+
 export function filterMessagingToolMediaDuplicates(params: {
   payloads: ReplyPayload[];
   sentMediaUrls: string[];
@@ -68,24 +102,37 @@ export function filterMessagingToolMediaDuplicates(params: {
     const mediaUrls = payload.mediaUrls;
     const stripSingle = mediaUrl && sentSet.has(normalizeMediaReferenceForComparison(mediaUrl));
 
-    const filteredUrls = mediaUrls?.filter(
-      (url) => !sentSet.has(normalizeMediaReferenceForComparison(url)),
-    );
+    const keptIndices: number[] = [];
+    const filteredUrls = mediaUrls?.filter((url, idx) => {
+      const keep = !sentSet.has(normalizeMediaReferenceForComparison(url));
+      if (keep) {
+        keptIndices.push(idx);
+      }
+      return keep;
+    });
     const strippedUrls = filteredUrls?.length !== mediaUrls?.length;
     if (!stripSingle && !strippedUrls) {
       nextPayloads?.push(payload);
       continue;
     }
 
-    const nextMediaUrl = stripSingle ? undefined : mediaUrl;
     const nextMediaUrls = strippedUrls ? filteredUrls : mediaUrls;
+    const nextMediaUrl = stripSingle ? undefined : mediaUrl;
+    const hasRemainingMedia = Boolean(nextMediaUrl || nextMediaUrls?.length);
+    const nextAttachments = !hasRemainingMedia
+      ? undefined
+      : payload.attachments && mediaUrls && payload.attachments.length === mediaUrls.length
+        ? keptIndices.flatMap((idx) => {
+            const attachment = payload.attachments?.[idx];
+            return attachment ? [attachment] : [];
+          })
+        : payload.attachments;
     const nextPayload = copyReplyPayloadMetadata(payload, {
       ...payload,
       mediaUrl: nextMediaUrl,
       mediaUrls: nextMediaUrls?.length ? nextMediaUrls : undefined,
-      ...(payload.audioAsVoice === true && !nextMediaUrl && !nextMediaUrls?.length
-        ? { audioAsVoice: undefined }
-        : {}),
+      ...(payload.attachments ? { attachments: nextAttachments } : {}),
+      ...(payload.audioAsVoice === true && !hasRemainingMedia ? { audioAsVoice: undefined } : {}),
     });
     nextPayloads ??= payloads.slice(0, index);
     nextPayloads.push(nextPayload);

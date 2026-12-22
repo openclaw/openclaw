@@ -399,11 +399,27 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       return;
     }
     const assistantMessageIndex = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+    const messagingToolSentMediaUrls =
+      state.messagingToolSentMediaUrls.length > 0
+        ? [...state.messagingToolSentMediaUrls]
+        : undefined;
+    const messagingToolSentTargets =
+      state.messagingToolSentTargets.length > 0 ? [...state.messagingToolSentTargets] : undefined;
+    const blockContext =
+      assistantMessageIndex !== undefined ||
+      messagingToolSentMediaUrls !== undefined ||
+      messagingToolSentTargets !== undefined
+        ? {
+            ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
+            ...(messagingToolSentMediaUrls ? { messagingToolSentMediaUrls } : {}),
+            ...(messagingToolSentTargets ? { messagingToolSentTargets } : {}),
+          }
+        : undefined;
     runBestEffortCallback({
       callback: () =>
-        assistantMessageIndex === undefined
+        blockContext === undefined
           ? params.onBlockReply?.(payload)
-          : params.onBlockReply?.(payload, { assistantMessageIndex }),
+          : params.onBlockReply?.(payload, blockContext),
       label: "block reply",
       log,
       pending: pendingBlockReplyTasks,

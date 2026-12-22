@@ -7,7 +7,6 @@ import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-f
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
 import type { ReplyToMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { logVerbose } from "../../globals.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
 import {
@@ -33,38 +32,6 @@ const replyPayloadsDedupeRuntimeLoader = createLazyImportLoader(
   () => import("./reply-payloads-dedupe.js"),
 );
 const BUN_FETCH_SOCKET_ERROR_RE = /socket connection was closed unexpectedly/i;
-
-async function normalizeSentMediaUrlsForDedupe(params: {
-  sentMediaUrls: string[];
-  normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
-}): Promise<string[]> {
-  if (params.sentMediaUrls.length === 0 || !params.normalizeMediaPaths) {
-    return params.sentMediaUrls;
-  }
-
-  const normalizedUrls = new Set<string>();
-  for (const raw of params.sentMediaUrls) {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      continue;
-    }
-    normalizedUrls.add(trimmed);
-    try {
-      const normalized = await params.normalizeMediaPaths({
-        mediaUrl: trimmed,
-        mediaUrls: [trimmed],
-      });
-      const normalizedMediaUrls = resolveSendableOutboundReplyParts(normalized).mediaUrls;
-      for (const mediaUrl of normalizedMediaUrls) {
-        normalizedUrls.add(mediaUrl);
-      }
-    } catch (err) {
-      logVerbose(`messaging tool sent-media normalization failed: ${String(err)}`);
-    }
-  }
-
-  return [...normalizedUrls];
-}
 
 function sanitizeFinalReplyText(
   payload: ReplyPayload,
@@ -222,7 +189,7 @@ export async function buildReplyPayloads(params: {
           sentTexts: messagingToolSentTexts,
           onDeliveredTerminalDuplicate: params.onDeliveredTerminalDuplicate,
           normalizeSentMediaUrls: (sentMediaUrls) =>
-            normalizeSentMediaUrlsForDedupe({
+            dedupeRuntime.normalizeSentMediaUrlsForDedupe({
               sentMediaUrls,
               normalizeMediaPaths: params.normalizeMediaPaths,
             }),
@@ -352,25 +319,27 @@ export async function buildReplyPayloads(params: {
           return preserveUnsentMediaAfterBlockSend(payload) ?? [];
         })
       : dedupedPayloads;
-  const blockMediaUrlsToOmit = await normalizeSentMediaUrlsForDedupe({
-    sentMediaUrls: [
-      ...(params.blockStreamingEnabled
-        ? (params.blockReplyPipeline?.getSentMediaUrls() ?? [])
-        : []),
-      ...(params.blockReplyPipeline?.getRetryBlockedMediaUrls?.() ?? []),
-      ...retryBlockedDirectPayloads.flatMap(
-        (payload) => resolveSendableOutboundReplyParts(payload).mediaUrls,
-      ),
-    ],
-    normalizeMediaPaths: params.normalizeMediaPaths,
-  });
-  const filteredPayloads =
-    blockMediaUrlsToOmit.length > 0
-      ? (await replyPayloadsDedupeRuntimeLoader.load()).filterMessagingToolMediaDuplicates({
-          payloads: contentSuppressedPayloads,
-          sentMediaUrls: blockMediaUrlsToOmit,
-        })
-      : contentSuppressedPayloads;
+  const rawBlockMediaUrlsToOmit = [
+    ...(params.blockStreamingEnabled ? (params.blockReplyPipeline?.getSentMediaUrls() ?? []) : []),
+    ...(params.blockReplyPipeline?.getRetryBlockedMediaUrls?.() ?? []),
+    ...retryBlockedDirectPayloads.flatMap(
+      (payload) => resolveSendableOutboundReplyParts(payload).mediaUrls,
+    ),
+  ];
+  let filteredPayloads = contentSuppressedPayloads;
+  if (rawBlockMediaUrlsToOmit.length > 0) {
+    const dedupeRuntime = await replyPayloadsDedupeRuntimeLoader.load();
+    const blockMediaUrlsToOmit = await dedupeRuntime.normalizeSentMediaUrlsForDedupe({
+      sentMediaUrls: rawBlockMediaUrlsToOmit,
+      normalizeMediaPaths: params.normalizeMediaPaths,
+    });
+    if (blockMediaUrlsToOmit.length > 0) {
+      filteredPayloads = dedupeRuntime.filterMessagingToolMediaDuplicates({
+        payloads: contentSuppressedPayloads,
+        sentMediaUrls: blockMediaUrlsToOmit,
+      });
+    }
+  }
   return {
     replyPayloads: filteredPayloads.flatMap(
       (payload) =>

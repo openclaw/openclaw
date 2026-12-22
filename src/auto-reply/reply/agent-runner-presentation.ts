@@ -22,6 +22,7 @@ import { createReplyMediaContext } from "./reply-media-paths.js";
 import type { ReplyMediaContext } from "./reply-media-paths.js";
 import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 import { createReplyToModeFilterForChannel, resolveReplyToMode } from "./reply-threading.js";
+import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
 
 export async function deliverPreparedBlockReply(
   opts: Pick<GetReplyOptions, "onPreparedBlockReply" | "onBlockReply"> | undefined,
@@ -196,6 +197,19 @@ export function createAgentTurnPresentation(params: {
           normalizeStreamingText,
           applyReplyToMode: params.turn.applyReplyToMode,
           normalizeMediaPaths: params.replyMediaContext.normalizePayload,
+          messagingToolDedupe: {
+            config: params.turn.followupRun.run.config,
+            messageProvider: resolveOriginMessageProvider({
+              originatingChannel: params.turn.sessionCtx.OriginatingChannel,
+              provider: params.turn.followupRun.run.messageProvider,
+            }),
+            originatingTo: params.turn.sessionCtx.OriginatingTo ?? params.turn.sessionCtx.To,
+            originatingThreadId: resolveRoutedDeliveryThreadId({
+              ctx: params.turn.sessionCtx,
+              sessionKey: params.turn.sessionKey ?? params.turn.followupRun.run.sessionKey,
+            }),
+            accountId: params.turn.sessionCtx.AccountId,
+          },
           typingSignals: params.turn.typingSignals,
           reasoningPayloadsEnabled: params.turn.opts?.reasoningPayloadsEnabled,
           commentaryPayloadsEnabled: params.turn.opts?.commentaryPayloadsEnabled,
