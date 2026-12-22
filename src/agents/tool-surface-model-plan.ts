@@ -1,8 +1,11 @@
 import type { AgentProfileV2Origin } from "agentprofiles";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
-import { tryResolveAgentOperationAgentId } from "./agent-scope-config.js";
+import {
+  resolveSelectedSessionAgentId,
+  tryResolveLegacyDataOwnerAgentId,
+  tryResolveSoleAgentId,
+} from "./agent-scope-config.js";
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import type { CodeModeConfig } from "./code-mode-config.types.js";
 import {
@@ -47,8 +50,11 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const runtimeConfig = selectLiveRuntimeConfig(params.config);
   const owner =
     params.agentId ??
-    parseAgentSessionKey(params.sessionKey)?.agentId ??
-    (runtimeConfig && tryResolveAgentOperationAgentId(runtimeConfig));
+    (runtimeConfig && params.sessionKey
+      ? (resolveSelectedSessionAgentId({ config: runtimeConfig, sessionKey: params.sessionKey }) ??
+        tryResolveLegacyDataOwnerAgentId(runtimeConfig) ??
+        tryResolveSoleAgentId(runtimeConfig))
+      : undefined);
   const agentToolSearch = resolveAgentToolSearchOverride(runtimeConfig, owner);
   const agentId = agentToolSearch === undefined ? params.agentId : owner;
   const modelProfile = params.runtimePlan
