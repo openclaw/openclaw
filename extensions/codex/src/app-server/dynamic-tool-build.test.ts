@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
-import "./dynamic-tool-build.test-support.js";
 import path from "node:path";
+import "./dynamic-tool-build.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createOpenClawCodingTools, type AnyAgentTool } from "openclaw/plugin-sdk/agent-harness";
 import {
@@ -24,6 +24,12 @@ import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerCodexCompletionCommandTest } from "./dynamic-tool-build.completion.test-support.js";
 import {
+  call,
+  shellTestToolNames,
+  namespaceSpec,
+  textContent,
+} from "./dynamic-tool-build.fixture.test-support.js";
+import {
   disableCodexPluginThreadConfig,
   resolveCodexAppServerExecutionCwd,
   resolveCodexExternalSandboxPolicyForOpenClawSandbox,
@@ -40,7 +46,6 @@ import { prepareTestNativeExecutionPolicy } from "./native-execution-policy.test
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   flattenCodexDynamicToolFunctions,
-  type JsonObject,
 } from "./protocol.js";
 import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
 import { createCodexTestModel } from "./test-support.js";
@@ -119,33 +124,6 @@ function realTools(...names: string[]) {
 function toolNamed(tools: AnyAgentTool[], name: string) {
   const found = tools.find((tool) => tool.name === name);
   return expectDefined(found, `Codex ${name} tool`);
-}
-
-function call(
-  bridge: ReturnType<typeof createBridge>,
-  tool: string,
-  args: JsonObject,
-  callId = tool,
-) {
-  return bridge.handleToolCall({
-    threadId: "thread-1",
-    turnId: "turn-1",
-    callId,
-    tool,
-    arguments: args,
-  });
-}
-
-function shellTestToolNames(tools: readonly { name: string }[]): string[] {
-  return tools
-    .map((tool) => tool.name)
-    .filter((name) => ["message", "gateway_exec", "gateway_process", "node_exec"].includes(name));
-}
-function namespaceSpec(name: string, tools: unknown) {
-  return { type: "namespace", name, description: "", tools };
-}
-function textContent<T extends "text" | "inputText">(text: string, type: T) {
-  return [{ type, text }];
 }
 
 it.each<[string, string | undefined, string | undefined, string | undefined, boolean]>([
@@ -1065,6 +1043,21 @@ it("quarantines exposed Codex memory writes and edits after a network tool", asy
   );
   await expect(fs.readFile(path.join(workspaceDir, "memory/network.md"), "utf8")).resolves.toBe(
     "network note\n",
+  );
+});
+
+it.each([
+  { provider: "codex", allowProviderRuntimePluginLoad: false },
+  { provider: "openrouter", allowProviderRuntimePluginLoad: undefined },
+])("builds the runtime tool catalog for $provider without a prepared plan", async (row) => {
+  params.provider = row.provider;
+  params.model = createCodexTestModel(row.provider);
+  delete params.runtimePlan;
+  mockTools(["ask_user"]);
+
+  await expect(buildTools({ sandbox: null })).resolves.toMatchObject([{ name: "ask_user" }]);
+  expect(hoisted.normalizeAgentRuntimeTools).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(row),
   );
 });
 

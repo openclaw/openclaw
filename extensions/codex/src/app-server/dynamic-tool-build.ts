@@ -433,7 +433,8 @@ export async function buildDynamicTools(
       model: params.model,
       // Durable registration projects the prepared catalog; it must not activate
       // a different provider runtime while building the thread-stable schema.
-      allowProviderRuntimePluginLoad: input.ignoreRuntimePlan ? false : undefined,
+      allowProviderRuntimePluginLoad:
+        input.ignoreRuntimePlan || params.provider === "codex" ? false : undefined,
       onPreNormalizationSchemaDiagnostics: (diagnostics) =>
         preNormalizationDiagnostics.push(...diagnostics),
     });
