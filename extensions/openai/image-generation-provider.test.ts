@@ -1144,6 +1144,78 @@ describe("openai image generation provider", () => {
       expect(release).toHaveBeenCalledTimes(1);
     });
 
+    it("refreshes the same OAuth profile once and retries after a Codex 401 token_invalidated", async () => {
+      const { assertOkOrThrowHttpError } = await vi.importActual<ProviderHttp>(
+        "openclaw/plugin-sdk/provider-http",
+      );
+      resolveApiKeyForProviderMock.mockImplementation(async (params?: AuthResolutionCall) =>
+        params?.forceRefresh
+          ? {
+              apiKey: "fresh-codex-key",
+              mode: "oauth",
+              profileId: "openai:default",
+              source: "profile:openai:default",
+            }
+          : {
+              apiKey: "stale-codex-key",
+              mode: "oauth",
+              profileId: "openai:default",
+              source: "profile:openai:default",
+            },
+      );
+      assertOkOrThrowHttpErrorMock.mockImplementationOnce(() =>
+        assertOkOrThrowHttpError(
+          new Response(
+            JSON.stringify({
+              error: { code: "token_invalidated", message: "Token was invalidated." },
+            }),
+            { status: 401, headers: { "content-type": "application/json" } },
+          ),
+          "OpenAI Codex image generation failed",
+        ),
+      );
+
+      const result = await generateOpenAIImage("Refresh once");
+
+      expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
+      expect(postJsonRequestMock).toHaveBeenCalledTimes(2);
+      expect(jsonRequestCall(0).headers?.get("authorization")).toBe("Bearer stale-codex-key");
+      expect(jsonRequestCall(1).headers?.get("authorization")).toBe("Bearer fresh-codex-key");
+      expect(resolveApiKeyForProviderMock).toHaveBeenCalledTimes(2);
+      expect(resolveApiKeyForProviderMock.mock.calls[1]?.[0]).toMatchObject({
+        provider: "openai",
+        capability: "image-generation",
+        profileId: "openai:default",
+        forceRefresh: true,
+      });
+    });
+
+    it("does not refresh or retry a Codex 401 without a token_invalidated error", async () => {
+      const { assertOkOrThrowHttpError } = await vi.importActual<ProviderHttp>(
+        "openclaw/plugin-sdk/provider-http",
+      );
+      resolveApiKeyForProviderMock.mockResolvedValue({
+        apiKey: "codex-key",
+        mode: "oauth",
+        profileId: "openai:default",
+        source: "profile:openai:default",
+      });
+      assertOkOrThrowHttpErrorMock.mockImplementationOnce(() =>
+        assertOkOrThrowHttpError(
+          new Response(
+            JSON.stringify({ error: { code: "missing_scopes", message: "Missing scopes" } }),
+            { status: 401, headers: { "content-type": "application/json" } },
+          ),
+          "OpenAI Codex image generation failed",
+        ),
+      );
+
+      await expect(generateOpenAIImage("No refresh")).rejects.toThrow("Missing scopes");
+
+      expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
+      expect(resolveApiKeyForProviderMock).toHaveBeenCalledTimes(1);
+    });
+
     it("rejects streams exceeding the SSE event limit", async () => {
       mockCodexEvents(
         Array.from({ length: 513 }, (_, index) => ({

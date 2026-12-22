@@ -252,6 +252,26 @@ function isCodexSubscriptionAuthMode(mode: unknown): boolean {
   return mode === "oauth" || mode === "token";
 }
 
+function isCodexImageTokenInvalidated(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const httpError = error as Error & {
+    status?: unknown;
+    errorCode?: unknown;
+    errorBody?: unknown;
+  };
+  if (httpError.status !== 401) {
+    return false;
+  }
+  return (
+    httpError.errorCode === "token_invalidated" ||
+    (typeof httpError.errorBody === "string" &&
+      httpError.errorBody.includes("token_invalidated")) ||
+    httpError.message.includes("token_invalidated")
+  );
+}
+
 function inferImageUploadFileName(params: {
   fileName?: string;
   mimeType?: string;
@@ -266,7 +286,11 @@ function inferImageUploadFileName(params: {
   return `image-${params.index + 1}.${ext}`;
 }
 
-async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly = false) {
+async function resolveOptionalImageAuth(
+  req: ImageGenerationRequest,
+  apiKeyOnly = false,
+  refresh?: { profileId: string },
+) {
   const { resolveApiKeyForProvider } = await import("openclaw/plugin-sdk/provider-auth-runtime");
   try {
     return await resolveApiKeyForProvider({
@@ -275,6 +299,7 @@ async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly 
       cfg: apiKeyOnly ? forceOpenAIImageApiKeyAuth(req.cfg) : req.cfg,
       agentDir: req.agentDir,
       store: req.authStore,
+      ...(refresh ? { profileId: refresh.profileId, forceRefresh: true } : {}),
       ...(apiKeyOnly &&
       (!hasConfiguredSecretInput(
         req.cfg?.models?.providers?.openai?.apiKey,
@@ -543,10 +568,35 @@ export function buildOpenAIImageGenerationRuntime(
           await resolveRequestAuthStore(req, modelAuth),
           modelAuth,
         );
-      let imageAuth:
-        | NonNullable<Awaited<ReturnType<typeof resolveApiKeyForProvider>>>
-        | null
-        | undefined;
+      type ImageAuth = NonNullable<Awaited<ReturnType<typeof resolveApiKeyForProvider>>>;
+      const generateCodexImageWithRefresh = async (auth: ImageAuth) => {
+        if (!auth.apiKey) {
+          throw new Error("OpenAI Codex OAuth missing");
+        }
+        try {
+          return await generateOpenAICodexImage({
+            req,
+            apiKey: auth.apiKey,
+            authMode: auth.mode,
+          });
+        } catch (error) {
+          if (auth.mode !== "oauth" || !auth.profileId || !isCodexImageTokenInvalidated(error)) {
+            throw error;
+          }
+          const refreshed = await resolveOptionalImageAuth(req, false, {
+            profileId: auth.profileId,
+          }).catch(() => null);
+          if (!refreshed?.apiKey || refreshed.apiKey === auth.apiKey) {
+            throw error;
+          }
+          return generateOpenAICodexImage({
+            req,
+            apiKey: refreshed.apiKey,
+            authMode: refreshed.mode,
+          });
+        }
+      };
+      let imageAuth: ImageAuth | null | undefined;
       if (explicitOpenAIApiKeyConfig) {
         const directAuth = await resolveOptionalImageAuth(req, true);
         imageAuth =
@@ -562,11 +612,7 @@ export function buildOpenAIImageGenerationRuntime(
         if (codexAuth.mode === "api-key") {
           imageAuth = codexAuth;
         } else {
-          return generateOpenAICodexImage({
-            req,
-            apiKey: codexAuth.apiKey,
-            authMode: codexAuth.mode,
-          });
+          return generateCodexImageWithRefresh(codexAuth);
         }
       }
 
@@ -579,11 +625,7 @@ export function buildOpenAIImageGenerationRuntime(
         isCodexSubscriptionAuthMode(imageAuth.mode)
       ) {
         if (publicOpenAIBaseUrl) {
-          return generateOpenAICodexImage({
-            req,
-            apiKey: imageAuth.apiKey,
-            authMode: imageAuth.mode,
-          });
+          return generateCodexImageWithRefresh(imageAuth);
         }
         imageAuth = undefined;
       }
