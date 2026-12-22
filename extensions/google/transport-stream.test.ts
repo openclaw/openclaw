@@ -545,14 +545,14 @@ describe("google transport stream", () => {
       },
     },
     {
-      name: "Gemini 3 automatic thinking",
+      name: "Gemini 3 legacy adaptive degrades to MEDIUM",
       id: "gemini-3.1-pro-preview",
       reasoning: "adaptive",
       maxTokens: 64,
       cap: 8192,
       expected: {
         maxOutputTokens: 64,
-        thinkingConfig: { includeThoughts: true },
+        thinkingConfig: { includeThoughts: true, thinkingLevel: "MEDIUM" },
       },
     },
     {

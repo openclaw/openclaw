@@ -11,6 +11,7 @@ import type {
   ToolCall,
 } from "../types.js";
 import type { GoogleInteractionsRequestBody } from "./google-interactions-request.js";
+import { googleInteractionsThinkingCases } from "./google-interactions-thinking.test-support.js";
 import { streamGoogleInteractions, streamSimpleGoogleInteractions } from "./google-interactions.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
 import { makeStallingStream } from "./provider-stream.test-support.js";
@@ -920,33 +921,7 @@ describe("google-interactions provider", () => {
     expect(result.usage.cost.total).toBeCloseTo(multiplier);
   });
 
-  it.each([
-    {
-      modelId: "gemini-2.5-flash",
-      reasoning: "low" as const,
-      expected: { thinking_level: "low", thinking_summaries: "auto" },
-    },
-    {
-      modelId: "gemini-2.5-flash",
-      reasoning: "xhigh" as const,
-      expected: { thinking_level: "high", thinking_summaries: "auto" },
-    },
-    {
-      modelId: "gemini-2.5-flash",
-      reasoning: "max" as const,
-      expected: { thinking_level: "high", thinking_summaries: "auto" },
-    },
-    {
-      modelId: "gemini-3-flash-preview",
-      reasoning: "off" as const,
-      expected: { thinking_level: "minimal", thinking_summaries: "none" },
-    },
-    {
-      modelId: "gemini-3-flash-preview",
-      reasoning: "adaptive" as never,
-      expected: { thinking_summaries: "auto" },
-    },
-  ])(
+  it.each(googleInteractionsThinkingCases)(
     "maps $modelId reasoning=$reasoning and sampling controls into the request",
     async ({ modelId, reasoning, expected }) => {
       const options = { apiKey: "test-api-key", reasoning, topP: 0.4, seed: 7 };

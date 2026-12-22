@@ -92,10 +92,10 @@ describe("Google transport thinking config", () => {
       expected: { includeThoughts: true, thinkingLevel: "MEDIUM" },
     },
     {
-      name: "adaptive Gemini 3 uses dynamic defaults",
+      name: "legacy adaptive Gemini 3 falls back to MEDIUM",
       model: { id: "gemini-3-flash-preview" },
       options: { reasoning: "adaptive" },
-      expected: { includeThoughts: true },
+      expected: { includeThoughts: true, thinkingLevel: "MEDIUM" },
     },
     ...[
       ["minimal", "LOW"],
@@ -103,12 +103,12 @@ describe("Google transport thinking config", () => {
       ["medium", "MEDIUM"],
       ["high", "HIGH"],
       ["max", "HIGH"],
-      ["adaptive", undefined],
+      ["adaptive", "MEDIUM"],
     ].map(([reasoning, thinkingLevel]) => ({
       name: `Gemini 4 ${reasoning} thinking`,
       model: { id: "gemini-4-argon" },
       options: { reasoning },
-      expected: { includeThoughts: true, ...(thinkingLevel ? { thinkingLevel } : {}) },
+      expected: { includeThoughts: true, thinkingLevel },
     })),
     {
       name: "catalogued Gemini Helium disabled thinking floor",
@@ -135,8 +135,20 @@ describe("Google transport thinking config", () => {
       expected: { includeThoughts: true, thinkingLevel: "XHIGH" },
     },
     {
-      name: "adaptive Gemini 2.5 uses a dynamic budget",
+      name: "adaptive Gemini 2.5 Flash uses a dynamic budget",
       model: { id: "gemini-2.5-flash" },
+      options: { reasoning: "adaptive" },
+      expected: { includeThoughts: true, thinkingBudget: -1 },
+    },
+    {
+      name: "adaptive Gemini 2.5 Pro uses a dynamic budget",
+      model: { id: "gemini-2.5-pro" },
+      options: { reasoning: "adaptive" },
+      expected: { includeThoughts: true, thinkingBudget: -1 },
+    },
+    {
+      name: "adaptive Gemini 2.5 Flash-Lite uses a dynamic budget",
+      model: { id: "gemini-2.5-flash-lite" },
       options: { reasoning: "adaptive" },
       expected: { includeThoughts: true, thinkingBudget: -1 },
     },
@@ -196,7 +208,7 @@ describe("google thinking policy", () => {
     ["minimal", "LOW"],
     ["low", "LOW"],
     ["medium", "MEDIUM"],
-    ["adaptive", undefined],
+    ["adaptive", "MEDIUM"],
     ["high", "HIGH"],
     ["xhigh", "HIGH"],
   ] as const)("maps Gemini 3 Pro thinking level %s to %s", (thinkingLevel, expected) => {
@@ -227,7 +239,7 @@ describe("google thinking policy", () => {
     ["gemini-flash-latest", "minimal", "MINIMAL"],
     ["gemini-flash-latest", "low", "LOW"],
     ["gemini-flash-latest", "medium", "MEDIUM"],
-    ["gemini-flash-latest", "adaptive", undefined],
+    ["gemini-flash-latest", "adaptive", "MEDIUM"],
     ["gemini-flash-latest", "high", "HIGH"],
     ["gemini-flash-latest", "xhigh", "HIGH"],
     ["gemini-3.6-flash", "off", "MINIMAL"],

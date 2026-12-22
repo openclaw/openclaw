@@ -179,13 +179,15 @@ export function resolveGoogleThinkingProfile({
     return undefined;
   }
 
-  // Gemini 3.1 Pro has no MINIMAL thinking level.
+  const isGemini25ThinkingBudgetModel = /(?:^|\/)gemini-2\.5-/.test(
+    normalizedModelId.toLowerCase(),
+  );
   const levels: ProviderThinkingProfile["levels"] = [
     { id: "off" },
     ...(isGoogleGemini3ProModel(normalizedModelId) ? [] : [{ id: "minimal" as const }]),
     { id: "low" },
     { id: "medium" },
-    { id: "adaptive" },
+    ...(isGemini25ThinkingBudgetModel ? [{ id: "adaptive" as const }] : []),
     { id: "high" },
     ...(isLevelModel && map?.xhigh === "xhigh" ? [{ id: "xhigh" as const }] : []),
   ];

@@ -60,7 +60,7 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
           if (xhigh) {
             config.thinkingLevel = "XHIGH";
           } else if (level === "adaptive") {
-            delete config.thinkingLevel;
+            config.thinkingLevel = "MEDIUM";
           } else if (level === "off" || level === "minimal") {
             config.thinkingLevel = floor;
           } else if (level) {

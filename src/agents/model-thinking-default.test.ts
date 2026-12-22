@@ -44,6 +44,34 @@ function policyResolver(provider: string, model: string, agentId?: string, agent
 }
 
 describe("resolveThinkingDefault", () => {
+  it.each(["gemini-4-argon", "gemini-3.5-flash", "gemini-3.8-flash"])(
+    "defaults %s to low when medium is excluded",
+    (model) => {
+      const provider = "google";
+      const resolveThinkingProfile =
+        resolveDirectBundledProviderPolicySurface(provider)?.resolveThinkingProfile;
+      if (!resolveThinkingProfile) {
+        throw new Error("Missing Google policy");
+      }
+      expect(
+        resolveFor(provider, model, {
+          catalog: [
+            {
+              provider,
+              id: model,
+              name: model,
+              reasoning: true,
+              thinkingLevelMap: { medium: null },
+            },
+          ],
+          providerPolicySource: {
+            providers: [{ provider: { id: provider, resolveThinkingProfile } }],
+          },
+        })({}),
+      ).toBe("low");
+    },
+  );
+
   it.each([
     [false, undefined, "off"],
     ["high", "minimal", "minimal"],
