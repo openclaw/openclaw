@@ -342,7 +342,7 @@ For inventory-based cleanup, `--owner-terminal-before <ms>` implies `--if-lossle
 
 If the recorded branch has commits HEAD lacks, is checked out elsewhere, or is blocked by a renamed branch, cleanup keeps the worktree as `branch-moved`. Otherwise it deletes the branch with `git branch -d`. Removal never runs `git worktree prune`.
 
-Ordinary removal releases the checkout name first and deletes the files in the background, so disk space can return later. Host I/O pressure, a process still using the files, or high Btrfs metadata reservations can pause deletion. On Linux, retired checkouts and source templates that are Btrfs subvolumes are deleted whole when permissions allow, even under I/O pressure.
+Ordinary removal frees the checkout name before deleting files. Busy files, high Btrfs metadata reservations or I/O pressure can delay reclamation. Under pressure, scheduled sweeps can defer other unregistered retired directories on the same device until the next pass. Linux can still delete retired Btrfs checkout and template subvolumes whole when permissions allow.
 
 ### Cleanup rules
 

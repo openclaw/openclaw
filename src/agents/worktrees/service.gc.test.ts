@@ -36,7 +36,7 @@ import { requireGit } from "./git.js";
 import { reservePendingWorktree } from "./pending-slots.js";
 import { insertRegistryWorktree, updateRegistryWorktree } from "./registry.js";
 import { findLiveRegistryWorktreeByPath, getRegistryWorktree } from "./registry.test-support.js";
-import { RetiredCheckoutInUseError } from "./removal-errors.js";
+import { RetiredCheckoutInUseError, RetiredCheckoutPressureError } from "./removal-errors.js";
 import * as retiredCleanup from "./removal-git.js";
 import { resolveRegisteredRepository } from "./repository-paths.js";
 import { IDLE_GC_MS } from "./retention.js";
@@ -1764,6 +1764,59 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(await fs.stat(retained)).toBeTruthy();
     } finally {
       removal.mockRestore();
+    }
+  });
+
+  it("pauses scheduled sibling claims after I/O pressure until the next sweep", async () => {
+    const parent = await createRetiredCheckouts(["a", "b", "c"]);
+    const [, second, third] = (await fs.readdir(parent)).toSorted();
+    const deletion = vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockRejectedValue(new RetiredCheckoutPressureError("Host I/O pressure"));
+    const claim = vi.spyOn(allocation, "withWorktreeAllocationLease");
+    const sweep = () => service.collectArtifacts({ admitOrphanRemoval: () => true });
+    try {
+      expect(await sweep()).toMatchObject({ orphansDeleted: 0, deferredCount: 3, failedCount: 0 });
+      expect(deletion).toHaveBeenCalledTimes(1);
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(await fs.readdir(parent)).toEqual(expect.arrayContaining([second, third]));
+      expect(await service.gc({ retryDeferred: true })).toMatchObject({ deferredCount: 3 });
+      expect(deletion).toHaveBeenCalledTimes(4);
+      deletion.mockImplementation(async (target) => await fs.rmdir(target));
+      expect(await sweep()).toMatchObject({ orphansDeleted: 3, deferredCount: 0, failedCount: 0 });
+      expect(deletion).toHaveBeenCalledTimes(7);
+      expect(await fs.readdir(parent)).toEqual([]);
+    } finally {
+      claim.mockRestore();
+      deletion.mockRestore();
+    }
+  });
+
+  it("continues scheduled subvolume and other device claims under I/O pressure", async () => {
+    const parent = await createRetiredCheckouts(["a", "b", "c", "d"]);
+    const names = (await fs.readdir(parent)).toSorted();
+    const [, regular, subvolume, other] = await Promise.all(
+      names.map((name) => fs.lstat(path.join(parent, name))),
+    );
+    const lstat = fs.lstat.bind(fs);
+    const inspect = vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+      const stat = await lstat(target, options);
+      if (stat.ino === subvolume!.ino) {
+        return Object.assign(stat, { ino: 256 });
+      }
+      return stat.ino === other!.ino ? Object.assign(stat, { dev: other!.dev + 1 }) : stat;
+    });
+    const deletion = vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockRejectedValue(new RetiredCheckoutPressureError("Host I/O pressure"));
+    try {
+      const result = await service.collectArtifacts({ admitOrphanRemoval: () => true });
+      expect(result).toMatchObject({ orphansDeleted: 0, deferredCount: 4, failedCount: 0 });
+      expect(deletion).toHaveBeenCalledTimes(3);
+      expect((await lstat(path.join(parent, names[1]!))).ino).toBe(regular!.ino);
+    } finally {
+      deletion.mockRestore();
+      inspect.mockRestore();
     }
   });
 
